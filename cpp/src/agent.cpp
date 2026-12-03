@@ -2327,6 +2327,13 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
         }
         return false;
     }
+    // Said once: the answer is kept, so this model is never asked about here again.
+    if (!*answer) {
+        console_->printWarning(cfg.baseUrl + " answered without advertising native tool calls for " + cfg.modelId +
+                               " (no \"tool-calling\" label on the model, and no chat template that takes tools), "
+                               "so tools are called through the JSON text protocol. If this model does take tool "
+                               "calls, set nativeToolCalls to always (gaiacpp: --native-tools always).");
+    }
     serverToolCalling_[key] = *answer;
     return *answer;
 }

@@ -100,10 +100,15 @@ cfg.toolChoice = "auto";  // or "required"
 A model that is in neither, or a server with no catalog, keeps the prompt-JSON
 path: an unknown id on an arbitrary OpenAI-compatible server says nothing about
 tool-calling support, and that path works everywhere. Running such a model that
-does take tool calls? Set `NativeToolCalls::Always`. When the server answers none of
-its probes (model details, catalog, a llama.cpp server's `/props`), the agent says so
-once for that server and model, through the output handler's `printWarning`, and asks
-again next turn.
+does take tool calls? Set `NativeToolCalls::Always`. The agent says which case it hit,
+once for that server and model, through the output handler's `printWarning`:
+
+- The server answered a probe (model details, catalog, a llama.cpp server's `/props`)
+  without advertising tool calls for the model. That answer is kept, so the model is
+  not asked about again; the notice names `nativeToolCalls` as the override.
+- The server answered none of its probes. Nothing is kept, and it is asked again next turn.
+
+A model in the built-in table, or an explicit `Always` / `Never`, is never asked about.
 
 On the prompt-JSON path a reply may say what it is about to do and then end with
 the call (`I'll read the file. {"tool": ...}`); the call runs. An object in the
@@ -347,6 +352,7 @@ Three fields cover keys, retries and large tool output:
 | `llmRetries` | `3` | Extra attempts for a model call that failed transiently. See [LLM Connection Failures](#llm-connection-failures) |
 | `maxToolResultChars` | `16000` | Tool output longer than this is clipped in the conversation. The model reads the full text with the `read_tool_output` tool |
 | `maxTurnTokens`, `maxTurnSeconds` | `0` | A turn's token and wall-clock budget; 0 = no limit. See [Run budget](#run-budget) |
+| `disallowedTools` | empty | Experimental. Tool names or globs the agent may not see or call (JSON: an array of non-empty strings). The host applies it with `toolRegistry().withholdTools(config().disallowedTools)` once every tool is registered, because a glob matching no tool is an error; the base `Agent` does not. `gaiacpp` applies it at start-up |
 
 The key is resolved when the agent is constructed (`resolveApiKey()`): `apiKey`, else the variable `apiKeyEnv` names, else `GAIA_API_KEY`, else `LEMONADE_API_KEY` when `baseUrl` is a loopback address. `toJson()` never writes `apiKey`.
 
@@ -367,7 +373,7 @@ cmake -B build -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
 ## API Quick Reference
 
 <Note>
-New in this release and **Experimental** for it, whichever header they are in: events, the run budget, `withholdTools` / `preApprove`, the MCP progress, cancel and `alwaysAllow` hooks, `JsonEventOutputHandler`'s `Stdio` schema, and `gaia_testing`. Their names may still change; see [which headers are stable](/cpp/integration).
+New in this release and **Experimental** for it, whichever header they are in: events, the run budget, `withholdTools` / `preApprove`, `AgentConfig::disallowedTools`, the MCP progress, cancel and `alwaysAllow` hooks, `JsonEventOutputHandler`'s `Stdio` schema, and `gaia_testing`. Their names may still change; see [which headers are stable](/cpp/integration).
 </Note>
 
 ### Agent
@@ -546,6 +552,11 @@ agent.loadSkillSet();                // throws on an undeclared name
 agent.activeSkillSet();              // "work"
 ```
 
+Setting `skillManifest` or `skillSet` alone loads nothing in an agent built on the
+library: the base `Agent` never calls `loadSkillSet()`, so call it once your loader is
+installed. `gaiacpp` does (experimental): with either field set in its
+[settings file](/cpp/gaia-agent), it loads the set at start-up in every mode.
+
 Switching sets mid-session is `loadSkillSet("personal")`. The new set is loaded
 **before** the old one is retired, and only the skills the previous set brought
 in are unloaded — an always-on skill, and anything loaded outside a set, both
@@ -584,8 +595,9 @@ public:
     void clear();
 
     // Remove the tools these globs match, and drop any registered later under a
-    // matching name. Throws std::invalid_argument if a glob matches nothing,
-    // unless requireMatch is false (a helper taking its parent's globs).
+    // matching name. Throws std::invalid_argument if a glob matches nothing
+    // (a tool an earlier call removed still counts as a match), unless
+    // requireMatch is false (a helper taking its parent's globs).
     std::vector<std::string> withholdTools(const std::vector<std::string>& patterns,
                                            bool requireMatch = true);
     bool isWithheld(const std::string& name) const;

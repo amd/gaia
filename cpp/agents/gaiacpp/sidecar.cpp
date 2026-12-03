@@ -325,6 +325,7 @@ struct Session {
     bool noSkills = false;
     bool fullAccess = false;
     std::vector<std::string> disallowedTools;
+    std::vector<std::string> roleWithheld;  // what the settings file's disallowedTools took from this agent
     std::shared_ptr<ShellSession> shell;  // this chat's folder and exported variables
     std::string shellDir;                 // the working folder the shell was last put in
     std::chrono::steady_clock::time_point lastUsed = std::chrono::steady_clock::now();
@@ -535,6 +536,13 @@ public:
             throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
                                         opts_.featureTier + "\"");
         }
+        // A role that can't be chosen stops the launch, not each chat's first turn.
+        GaiaAgent::checkSkillConfig(opts_.skillManifest, opts_.skillSet);
+        try {
+            ToolRegistry().withholdTools(opts_.disallowedTools, false);
+        } catch (const std::invalid_argument& e) {
+            throw std::runtime_error("\"disallowedTools\" in settings file " + opts_.settingsFile + ": " + e.what());
+        }
         token_ = loadToken();
         dropKeychainSecret();
         lemonadeKey_ = getEnvVar("LEMONADE_API_KEY");
@@ -739,6 +747,9 @@ private:
         cfg.responseMode = ResponseMode::Conversational;
         cfg.apiKey = server.apiKey;
         if (!opts_.featureTier.empty()) cfg.featureTier = opts_.featureTier;
+        cfg.skillManifest = opts_.skillManifest;
+        cfg.skillSet = opts_.skillSet;
+        cfg.disallowedTools = opts_.disallowedTools;
         GaiaAgent::Options o;
         o.maxHelpers = opts_.maxHelpers;
         if (roots.empty() && s.scoped) {
@@ -786,6 +797,17 @@ private:
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
+        // A chat's tools follow its own switches, so a config glob may match nothing here: said once.
+        std::vector<std::string> unmatched;
+        s.roleWithheld = agent->applyLaunchConfig({}, "settings file " + opts_.settingsFile, &unmatched);
+        for (const std::string& pattern : unmatched) {
+            std::lock_guard<std::mutex> lock(unmatchedMu_);
+            if (!unmatchedSaid_.insert(pattern).second) continue;
+            std::cerr << "gaiacpp: warning: \"disallowedTools\" in settings file " << opts_.settingsFile
+                      << " names '" << pattern << "', which matches no tool of a chat's agent, so it withheld "
+                         "nothing there. Fine when another switch already left those tools out; otherwise "
+                         "check the name.\n";
+        }
         agent->setAllowedToolsStore(s.grants);
         agent->setToolConfirmCallback(
             [this, raw](const std::string& tool, const json& args) { return confirm(*raw, tool, args); });
@@ -1688,6 +1710,7 @@ private:
                                                          "query_documents", "search_code"});
                     }
                     if (opts_.noVision) withheld.push_back("analyze_image");
+                    withheld.insert(withheld.end(), s->roleWithheld.begin(), s->roleWithheld.end());
                     if (!s->disallowedTools.empty()) {
                         for (const auto& n : withholdTools(*s->agent, s->disallowedTools)) {
                             if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
@@ -2066,6 +2089,8 @@ private:
     }
 
     SidecarOptions opts_;
+    std::mutex unmatchedMu_;
+    std::set<std::string> unmatchedSaid_;  // config globs already reported as matching nothing
     std::string token_;
     httplib::Server server_;
     std::mutex sessionsMu_;

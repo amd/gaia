@@ -569,6 +569,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_workspace.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
+        tests/test_launch_role.cpp
         tests/test_delegation.cpp
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp

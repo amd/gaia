@@ -80,6 +80,59 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 
 GaiaAgent::~GaiaAgent() = default;
 
+bool GaiaAgent::checkSkillConfig(const std::string& manifest, const std::string& set) {
+    const bool named = set.find_first_not_of(" \t\r\n\f\v") != std::string::npos;
+    if (manifest.empty() && !named) return false;
+    const std::string path = manifest.empty() ? findAgentManifestNearExecutable() : manifest;
+    const SkillSets declared = path.empty() ? SkillSets() : parseSkillSetsFile(path);
+    declared.resolve(named ? std::optional<std::string>(set) : std::nullopt);
+    return true;
+}
+
+std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::string>& flagDisallowed,
+                                                      const std::string& settingsFile,
+                                                      std::vector<std::string>* unmatched) {
+    const AgentConfig cfg = config();
+    if (checkSkillConfig(cfg.skillManifest, cfg.skillSet)) {
+        if (!skills_) {
+            // Skills are off: nothing is listed for the model to pick, only the named set loads.
+            std::vector<SkillRoot> roots = SkillLibrary::defaultRoots();
+            for (SkillRoot& root : roots) root.listed = false;
+            skills_ = std::make_unique<SkillLibrary>(std::move(roots));
+            setSkillLoader(skills_.get());
+        }
+        loadSkillSet();
+    }
+    std::set<std::string> withheld;
+    const auto withhold = [&](const std::vector<std::string>& patterns, bool mustMatch, const std::string& from) {
+        if (patterns.empty()) return;
+        try {
+            for (const auto& name : toolRegistry().withholdTools(patterns, mustMatch)) withheld.insert(name);
+        } catch (const std::invalid_argument& e) {
+            throw std::runtime_error(from + ": " + e.what());
+        }
+        rebuildSystemPrompt();
+    };
+    const std::string fromConfig =
+        "\"disallowedTools\" in " + (settingsFile.empty() ? std::string("the settings") : settingsFile);
+    if (unmatched) {
+        // One glob at a time, so the ones that match nothing here can be told apart.
+        for (const std::string& pattern : cfg.disallowedTools) {
+            try {
+                for (const auto& name : toolRegistry().withholdTools({pattern})) withheld.insert(name);
+            } catch (const std::invalid_argument&) {
+                withhold({pattern}, false, fromConfig);  // a malformed glob still throws
+                unmatched->push_back(pattern);
+            }
+        }
+        if (!cfg.disallowedTools.empty()) rebuildSystemPrompt();
+    } else {
+        withhold(cfg.disallowedTools, true, fromConfig);
+    }
+    withhold(flagDisallowed, true, "--disallowed-tools");
+    return {withheld.begin(), withheld.end()};
+}
+
 void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
     if (!memory_ || memoryOff() || memoryPrivate()) return;
     memory_->storeTurn(sessionId, "user", request);
@@ -219,7 +272,7 @@ void GaiaAgent::registerTools() {
         toolRegistry(),
         [this] {
             std::map<std::string, std::string> unloaded;
-            if (skills_) {
+            if (skills_ && options_.skills) {
                 for (const auto& [name, skill] : skills_->skills()) {
                     if (!skills_->isLoaded(name)) unloaded[name] = skill.description;
                 }
@@ -975,7 +1028,7 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
                 "Research needs web search and page reading, and this agent has no " + list +
                 " tool. Start a regular GAIA chat to research a topic.");
         }
-        if (!skills_) {
+        if (!skills_ || !options_.skills) {
             throw std::runtime_error(
                 "Research needs the research-report skill, and skills are off for this run (--no-skills).");
         }
@@ -1018,7 +1071,8 @@ void GaiaAgent::onTurnStart() {
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
-        const bool hasSkills = !skills_->skills().empty();
+        // With skills off the library holds only the configured set: no skill tools to offer.
+        const bool hasSkills = options_.skills && !skills_->skills().empty();
         if (hasSkills && !skillToolsRegistered_) {
             skills_->registerTools(toolRegistry());
             skillToolsRegistered_ = true;

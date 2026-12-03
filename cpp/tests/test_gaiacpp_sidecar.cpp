@@ -4037,4 +4037,241 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     EXPECT_NE(prompt.find("index_codebase", toolsPos), std::string::npos);
 }
 
+// ---- The settings file's role ----
+
+class GaiacppSidecarRole : public GaiacppSidecar {
+protected:
+    testsupport::EnvOverrides settings(const json& j) {
+        const fs::path file = root_ / "deploy" / "settings.json";
+        fs::create_directories(file.parent_path());
+        std::ofstream(file) << j.dump();
+        return {{"GAIACPP_CONFIG", file.string()}};
+    }
+
+    void installRole() {
+        for (const char* name : {"role-house-style", "role-inbox", "role-meetings"}) {
+            const fs::path skill = root_ / "home" / "skills" / name;
+            fs::create_directories(skill);
+            std::ofstream(skill / "SKILL.md") << "---\nname: " << name << "\ndescription: Test skill " << name
+                                              << ".\n---\n\nBODY_OF_" << name << "\n";
+        }
+        fs::create_directories(root_ / "deploy" / "role");
+        std::ofstream(root_ / "deploy" / "role" / "gaia-agent.yaml")
+            << "skills:\n  - role-house-style\nskill_sets:\n  personal: [role-inbox]\n  work: [role-meetings]\n"
+               "default_skill_set: personal\n";
+    }
+
+    /// The sidecar's stderr once it has exited without ever serving.
+    std::string startupFailure(const testsupport::EnvOverrides& extra, const std::vector<std::string>& args = {}) {
+        auto env = baseEnv(mock().baseUrl());
+        for (const auto& [k, v] : extra) env[k] = v;
+        spawn(env, args);
+        const bool exited = waitUntil([&] { return !child_->running(); }, seconds(30));
+        const std::string log = readFile(root_ / "sidecar.stderr");
+        EXPECT_TRUE(exited) << "the sidecar kept running: " << log;
+        if (exited) EXPECT_EQ(child_->exitCode(), 1) << log;
+        EXPECT_EQ(log.find(" on http://127.0.0.1:"), std::string::npos) << "it started serving: " << log;
+        child_.reset();
+        return log;
+    }
+
+    std::set<std::string> chatTools(const std::string& chat) {
+        auto tools = send("GET", "/v1/gaia/sessions/" + chat + "/tools", bearer());
+        if (!tools || tools->status != 200) return {};
+        return toolNames(json::parse(tools->body));
+    }
+};
+
+TEST_F(GaiacppSidecarRole, ConfigWithheldToolsApplyToEveryChatAndAQueryOnlyAddsToThem) {
+    for (int i = 0; i < 4; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(settings({{"disallowedTools", {"web_*", "git_log"}}})));
+
+    {
+        Turn t(port_, queryBody("run-role-chat", "hello", {{"session_id", "chat-role"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto chat = chatTools("chat-role");
+    for (const char* off : {"web_fetch", "web_search", "git_log"}) EXPECT_FALSE(chat.count(off)) << off;
+    EXPECT_TRUE(chat.count("file_read"));
+    EXPECT_TRUE(chat.count("bash_execute"));
+
+    {
+        // web_search names a tool the config's wider glob already took: added to, not refused.
+        Turn t(port_, queryBody("run-role-once", "hello", {{"disallowed_tools", {"web_search", "bash_execute"}}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const auto withheld = events.back()["withheld_tools"].get<std::vector<std::string>>();
+        EXPECT_NE(std::find(withheld.begin(), withheld.end(), "bash_execute"), withheld.end()) << t.describe();
+        EXPECT_NE(std::find(withheld.begin(), withheld.end(), "web_fetch"), withheld.end()) << "the config's too";
+        EXPECT_EQ(std::count(withheld.begin(), withheld.end(), "web_search"), 1) << t.describe();
+    }
+    {
+        // A query that asks for nothing withheld does not get the config's tools back.
+        Turn t(port_, queryBody("run-role-plain", "hello"));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    {
+        Turn t(port_, queryBody("run-role-chat-2", "again", {{"session_id", "chat-role"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    for (const auto& b : bodies) {
+        EXPECT_EQ(b.find("- web_fetch("), std::string::npos) << "the config's tools are out of every turn";
+        EXPECT_EQ(b.find("- web_search("), std::string::npos);
+        EXPECT_EQ(b.find("- git_log("), std::string::npos);
+        EXPECT_NE(b.find("- file_read("), std::string::npos);
+    }
+    EXPECT_NE(bodies[0].find("- bash_execute("), std::string::npos);
+    EXPECT_EQ(bodies[1].find("- bash_execute("), std::string::npos) << "the query's own addition";
+    EXPECT_NE(bodies[2].find("- bash_execute("), std::string::npos) << "which lasts that one run";
+    EXPECT_NE(bodies[3].find("- bash_execute("), std::string::npos);
+}
+
+size_t countOf(const std::string& text, const std::string& piece) {
+    size_t n = 0;
+    for (size_t at = text.find(piece); at != std::string::npos; at = text.find(piece, at + 1)) ++n;
+    return n;
+}
+
+TEST_F(GaiacppSidecarRole, AConfigGlobThatMatchesNoToolIsWarnedAboutOnceAndTheTurnsRun) {
+    for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(settings({{"disallowedTools", {"no_such_tool", "git_log"}}})));
+    for (const std::string chat : {"chat-typo-a", "chat-typo-b"}) {
+        Turn t(port_, queryBody("run-" + chat, "hello", {{"session_id", chat}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+        EXPECT_FALSE(chatTools(chat).count("git_log")) << "the globs that do match are still withheld";
+    }
+    Turn once(port_, queryBody("run-typo-once", "hello"));
+    ASSERT_TRUE(once.waitDone()) << once.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(once.events(), "final")) << once.describe();
+
+    const std::string log = readFile(root_ / "sidecar.stderr");
+    EXPECT_EQ(countOf(log, "names 'no_such_tool', which matches no tool"), 1u) << "once per process: " << log;
+    EXPECT_NE(log.find("\"disallowedTools\" in settings file " + (root_ / "deploy" / "settings.json").string()),
+              std::string::npos)
+        << log;
+    EXPECT_EQ(countOf(log, "'git_log'"), 0u) << log;
+    EXPECT_EQ(mock().requestCount(), 3);
+}
+
+TEST_F(GaiacppSidecarRole, AConfigGlobOverToolsAnotherSwitchLeftOutDoesNotFailTheRun) {
+    for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(settings({{"disallowedTools", {"web_*"}}})));
+    for (int i = 0; i < 2; ++i) {
+        // no_web builds this run's agent without the web tools the config's glob names.
+        Turn t(port_, queryBody("run-noweb-" + std::to_string(i), "hello", {{"no_web", true}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    // The run's own disallowed_tools is typed for that run, so a typo there is still refused.
+    Turn bad(port_, queryBody("run-noweb-typo", "hello", {{"no_web", true}, {"disallowed_tools", {"fiel_read"}}}));
+    ASSERT_TRUE(bad.waitDone()) << bad.describe();
+    auto events = bad.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "error")) << bad.describe();
+    EXPECT_EQ(events.back()["status"], 400);
+
+    Turn chat(port_, queryBody("run-web-chat", "hello", {{"session_id", "chat-web"}}));
+    ASSERT_TRUE(chat.waitDone()) << chat.describe();
+    EXPECT_FALSE(chatTools("chat-web").count("web_fetch")) << "where the web tools exist, the config withholds them";
+    for (const auto& b : mock().receivedBodies()) EXPECT_EQ(b.find("- web_fetch("), std::string::npos);
+    EXPECT_EQ(countOf(readFile(root_ / "sidecar.stderr"), "names 'web_*', which matches no tool"), 1u);
+}
+
+TEST_F(GaiacppSidecarRole, ASettingsFileThatCannotBeAppliedStopsTheLaunch) {
+    EXPECT_NE(startupFailure(settings({{"disallowedTools", "web_*"}}))
+                  .find("\"disallowedTools\" must be a list of tool names or globs"),
+              std::string::npos);
+    const std::string settingsPath = (root_ / "deploy" / "settings.json").string();
+    EXPECT_NE(startupFailure(settings({{"disallowedTools", {std::string(300, 'a')}}}))
+                  .find("\"disallowedTools\" in settings file " + settingsPath + ": The tool glob"),
+              std::string::npos);
+    {
+        // The Agent UI shows this line: it names the file and what to do about it.
+        const fs::path file = root_ / "deploy" / "broken.json";
+        std::ofstream(file) << "{not json";
+        const std::string log = startupFailure({{"GAIACPP_CONFIG", file.string()}});
+        EXPECT_NE(log.find("gaiacpp: Settings file " + file.string() + " is not valid JSON: "), std::string::npos)
+            << log;
+        EXPECT_NE(log.find("Fix the JSON in that file, or remove the file, and start gaiacpp again."),
+                  std::string::npos)
+            << log;
+    }
+    installRole();
+    const std::string unknown =
+        startupFailure(settings({{"skillManifest", "role/gaia-agent.yaml"}, {"skillSet", "wrok"}}));
+    EXPECT_NE(unknown.find("'wrok'"), std::string::npos) << unknown;
+    EXPECT_NE(unknown.find("personal, work"), std::string::npos) << unknown;
+    EXPECT_NE(startupFailure(settings({{"skillManifest", "role/missing.yaml"}})).find("missing.yaml"),
+              std::string::npos);
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppSidecarRole, TheConfiguredSkillSetIsLoadedInEveryChat) {
+    installRole();
+    for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("ok"));
+    // The chat's folder becomes the working directory; the manifest is still found.
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar(settings({{"skillManifest", "role/gaia-agent.yaml"}, {"skillSet", "work"}})));
+    for (const std::string chat : {"chat-skill-a", "chat-skill-b"}) {
+        Turn t(port_, queryBody("run-" + chat, "hello",
+                                {{"session_id", chat}, {"allowed_paths", json::array({work_.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    Turn once(port_, queryBody("run-skill-once", "hello"));
+    ASSERT_TRUE(once.waitDone()) << once.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(once.events(), "final")) << once.describe();
+
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    for (const auto& b : bodies) {
+        const std::string system = json::parse(b)["messages"][0]["content"].get<std::string>();
+        EXPECT_NE(system.find("==== SKILL: role-house-style (loaded) ===="), std::string::npos);
+        EXPECT_NE(system.find("BODY_OF_role-meetings"), std::string::npos) << "the named set";
+        EXPECT_EQ(system.find("BODY_OF_role-inbox"), std::string::npos) << "the other set stays out";
+    }
+
+    for (const auto& b : bodies) EXPECT_NE(b.find("- list_skills("), std::string::npos) << "the library is on";
+
+    // A run's no_skills takes the library away, not the set the settings named.
+    mock().pushResponse(answerReply("ok"));
+    Turn off(port_, queryBody("run-skill-off", "hi", {{"no_skills", true}}));
+    ASSERT_TRUE(off.waitDone()) << off.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(off.events(), "final")) << off.describe();
+    const std::string last = mock().receivedBodies().back();
+    const std::string system = json::parse(last)["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(system.find("==== SKILL: role-house-style (loaded) ===="), std::string::npos);
+    EXPECT_NE(system.find("BODY_OF_role-meetings"), std::string::npos);
+    EXPECT_EQ(system.find("==== SKILLS ===="), std::string::npos) << "no catalog";
+    EXPECT_EQ(last.find("- list_skills("), std::string::npos);
+    EXPECT_EQ(last.find("- load_skill("), std::string::npos);
+    EXPECT_EQ(last.find("role-inbox"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItStillStartsAndServesTheConfiguredSet) {
+    installRole();
+    mock().pushResponse(answerReply("ok"));
+    // The Agent UI's light mode starts the agent this way.
+    ASSERT_NO_FATAL_FAILURE(startSidecar(
+        settings({{"skillManifest", "role/gaia-agent.yaml"}, {"skillSet", "work"}}), "", {"--no-skills"}));
+    Turn t(port_, queryBody("run-light-role", "hello", {{"session_id", "chat-light-role"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    const std::string body = mock().receivedBodies().back();
+    const std::string system = json::parse(body)["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(system.find("==== SKILL: role-house-style (loaded) ===="), std::string::npos);
+    EXPECT_NE(system.find("BODY_OF_role-meetings"), std::string::npos);
+    EXPECT_EQ(system.find("==== SKILLS ===="), std::string::npos) << "no catalog";
+    EXPECT_EQ(body.find("role-inbox"), std::string::npos);
+    const auto tools = chatTools("chat-light-role");
+    EXPECT_FALSE(tools.count("list_skills"));
+    EXPECT_FALSE(tools.count("load_skill"));
+    EXPECT_TRUE(tools.count("file_read"));
+}
+
 }  // namespace
