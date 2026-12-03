@@ -6,6 +6,8 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+
 #include <gaia/final_check.h>
 
 using namespace gaia;
@@ -165,20 +167,47 @@ TEST(DecisionLedger, ClearForgetsEverything) {
     EXPECT_TRUE(ledger.points().empty());
 }
 
+// A long run of text with no sentence end (pasted code, a table) is read from its end only: the
+// either/or pattern took 813 ms on 4 KB of it, per flush.
+TEST(DecisionLedgerTest, ALongSentenceIsReadQuicklyFromItsEnd) {
+    DecisionLedger ledger;
+    std::string text;
+    while (text.size() < 4000) text += "should the value a or the value b or c ";
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 8; ++i) {
+        ledger.setStep(i + 1);
+        ledger.feed(text);
+        ledger.flush();
+    }
+    const auto ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    EXPECT_LT(ms, 400) << "eight 4 KB sentences took " << ms << " ms";
+    ledger.feed(text + "Alternatively, `parse` could return None instead of raising.");
+    ledger.flush();
+    bool found = false;
+    for (const auto& p : ledger.points()) found |= p.text.find("could return None") != std::string::npos;
+    EXPECT_TRUE(found) << "the end of a long sentence is still read";
+}
+
 TEST(DecisionReplay, TheNoteQuotesEachChoiceAndAsksForEvidence) {
     EXPECT_EQ(decisionReplayNote({}), "");
     const std::string note = decisionReplayNote({{35, "Alternatively, <add sel> could point at the parent.", 3},
                                                  {65, "I'll keep it simple.", 2}});
-    EXPECT_EQ(note.rfind("[Check before finishing: open choices]", 0), 0u) << note;
     EXPECT_NE(note.find("- step 35: \"Alternatively, <add sel> could point at the parent.\""), std::string::npos);
     EXPECT_NE(note.find("- step 65:"), std::string::npos);
-    // The order of evidence, implementing both, and the standing rules.
-    EXPECT_NE(note.find("a standard, namespace or format the task names"), std::string::npos);
-    EXPECT_NE(note.find("how sibling code in this repository does the same thing"), std::string::npos);
-    EXPECT_NE(note.find("implement both"), std::string::npos);
-    EXPECT_NE(note.find("Never invent behaviour the task doesn't state"), std::string::npos);
-    EXPECT_NE(note.find("Extending existing code keeps its conventions"), std::string::npos);
-    EXPECT_NE(note.find("whole final answer again"), std::string::npos);
+    EXPECT_NE(note.find("evidence for it outside your own code"), std::string::npos) << note;
+}
+
+// The rules for an open choice: evidence in order; both forms only where accepting both is harmless,
+// never a rule the task doesn't state (the old text said both "implement both" and "never invent").
+TEST(DecisionReplay, TheOpenChoiceRulesDontContradictThemselves) {
+    const std::string rules = openChoiceRules();
+    EXPECT_NE(rules.find("a standard or format the task names"), std::string::npos);
+    EXPECT_NE(rules.find("how sibling code in this repository does the same thing"), std::string::npos);
+    EXPECT_NE(rules.find("accepting both forms is harmless"), std::string::npos);
+    EXPECT_NE(rules.find("never add a rule the task doesn't state"), std::string::npos);
+    EXPECT_EQ(rules.find("implement both"), std::string::npos);
+    EXPECT_LT(rules.size(), 520u) << rules.size();
 }
 
 TEST(Checklist, LinesAreReadWithTheirTestAndStatus) {
@@ -221,17 +250,39 @@ TEST(Checklist, GapsNameEachItemWithNoPassingTest) {
 
 TEST(RequirementsCheck, TheChecklistComesFirstInOneToolCall) {
     const std::string withFile = requirementsCheckNote("/tmp/gaia-checklist-1.md");
-    EXPECT_EQ(withFile.rfind("[Check before finishing] Nobody can check", 0), 0u);
+    EXPECT_EQ(withFile.rfind("[Check before finishing] Nobody checks", 0), 0u);
     EXPECT_NE(withFile.find("with one tool call and little reasoning, write the checklist to the file "
                             "/tmp/gaia-checklist-1.md"),
               std::string::npos)
         << withFile;
     EXPECT_NE(withFile.find("R1 | \"the task's own words\" | test:"), std::string::npos);
     EXPECT_NE(withFile.find("a few per reply"), std::string::npos);
-    // httpx-streaming: close was only checked on the success path. anko: the repo's test idiom.
-    EXPECT_NE(withFile.find("error and early-exit paths of every promise"), std::string::npos);
-    EXPECT_NE(withFile.find("the repository's own test helpers"), std::string::npos);
     const std::string noFile = requirementsCheckNote("");
     EXPECT_EQ(noFile.find("to the file"), std::string::npos) << noFile;
     EXPECT_NE(noFile.find("list the checklist"), std::string::npos) << noFile;
+}
+
+// One general check, not a list of past tasks: no single benchmark's details, the whole suite asked
+// for once, and short enough to act on (it was 3,871 characters).
+TEST(RequirementsCheck, TheNoteIsShortGeneralAndAsksForTheWholeSuiteOnce) {
+    const std::string note = requirementsCheckNote("/tmp/gaia-checklist-1.md");
+    EXPECT_LT(note.size(), 2000u) << note.size();
+    for (const char* residue : {"cargo", "grader", "hundreds of KB", "buffer", "hidden tests may replace",
+                                "part of a sequence", "remove them", "Hidden tests"}) {
+        EXPECT_EQ(note.find(residue), std::string::npos) << residue;
+    }
+    size_t suites = 0;
+    for (size_t at = note.find("whole"); at != std::string::npos; at = note.find("whole", at + 1)) {
+        suites += note.compare(at, 11, "whole exist") == 0 || note.compare(at, 11, "whole suite") == 0;
+    }
+    EXPECT_EQ(suites, 1u) << note;
+    // The rules for open choices come with it, and the replayed choices when there are any.
+    EXPECT_NE(note.find("Where the task leaves a choice open"), std::string::npos);
+    EXPECT_EQ(note.find("While working you weighed"), std::string::npos);
+    const std::string withChoices =
+        requirementsCheckNote("", {{12, "Should it raise? The task doesn't say; I'll return None.", 6}});
+    EXPECT_NE(withChoices.find("- step 12: \"Should it raise?"), std::string::npos) << withChoices;
+    EXPECT_LT(withChoices.find("While working"), withChoices.find("Where the task leaves"));
+    EXPECT_EQ(withChoices.rfind("Then give your whole final answer again, with the result itself in it."),
+              withChoices.size() - 70);
 }

@@ -20,6 +20,15 @@ std::string gitRoot(const std::string& folder);
 /// The commit HEAD names in `root`; "" when there is none.
 std::string headCommit(const std::string& root);
 
+/// What the project held as a turn began, as a commit: HEAD with the tracked files' uncommitted
+/// changes (`git stash create`, which changes nothing), so a diff against it is the turn's own
+/// change, not edits the user had already made. HEAD when nothing was changed; "" with no commit.
+std::string turnBase(const std::string& root);
+
+/// A new folder only this user can read, under the system temp folder, named `prefix` and a random
+/// part; "" when none could be made.
+std::string privateTempDir(const std::string& prefix);
+
 /// Whether a path (relative, '/'-separated) is a dependency, cache or tool folder's, or a file
 /// tools rewrite on every run (bytecode, logs, build info): never a sign of a change that matters.
 bool isScratchPath(const std::string& relative);
@@ -37,7 +46,9 @@ struct CleanCopy {
 
 /// A copy of `root` as git would hand it on: HEAD, then the changes not committed yet, then the
 /// untracked files git doesn't ignore. Each ignored file or folder is linked from `root`, except
-/// those in `leaveOut` (relative paths), which the copy doesn't have.
+/// those in `leaveOut` (relative paths), which the copy doesn't have. No copy (an error) for a
+/// repository too large to copy in time, one with submodules or LFS files (the copy would lack
+/// them), new files too large to copy, or a new file that could not be copied.
 CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const std::vector<std::string>& leaveOut);
 
 /// `command` with each mention of `root` (as a whole path or its start) pointed at `copy`.

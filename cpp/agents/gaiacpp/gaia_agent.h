@@ -44,6 +44,8 @@ public:
         // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
         // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
         bool unattended = false;
+        // The fresh reviewer: a short system prompt of its own, not the steps for doing a task.
+        bool reviewer = false;
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval
@@ -201,6 +203,11 @@ public:
     /// `quietCalls` more calls changed nothing. It is stopped then, its tests counted as passing.
     static bool reviewSettled(const std::vector<CallSeen>& calls, size_t quietCalls);
     static constexpr size_t kReviewQuietCalls = 6;
+    /// The fresh reviewer's limits: steps, the least time worth starting it with, and the diff it is
+    /// shown (the stat comes first, so a long change is still named in full).
+    static constexpr int kReviewMaxSteps = 40;
+    static constexpr int kReviewMinSeconds = 120;
+    static constexpr size_t kReviewDiffChars = 12000;
 
     /// Why the turn's record doesn't back the answer's report that tests passed: no test
     /// ran, the latest run of each failed, the latest run of some test command after the
@@ -349,10 +356,13 @@ private:
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
-    // The unattended check: where the checklist goes, and the project as the turn began.
+    // The unattended check: a private folder for the turn (the checklist, the clean copy, the
+    // reviewer's tests), removed when the turn ends; and the project as the turn began.
+    std::string turnCheckDir_;
+    void removeTurnCheckDir();
     std::string turnChecklist_;
     std::string turnGitRoot_;                    // "" when the working folder is in no git work tree
-    std::string turnBaseCommit_;                 // HEAD as the turn began
+    std::string turnBaseCommit_;                 // the project as the turn began (fresh::turnBase)
     std::filesystem::file_time_type turnFileClock_{};  // file time as the turn began
     std::unique_ptr<SkillLibrary> skills_;
     bool skillToolsRegistered_ = false;

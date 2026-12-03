@@ -127,6 +127,79 @@ TEST(FreshCheck, IgnoredFilesChangedThisRunAreFoundAndLeftOutOfTheCopy) {
     EXPECT_TRUE(fs::exists(repo.root / "node_modules" / "dep" / "index.js")) << "removing the copy keeps what it linked";
 }
 
+// The user's own uncommitted edits from before the run are not the agent's change.
+TEST(FreshCheck, TheDiffIsAgainstTheProjectAsTheTurnBegan) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    Repo repo("gaia_fresh_dirty");
+    write(repo.root / "src" / "app.ts", "import { A } from '../shared/CrudErrors';\n// the user's own edit\n");
+    const std::string base = fresh::turnBase(repo.root.u8string());
+    EXPECT_NE(base, fresh::headCommit(repo.root.u8string())) << "a dirty tree is snapshotted";
+    EXPECT_EQ(read(repo.root / "src" / "app.ts"), "import { A } from '../shared/CrudErrors';\n// the user's own edit\n")
+        << "taking the snapshot changes nothing";
+    write(repo.root / "shared" / "CrudErrors.ts", "export const A = 2;\n");  // the agent's change
+
+    const fs::path dest = fs::temp_directory_path() / perProcess("gaia_fresh_dirty_copy");
+    const fresh::CleanCopy copy = fresh::makeCleanCopy(repo.root.u8string(), dest.u8string(), {});
+    ASSERT_TRUE(copy.error.empty()) << copy.error;
+    EXPECT_EQ(read(dest / "src" / "app.ts"), read(repo.root / "src" / "app.ts")) << "the copy has the whole tree";
+    const std::string diff = fresh::changeDiff(copy, base, 100000);
+    EXPECT_NE(diff.find("+export const A = 2;"), std::string::npos) << diff;
+    EXPECT_EQ(diff.find("the user's own edit"), std::string::npos) << diff;
+    std::error_code ec;
+    fs::remove_all(dest, ec);
+
+    Repo clean("gaia_fresh_clean_base");
+    EXPECT_EQ(fresh::turnBase(clean.root.u8string()), fresh::headCommit(clean.root.u8string()));
+}
+
+// What a clean copy can't hold, or would take too long to make, is not checked rather than misjudged.
+TEST(FreshCheck, NoCopyOfWhatACopyWouldGetWrong) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    const fs::path dest = fs::temp_directory_path() / perProcess("gaia_fresh_nope");
+    {
+        Repo repo("gaia_fresh_submodules");
+        write(repo.root / ".gitmodules", "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n");
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(repo.root.u8string(), dest.u8string(), {});
+        EXPECT_TRUE(copy.dir.empty());
+        EXPECT_NE(copy.error.find("submodules"), std::string::npos) << copy.error;
+    }
+    {
+        Repo repo("gaia_fresh_lfs");
+        write(repo.root / ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(repo.root.u8string(), dest.u8string(), {});
+        EXPECT_NE(copy.error.find("LFS"), std::string::npos) << copy.error;
+    }
+    {
+        Repo repo("gaia_fresh_bignew");
+        {
+            std::ofstream big(repo.root / "data.bin", std::ios::binary);
+            big.seekp(21 * 1024 * 1024);
+            big.put('x');
+        }
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(repo.root.u8string(), dest.u8string(), {});
+        EXPECT_NE(copy.error.find("too large to copy (data.bin)"), std::string::npos) << copy.error;
+    }
+    std::error_code ec;
+    fs::remove_all(dest, ec);
+}
+
+// One private folder per turn: never a predictable name another run shares.
+TEST(FreshCheck, EachTurnGetsItsOwnPrivateFolder) {
+    const std::string a = fresh::privateTempDir("gaia-check-");
+    const std::string b = fresh::privateTempDir("gaia-check-");
+    ASSERT_FALSE(a.empty());
+    ASSERT_FALSE(b.empty());
+    EXPECT_NE(a, b);
+    EXPECT_TRUE(fs::is_directory(a));
+#ifndef _WIN32
+    const fs::perms p = fs::status(a).permissions();
+    EXPECT_EQ(p & (fs::perms::group_all | fs::perms::others_all), fs::perms::none);
+#endif
+    std::error_code ec;
+    fs::remove_all(a, ec);
+    fs::remove_all(b, ec);
+}
+
 TEST(FreshCheck, NoRepositoryNoCopy) {
     if (!haveGit()) GTEST_SKIP() << "git is not installed";
     const fs::path plain = fs::temp_directory_path() / perProcess("gaia_fresh_plain");

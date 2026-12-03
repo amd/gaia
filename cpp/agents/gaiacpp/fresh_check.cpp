@@ -5,11 +5,16 @@
 
 #include <algorithm>
 #include <fstream>
+#include <random>
 #include <iterator>
 #include <set>
 #include <sstream>
 
 #include <gaia/process.h>
+
+#ifndef _WIN32
+#include <stdlib.h>
+#endif
 
 namespace gaia::fresh {
 
@@ -19,6 +24,10 @@ namespace {
 
 constexpr int kGitTimeoutMs = 120000;
 constexpr size_t kListBytes = 16 * 1024 * 1024;
+// Limits on what is copied: past them the copy would take too long, and the check is skipped.
+constexpr size_t kMaxTrackedFiles = 100000;
+constexpr std::uintmax_t kMaxNewFileBytes = 20ull * 1024 * 1024;
+constexpr std::uintmax_t kMaxNewFilesBytes = 200ull * 1024 * 1024;
 
 struct GitOut {
     int exitCode = -1;
@@ -134,6 +143,30 @@ std::string headCommit(const std::string& root) {
     return r.exitCode == 0 ? firstLine(r.out) : "";
 }
 
+std::string turnBase(const std::string& root) {
+    const GitOut stash = git(root, "stash create", 65536);
+    const std::string made = stash.exitCode == 0 ? firstLine(stash.out) : "";
+    return made.empty() ? headCommit(root) : made;
+}
+
+std::string privateTempDir(const std::string& prefix) {
+    std::error_code ec;
+    const fs::path temp = fs::temp_directory_path(ec);
+    if (ec) return "";
+#ifndef _WIN32
+    std::string pattern = (temp / (prefix + "XXXXXX")).u8string();
+    if (!mkdtemp(pattern.data())) return "";  // made with mode 0700
+    return pattern;
+#else
+    std::random_device rd;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const fs::path dir = temp / (prefix + std::to_string(rd()) + std::to_string(rd()));
+        if (fs::create_directory(dir, ec) && !ec) return dir.u8string();  // fails when it exists
+    }
+    return "";
+#endif
+}
+
 bool isScratchPath(const std::string& relative) {
     static const std::set<std::string> folders = {
         "node_modules", ".venv",       "venv",         "env",          "site-packages", "__pycache__", ".pytest_cache",
@@ -179,6 +212,38 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         return copy;
     }
     std::error_code ec;
+    if (fs::exists(fs::u8path(root) / ".gitmodules", ec)) {
+        copy.error = "the repository has submodules";
+        return copy;
+    }
+    {
+        std::ifstream attributes(fs::u8path(root) / ".gitattributes", std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(attributes)), std::istreambuf_iterator<char>());
+        if (text.find("filter=lfs") != std::string::npos) {
+            copy.error = "the repository keeps files in LFS";
+            return copy;
+        }
+    }
+    const GitOut tracked = git(root, "ls-files -z");
+    if (tracked.exitCode != 0 || static_cast<size_t>(std::count(tracked.out.begin(), tracked.out.end(), '\0')) >
+                                     kMaxTrackedFiles) {
+        copy.error = "the repository is too large to copy";
+        return copy;
+    }
+    // Untracked files git doesn't ignore: new files the change adds. Sized up first.
+    const GitOut untracked = git(root, "ls-files -z --others --exclude-standard");
+    const std::vector<std::string> added = splitNul(untracked.out);
+    std::uintmax_t addedBytes = 0;
+    for (const auto& rel : added) {
+        const fs::path from = fs::u8path(root) / fs::u8path(rel);
+        const std::uintmax_t size = fs::is_regular_file(fs::symlink_status(from, ec)) ? fs::file_size(from, ec) : 0;
+        if (ec) ec.clear();
+        addedBytes += size;
+        if (size > kMaxNewFileBytes || addedBytes > kMaxNewFilesBytes) {
+            copy.error = "the new files are too large to copy (" + rel + ")";
+            return copy;
+        }
+    }
     fs::remove_all(fs::u8path(dest), ec);
     const ProcessResult cloned = ProcessRunner::run(
         "git clone -q --shared --no-checkout " + shellQuoted(root) + " " + shellQuoted(dest), kGitTimeoutMs);
@@ -204,14 +269,17 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         }
     }
     fs::remove(patch, ec);
-    // Untracked files git doesn't ignore: new files the change adds.
-    const GitOut untracked = git(root, "ls-files -z --others --exclude-standard");
-    for (const auto& rel : splitNul(untracked.out)) {
+    for (const auto& rel : added) {
         const fs::path from = fs::u8path(root) / fs::u8path(rel);
         const fs::path to = fs::u8path(dest) / fs::u8path(rel);
         fs::create_directories(to.parent_path(), ec);
         fs::copy(from, to, fs::copy_options::overwrite_existing | fs::copy_options::copy_symlinks, ec);
-        if (!ec) copy.untracked.push_back(rel);
+        // A copy missing a new file would fail its tests for a reason that isn't the change.
+        if (ec) {
+            copy.error = "could not copy " + rel + ": " + ec.message();
+            return copy;
+        }
+        copy.untracked.push_back(rel);
     }
     // What git ignores, as it is in the project (dependencies, builds), less what this run changed.
     const GitOut ignored = git(root, "ls-files -z --others --ignored --exclude-standard --directory");

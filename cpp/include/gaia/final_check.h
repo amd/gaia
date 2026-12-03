@@ -19,6 +19,10 @@
 
 namespace gaia {
 
+/// How many weighed choices the check replays: enough for the few that decide a task, few enough
+/// that musing doesn't fill the note.
+inline constexpr size_t kReplayedChoices = 8;
+
 /// A moment in the model's reasoning where it weighed two readings or settled one by taste.
 struct DecisionPoint {
     int step = 0;      // the agent step whose reply held it
@@ -59,10 +63,11 @@ private:
     std::vector<DecisionPoint> points_;
     // The last few sentences of this step: a question is often settled a sentence or four later
     // ("Should we show the error? The requirement doesn't mention it. Let me not.").
+    void considerSentence(const std::string& sentence);
     std::vector<std::string> recent_;
 };
 
-/// The check-phase text that replays the ledger. "" when there is nothing to replay.
+/// The part of the check that replays the ledger's choices. "" when there is nothing to replay.
 GAIA_API std::string decisionReplayNote(const std::vector<DecisionPoint>& points);
 
 /// One requirement line of the checklist file: `R3 | "quote" | test: name | status: pass`.
@@ -79,10 +84,12 @@ GAIA_API std::vector<ChecklistItem> parseChecklist(const std::string& text);
 /// item has both. `missing` = the file was not written or holds no item.
 GAIA_API std::string checklistGaps(const std::vector<ChecklistItem>& items, const std::string& path);
 
-/// Stage 1: requirements into the checklist at `checklistPath` ("" = in the reply), each tested.
-GAIA_API std::string requirementsCheckNote(const std::string& checklistPath);
+/// Stage 1: requirements into the checklist at `checklistPath` ("" = in the reply), each tested;
+/// then the choices the reasoning weighed, if any, and the rules for open choices.
+GAIA_API std::string requirementsCheckNote(const std::string& checklistPath,
+                                           const std::vector<DecisionPoint>& choices = {});
 
-/// The rules for choices the task leaves open, said with stage 1 when there is no ledger to replay.
+/// The rules for choices the task leaves open.
 GAIA_API std::string openChoiceRules();
 
 }  // namespace gaia

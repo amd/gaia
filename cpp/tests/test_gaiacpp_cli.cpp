@@ -1026,6 +1026,18 @@ TEST_F(GaiacppCli, AHeadlessAnswerAfterWorkIsCheckedOnceUnlessTurnedOff) {
     EXPECT_EQ(calls("", {}), std::make_pair(3, std::string("checked: all done")));
     EXPECT_EQ(calls(" --no-final-check", {}), std::make_pair(2, std::string("all done")));
     EXPECT_EQ(calls("", {{"GAIA_FINAL_CHECK", "0"}}), std::make_pair(2, std::string("all done")));
+    // One setting for it: --check off|basic|full, env GAIA_CHECK; the flag wins over the env.
+    EXPECT_EQ(calls(" --check off", {}), std::make_pair(2, std::string("all done")));
+    EXPECT_EQ(calls("", {{"GAIA_CHECK", "off"}}), std::make_pair(2, std::string("all done")));
+    EXPECT_EQ(calls(" --check basic", {}), std::make_pair(3, std::string("checked: all done")));
+    EXPECT_EQ(calls(" --check basic", {{"GAIA_CHECK", "off"}}), std::make_pair(3, std::string("checked: all done")));
     EXPECT_EQ(calls("", {}, "file_read", R"({"path":"note.txt"})"), std::make_pair(2, std::string("all done")))
         << "a question answered by reading gets no check";
+    bench::MockLlmServer mock;
+    for (const char* bad : {" --check sometimes", " --check"}) {
+        const gaia::ProcessResult r = run(mock, "", bad);
+        EXPECT_EQ(r.exitCode, 2) << bad << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("--check"), std::string::npos) << r.stderr_output;
+    }
+    EXPECT_EQ(mock.requestCount(), 0);
 }

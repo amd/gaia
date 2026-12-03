@@ -2548,43 +2548,18 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             ASSERT_EQ(bodies.size(), 3u);
             const std::string ask = lastUserText(bodies[2]);
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("whole existing test suite"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("output file the task names exists"), std::string::npos) << ask;
-            // DeepSWE pest: the model tested the two packages it changed and broke a third.
-            EXPECT_NE(ask.find("every package of a workspace"), std::string::npos) << ask;
-            // DeepSWE near misses: exact formats and structures, combined features, concurrent use.
-            EXPECT_NE(ask.find("one assertion for each exact format"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("features it lists used together"), std::string::npos) << ask;
-            // koota on fixed11: its own AND test expected what its code returned, not what the task said.
+            EXPECT_NE(ask.find("whole existing test suite, every package of it"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("output file the task names is where it says"), std::string::npos) << ask;
             EXPECT_NE(ask.find("never copied from what it returns"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("every example the task gives as a test exactly as given"), std::string::npos) << ask;
-            // DeepSWE kombu: the new mode tested well, the new API on a plain queue (mode off) never.
-            EXPECT_NE(ask.find("also in its default case"), std::string::npos) << ask;
-            // DeepSWE pwntools: both ends opening channels at once, a drained window, closing under a
-            // reader; its own tests ran one side at a time.
-            EXPECT_NE(ask.find("both ends running at once in threads"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("close one side while the other is still busy"), std::string::npos) << ask;
-            // pwntools on fixed11: 64 KB and 256 KB payloads came back corrupted; its checks sent small ones.
-            EXPECT_NE(ask.find("compare the received bytes exactly"), std::string::npos) << ask;
-            // etree: each run missed a different one of the task's named conflict types.
-            EXPECT_NE(ask.find("one test for each case, type or value it names"), std::string::npos) << ask;
-            // dna-insert: the task's own measuring command, on the final result, against each limit.
-            EXPECT_NE(ask.find("run exactly that on the final"), std::string::npos) << ask;
-            // dna-insert on fixed12: its check measured the 18 nt it designed, not what the written
-            // primer matches; adaptive-rejection-sampler: the grader's run timed out at 15 s.
-            EXPECT_NE(ask.find("from the final output files themselves"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("within a few seconds"), std::string::npos) << ask;
-            // Review: speed is never bought by doing less of the work, and a part is found again by
-            // the task's own definition, not an ad-hoc matcher.
+            EXPECT_NE(ask.find("each example the task gives, exactly as given"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("the default case"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("the error paths"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("the features it lists used together"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("both running at once"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("run exactly that on the final output"), std::string::npos) << ask;
             EXPECT_NE(ask.find("never by doing less of the work"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("meet any time limit it states"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("by the task's own definition, command or tool"), std::string::npos) << ask;
-            // etree: the agent's test file leaned on a helper in another it wrote, which the hidden
-            // tests replaced; and the last build must be of what is left.
-            EXPECT_NE(ask.find("remove them unless the task asks"), std::string::npos) << ask;
             EXPECT_NE(ask.find("exactly what you leave"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("time the commands"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("don't explain a failing check away"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("don't explain it away"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
                 << "a reply of only \"it checks out\" would replace the answer: " << ask;
         } else {
@@ -2907,7 +2882,7 @@ TEST(AgentHeadlessChecks, APartialTestRunIsSentBackOnceBeforeTheCheck) {
     ASSERT_EQ(bodies.size(), 4u);
     EXPECT_NE(lastUserText(bodies[2]).find("[Check before finishing] run `cargo test --workspace`"), std::string::npos)
         << lastUserText(bodies[2]);
-    EXPECT_NE(lastUserText(bodies[3]).find("[Check before finishing] Nobody can check"), std::string::npos)
+    EXPECT_NE(lastUserText(bodies[3]).find("[Check before finishing] Nobody checks"), std::string::npos)
         << "then the general check, once: " << lastUserText(bodies[3]);
     EXPECT_EQ(agent.asked, 1);
 }
@@ -2973,7 +2948,7 @@ std::string tempChecklist(const std::string& name, const std::string& text) {
 
 // In DeepSWE v1.1, 12 of 19 failures weighed the passing reading in their own reasoning and dropped
 // it (etree: "<add sel> could point at the parent"). The reasoning is read as it streams, and the
-// choices are replayed once, after the requirements check.
+// choices are replayed once, with the requirements check.
 TEST(AgentHeadlessChecks, TheChoicesItsReasoningWeighedAreReplayedAtTheCheck) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
@@ -2983,7 +2958,6 @@ TEST(AgentHeadlessChecks, TheChoicesItsReasoningWeighedAreReplayedAtTheCheck) {
                            .dump() +
                        "\n\n" + sseToolCall("c1", "add", R"({"a":1})"));
     mock.pushSseStream(sse({delta({{"content", "Done."}}, "stop")}));
-    mock.pushSseStream(sse({delta({{"content", "Checked."}}, "stop")}));
     mock.pushSseStream(sse({delta({{"content", "Settled: the parent, per RFC 5261."}}, "stop")}));
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
@@ -2993,15 +2967,12 @@ TEST(AgentHeadlessChecks, TheChoicesItsReasoningWeighedAreReplayedAtTheCheck) {
     const json r = agent.processQuery("implement XML patch");
     EXPECT_EQ(r["result"], "Settled: the parent, per RFC 5261.") << r.dump();
     const auto bodies = mock.receivedBodies();
-    ASSERT_EQ(bodies.size(), 4u);
+    ASSERT_EQ(bodies.size(), 3u) << "one send-back, not one per stage";
     const std::string first = lastUserText(bodies[2]);
-    EXPECT_EQ(first.rfind("[Check before finishing] Nobody can check", 0), 0u) << first;
-    EXPECT_EQ(first.find("Where the task leaves a choice open"), std::string::npos)
-        << "with choices to replay, the rules come with the replay";
-    const std::string replay = lastUserText(bodies[3]);
-    EXPECT_EQ(replay.rfind("[Check before finishing: open choices]", 0), 0u) << replay;
-    EXPECT_NE(replay.find("Alternatively, the selector could point at the parent element"), std::string::npos) << replay;
-    EXPECT_NE(replay.find("- step "), std::string::npos) << replay;
+    EXPECT_EQ(first.rfind("[Check before finishing] Nobody checks", 0), 0u) << first;
+    EXPECT_NE(first.find("Alternatively, the selector could point at the parent element"), std::string::npos) << first;
+    EXPECT_NE(first.find("- step "), std::string::npos) << first;
+    EXPECT_NE(first.find("Where the task leaves a choice open"), std::string::npos) << first;
     ASSERT_FALSE(agent.decisionLedger().points().empty());
 }
 
@@ -3083,6 +3054,32 @@ TEST(AgentHeadlessChecks, TheFreshCheckIsTheLastStageAndRunsOnce) {
             EXPECT_TRUE(agent.freshSeconds.empty());
         }
     }
+}
+
+namespace {
+class ThrowingCheckAgent : public StagedCheckAgent {
+public:
+    using StagedCheckAgent::StagedCheckAgent;
+
+protected:
+    std::optional<std::string> freshCheckNote(int) override { throw std::runtime_error("git vanished"); }
+};
+}  // namespace
+
+// A check that throws lets the answer stand: the checks improve an answer, never lose one.
+TEST(AgentHeadlessChecks, ACheckThatThrowsLetsTheAnswerStand) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(answerReply("Checked."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.freshReview = true;
+    ThrowingCheckAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("fix it");
+    EXPECT_EQ(r["result"], "Checked.") << r.dump();
+    EXPECT_NE(r.value("status", ""), "error") << r.dump();
 }
 
 // The claim check used to only label the run incomplete (DeepSWE adaptix, clack). Now a claim the

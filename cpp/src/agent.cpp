@@ -2671,12 +2671,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Terminal-Bench dna-insert the primers broke limits the task stated.
     bool checkAsked = false;
     bool checklistChecked = false;
-    bool choicesReplayed = false;
     bool freshChecked = false;
     bool claimRetried = false;
     bool wholeSuiteAsked = false;
     std::string answerBeforeCheck;  // the answer sent back to be checked, kept in case the check runs out
-    auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
+    auto reviewStages = [&](const std::string& answer) -> std::optional<Message> {
         if (std::optional<Message> m = reviewCore(answer)) return m;
         // Room to check and still answer: a few steps, and a quarter of the time (at least a minute).
         // With less, the answer stands rather than risk a check that runs into the step or time limit.
@@ -2714,14 +2713,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         };
         // The check runs in stages, each a short message the model acts on before the next: one long
         // message made it think past its reply limit before writing anything (DeepSWE cliffy, effect).
-        // 1. Requirements into a checklist file, each tested from the task's words.
+        // 1. Requirements into a checklist file, each tested from the task's words; and the either/or
+        // choices the reasoning weighed, each settled by evidence (in DeepSWE, 12 of 19 failures had the
+        // passing reading in the model's own reasoning and dropped it).
         if (!checkAsked) {
             checkAsked = true;
             ledger_.flush();
-            std::string note = requirementsCheckNote(checklistPath());
-            // With no choices to replay, the rules for open choices come with the first stage.
-            if (ledger_.points().empty()) note += " " + openChoiceRules();
-            return sendBack(note, "check before finishing");
+            const std::vector<DecisionPoint> points = ledger_.forReplay(kReplayedChoices);
+            return sendBack(requirementsCheckNote(checklistPath(), points),
+                            "check before finishing; open choices replayed: " + std::to_string(points.size()));
         }
         // 2. Every requirement on the checklist has a test and a pass.
         if (!checklistChecked) {
@@ -2736,18 +2736,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const std::string gaps = path.empty() ? std::string() : checklistGaps(parseChecklist(text), path);
             if (!gaps.empty()) return sendBack("[Check before finishing: checklist] " + gaps, "checklist: " + gaps);
         }
-        // 3. The either/or choices the reasoning weighed, each settled by evidence. In DeepSWE, 12 of
-        // 19 failures had the passing reading in the model's own reasoning and dropped it.
-        if (!choicesReplayed) {
-            choicesReplayed = true;
-            ledger_.flush();
-            const std::vector<DecisionPoint> points = ledger_.forReplay(8);
-            const std::string note = decisionReplayNote(points);
-            if (!note.empty()) {
-                return sendBack(note, "open choices replayed: " + std::to_string(points.size()));
-            }
-        }
-        // 4. The final change checked apart from this conversation: a clean copy of it, a fresh reviewer.
+        // 3. The final change checked apart from this conversation: a clean copy of it, a fresh reviewer.
         if (!freshChecked && cfg.freshReview) {
             freshChecked = true;
             int seconds = 600;
@@ -2762,7 +2751,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 }
             }
         }
-        // 5. A claim the record doesn't show: one more turn to show it, rather than ending incomplete.
+        // 4. A claim the record doesn't show: one more turn to show it, rather than ending incomplete.
         if (!claimRetried) {
             claimRetried = true;
             const std::optional<std::string> unconfirmed = unconfirmedClaims(answer);
@@ -2778,6 +2767,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
         }
         return std::nullopt;
+    };
+    // The checks are there to improve an answer, never to lose one: one that throws lets the answer stand.
+    auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
+        try {
+            return reviewStages(answer);
+        } catch (const std::exception& e) {
+            if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"error", e.what()}});
+            return std::nullopt;
+        }
     };
     // Unattended, an answer cut off at the reply limit is asked for again, twice at most, rather than
     // taken as it stands: in DeepSWE the reply right after the check often thought to the limit (cliffy,
@@ -2804,7 +2802,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         return m;
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
-    auto withUnresolved = [&](std::string answer) {
+    auto withUnresolvedChecked = [&](std::string answer) {
         std::string notes;
         if (answerSentBack) {
             const std::optional<std::string> still = unresolvedClaims(answer);
@@ -2833,6 +2831,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // Streamed text is already on screen; otherwise the note prints with the answer.
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
         return answer + "\n\n" + notes;
+    };
+
+    auto withUnresolved = [&](const std::string& answer) {
+        try {
+            return withUnresolvedChecked(answer);
+        } catch (const std::exception& e) {
+            if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"error", e.what()}});
+            return answer;
+        }
     };
 
     // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn

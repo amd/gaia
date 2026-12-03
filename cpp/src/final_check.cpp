@@ -16,6 +16,9 @@ namespace {
 
 constexpr size_t kPointChars = 300;     // one decision point as replayed
 constexpr size_t kPendingChars = 4000;  // a "sentence" with no end is cut from the front
+// A sentence is read for choices only up to as long as one is replayed, from its end: a decision is
+// a short sentence, and the either/or pattern costs time that grows fast with length (813 ms at 4 KB).
+constexpr size_t kSentenceChars = kPointChars;
 
 std::string lowered(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -187,7 +190,21 @@ void DecisionLedger::clear() {
 }
 
 void DecisionLedger::consider(const std::string& raw) {
-    const std::string sentence = trimmed(raw);
+    // Reading the reasoning is a hint for the check, never a reason for the turn to fail.
+    try {
+        considerSentence(raw);
+    } catch (const std::exception&) {
+        recent_.clear();
+    }
+}
+
+void DecisionLedger::considerSentence(const std::string& raw) {
+    std::string sentence = trimmed(raw);
+    if (sentence.size() > kSentenceChars) {
+        size_t from = sentence.size() - kSentenceChars;
+        while (from < sentence.size() && (static_cast<unsigned char>(sentence[from]) & 0xC0) == 0x80) ++from;
+        sentence = trimmed(sentence.substr(from));
+    }
     if (sentence.empty()) return;
     const Marks m = marksOf(sentence);
     // A question settled a few sentences later is one point, and the plainest kind: the model
@@ -259,28 +276,20 @@ std::vector<DecisionPoint> DecisionLedger::forReplay(size_t maxItems) const {
 }
 
 std::string openChoiceRules() {
-    return "Where the task leaves a choice open, settle it by evidence, never by what is simpler: (a) look in "
-           "this order: a standard, namespace or format the task names (an RFC, a spec, a protocol), then how "
-           "sibling code in this repository does the same thing (where options like it live, how errors like it "
-           "behave in each mode, the markup, class names and output shape existing code produces), then docs, "
-           "examples and tests; (b) where both readings can hold at once (an extra route or alias, accepting both "
-           "forms, a looser type), implement both; (c) otherwise take the reading the evidence supports, and name "
-           "the choice in your answer. Extending existing code keeps its conventions. Never invent behaviour the "
-           "task doesn't state (an extra tie-break, a special case, a new rule): fall back to the rule the task "
-           "already gives.";
+    return "Where the task leaves a choice open, settle it by evidence, not by what is simpler: first a standard "
+           "or format the task names, then how sibling code in this repository does the same thing (extending "
+           "code keeps its conventions), then docs and tests. Where nothing decides and accepting both forms is "
+           "harmless (an alias, a looser type), accept both; never add a rule the task doesn't state (a special "
+           "case, an extra tie-break). Name each choice in your answer.";
 }
 
 std::string decisionReplayNote(const std::vector<DecisionPoint>& points) {
     if (points.empty()) return "";
-    std::string note =
-        "[Check before finishing: open choices] While working you weighed these readings of the task (step, in "
-        "your own words):\n";
+    std::string note = "While working you weighed these readings of the task (step, in your own words):\n";
     for (const auto& p : points) note += "- step " + std::to_string(p.step) + ": \"" + p.text + "\"\n";
-    note += "For each one, say in a line which reading you took and what evidence, outside your own code, "
-            "supports it; a choice made to keep the code simple, or because a test you wrote agrees, has none. " +
-            openChoiceRules() +
-            " Change the work where the evidence points the other way, test it, and run the whole suite again. "
-            "Then give your whole final answer again.";
+    note += "For each, say in a line which reading you took and the evidence for it outside your own code "
+            "(keeping the code simple, or agreeing with a test you wrote, is none), and change the work where the "
+            "evidence points the other way.";
     return note;
 }
 
@@ -340,51 +349,29 @@ std::string checklistGaps(const std::vector<ChecklistItem>& items, const std::st
            "give your whole answer again.";
 }
 
-std::string requirementsCheckNote(const std::string& checklistPath) {
+std::string requirementsCheckNote(const std::string& checklistPath, const std::vector<DecisionPoint>& choices) {
     const std::string first =
         checklistPath.empty()
             ? std::string("1) First, briefly, list the checklist")
             : "1) First, with one tool call and little reasoning, write the checklist to the file " + checklistPath +
                   " (outside the project, so it is not part of your change)";
-    return "[Check before finishing] Nobody can check this run's work after you, so check it once now, one item at "
-           "a time. " +
-           first +
-           ": one line for every requirement, limit and expected output the task states (names, formats, numbers "
-           "and ranges, files and where they go, each case, error, state or mode it names), as `R1 | \"the task's "
-           "own words\" | test: <the test or command that checks it> | status: untested`. Then take the items in "
-           "order, a few per reply: check each with a tool and set its status to pass or fail. 2) Check with tools: "
-           "run the program, any checker or test the task names, and the project's whole existing test suite: every "
-           "package of a workspace or monorepo (cargo test --workspace, not -p one package), not only the parts "
-           "you changed or tests you wrote; confirm every output file the task names exists where it says; time "
-           "the commands the task says will be run: meet any time limit it states with room to spare, and "
-           "otherwise make each finish within a few seconds (graders often allow little more), never by doing "
-           "less of the work, fewer iterations or samples, or a less exact result than the task asks for; compare "
-           "every stated limit against the actual output. Hidden tests check what the task states, so test it "
-           "from the task's words, not from your code: each expected value written from the task's wording before "
-           "you run the code, never copied from what it returns, and every example the task gives as a test "
-           "exactly as given where its wording fixes the values (an illustrative or shortened one isn't exact); "
-           "one assertion for each exact format, field name, structure and order it gives; one test for each case, "
-           "type or value it names (each kind of conflict, error, state or mode, in each situation it describes), "
-           "and say in the answer which have none; the features it lists used together, not only one at a time; "
-           "each new function, field or option also in its default case (the option off or unset, a plain setup, "
-           "empty input, a single item), not only switched on; error and early-exit paths of every promise it "
-           "makes (a resource closed, a task cancelled, cleanup done) as well as the success path; and, where it "
-           "mentions threads, concurrency, simultaneous use or two ends (a client and a server, two peers), both "
-           "ends running at once in threads: act from both sides at the same time, fill every buffer, window or "
-           "limit and drain it again, send a payload far larger than any buffer or window (hundreds of KB) while "
-           "the other side reads and compare the received bytes exactly, and close one side while the other is "
-           "still busy, repeated. Use the repository's own test helpers and idioms, which check the value and the "
-           "error together. Where the task gives an exact command, tool, flags or formula for a measurement, run "
-           "exactly that on the final result and compare each number it prints with the stated limit: a "
-           "requirement is checked only by such output. Read what you measure from the final output files "
-           "themselves, finding each part the task defines (such as the part of a sequence that matches another) "
-           "in them again, by the task's own definition, command or tool for it where it gives one, not from your "
-           "own design's variables. A failure a check reports is real until the task's own wording shows "
-           "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is missing. "
-           "Test files you added only to check your work: remove them unless the task asks for tests (hidden "
-           "tests may replace files of the same name), and any you keep must build on their own. Last, after any "
-           "commit, rename or deletion, build and run the whole suite once more on exactly what you leave. Then "
-           "give your whole final answer again, with the result itself in it, not only that it checks out.";
+    const std::string replay = decisionReplayNote(choices);
+    return "[Check before finishing] Nobody checks this run's work after you, so check it once now. " + first +
+           ": one line for each requirement, limit and output the task states, as `R1 | \"the task's own words\" | "
+           "test: <the test or command that checks it> | status: "
+           "untested`. 2) Take the items a few per reply: test each with a tool and set its status to pass or "
+           "fail. Test from the task's words, not from your code: each expected value written from the task "
+           "before you run the code, never copied from what it returns; each example the task gives, exactly as "
+           "given; each exact format and name it gives; each case it names, the default case (an option off, "
+           "empty input) and the error paths as well as the main one; the features it lists used together; and, "
+           "where it names concurrency or two ends, both running at once. Use the repository's own test helpers. "
+           "Where the task gives a command or formula for a measurement, run exactly that on the final output. A "
+           "failing check is real until the task's words show otherwise: change the work, don't explain it away. "
+           "3) Confirm each output file the task names is where it says, meet any time limit it states (never by "
+           "doing less of the work), and run the project's whole existing test suite, every package of it, not "
+           "only your own tests, on exactly what you leave.\n\n" +
+           (replay.empty() ? "" : replay + " ") + openChoiceRules() +
+           "\n\nThen give your whole final answer again, with the result itself in it.";
 }
 
 }  // namespace gaia
