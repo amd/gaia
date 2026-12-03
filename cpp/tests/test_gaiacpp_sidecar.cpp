@@ -1708,7 +1708,7 @@ std::string slurpFile(const fs::path& path) {
 
 TEST_F(GaiacppSidecar, ATurnsFileChangeIsRecordedWithTheFileBeforeAndAfter) {
     const fs::path report = work_ / "report.txt";
-    std::ofstream(report) << "first draft\n";
+    std::ofstream(report, std::ios::binary) << "first draft\n";
     mock().pushResponse(toolReply("file_write", writeArgs(report, "second draft\n")));
     mock().pushResponse(answerReply("Rewritten."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -1737,14 +1737,16 @@ TEST_F(GaiacppSidecar, ATurnsFileChangeIsRecordedWithTheFileBeforeAndAfter) {
     EXPECT_EQ(m["files"][0]["existed"], true);
     EXPECT_EQ(m["files"][0]["after_exists"], true);
     EXPECT_EQ(slurpFile(record / "blobs" / "0000.before"), "first draft\n");
-    EXPECT_EQ(slurpFile(record / "blobs" / "0000.after"), "second draft\n");
+    // The copy is the file exactly as the tool left it (Windows line endings there).
+    EXPECT_EQ(slurpFile(record / "blobs" / "0000.after"), slurpFile(report));
+    EXPECT_EQ(slurpFile(report).rfind("second draft", 0), 0u) << slurpFile(report);
     EXPECT_TRUE(m["untracked"].empty());
 }
 
 // A write the tool refuses must not leave a copy of the file in the undo folder.
 TEST_F(GaiacppSidecar, AWriteTheToolRefusesCopiesNothingForUndo) {
     const fs::path secrets = work_ / ".env";
-    std::ofstream(secrets) << "TOKEN=not-a-real-one\n";
+    std::ofstream(secrets, std::ios::binary) << "TOKEN=not-a-real-one\n";
     mock().pushResponse(toolReply("file_write", writeArgs(secrets, "TOKEN=changed\n")));
     mock().pushResponse(answerReply("I can't change that file."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -1762,7 +1764,7 @@ TEST_F(GaiacppSidecar, AWriteTheToolRefusesCopiesNothingForUndo) {
 
 TEST_F(GaiacppSidecar, ADeniedChangeAndAReadOnlyTurnLeaveNoRecord) {
     const fs::path report = work_ / "report.txt";
-    std::ofstream(report) << "first draft\n";
+    std::ofstream(report, std::ios::binary) << "first draft\n";
     mock().pushResponse(toolReply("file_write", writeArgs(report, "second draft\n")));
     mock().pushResponse(answerReply("Left as it was."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
