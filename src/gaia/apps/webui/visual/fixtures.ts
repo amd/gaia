@@ -423,6 +423,8 @@ const ROUTES: Record<string, unknown> = {
     'GET /memory/settings': { memory_enabled: true },
     // Nobody has chosen, as on a fresh install.
     'GET /harness': harness('full', {}, { auto: true, auto_reason: 'ram' }),
+    // No update since the last start, so no What's new list.
+    'GET /whats-new': { due: false, version: '0.28.0', highlights: null },
     'GET /memory/embedder': {
         device: 'gpu', chosen: false, default_device: 'gpu',
         options: [

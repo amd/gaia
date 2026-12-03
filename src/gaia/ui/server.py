@@ -107,6 +107,7 @@ from .routers import spending as spending_router_mod
 from .routers import system as system_router_mod
 from .routers import tunnel as tunnel_router_mod
 from .routers import usage as usage_router_mod
+from .routers import whats_new as whats_new_router_mod
 from .security import (
     TUNNEL_COOKIE_NAME,
     ApiTokenMiddleware,
@@ -942,6 +943,7 @@ def create_app(
     app.include_router(setup_router_mod.router)
     app.include_router(gpu_memory_router_mod.router)
     app.include_router(harness_router_mod.router)
+    app.include_router(whats_new_router_mod.router)
     app.include_router(resources_router_mod.router)
     app.include_router(lemonade_router_mod.router)
     app.include_router(logs_router_mod.router)

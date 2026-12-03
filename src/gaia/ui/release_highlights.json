@@ -1,0 +1,13 @@
+{
+  "version": "0.27.2",
+  "url": "https://amd-gaia.ai/docs/releases/v0.27.2",
+  "new": [
+    "Scripts can see which tools a gaia -p run skipped"
+  ],
+  "fixed": [
+    "gaia init --lemonade-url leaves your own Lemonade alone on an NPU PC",
+    "gaia init reports the context window a model actually loaded at",
+    "First-run setup no longer reads 100% while the GAIA assistant is still downloading"
+  ],
+  "more": 3
+}
