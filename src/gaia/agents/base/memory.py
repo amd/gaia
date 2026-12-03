@@ -669,6 +669,21 @@ _REFUSED_SECRET = (
     "This was not saved to memory: GAIA does not keep passwords or other secrets."
 )
 _NOTHING_SAVED = "Nothing was saved to memory."
+#: The one request that asks the model to write the save it skipped.
+SAVE_REQUIRED_PROMPT = (
+    "The user asked you to keep something in memory and it was not saved. Call "
+    "remember once for each separate thing they asked you to keep, in a full "
+    "sentence of their own words. Keep nothing they asked you to leave out."
+)
+SAVE_REQUIRED_MAX_TOKENS = 2048
+SAVE_REQUIRED_MAX_CALLS = 30
+#: Any hint of a detail to leave out: the model-written save is then not asked for.
+_LEAVE_OUT = re.compile(
+    r"\b(?:don'?t|do\s+not|never|no\s+need\s+to|won'?t\s+need\s+to|not\s+to)\s+"
+    r"(?:\w+\s+){0,2}?(?:remember|keep|store|save|record|note|memori[sz]e)\b"
+    r"|\bforget\w*|\bnever\s*mind\b|\bscratch\s+that\b|\bprivate\b",
+    re.IGNORECASE,
+)
 _DECLINED_SAVE = "This was not saved to memory: you asked to leave it out."
 #: What remember returns for a detail the user declined. Opens with "Not
 #: stored": the model repeats a tool result's first words to the user.
@@ -1752,6 +1767,16 @@ def reconcile_memories(
 #: never pulled into a *running* Lemonade, a pulled model Lemonade cannot
 #: load, and Lemonade not running at all each have a different fix.
 MEMORY_UNAVAILABLE_DISABLED_BY_ENV = "disabled_by_env"
+MEMORY_UNAVAILABLE_TURNED_OFF = "turned_off"
+
+
+def _memory_feature_on() -> bool:
+    """Whether Settings › Features (``harness_mode``/``harness_parts``) runs memory."""
+    from gaia import harness_modes
+
+    return harness_modes.current().on("memory")
+
+
 MEMORY_UNAVAILABLE_MODEL_NOT_PULLED = "model_not_pulled"
 MEMORY_UNAVAILABLE_MODEL_LOAD_FAILED = "model_load_failed"
 MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE = "service_unreachable"
@@ -1870,12 +1895,15 @@ class MemoryMixin(ProceduralMemoryMixin):
         self._memory_unavailable_warning_reported = False
 
         if os.environ.get("GAIA_MEMORY_DISABLED") == "1":
-            logger.info(
-                "[MemoryMixin] memory disabled via GAIA_MEMORY_DISABLED=1; "
-                "skipping init"
-            )
+            off_reason = MEMORY_UNAVAILABLE_DISABLED_BY_ENV
+        elif not _memory_feature_on():
+            off_reason = MEMORY_UNAVAILABLE_TURNED_OFF
+        else:
+            off_reason = None
+        if off_reason is not None:
+            logger.info("[MemoryMixin] memory off (%s); skipping init", off_reason)
             self._memory_store = None
-            self._memory_unavailable_reason = MEMORY_UNAVAILABLE_DISABLED_BY_ENV
+            self._memory_unavailable_reason = off_reason
             self._memory_context = context
             self._auto_extract_enabled = False
             self._incognito = True
@@ -2482,6 +2510,12 @@ class MemoryMixin(ProceduralMemoryMixin):
                 "GAIA_MEMORY_DISABLED=1. Unset it and restart the agent to "
                 "enable memory."
             )
+        if reason == MEMORY_UNAVAILABLE_TURNED_OFF:
+            return (
+                "Memory is turned off under Settings › Features in the Agent UI "
+                "(or /features in the terminal app). Turn it on there to use it; "
+                "new chats pick it up."
+            )
         if reason == MEMORY_UNAVAILABLE_MODEL_NOT_PULLED:
             # Startup downloads a registered embedder, so a restart is the retry.
             if find_model_requirement(model) is not None:
@@ -2737,16 +2771,6 @@ class MemoryMixin(ProceduralMemoryMixin):
             )
         else:
             logger.debug(message, *args)
-
-    def memory_write_failures(self) -> Dict[str, int]:
-        """Per-kind count of memory writes that lost data this session.
-
-        Keys are ``WRITE_FAILURE_EMBED`` (saved without a search vector),
-        ``WRITE_FAILURE_INDEX`` (vector not in the search index) and
-        ``WRITE_FAILURE_STORE`` (not saved).
-        """
-        with _WRITE_FAILURE_LOCK:
-            return dict(getattr(self, "_memory_write_failures", None) or {})
 
     def _embed_and_index(
         self, knowledge_id: str, text: str, what: str, *, replace: bool = False
@@ -5324,10 +5348,49 @@ class MemoryMixin(ProceduralMemoryMixin):
         called = {r.get("tool") for r in getattr(self, "_turn_tool_executions", [])}
         if not self._unsaved_memory_request(called):
             return calls
-        fact = fact_to_keep(getattr(self, "_original_user_input", None) or "")
+        request = getattr(self, "_original_user_input", None) or ""
+        fact = fact_to_keep(request)
         if fact:
             calls.append(("remember", {"fact": fact}))
+        else:
+            calls.extend(self._saves_written_by_model(request))
         return calls
+
+    def _saves_written_by_model(self, request: str) -> List[Tuple[str, Dict[str, Any]]]:
+        """The remember calls the model writes when offered nothing else.
+
+        Small models skip remember beside a long tool list, yet write a right
+        call when it is the only tool and a call is required.
+        """
+        uses_native = getattr(self, "_uses_native_tool_calls", None)
+        if not request or uses_native is None or not uses_native():
+            return []
+        if _LEAVE_OUT.search(_straight_apostrophes(request)):
+            return []
+        schemas = self._build_openai_tool_schemas(filter_to=["remember"])
+        if not schemas:
+            return []
+        reply = self.chat.send_messages(
+            messages=[{"role": "user", "content": request}],
+            system_prompt=SAVE_REQUIRED_PROMPT,
+            tools=schemas,
+            tool_choice="required",
+            max_tokens=SAVE_REQUIRED_MAX_TOKENS,
+        )
+        parsed = self._parse_llm_response(strip_reasoning(reply.text or ""))
+        calls = parsed.get("tool_calls") or (
+            [{"name": parsed["tool"], "tool_args": parsed.get("tool_args")}]
+            if parsed.get("tool")
+            else []
+        )
+        saves = []
+        for call in calls:
+            args = call.get("tool_args")
+            if call.get("name") != "remember" or not isinstance(args, dict):
+                continue
+            if str(args.get("fact") or "").strip():
+                saves.append(("remember", args))
+        return saves[:SAVE_REQUIRED_MAX_CALLS]
 
     def answer_repair_prompt(self, problems):
         prompt = super().answer_repair_prompt(problems)

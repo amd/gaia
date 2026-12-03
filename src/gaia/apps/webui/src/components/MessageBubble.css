@@ -218,6 +218,10 @@
 .msg-user .md-content {
     color: var(--text-primary);
 }
+/* Typed spaces stay, so pasted code keeps its indentation. */
+.md-indent {
+    white-space: pre;
+}
 
 /* ── Error message styling ────────────────────────────────────── */
 .msg-error {

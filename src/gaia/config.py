@@ -274,10 +274,12 @@ class GaiaConfig:
             many minutes, so its memory goes back to the system. 0 keeps it
             running until ``gaia daemon stop``. Never applies to a server
             ``LEMONADE_BASE_URL`` names.
-        llamacpp_backend: The llama.cpp backend (``vulkan``, ``rocm``, ``metal``
-            or ``cpu``) GAIA asks Lemonade for when it loads a local chat
-            model. ``None`` (set it to ``auto``) leaves the choice to Lemonade.
-            Takes effect on the next load; the embedding model keeps its own.
+        llamacpp_backend: The llama.cpp backend GAIA asks Lemonade for when it
+            loads a local chat model. Only ``TESTED_LLAMACPP_BACKENDS``
+            (``vulkan``) can be set; a value saved before a backend was
+            withdrawn still loads. ``None`` (set it to ``auto``) leaves the
+            choice to Lemonade. Takes effect on the next load; the embedding
+            model keeps its own.
         flagship_agent: which program is the GAIA agent in the Agent UI and
             the terminal UI: ``gaiapy`` (the Python agent) or ``gaiacpp`` (the
             native C++ agent, beta). ``None`` means the user has not chosen,
@@ -321,6 +323,18 @@ class GaiaConfig:
             form, and move to every tool at most once, so the first reply reads
             less and the prompt cache survives. Applies to new sessions.
             ``GAIA_DYNAMIC_TOOLS`` overrides it.
+        developer_mode: Let GAIA work on its own source: the flagship loads
+            its engineering skill and tools. Runs only on a DeepSeek model
+            served by Fireworks; see :mod:`gaia.developer_mode`.
+            ``GAIA_DEVELOPER_MODE`` overrides it.
+        developer_coder: Who does a developer-mode fix: ``gaia`` (GAIA on
+            DeepSeek) or ``claude-code`` (the Claude Code CLI).
+        feature_tier: Force one feature tier (``full`` or ``compact``) for every
+            chat model, in place of the model's own. A developer setting: small
+            models have not passed the evals for the tools ``full`` adds.
+            ``GAIA_FEATURE_TIER`` overrides it.
+        developer_coder_model: The model GAIA fixes on when it is the coder;
+            one of ``developer_mode.CODER_MODELS``. Unset, the recommended one.
         hybrid_cheap_model: Model the ``hybrid`` model id runs a turn on when
             the classifier judges it routine. ``None`` uses
             ``amd.DeepSeek-V4.1-Flash``. See :mod:`gaia.llm.hybrid`.
@@ -340,6 +354,12 @@ class GaiaConfig:
         reduced_motion: Turn off the terminal UI's animations — the shimmer on
             the live status line, a pending prompt's pulse, and the spinner.
             ``GAIA_TUI_REDUCED_MOTION=1`` does the same for one launch.
+        harness_mode: Which parts of the agent run: ``light``, ``balanced`` or
+            ``full``. ``None`` is automatic: chosen from this PC's RAM and chat
+            model. See :mod:`gaia.harness_modes`. The
+            Agent UI and the TUI share it.
+        harness_parts: Parts switched away from that mode's value (part ->
+            on/off). Empty runs the mode as shipped.
     """
 
     profile: str = "chat"
@@ -369,6 +389,10 @@ class GaiaConfig:
     read_aloud_speed: int = 100
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
+    developer_mode: bool = False
+    developer_coder: str = "gaia"
+    developer_coder_model: Optional[str] = None
+    feature_tier: Optional[str] = None
     flagship_agent: Optional[str] = None
     hybrid_cheap_model: Optional[str] = None
     hybrid_strong_model: Optional[str] = None
@@ -378,6 +402,13 @@ class GaiaConfig:
     run_mode: Optional[str] = None
     run_profiles: Dict[str, Dict[str, str]] = field(default_factory=dict)
     reduced_motion: bool = False
+    harness_mode: Optional[str] = None
+    harness_parts: Dict[str, bool] = field(default_factory=dict)
+    #: The user has been told once that GAIA picked a mode below Full.
+    features_notice_seen: bool = False
+    #: The mode the last launch ran, automatic or chosen. ``None`` until the
+    #: first launch: nothing earlier ran, so there is no drop to tell about.
+    harness_last_mode: Optional[str] = None
 
     #: Field values as last read from or written to the file (not a field).
     _loaded: ClassVar[Optional[dict]] = None
@@ -533,7 +564,8 @@ class GaiaConfig:
         if word not in cls.LLAMACPP_BACKEND_CHOICES:
             raise GaiaConfigError(
                 f"{where}: 'llamacpp_backend' must be one of "
-                f"{', '.join(cls.LLAMACPP_BACKEND_CHOICES)}, but it is {value!r}. "
+                f"{', '.join((*cls.TESTED_LLAMACPP_BACKENDS, 'auto'))}, "
+                f"but it is {value!r}. "
                 "Run `gaia config set llamacpp_backend auto` to let Lemonade choose."
             )
         return word
@@ -829,6 +861,10 @@ class GaiaConfig:
             from gaia.llm.custom_models import validate_entries
 
             validate_entries(data["custom_models"], config_file)
+        if "cloud_providers" in data:
+            from gaia.llm.cloud_providers import validate_entries as check_providers
+
+            check_providers(data["cloud_providers"], config_file)
         kwargs = {k: v for k, v in data.items() if k in known}
         if "llamacpp_backend" in kwargs:
             kwargs["llamacpp_backend"] = cls._check_llamacpp_backend(
@@ -864,7 +900,28 @@ class GaiaConfig:
                 f"GAIA config at {config_file}",
                 "Fix or delete that key in the file, then retry.",
             )
+        if "harness_mode" in kwargs or "harness_parts" in kwargs:
+            kwargs.update(
+                cls._check_harness(
+                    kwargs.get("harness_mode"),
+                    kwargs.get("harness_parts", {}),
+                    f"GAIA config at {config_file}",
+                )
+            )
         return cls(**kwargs)._snapshot()
+
+    @staticmethod
+    def _check_harness(mode: Any, parts: Any, where: str) -> dict:
+        """Valid ``harness_mode`` and ``harness_parts`` values, or a GaiaConfigError."""
+        from gaia import harness_modes
+
+        try:
+            return {
+                "harness_mode": harness_modes.validate_mode(mode),
+                "harness_parts": harness_modes.validate_parts(parts),
+            }
+        except ValueError as e:
+            raise GaiaConfigError(f"{where}: {e}") from e
 
     def _snapshot(self) -> "GaiaConfig":
         """Record the values as read, so :meth:`save` writes only what changed."""
@@ -993,6 +1050,28 @@ class GaiaConfig:
             )
         return getattr(self, key)
 
+    @staticmethod
+    def _check_developer_choice(key: str, value: Any) -> Optional[str]:
+        """A developer setting's value, or a GaiaConfigError naming the choices.
+
+        An empty value clears ``feature_tier`` and ``developer_coder_model``.
+        """
+        from gaia import developer_mode
+        from gaia.agents.base.model_features import TIERS
+
+        choices = {
+            "feature_tier": sorted(TIERS),
+            "developer_coder": list(developer_mode.CODERS),
+            "developer_coder_model": list(developer_mode.CODER_MODELS),
+        }[key]
+        if value in (None, "") and key != "developer_coder":
+            return None
+        if value not in choices:
+            raise GaiaConfigError(
+                f"gaia config: {key} must be one of {', '.join(choices)}; got {value!r}."
+            )
+        return str(value)
+
     def set(self, key: str, value: str) -> None:
         """Set a config field, raising on an unknown key or an unusable value."""
         if key not in self.field_names():
@@ -1020,6 +1099,9 @@ class GaiaConfig:
                 self._check_flagship_agent(value, "gaia config", setting=True),
             )
             return
+        if key in ("feature_tier", "developer_coder", "developer_coder_model"):
+            setattr(self, key, self._check_developer_choice(key, value))
+            return
         if key == "embedding_device":
             setattr(
                 self,
@@ -1030,6 +1112,23 @@ class GaiaConfig:
         if key in ("run_mode", "run_profiles"):
             self._check_run_modes({key: value}, "gaia config")
             setattr(self, key, value)
+            return
+        if key == "harness_mode":
+            mode = None if value in (None, "", "auto", "default") else value
+            setattr(self, key, self._check_harness(mode, {}, "gaia config")[key])
+            return
+        if key == "harness_parts":
+            raw = value
+            if isinstance(value, str):
+                try:
+                    raw = json.loads(value) if value.strip() else {}
+                except json.JSONDecodeError as e:
+                    raise GaiaConfigError(
+                        "gaia config: harness_parts takes JSON, for example "
+                        "'{\"web\": false}'. Or choose parts in the Agent UI "
+                        "under Settings › Features, or with /features in the TUI."
+                    ) from e
+            setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
             return
         if key == "context_sizes":
             raise GaiaConfigError(

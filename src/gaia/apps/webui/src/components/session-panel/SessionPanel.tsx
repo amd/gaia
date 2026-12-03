@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useRef } from 'react';
-import { AlertTriangle, PanelRightClose, PanelRightOpen, X } from 'lucide-react';
+import { AlertTriangle, PanelRight, X } from 'lucide-react';
 import { useSessionPanelStore, clampWidth, isFreshFocus, PANEL_DEFAULT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from '../../stores/sessionPanelStore';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
@@ -153,7 +153,7 @@ export function SessionPanel({ sessionId, messages, busy, usage, onUsage, onJump
                         aria-label={t('sp.close')}
                         title={t('sp.closeShort')}
                     >
-                        {overlay ? <X size={14} /> : <PanelRightClose size={14} />}
+                        {overlay ? <X size={14} /> : <PanelRight size={14} />}
                     </button>
                 </header>
                 <PanelBody
@@ -191,7 +191,7 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
                 <DocumentsSection documents={focus.documents} messages={messages} />
                 {focus.showAnswer && (
                     <PanelSection id="answer" title={t('sp.section.answer')}>
-                        <ThisAnswer messages={messages} busy={busy} />
+                        <ThisAnswer messages={messages} busy={busy} sessionId={sessionId} />
                     </PanelSection>
                 )}
                 <OutputsSection sessionId={sessionId} busy={busy} onJumpToMessage={onJumpToMessage} />
@@ -233,7 +233,7 @@ export function SessionPanelToggle({ messages, busy }: { messages: Message[]; bu
                 aria-pressed={open}
                 title={label}
             >
-                {warn ? <AlertTriangle size={15} /> : open ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
+                {warn ? <AlertTriangle size={15} /> : <PanelRight size={15} />}
             </button>
         </>
     );

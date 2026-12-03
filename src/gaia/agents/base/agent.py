@@ -2695,7 +2695,7 @@ _FILE_WRITE_VERBS = r"(?:saved|stored|wrote|written|exported|created)"
 # Adverbs the model sprinkles around the verb. They carry no meaning for the
 # guard, but every slot they can occupy has to be spelled out or the claim
 # reads as unmatched ("has been successfully written" vs "has been written").
-_WRITE_ADVERBS = r"(?:(?:just|now|already|successfully)\s+)*"
+_WRITE_ADVERBS = r"(?:(?:just|now|already|successfully|also|then|additionally)\s+)*"
 _FILE_WRITE_CLAIM_PATTERNS = (
     # "I saved …", "I've written …", "I have now created …"
     re.compile(
@@ -3646,7 +3646,7 @@ def resolve_agent_provider(
     """
     if provider is None:
         return use_claude, model_id, None
-    from gaia.llm.cloud_keys import PROVIDERS as CLOUD_PROVIDERS
+    from gaia.llm.cloud_keys import known_providers
     from gaia.llm.factory import REMOVED_PROVIDER_MESSAGE
 
     name = str(provider).strip().lower()
@@ -3654,7 +3654,8 @@ def resolve_agent_provider(
         raise ValueError(REMOVED_PROVIDER_MESSAGE)
     if name == "claude":
         return True, model_id, None
-    known = ("lemonade", "claude", *CLOUD_PROVIDERS)
+    cloud = known_providers()
+    known = ("lemonade", "claude", *cloud)
     if name not in known:
         raise ValueError(
             f"Unknown provider {provider!r}. Use one of: {', '.join(known)}. "
@@ -3666,7 +3667,7 @@ def resolve_agent_provider(
             "provider='claude' (or use_claude=True alone) for the Claude API."
         )
     prefix, dot, rest = (model_id or "").partition(".")
-    names_cloud = bool(dot and rest and prefix in CLOUD_PROVIDERS)
+    names_cloud = bool(dot and rest and prefix in cloud)
     if name == "lemonade":
         if names_cloud:
             raise ValueError(
@@ -4738,7 +4739,19 @@ Do NOT wrap conversational replies in JSON.
         if tool_filter is not None and tools_block is not None:
             parts.append(tools_block)
 
+        # Changes with the filter, so it follows everything that does not.
+        if tool_filter is not None:
+            parts.append(self._unlisted_tools_menu())
+
         return "\n\n".join(p for p in parts if p)
+
+    def _unlisted_tools_menu(self) -> str:
+        """Text naming tools a filtered list leaves out, for the prompt's end.
+
+        Default: none. It must depend only on the active filter and the
+        registry, so an unchanged list renders the same bytes.
+        """
+        return ""
 
     # ── per-turn performance recording (dev mode, opt-in) ──────────────────
 
@@ -7094,16 +7107,6 @@ Do NOT wrap conversational replies in JSON.
         legacy = type(self).__name__
         return (current,) if legacy == current else (current, legacy)
 
-    def _effective_skill_body(self, skill) -> str:
-        """This agent's view of *skill* with its approved learned changes applied.
-
-        Thin wrapper over :func:`effective_skill_body` so subclasses can
-        override resolution. The render path calls the module-level function
-        directly, so an agent that composes ``get_skills_system_prompt`` without
-        this method still renders its authored skills.
-        """
-        return effective_skill_body(self, skill)
-
     @property
     def overlaid_skills(self) -> Dict[str, List[str]]:
         """Loaded skills currently running with an overlay -> applied delta ids.
@@ -7290,6 +7293,8 @@ Do NOT wrap conversational replies in JSON.
             provider.tool_call_draft = self._report_tool_call_draft
         if provider is not None and hasattr(provider, "reasoning_progress"):
             provider.reasoning_progress = self._report_reasoning_progress
+        if provider is not None and hasattr(provider, "writing_speed"):
+            provider.writing_speed = self._report_writing_speed
         backend = getattr(provider, "_backend", None)
         if backend is not None and hasattr(backend, "model_load_listener"):
             backend.model_load_listener = self._model_load_listener(
@@ -7388,6 +7393,9 @@ Do NOT wrap conversational replies in JSON.
         self.console.report_phase(
             "reasoning", reasoning_progress_message(words), words=words
         )
+
+    def _report_writing_speed(self, tokens: int, seconds: float) -> None:
+        self.console.report_speed(tokens, round(seconds * 1000))
 
     def _tool_call_retry_prompt(self, reason: Exception) -> str:
         """Build the recovery turn sent after a tool-call parse failure.
@@ -12634,7 +12642,8 @@ Do NOT wrap conversational replies in JSON.
         did not fix. The loop then makes each call itself, through the same
         approval gates as any call, once per turn, and has the model answer from
         the result. A call goes here only when its arguments come straight from
-        the request ("remember X", "add the skill at <path>"). Empty by default.
+        the request ("remember X", "add the skill at <path>") or the model wrote
+        them in a request that offered only that tool. Empty by default.
         """
         return []
 
@@ -13791,11 +13800,11 @@ Do NOT wrap conversational replies in JSON.
         self.close()
 
     def _expand_skill_command(self, user_input: Any) -> Any:
-        """Run ``/<skill-name> request`` on that skill, as Claude Code does.
+        """Run the skill a message names as ``/<skill-name>``, as Claude Code does.
 
-        A message that does not start with an installed skill's name is
-        returned unchanged, so a path like ``/tmp`` still reads as text. Only an
-        agent with the skill library (``activate_skill``) takes commands.
+        A message that names no installed skill is returned unchanged, so a
+        path like ``/tmp`` still reads as text. Only an agent with the skill
+        library (``activate_skill``) takes commands.
         """
         activate = getattr(self, "activate_skill", None)
         if not callable(activate) or not isinstance(user_input, str):
@@ -13804,7 +13813,11 @@ Do NOT wrap conversational replies in JSON.
             MEMORY_CONTEXT_FOOTER,
             MEMORY_CONTEXT_HEADER,
         )
-        from gaia.skills.command import parse_skill_command, skill_command_message
+        from gaia.skills.command import (
+            names_a_skill,
+            parse_skill_command,
+            skill_command_message,
+        )
 
         # MemoryMixin puts its per-turn block before the user's text; keep it.
         memory, typed = "", user_input
@@ -13812,11 +13825,11 @@ Do NOT wrap conversational replies in JSON.
         if user_input.startswith(MEMORY_CONTEXT_HEADER) and fence in user_input:
             head, _, typed = user_input.partition(fence)
             memory = head + fence
-        command = parse_skill_command(typed)
-        if command is None:
+        if not names_a_skill(typed):
             return user_input
         # Rescanned: the user may have added the skill since this chat began.
-        if command.name not in self.skill_manager.discover(force=True):
+        command = parse_skill_command(typed, self.skill_manager.discover(force=True))
+        if command is None:
             return user_input
         # A withheld load_skill covers the typed command too, not just the model.
         if command.name not in self.loaded_skills and not _tool_permitted(

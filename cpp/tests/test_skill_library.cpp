@@ -75,6 +75,37 @@ TEST(SkillLibraryTest, BrokenSkillIsReportedNotThrown) {
     EXPECT_NE(lib.failures()[0].find("broken"), std::string::npos);
 }
 
+TEST(SkillLibraryTest, ClaudeSkillWithLongDescriptionAndLooseNameLoadsLikeFullFeatured) {
+    TempTree t;
+    const std::string longDescription(1500, 'x');
+    t.raw("claude", "My_Skill", "---\nname: My_Skill\ndescription: " + longDescription + "\n---\n\nBody.\n");
+    t.raw("claude", "no-description", "---\nname: no-description\n---\n\n# Title\n\nFirst paragraph\nof the body.\n");
+    SkillLibrary lib({t.root("claude-project", "claude", false)});
+
+    EXPECT_TRUE(lib.failures().empty()) << lib.failures()[0];
+    ASSERT_EQ(lib.skills().count("my-skill"), 1u);
+    EXPECT_EQ(lib.skills().at("my-skill").description, longDescription);
+    EXPECT_EQ(lib.skills().at("no-description").description, "First paragraph of the body.");
+    EXPECT_EQ(lib.loadFull("my-skill").body, "Body.");
+}
+
+TEST(SkillLibraryTest, GaiaOwnedRootStillRefusesALongDescription) {
+    TempTree t;
+    t.skill("user", "wordy", std::string(1500, 'x'), "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    EXPECT_EQ(lib.skills().count("wordy"), 0u);
+    ASSERT_EQ(lib.failures().size(), 1u);
+}
+
+TEST(SkillLibraryTest, FailureNamesTheSkillFolderNotTheFile) {
+    TempTree t;
+    t.raw("claude", "broken-skill", "no frontmatter here\n");
+    SkillLibrary lib({t.root("claude-project", "claude", false)});
+    ASSERT_EQ(lib.failures().size(), 1u);
+    const std::string key = lib.failures()[0].substr(0, lib.failures()[0].find(": "));
+    EXPECT_EQ(fs::path(key).filename().string(), "broken-skill");
+}
+
 TEST(SkillLibraryTest, CatalogListsOnlyListedRootsAndNoBodies) {
     TempTree t;
     t.skill("user", "data-explore", "Explore a CSV or spreadsheet.", "SECRET-BODY-TEXT");

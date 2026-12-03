@@ -20,7 +20,7 @@ export function Body({ kind, text: latest, streaming }: { kind: DocumentKind; te
     const text = streaming ? deferred : latest;
     // A page's source is never rendered here; HtmlPreview renders pages in their sandbox.
     if (kind !== 'markdown') return <pre className="dp-plain" dir="auto">{text}{streaming && <span className="cursor" />}</pre>;
-    return <RenderedContent content={text} showCursor={streaming} isStreaming={streaming} />;
+    return <RenderedContent content={text} showCursor={streaming} isStreaming={streaming} file />;
 }
 
 /** What GAIA is doing with this document right now. */

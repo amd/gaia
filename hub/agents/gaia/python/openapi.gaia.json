@@ -513,7 +513,7 @@
                 "type": "null"
               }
             ],
-            "description": "The answer: an option's 'value' (or its 'label'), or free text when the question set allow_free_text. The spec §5.1 name, shared with the email agent, the Agent UI and the TUI.",
+            "description": "The answer: an option's 'value' (or its 'label'), or free text when the question set allow_free_text. The spec §5.1 name, shared with the Agent UI and the TUI.",
             "title": "Value"
           }
         },
@@ -720,7 +720,7 @@
   "info": {
     "description": "REST surface for the GAIA flagship agent sidecar (/v1/gaia/*). Cross-implementation contract for embedders and typed clients.",
     "title": "GAIA Agent API",
-    "version": "2.32"
+    "version": "2.33"
   },
   "openapi": "3.1.0",
   "paths": {

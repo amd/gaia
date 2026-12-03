@@ -45,6 +45,27 @@ describe('plain permission wording', () => {
         const always = screen.getByRole('button', { name: 'Always allow changing files in uxa in this chat' });
         expect(always).toHaveAttribute('title', label);
     });
+
+    it('reads the line breaks of a multi-line command on the always button, not as codes', () => {
+        const command = "python3 - <<'EOF'\nprint(1)\nEOF";
+        show({
+            tool: 'run_shell_command', toolLabel: 'running a shell command', toolArgs: { command },
+            alwaysScope: `bash_execute:exact:${command}`,
+        });
+
+        const always = screen.getByRole('button', { name: /Always allow running/ });
+        expect(always.textContent).toContain("python3 - <<'EOF' \u21B5 print(1) \u21B5 EOF");
+        expect(always.textContent).not.toContain('[U+000A]');
+    });
+
+    it('still codes a hidden character inside a command on the always button', () => {
+        show({
+            tool: 'run_shell_command', toolLabel: 'running a shell command', toolArgs: { command: 'ls' },
+            alwaysScope: 'bash_execute:exact:ls\u200Bx',
+        });
+
+        expect(screen.getByRole('button', { name: /Always allow running/ }).textContent).toContain('[U+200B]');
+    });
 });
 
 describe('shortScope', () => {

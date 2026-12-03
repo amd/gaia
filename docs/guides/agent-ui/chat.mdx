@@ -30,10 +30,12 @@ Type a question, send it, and watch GAIA work through it. This page covers every
 
 `Enter` sends and `Shift+Enter` starts a new line. The rest are under [Shortcuts](/guides/agent-ui/documents#shortcuts).
 
-Type `/` at the start of the box to list your installed skills. `↑`/`↓` move,
-`Tab` or `Enter` fills in the name, and `Esc` hides the list. Add your request
-after the name and send it, and GAIA follows that skill for it:
-`/pdf turn notes.md into a report`. See [Skills](/guides/gaia#skills).
+Type `/` at the start of the box or after a space, anywhere in your message,
+to list your installed skills. `↑`/`↓` move, `Tab` or `Enter` fills in the
+name, and `Esc` hides the list. Send it, and GAIA follows that skill for the
+message: `/pdf turn notes.md into a report`, or `turn notes.md into a report
+with /pdf`. The skill that will run is shown in color, in the box and in the
+sent message; hover it to read what the skill does. See [Skills](/guides/gaia#skills).
 
 ## While GAIA works
 
@@ -97,8 +99,9 @@ ends, in the order you typed. To add a detail to the work already running, press
 **Add to this reply** on a queued message: GAIA reads it at its next step
 without starting over, though it may not answer it separately. If the reply
 ends before reading it, it goes back in the queue. If the reply can't take it,
-the message says so and waits to go out when the reply ends. Press Stop and anything still
-queued goes back into the message box.
+the message says so and waits to go out when the reply ends. Press **Stop** and
+anything still queued goes back into that chat's message box, even if you switch
+chats before the reply finishes.
 
 A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on
 from there, and **Try again** asks the question afresh.

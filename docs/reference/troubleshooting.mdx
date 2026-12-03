@@ -453,8 +453,9 @@ icon: "bug"
     ```
 
     You don't need to set a context size. GAIA picks the window for each model
-    when it loads it — 32,768 for NPU (FLM) models, 65,536 or more for GPU
-    models — so a mismatch means something else loaded the model. Run the
+    when it loads it, sized to this machine's memory (65,536 or more for GPU
+    models, up to 128K for the NPU model), so a mismatch means something else
+    loaded the model. Run the
     command again and GAIA reloads it at the right size.
   </Accordion>
 
@@ -586,8 +587,10 @@ error. To run the chat model in the cloud instead, see
     slots over one shared KV cache (`--parallel 3 --kv-unified --cache-ram 0
     --slot-prompt-similarity 0.5 --ctx-checkpoints 16`), so side work such as titles and
     memory doesn't evict the conversation, and a long chat doesn't keep growing the model
-    server's memory. Some models and llama.cpp builds can't start with those flags: Gemma 4 with
-    an MTP draft model aborts on llama.cpp b12020, for example
+    server's memory. On the Vulkan backend GAIA also keeps the model's token-embedding tables
+    in GPU memory (`--override-tensor token_embd=Vulkan0`, for chat models and the
+    embedder) instead of system RAM. Some models and llama.cpp builds can't start with
+    those flags: Gemma 4 with an MTP draft model aborts on llama.cpp b12020, for example
     ([#6221](https://github.com/amd/gaia/issues/6221)).
 
     To load a model with your own llama.cpp arguments, save them for it in Lemonade, in the

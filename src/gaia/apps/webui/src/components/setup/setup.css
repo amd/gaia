@@ -727,6 +727,7 @@
 .agent-choice-detail p { margin: 0; }
 .agent-choice-diffs { display: grid; gap: 2px; margin: 0; padding-inline-start: 18px; }
 .agent-choice-error { color: var(--danger); font-size: 13px; }
+.agent-choice-error p { margin: 0; }
 .setup-agent-download { display: grid; gap: 8px; }
 /* A gaiacpp to download: its Download button sits on the row's end, beside the radio rather than in it. */
 .agent-choice-item { position: relative; }

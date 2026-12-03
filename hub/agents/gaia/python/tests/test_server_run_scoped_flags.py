@@ -15,9 +15,12 @@ from __future__ import annotations
 import json
 import threading
 import time
+import types
 import uuid
+from unittest.mock import patch
 
 import pytest
+import requests
 
 pytest.importorskip("gaiapy")
 
@@ -26,7 +29,13 @@ from gaiapy import caller_auth  # noqa: E402
 from gaiapy import server as server_mod  # noqa: E402
 from gaiapy import session_registry as sr  # noqa: E402
 
+from gaia import print_mode  # noqa: E402
 from gaia.agents.base.agent import Agent  # noqa: E402
+from gaia.agents.base.console import (  # noqa: E402
+    cli_refusal_message,
+    cli_skipped_step_note,
+)
+from gaia.daemon import agent_query  # noqa: E402
 from gaia.print_mode import NO_SKILLS_NOTE, NO_WEB_NOTE  # noqa: E402
 
 _BASE_URL = "http://127.0.0.1:8141"
@@ -53,6 +62,10 @@ class _ToolAgent:
     wait_for_stop = False
     #: Park the turn here, deaf to the stop, like a model call in flight.
     hang = None
+    #: (tool, result, gated) calls run through a real Agent's tool path, then
+    #: :attr:`answer` is the turn's answer.
+    script = None
+    answer = "2305843009213693951"
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
@@ -100,6 +113,9 @@ class _ToolAgent:
                 "result": self._cancel_event.message or "no stop",
                 "time_limit_reached": True,
             }
+        if self.script is not None:
+            self.results = _run_script(self.console, self.script)
+            return {"answer": self.answer}
         if self.gated_call is not None:
             tool, args = self.gated_call
             self.approved = self.console.confirm_tool_execution(tool, args)
@@ -108,6 +124,37 @@ class _ToolAgent:
 
     def close(self):
         self.closed += 1
+
+
+def _run_script(console, script):
+    """Run *script* through the base Agent's real gate and success tracking."""
+
+    class _Real(Agent):
+        def _get_system_prompt(self):
+            return "test"
+
+        def _register_tools(self):
+            pass
+
+        def load_declared_skills(self, *args, **kwargs):
+            # This module sits under the flagship's manifest; a bare Agent needs none.
+            return {}
+
+    with patch("gaia.agents.base.agent.AgentSDK"):
+        real = _Real(silent_mode=True, skip_lemonade=True)
+    real.streaming = False
+    real.console = console
+    results = []
+    for tool, result, gated in script:
+        real._tools_registry[tool] = {
+            "name": tool,
+            "function": lambda _result=result, **_: _result,
+            "description": tool,
+            "parameters": {},
+            "requires_confirmation": gated,
+        }
+        results.append(real._execute_tool_timed(tool, {}))
+    return results
 
 
 @pytest.fixture
@@ -296,6 +343,206 @@ def test_an_override_never_reaches_a_session_running_alongside_it(built, monkeyp
     assert one_shot["final"]["answer"] == "approved=True"
 
 
+# --- gaia -p: an answer reached after a denied step -----------------------
+
+_OK = {"status": "success"}
+_DENIED_SHELL = ("run_shell_command", _OK, True)
+_CALC = ("calculate", _OK, False)
+_ANSWER = "2305843009213693951"
+
+
+def _cli_run(client, monkeypatch, script, **fields):
+    monkeypatch.setattr(_ToolAgent, "script", script)
+    response = _query(client, surface="cli", can_answer_questions=False, **fields)
+    assert response.status_code == 200, response.text
+    return _events(response)
+
+
+def test_a_tool_that_succeeds_after_a_denial_keeps_the_answer(built, monkeypatch):
+    client, agents = built
+    events = _cli_run(client, monkeypatch, [_DENIED_SHELL, _CALC])
+    final = events[-1]
+    assert agents[-1].results[0]["status"] == "denied"  # the gate really fired
+    assert final["type"] == "final" and not final.get("failed")
+    assert final["answer"] == (
+        f"{_ANSWER}\n\n{cli_skipped_step_note('run_shell_command')}"
+    )
+    # Denied in place: no prompt nobody can answer, and the run went on.
+    assert not any(e["type"] == "needs_confirmation" for e in events)
+
+
+def test_a_denial_with_no_tool_after_it_is_still_a_refusal(built, monkeypatch):
+    client, _ = built
+    final = _cli_run(client, monkeypatch, [_DENIED_SHELL])[-1]
+    assert final["failed"] is True
+    assert final["answer"] == cli_refusal_message("run_shell_command")
+
+
+def test_a_success_before_the_denial_is_no_recovery(built, monkeypatch):
+    client, _ = built
+    final = _cli_run(client, monkeypatch, [_CALC, _DENIED_SHELL])[-1]
+    assert final["failed"] is True
+    assert final["answer"] == cli_refusal_message("run_shell_command")
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        {"status": "error", "error": "boom"},
+        {"status": "denied"},
+        {"status": "success", "exit_code": 2},
+        {"success": False, "error": "nope"},
+        "Error: the command failed",
+    ],
+    ids=["error", "denied", "nonzero-exit", "success-false", "plain-error"],
+)
+def test_a_failed_call_after_the_denial_is_no_recovery(built, monkeypatch, after):
+    client, _ = built
+    script = [_DENIED_SHELL, ("calculate", after, False)]
+    final = _cli_run(client, monkeypatch, script)[-1]
+    assert final["failed"] is True
+    assert final["answer"] == cli_refusal_message("run_shell_command")
+
+
+def test_a_new_denial_after_a_recovery_decides(built, monkeypatch):
+    client, _ = built
+    script = [_DENIED_SHELL, _CALC, ("write_file", _OK, True)]
+    final = _cli_run(client, monkeypatch, script)[-1]
+    assert final["failed"] is True
+    assert final["answer"] == cli_refusal_message("write_file")
+
+
+def test_the_note_names_the_last_of_several_denials(built, monkeypatch):
+    client, _ = built
+    script = [("write_file", _OK, True), _DENIED_SHELL, _CALC]
+    final = _cli_run(client, monkeypatch, script)[-1]
+    assert not final.get("failed")
+    assert final["answer"].endswith(cli_skipped_step_note("run_shell_command"))
+    assert "write_file" not in final["answer"]
+
+
+def test_a_blank_answer_after_recovery_is_not_a_success(built, monkeypatch):
+    client, _ = built
+    monkeypatch.setattr(_ToolAgent, "answer", "   ")
+    terminal = _cli_run(client, monkeypatch, [_DENIED_SHELL, _CALC])[-1]
+    assert terminal["type"] == "error" or terminal.get("failed") is True
+
+
+def test_a_cli_run_with_no_denial_is_untouched(built, monkeypatch):
+    client, _ = built
+    final = _cli_run(client, monkeypatch, [_CALC])[-1]
+    assert final["answer"] == _ANSWER
+    assert not final.get("failed")
+
+
+def test_a_path_denial_then_a_recovery_names_full_access(built, monkeypatch):
+    client, _ = built
+    script = [("allow_path_access", _OK, True), _CALC]
+    final = _cli_run(client, monkeypatch, script, skip_permissions=True)[-1]
+    assert not final.get("failed")
+    assert final["answer"].endswith(cli_skipped_step_note("allow_path_access"))
+    assert "--full-access" in final["answer"]
+    assert "--dangerously-skip-permissions" not in final["answer"]
+
+
+def test_skip_permissions_runs_the_gated_call_with_no_note(built, monkeypatch):
+    client, agents = built
+    script = [_DENIED_SHELL, _CALC]
+    final = _cli_run(client, monkeypatch, script, skip_permissions=True)[-1]
+    assert agents[-1].results[0] == _OK
+    assert final["answer"] == _ANSWER
+
+
+def test_a_recovered_run_cut_by_the_time_limit_stays_incomplete(built, monkeypatch):
+    client, _ = built
+    monkeypatch.setattr(
+        _ToolAgent,
+        "process_query",
+        lambda self, query, max_steps=None: {
+            "answer": "partial",
+            "time_limit_reached": True,
+            "denied": _run_script(self.console, [_DENIED_SHELL, _CALC]),
+        },
+    )
+    response = _query(client, surface="cli", can_answer_questions=False, time_limit=60)
+    final = _final(response)
+    assert final["time_limit_reached"] is True
+    assert final["answer"] == "partial"
+    assert not final.get("failed")
+
+
+@pytest.mark.parametrize("surface", [None, "tui", "agent_ui"])
+def test_other_surfaces_still_end_a_one_shot_at_the_prompt(built, monkeypatch, surface):
+    client, _ = built
+    monkeypatch.setattr(_ToolAgent, "gated_call", _WRITE)
+    fields = {"can_answer_questions": False}
+    if surface is not None:
+        fields["surface"] = surface
+    events = _events(_query(client, **fields))
+    assert any(e["type"] == "needs_confirmation" for e in events)
+    assert events[-1]["failed"] is True
+    assert "surface that supports confirmation" in events[-1]["answer"]
+
+
+class _Streamed:
+    """A TestClient response, read the way the relay reads a requests stream."""
+
+    def __init__(self, response):
+        self.status_code = response.status_code
+        self._text = response.text
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def iter_lines(self, decode_unicode=False):
+        return iter(self._text.splitlines())
+
+
+@pytest.mark.parametrize(
+    "script, is_error",
+    [([_DENIED_SHELL, _CALC], False), ([_DENIED_SHELL], True)],
+    ids=["recovered", "refused"],
+)
+def test_gaia_p_over_the_relay_judges_a_denial_as_in_process(
+    built, monkeypatch, tmp_path, script, is_error
+):
+    client, _ = built
+    sent = []
+
+    def _post(url, json=None, **_):
+        sent.append(json)
+        return _Streamed(client.post(url[len(_BASE_URL) :], json=json))
+
+    monkeypatch.setattr(
+        agent_query.client,
+        "ensure_agent",
+        lambda agent_id: types.SimpleNamespace(base_url=_BASE_URL, token=_TOKEN),
+    )
+    monkeypatch.setattr(requests, "post", _post)
+    monkeypatch.setattr(_ToolAgent, "script", script)
+    monkeypatch.chdir(tmp_path)
+    record = print_mode._relay_turn(
+        "What is 2**61 - 1?",
+        model=None,
+        verbose=False,
+        max_steps=None,
+        skip_permissions=False,
+        full_access=False,
+        base_url=None,
+    )
+    assert (sent[0]["surface"], sent[0]["can_answer_questions"]) == ("cli", False)
+    assert record["is_error"] is is_error
+    if is_error:
+        assert record["error"] == cli_refusal_message("run_shell_command")
+    else:
+        assert record["result"] == (
+            f"{_ANSWER}\n\n{cli_skipped_step_note('run_shell_command')}"
+        )
+
+
 # --- tool restrictions ----------------------------------------------------
 
 
@@ -344,6 +591,22 @@ def test_an_unrestricted_run_offers_every_tool(built):
     assert agents[-1].offered == sorted(_TOOLS)
     assert "withheld_tools" not in final
     assert "skill_discovery" not in agents[-1].kwargs
+
+
+def test_cli_denial_verdict_attaches_all_skipped_tools_on_recovery():
+    from gaiapy import server
+
+    from gaia.agents.base.console import SilentConsole
+
+    handler = SilentConsole()
+    handler.deny_tool_execution("run_shell_command", "no", unattended=True)
+    handler.deny_tool_execution("write_file", "no", unattended=True)
+    handler.note_tool_succeeded()
+
+    final = server._cli_denial_verdict({"type": "final", "answer": "done"}, handler)
+    assert final.get("failed") is not True
+    assert final["skipped_tools"] == ["run_shell_command", "write_file"]
+    assert "'write_file'" in final["answer"]
 
 
 # --- time limit -----------------------------------------------------------

@@ -9,8 +9,8 @@ guarantee is what lets the daemon relay and the Go TUI treat every agent
 identically.
 
 The event translation itself is NOT reimplemented here — it lives in
-``gaia.ui.sse_translation.CanonicalTranslator``, shared with the email sidecar,
-so the two agents cannot drift into private dialects of the same contract.
+``gaia.ui.sse_translation.CanonicalTranslator``, so this sidecar cannot drift
+into a private dialect of the contract.
 
 Scope note: the surfaces here are ``/init`` (readiness preflight), ``/query``,
 ``/query/{run_id}/cancel``, ``/query/{run_id}/respond``,
@@ -25,8 +25,9 @@ the same way over ``/tool_decision`` — but only when there is a session to
 hold the grant AND the caller declared it can answer (``can_confirm`` in
 ``query()``). A one-shot request (no ``session_id``, or
 ``can_answer_questions: false``) still ends such a run with a refusal (the
-stateless D1 stub, same as email) rather than parking a run nobody can
-answer.
+stateless D1 stub) rather than parking a run nobody can
+answer. A ``surface: "cli"`` one-shot (``gaia -p``) instead denies the call and
+goes on, and its ``final`` is judged as an in-process ``gaia -p`` judges it.
 
 :func:`main` also owns the binary's TRANSPORT DISPATCH: ``--serve`` runs this
 HTTP surface, anything else delegates to :mod:`gaiapy.stdio`. One
@@ -84,6 +85,7 @@ from gaia.print_mode import (
     NO_SKILLS_NOTE,
     NO_WEB_NOTE,
     restrict_tools,
+    with_unattended_refusal,
 )
 from gaia.ui.sse_translation import TERMINAL_TYPES, CanonicalTranslator
 from gaia.ui.turn_insights import turn_record
@@ -122,7 +124,8 @@ AGENT_ID = "gaia"
 #: 2.32 added ``/query``'s one-shot ``time_limit``, ``disallowed_tools``,
 #: ``no_web``, ``no_skills``, ``skip_permissions`` and ``full_access`` (the
 #: ``gaia -p`` flags), and ``final.time_limit_reached`` / ``withheld_tools``.
-API_VERSION = "2.32"
+#: 2.33 added the non-terminal ``speed`` event: how fast a local model writes.
+API_VERSION = "2.33"
 
 #: ``/query`` fields that apply to one run only, so a request with a
 #: ``session_id`` may not carry them: they must never outlive that run.
@@ -530,7 +533,7 @@ class QueryRespondRequest(_Strict):
         description=(
             "The answer: an option's 'value' (or its 'label'), or free text "
             "when the question set allow_free_text. The spec §5.1 name, shared "
-            "with the email agent, the Agent UI and the TUI."
+            "with the Agent UI and the TUI."
         ),
     )
     response: Optional[str] = Field(
@@ -1305,6 +1308,9 @@ def _declare_who_answers(handler: Any, session: Any, request: "QueryRequest") ->
         session is not None and request.can_answer_questions is not False
     )
     handler.nobody_answers = not handler.answers_confirmations
+    if request.surface == "cli":
+        # gaia -p: a gated call is denied and the run goes on, as in-process.
+        handler.approval_surface = "cli"
 
 
 def _apply_run_permissions(handler: Any, request: "QueryRequest") -> None:
@@ -1401,6 +1407,26 @@ async def _with_run_limits(
         if isinstance(run.result, dict) and run.result.get("time_limit_reached"):
             final = {**final, "time_limit_reached": True}
     return final
+
+
+def _cli_denial_verdict(final: Dict[str, Any], handler: Any) -> Dict[str, Any]:
+    """*final* judged as ``gaia -p`` judges a run that had a gated call denied.
+
+    Recovered (a tool succeeded after the denial): the answer stands with a
+    note naming the skipped step. Otherwise it ends on the refusal, failed.
+    """
+    if final.get("type") != "final" or final.get("failed"):
+        return final
+    status = "incomplete" if final.get("time_limit_reached") else "success"
+    judged = with_unattended_refusal(
+        {"status": status, "result": final.get("answer", "")}, handler
+    )
+    if judged["status"] == status:
+        updated = {**final, "answer": judged["result"]}
+        if judged.get("skipped_tools"):
+            updated["skipped_tools"] = list(judged["skipped_tools"])
+        return updated
+    return {**final, "failed": True, "answer": judged["result"]}
 
 
 def _apply_memory_mode(agent: Any, mode: Optional[str]) -> None:
@@ -1592,8 +1618,7 @@ async def init() -> Dict[str, Any]:
         },
         "hint": hint,
     }
-    # 503 when not ready, mirroring the email sidecar so one client code path
-    # handles both agents.
+    # 503 when not ready, so clients can poll for readiness.
     return JSONResponse(body, status_code=200 if ready else 503)
 
 
@@ -2432,6 +2457,8 @@ async def query(request: QueryRequest):
         final = await _with_run_limits(
             final, run, thread, timed=request.time_limit is not None
         )
+        if handler.approval_surface == "cli" and handler.nobody_answers:
+            final = _cli_denial_verdict(final, handler)
         if run.result is None and thread.is_alive() and run.received_turns is not None:
             # Timings are sealed only when the loop returns, and only a caller
             # that sent ``turns`` is owed them: the TUI's final keeps its
@@ -2614,7 +2641,7 @@ async def cancel_query(run_id: str) -> QueryCancelResponse:
 
 
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 8141  # 8131 is the email sidecar; never 4001.
+DEFAULT_PORT = 8141  # Never 4001.
 
 
 @router.post("/query/{run_id}/respond", response_model=QueryRespondResponse)

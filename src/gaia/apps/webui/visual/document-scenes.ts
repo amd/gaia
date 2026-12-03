@@ -22,6 +22,16 @@ export const DOCUMENT_TEXT =
     '- Rainier work party moves to Saturday if Sunday\'s rain holds.\n\n' +
     '> Bring gloves. Loppers and saws are in the shed.\n';
 
+/** A file as a model often writes it: a block of labels, then prose wrapped at 80 columns. */
+export const WRAPPED_DOCUMENT_TEXT =
+    '# Community garden brief\n\n' +
+    '**Project:** Maple Street Community Garden\n**Prepared for:** Neighborhood Association Board\n**Date:** 30 November\n\n' +
+    'The Maple Street Community Garden will convert the vacant lot at 412 Maple Street\n' +
+    '(approximately 0.4 acres) into a shared growing space for local residents. The\n' +
+    'garden will provide individual plots, a communal herb and pollinator bed, and a\n' +
+    'small tool shed.\n\n' +
+    '- Review the volunteer schedule and confirm each single shift before the crew\n  meets today.\n';
+
 export const ARABIC_DOCUMENT_TEXT =
     '# بنود العمل من اجتماع 28 أغسطس\n\n' +
     'فريق صيانة المسارات، الاجتماع الشهري. الاجتماع القادم **25 سبتمبر**.\n\n' +

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
-import type { Components } from 'react-markdown';
+import type { Components, Options as MarkdownOptions } from 'react-markdown';
 import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
@@ -12,10 +12,15 @@ import remarkMath from 'remark-math';
 import temml from 'temml';
 import 'temml/dist/Temml-Local.css';
 import remarkWindowsPaths from '../utils/remarkWindowsPaths';
-import { remarkSoftBreaks } from '../utils/remarkSoftBreaks';
+import { remarkDocumentBreaks, remarkSoftBreaks } from '../utils/remarkSoftBreaks';
+import { remarkKeepIndent } from '../utils/remarkKeepIndent';
+import { remarkSkillCommand } from '../utils/remarkSkillCommand';
+import { useInstalledSkills } from '../utils/installedSkills';
+import { namesASkill } from '../utils/skillCommand';
+import { SkillMention } from './SkillMention';
 import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
-import { AgentActivity, timelineShowsFinalGlyph } from './AgentActivity';
+import { AgentActivity, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
@@ -27,7 +32,7 @@ import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../utils/modelWait';
 import { localizeLiveStatus } from '../utils/liveStatus';
 import { eyesPhase, finalGlyph, replyMood, type EyesGlyph } from '../utils/gaiaEyes';
 import { LiveEyes, MoodEyes } from './StepGlyph';
-import type { Message, AgentStep, RenderCardData } from '../types';
+import type { Message, AgentStep, RenderCardData, SkillInfo } from '../types';
 import { TurnChanges } from './TurnChanges';
 import { DocumentCards } from './artifact-pane/DocumentCards';
 import { ranChangingTool } from '../hooks/useSessionProgram';
@@ -36,7 +41,7 @@ import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from '.
 import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, messageExcerpt, sizeLabel } from './LongContent';
 import { SentElementChips } from './browser-pane/ElementChip';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
-import type { MessageKey } from '../i18n/registry';
+import type { MessageKey, MessageRef } from '../i18n/registry';
 import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
@@ -527,6 +532,18 @@ export function splitCutOff(content: string): CutOff | null {
     return { body: text, notice: hit[1], tools: tools ? tools[1] : null };
 }
 
+/** Map comma-separated internal tool IDs from restart_recovery into localized action labels. */
+function formatCutOffTools(
+    rawTools: string,
+    say: (key: MessageKey, params?: MessageRef['params']) => string,
+): string {
+    const labels = rawTools
+        .split(',')
+        .map((name) => toolActionLabel(name, say))
+        .filter(Boolean);
+    return Array.from(new Set(labels)).join(', ');
+}
+
 /** How an assistant turn ended short of an answer, or undefined when it answered. */
 export function turnEnding(content: string, stopState: Message['stopState'], failed = false): TurnEnding | undefined {
     if (stopState) return 'stopped';
@@ -659,6 +676,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         },
         [message.content, userParts, isStreaming, cutOff, endedBy],
     );
+    // What the user typed marks the skill command it ran; an answer is left as written.
+    const namesSkill = userParts !== null && namesASkill(userParts.text);
+    const installed = useInstalledSkills(namesSkill);
+    const userSkills = namesSkill ? installed : null;
     // What GAIA's eyes settle on once the reply is done: a strong reaction's icon,
     // a question mark when it ends on a question, otherwise the brain.
     const settledMood = useMemo(
@@ -874,7 +895,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                     id={userBodyId}
                                     className={`msg-collapsible${userExpanded ? '' : ' is-collapsed'}`}
                                 >
-                                    <RenderedContent content={cleanedContent} />
+                                    <RenderedContent content={cleanedContent} skills={userSkills} keepIndent={message.role === 'user'} />
                                 </div>
                             )}
                             <ExpandToggle
@@ -895,7 +916,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             </details>
                         </>
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
-                        <RenderedContent content={cleanedContent} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} />
+                        <RenderedContent content={cleanedContent} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
                     )}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
@@ -927,7 +948,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     {cutOff && (
                         <p className="msg-cut-off" role="note">
                             {t.compose((say) => (cutOff.tools
-                                ? `${say('msg.cutOff.toolsRan', { tools: cutOff.tools })} ${say(cutOff.notice)}`
+                                ? `${say('msg.cutOff.toolsRan', { tools: formatCutOffTools(cutOff.tools, say) })} ${say(cutOff.notice)}`
                                 : say(cutOff.notice)))}
                         </p>
                     )}
@@ -1436,15 +1457,40 @@ const MARKDOWN_COMPONENTS: Components = {
     },
 };
 
+type PluggableList = NonNullable<MarkdownOptions['remarkPlugins']>;
+
+/** A user message's markdown, with the skill command that ran marked (remarkSkillCommand). */
+const USER_MARKDOWN_COMPONENTS = {
+    ...MARKDOWN_COMPONENTS,
+    'gaia-skill': ({ name, description, children }: { name: string; description: string; children?: React.ReactNode }) => (
+        <SkillMention name={name} description={description}>{children}</SkillMention>
+    ),
+} as Components;
+
 const NO_WRITTEN_FILES: readonly string[] = [];
 
 // Single dollars are money ("$5 and $10"); normalizeMathDelimiters turns real maths into `$$`.
 const REMARK_MATH: [typeof remarkMath, { singleDollarTextMath: boolean }] = [remarkMath, { singleDollarTextMath: false }];
 
-export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES }: { content: string; showCursor?: boolean; isStreaming?: boolean; writtenFiles?: readonly string[] }) {
+export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false, keepIndent = false }: {
+    content: string;
+    showCursor?: boolean;
+    isStreaming?: boolean;
+    writtenFiles?: readonly string[];
+    /** For what the user typed: marks the skill command that ran. */
+    skills?: ReadonlyMap<string, SkillInfo> | null;
+    /** The content is a Markdown file, whose hard-wrapped lines are one paragraph. */
+    file?: boolean;
+    /** The user's own text: lines keep the spaces they were typed with. */
+    keepIndent?: boolean;
+}) {
     const documents = useChatStore((s) => s.documents);
     const citations = useMemo(() => buildCitationIndex(documents), [documents]);
     const markdown = useMemo(() => normalizeMathDelimiters(content), [content]);
+    const remarkPlugins = useMemo(() => {
+        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, ...(keepIndent ? [remarkKeepIndent] : []), file ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
+        return skills ? [...base, [remarkSkillCommand, { skills }]] as PluggableList : base;
+    }, [skills, file, keepIndent]);
     if (!content && !showCursor) return null;
     if (!content && showCursor) return <span className="cursor" />;
 
@@ -1454,10 +1500,10 @@ export function RenderedContent({ content, showCursor, isStreaming = false, writ
         <WrittenFilesContext.Provider value={writtenFiles}>
         <div className="md-content">
             <ReactMarkdown
-                remarkPlugins={[remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, remarkSoftBreaks]}
+                remarkPlugins={remarkPlugins}
                 disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}
                 urlTransform={safeUrlTransform}
-                components={MARKDOWN_COMPONENTS}
+                components={skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
             >
                 {markdown}
             </ReactMarkdown>

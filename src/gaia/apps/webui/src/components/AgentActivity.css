@@ -263,6 +263,24 @@
     font-size: 13px;
     min-width: 0;
 }
+/* The verb stays whole; only the detail after it is cut, from its own end. */
+.flow-tool-label:has(.flow-tool-arg) {
+    display: flex;
+    gap: 0.3em;
+    animation: none;
+}
+.flow-tool-lead {
+    flex-shrink: 0;
+}
+.flow-tool-arg {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
 .flow-tool.active .flow-tool-label {
     color: var(--text-primary);
 }
@@ -660,6 +678,8 @@
     font-size: 12px;
     color: var(--text-primary);
     word-break: break-word;
+    white-space: pre-wrap;
+    unicode-bidi: plaintext;
     line-height: 1.6;
 }
 

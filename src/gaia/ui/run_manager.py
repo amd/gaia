@@ -37,7 +37,7 @@ import asyncio
 import json
 import logging
 from collections import deque
-from typing import Awaitable, Callable, Dict, List, Optional
+from typing import Awaitable, Callable, Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +79,8 @@ _MERGEABLE_TYPES = ("chunk", "thinking")
 
 # Events that set state for the whole turn, so a trim must never drop them.
 _TURN_STATE_TYPES = ("followup_unavailable",)
+# Events only a live viewer needs, so a re-attaching one never replays them.
+_LIVE_ONLY_TYPES = ("speed",)
 
 
 def _mergeable_type(event: Optional[dict]) -> Optional[str]:
@@ -131,6 +133,8 @@ class Run:
         self._trimmed = False
         # ``_TURN_STATE_TYPES`` frames, replayed ahead of the buffer and never trimmed.
         self._turn_state: List[str] = []
+        # Resolved confirm_ids so re-attaching clients don't replay answered prompts.
+        self._resolved_confirms: Set[str] = set()
         # Live subscriber queues. emit() fans out to each; finish() closes them.
         self.subscribers: List[asyncio.Queue] = []
         self.done = asyncio.Event()
@@ -141,11 +145,37 @@ class Run:
     # ── Producer side (called from the lifecycle task) ────────────────
     def emit(self, data: str) -> None:
         """Record an SSE event and fan it out to all live subscribers."""
-        self._record(data)
+        if not self._record(data):
+            return
         for q in self.subscribers:
             q.put_nowait(data)
 
-    def _record(self, data: str) -> None:
+    def resolve_permission(
+        self, confirm_id: Optional[str], approved: Optional[bool] = None
+    ) -> None:
+        """Drop a resolved permission prompt from replay and inform live subscribers."""
+        payload: Dict[str, object] = {"type": "permission_resolved"}
+        if confirm_id:
+            payload["confirm_id"] = str(confirm_id)
+        if approved is not None:
+            payload["approved"] = bool(approved)
+        self.emit(f"data: {json.dumps(payload)}\n\n")
+
+    def _drop_permission_request(self, confirm_id: Optional[str]) -> None:
+        kept: List[str] = []
+        for frame in self.buffer:
+            ev = _parse(frame)
+            if (
+                ev is not None
+                and ev.get("type") == "permission_request"
+                and (not confirm_id or ev.get("confirm_id") == confirm_id)
+            ):
+                self._buffer_bytes -= len(frame)
+                continue
+            kept.append(frame)
+        self.buffer = kept
+
+    def _record(self, data: str) -> bool:
         """Keep what a re-attaching client needs to rebuild the reply, and no more.
 
         Keepalives and padding are dropped, consecutive plain chunks (or
@@ -156,11 +186,28 @@ class Run:
         """
         line = data.split("\n", 1)[0]
         if not line.startswith("data: "):
-            return
+            return True
         event = _parse(line)
+        if event is not None and event.get("type") in _LIVE_ONLY_TYPES:
+            # A meter: the next reading arrives within a second, and recording
+            # it would split the answer text streaming around it.
+            return True
+        if event is not None and event.get("type") == "permission_resolved":
+            confirm_id = event.get("confirm_id")
+            key = str(confirm_id) if confirm_id else None
+            if key and key in self._resolved_confirms:
+                return False
+            if key:
+                self._resolved_confirms.add(key)
+            self._drop_permission_request(key)
+            return True
+        if event is not None and event.get("type") == "permission_request":
+            confirm_id = event.get("confirm_id")
+            if confirm_id and str(confirm_id) in self._resolved_confirms:
+                return False
         if event is not None and event.get("type") in _TURN_STATE_TYPES:
             self._turn_state.append(line + "\n\n")
-            return
+            return True
         merge_type = _mergeable_type(event)
         if merge_type:
             if merge_type != self._open_type:
@@ -180,10 +227,11 @@ class Run:
                 self._buffer_bytes -= len(self.buffer.pop())
             self._last_event = event
             if self._replace_draft(event, line + "\n\n"):
-                return
+                return True
             self._append(line + "\n\n")
         if self._buffer_bytes + self._open_chunk_bytes > MAX_REPLAY_BYTES:
             self._trim()
+        return True
 
     def _append(self, frame: str) -> None:
         self.buffer.append(frame)

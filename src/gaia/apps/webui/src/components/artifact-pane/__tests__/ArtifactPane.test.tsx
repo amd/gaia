@@ -10,6 +10,7 @@ import { DocumentCards } from '../DocumentCards';
 import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn, useArtifactStore } from '../../../stores/artifactStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { useSessionPanelStore } from '../../../stores/sessionPanelStore';
+import { stripIsolates, translate } from '../../../i18n/registry';
 import * as documents from '../../../services/artifactApi';
 import { ApiError } from '../../../services/api';
 import type { DocumentContent, DocumentEvent } from '../../../types/artifact';
@@ -36,6 +37,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
     useChatStore.setState({ currentSessionId: CHAT, isStreaming: false });
+    act(() => useChatStore.getState().setLocale('en'));
     useSessionPanelStore.getState().reload();
     useArtifactStore.getState().reload();
     read.mockResolvedValue(content());
@@ -173,6 +175,33 @@ describe('ArtifactPane', () => {
         expect((await screen.findByRole('alert')).textContent).toContain('This file is no longer on disk.');
         fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
         expect(await screen.findByRole('heading', { name: 'Plan' })).toBeTruthy();
+    });
+
+    it.each([
+        ['unreadable', 'docPane.error.unreadable'],
+        ['bad_path', 'docPane.error.badPath'],
+    ] as const)('translates the %s refusal instead of showing the server English', async (reason, key) => {
+        act(() => useChatStore.getState().setLocale('ar'));
+        read.mockRejectedValueOnce(refusal(400, reason));
+        render(<ArtifactPane />);
+        act(() => useArtifactStore.getState().show(CHAT, PLAN));
+
+        const text = stripIsolates((await screen.findByRole('alert')).textContent ?? '');
+        expect(text).toContain(stripIsolates(translate('ar', key)));
+        expect(text).not.toContain('docPane.error.other');
+    });
+
+    it('gives a failed save its own translated message', async () => {
+        save.mockRejectedValueOnce(refusal(500, 'save_failed'));
+        await openPlan();
+        vi.useFakeTimers();
+        await edit('# Plan\n\nMine.\n');
+        act(() => useChatStore.getState().setLocale('ar'));
+        await act(async () => { await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 10); });
+
+        const text = stripIsolates(screen.getByRole('alert').textContent ?? '');
+        expect(text).toContain(stripIsolates(translate('ar', 'docPane.error.saveFailed')));
+        expect(text).not.toContain('Couldn\'t open this document');
     });
 
     it('keeps the last text on screen when the file is deleted', async () => {

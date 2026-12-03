@@ -66,6 +66,8 @@ WEBUI_DIST = SRC / "gaia" / "apps" / "webui" / "dist"
 #: the daemon records its path, and other clients read the version from it.
 PACKAGE_DATA = [
     (SRC / "gaia" / "version.py", "gaia"),
+    (SRC / "gaia" / "harness_modes.json", "gaia"),
+    (SRC / "gaia" / "ui" / "release_highlights.json", "gaia/ui"),
     (SRC / "gaia" / "img", "gaia/img"),
     (SRC / "gaia" / "mcp" / "mcp.json", "gaia/mcp"),
     (SRC / "gaia" / "mcp" / "n8n.json", "gaia/mcp"),
@@ -114,14 +116,16 @@ def _load_agent_freeze():
     return module
 
 
-# One list for both builds, so a GPL module excluded from one can't ship in the
-# other. The ML stack is out too: no GAIA path runs it in-process.
+# One list for both builds, so a (L)GPL module excluded from one can't ship in
+# the other. The ML stack is out too: no GAIA path runs it in-process.
 _agent_freeze = _load_agent_freeze()
 GPL_EXCLUDES = _agent_freeze.GPL_EXCLUDES
+LGPL_EXCLUDES = _agent_freeze.LGPL_EXCLUDES
 EXCLUDES = [
     *_agent_freeze.ML_EXCLUDES,
     "mcp.cli",
     *GPL_EXCLUDES,
+    *LGPL_EXCLUDES,
     *NOT_SHIPPED,
 ]
 

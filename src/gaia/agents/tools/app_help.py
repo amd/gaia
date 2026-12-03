@@ -48,7 +48,9 @@ TUI_DOCS = "https://amd-gaia.ai/docs/guides/tui"
 SETTINGS_TABS: Dict[str, str] = {
     "general": "General",
     "setup": "Setup",
+    "mode": "Run mode",
     "model": "Agent & model",
+    "features": "Features",
     "images": "Image creation",
     "permissions": "Permissions",
     "skills": "Skills",
@@ -60,6 +62,7 @@ SETTINGS_TABS: Dict[str, str] = {
     "notifications": "Notifications",
     "voice": "Read aloud",
     "advanced": "Advanced",
+    "developer": "Developer",
     "about": "About",
 }
 
@@ -161,8 +164,19 @@ PLACES: Dict[str, Place] = {
     ),
     "settings.general": _tab("general", "shortcut", "color", "palette", "tray"),
     "settings.setup": _tab("setup", "setup again", "run setup"),
+    "settings.mode": _tab(
+        "mode",
+        "run mode",
+        "where gaia runs",
+        "switch to cloud",
+        "switch to local",
+        "local or cloud",
+    ),
     "settings.model": _tab(
         "model", "model", "context size", "gaiacpp", "agent program"
+    ),
+    "settings.features": _tab(
+        "features", "features", "light mode", "lightweight", "use less memory"
     ),
     "settings.images": _tab("images", "image creation", "image size", "picture"),
     "settings.permissions": _tab("permissions", "permission"),
@@ -187,6 +201,7 @@ PLACES: Dict[str, Place] = {
     ),
     "settings.voice": _tab("voice", "read aloud", "voice", "speak"),
     "settings.advanced": _tab("advanced", "mcp", "log", "beta", "roll back"),
+    "settings.developer": _tab("developer", "developer mode", "developer screen"),
     "settings.about": _tab("about", "version", "what's new"),
     "page.memory": Place(
         "Memory",
@@ -225,8 +240,13 @@ CONTROLS: Dict[str, Control] = {
         "Language",
         "settings.language",
         "settings.general",
-        ("language", "arabic", "right to left"),
-        ("English", "العربية (Arabic)"),
+        ("language", "arabic", "portuguese", "right to left", "spanish", "español"),
+        (
+            "English",
+            "العربية (Arabic)",
+            "Português do Brasil",
+            "Español Latino Americano",
+        ),
     ),
     "resource_usage": Control(
         "Show resource usage in chats",
@@ -400,7 +420,8 @@ def _tabs_named(text: str) -> Tuple[str, ...]:
     found = []
     for mention in _SETTINGS_MENTION.findall(text):
         for tab, label in labels:
-            if mention.startswith(label):
+            # A tab with no place yet has no button to offer.
+            if mention.startswith(label) and f"settings.{tab}" in PLACES:
                 found.append(f"settings.{tab}")
                 break
     return tuple(dict.fromkeys(found))

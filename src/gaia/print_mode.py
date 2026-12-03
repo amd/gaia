@@ -156,6 +156,8 @@ def summarize(
     }
     if result.get("time_limit_reached"):
         record["time_limit_reached"] = True
+    if result.get("skipped_tools"):
+        record["skipped_tools"] = list(result["skipped_tools"])
     if record["is_error"]:
         # The agent words its errors for the TUI; this is a terminal command.
         record["error"] = _cli(_turn_error(result))
@@ -188,7 +190,7 @@ def configure_console(console: Any, skip_permissions: bool, full_access: bool) -
     console.approval_surface = "cli"
 
 
-def _with_unattended_refusal(result: Dict[str, Any], console: Any) -> Dict[str, Any]:
+def with_unattended_refusal(result: Dict[str, Any], console: Any) -> Dict[str, Any]:
     """*result* failed at the tool nobody could approve, as the relayed run ends.
 
     A tool that succeeded after the denial means the agent worked around it:
@@ -202,7 +204,11 @@ def _with_unattended_refusal(result: Dict[str, Any], console: Any) -> Dict[str, 
     answer = str(result.get("result") or "").rstrip()
     if answer and console.recovered_from_denial():
         note = cli_skipped_step_note(denial.tool)
-        return {**result, "result": f"{answer}\n\n{note}"}
+        denied_fn = getattr(console, "denied_tools", None)
+        skipped = list(denied_fn()) if callable(denied_fn) else []
+        if not skipped:
+            skipped = [denial.tool]
+        return {**result, "result": f"{answer}\n\n{note}", "skipped_tools": skipped}
 
     refusal = cli_refusal_message(denial.tool)
     return {**result, "status": "error", "result": refusal, "error": refusal}
@@ -797,7 +803,7 @@ def _run_turn(
             # Stop MCP servers now: at interpreter exit __del__ can't start the
             # thread that stops them, and logs a traceback instead.
             agent.close()
-    result = _with_unattended_refusal(result, agent.console)
+    result = with_unattended_refusal(result, agent.console)
     record = summarize(
         result, agent.model_id or model, time.time() - started, verbose=verbose
     )
@@ -988,6 +994,9 @@ def _relay_turn(
     record = summarize(result, model, time.time() - started, verbose=verbose)
     if outcome.withheld_tools:
         record["withheld_tools"] = list(outcome.withheld_tools)
+    skipped = getattr(outcome, "skipped_tools", None)
+    if skipped:
+        record["skipped_tools"] = list(skipped)
     # Prefer the agent's own counts; a final without them keeps the conversation's.
     for src, dst in (
         ("tools_used", "num_tool_calls"),

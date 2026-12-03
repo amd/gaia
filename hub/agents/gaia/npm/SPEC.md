@@ -1,6 +1,6 @@
 # `@amd-gaia/gaia` — technical reference
 
-Version **0.3.6**. Companion to [`README.md`](./README.md), which is the
+Version **0.3.8**. Companion to [`README.md`](./README.md), which is the
 user-facing doc. This file specifies the wire and file formats the package
 depends on and the guarantees it makes.
 
@@ -32,11 +32,11 @@ of truth for what is downloaded and what it must hash to.
 ```jsonc
 {
   "schemaVersion": "3.0",
-  "agentVersion": "0.3.6",
+  "agentVersion": "0.3.8",
   "components": {
     "sidecar": {
-      "componentVersion": "0.3.6",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.6",
+      "componentVersion": "0.3.8",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.8",
       "platforms": { "<platformKey>": { /* entry */ } }
     },
     "tui": {
@@ -137,7 +137,11 @@ failure anywhere: it is a 404 on a user's first run.
 
 The `linux-x64` sidecar is built on a glibc 2.34 floor (#5545), so it needs
 glibc 2.34 or newer at run time (Ubuntu 22.04, Debian 12, RHEL 9 or later).
-On an older distro it fails at launch.
+On an older distro it fails at launch. It does not bundle ALSA (LGPL): speaker
+labelling loads the host's `libasound.so.2`, and on a host without it raises a
+`DiarizationError` naming the package to install (`libasound2`, `libasound2t64`
+on Ubuntu 24.04+, or `alsa-lib`). The transcript is still produced, and nothing
+else needs the library.
 
 `terminal-hub` publishes all six. The sidecar is a PyInstaller freeze, produced on
 the platform it targets, and there is no arm64 Linux or arm64 Windows freeze.
@@ -261,7 +265,7 @@ the header.
 | ------------------ | --------------------------------------- |
 | Default port       | `8141` (`DEFAULT_PORT` in `server.py`)  |
 | Reserved port      | `4001` — refused with a `RangeError`    |
-| Contract version   | `API_VERSION = "2.32"`                  |
+| Contract version   | `API_VERSION = "2.33"`                  |
 | Agent id / prefix  | `gaia` → `/v1/gaia/...`                 |
 
 ### 5.1 Endpoints
@@ -435,9 +439,12 @@ server the GAIA host uses (`LEMONADE_BASE_URL`). A failed model request also
 names the `host:port` it went through; on a base URL the user set, a local
 model's failure reads "the model server at `host:port`", not "Lemonade on this
 machine". Pre-2.20 binaries `422` the field and word every such error for the
-TUI. With `"cli"`, a gated tool refused on a run nobody can answer names the
-`gaia -p` flag that allows it (`--dangerously-skip-permissions`, or
-`--full-access` for a path outside the run's scope).
+TUI. With `"cli"`, a gated tool on a run nobody can answer is denied and the
+run goes on. If a tool call succeeds after the last denial, `final` keeps the
+answer and ends it with a note naming the skipped step; otherwise `final` is
+`failed: true` with a refusal. Both name the `gaia -p` flag that allows the step
+(`--dangerously-skip-permissions`, or `--full-access` for a path outside the
+run's scope).
 
 **One-shot run fields** (contract ≥ 2.32) are the `gaia -p` flags, for a
 request with no `session_id`; with one they are a `422`, so none of them can
@@ -485,6 +492,13 @@ It is the same event an in-process turn streams at turn start, so a composer's
 context meter fills during a long turn instead of staying blank until `final`.
 The counts are the shared estimate; the `final.context` copy that follows is
 measured with the loaded model's own tokenizer when it can be.
+
+While a local model writes, the stream also carries `speed` events, at most
+twice a second (contract ≥ 2.33): `{ "type": "speed", "tokens", "ms" }`, the
+tokens written after the first over the milliseconds since it. They come only
+from a model that streams one token per delta (llama.cpp's GGUF builds), never
+from a cloud model, and stop while a tool call's arguments stream. They are not
+terminal; the measured speed comes with `final.performance`.
 
 `reasoning` (contract ≥ 2.22), when `true`, streams the model's reasoning as
 `reasoning` events, `{ "type": "reasoning", "delta": "…" }`, so a client can
@@ -553,7 +567,8 @@ model is loaded — `/v1/gaia/init` answers that.
 `GET /v1/gaia/memory` returns the read-only snapshot behind the TUI's
 `/memory` view: `{ "available", "reason", "stats", "contexts", "shown",
 "total", "items" }`. `available: false` means the session has no live memory
-store (Lemonade down, embedding model not pulled, disabled via env) — `reason`
+store (Lemonade down, embedding model not pulled, disabled via env, or turned
+off under Settings › Features) — `reason`
 names why, so an outage never renders as "you have no memories". This is the
 daemon-transport counterpart of the stdio `MEMORY_DUMP_QUERY` sentinel; both
 paths call the same `build_memory_dump()` and return the identical shape.
@@ -701,12 +716,15 @@ collapses the rest to a one-line menu entry (re-activated by calling
 `GAIA_DYNAMIC_SKILLS_TAU=<float>` overrides its threshold; an embedder outage
 disables it for the session and every body renders.
 
-A query that starts with `/<skill-name>`, where the name is an installed skill,
-runs on that skill, as in Claude Code: the agent loads it exactly as
-`load_skill` would (same gates, same refusals), keeps its body in the prompt for
-the turn, and sends the model the rest of the line as the request. Host notes in
-front of the line (one `[…]` line each, then a blank line) are kept. Anything
-else, such as `/tmp/notes.txt`, is sent unchanged. A load that is refused is
+A query that names an installed skill as `/<skill-name>` runs on that skill,
+as in Claude Code: the agent loads it exactly as `load_skill` would (same gates,
+same refusals) and keeps its body in the prompt for the turn. The command is a
+whole word, in any case, at the start of the query or after any whitespace, and
+may end in sentence punctuation (`with /pdf.`). Only the first installed skill
+named runs. A command that starts the query is cut from it, and the rest is the
+request; one later in a sentence stays in the request, which is sent whole.
+Host notes in front of the query (one `[…]` line each, then a blank line) are
+kept. Anything else, such as `/tmp/notes.txt` or a URL, is sent unchanged. A load that is refused is
 reported to the user with its fix, and the request is not attempted. This holds
 on `/v1/gaia/query`, over stdio and in `process_query`.
 
@@ -1159,13 +1177,26 @@ stdout belongs to the TUI once it is exec'd, and to machine-readable JSON for
 
 ## Developer engineering mode
 
-- **Opt-in.** The agent enables it with `--developer-mode` or `GAIA_DEVELOPER_MODE=1`
-  in the host process. `gaia engineering` and the engineering MCP server accept only
+- **Opt-in.** The agent enables it with `--developer-mode`, `GAIA_DEVELOPER_MODE=1`
+  in the host process, or `developer_mode: true` in `~/.gaia/config.json` (the
+  Developer mode switch in both apps); `GAIA_DEVELOPER_MODE=0` turns a saved
+  switch off.
+- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`
+  or `fireworks.deepseek-v4-pro-0813`. On any other model the skill and tools are
+  not loaded, and after a mid-chat model switch each tool refuses until the chat
+  is back on one of them. `gaia engineering` and the engineering MCP server accept only
   the explicit `--developer-mode` flag. It is separate from diagnostic `--dev`.
 - **Surface.** Only in that mode does the agent load the `gaia-harness-engineering`
   skill and the `share_engineering_context`, `append_engineering_context`,
-  `approve_engineering_code`, `engineering_status`, `open_engineering_app` and
-  `revoke_engineering_context` tools. Sessions without it have none of them.
+  `approve_engineering_code`, `engineering_status`, `open_engineering_app`,
+  `revoke_engineering_context`, `start_gaia_fix` and `gaia_fix_status` tools.
+- **Fixing itself.** `start_gaia_fix` asks for approval, then runs a coding agent
+  (the coder saved as `developer_coder`, GAIA on DeepSeek unless the user chose
+  the Claude Code CLI; its `coder` argument names one for a single fix) in a new
+  git worktree of the checkout
+  GAIA runs from and returns a `fix_id` at once; `gaia_fix_status` reports
+  `running`, `finished` or `failed` with the worktree, branch and files changed.
+  It needs a source checkout and applies nothing to the running GAIA. Sessions without it have none of them.
 - **Consent.** Sharing, appending and code approval each ask for a fresh approval of
   the exact content or scope shown. None of them can be remembered or auto-approved.
   Snapshots are recipient-bound and expire; revoking stops future reads.
