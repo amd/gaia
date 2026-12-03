@@ -299,6 +299,12 @@ TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
                    {"params", {{"name", "query_documents"}, {"arguments", {{"query", "units"}}}}}}
                   .dump()
            << "\n";
+        in << json{{"jsonrpc", "2.0"}, {"id", 4}, {"method", "tools/call"},
+                   {"params", {{"name", "file_write"},
+                               {"arguments", {{"path", (dir_ / "work" / "not-written.txt").string()},
+                                              {"content", "test"}}}}}}
+                  .dump()
+           << "\n";
     }
     std::string bin = GAIACPP_BIN;
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
@@ -315,7 +321,7 @@ TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
         const json j = json::parse(line, nullptr, false);
         if (j.is_object() && j.contains("id")) replies[j["id"].get<int>()] = j;
     }
-    ASSERT_EQ(replies.size(), 3u) << r.stdout_output;
+    ASSERT_EQ(replies.size(), 4u) << r.stdout_output;
     std::set<std::string> listed;
     for (const auto& t : replies[1]["result"]["tools"]) listed.insert(t["name"].get<std::string>());
     EXPECT_TRUE(listed.count("file_read")) << r.stdout_output.substr(0, 400);
@@ -330,6 +336,12 @@ TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
     EXPECT_NE(replies[3]["result"]["content"][0]["text"].get<std::string>().find("Document search is turned off"),
               std::string::npos)
         << replies[3].dump();
+    ASSERT_EQ(replies[4]["result"]["isError"], true);
+    const std::string refusal = replies[4]["result"]["content"][0]["text"].get<std::string>();
+    EXPECT_NE(refusal.find("MCP client's own file tools"), std::string::npos) << refusal;
+    EXPECT_NE(refusal.find("configured gaiacpp manually"), std::string::npos) << refusal;
+    EXPECT_EQ(refusal.find("Run gaiacpp again"), std::string::npos) << refusal;
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "not-written.txt"));
 }
 
 TEST_F(GaiacppCli, ATurnThatRanOutOfStepsWithAnAnswerIsIncompleteAndExitsOne) {
