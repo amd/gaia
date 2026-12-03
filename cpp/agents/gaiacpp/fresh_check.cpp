@@ -15,6 +15,11 @@
 
 #ifndef _WIN32
 #include <stdlib.h>
+#else
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace gaia::fresh {
@@ -101,8 +106,10 @@ void collectChanged(const fs::path& root, const fs::path& entry, fs::file_time_t
     }
 }
 
-// `src` at `dst` as a link. A symbolic link needs a privilege on Windows: there a folder is linked
-// as a junction, and a file as a hard link or else copied.
+// `src` at `dst` as a link. A symbolic link needs a privilege on Windows: there a file is linked as a
+// hard link or else copied, and a folder that can't be a symbolic link is not linked at all (the copy
+// is then not made). Never a junction: some runtimes don't see one as a link, and removing the copy
+// would go into it and delete the project's own folder.
 bool linkOne(const fs::path& src, const fs::path& dst) {
     std::error_code ec;
     fs::create_directories(dst.parent_path(), ec);
@@ -115,11 +122,7 @@ bool linkOne(const fs::path& src, const fs::path& dst) {
     }
     if (!ec) return true;
 #ifdef _WIN32
-    if (folder) {
-        return ProcessRunner::run("cmd /c mklink /J " + shellQuoted(dst.u8string()) + " " + shellQuoted(src.u8string()),
-                                  30000)
-                   .exitCode == 0;
-    }
+    if (folder) return false;
     ec.clear();
     fs::create_hard_link(src, dst, ec);
     if (!ec) return true;
@@ -183,12 +186,25 @@ std::string headCommit(const std::string& root) {
     return r.exitCode == 0 ? firstLine(r.out) : "";
 }
 
-TreeState treeState(const std::string& folder, const std::string& gitRoot, int timeoutMs) {
+TreeState treeState(const std::string& folder, const std::string& gitRoot, int timeoutMs, size_t maxFiles,
+                    int walkMs) {
     TreeState state;
     const auto started = std::chrono::steady_clock::now();
     if (!gitRoot.empty()) {
-        const GitOut status = git(gitRoot, "status --porcelain=v1 -z -uall --no-renames", kListBytes, timeoutMs);
+        const GitOut status =
+            git(gitRoot, "--no-optional-locks status --porcelain=v1 -z -uall --no-renames", kListBytes, timeoutMs);
         if (status.exitCode != 0) return state;
+        // Where HEAD, the branches and the stash point: a commit or a stash empties `status` but is a
+        // change. show-ref exits 1 in a repository with no refs yet, which is still a state.
+        const GitOut refs = git(gitRoot, "show-ref --head", kListBytes, timeoutMs);
+        if (refs.exitCode != 0 && refs.exitCode != 1) return state;
+        std::istringstream lines(refs.out);
+        for (std::string line; std::getline(lines, line);) {
+            const size_t space = line.find(' ');
+            if (space == std::string::npos) continue;
+            const std::string name = line.substr(space + 1);
+            if (name == "HEAD" || name == "refs/stash" || name.rfind("refs/heads/", 0) == 0) state.refs += line + "\n";
+        }
         const fs::path base = fs::u8path(gitRoot);
         for (const std::string& entry : splitNul(status.out)) {
             if (entry.size() < 4) continue;
@@ -200,8 +216,7 @@ TreeState treeState(const std::string& folder, const std::string& gitRoot, int t
         state.known = true;
         return state;
     }
-    // No git: every file but scratch paths, up to a bound.
-    constexpr size_t kMaxFiles = 20000;
+    // No git: every file but scratch paths, up to a bound in files and time.
     std::error_code ec;
     const fs::path base = fs::u8path(folder);
     fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), end;
@@ -213,8 +228,8 @@ TreeState treeState(const std::string& folder, const std::string& gitRoot, int t
             continue;
         }
         if (it->is_directory(ec) && !it->is_symlink(ec)) continue;
-        if (state.files.size() >= kMaxFiles ||
-            std::chrono::steady_clock::now() - started > std::chrono::milliseconds(timeoutMs)) {
+        if (state.files.size() >= maxFiles ||
+            std::chrono::steady_clock::now() - started > std::chrono::milliseconds((std::min)(timeoutMs, walkMs))) {
             return state;  // too large to stamp: not known
         }
         state.files[rel] = stampOf(it->path());
@@ -224,7 +239,46 @@ TreeState treeState(const std::string& folder, const std::string& gitRoot, int t
 }
 
 bool treeChanged(const TreeState& before, const TreeState& after) {
-    return !before.known || !after.known || before.files != after.files;
+    return !before.known || !after.known || before.files != after.files || before.refs != after.refs;
+}
+
+namespace {
+bool isLink(const fs::path& p) {
+    std::error_code ec;
+    if (fs::is_symlink(fs::symlink_status(p, ec))) return true;
+#ifdef _WIN32
+    // A junction, or any other reparse point: not always reported as a symbolic link.
+    const DWORD attrs = GetFileAttributesW(p.wstring().c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    return false;
+#endif
+}
+
+void removeTreeAt(const fs::path& p) {
+    std::error_code ec;
+    if (isLink(p)) {
+#ifdef _WIN32
+        // A folder link is removed as a folder (its target untouched), a file link as a file.
+        if (!RemoveDirectoryW(p.wstring().c_str())) DeleteFileW(p.wstring().c_str());
+#else
+        fs::remove(p, ec);
+#endif
+        return;
+    }
+    const fs::file_status st = fs::symlink_status(p, ec);
+    if (ec || !fs::exists(st)) return;
+    if (fs::is_directory(st)) {
+        std::vector<fs::path> children;
+        for (fs::directory_iterator it(p, ec), end; !ec && it != end; it.increment(ec)) children.push_back(it->path());
+        for (const fs::path& child : children) removeTreeAt(child);
+    }
+    fs::remove(p, ec);
+}
+}  // namespace
+
+void removeTree(const std::string& path) {
+    if (!path.empty()) removeTreeAt(fs::u8path(path));
 }
 
 std::vector<std::string> untouchedSince(const TreeState& before, const TreeState& after) {
@@ -339,7 +393,7 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
             return copy;
         }
     }
-    fs::remove_all(fs::u8path(dest), ec);
+    removeTree(dest);
     const ProcessResult cloned = ProcessRunner::run(
         "git clone -q --shared --no-checkout " + shellQuoted(root) + " " + shellQuoted(dest), kGitTimeoutMs);
     if (cloned.exitCode != 0) {

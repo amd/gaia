@@ -203,7 +203,7 @@ TEST(DecisionReplay, TheNoteQuotesEachChoiceAndAsksForEvidence) {
 TEST(DecisionReplay, TheOpenChoiceRulesDontContradictThemselves) {
     const std::string rules = openChoiceRules();
     EXPECT_NE(rules.find("a standard or format the task names"), std::string::npos);
-    EXPECT_NE(rules.find("how sibling code in this repository does the same thing"), std::string::npos);
+    EXPECT_NE(rules.find("how sibling code in this repository does it"), std::string::npos);
     EXPECT_NE(rules.find("accepting both forms is harmless"), std::string::npos);
     EXPECT_NE(rules.find("never add a rule the task doesn't state"), std::string::npos);
     EXPECT_EQ(rules.find("implement both"), std::string::npos);
@@ -251,15 +251,16 @@ TEST(Checklist, GapsNameEachItemWithNoPassingTest) {
 TEST(RequirementsCheck, TheChecklistComesFirstInOneToolCall) {
     const std::string withFile = requirementsCheckNote("/tmp/gaia-checklist-1.md");
     EXPECT_EQ(withFile.rfind("[Check before finishing] Check this turn's work", 0), 0u);
-    EXPECT_NE(withFile.find("with one tool call and little reasoning, write the checklist to the file "
-                            "`/tmp/gaia-checklist-1.md`"),
+    EXPECT_NE(withFile.find("With one tool call, write the checklist to `/tmp/gaia-checklist-1.md`"),
               std::string::npos)
         << withFile;
     EXPECT_NE(withFile.find("R1 | \"the task's own words\" | test:"), std::string::npos);
-    EXPECT_NE(withFile.find("a few per reply"), std::string::npos);
+    EXPECT_NE(withFile.find("A few per reply"), std::string::npos);
     const std::string noFile = requirementsCheckNote("");
     EXPECT_EQ(noFile.find("to the file"), std::string::npos) << noFile;
     EXPECT_NE(noFile.find("list the checklist"), std::string::npos) << noFile;
+    // Short enough to act on: with a checklist file and no replayed choices, about 1,050 characters.
+    EXPECT_LT(withFile.size(), 1150u) << withFile.size();
 }
 
 // One general check, not a list of past tasks: no single benchmark's details, the whole suite asked

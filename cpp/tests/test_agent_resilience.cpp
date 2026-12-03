@@ -2550,11 +2550,10 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole existing test suite, every package of it"), std::string::npos) << ask;
             EXPECT_NE(ask.find("each output the task names is where it says"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("never from what it returns"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("each example, format and name the task gives, exactly as given"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("never from what the code returns"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("each example and format exactly as given"), std::string::npos) << ask;
             EXPECT_NE(ask.find("the default case"), std::string::npos) << ask;
             EXPECT_NE(ask.find("the error paths"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("within any limit it states"), std::string::npos) << ask;
             EXPECT_NE(ask.find("exactly what you leave"), std::string::npos) << ask;
             EXPECT_NE(ask.find("don't explain it away"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
@@ -3091,7 +3090,7 @@ TEST(AgentHeadlessChecks, AChecklistFileWithOpenItemsIsSentBackOnce) {
         agent.initForTest();
         const json r = agent.processQuery("fix it");
         const auto bodies = mock.receivedBodies();
-        EXPECT_NE(lastUserText(bodies[2]).find("write the checklist to the file `" + path + "`"), std::string::npos)
+        EXPECT_NE(lastUserText(bodies[2]).find("write the checklist to `" + path + "`"), std::string::npos)
             << lastUserText(bodies[2]);
         if (complete) {
             EXPECT_EQ(r["result"], "Checked.") << r.dump();
@@ -3129,8 +3128,9 @@ TEST(AgentHeadlessChecks, TheFreshCheckIsTheLastStageAndRunsOnce) {
             ASSERT_EQ(bodies.size(), 4u);
             EXPECT_EQ(lastUserText(bodies[3]), *agent.freshNote);
             ASSERT_EQ(agent.freshSeconds.size(), 1u);
-            // Half of what is left after a quarter of the limit is kept back, at most 10 minutes.
-            EXPECT_EQ(agent.freshSeconds[0], 600);
+            // Half of what is left after a quarter of the limit is kept back, at most a third of the
+            // limit: it scales with the limit (it was a fixed 10 minutes).
+            EXPECT_EQ(agent.freshSeconds[0], 1200);
         } else {
             EXPECT_EQ(r["result"], "Checked.") << r.dump();
             EXPECT_TRUE(agent.freshSeconds.empty());
@@ -3187,7 +3187,7 @@ TEST(AgentHeadlessChecks, AClaimTheRecordDoesntShowGetsOneMoreTurn) {
         }
         ASSERT_EQ(bodies.size(), 4u);
         const std::string ask = lastUserText(bodies[3]);
-        EXPECT_EQ(ask.rfind("[Check before answering] I couldn't confirm all of this", 0), 0u) << ask;
+        EXPECT_EQ(ask.rfind("[Check before finishing] I couldn't confirm all of this", 0), 0u) << ask;
         EXPECT_NE(ask.find("Run the exact command that shows it now"), std::string::npos) << ask;
         EXPECT_NE(r.value("result", "").find("Ran them again: all pass."), std::string::npos) << r.dump();
     }

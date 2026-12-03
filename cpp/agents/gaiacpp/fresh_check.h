@@ -22,15 +22,23 @@ std::string headCommit(const std::string& root);
 
 /// The files of a working tree and a stamp for each (status, size, change time), for telling whether
 /// a turn changed anything. In a git work tree (`gitRoot` not ""): what `git status` lists, tracked
-/// changes and untracked files, paths relative to the root; files git ignores (builds, caches) don't
-/// count. Elsewhere: every file under `folder` but scratch paths. Not `known` when git or the walk
-/// took longer than `timeoutMs` or the tree is too large to stamp.
+/// changes and untracked files, paths relative to the root, and where HEAD, the branches and the stash
+/// point (a turn that commits or stashes its change changed something); files git ignores (builds,
+/// caches) don't count. Elsewhere: every file under `folder` but scratch paths, at most `maxFiles` and
+/// for at most `walkMs`. Not `known` when git took longer than `timeoutMs`, or the walk ran past its
+/// bounds.
 struct TreeState {
     bool known = false;
     std::map<std::string, std::string> files;  // relative path -> stamp
+    std::string refs;                           // in git: HEAD, branches and the stash, as `show-ref` lists them
     bool trackedChanges = false;                // in git: a tracked file differs from HEAD
 };
-TreeState treeState(const std::string& folder, const std::string& gitRoot, int timeoutMs = 30000);
+TreeState treeState(const std::string& folder, const std::string& gitRoot, int timeoutMs = 30000,
+                    size_t maxFiles = 20000, int walkMs = 2000);
+
+/// Removes `path` and what is under it without following a link: a symbolic link, or on Windows a
+/// junction, is removed itself, and what it points to is left as it was.
+void removeTree(const std::string& path);
 
 /// Whether a tree changed between two states; true when either is not known.
 bool treeChanged(const TreeState& before, const TreeState& after);

@@ -86,8 +86,7 @@ GaiaAgent::~GaiaAgent() { removeTurnCheckDir(); }
 
 void GaiaAgent::removeTurnCheckDir() {
     if (turnCheckDir_.empty()) return;
-    std::error_code ec;
-    fs::remove_all(fs::u8path(turnCheckDir_), ec);  // links are removed, never what they point to
+    fresh::removeTree(turnCheckDir_);  // links are removed, never what they point to
     turnCheckDir_.clear();
 }
 
@@ -318,6 +317,8 @@ void GaiaAgent::registerTools() {
                         return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
                                                   judged.outsidePath};
                     });
+                    // The reviewer may run programs GAIA can't see into (test runners); only the paths its
+                    // commands name are checked for it (see freshCheckNote).
                     if (why.empty() && !judged.opaque.empty() && options_.unattended && !options_.reviewer) {
                         const std::string command = args["command"].get<std::string>();
                         size_t cut = std::min<size_t>(command.size(), 80);
@@ -3891,9 +3892,15 @@ bool GaiaAgent::reviewSettled(const std::vector<CallSeen>& calls, size_t quietCa
 
 bool GaiaAgent::turnMadeChanges() const {
     // The working tree as it is against the tree as the turn began: a fact, not a reading of the
-    // commands. Not known (no snapshot, or one too large or slow to take): taken as changed.
-    if (!turnTree_.known) return true;
-    return fresh::treeChanged(turnTree_, fresh::treeState(turnFolder_, turnGitRoot_));
+    // commands. A tree too large or slow to stamp (a big folder outside git): what this turn's calls
+    // wrote, a file tool's edit or a command that changes code.
+    if (turnTree_.known) {
+        const fresh::TreeState now = fresh::treeState(turnFolder_, turnGitRoot_);
+        if (now.known) return fresh::treeChanged(turnTree_, now);
+    }
+    std::vector<CallSeen> seen;
+    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    return scanTestRuns(seen).changed;
 }
 
 std::vector<std::pair<std::string, std::string>> GaiaAgent::passingTestRuns(const std::vector<CallSeen>& calls) {
@@ -5142,10 +5149,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
     const fresh::CleanCopy copy = fresh::makeCleanCopy(root, dest, ignored);
     struct RemoveCopy {
         std::string dir;
-        ~RemoveCopy() {
-            std::error_code e;
-            if (!dir.empty()) fs::remove_all(fs::u8path(dir), e);  // links are removed, never what they point to
-        }
+        ~RemoveCopy() { fresh::removeTree(dir); }  // links are removed, never what they point to
     } removeCopy{dest};
     logStep({{"kind", "fresh_check"}, {"copy", copy.dir}, {"error", copy.error}, {"ignored_changed", ignored.size()}});
 
@@ -5218,9 +5222,11 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             ro.documents = false;
             ro.vision = false;
             ro.maxHelpers = 0;
-            // Confined in code to the copy (and what it links to in the project: dependencies and builds):
-            // its file tools refuse other paths, and its commands may not name them. Programs it runs are
-            // not otherwise checked (see the reviewer case in the shell pre-check), as for any confined agent.
+            // Its file tools refuse paths outside the copy (and what the copy links to in the project:
+            // dependencies and builds, which it can therefore write), and its commands may not name such
+            // paths. What a program it runs does is not checked: unlike another confined unattended agent,
+            // it may run programs GAIA can't see into (it must, to run tests), so a test script it writes
+            // can write anywhere this user can. A guard against mistakes, not a sandbox.
             ro.fullAccess = false;
             ro.unattended = true;
             ro.reviewer = true;

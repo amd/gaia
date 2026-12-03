@@ -40,7 +40,7 @@ std::string clipped(const std::string& text, size_t max) {
     return text.substr(0, cut) + "...";
 }
 
-// The words of a sentence, for telling near-repeats apart ("Hmm, but..." looped in csstree).
+// The words of a sentence, for telling near-repeats apart (a "Hmm, but..." that loops).
 std::set<std::string> wordsOf(const std::string& text) {
     std::set<std::string> out;
     std::string word;
@@ -109,7 +109,7 @@ Marks marksOf(const std::string& sentence) {
     // since a check read from the code ends the same way.
     static const std::regex accepting(R"((?:^|\. )(?:no|yes|ok)?\.? ?good\.?$|(?:that'?s|it'?s) (?:the same|fine)\b)");
     // A question about what the code or task should do: "Should we show the error?", "does `X`
-    // have `Y`?" (effect, answered from memory, wrongly).
+    // have `Y`?" (often answered from memory, wrongly).
     static const std::regex asking(
         R"(\b(?:should|does|do|is|are|would|will|can|must|need)\b[^?]{6,}\?\s*$)");
     // A question between two readings: "Should X live on A or on B?"
@@ -276,11 +276,10 @@ std::vector<DecisionPoint> DecisionLedger::forReplay(size_t maxItems) const {
 }
 
 std::string openChoiceRules() {
-    return "Where the task leaves a choice open, settle it by evidence, not by what is simpler: first a standard "
-           "or format the task names, then how sibling code in this repository does the same thing (extending "
-           "code keeps its conventions), then docs and tests. Where nothing decides and accepting both forms is "
-           "harmless (an alias, a looser type), accept both; never add a rule the task doesn't state (a special "
-           "case, an extra tie-break). Name each choice in your answer.";
+    return "Where the task leaves a choice open, settle it by evidence: a standard or format the task names, then "
+           "how sibling code in this repository does it, then docs and tests. Where nothing decides and accepting "
+           "both forms is harmless, accept both; never add a rule the task doesn't state. Name each choice in your "
+           "answer.";
 }
 
 std::string decisionReplayNote(const std::vector<DecisionPoint>& points) {
@@ -352,20 +351,16 @@ std::string checklistGaps(const std::vector<ChecklistItem>& items, const std::st
 std::string requirementsCheckNote(const std::string& checklistPath, const std::vector<DecisionPoint>& choices) {
     const std::string first =
         checklistPath.empty()
-            ? std::string("1) First, briefly, list the checklist")
-            : "1) First, with one tool call and little reasoning, write the checklist to the file `" + checklistPath +
-                  "` (outside the project, so it is not part of your change)";
+            ? std::string("1) Briefly list the checklist")
+            : "1) With one tool call, write the checklist to `" + checklistPath + "` (outside the project)";
     const std::string replay = decisionReplayNote(choices);
     return "[Check before finishing] Check this turn's work once now, before you finish. " + first +
-           ": one line for each requirement, limit and output the task states, as `R1 | \"the task's own words\" | "
-           "test: <the test or command that checks it> | status: untested`. 2) Take the items a few per reply: "
-           "test each with a tool and set its status to pass or fail. Write each expected value from the task's "
-           "words before you run the code, never from what it returns; cover each example, format and name the "
-           "task gives, exactly as given, each case it names, the default case and the error paths. Use the "
-           "repository's own test helpers. A failing check is real until the task's words show otherwise: change "
-           "the work, don't explain it away. 3) Confirm each output the task names is where it says and within any "
-           "limit it states, and run the project's whole existing test suite, every package of it, on exactly "
-           "what you leave.\n\n" +
+           ": one line per requirement, limit and output the task states, as `R1 | \"the task's own words\" | "
+           "test: <command> | status: untested`. 2) A few per reply, test each with a tool and mark it pass or "
+           "fail, each expected value from the task's words, never from what the code returns: each example and "
+           "format exactly as given, the default case and the error paths. A failing check is real: change the "
+           "work, don't explain it away. 3) Confirm each output the task names is where it says, and run the "
+           "project's whole existing test suite, every package of it, on exactly what you leave.\n\n" +
            (replay.empty() ? "" : replay + " ") + openChoiceRules() +
            "\n\nThen give your whole final answer again, with the result itself in it.";
 }

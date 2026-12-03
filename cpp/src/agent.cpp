@@ -2709,7 +2709,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         console_->printAnswerRetracted("Answer sent back: " + *note);
         Message m;
         m.role = MessageRole::USER;
-        m.content = "[Check before answering] " + *note;
+        m.content = "[Check before finishing] " + *note;
         return m;
     };
     // Unattended, the first answer of a turn that changed something goes back to be checked against
@@ -2753,12 +2753,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         {"fresh",
          [&](const std::string&) -> std::optional<FinishChecks::SendBack> {
              if (!cfg.freshReview) return std::nullopt;
+             // With no time limit, 10 minutes; with one, half of what is left past the closing reserve,
+             // and at most a third of the whole limit.
              int seconds = 600;
              if (turnDeadline_) {
                  const auto left =
                      std::chrono::duration_cast<std::chrono::seconds>(*turnDeadline_ - turnClock()).count();
                  const long long reserve = (std::max)(120, cfg.timeLimitSec / 4);
-                 seconds = static_cast<int>((std::min)(600LL, (left - reserve) / 2));
+                 seconds = static_cast<int>((std::min)(static_cast<long long>(cfg.timeLimitSec) / 3, (left - reserve) / 2));
              }
              if (seconds < 60) return std::nullopt;
              if (const std::optional<std::string> note = freshCheckNote(seconds)) {
@@ -2772,7 +2774,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
          [&](const std::string& answer) -> std::optional<FinishChecks::SendBack> {
              const std::optional<ClaimGap> gap = unconfirmedClaims(answer);
              if (!gap || gap->text.empty() || gap->kind == ClaimGap::Kind::NoTestRun) return std::nullopt;
-             return FinishChecks::SendBack{"[Check before answering] " + gap->text +
+             return FinishChecks::SendBack{"[Check before finishing] " + gap->text +
                                                " Run the exact command that shows it now, from the project's own "
                                                "folder, on exactly what you leave, and fix what fails; or say plainly "
                                                "in your answer what isn't confirmed. Then give your whole answer again.",
@@ -3643,7 +3645,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         // The check ran out of room: the answer it checked stands, and the turn finished with it.
         const bool checkedAnswerStands = finalAnswer.empty() && !finishChecks.answerSentBack().empty();
-        if (checkedAnswerStands) finalAnswer = finishChecks.answerSentBack();
+        if (checkedAnswerStands) finalAnswer = withUnresolved(finishChecks.answerSentBack());
         if (finalAnswer.empty()) {
             finalAnswer = stopReason == "loop"
                               ? "Task stopped due to repeated tool call loop."

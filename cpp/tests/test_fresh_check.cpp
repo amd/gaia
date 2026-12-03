@@ -240,6 +240,50 @@ TEST(FreshCheck, TheTreeTellsWhetherATurnChangedAnything) {
     EXPECT_TRUE(fresh::treeChanged(fresh::TreeState{}, start)) << "not known: taken as changed";
 }
 
+// A turn that commits or stashes its change changed something, though `git status` is empty again.
+TEST(FreshCheck, ACommitOrAStashIsAChange) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    Repo repo("gaia_fresh_commit");
+    const std::string root = repo.root.u8string();
+    const fresh::TreeState start = fresh::treeState(root, root);
+    ASSERT_TRUE(start.known);
+    write(repo.root / "src" / "app.ts", "export const changed = 1;\n");
+    ASSERT_EQ(git(repo.root, "-c user.email=t@t -c user.name=t commit -q -am change"), 0);
+    EXPECT_TRUE(fresh::treeChanged(start, fresh::treeState(root, root))) << "committed";
+    const fresh::TreeState committed = fresh::treeState(root, root);
+    write(repo.root / "src" / "app.ts", "export const changed = 2;\n");
+    ASSERT_EQ(git(repo.root, "-c user.email=t@t -c user.name=t stash -q"), 0);
+    EXPECT_TRUE(fresh::treeChanged(committed, fresh::treeState(root, root))) << "stashed";
+}
+
+// Outside git the walk is bounded: a folder too large to stamp is not known (the agent then goes by
+// what the turn's calls wrote).
+TEST(FreshCheck, OutsideGitTheWalkIsBounded) {
+    const fs::path dir = fs::temp_directory_path() / perProcess("gaia_fresh_bound");
+    fs::remove_all(dir);
+    for (int i = 0; i < 12; ++i) write(dir / ("f" + std::to_string(i) + ".txt"), "x\n");
+    EXPECT_TRUE(fresh::treeState(dir.u8string(), "", 30000, 100).known);
+    EXPECT_FALSE(fresh::treeState(dir.u8string(), "", 30000, 10).known) << "more files than the bound";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// Removing a copy removes its links, never what they point to: a linked dependency folder of the
+// project survives (on Windows a junction is not always seen as a link, and was followed).
+TEST(FreshCheck, RemovingACopyLeavesWhatItsLinksPointTo) {
+    const fs::path dir = fs::temp_directory_path() / perProcess("gaia_fresh_links");
+    fs::remove_all(dir);
+    write(dir / "project" / "node_modules" / "dep" / "keep.js", "1\n");
+    write(dir / "copy" / "src" / "a.js", "2\n");
+    std::error_code ec;
+    fs::create_directory_symlink(dir / "project" / "node_modules", dir / "copy" / "node_modules", ec);
+    if (ec) GTEST_SKIP() << "no symbolic links here: " << ec.message();
+    fresh::removeTree((dir / "copy").u8string());
+    EXPECT_FALSE(fs::exists(dir / "copy"));
+    EXPECT_TRUE(fs::exists(dir / "project" / "node_modules" / "dep" / "keep.js"));
+    fs::remove_all(dir, ec);
+}
+
 // Outside git, every file but scratch paths is stamped.
 TEST(FreshCheck, OutsideGitEveryFileButScratchIsStamped) {
     const fs::path dir = fs::temp_directory_path() / perProcess("gaia_fresh_nogit");
