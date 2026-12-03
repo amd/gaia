@@ -229,6 +229,20 @@
     list-style: none;
 }
 
+.composer-paste-offer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+}
+
+.composer-paste-offer button {
+    color: var(--text-primary);
+    text-decoration: underline;
+}
+
 .composer-attachment {
     display: inline-flex;
     align-items: center;
