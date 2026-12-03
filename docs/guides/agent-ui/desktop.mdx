@@ -351,6 +351,14 @@ signed with an Apple Developer ID ([#7061](https://github.com/amd/gaia/issues/70
 A new release still shows, with a **Download** link to its release page instead of
 **Update now**; install the `.dmg` from there.
 
+**What's new:** the first time GAIA starts after an update to a final release, it
+shows a short list of what's new and what's fixed, with a link to the full release
+notes. It waits until nothing is running and no other window is open, and shows once
+per version, even with two windows open. A release candidate, a fresh install and
+going back to an older version show nothing; updating from a release candidate to its
+final shows the final's list. The list is in English. GAIA remembers the last version
+it ran in `~/.gaia/whats_new.json`, so this works in the browser too.
+
 **Pinning:** after installing a specific version, GAIA stays on it and offers no
 updates. The Updates section shows "Pinned to vX.Y.Z"; click **Unpin** to resume.
 

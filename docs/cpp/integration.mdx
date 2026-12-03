@@ -64,6 +64,10 @@ That gives you `#include <gaia/agent.h>`, the full agent loop, tool registry, MC
     ```
 
     <Note>
+    `GIT_TAG main` follows the development branch, which changes many times a day. For anything you ship, pin a [release tag](https://github.com/amd/gaia/releases) such as `GIT_TAG v0.27.1`. See [Releases and stability](/reference/stability).
+    </Note>
+
+    <Note>
     `SOURCE_SUBDIR cpp` tells CMake to use only the `cpp/` subdirectory of the GAIA repository. Your build tree contains only the C++ library and its dependencies.
     </Note>
 

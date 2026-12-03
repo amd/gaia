@@ -222,7 +222,8 @@ Agent::Agent(const AgentConfig& config)
         try {
             int val = std::stoi(envMaxSteps);
             if (val > 0) { config_.maxSteps = val; }
-            else { std::cerr << "[GAIA] GAIA_MAX_STEPS must be > 0; ignoring value " << val << "\n"; }
+            else if (val == 0) { config_.maxSteps = (std::numeric_limits<int>::max)(); }  // no limit
+            else { std::cerr << "[GAIA] GAIA_MAX_STEPS must be 0 (no limit) or more; ignoring value " << val << "\n"; }
         } catch (const std::exception&) {
             std::cerr << "[GAIA] GAIA_MAX_STEPS='" << envMaxSteps << "' is not a valid integer; ignoring\n";
         }
@@ -275,6 +276,15 @@ Agent::Agent(const AgentConfig& config)
         } catch (const std::exception&) {
             std::cerr << "[GAIA] GAIA_MAX_TOKENS='" << envMaxTokens << "' is not a valid integer; ignoring\n";
         }
+    }
+
+    // GAIA_REASONING_EFFORT
+    std::string envEffort = getEnvVar("GAIA_REASONING_EFFORT");
+    envEffort.erase(0, envEffort.find_first_not_of(" \t\r\n"));
+    envEffort.erase(envEffort.find_last_not_of(" \t\r\n") + 1);
+    if (!envEffort.empty()) {
+        if (validReasoningEffort(envEffort)) { config_.reasoningEffort = envEffort; }
+        else { std::cerr << "[GAIA] GAIA_REASONING_EFFORT='" << envEffort << "' is not one word such as low or high; ignoring\n"; }
     }
 
     config_.apiKey = resolveApiKey(config_);
@@ -907,6 +917,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["model"] = cfg.modelId;
     requestBody["max_tokens"] = cfg.replyTokenLimit();
     requestBody["temperature"] = cfg.temperature;
+    if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
     if (cfg.cardSampling) {
         if (const auto sampling = knownSampling(cfg.modelId)) {
             for (const auto& [key, value] : sampling->items()) requestBody[key] = value;
