@@ -9,7 +9,7 @@
  * conversation keeps a short panel.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
     Ban, CalendarClock, Check, Circle, Code2, FileText, Globe, ListChecks, Loader2, Mail, MessageSquare, Pause, Play, Square, Terminal,
     X,
@@ -227,6 +227,23 @@ interface CommandsSectionProps {
     onJumpToMessage: (messageId: number) => boolean;
 }
 
+/** "4.2 s", "1m 31s": short enough to sit at the end of a command's row. */
+export function shortDuration(seconds: number): string {
+    if (seconds < 10) return `${seconds.toFixed(1)} s`;
+    if (seconds < 60) return `${Math.round(seconds)} s`;
+    return `${Math.floor(seconds / 60)}m ${String(Math.round(seconds % 60)).padStart(2, '0')}s`;
+}
+
+/** How long a command has been running, ticking once a second while it does. */
+function Elapsed({ since }: { since: number }) {
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = window.setInterval(() => setNow(Date.now()), 1000);
+        return () => window.clearInterval(timer);
+    }, []);
+    return <bdi className="sp-quiet sp-cmd-time" dir="ltr">{shortDuration(Math.max(0, (now - since) / 1000))}</bdi>;
+}
+
 /** The shell commands the chat ran on this PC, newest first: what ran, what failed, what was refused. */
 export function CommandsSection({ commands, onJumpToMessage }: CommandsSectionProps) {
     const t = useT();
@@ -235,11 +252,19 @@ export function CommandsSection({ commands, onJumpToMessage }: CommandsSectionPr
     const newestFirst = [...commands].reverse();
     const shown = all ? newestFirst : newestFirst.slice(0, COMMANDS_SHOWN);
     const failed = commands.filter((c) => c.state === 'failed').length;
+    const running = commands.filter((c) => c.state === 'running').length;
+    const finished = commands.filter((c) => c.state === 'ok').length;
+    // What a glance needs: is anything still going, how many finished, how many failed.
+    const counts = [
+        running > 0 ? t.plural('cmd.runningCount', running) : null,
+        finished > 0 ? t.plural('cmd.finishedCount', finished) : null,
+        failed > 0 ? t.plural('cmd.failedCount', failed, { n: failed }) : null,
+    ].filter(Boolean).join(' · ');
     return (
         <PanelSection
             id="commands"
             title={t('cmd.title')}
-            summary={failed > 0 ? t.plural('cmd.failedCount', failed, { n: failed }) : <bdi dir="ltr">{commands.length}</bdi>}
+            summary={counts ? <span className={failed > 0 ? 'sp-cmd-summary has-failed' : 'sp-cmd-summary'}>{counts}</span> : <bdi dir="ltr">{commands.length}</bdi>}
         >
             <ul className="sp-list" aria-label={t('cmd.listLabel')}>
                 {shown.map((c) => {
@@ -252,6 +277,8 @@ export function CommandsSection({ commands, onJumpToMessage }: CommandsSectionPr
                                 <Icon size={ICON} className={c.state === 'running' ? 'spin' : undefined} aria-label={t(label)} />
                             </span>
                             <code className="sp-row-label sp-mono" dir="ltr" title={text}>{text}</code>
+                            {c.state === 'running' && c.startedAt != null && <Elapsed since={c.startedAt} />}
+                            {c.state !== 'running' && c.seconds != null && <bdi className="sp-quiet sp-cmd-time" dir="ltr">{shortDuration(c.seconds)}</bdi>}
                         </>
                     );
                     return (

@@ -113,24 +113,3 @@ export interface UndoAllResult {
     untracked: UntrackedWork[];
     incomplete: boolean;
 }
-
-export interface GitRepo {
-    root: string;
-    branch: string;
-    remote: string | null;
-    default_branch: string | null;
-    gh: boolean;
-    files: string[];
-    /** The chat's files git still sees as changed. */
-    uncommitted: string[];
-    /** The chat's files git ignores; never staged. */
-    ignored: string[];
-    draft: { title: string; body: string };
-    pr_blocked: string | null;
-}
-
-export interface SessionGit {
-    available: boolean;
-    repos: GitRepo[];
-    reason?: string;
-}

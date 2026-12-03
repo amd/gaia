@@ -23,6 +23,8 @@ export interface ApiSchemas {
   ArtifactSaved: ArtifactSaved;
   AttachDocumentRequest: AttachDocumentRequest;
   AuthorizeRequest: AuthorizeRequest;
+  AutofixClaimRequest: AutofixClaimRequest;
+  AutofixRequest: AutofixRequest;
   BackendOption: BackendOption;
   Body_upload_document_blob_api_documents_upload_post: BodyUploadDocumentBlobApiDocumentsUploadPost;
   Body_upload_file_api_files_upload_post: BodyUploadFileApiFilesUploadPost;
@@ -33,7 +35,6 @@ export interface ApiSchemas {
   ChatRequest: ChatRequest;
   CloudUsageTokens: CloudUsageTokens;
   CommandOutputResponse: CommandOutputResponse;
-  CommitRequest: CommitRequest;
   Component: Component;
   ConfigureRequest: ConfigureRequest;
   ConnectRequest: ConnectRequest;
@@ -43,6 +44,7 @@ export interface ApiSchemas {
   CreateSessionRequest: CreateSessionRequest;
   CustomModelRequest: CustomModelRequest;
   DeviceUsage: DeviceUsage;
+  DiscardHunkRequest: DiscardHunkRequest;
   DiscordConnectRequest: DiscordConnectRequest;
   DiscordStartRequest: DiscordStartRequest;
   DiscoveryCommit: DiscoveryCommit;
@@ -86,6 +88,7 @@ export interface ApiSchemas {
   InferenceCommitItem: InferenceCommitItem;
   InferenceStatsResponse: InferenceStatsResponse;
   InitTaskInfo: InitTaskInfo;
+  InspectRequest: InspectRequest;
   InstallRequest: InstallRequest;
   InternetRequest: InternetRequest;
   KnowledgeCreate: KnowledgeCreate;
@@ -108,6 +111,7 @@ export interface ApiSchemas {
   ModelServerInfo: ModelServerInfo;
   ModelStatus: ModelStatus;
   NetworkUsage: NetworkUsage;
+  NewChatWorktree: NewChatWorktree;
   OpenFileRequest: OpenFileRequest;
   PageElement: PageElement;
   ParseScheduleRequest: ParseScheduleRequest;
@@ -117,7 +121,6 @@ export interface ApiSchemas {
   PolicyNotice: PolicyNotice;
   PowerUsage: PowerUsage;
   PreflightReport: PreflightReport;
-  PullRequestRequest: PullRequestRequest;
   QuickLink: QuickLink;
   RateCard: RateCard;
   RemoveModelRequest: RemoveModelRequest;
@@ -153,6 +156,7 @@ export interface ApiSchemas {
   SpeechModel: SpeechModel;
   SpeechSettings: SpeechSettings;
   SpeechSettingsUpdate: SpeechSettingsUpdate;
+  SummaryRequest: SummaryRequest;
   SystemStatus: SystemStatus;
   TargetRequest: TargetRequest;
   TaskCreate: TaskCreate;
@@ -188,6 +192,7 @@ export interface ApiSchemas {
   Voice: Voice;
   WarmUpStatus: WarmUpStatus;
   WorkInProgress: WorkInProgress;
+  _Confirmed: _Confirmed;
   gaia__ui__routers__setup__DownloadModelRequest: Gaia_Ui_Routers_Setup__DownloadModelRequest;
   gaia__ui__routers__system__DownloadModelRequest: Gaia_Ui_Routers_System__DownloadModelRequest;
 }
@@ -409,6 +414,22 @@ export interface AuthorizeRequest {
   grant_agents?: string[];
   scopes?: string[];
 }
+export interface AutofixClaimRequest {
+  /**
+   * @minItems 1
+   * @maxItems 50
+   */
+  keys: [string, ...string[]];
+  root: string;
+}
+export interface AutofixRequest {
+  /**
+   * True only after the user confirmed it in a dialog.
+   */
+  confirmed?: boolean;
+  enabled: boolean;
+  root: string;
+}
 /**
  * A llama.cpp backend this machine can run, with Lemonade's state for it.
  */
@@ -542,14 +563,6 @@ export interface CloudUsageTokens {
   unpriced: number;
   usd: number;
 }
-export interface CommitRequest {
-  /**
-   * True only after the user saw and confirmed the commit.
-   */
-  confirmed?: boolean;
-  message: string;
-  root: string;
-}
 export interface ConfigureRequest {
   config?: {
     [k: string]: unknown | undefined;
@@ -616,6 +629,14 @@ export interface CreateSessionRequest {
   private?: boolean;
   system_prompt?: string | null;
   title?: string | null;
+  worktree?: NewChatWorktree | null;
+}
+/**
+ * A new branch, checked out beside the repository, for one chat.
+ */
+export interface NewChatWorktree {
+  branch: string;
+  repo: string;
 }
 /**
  * ``quant`` picks a quantization; None lets GAIA choose one that fits.
@@ -640,6 +661,19 @@ export interface DeviceUsage {
    * Load of the device's busiest engine.
    */
   percent: number;
+}
+export interface DiscardHunkRequest {
+  /**
+   * True only after the user confirmed it in a dialog.
+   */
+  confirmed?: boolean;
+  /**
+   * The hunk as the user saw it.
+   */
+  expected: string;
+  hunk: number;
+  path: string;
+  root: string;
 }
 export interface DiscordConnectRequest {
   model?: string | null;
@@ -1011,6 +1045,9 @@ export interface InitTaskInfo {
   name: string;
   status: string;
   step?: string | null;
+}
+export interface InspectRequest {
+  path: string;
 }
 /**
  * Body for ``POST /api/agents/install``.
@@ -1410,15 +1447,6 @@ export interface PreflightReport {
   tier?: string;
   warnings?: string[];
 }
-export interface PullRequestRequest {
-  body?: string;
-  /**
-   * True only after the user saw and confirmed the PR.
-   */
-  confirmed?: boolean;
-  root: string;
-  title: string;
-}
 export interface RateCard {
   cached: number;
   input: number;
@@ -1777,6 +1805,12 @@ export interface SpeechSettingsUpdate {
   speed?: number | null;
   voice?: string | null;
 }
+export interface SummaryRequest {
+  /**
+   * @maxItems 500
+   */
+  session_ids?: string[];
+}
 /**
  * System readiness status.
  */
@@ -1984,6 +2018,13 @@ export interface WorkInProgress {
   answers: RunningAnswer[];
   indexing: RunningIndexJob[];
   setup?: boolean;
+}
+export interface _Confirmed {
+  /**
+   * True only after the user confirmed it in a dialog.
+   */
+  confirmed?: boolean;
+  root: string;
 }
 export interface Gaia_Ui_Routers_Setup__DownloadModelRequest {
   acknowledge_low_disk?: boolean;

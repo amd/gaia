@@ -936,7 +936,7 @@ describe('status hues stay on status', () => {
     /** A selector naming any of these is claiming a status, so it may paint one. */
     const STATUS_WORDS = [
         'error', 'danger', 'fail', 'warn', 'deny',
-        'delete', 'remove', 'clear', 'confirm', 'stop', 'invalid', 'overdue',
+        'delete', 'remove', 'discard', 'clear', 'confirm', 'stop', 'invalid', 'overdue',
         'missing', 'bad',
     ];
 

@@ -726,3 +726,10 @@ html[dir='rtl'] .sb-row-menu-id {
         transform: translateX(100%);
     }
 }
+
+.sb-group-repo {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-secondary);
+}

@@ -3,13 +3,12 @@
 
 /**
  * Changes (#5278): a running total of what this chat changed on disk, a
- * review of every file across turns, Undo all, and — in a git folder —
- * Commit and Create PR, each behind a dialog where the drafted message can be
- * edited and nothing runs until the user confirms.
+ * review of every file across turns, and Undo all. Committing and pull
+ * requests live in the Git section, which shows the whole repository.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CornerDownRight, FileDiff as FileDiffIcon, GitBranch, GitCommit, GitPullRequest, Loader2, Undo2, X } from 'lucide-react';
+import { AlertTriangle, CornerDownRight, FileDiff as FileDiffIcon, Undo2, X } from 'lucide-react';
 import * as api from '../../services/api';
 import { expectShape } from '../../utils/responseShape';
 import { requestErrorParam, requestErrorText } from '../../utils/requestErrors';
@@ -24,10 +23,11 @@ import { DiffCard } from '../render/DiffCard';
 import { PanelSection } from './PanelSection';
 import { useSessionPanelStore } from '../../stores/sessionPanelStore';
 import { isCodeFile } from './sessionFocus';
-import type { ChatFileChange, GitRepo, SessionChanges, SessionGit } from '../../types/sessionPanel';
+import type { ChatFileChange, SessionChanges } from '../../types/sessionPanel';
 import { ref, type MessageKey, type Param } from '../../i18n/registry';
 import { tEn, useT, type Translate } from '../../i18n/useT';
 import { visibleName } from '../CalendarApproval';
+import { InfoBubble } from '../InfoBubble';
 
 function plural(n: number, one: string, many = `${one}s`): string {
     return `${n} ${n === 1 ? one : many}`;
@@ -63,10 +63,12 @@ const CHANGE_LABEL: Record<ChatFileChange['change'], MessageKey> = {
 interface ChangesSectionProps {
     sessionId: string;
     busy: boolean;
+    /** The Git section lists these files already: start folded. */
+    quiet?: boolean;
     onJumpToMessage: (messageId: number) => boolean;
 }
 
-export function ChangesSection({ sessionId, busy, onJumpToMessage }: ChangesSectionProps) {
+export function ChangesSection({ sessionId, busy, quiet = false, onJumpToMessage }: ChangesSectionProps) {
     const t = useT();
     const [changes, setChanges] = useState<SessionChanges | null>(null);
     const [error, setError] = useState<Param | null>(null);
@@ -101,6 +103,7 @@ export function ChangesSection({ sessionId, busy, onJumpToMessage }: ChangesSect
         <PanelSection
             id="changes"
             title={t('chg.title')}
+            startCollapsed={quiet}
             summary={changes && !empty
                 ? t('chg.summary', { files: filesRef(changes.totals.files), add: changes.totals.additions, del: changes.totals.deletions })
                 : null}
@@ -111,7 +114,6 @@ export function ChangesSection({ sessionId, busy, onJumpToMessage }: ChangesSect
                     sessionId={sessionId}
                     busy={busy}
                     changes={changes}
-                    onChanged={load}
                     onUndone={setUndone}
                     onJumpToMessage={onJumpToMessage}
                 />
@@ -123,11 +125,10 @@ export function ChangesSection({ sessionId, busy, onJumpToMessage }: ChangesSect
 
 type UndoPhase = 'idle' | 'confirm' | 'working' | 'conflict' | 'done';
 
-function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMessage }: {
+function ChangesBody({ sessionId, busy, changes, onUndone, onJumpToMessage }: {
     sessionId: string;
     busy: boolean;
     changes: SessionChanges;
-    onChanged: () => void;
     onUndone: (text: string) => void;
     onJumpToMessage: (messageId: number) => boolean;
 }) {
@@ -136,6 +137,8 @@ function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMe
     const [phase, setPhase] = useState<UndoPhase>('idle');
     const [message, setMessage] = useState<string | null>(null);
     const count = changes.files.length;
+    // A standing caveat, not an alert: behind an ⓘ, still read out.
+    const untracked = changes.incomplete ? untrackedWarning(changes.untracked, { inChat: true }, t) : null;
 
     const undoAll = async (force: boolean) => {
         setPhase('working');
@@ -168,6 +171,12 @@ function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMe
                 {changes.totals.uncounted > 0 && (
                     <span className="sp-meta"> · {t.plural('chg.uncounted', changes.totals.uncounted)}</span>
                 )}
+                {untracked && (
+                    <>
+                        <InfoBubble label={t('turnChanges.undoLimits')} placement="below"><p>{untracked}</p></InfoBubble>
+                        <span className="visually-hidden" role="note">{untracked}</span>
+                    </>
+                )}
             </p>
             {changes.pending && <p className="sp-meta">{t('chg.pending')}</p>}
             <ul className="sp-list">
@@ -179,7 +188,7 @@ function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMe
                                 <span className="sp-item-name" dir="ltr" title={visibleName(f.path)}>{visibleName(baseName(f.path))}</span>
                                 <span className="sp-meta">
                                     {t(CHANGE_LABEL[f.change])}
-                                    {f.additions != null && <> · <span className="sp-add">+{f.additions}</span> <span className="sp-del">−{f.deletions}</span></>}
+                                    {f.additions != null && <> · <bdi dir="ltr"><span className="sp-add">+{f.additions}</span> <span className="sp-del">−{f.deletions}</span></bdi></>}
                                     {f.message_ids.length > 1 && ` · ${t('chg.turns', { n: f.message_ids.length })}`}
                                 </span>
                                 {f.changed_since && (
@@ -201,11 +210,6 @@ function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMe
                     );
                 })}
             </ul>
-            {changes.incomplete && (
-                <p className="sp-warn-text" role="note">
-                    <AlertTriangle size={11} aria-hidden="true" /> {untrackedWarning(changes.untracked, { inChat: true }, t)}
-                </p>
-            )}
             <div className="sp-actions-row">
                 <button type="button" className="sp-action" onClick={() => setReviewing(true)}>
                     <FileDiffIcon size={12} aria-hidden="true" /> {t('chg.review')}
@@ -244,7 +248,6 @@ function ChangesBody({ sessionId, busy, changes, onChanged, onUndone, onJumpToMe
                     )}
                 </div>
             )}
-            <GitActions sessionId={sessionId} busy={busy} onCommitted={onChanged} />
             {reviewing && <ChatChangesReview changes={changes} onClose={() => setReviewing(false)} />}
         </div>
     );
@@ -284,157 +287,6 @@ function ChatChangesReview({ changes, onClose }: { changes: SessionChanges; onCl
                             />
                         </section>
                     ))}
-                </div>
-            </div>
-        </div>
-    );
-}
-
-function GitActions({ sessionId, busy, onCommitted }: { sessionId: string; busy: boolean; onCommitted: () => void }) {
-    const t = useT();
-    const [git, setGit] = useState<SessionGit | null>(null);
-    const [error, setError] = useState<Param | null>(null);
-    const [dialog, setDialog] = useState<{ kind: 'commit' | 'pr'; repo: GitRepo } | null>(null);
-    const [done, setDone] = useState<string | null>(null);
-
-    const load = useCallback(() => {
-        Promise.resolve()
-            .then(() => api.getSessionGit(sessionId))
-            .then((res) => {
-                setGit(expectShape(res, (r) => Array.isArray(r.repos), 'list of git repositories'));
-                setError(null);
-            })
-            .catch((err) => setError(requestErrorParam(err)));
-    }, [sessionId]);
-    useEffect(load, [load]);
-    useTurnEnd(busy, load);
-    useUndoEvents(sessionId, load);
-
-    if (error) return <p className="sp-error">{t('chg.gitError', { error })}</p>;
-    if (!git || !git.available || git.repos.length === 0) return null;
-
-    return (
-        <div className="sp-git">
-            {git.repos.map((repo) => (
-                <div key={repo.root} className="sp-git-repo">
-                    <span className="sp-meta" title={visibleName(repo.root)}>
-                        <GitBranch size={12} aria-hidden="true" /> {visibleName(baseName(repo.root))} · {visibleName(repo.branch)}
-                        {repo.uncommitted.length === 0 && repo.files.length > 0 && ' · committed'}
-                    </span>
-                    <span className="sp-actions-row">
-                        <button
-                            type="button"
-                            className="sp-action"
-                            disabled={busy || repo.uncommitted.length === 0}
-                            onClick={() => { setDone(null); setDialog({ kind: 'commit', repo }); }}
-                        >
-                            <GitCommit size={12} aria-hidden="true" /> Commit…
-                        </button>
-                        <button
-                            type="button"
-                            className="sp-action"
-                            disabled={busy || repo.pr_blocked != null}
-                            title={repo.pr_blocked ?? undefined}
-                            onClick={() => { setDone(null); setDialog({ kind: 'pr', repo }); }}
-                        >
-                            <GitPullRequest size={12} aria-hidden="true" /> Create PR…
-                        </button>
-                    </span>
-                    {repo.pr_blocked && <span className="sp-meta">{repo.pr_blocked}</span>}
-                </div>
-            ))}
-            {done && <p className="sp-ok" role="status">{done}</p>}
-            {dialog && (
-                <GitDialog
-                    sessionId={sessionId}
-                    kind={dialog.kind}
-                    repo={dialog.repo}
-                    onClose={() => setDialog(null)}
-                    onDone={(text) => { setDialog(null); setDone(text); load(); onCommitted(); }}
-                />
-            )}
-        </div>
-    );
-}
-
-/** The message drafted from the chat's turns, editable; nothing runs until the user confirms. */
-function GitDialog({ sessionId, kind, repo, onClose, onDone }: {
-    sessionId: string;
-    kind: 'commit' | 'pr';
-    repo: GitRepo;
-    onClose: () => void;
-    onDone: (text: string) => void;
-}) {
-    const [title, setTitle] = useState(repo.draft.title);
-    const [body, setBody] = useState(repo.draft.body);
-    const [running, setRunning] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    useEscapeToClose(true, onClose, !running);
-    const dialogRef = useRef<HTMLDivElement>(null);
-    useFocusTrap(dialogRef, true);
-
-    const run = async () => {
-        setRunning(true);
-        setError(null);
-        try {
-            if (kind === 'commit') {
-                const res = await api.commitChanges(sessionId, repo.root, `${title.trim()}\n\n${body.trim()}`.trim());
-                onDone(`Committed ${plural(res.files.length, 'file')} as ${res.commit}.`);
-            } else {
-                const res = await api.createPullRequest(sessionId, repo.root, title, body);
-                onDone(`Opened ${res.url}`);
-            }
-        } catch (err) {
-            setError(requestErrorText(err));
-            setRunning(false);
-        }
-    };
-
-    const files = kind === 'commit' ? repo.uncommitted : repo.files;
-    return (
-        <div className="modal-overlay" onClick={running ? undefined : onClose}>
-            <div
-                ref={dialogRef}
-                className="modal-panel sp-git-dialog"
-                role="dialog"
-                aria-modal="true"
-                aria-label={kind === 'commit' ? 'Commit this chat’s changes' : 'Create a pull request'}
-                onClick={(e) => e.stopPropagation()}
-            >
-                <div className="modal-header">
-                    <h3>{kind === 'commit' ? 'Commit this chat’s changes' : 'Create a pull request'}</h3>
-                    <button type="button" className="btn-icon" onClick={onClose} disabled={running} aria-label="Close">
-                        <X size={18} />
-                    </button>
-                </div>
-                <div className="modal-body sp-git-body">
-                    <p className="sp-meta">
-                        {kind === 'commit'
-                            ? `In ${visibleName(repo.root)} on ${visibleName(repo.branch)}. Only the files below are committed; anything else you changed stays as it is.`
-                            : `Pushes ${visibleName(repo.branch)} to ${repo.remote} (never forced), then opens a pull request with GitHub's gh tool.`}
-                    </p>
-                    <label className="sp-field">
-                        <span>{kind === 'commit' ? 'Summary' : 'Title'}</span>
-                        <input value={title} onChange={(e) => setTitle(e.target.value)} disabled={running} />
-                    </label>
-                    <label className="sp-field">
-                        <span>{kind === 'commit' ? 'Details' : 'Description'}</span>
-                        <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={7} disabled={running} />
-                    </label>
-                    <div className="sp-meta">{plural(files.length, 'file')}: {files.join(', ')}</div>
-                    {kind === 'commit' && repo.ignored.length > 0 && (
-                        <div className="sp-meta">
-                            Left out, because git ignores {repo.ignored.length === 1 ? 'it' : 'them'}: {repo.ignored.join(', ')}
-                        </div>
-                    )}
-                    {error && <p className="sp-error" role="alert">{error}</p>}
-                </div>
-                <div className="sp-picker-actions">
-                    <button type="button" className="btn-secondary" onClick={onClose} disabled={running}>Cancel</button>
-                    <button type="button" className="btn-primary" onClick={() => void run()} disabled={running || !title.trim()}>
-                        {running && <Loader2 size={13} className="spin" aria-hidden="true" />}
-                        {kind === 'commit' ? `Commit ${plural(files.length, 'file')}` : 'Push and open PR'}
-                    </button>
                 </div>
             </div>
         </div>

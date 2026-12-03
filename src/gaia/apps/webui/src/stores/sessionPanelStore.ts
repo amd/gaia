@@ -13,7 +13,7 @@ import { log } from '../utils/logger';
 
 export type PanelSectionId =
     | 'slide' | 'answer' | 'environment' | 'context' | 'outputs' | 'changes' | 'skills' | 'tools' | 'session'
-    | 'plan' | 'schedule' | 'documents' | 'commands';
+    | 'plan' | 'schedule' | 'documents' | 'commands' | 'git';
 
 /** What a chat's sections found, shared so the panel can tell what the chat is about without reading twice. */
 export interface PanelSignals {
@@ -47,6 +47,7 @@ const DEFAULT_SECTIONS: Record<PanelSectionId, boolean> = {
     schedule: true,
     documents: true,
     commands: true,
+    git: true,
 };
 
 function read<T>(key: string, parse: (raw: string) => T, fallback: T): T {

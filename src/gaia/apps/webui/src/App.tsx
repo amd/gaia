@@ -625,7 +625,9 @@ function App() {
                 agent_type: FLAGSHIP_AGENT_ID,
                 document_ids: store.draftDocumentIds,
                 private: store.draftPrivate,
-                folders: store.draftFolder ? [store.draftFolder] : [],
+                // In a worktree the chat works on its own branch, not in the folder it was cut from.
+                folders: store.draftWorktree || !store.draftFolder ? [] : [store.draftFolder],
+                ...(store.draftWorktree ? { worktree: store.draftWorktree } : {}),
             });
         } catch (err) {
             if (!isFlagshipMissingError(err)) throw err;

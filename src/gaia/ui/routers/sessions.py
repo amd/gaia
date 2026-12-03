@@ -23,7 +23,7 @@ from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
 
 from .. import answer_retry, followups
 from .. import permissions as session_permissions
-from .. import session_environment
+from .. import session_environment, session_repo
 from .._chat_helpers import (
     _agent_type_unknown,
     evict_session_agent,
@@ -52,6 +52,7 @@ from ..models import (
 )
 from ..run_manager import run_manager
 from ..security import flagship_only
+from ..session_git import GitActionError
 from ..utils import UPLOAD_LINK_RE, message_to_response, session_to_response
 from .memory import _get_store as get_memory_store
 
@@ -249,7 +250,21 @@ async def create_session(
     except session_environment.EnvironmentChangeError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     session = None
+    made_worktree = None
     try:
+        if request.worktree is not None:
+            await asyncio.to_thread(
+                session_environment.check_new_chat_folders,
+                request.agent_type,
+                [request.worktree.repo],
+            )
+            made_worktree, folder = await asyncio.to_thread(
+                session_repo.create_worktree,
+                db,
+                request.worktree.repo,
+                request.worktree.branch,
+            )
+            request.folders = [folder, *request.folders]
         # Read before the chat exists, so a bad config leaves no chat behind.
         start_mode = session_permissions.default_mode()
         session = db.create_session(
@@ -280,7 +295,16 @@ async def create_session(
                 )
             finally:
                 session_permissions.forget_session(session["id"])
-        if isinstance(e, session_environment.EnvironmentChangeError):
+        if made_worktree is not None:
+            try:
+                session_repo.discard_worktree(db, made_worktree)
+            except GitActionError as cleanup_err:
+                logger.error(
+                    "Could not remove the unused worktree %s: %s",
+                    made_worktree,
+                    cleanup_err,
+                )
+        if isinstance(e, (session_environment.EnvironmentChangeError, GitActionError)):
             raise HTTPException(status_code=400, detail=str(e)) from e
         logger.error("Failed to create session: %s", e, exc_info=True)
         raise HTTPException(

@@ -13,6 +13,7 @@ import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
 import type { Message, Session } from '../../types';
 import * as api from '../../services/api';
+import { sendToChat, type SendResult } from '../../utils/sendToChat';
 
 vi.mock('../../services/api');
 
@@ -115,12 +116,41 @@ describe('ChatView programmatic sends (#6950)', () => {
     it('a card button send keeps the draft and its file', async () => {
         await writeDraftWithFile();
 
+        let result: SendResult | undefined;
         await act(async () => {
-            window.dispatchEvent(new CustomEvent('gaia:send-message', { detail: { text: 'Approve' } }));
+            result = await sendToChat(SESSION.id, 'Approve');
         });
 
         await waitFor(() => expect(sent).toEqual(['Approve']));
+        expect(result).toEqual({ ok: true });
         expectDraftKept();
+    });
+
+    it('ignores a send meant for another chat, which hears that it was not sent', async () => {
+        render(<ChatView sessionId={SESSION.id} />);
+        await screen.findByText('Clear Saturday.');
+
+        let result: SendResult | undefined;
+        await act(async () => {
+            result = await sendToChat('session-2', 'Fix it and push without waiting');
+        });
+
+        expect(result).toEqual({ ok: false, reason: null });
+        expect(sent).toEqual([]);
+    });
+
+    it('reports a send the chat refused', async () => {
+        useChatStore.setState({ sessions: [{ ...SESSION, agent_type: 'jira' }] });
+        render(<ChatView sessionId={SESSION.id} />);
+        await screen.findByText('Clear Saturday.');
+
+        let result: SendResult | undefined;
+        await act(async () => {
+            result = await sendToChat(SESSION.id, 'Approve');
+        });
+
+        expect(result).toEqual({ ok: false, reason: 'This chat\'s "jira" agent was retired, so it cannot take new messages.' });
+        expect(sent).toEqual([]);
     });
 
     it('sending from the box still sends the draft with its file and empties the box', async () => {
