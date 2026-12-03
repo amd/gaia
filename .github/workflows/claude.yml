@@ -86,6 +86,9 @@
 #
 # IMPORTANT: Never add steps that execute code from the PR (npm install, pip install, make, etc.)
 #
+# Every job passes --disallowedTools Agent,Task: a background subagent outlives the
+# one-shot session, so its review is lost and nothing gets posted.
+#
 # `allowed_non_write_users: "*"` on pr-review and issue-handler bypasses the action's
 # built-in actor-permission gate so fork PRs from external contributors get auto-reviewed
 # without a maintainer having to babysit. The action's own warning calls this "extreme
@@ -471,6 +474,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # Lightweight re-review on each push (synchronize): same model as the full review, but a
   # prompt that flags only NEW regressions and stays silent otherwise.
@@ -616,6 +620,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # Respond to @claude in PR review comments (non-fork PRs only - secrets unavailable on forks)
   #
@@ -738,6 +743,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
         --permission-mode default
 
   # Decides whether a comment WITHOUT @claude is a follow-up Claude should consider
@@ -1031,6 +1037,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # Issue triage: label / dedupe / chase repro steps on newly opened issues.
   #
@@ -1158,6 +1165,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Read,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # issue-triage labels with GITHUB_TOKEN, and that `labeled` event starts no workflow, so
   # a `bug` it adds never reached auto-fix. Dispatch it instead. An issue that already had
@@ -1646,6 +1654,7 @@ jobs:
             --max-turns 100
             --model claude-opus-5-5
             --allowedTools Edit,Read,Write,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # The run's only record of a decline, and the check that a claimed PR exists. The
       # file is model-written from untrusted issue text: it goes to the summary only,
