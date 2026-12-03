@@ -205,3 +205,20 @@ def test_the_session_panel_names_a_bad_working_dir(tmp_path, monkeypatch):
         asyncio.run(environment._describe(db, session))
     assert exc.value.status_code == 500
     assert "GAIA_WORKING_DIR" in exc.value.detail
+
+
+def test_the_session_panel_lists_the_env_folder_as_the_working_folder(
+    project, tmp_path, monkeypatch
+):
+    from gaia.ui import session_environment
+    from gaia.ui.database import ChatDatabase
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GAIA_WORKING_DIR", str(project))
+    db = ChatDatabase(":memory:")
+    session = db.get_session(db.create_session()["id"])
+    folders = session_environment.describe(db, session)["folders"]
+    entry = next(f for f in folders if Path(f["path"]) == project.resolve())
+    assert entry["source"] == "working_folder"
+    assert entry["removable"] is True
