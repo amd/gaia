@@ -2609,7 +2609,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         console_->printAnswerRetracted("Answer sent back: " + *note);
         Message m;
         m.role = MessageRole::USER;
-        m.content = "[Check before answering] " + *note;
+        m.content = "[Check before finishing] " + *note;
         return m;
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
@@ -2973,9 +2973,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             emptyReasoned = emptyReasoned || llmResult.reasoned;
             shortNext = atLimit && cfg.compactFeatures();
             // A reply that thought to a limit (the reasoning budget, or the whole reply limit) with no
-            // answer: the same request samples a different think, so it is asked again up to three
-            // times before the turn gives up, not once: a turn with every tool call working has ended
-            // after two such replies, with time to spare.
+            // answer: the same request samples a different think, so it is asked again before the turn
+            // gives up (see `asks` below), not given up on at once: a turn with every tool call working
+            // has ended after two such replies, with time to spare.
             const bool thoughtToALimit = capped || atLimit;
             cutOffsInARow = thoughtToALimit ? cutOffsInARow + 1 : 0;
             cutOffsThisTurn += thoughtToALimit ? 1 : 0;
