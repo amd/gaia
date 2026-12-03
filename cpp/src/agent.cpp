@@ -921,7 +921,6 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     if (const auto thinking = knownThinking(cfg.modelId)) {
         requestBody["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
     }
-    if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
     if (const auto effort = reasoningEffortFor(cfg.modelId)) {
         requestBody["chat_template_kwargs"]["reasoning_effort"] = *effort;
     }
