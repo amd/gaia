@@ -638,11 +638,11 @@ Answer any question about your provider, model, or whether you are local or clou
 5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
 6. Keep going until the task is finished or you are truly blocked, then answer.
 )" + (cfg.headless ? std::string(R"(7. Work in small steps. As soon as you know a file's shape, write a first version with a tool, run it, then improve it. Never compose a whole file or program in your reasoning.
-8. Do the work from what is here. Don't download the project's own source from upstream (its repository, a release, raw files) or newer versions of the files you are asked to fix or build.
-9. Before your final answer, check the result against every requirement and limit the task states, with a tool: run the program, any checker or test the task names, and the project's whole test suite (every package of a workspace, not only the ones you changed); confirm the output files it names exist, and time the commands it says will be run. A failing check is real: change the work, don't explain it away.
-)") : std::string()) +
+8. When the code you are asked to fix or build is already here, work on that copy: don't replace it with, or copy the fix from, an upstream version (its repository, a release, raw files).
+)") + (cfg.finalCheck ? std::string() : std::string(R"(9. Before your final answer, check the result against every requirement and limit the task states, with a tool: run the program, any checker or test the task names, and the project's whole test suite (every package of a workspace, not only the ones you changed); confirm the output files it names exist, and time the commands it says will be run. A failing check is real: change the work, don't explain it away.
+)")) + std::string(R"()") : std::string()) +
            (cfg.timeLimitSec > 0
-                ? std::string(cfg.headless ? "10" : "7") + ". This task has a time limit of " +
+                ? std::string(cfg.headless ? (cfg.finalCheck ? "9" : "10") : "7") + ". This task has a time limit of " +
                       std::to_string(cfg.timeLimitSec) +
                       " seconds in all; the run is stopped when it is up. Get a complete, valid answer in place "
                       "early, then improve it. Keep each command well inside the time left.\n"
@@ -2474,7 +2474,9 @@ std::string passingTestClaim(const std::string& answer, bool allowShorthand) {
         std::regex::icase);
 #undef GAIA_PASS
     static const std::regex negation(
-        R"(n't\b|n’t\b|\b(?:not|never|unable|could ?not|fail(?:s|ed|ing)?|except|unverified|did ?not|without running|but)\b)",
+        R"(n't\b|n’t\b|\b(?:not|never|unable|could ?not|fail(?:s|ed|ing)?|except|unverified|did ?not|without running|but)\b)"
+        R"(|\b(?:no|zero|few|none of|only|half(?: of)?|unclear|whether)\s+(?:the\s+|\d+\s+(?:of\s+(?:the\s+)?\d+\s+)?)?(?:sub)?tests?\b)"
+        R"(|\b(?:unclear|unsure|not sure|whether|if)\b|^\s*(?:do|does|did|are|have)\s+(?:all\s+)?(?:the\s+)?tests?\b)",
         std::regex::icase);
     static const std::regex advice(
         R"(\b(?:should|would|could|must|please|recommend|suggests?|consider|expect|try|once|if|before|need to|)"
@@ -2702,7 +2704,7 @@ RunnerSummary readRunnerSummary(const std::string& text, const std::string& comm
 
 // ./misc_tests, build/tests_mock, tests/unit_test.exe: a program, not a script, with "test" in its name.
 constexpr const char* kTestBinary =
-    R"((?:^|[;&|(])\s*(?:\./|(?:[\w.-]+/)+)[\w-]*tests?[\w-]*(?:\.exe|\.out)?(?=[\s;&|)]|$))";
+    R"((?:^|[;&|(])\s*(?:\./|(?:[\w.-]+/)+)(?:[\w-]*[_-])?tests?(?:[_-][\w-]*)?(?:\.exe|\.out)?(?=[\s;&|)]|$))";
 
 // A command that starts a test runner: pytest, python -m unittest, npm test, go test, ctest...
 const std::regex& testRunnerWords() {
@@ -2721,10 +2723,21 @@ const std::regex& testRunnerWords() {
     return runner;
 }
 
+// Where a test runner starts a command: at command position in one of its parts, after any
+// variable settings and wrappers (time, sudo, env, timeout 60, uv run, sh -c "..."), never inside
+// quoted text, a comment or a heredoc. `make all && ls tests`, `brew install pytest`, `rg "go test"`
+// and `./contest` start none.
+struct RunnerAt {
+    size_t at = 0, length = 0;       // the runner's match in the command
+    size_t partFrom = 0, partTo = 0; // the part of the command it starts
+};
+std::optional<RunnerAt> runnerAt(const std::string& command);
+
 // A built test program run by path. Without output it proves nothing: it may have run no test.
 bool runsTestBinary(const std::string& command) {
     static const std::regex binary(kTestBinary, std::regex::icase);
-    return std::regex_search(command, binary);
+    const std::optional<RunnerAt> r = runnerAt(command);
+    return r && std::regex_search(command.substr(r->at, r->length), binary);
 }
 
 // Whether a word at `at` starts a command: at the start, after a separator, or after `then`, `do`,
@@ -2823,19 +2836,144 @@ std::string withoutPrintedText(const std::string& command) {
     return out;
 }
 
-bool namesTestRunner(const std::string& command) {
-    return std::regex_search(withoutPrintedText(command), testRunnerWords());
+// The command with what no shell runs blanked out, same length: what echo and printf print, quoted
+// text (`git commit -m "make tests pass"`), comments and heredoc bodies. Text that is run is kept:
+// code given to a shell or interpreter (`sh -c "pytest"`, `python -c "...doctest.testmod()"`, a
+// heredoc fed to bash or python), `"$(pytest)"`, and what is piped into a shell.
+std::string withoutInertText(const std::string& command) {
+    std::string out = withoutPrintedText(command);
+    static const std::regex codeFlag(R"((?:^|[\s;&|(])(?:(?:ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby)\s+(?:-\w+\s+)*-[ce]\s*$)");
+    static const std::regex interpreter(R"((?:^|[\s;&|(])(?:\S*/)?(?:(?:ba|z|da|k)?sh|python[0-9.]*|node|perl|ruby)(?:\s+-\S*)*\s*$)");
+    static const std::regex pipedToShell(R"(^\|\s*(?:\S*/)?(?:sh|bash|zsh|dash|ksh|xargs|eval|source|python[0-9.]*|perl)\b)");
+    // Whether the command part holding [i, end) pipes its output into a shell.
+    const auto pipesToShell = [&](size_t end) {
+        char q = 0;
+        for (size_t k = end; k < out.size(); ++k) {
+            if (q) { if (out[k] == q) q = 0; continue; }
+            if (out[k] == '"' || out[k] == '\'') q = out[k];
+            else if (out[k] == '|') return out.compare(k, 2, "||") != 0 && std::regex_search(out.substr(k, 64), pipedToShell);
+            else if (out[k] == ';' || out[k] == '&' || out[k] == '\n') return false;
+        }
+        return false;
+    };
+    static const std::regex heredoc(R"(^<<-?\s*(['"]?)([A-Za-z_]\w*)\1)");
+    struct Doc {
+        std::string word;  // its delimiter
+        bool tabs;         // <<-: leading tabs stripped
+        bool runs;         // fed to a shell or interpreter
+    };
+    std::vector<Doc> pendingDocs;
+    for (size_t i = 0; i < out.size(); ++i) {
+        const char ch = out[i];
+        if (ch == '\\') {
+            ++i;
+        } else if (ch == '\'' || ch == '"') {
+            size_t end = i + 1;
+            while (end < out.size() && out[end] != ch) end += (ch == '"' && out[end] == '\\') ? 2 : 1;
+            if (end >= out.size()) continue;  // never closed: not a quote
+            const std::string inside = out.substr(i + 1, end - i - 1);
+            const bool run = std::regex_search(out.substr(i >= 40 ? i - 40 : 0, i >= 40 ? 40 : i), codeFlag) ||
+                             (ch == '"' && (inside.find("$(") != std::string::npos || inside.find('`') != std::string::npos)) ||
+                             pipesToShell(end + 1);
+            if (!run) std::fill(out.begin() + static_cast<long>(i) + 1, out.begin() + static_cast<long>(end), ' ');
+            i = end;
+        } else if (ch == '#' && (i == 0 || std::string(" \t;&|(\n").find(out[i - 1]) != std::string::npos)) {
+            const size_t eol = out.find('\n', i);
+            const size_t stop = eol == std::string::npos ? out.size() : eol;
+            std::fill(out.begin() + static_cast<long>(i), out.begin() + static_cast<long>(stop), ' ');
+            i = stop - 1;
+        } else if (ch == '<' && out.compare(i, 3, "<<<") != 0 && out.compare(i, 2, "<<") == 0) {
+            std::smatch m;
+            const std::string rest = out.substr(i, 80);
+            if (std::regex_search(rest, m, heredoc)) {
+                // A heredoc fed to a shell or interpreter is code it runs: kept.
+                const size_t lineStart = out.find_last_of("\n;&|", i == 0 ? 0 : i - 1);
+                const std::string head = out.substr(lineStart == std::string::npos ? 0 : lineStart + 1,
+                                                    i - (lineStart == std::string::npos ? 0 : lineStart + 1));
+                const bool runs = std::regex_search(head, interpreter);
+                pendingDocs.push_back({m[2].str(), rest.compare(0, 3, "<<-") == 0, runs});
+                i += static_cast<size_t>(m.length(0)) - 1;
+            }
+        } else if (ch == '\n' && !pendingDocs.empty()) {
+            // The bodies follow this line, each up to a line holding only its delimiter.
+            size_t at = i + 1;
+            for (const auto& [word, tabs, runs] : pendingDocs) {
+                while (at < out.size()) {
+                    const size_t eol = out.find('\n', at);
+                    const size_t stop = eol == std::string::npos ? out.size() : eol;
+                    std::string line = out.substr(at, stop - at);
+                    if (tabs) line.erase(0, line.find_first_not_of('\t') == std::string::npos ? line.size() : line.find_first_not_of('\t'));
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    if (!runs || line == word) std::fill(out.begin() + static_cast<long>(at), out.begin() + static_cast<long>(stop), ' ');
+                    at = stop + 1;
+                    if (line == word) break;
+                }
+            }
+            pendingDocs.clear();
+            i = (std::min)(at, out.size()) - 1;
+        }
+    }
+    return out;
 }
+
+// Where a test runner starts a command (see RunnerAt).
+std::optional<RunnerAt> runnerAt(const std::string& command) {
+    const std::string text = withoutInertText(command);
+    static const std::regex lead(
+        R"(^(?:\s+|[A-Za-z_]\w*=\S*\s+|(?:then|do|else|if|while|until|time|nohup|exec|command|xvfb-run)\s+|[!{]\s*)"
+        R"(|sudo(?:\s+-\S+)*\s+|env(?:\s+-\S+)*\s+|nice(?:\s+-n\s*-?\d+)?\s+|timeout\s+(?:-\S+\s+)*\S+\s+)"
+        R"(|stdbuf(?:\s+-\S+)+\s+|(?:uv|poetry|pipenv|hatch|pdm|bundle)\s+(?:run|exec)(?:\s+-\S+)*\s+)"
+        R"(|(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-c\s*["']?|(?:echo|printf)(?:\s+-\w+)*\s+["']?))");
+    size_t from = 0;
+    for (size_t i = 0; i <= text.size(); ++i) {
+        const bool cut = i == text.size() || std::string(";|&\n()`").find(text[i]) != std::string::npos;
+        if (!cut) continue;
+        if (i < text.size() && text[i] == '&' && i > 0 && (text[i - 1] == '>' || (i + 1 < text.size() && text[i + 1] == '>'))) {
+            continue;  // 2>&1, &>file: a redirect, not a separator
+        }
+        if (i < text.size() && text[i] == '(' && i > 0 && (std::isalnum(static_cast<unsigned char>(text[i - 1])) || text[i - 1] == '_')) {
+            continue;  // doctest.testmod(m): a call in code, not a subshell
+        }
+        size_t p = from;
+        const size_t to = i;
+        for (int guard = 0; guard < 16 && p < to; ++guard) {
+            std::smatch m;
+            const std::string rest = text.substr(p, to - p);
+            if (!std::regex_search(rest, m, lead, std::regex_constants::match_continuous) || m.length(0) == 0) break;
+            p += static_cast<size_t>(m.length(0));
+        }
+        if (p < to) {
+            // The runner by its name, or by a path to it (.venv/bin/pytest).
+            const size_t space = text.find_first_of(" \t", p);
+            const size_t tokenEnd = (std::min)(to, space == std::string::npos ? to : space);
+            const size_t slash = text.find_last_of("/\\", tokenEnd == 0 ? 0 : tokenEnd - 1);
+            std::vector<size_t> starts = {p};
+            if (slash != std::string::npos && slash >= p && slash < tokenEnd) starts.push_back(slash);
+            for (const size_t start : starts) {
+                std::smatch m;
+                const std::string rest = text.substr(start, to - start);
+                if (std::regex_search(rest, m, testRunnerWords(), std::regex_constants::match_continuous)) {
+                    return RunnerAt{start, static_cast<size_t>(m.length(0)), from, to};
+                }
+            }
+        }
+        from = i + 1;
+    }
+    return std::nullopt;
+}
+
+bool namesTestRunner(const std::string& command) { return runnerAt(command).has_value(); }
 
 // Whether the runner's own result can be lost on the way back: `!` before it, or after it a pipe,
 // `||`, `;`, a newline or a background `&` (another command decides the exit status), or its
 // output sent to a file or /dev/null (its summary isn't in what came back). `&&` and `2>&1` keep it.
-bool runnerResultMasked(const std::string& command) {
-    std::smatch m;
-    const std::string searched = withoutPrintedText(command);
-    if (!std::regex_search(searched, m, testRunnerWords())) return false;
-    const size_t at = static_cast<size_t>(m.position(0));
-    const std::string matched = m.str(0);
+bool runnerResultMasked(const std::string& original) {
+    const std::optional<RunnerAt> runner = runnerAt(original);
+    // Same length, with comments, printed text and heredoc delimiters blanked.
+    const std::string command = withoutInertText(original);
+    if (!runner) return false;
+    const size_t at = runner->at;
+    const std::string matched = command.substr(runner->at, runner->length);
     std::string before = command.substr(0, at);
     if (!matched.empty() && !std::isalnum(static_cast<unsigned char>(matched[0]))) before += matched[0];
     const size_t last = before.find_last_not_of(" \t");
@@ -2859,7 +2997,16 @@ bool runnerResultMasked(const std::string& command) {
         const char next = i + 1 < command.size() ? command[i + 1] : '\0';
         if (ch == '|') return true;
         if (ch == ';' || ch == '\n') {
-            if (command.find_first_not_of(" \t\r\n;", i) != std::string::npos) return true;
+            // What closes a block the runner is in (`if ...; then pytest; fi`) keeps its status.
+            const size_t word = command.find_first_not_of(" \t\r\n;", i);
+            if (word == std::string::npos) continue;
+            const size_t wordEnd = (std::min)(command.find_first_of(" \t\r\n;&|)", word), command.size());
+            const std::string closer = command.substr(word, wordEnd - word);
+            if (closer == "fi" || closer == "done" || closer == "esac" || closer == "}") {
+                i = wordEnd - 1;
+                continue;
+            }
+            return true;
         } else if (ch == '&') {
             if (next == '&') {
                 ++i;
@@ -2886,10 +3033,25 @@ RunVerdict testRunVerdict(const std::string& command, const ShellRun& run, bool 
     if (run.timedOut) return RunVerdict::Failed;
     const bool exitedClean = succeeded && run.exitCode.value_or(0) == 0;
     if (runnerResultMasked(command)) {
-        if (summary.found) return exitedClean && summary.ran && !summary.failed ? RunVerdict::Passed : RunVerdict::Failed;
+        // `cargo test 2>&1 | tail -3` can show only the doc-tests line, `0 passed`: that is no result.
+        if (summary.found && (summary.ran || summary.failed)) {
+            return exitedClean && summary.ran && !summary.failed ? RunVerdict::Passed : RunVerdict::Failed;
+        }
         return exitedClean ? RunVerdict::Ignored : RunVerdict::Failed;
     }
     return exitedClean && !summary.failed && (!summary.found || summary.ran) ? RunVerdict::Passed : RunVerdict::Failed;
+}
+
+// A runner that never got to run a test: not found, a usage error, no such target or script, or a
+// selection that matched nothing. Its exit says nothing about the code.
+bool noTestResult(const ShellRun& run) {
+    if (!run.exitCode || *run.exitCode == 0) return false;
+    if (*run.exitCode == 126 || *run.exitCode == 127) return true;
+    static const std::regex usage(
+        R"(No rule to make target|Missing script:|command not found|is not recognized as|unrecognized arguments|)"
+        R"(ERROR: usage:|no tests ran|collected 0 items|no test files|No tests found|error: no test target)",
+        std::regex::icase);
+    return std::regex_search(run.text, usage);
 }
 
 // Installing, locating or asking a runner its version names it without running a test.
@@ -3170,6 +3332,11 @@ bool runCovers(const std::string& cwd, const std::string& changed) {
     const std::string file = comparablePath(changed);
     const std::string dir = comparablePath(cwd);
     if (isUnder(file, dir) || isUnder(dir, parentOf(file))) return true;
+    // Anywhere in the same repository: `cd build && ctest`, a tests package beside the source.
+    std::error_code ec;
+    for (std::string up = parentOf(file); !up.empty() && up != parentOf(up); up = parentOf(up)) {
+        if (std::filesystem::exists(std::filesystem::u8path(up) / ".git", ec)) return isUnder(dir, up);
+    }
     static const std::regex testsFolder(R"(^(.*)/(?:tests?|specs?|__tests__|testing)(?:/|$))", std::regex::icase);
     std::smatch m;
     return std::regex_search(dir, m, testsFolder) && isUnder(file, m[1].str().empty() ? "/" : m[1].str());
@@ -3449,7 +3616,11 @@ TestRunScan scanTestRuns(const std::vector<GaiaAgent::CallSeen>& calls) {
         const bool ranTests = summary.found && summary.ran && !onlyShowsText(command);
         // `python test_x.py` with no main block exits 0 and prints nothing: not a test run.
         // Nor is installing pytest, asking its version, or printing a summary.
-        if (!ranTests && (!namesTestRunner(command) || onlySetsUpRunner(command) || onlyShowsText(command))) {
+        // Setting up is judged on the part the runner starts: `pip install -e . && pytest` runs tests.
+        const std::optional<RunnerAt> runner = runnerAt(command);
+        const bool setsUp =
+            runner && onlySetsUpRunner(command.substr(runner->partFrom, runner->partTo - runner->partFrom));
+        if (!ranTests && (!runner || setsUp || onlyShowsText(command))) {
             if (c.succeeded && shellChangesCode(command)) {
                 lastChange = i;
                 changed = true;
@@ -3460,6 +3631,7 @@ TestRunScan scanTestRuns(const std::vector<GaiaAgent::CallSeen>& calls) {
         if (!summary.found && runsTestBinary(command) && run.text.find_first_not_of(" \t\r\n") == std::string::npos) {
             continue;
         }
+        if (noTestResult(run)) continue;
         const RunVerdict verdict = testRunVerdict(command, run, c.succeeded, summary);
         const bool ignored = verdict == RunVerdict::Ignored;
         const bool passed = verdict == RunVerdict::Passed;
@@ -3476,7 +3648,7 @@ TestRunScan scanTestRuns(const std::vector<GaiaAgent::CallSeen>& calls) {
 
 }  // namespace
 
-std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestClaim(
+std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
     const std::string& answer, const std::vector<CallSeen>& calls, const std::string& request) {
     const std::string claim = passingTestClaim(answer, hasTestOrCodeContext(answer, calls, request));
     if (claim.empty()) return std::nullopt;
@@ -3486,7 +3658,8 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestCla
     const bool changed = scan.changed;
     const std::string& changedPath = scan.changedPath;
     using Run = TestRunSeen;
-    if (latest.empty()) return std::make_pair(claim, std::string("no tests were run this turn"));
+    using Kind = ClaimGap::Kind;
+    if (latest.empty()) return TestClaimGap{claim, "no tests were run this turn", Kind::NoTestRun};
     // "52 tests pass. 3 fail." after a failed run is the run reported honestly.
     const bool failureReported = reportsOutstandingFailure(answer);
     bool anyPassed = false, anyCounted = false, passedAfterChange = false, passedElsewhere = false;
@@ -3495,7 +3668,6 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestCla
         if (run.ignored) continue;
         anyCounted = true;
         const bool current = !changed || run.at > lastChange;
-        // A narrower rerun that passes does not hide a wider run that failed, as on the Python agent.
         if (!run.passed && current && !hiddenFailure && runCovers(run.cwd, changedPath)) hiddenFailure = &run;
         if (!run.passed) continue;
         anyPassed = true;
@@ -3506,21 +3678,24 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::unsupportedTestCla
     if (!anyPassed) {
         if (failureReported) return std::nullopt;
         if (!anyCounted) {
-            return std::make_pair(claim, std::string("the test command hid the runner's exit status and its output "
-                                                     "has no summary, so it doesn't show a pass"));
+            return TestClaimGap{claim,
+                                "the test command hid the runner's exit status and its output has no summary, so it "
+                                "doesn't show a pass",
+                                Kind::Unconfirmed};
         }
-        return std::make_pair(claim, std::string("the tests run this turn didn't pass"));
+        return TestClaimGap{claim, "the tests run this turn didn't pass", Kind::Contradicted};
     }
     if (hiddenFailure && !failureReported) {
         std::string shown = hiddenFailure->command;
         if (shown.size() > 80) shown = shown.substr(0, 77) + "...";
-        return std::make_pair(claim, "`" + shown + "` didn't pass when it last ran");
+        return TestClaimGap{claim, "`" + shown + "` didn't pass when it last ran", Kind::Contradicted};
     }
     if (!passedAfterChange && passedElsewhere) {
-        return std::make_pair(claim, std::string("the tests that passed ran in a different folder from the last change"));
+        return TestClaimGap{claim, "the tests that passed ran in a different folder from the last change",
+                            Kind::Unconfirmed};
     }
     if (!passedAfterChange) {
-        return std::make_pair(claim, std::string("the tests ran before the last change, so they don't cover it"));
+        return TestClaimGap{claim, "the tests ran before the last change, so they don't cover it", Kind::Unconfirmed};
     }
     return std::nullopt;
 }
@@ -4293,7 +4468,7 @@ std::optional<std::string> GaiaAgent::partialWorkspaceTestNote(
         if (std::find(list.begin(), list.end(), item) == list.end()) list.push_back(item);
     };
     for (const CallSeen& c : calls) {
-        if (changesCode(c)) changed = true, wholeSinceChange = false;
+        if (changesCode(c) && !isScratchWrite(c)) changed = true, wholeSinceChange = false;
         if (c.name != "bash_execute" || !c.args.is_object() || !c.args.contains("command") ||
             !c.args["command"].is_string()) {
             continue;
@@ -4484,14 +4659,14 @@ std::optional<std::string> GaiaAgent::unrunCommandNote(const std::string& reques
     return std::nullopt;
 }
 
-std::optional<std::string> GaiaAgent::unconfirmedClaims(const std::string& answer) {
+std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
     const auto test = unsupportedTestClaim(reviewedPart(answer), seen, turnRequest());
     if (!test) return std::nullopt;
-    std::string why = test->second;
+    std::string why = test->reason;
     why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
-    return "I couldn't confirm all of this:\n\n- " + why + ".";
+    return ClaimGap{"I couldn't confirm all of this:\n\n- " + why + ".", test->kind};
 }
 
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer) {
@@ -4696,7 +4871,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
     const auto testClaim = unsupportedTestClaim(answer, seen, turnRequest());
     if (testClaim) {
-        notes.push_back("Your answer says \"" + testClaim->first + "\", but " + testClaim->second +
+        notes.push_back("Your answer says \"" + testClaim->claim + "\", but " + testClaim->reason +
                         ". Either run the tests now with the project's test runner (for example `python -m "
                         "pytest`), or drop the claim. Then give your complete answer again: it replaces the one "
                         "above, which the user will not see.");

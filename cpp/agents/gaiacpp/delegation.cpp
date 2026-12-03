@@ -370,7 +370,9 @@ json GaiaAgent::delegateTasks(const json& args) {
                 fail("cancelled", "");
             } else {
                 HelperAgent helper(cfg, workspace_);
-                const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
+                // Its own limit, or the task's time limit if that comes first.
+                auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
+                if (const auto left = turnTimeLeft(); left && *left < deadline - t0) deadline = t0 + *left;
                 std::atomic<bool> timedOut{false};
                 helper.setCancelCheck([this, deadline, &timedOut] {
                     if (isCancelled()) return true;

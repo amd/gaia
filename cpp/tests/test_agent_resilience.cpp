@@ -2609,20 +2609,52 @@ TEST(AgentHeadlessChecks, NoCheckWhenTooFewStepsAreLeft) {
 }
 
 // With too little time left, the run stops for a closing answer instead of starting another step.
+// A 30 s limit still leaves most of it to work: the closing answer keeps a quarter at most.
+TEST(AgentHeadlessChecks, ASmallTimeLimitStillLeavesTimeToWork) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Done."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.finalCheck = false;
+    cfg.timeLimitSec = 30;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("fix it");
+    EXPECT_EQ(r["result"], "Done.") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2) << "the tool ran, then the answer";
+}
+
+// A model call still running when the time is up is cut off there, not at the client's own limit.
+TEST(AgentHeadlessChecks, AModelCallEndsWithTheTimeLimit) {
+    bench::MockLlmServer mock;
+    mock.pushDelayedResponse(answerReply("Too late."), 200, 9000);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.timeLimitSec = 3;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto started = std::chrono::steady_clock::now();
+    agent.processQuery("fix it");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    EXPECT_LT(took, 7.0) << "the call waited past the 3 s limit";
+}
+
 TEST(AgentHeadlessChecks, ATimeLimitNearlyUpStopsForAClosingAnswer) {
     bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "advance", R"({"s":95})"));  // 25 s left of 120: within the 30 s kept
     mock.pushResponse(answerReply("Here is what I have."));
     AgentConfig cfg = cfgFor(mock);
     cfg.headless = true;
-    cfg.timeLimitSec = 20;  // under the 30 s kept for the closing answer: stops at once
-    ResilienceAgent agent(cfg);
+    cfg.timeLimitSec = 120;
+    TimedAgent agent(cfg);
     agent.initForTest();
     const json r = agent.processQuery("tune it");
     EXPECT_EQ(r["result"], "Here is what I have.") << r.dump();
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
-    ASSERT_EQ(mock.requestCount(), 1);
-    EXPECT_NE(lastUserText(mock.receivedBodies()[0]).find("[Time limit nearly reached]"), std::string::npos);
-    const json closing = json::parse(mock.receivedBodies()[0]);
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_NE(lastUserText(mock.receivedBodies()[1]).find("[Time limit nearly reached]"), std::string::npos);
+    const json closing = json::parse(mock.receivedBodies()[1]);
     EXPECT_TRUE(closing.count("tools") == 0 || closing.value("tool_choice", "") == "none") << "no tools to call";
 }
 
@@ -2692,8 +2724,8 @@ TEST(AgentHeadlessChecks, RetriesThatRunOutOfTimeStopForTimeNotAsAnError) {
     EXPECT_LT(took, 6.0);
 }
 
-// A tool's own deadline is cut to the time left less the closing answer's room (35 s for a 100 s
-// limit); a default counts as given; other tools, whose units aren't known, and runs with no limit
+// A tool's own deadline is cut to the time left less the closing answer's room (25 s, a quarter of
+// a 100 s limit, plus 5); a default counts as given; other tools, whose units aren't known, and runs with no limit
 // are untouched.
 TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
     for (const int limit : {100, 0}) {
@@ -2710,10 +2742,10 @@ TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
         ASSERT_EQ(agent.argsOf.size(), 3u) << limit;
         if (limit) {
             const long long ms = agent.argsOf["bash_execute"]["timeout_ms"].get<long long>();
-            EXPECT_LE(ms, 65000) << "100 s less 35 s, less the time used";
-            EXPECT_GE(ms, 55000);
+            EXPECT_LE(ms, 70000) << "100 s less 30 s, less the time used";
+            EXPECT_GE(ms, 60000);
             ASSERT_TRUE(agent.argsOf["wait_for_condition"].contains("timeout")) << "its 120 s default, cut";
-            EXPECT_LE(agent.argsOf["wait_for_condition"]["timeout"].get<long long>(), 65);
+            EXPECT_LE(agent.argsOf["wait_for_condition"]["timeout"].get<long long>(), 70);
         } else {
             EXPECT_EQ(agent.argsOf["bash_execute"]["timeout_ms"], 600000);
             EXPECT_FALSE(agent.argsOf["wait_for_condition"].contains("timeout"));
@@ -2807,10 +2839,13 @@ public:
     using ResilienceAgent::ResilienceAgent;
     std::string caveat;
     std::string missing;
+    ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed;
 
 protected:
-    std::optional<std::string> unconfirmedClaims(const std::string&) override {
-        return caveat.empty() ? std::nullopt : std::optional<std::string>("I couldn't confirm all of this:\n\n- " + caveat + ".");
+    std::optional<ClaimGap> unconfirmedClaims(const std::string&) override {
+        if (caveat.empty()) return std::nullopt;
+        const bool noRun = caveat.rfind("No tests", 0) == 0;
+        return ClaimGap{"I couldn't confirm all of this:\n\n- " + caveat + ".", noRun ? ClaimGap::Kind::NoTestRun : kind};
     }
     std::optional<std::string> unresolvedClaims(const std::string&) override {
         return missing.empty() ? std::nullopt : std::optional<std::string>(missing);
@@ -2821,11 +2856,11 @@ protected:
 };
 }  // namespace
 
-// Only "no tests were run" (a task with no suite) is a caveat a finished turn may carry and still
-// succeed; tests that ran and failed, a hidden exit status, a stale run, or a claimed file that
-// isn't there is a failure.
-TEST(AgentHeadlessChecks, OnlyNoTestsRunIsACaveatOnly) {
-    const auto caveatsOnly = [](const std::string& caveat, const std::string& missing) {
+// A finished turn fails only on a fact: tests that ran after the last change and failed, or a
+// claimed file that isn't there. What is only inferred is a caveat it carries and still succeeds.
+TEST(AgentHeadlessChecks, OnlyAContradictedClaimIsAFailure) {
+    const auto caveatsOnly = [](const std::string& caveat, const std::string& missing,
+                                ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed) {
         bench::MockLlmServer mock;
         mock.pushResponse(call("c1", "add", R"({"a":1})"));
         mock.pushResponse(answerReply("Fixed it. All tests pass."));
@@ -2836,16 +2871,20 @@ TEST(AgentHeadlessChecks, OnlyNoTestsRunIsACaveatOnly) {
         CaveatAgent agent(cfg);
         agent.caveat = caveat;
         agent.missing = missing;
+        agent.kind = kind;
         agent.initForTest();
         const json r = agent.processQuery("fix it");
         EXPECT_EQ(r["status"], "incomplete") << caveat << missing << r.dump();
         return r.value("caveats_only", false);
     };
+    // Decided by the kind, not the wording: a failed run after the last change is a fact; a result
+    // that can't be read, or a run before the change or elsewhere, is only unconfirmed.
     EXPECT_TRUE(caveatsOnly("No tests were run this turn", ""));
-    EXPECT_FALSE(caveatsOnly("The tests run this turn didn't pass", ""));
-    EXPECT_FALSE(caveatsOnly("`pytest` didn't pass when it last ran", ""));
-    EXPECT_FALSE(caveatsOnly("The test command hid the runner's exit status", ""));
-    EXPECT_FALSE(caveatsOnly("The tests ran before the last change, so they don't cover it", ""));
+    EXPECT_FALSE(caveatsOnly("The tests run this turn didn't pass", "", ClaimGap::Kind::Contradicted));
+    EXPECT_FALSE(caveatsOnly("`pytest` didn't pass when it last ran", "", ClaimGap::Kind::Contradicted));
+    EXPECT_TRUE(caveatsOnly("The test command hid the runner's exit status", ""));
+    EXPECT_TRUE(caveatsOnly("The tests ran before the last change, so they don't cover it", ""));
+    EXPECT_TRUE(caveatsOnly("Reworded entirely", ""));
     EXPECT_FALSE(caveatsOnly("No tests were run this turn", "report.md is not in the folder."))
         << "a claimed file that isn't there is never a caveat only";
 }
