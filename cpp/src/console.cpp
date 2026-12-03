@@ -3,6 +3,7 @@
 
 #include "gaia/console.h"
 
+#include <limits>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -59,7 +60,9 @@ std::string sanitizeTerminalText(const std::string& text) {
 void TerminalConsole::printProcessingStart(const std::string& query, int maxSteps,
                                            const std::string& modelId) {
     std::cout << "\n" << BOLD << CYAN << "Processing query" << RESET << ": " << query << "\n";
-    std::cout << DIM << "Max steps: " << maxSteps;
+    std::cout << DIM << "Max steps: ";
+    if (maxSteps == (std::numeric_limits<int>::max)()) std::cout << "no limit";
+    else std::cout << maxSteps;
     if (!modelId.empty()) {
         std::cout << " | Model: " << modelId;
     }
@@ -67,8 +70,9 @@ void TerminalConsole::printProcessingStart(const std::string& query, int maxStep
 }
 
 void TerminalConsole::printStepHeader(int stepNum, int stepLimit) {
-    std::cout << BOLD << BLUE << "--- Step " << stepNum << "/" << stepLimit
-              << " ---" << RESET << "\n";
+    std::cout << BOLD << BLUE << "--- Step " << stepNum;
+    if (stepLimit != (std::numeric_limits<int>::max)()) std::cout << "/" << stepLimit;  // no limit: no total
+    std::cout << " ---" << RESET << "\n";
 }
 
 void TerminalConsole::printStateInfo(const std::string& message) {

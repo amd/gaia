@@ -127,7 +127,12 @@ def _setup_node(job):
 def _npm_ci_lines(text):
     if not isinstance(text, str):
         return []
-    return [line.strip() for line in text.splitlines() if NPM_CI.search(line)]
+    return [
+        # A retry loop runs `<install> && break`; the install is what is pinned.
+        line.strip().removesuffix(" && break")
+        for line in text.splitlines()
+        if NPM_CI.search(line)
+    ]
 
 
 def _installing_jobs(workflow):
