@@ -289,6 +289,46 @@ TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
     EXPECT_FALSE(r.contains("note")) << r.dump();
 }
 
+// Each OS reads its figures its own way (Windows APIs, Mach, /proc): every one must make sense.
+TEST(GaiaAgentTest, SystemInfoFiguresAreInRangeOnThisOs) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.toolRegistry().executeTool("get_system_info", json::object());
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+
+    const std::string os = r.value("os", "");
+#ifdef _WIN32
+    EXPECT_EQ(os.rfind("Windows (", 0), 0u) << os;
+#elif defined(__APPLE__)
+    EXPECT_EQ(os.rfind("Darwin ", 0), 0u) << os;
+#else
+    EXPECT_EQ(os.rfind("Linux ", 0), 0u) << os;
+#endif
+    EXPECT_GE(r.value("cpu_count", 0), 1) << r.dump();
+    const double cpu = r.value("cpu_percent", -1.0);
+    EXPECT_GE(cpu, 0.0) << r.dump();
+    EXPECT_LE(cpu, 100.0) << r.dump();
+
+    const double total = r.value("memory_total_gb", 0.0);
+    const double available = r.value("memory_available_gb", -1.0);
+    const double used = r.value("memory_used_pct", -1.0);
+    EXPECT_GT(available, 0.0) << r.dump();
+    EXPECT_LE(available, total) << r.dump();
+    EXPECT_GE(used, 0.0) << r.dump();
+    EXPECT_LE(used, 100.0) << r.dump();
+    // Gigabytes are rounded to a tenth before they're shown; the percentage isn't.
+    EXPECT_NEAR(used, (total - available) / total * 100.0, 2.0) << r.dump();
+
+    const double diskTotal = r.value("disk_total_gb", 0.0);
+    const double diskFree = r.value("disk_free_gb", -1.0);
+    const double diskUsed = r.value("disk_used_pct", -1.0);
+    EXPECT_GE(diskFree, 0.0) << r.dump();
+    EXPECT_GE(diskUsed, 0.0) << r.dump();
+    EXPECT_LE(diskUsed, 100.0) << r.dump();
+    EXPECT_NEAR(diskUsed, (diskTotal - diskFree) / diskTotal * 100.0, 2.0) << r.dump();
+}
+
 TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     Workdir w;
     bench::MockLlmServer mock;
