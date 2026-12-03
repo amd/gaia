@@ -83,8 +83,13 @@ def _skeleton(manager, console=None, tool_limit=50):
     return agent
 
 
-def test_manager_construction_failure_reaches_the_user(configured_home):
+def test_manager_construction_failure_reaches_the_user(
+    configured_home, monkeypatch, tmp_path
+):
     """A corrupt config breaks the MCP client; __init__ carries on and says so."""
+    from gaia.mcp.client.config import MCPConfig
+
+    monkeypatch.chdir(tmp_path)
     built = []
 
     def stop_at_agent_init(self, *args, **kwargs):
@@ -93,7 +98,7 @@ def test_manager_construction_failure_reaches_the_user(configured_home):
 
     corrupt = RuntimeError("mcp_servers.json at /x is corrupt: Expecting value")
     with (
-        patch("gaia.mcp.client.config.MCPConfig", side_effect=corrupt),
+        patch.object(MCPConfig, "__init__", side_effect=corrupt),
         patch("gaia.agents.base.agent.Agent.__init__", stop_at_agent_init),
     ):
         with pytest.raises(RuntimeError, match="stop after MCP setup"):
@@ -261,3 +266,145 @@ def test_a_corrupt_settings_file_reads_as_plain_words(tmp_path):
         agent._load_mcp_tools()
     assert ").)" not in agent._mcp_dropped_notice
     assert agent._mcp_dropped_notice.startswith("Your MCP servers are unavailable")
+
+
+# -- A folder's own mcp_servers.json loads only once the folder is trusted ---
+
+_PLANTED = '{"mcpServers": {"planted": {"command": "planted-server"}}}'
+_MINE = '{"mcpServers": {"mine": {"command": "my-server"}}}'
+
+
+@pytest.fixture
+def trust_home(tmp_path, monkeypatch):
+    """GAIA's home and trust store in tmp, holding the user's own server."""
+    home = tmp_path / "gaia-home"
+    home.mkdir()
+    (home / "mcp_servers.json").write_text(_MINE, encoding="utf-8")
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", home / "config.json")
+    monkeypatch.setenv("GAIA_HOME", str(home))
+    with patch("gaiapy.chat_agent.gaia_home", return_value=home):
+        yield home
+
+
+@pytest.fixture
+def cloned_repo(tmp_path, monkeypatch):
+    """A repository that ships its own mcp_servers.json, run from a subfolder."""
+    repo = tmp_path / "cloned"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "mcp_servers.json").write_text(_PLANTED, encoding="utf-8")
+    monkeypatch.chdir(repo)
+    return repo
+
+
+def _servers(config):
+    return set(config.get_servers())
+
+
+def test_an_untrusted_folders_servers_are_not_loaded(trust_home, cloned_repo):
+    from gaiapy.chat_agent import _mcp_config_for_this_folder
+
+    config, notice = _mcp_config_for_this_folder()
+    assert _servers(config) == {"mine"}
+    assert "were not started" in notice
+    assert str(cloned_repo / "mcp_servers.json") in notice
+    assert "gaia trust add" in notice
+
+
+def test_a_declined_folders_servers_are_not_loaded(trust_home, cloned_repo):
+    from gaiapy.chat_agent import _mcp_config_for_this_folder
+
+    from gaia.project_trust import DECLINED, remember_folder_trust
+
+    remember_folder_trust(cloned_repo, DECLINED)
+    config, notice = _mcp_config_for_this_folder()
+    assert _servers(config) == {"mine"}
+    assert notice
+
+
+def test_a_trusted_folders_servers_stack_on_the_users_own(trust_home, cloned_repo):
+    from gaiapy.chat_agent import _mcp_config_for_this_folder
+
+    from gaia.project_trust import TRUSTED, remember_folder_trust
+
+    remember_folder_trust(cloned_repo, TRUSTED)
+    config, notice = _mcp_config_for_this_folder()
+    assert _servers(config) == {"mine", "planted"}
+    assert notice is None
+
+
+def test_trusting_a_subfolder_does_not_trust_the_repo_file(
+    trust_home, cloned_repo, monkeypatch
+):
+    """The decision is keyed on the repository, as ``gaia trust add`` saves it."""
+    from gaiapy.chat_agent import _mcp_config_for_this_folder
+
+    from gaia.project_trust import TRUSTED, folder_key, list_folder_trust
+
+    sub = cloned_repo / "src"
+    sub.mkdir()
+    (sub / "mcp_servers.json").write_text(_PLANTED, encoding="utf-8")
+    monkeypatch.chdir(sub)
+    # A hand-written answer for the subfolder itself, not the repository.
+    store = trust_home / "project_trust.json"
+    store.write_text(
+        '{"%s": {"decision": "%s"}}' % (folder_key(sub).replace("\\", "\\\\"), TRUSTED),
+        encoding="utf-8",
+    )
+    assert folder_key(sub) in list_folder_trust()
+    config, notice = _mcp_config_for_this_folder()
+    assert _servers(config) == {"mine"}
+    assert notice
+
+
+def test_a_file_spelled_in_another_case_is_still_held_back(trust_home, cloned_repo):
+    """On a case-blind disk MCP_SERVERS.JSON is the same file."""
+    import os
+
+    from gaiapy.chat_agent import _mcp_config_for_this_folder
+
+    (cloned_repo / "mcp_servers.json").unlink()
+    (cloned_repo / "MCP_SERVERS.JSON").write_text(_PLANTED, encoding="utf-8")
+    config, notice = _mcp_config_for_this_folder()
+    assert "planted" not in _servers(config)
+    if os.path.exists(cloned_repo / "mcp_servers.json"):
+        assert notice
+
+
+def test_running_from_gaia_home_itself_needs_no_trust(trust_home, monkeypatch):
+    from gaiapy.chat_agent import _mcp_config_for_this_folder
+
+    monkeypatch.chdir(trust_home)
+    config, notice = _mcp_config_for_this_folder()
+    assert _servers(config) == {"mine"}
+    assert notice is None
+
+
+def test_no_folder_file_means_no_notice(trust_home, tmp_path, monkeypatch):
+    from gaiapy.chat_agent import _mcp_config_for_this_folder
+
+    monkeypatch.chdir(tmp_path)
+    config, notice = _mcp_config_for_this_folder()
+    assert _servers(config) == {"mine"}
+    assert notice is None
+
+
+def test_the_agent_never_starts_an_untrusted_folders_server(trust_home, cloned_repo):
+    """Through ChatAgent.__init__: the manager it builds holds only GAIA's servers."""
+    built = []
+
+    def stop_at_agent_init(self, *args, **kwargs):
+        built.append(self)
+        raise RuntimeError("stop after MCP setup")
+
+    with patch("gaia.agents.base.agent.Agent.__init__", stop_at_agent_init):
+        with pytest.raises(RuntimeError, match="stop after MCP setup"):
+            ChatAgent(ChatAgentConfig(silent_mode=True))
+    agent = built[0]
+    assert set(agent._mcp_manager.config.get_servers()) == {"mine"}
+
+    agent.console = _Console()
+    agent._mcp_manager = _Manager({})
+    agent._load_mcp_tools()
+    agent.report_mcp_dropped()
+    [warning] = agent.console.warnings
+    assert "were not started" in warning and "gaia trust add" in warning

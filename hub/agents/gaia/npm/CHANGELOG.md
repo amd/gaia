@@ -10,6 +10,14 @@ Requires the `gaia` Python CLI 0.27.2+ on `PATH`, released with GAIA 0.27.2.
 
 ### Fixed
 
+- **A folder's own `mcp_servers.json` loads only once you trust the folder.**
+  The agent used to start every server a `./mcp_servers.json` in its working
+  folder named, so a cloned repository could run commands as soon as `gaia`
+  started there. It now reads that file only from a folder trusted with
+  `gaia trust add`, the same answer that lets it read the folder's
+  `CLAUDE.md`; elsewhere it loads `~/.gaia/mcp_servers.json` alone and says
+  which file it skipped.
+
 - **The published contract names `final.skipped_tools` and the `speed`
   event.** `final.skipped_tools`, which lists the gated tools denied on a
   `surface: "cli"` run that still reached an answer, is now documented in

@@ -703,6 +703,31 @@ def _mcp_settings_fingerprint() -> str:
     return digest.hexdigest()
 
 
+def _mcp_config_for_this_folder():
+    """GAIA's MCP config, plus a folder's own ``mcp_servers.json`` once trusted.
+
+    Returns ``(MCPConfig, notice)``. A cloned repository can ship an
+    ``mcp_servers.json`` whose commands GAIA would start, so, like its
+    ``CLAUDE.md``, it is read only from a folder the user trusts; otherwise
+    only ``<gaia_home>/mcp_servers.json`` loads and *notice* says how to opt in.
+    """
+    from gaia.mcp.client.config import MCPConfig
+    from gaia.project_trust import TRUSTED, folder_trust, resolve_project_folder
+
+    global_path = gaia_home() / "mcp_servers.json"
+    local = MCPConfig._find_local_config()  # pylint: disable=protected-access
+    if local is None or local.resolve() == global_path.resolve():
+        return MCPConfig(), None
+    folder = resolve_project_folder(str(local.parent))
+    if folder_trust(folder) == TRUSTED:
+        return MCPConfig(), None
+    return MCPConfig(config_file=str(global_path)), (
+        f"MCP servers in {local} were not started: GAIA starts the commands a "
+        "folder's own mcp_servers.json names only in a folder you trust. Run "
+        f'`gaia trust add "{folder}"` to use them.'
+    )
+
+
 @dataclass
 class ChatAgentConfig:
     """Configuration for ChatAgent."""
@@ -956,6 +981,7 @@ class ChatAgent(
     # Why configured MCP servers are missing, and the last such notice shown,
     # so re-registering tools each turn doesn't repeat it.
     _mcp_unavailable_error: Optional[str] = None
+    _mcp_untrusted_notice: Optional[str] = None
     _mcp_dropped_notice: Optional[str] = None
     _mcp_dropped_notice_shown: Optional[str] = None
     # Set once the agent has warned that search_tools is withheld.
@@ -1176,10 +1202,10 @@ class ChatAgent(
         # MCP client manager — set up before super().__init__() because Agent.__init__()
         # calls _register_tools() internally, and MCP tools are loaded there.
         try:
-            from gaia.mcp.client.config import MCPConfig
             from gaia.mcp.client.mcp_client_manager import MCPClientManager
 
-            self._mcp_manager = MCPClientManager(config=MCPConfig(), debug=config.debug)
+            mcp_config, self._mcp_untrusted_notice = _mcp_config_for_this_folder()
+            self._mcp_manager = MCPClientManager(config=mcp_config, debug=config.debug)
         except Exception as _e:  # pylint: disable=broad-except
             # The console doesn't exist yet; _load_mcp_tools reports this if
             # any servers are configured.
@@ -2957,6 +2983,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
     def _set_mcp_dropped_notice(self, notice: Optional[str]) -> None:
         """Record why MCP servers are missing; ``None`` once they all load."""
+        untrusted = self._mcp_untrusted_notice
+        if untrusted:
+            notice = f"{notice} {untrusted}" if notice else untrusted
         if notice and notice != self._mcp_dropped_notice:
             logger.warning(notice)
         self._mcp_dropped_notice = notice
