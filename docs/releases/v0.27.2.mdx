@@ -1,0 +1,45 @@
+---
+title: "v0.27.2"
+description: "Fixes for first-run setup, gaia init on NPU PCs, the features notice and the terminal UI's gaiacpp download, plus skipped tools in gaia -p JSON."
+---
+
+# GAIA v0.27.2 Release Notes
+
+## What's New
+
+- **Scripts can see which tools a `gaia -p` run skipped** — `--output-format json` now carries `skipped_tools` next to `withheld_tools`, in-process and through the daemon. (PR [#9676](https://github.com/amd/gaia/pull/9676))
+
+## Bug Fixes
+
+- **`gaia init --lemonade-url` leaves your own Lemonade alone on an NPU PC** — it no longer installs the FastFlowLM backend there, and says which backend to add for NPU models. (PR [#9680](https://github.com/amd/gaia/pull/9680))
+- **`gaia init` reports the context window a model actually loaded at**, instead of "verified" at the size it asked for. Models-only profiles now point to `gaia init` without `--profile` for the agent. (PR [#9677](https://github.com/amd/gaia/pull/9677))
+- **First-run setup no longer reads 100% while the GAIA assistant is still downloading** — it stops at 99% and names what it is waiting for. (PR [#9678](https://github.com/amd/gaia/pull/9678))
+- **The "GAIA picked less than Full" notice only appears after a real drop from Full** — a new install no longer sees it, and the terminal UI shows its welcome screen again. (PR [#9668](https://github.com/amd/gaia/pull/9668))
+- **The terminal UI says plainly when the installed GAIA is too old to download gaiacpp**, with a link to the install page, instead of a raw argument-parser error. (PR [#9691](https://github.com/amd/gaia/pull/9691))
+- **Release builds survive a stalled npm registry or unreachable Ubuntu mirrors**, which had dropped installers and failed smoke tests during v0.27.1. (PRs [#9698](https://github.com/amd/gaia/pull/9698), [#9688](https://github.com/amd/gaia/pull/9688))
+
+## Contributors
+
+Thanks to the community members who contributed to this release:
+
+- [@akshat-lakhera](https://github.com/akshat-lakhera) — skipped tools in `gaia -p` JSON output (PR [#9676](https://github.com/amd/gaia/pull/9676))
+- [@mangeshraut712](https://github.com/mangeshraut712) — the features notice only after a drop from Full (PR [#9668](https://github.com/amd/gaia/pull/9668))
+- [@bniladridas](https://github.com/bniladridas) — Ubuntu smoke tests on the Azure mirror (PR [#9688](https://github.com/amd/gaia/pull/9688))
+
+## Full Changelog
+
+**11 commits** since v0.27.1:
+
+- `85ec0efb2e` — docs(release): fill in the v0.27.1 notes' own commit sha (#9706)
+- `4941208d43` — ci(release): retry npm registry fetches in release builds (#9698)
+- `6aada9cc2a` — fix(tui): say plainly when the installed GAIA is too old to download gaiacpp (#9691)
+- `662136fefd` — fix(init): leave a user's own Lemonade alone on a PC with an NPU (#9680)
+- `736aa29783` — fix(ui): setup no longer reads 100% while the GAIA assistant downloads (#9678)
+- `f351139bdc` — fix(init): report the context window a capped model actually loaded at (#9677)
+- `c67325cb40` — fix(ui): the features notice waits for a drop from an earlier Full (#9668)
+- `7227c5db4c` — fix(ci): judge each Claude canary probe on its own log (#9697)
+- `f4428009bd` — fix(ci): run the doc walkthrough on the native claude.exe (#9696)
+- `41d26b5d92` — ci(release): point the Ubuntu smoke sources at the Azure mirror (#9688)
+- `991510851e` — fix(cli): report skipped_tools in gaia -p JSON output (#9676)
+
+Full Changelog: [v0.27.1...v0.27.2](https://github.com/amd/gaia/compare/v0.27.1...v0.27.2)

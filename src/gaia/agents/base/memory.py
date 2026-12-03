@@ -669,6 +669,21 @@ _REFUSED_SECRET = (
     "This was not saved to memory: GAIA does not keep passwords or other secrets."
 )
 _NOTHING_SAVED = "Nothing was saved to memory."
+#: The one request that asks the model to write the save it skipped.
+SAVE_REQUIRED_PROMPT = (
+    "The user asked you to keep something in memory and it was not saved. Call "
+    "remember once for each separate thing they asked you to keep, in a full "
+    "sentence of their own words. Keep nothing they asked you to leave out."
+)
+SAVE_REQUIRED_MAX_TOKENS = 2048
+SAVE_REQUIRED_MAX_CALLS = 30
+#: Any hint of a detail to leave out: the model-written save is then not asked for.
+_LEAVE_OUT = re.compile(
+    r"\b(?:don'?t|do\s+not|never|no\s+need\s+to|won'?t\s+need\s+to|not\s+to)\s+"
+    r"(?:\w+\s+){0,2}?(?:remember|keep|store|save|record|note|memori[sz]e)\b"
+    r"|\bforget\w*|\bnever\s*mind\b|\bscratch\s+that\b|\bprivate\b",
+    re.IGNORECASE,
+)
 _DECLINED_SAVE = "This was not saved to memory: you asked to leave it out."
 #: What remember returns for a detail the user declined. Opens with "Not
 #: stored": the model repeats a tool result's first words to the user.
@@ -5333,10 +5348,49 @@ class MemoryMixin(ProceduralMemoryMixin):
         called = {r.get("tool") for r in getattr(self, "_turn_tool_executions", [])}
         if not self._unsaved_memory_request(called):
             return calls
-        fact = fact_to_keep(getattr(self, "_original_user_input", None) or "")
+        request = getattr(self, "_original_user_input", None) or ""
+        fact = fact_to_keep(request)
         if fact:
             calls.append(("remember", {"fact": fact}))
+        else:
+            calls.extend(self._saves_written_by_model(request))
         return calls
+
+    def _saves_written_by_model(self, request: str) -> List[Tuple[str, Dict[str, Any]]]:
+        """The remember calls the model writes when offered nothing else.
+
+        Small models skip remember beside a long tool list, yet write a right
+        call when it is the only tool and a call is required.
+        """
+        uses_native = getattr(self, "_uses_native_tool_calls", None)
+        if not request or uses_native is None or not uses_native():
+            return []
+        if _LEAVE_OUT.search(_straight_apostrophes(request)):
+            return []
+        schemas = self._build_openai_tool_schemas(filter_to=["remember"])
+        if not schemas:
+            return []
+        reply = self.chat.send_messages(
+            messages=[{"role": "user", "content": request}],
+            system_prompt=SAVE_REQUIRED_PROMPT,
+            tools=schemas,
+            tool_choice="required",
+            max_tokens=SAVE_REQUIRED_MAX_TOKENS,
+        )
+        parsed = self._parse_llm_response(strip_reasoning(reply.text or ""))
+        calls = parsed.get("tool_calls") or (
+            [{"name": parsed["tool"], "tool_args": parsed.get("tool_args")}]
+            if parsed.get("tool")
+            else []
+        )
+        saves = []
+        for call in calls:
+            args = call.get("tool_args")
+            if call.get("name") != "remember" or not isinstance(args, dict):
+                continue
+            if str(args.get("fact") or "").strip():
+                saves.append(("remember", args))
+        return saves[:SAVE_REQUIRED_MAX_CALLS]
 
     def answer_repair_prompt(self, problems):
         prompt = super().answer_repair_prompt(problems)
