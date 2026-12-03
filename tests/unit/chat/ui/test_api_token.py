@@ -108,7 +108,7 @@ def test_cors_preflight_needs_no_token(app):
     resp = _client(app, token=False).options(
         "/api/sessions",
         headers={
-            "Origin": "http://localhost:5174",
+            "Origin": "http://localhost:4200",
             "Access-Control-Request-Method": "POST",
         },
     )

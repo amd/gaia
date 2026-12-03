@@ -3854,7 +3854,9 @@ curl -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" \
 1. **CSRF header.** Every mutating (non-GET/HEAD/OPTIONS) request to `/api/*`
    or `/v1/*` must carry `X-Gaia-UI: 1`. A cross-origin page cannot set a
    custom header without triggering a CORS preflight, and the app's CORS
-   policy only approves preflights from its own first-party dev origins.
+   policy only approves preflights from its own origin (`localhost:4200`).
+   A page on any other local port, such as a project's Vite dev server, is
+   refused; GAIA's own dev server reaches the backend through its proxy.
    Missing the header is a `403`. Three reads with side effects carry the same
    requirement: `GET /api/setup/check`, `GET /api/providers` and
    `GET /api/providers/active`.
@@ -3873,7 +3875,8 @@ those.
 
 `GAIA_UI_ALLOWED_ORIGINS` and `GAIA_UI_ALLOWED_HOSTS` (comma-separated) opt a
 reverse-proxied or named-host deployment in; neither is populated by
-default.
+default. An origin listed in `GAIA_UI_ALLOWED_ORIGINS` is also granted CORS,
+with credentials, so list only origins you control.
 
 ### Flagship only
 
