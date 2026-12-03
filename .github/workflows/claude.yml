@@ -192,6 +192,8 @@ jobs:
       # Allow fork-PR authors (no write perms) to trigger auto-review.
       # See file header for the security trade-off.
       allowed_non_write_users: "*"
+      # Safe only because this job is contents: read.
+      allow_fork_prs: "true"
       # Run the gaia-testing skill to produce real-world evidence before the review.
       # Gated inside claude-run.yml to same-repo PRs touching a testable surface — never fork code.
       generate_evidence: true
@@ -502,6 +504,8 @@ jobs:
     with:
       # Re-review fork-PR pushes too; same trade-off as pr-review (see file header).
       allowed_non_write_users: "*"
+      # Safe only because this job is contents: read.
+      allow_fork_prs: "true"
       # Claude writes the re-review here; claude-run.yml posts it. require_comment stays false —
       # REVIEW.md makes silence the correct default for a re-review, so no file means no comment.
       comment_file: /tmp/rereview.md
