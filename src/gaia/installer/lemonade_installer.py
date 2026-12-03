@@ -136,7 +136,14 @@ _PPA_INDEX_HOST = "ppa.launchpadcontent.net/lemonade-team"
 _LAUNCHPAD_KEY_ERROR = "GPGKeyTemporarilyNotFoundError"
 
 _PPA_FETCH_FAILURE = re.compile(
-    r"Failed to fetch \S*" + re.escape(_PPA_INDEX_HOST) + r"\S*[ \t]*(?P<reason>[^\n]*)"
+    r"Failed to fetch (?P<url>\S*"
+    + re.escape(_PPA_INDEX_HOST)
+    + r"\S*)[ \t]*(?P<reason>[^\n]*)"
+)
+
+# Launchpad sheds load with 5xx bursts; the same fetch usually succeeds minutes later.
+_PPA_SERVER_ERROR = re.compile(
+    r"Failed to fetch \S*" + re.escape(_PPA_INDEX_HOST) + r"\S*[ \t]+5\d\d\b"
 )
 
 # add-apt-repository looks the PPA up through launchpadlib before apt sees it.
@@ -194,11 +201,25 @@ def diagnose_launchpad_outage(output: str) -> Optional[str]:
     if match:
         raw = match.group("reason").split("[IP:")[0]
         reason = " ".join(raw.split()) or "no reason given"
+        if match.group("url").endswith(".deb"):
+            return _launchpad_outage_message(
+                f"apt could not download a {LEMONADE_PPA} package from Launchpad "
+                f"({reason}), so lemonade-server was not installed."
+            )
         return _launchpad_outage_message(
             f"apt could not fetch the {LEMONADE_PPA} package index from Launchpad "
             f"({reason}), so lemonade-server is not visible to apt."
         )
     return None
+
+
+def is_launchpad_server_error(output: str) -> bool:
+    """True when Launchpad answered an apt fetch from the PPA with a 5xx.
+
+    Only these are worth retrying: a 4xx or a local network failure will not
+    clear up by asking again.
+    """
+    return _PPA_SERVER_ERROR.search(output) is not None
 
 
 class LemonadeAssetError(RuntimeError):
