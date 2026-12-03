@@ -3,18 +3,641 @@
 
 #include "gaia/json_event_handler.h"
 
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdio>
+#include <filesystem>
 #include <iostream>
+#include <map>
+#include <random>
+#include <stdexcept>
+#include <vector>
+
+#include "gaia/agent.h"
+#include "gaia/file_tools.h"
+#include "gaia/shell_guard.h"
+#include "gaia/tool_registry.h"
 
 namespace gaia {
+
+namespace {
+
+constexpr const char* kPathAccessPrompt = "allow_path_access";
+constexpr const char* kLlmFailure = "Unable to complete task due to LLM error: ";
+constexpr auto kTokenBatch = std::chrono::milliseconds(30);
+constexpr size_t kMaxEventData = 20000;
+
+std::string dumps(const json& j) { return j.dump(-1, ' ', false, json::error_handler_t::replace); }
+
+std::string clip(const std::string& s, size_t n) {
+    if (s.size() <= n) return s;
+    size_t cut = n;
+    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
+    return s.substr(0, cut) + "…";
+}
+
+std::string argOf(const json& args, const char* key) {
+    if (args.is_object() && args.contains(key) && args[key].is_string()) return args[key].get<std::string>();
+    return "";
+}
+
+std::string counted(long long n, const char* one, const char* many) {
+    return std::to_string(n) + " " + (n == 1 ? one : many);
+}
+
+std::string leafOf(const std::string& path) {
+    const size_t cut = path.find_last_of("/\\");
+    return cut == std::string::npos ? path : path.substr(cut + 1);
+}
+
+// What a finished call did, when its result is counts and flags and not text.
+std::string outcomeOf(const std::string& tool, const json& r) {
+    if (r.contains("error")) return "";
+    const std::string name = r.contains("path") && r["path"].is_string() ? leafOf(r["path"].get<std::string>()) : "the file";
+    const auto number = [&r](const char* key) { return r.contains(key) && r[key].is_number_integer(); };
+    if (tool == "file_edit" && number("replacements")) {
+        return "Changed " + counted(r["replacements"].get<long long>(), "place", "places") + " in " + name;
+    }
+    if (tool == "file_write" && number("bytes_written")) {
+        return "Saved " + name + " (" + counted(r["bytes_written"].get<long long>(), "byte", "bytes") + ")";
+    }
+    if (tool == "file_read" && number("lines")) {
+        return "Read " + counted(r["lines"].get<long long>(), "line", "lines") + " from " + name;
+    }
+    if (tool == "file_search" && number("total")) {
+        return "Found " + counted(r["total"].get<long long>(), "match", "matches");
+    }
+    if (tool == "bash_execute" && number("exit_code")) {
+        if (r.value("timed_out", false)) return "Timed out";
+        std::string said;
+        for (const char* key : {"stdout", "stderr"}) {
+            if (said.empty() && r.contains(key) && r[key].is_string()) said = r[key].get<std::string>();
+        }
+        const long long code = r["exit_code"].get<long long>();
+        if (code == 0) return said.empty() ? "Finished with no output" : clip(said, 200);
+        if (r.contains("expected_exit") && r["expected_exit"].is_string()) {
+            return r["expected_exit"].get<std::string>() + " (exit " + std::to_string(code) + ")";
+        }
+        return "Failed (exit " + std::to_string(code) + ")" + (said.empty() ? "" : ": " + clip(said, 160));
+    }
+    if (tool == "web_fetch" && number("total_chars")) {
+        return "Read " + counted(r["total_chars"].get<long long>(), "character", "characters") + " from the page";
+    }
+    if (tool == "web_search" && r.contains("results") && r["results"].is_array()) {
+        const auto n = static_cast<long long>(r["results"].size());
+        return n == 0 ? "No results found" : "Found " + counted(n, "result", "results");
+    }
+    return "";
+}
+
+// A result with no line of text, as "key: value" pairs instead of its JSON.
+std::string plainPairs(const json& result) {
+    std::string out;
+    for (const auto& [key, value] : result.items()) {
+        if (!value.is_primitive() || value.is_null()) continue;
+        std::string word = key;
+        std::replace(word.begin(), word.end(), '_', ' ');
+        if (!out.empty()) out += ", ";
+        out += word + ": " + (value.is_string() ? value.get<std::string>() : dumps(value));
+    }
+    return out;
+}
+
+// --- Approval card text -----------------------------------------------------
+
+struct CodeRange {
+    char32_t low, high;
+};
+
+// Characters that hide or reorder text; a card shows them as [U+XXXX] so it reads as the call.
+constexpr CodeRange kHidden[] = {
+    {0x0000, 0x0008}, {0x000B, 0x001F}, {0x007F, 0x009F}, {0x00AD, 0x00AD}, {0x034F, 0x034F},
+    {0x061C, 0x061C}, {0x115F, 0x1160}, {0x17B4, 0x17B5}, {0x180B, 0x180F}, {0x200B, 0x200B},
+    {0x200E, 0x200F}, {0x2028, 0x202E}, {0x2060, 0x206F}, {0x3164, 0x3164}, {0xFE00, 0xFE0F},
+    {0xFEFF, 0xFEFF}, {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFFB}, {0xE0000, 0xE0FFF},
+};
+
+// One code point at s[i] and its byte length; length 0 when s[i] starts no valid UTF-8.
+std::pair<char32_t, size_t> decodeAt(const std::string& s, size_t i) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) return {c, 1};
+    const size_t len = c >= 0xF5 ? 0 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 ? 2 : 0;
+    if (len == 0 || i + len > s.size()) return {0, 0};
+    char32_t cp = c & (0x7F >> len);
+    for (size_t k = 1; k < len; ++k) {
+        const auto b = static_cast<unsigned char>(s[i + k]);
+        if ((b & 0xC0) != 0x80) return {0, 0};
+        cp = (cp << 6) | (b & 0x3F);
+    }
+    const char32_t least = len == 2 ? 0x80 : len == 3 ? 0x800 : 0x10000;
+    if (cp < least || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return {0, 0};
+    return {cp, len};
+}
+
+// `raw` with hidden characters as [U+XXXX]. `multiline` keeps tab and line feed (a CR before
+// one is dropped); otherwise they are coded too, with ZWNJ and ZWJ, so a name stays one line.
+std::string coded(const std::string& raw, bool multiline) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size();) {
+        const auto [cp, len] = decodeAt(raw, i);
+        if (len == 0) {
+            out += raw[i++];  // dumped as U+FFFD
+            continue;
+        }
+        const bool layout = cp == '\t' || cp == '\n';
+        const bool crlf = multiline && cp == '\r' && i + 1 < raw.size() && raw[i + 1] == '\n';
+        bool hide = !(multiline && layout) &&
+                    (layout || (!multiline && (cp == 0x200C || cp == 0x200D)) ||
+                     std::any_of(std::begin(kHidden), std::end(kHidden),
+                                 [cp = cp](const CodeRange& r) { return cp >= r.low && cp <= r.high; }));
+        if (crlf) {
+            hide = false;
+        } else if (hide) {
+            char buf[16];
+            std::snprintf(buf, sizeof buf, "[U+%04X]", static_cast<unsigned>(cp));
+            out += buf;
+        } else {
+            out.append(raw, i, len);
+        }
+        i += len;
+    }
+    return out;
+}
+
+// Cut to about n bytes and count what was left out: a bare "…" reads as the whole value.
+std::string clipCounted(const std::string& s, size_t n) {
+    if (s.size() <= n) return s;
+    size_t cut = n;
+    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
+    long long hidden = 0;
+    for (size_t i = cut; i < s.size(); ++i) hidden += (static_cast<unsigned char>(s[i]) & 0xC0) != 0x80;
+    return s.substr(0, cut) + "… [+" + counted(hidden, "more character", "more characters") + " not shown]";
+}
+
+// Up to 12 lines of text a call would write, indented, with the rest counted.
+std::string shownBlock(const std::string& text) {
+    constexpr size_t kLines = 12;
+    std::string out;
+    size_t lines = 0, start = 0;
+    while (start < text.size()) {
+        const size_t end = (std::min)(text.find('\n', start), text.size());
+        if (++lines <= kLines) {
+            std::string line = text.substr(start, end - start);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            std::string spaced;
+            for (const char ch : line) spaced += ch == '\t' ? std::string("    ") : std::string(1, ch);
+            out += "    " + clipCounted(coded(spaced, false), 200) + "\n";
+        }
+        start = end + 1;
+    }
+    if (lines > kLines) {
+        out += "    … [+" + counted(static_cast<long long>(lines - kLines), "more line", "more lines") + " not shown]\n";
+    }
+    if (!out.empty()) out.pop_back();
+    return out.empty() ? "    (nothing)" : out;
+}
+
+std::string defaultSummary(const std::string& tool, const json& args) {
+    const auto one = [&args](const char* key) { return coded(argOf(args, key), false); };
+    if (tool == kPathAccessPrompt) return "Allow GAIA to use " + one("path") + " for this session?";
+    // A command is shown whole: a person approves what they read.
+    if (isShellTool(tool)) return coded(argOf(args, "command"), true);
+    if (tool == "file_write") return one("path") + "\n\nWhat will be saved:\n" + shownBlock(argOf(args, "content"));
+    if (tool == "file_edit") {
+        return one("path") + "\n\nBefore:\n" + shownBlock(argOf(args, "old_string")) + "\n\nAfter:\n" +
+               shownBlock(argOf(args, "new_string"));
+    }
+    if (tool == "web_fetch") return one("url");
+    if (tool == "web_search") return one("query");
+    std::string name = coded(tool, false);
+    std::replace(name.begin(), name.end(), '_', ' ');
+    std::string out = "Use " + name;
+    if (args.is_object()) {
+        for (const auto& [key, value] : args.items()) {
+            const std::string text = value.is_string() ? value.get<std::string>() : dumps(value);
+            out += "\n" + coded(key, false) + ": " + clipCounted(coded(text, false), 300);
+        }
+    }
+    return out;
+}
+
+// Same risk words as gaiacpp's stdio server and sidecar.
+std::string toolRisk(const std::string& tool) {
+    if (isShellTool(tool)) return "execute";
+    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
+    return "write";
+}
+
+// What an "always" answer covers, in the stdio server's words.
+std::string grantLabel(const std::string& key) {
+    for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
+        const std::string shell = tool;
+        if (key.rfind(shell, 0) != 0) continue;
+        const std::string scope = key.substr(shell.size());
+        if (scope.rfind("cmd:", 0) == 0) return "Run " + coded(scope.substr(4), false) + " commands";
+        if (scope.rfind("exact:", 0) == 0) return "Run `" + coded(scope.substr(6), false) + "`";
+    }
+    const std::string family = std::string(FileIOTools::kFileChangeFamily) + ":";
+    if (key.rfind(family, 0) == 0 && key.size() >= family.size() + 2) {
+        const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);
+        return "changes to files in " + coded(std::filesystem::u8path(folder).make_preferred().u8string(), false);
+    }
+    return "Use " + coded(key.substr(0, key.find(':')), false);
+}
+
+std::string newConfirmId() {
+    static std::mutex m;
+    static std::mt19937_64 rng(std::random_device{}());
+    static const char* hex = "0123456789abcdef";
+    std::lock_guard<std::mutex> lock(m);
+    std::string s;
+    for (int i = 0; i < 16; ++i) s.push_back(hex[rng() & 0xF]);
+    return s;
+}
+
+bool isDecision(const std::string& d) { return d == "allow" || d == "deny" || d == "always" || d == "timeout"; }
+
+void requireStdio(JsonEventSchema schema, const char* what) {
+    if (schema != JsonEventSchema::Stdio) {
+        throw std::logic_error(std::string("JsonEventOutputHandler::") + what +
+                               " is part of the stdio contract: construct the handler with "
+                               "JsonEventOptions{JsonEventSchema::Stdio}");
+    }
+}
+
+}  // namespace
+
+std::string toolNarration(const std::string& tool, const json& args) {
+    if (tool == "file_read") return "Reading " + argOf(args, "path");
+    if (tool == "file_write") return "Writing " + argOf(args, "path");
+    if (tool == "file_edit") return "Editing " + argOf(args, "path");
+    if (tool == "file_search") return "Searching files";
+    if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
+    if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
+    if (tool == "get_shell_state") return "Checking the shell session";
+    if (tool == "reset_shell_session") return "Resetting the shell session";
+    if (tool == "web_fetch") return "Reading " + argOf(args, "url");
+    if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
+    if (tool == "remember") return "Saving to memory";
+    if (tool == "recall") return "Checking memory";
+    if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
+    if (tool == "query_documents") return "Searching the documents";
+    if (tool == "index_document") return "Indexing " + argOf(args, "path");
+    if (tool == "search_code") return "Searching the code";
+    if (tool == "get_index_status") return "Checking code index status";
+    if (tool == "clear_code_index") return "Clearing code index";
+    if (tool == "delegate_task") {
+        const size_t n = args.is_object() && args.contains("tasks") && args["tasks"].is_array() ? args["tasks"].size() : 0;
+        return n > 0 ? "Handing " + std::to_string(n) + (n == 1 ? " task" : " tasks") + " to helpers"
+                     : "Handing work to helpers";
+    }
+    return "";
+}
+
+std::string toolResultPreview(const std::string& tool, const json& result) {
+    if (result.is_string()) return clip(result.get<std::string>(), 200);
+    if (result.is_object()) {
+        const std::string outcome = outcomeOf(tool, result);
+        if (!outcome.empty()) return outcome;
+        // A delegation's "error" also carries advice meant for the model; its summary is the line for a person.
+        if (result.contains("helpers") && result["helpers"].is_array() && result.contains("summary") &&
+            result["summary"].is_string()) {
+            return clip(result["summary"].get<std::string>(), 200);
+        }
+        for (const char* key : {"error", "message", "output", "stdout", "content", "summary"}) {
+            if (result.contains(key) && result[key].is_string() && !result[key].get<std::string>().empty()) {
+                return clip(result[key].get<std::string>(), 200);
+            }
+        }
+        const std::string pairs = plainPairs(result);
+        return pairs.empty() ? "Done" : clip(pairs, 200);
+    }
+    return clip(dumps(result), 200);
+}
+
+// ---------------------------------------------------------------------------
+// Shared state: the output and the open approvals
+// ---------------------------------------------------------------------------
+
+struct JsonEventOutputHandler::State {
+    JsonEventSchema schema = JsonEventSchema::Legacy;
+    std::ostream* out = nullptr;
+    std::chrono::milliseconds timeout{};
+    std::function<std::string(const std::string&, const json&)> summarize;
+
+    std::mutex outMutex;
+    bool outClosed = false;  // the handler is gone: its stream may be too
+
+    std::mutex m;
+    std::condition_variable cv;
+    std::map<std::string, std::string> open;  // confirm_id -> decision, "" while waiting
+    bool gone = false;       // handler destroyed or output failed: nobody can answer
+    bool cancelled = false;  // until the next run starts
+    unsigned long long runs = 0;
+    std::string runId;
+    Agent* agent = nullptr;
+
+    void write(const json& event) {
+        bool failed = false;
+        {
+            std::lock_guard<std::mutex> lock(outMutex);
+            if (outClosed) return;
+            try {
+                *out << dumps(event) << "\n" << std::flush;
+                failed = !*out;
+            } catch (const std::ios_base::failure&) {
+                failed = true;
+            }
+        }
+        if (failed) readerLeft();
+    }
+
+    // Nobody can read a card any more, so none can be answered.
+    void readerLeft() {
+        Agent* a = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m);
+            if (gone) return;
+            gone = true;
+            a = agent;
+            cv.notify_all();
+        }
+        if (schema == JsonEventSchema::Stdio && a) a->requestCancel();
+    }
+
+    ToolConfirmResult confirm(const std::string& tool, const json& args) {
+        Agent* a = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m);
+            a = agent;
+        }
+        const bool pathAccess = tool == kPathAccessPrompt;
+        // "Always" is offered only where the grant is narrower than the tool; a chained line gets
+        // it only as the programs it names, as gaiacpp --stdio does.
+        const ToolInfo* info = a ? a->tools().findTool(tool) : nullptr;
+        const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
+        const bool chained = info && isShellTool(tool) && scope.rfind("cmd:", 0) != 0 &&
+                             judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
+        const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
+        const std::string summary = summarize ? summarize(tool, args) : defaultSummary(tool, args);
+
+        std::unique_lock<std::mutex> lock(m);
+        if (cancelled || gone) return ToolConfirmResult::UNATTENDED;
+        std::string id;
+        do id = newConfirmId();
+        while (open.count(id));
+        json event = {{"type", "needs_confirmation"},
+                      {"run_id", runId},
+                      {"action", tool},
+                      {"summary", summary},
+                      {"confirm_id", id}};
+        if (!pathAccess) event["risk"] = toolRisk(tool);
+        if (!key.empty()) event["always_scope"] = grantLabel(key);
+        // Open before the card goes out, so an answer to it is never early.
+        open[id] = "";
+        lock.unlock();
+        if (a) a->releaseNpu();
+        write(event);
+        lock.lock();
+        const auto settled = [&] { return !open[id].empty() || cancelled || gone; };
+        const auto now = std::chrono::steady_clock::now();
+        // A timeout past the clock's end would overflow now + timeout: it means no deadline.
+        if (timeout >= std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::time_point::max() - now)) {
+            cv.wait(lock, settled);
+        } else {
+            cv.wait_until(lock, now + timeout, settled);
+        }
+        const std::string decision = open[id];
+        open.erase(id);
+        if (decision == "allow") return ToolConfirmResult::ALLOW_ONCE;
+        // Without a grant key "always" was not offered: it allows this one call.
+        if (decision == "always") return key.empty() ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::ALWAYS_ALLOW;
+        // Only an answered "deny" is the user's no; timeouts, cancels and a gone reader are not.
+        return decision == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::UNATTENDED;
+    }
+
+    bool answer(const std::string& id, std::string decision, std::string* why) {
+        const auto say = [why](const std::string& s) {
+            if (why) *why = s;
+        };
+        if (!isDecision(decision)) {
+            say("unknown decision '" + decision + "': denied");
+            decision = "deny";
+        } else {
+            say("");
+        }
+        std::lock_guard<std::mutex> lock(m);
+        if (id.empty()) {
+            if (decision != "deny" && decision != "timeout") {
+                say("dropped '" + decision + "': approving needs the confirm_id of the card");
+                return false;
+            }
+            bool any = false;
+            for (auto& [_, d] : open) {
+                if (d.empty()) {
+                    d = decision;
+                    any = true;
+                }
+            }
+            if (!any) {
+                say("dropped '" + decision + "': nothing is waiting for an answer");
+                return false;
+            }
+            cv.notify_all();
+            return true;
+        }
+        const auto it = open.find(id);
+        if (it == open.end()) {
+            say("dropped '" + decision + "' for " + id + ": no open approval has that confirm_id");
+            return false;
+        }
+        if (!it->second.empty()) {
+            say("dropped '" + decision + "' for " + id + ": it was already answered '" + it->second + "'");
+            return false;
+        }
+        it->second = decision;
+        cv.notify_all();
+        return true;
+    }
+
+    void cancel() {
+        Agent* a = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(m);
+            cancelled = true;
+            a = agent;
+            cv.notify_all();
+        }
+        if (a) a->requestCancel();
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Construction
+// ---------------------------------------------------------------------------
+
+JsonEventOutputHandler::JsonEventOutputHandler() : JsonEventOutputHandler(JsonEventOptions{}) {}
+
+JsonEventOutputHandler::JsonEventOutputHandler(JsonEventOptions options)
+    : options_(std::move(options)), state_(std::make_shared<State>()) {
+    if (options_.confirmTimeout.count() <= 0) {
+        throw std::invalid_argument("JsonEventOptions::confirmTimeout must be positive, got " +
+                                    std::to_string(options_.confirmTimeout.count()) + " ms");
+    }
+    state_->schema = options_.schema;
+    state_->out = options_.out ? options_.out : &std::cout;
+    state_->timeout = options_.confirmTimeout;
+    state_->summarize = options_.summarize;
+}
+
+JsonEventOutputHandler::~JsonEventOutputHandler() {
+    {
+        std::lock_guard<std::mutex> lock(state_->outMutex);
+        state_->outClosed = true;
+    }
+    std::lock_guard<std::mutex> lock(state_->m);
+    state_->gone = true;
+    state_->cv.notify_all();
+}
+
+// ---------------------------------------------------------------------------
+// Approvals and run boundaries
+// ---------------------------------------------------------------------------
+
+void JsonEventOutputHandler::attach(Agent& agent) {
+    requireStdio(options_.schema, "attach()");
+    {
+        std::lock_guard<std::mutex> lock(state_->m);
+        state_->agent = &agent;
+    }
+    // Holds the state, not the handler: a wait can outlive a replaced handler.
+    std::shared_ptr<State> state = state_;
+    agent.setToolConfirmCallback(
+        [state](const std::string& tool, const json& args) { return state->confirm(tool, args); });
+}
+
+ToolConfirmResult JsonEventOutputHandler::requestConfirmation(const std::string& tool, const json& args) {
+    requireStdio(options_.schema, "requestConfirmation()");
+    flushTokens();
+    return state_->confirm(tool, args);
+}
+
+bool JsonEventOutputHandler::answerConfirmation(const std::string& confirmId, const std::string& decision,
+                                                std::string* why) {
+    return state_->answer(confirmId, decision, why);
+}
+
+bool JsonEventOutputHandler::applyControl(const json& message, std::string* why) {
+    const auto say = [why](const std::string& s) {
+        if (why) *why = s;
+    };
+    if (!message.is_object() || !message.contains("gaia_control") || !message["gaia_control"].is_string()) {
+        say("not a control message: it needs a string 'gaia_control'");
+        return false;
+    }
+    const std::string verb = message["gaia_control"].get<std::string>();
+    if (verb == "cancel") {
+        cancelConfirmations();
+        say("");
+        return true;
+    }
+    if (verb != "tool_decision") {
+        say("'" + verb + "' is not handled by JsonEventOutputHandler: it is the embedder's own policy");
+        return false;
+    }
+    std::string fields[2];
+    const char* names[2] = {"decision", "confirm_id"};
+    for (int i = 0; i < 2; ++i) {
+        if (!message.contains(names[i]) || message[names[i]].is_null()) continue;
+        if (!message[names[i]].is_string()) {
+            // An unreadable answer is not consent: the open approvals are denied.
+            state_->answer("", "deny", nullptr);
+            say(std::string("'") + names[i] + "' must be a string, got " + message[names[i]].type_name() +
+                ": denied the open approvals");
+            return false;
+        }
+        fields[i] = message[names[i]].get<std::string>();
+    }
+    return state_->answer(fields[1], fields[0], why);
+}
+
+void JsonEventOutputHandler::cancelConfirmations() { state_->cancel(); }
+
+void JsonEventOutputHandler::emitRunResult(const json& result) {
+    requireStdio(options_.schema, "emitRunResult()");
+    if (!result.is_object()) {
+        throw std::invalid_argument(std::string("emitRunResult() needs the object Agent::processQuery() returns, got ") +
+                                    result.type_name());
+    }
+    flushTokens();
+    resetStream();
+    const std::string answer = result.value("result", "");
+    const std::string status = result.value("status", "success");
+    if (status == "cancelled") {
+        emit({{"type", "final"}, {"answer", ""}});
+        return;
+    }
+    if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
+        Agent* a = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(state_->m);
+            a = state_->agent;
+        }
+        const std::string where = a ? "The model server at " + a->config().baseUrl : std::string("The model server");
+        emit({{"type", "error"},
+              {"detail", where + " did not answer: " + answer.substr(std::string(kLlmFailure).size())}});
+        return;
+    }
+    json terminal = {{"type", "final"}, {"answer", answer}};
+    json usage = json::object();
+    if (result.value("steps_taken", 0) > 0) usage["steps"] = result["steps_taken"];
+    if (result.contains("usage") && result["usage"].is_object()) {
+        const json& u = result["usage"];
+        if (u.value("prompt_tokens", 0) > 0) {
+            usage["input_tokens"] = u["prompt_tokens"];
+            usage["cached_tokens"] = u.value("cached_tokens", 0);
+        }
+        if (u.value("completion_tokens", 0) > 0) usage["tokens"] = u["completion_tokens"];
+    }
+    if (result.value("tool_calls", 0) > 0) usage["tools_used"] = result["tool_calls"];
+    if (!usage.empty()) terminal["usage"] = usage;
+    emit(terminal);
+}
+
+void JsonEventOutputHandler::emitRunError(const std::string& detail) {
+    requireStdio(options_.schema, "emitRunError()");
+    flushTokens();
+    resetStream();
+    emit({{"type", "error"}, {"detail", detail}});
+}
 
 // ---------------------------------------------------------------------------
 // Core emit — one JSON object per line, flushed immediately
 // ---------------------------------------------------------------------------
 
 void JsonEventOutputHandler::emit(const json& event) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    std::cout << event.dump(-1, ' ', false, json::error_handler_t::replace)
-              << "\n" << std::flush;
+    state_->write(event);
+}
+
+void JsonEventOutputHandler::status(const std::string& message) {
+    flushTokens();
+    if (!message.empty()) emit({{"type", "status"}, {"message", message}});
+}
+
+void JsonEventOutputHandler::flushTokens() {
+    if (pending_.empty()) return;
+    emit({{"type", "token"}, {"delta", pending_}});
+    pending_.clear();
+    lastTokens_ = std::chrono::steady_clock::now();
+}
+
+void JsonEventOutputHandler::resetStream() {
+    inThink_ = false;
+    held_.clear();
+    pending_.clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -29,12 +652,20 @@ void JsonEventOutputHandler::printProcessingStart(const std::string& /*query*/,
     stepsLimit_ = maxSteps;
     toolsUsed_ = 0;
     currentTool_.clear();
-    // No event emitted — matches Python SSEOutputHandler behavior.
+    if (!stdio()) return;  // No event — matches Python SSEOutputHandler behavior.
+    {
+        std::lock_guard<std::mutex> lock(state_->m);
+        state_->runId = "run-" + std::to_string(++state_->runs);
+        state_->cancelled = false;
+    }
+    resetStream();
+    status("Thinking");
 }
 
 void JsonEventOutputHandler::printStepHeader(int stepNum, int stepLimit) {
     stepsTaken_ = stepNum;
     stepsLimit_ = stepLimit;
+    if (stdio()) return;
     emit({{"type", "step"},
           {"step", stepNum},
           {"total", stepLimit},
@@ -42,25 +673,27 @@ void JsonEventOutputHandler::printStepHeader(int stepNum, int stepLimit) {
 }
 
 void JsonEventOutputHandler::printStateInfo(const std::string& message) {
+    if (stdio()) return;
     emit({{"type", "status"},
           {"status", "warning"},
           {"message", message}});
 }
 
 void JsonEventOutputHandler::printThought(const std::string& thought) {
-    if (thought.empty()) return;
+    if (thought.empty() || stdio()) return;
     emit({{"type", "thinking"},
           {"content", thought}});
 }
 
 void JsonEventOutputHandler::printGoal(const std::string& goal) {
-    if (goal.empty()) return;
+    if (goal.empty() || stdio()) return;
     emit({{"type", "status"},
           {"status", "working"},
           {"message", goal}});
 }
 
 void JsonEventOutputHandler::printPlan(const json& plan, int currentStep) {
+    if (stdio()) return;
     emit({{"type", "plan"},
           {"steps", plan},
           {"current_step", currentStep}});
@@ -73,17 +706,38 @@ void JsonEventOutputHandler::printPlan(const json& plan, int currentStep) {
 void JsonEventOutputHandler::printToolUsage(const std::string& toolName) {
     currentTool_ = toolName;
     ++toolsUsed_;
+    if (stdio()) {
+        flushTokens();
+        return;
+    }
     emit({{"type", "tool_start"},
           {"tool", toolName}});
 }
 
 void JsonEventOutputHandler::printToolComplete() {
+    if (stdio()) return;
     emit({{"type", "tool_end"},
           {"success", true}});
 }
 
 void JsonEventOutputHandler::prettyPrintJson(const json& data,
                                               const std::string& title) {
+    if (stdio()) {
+        if (title == "Tool Args") {
+            json event = {{"type", "tool_call"}, {"tool", currentTool_},
+                          {"args", data.is_object() ? data : json::object()}};
+            const std::string narration = toolNarration(currentTool_, data);
+            if (!narration.empty()) event["narration"] = narration;
+            emit(event);
+        } else if (title == "Tool Result") {
+            json shown = data;
+            const std::string dumped = dumps(data);
+            if (dumped.size() > kMaxEventData) shown = {{"truncated", true}, {"text", clip(dumped, kMaxEventData)}};
+            emit({{"type", "tool_result"}, {"tool", currentTool_}, {"data", shown},
+                  {"preview", toolResultPreview(currentTool_, data)}});
+        }
+        return;
+    }
     if (title == "Tool Args") {
         // Emit tool_args with the full argument object.
         emit({{"type", "tool_args"},
@@ -130,22 +784,40 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
     }
 }
 
+void JsonEventOutputHandler::printToolProgress(const std::string& phase, const std::string& message) {
+    if (!stdio()) {
+        OutputHandler::printToolProgress(phase, message);
+        return;
+    }
+    emit({{"type", "status"}, {"message", message}, {"phase", phase}});
+}
+
+void JsonEventOutputHandler::printReasoningProgress(size_t words) {
+    if (!stdio()) return;
+    emit({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
+          {"message", "Reasoning - " + std::to_string(words) + " words so far"}});
+}
+
 // ---------------------------------------------------------------------------
 // Status Messages
 // ---------------------------------------------------------------------------
 
 void JsonEventOutputHandler::printError(const std::string& message) {
+    // Under the stdio contract `error` ends a run, so a step's error is a status line.
+    if (stdio()) return status(message);
     emit({{"type", "agent_error"},
           {"content", message}});
 }
 
 void JsonEventOutputHandler::printWarning(const std::string& message) {
+    if (stdio()) return status(message);
     emit({{"type", "status"},
           {"status", "warning"},
           {"message", message}});
 }
 
 void JsonEventOutputHandler::printInfo(const std::string& message) {
+    if (stdio()) return status(message);
     emit({{"type", "status"},
           {"status", "info"},
           {"message", message}});
@@ -156,6 +828,7 @@ void JsonEventOutputHandler::printInfo(const std::string& message) {
 // ---------------------------------------------------------------------------
 
 void JsonEventOutputHandler::startProgress(const std::string& message) {
+    if (stdio()) return;
     emit({{"type", "status"},
           {"status", "working"},
           {"message", message}});
@@ -171,6 +844,8 @@ void JsonEventOutputHandler::stopProgress() {
 
 void JsonEventOutputHandler::printFinalAnswer(const std::string& answer,
                                                const UsageStats& usage) {
+    // Stdio: the run's `final` comes from emitRunResult(), once per run.
+    if (stdio()) return;
     json event = {{"type", "answer"},
                   {"content", answer},
                   {"steps", stepsTaken_},
@@ -182,6 +857,7 @@ void JsonEventOutputHandler::printFinalAnswer(const std::string& answer,
 }
 
 void JsonEventOutputHandler::printCompletion(int stepsTaken, int stepsLimit) {
+    if (stdio()) return;
     emit({{"type", "status"},
           {"status", "complete"},
           {"steps", stepsTaken},
@@ -193,15 +869,58 @@ void JsonEventOutputHandler::printCompletion(int stepsTaken, int stepsLimit) {
 // ---------------------------------------------------------------------------
 
 void JsonEventOutputHandler::printStreamToken(const std::string& token) {
-    emit({{"type", "chunk"},
-          {"content", token}});
+    if (!stdio()) {
+        emit({{"type", "chunk"},
+              {"content", token}});
+        return;
+    }
+    // Reasoning stays out of the answer. A tag may be split across tokens, so a possible
+    // tag prefix is held back.
+    std::string text = held_ + token;
+    held_.clear();
+    std::string visibleText;
+    size_t i = 0;
+    while (i < text.size()) {
+        const std::string marker = inThink_ ? "</think>" : "<think>";
+        const size_t at = text.find(marker, i);
+        if (at == std::string::npos) {
+            size_t keep = 0;
+            for (size_t k = (std::min)(marker.size() - 1, text.size() - i); k > 0; --k) {
+                if (text.compare(text.size() - k, k, marker, 0, k) == 0) {
+                    keep = k;
+                    break;
+                }
+            }
+            if (!inThink_) visibleText += text.substr(i, text.size() - i - keep);
+            held_ = text.substr(text.size() - keep);
+            break;
+        }
+        if (!inThink_) visibleText += text.substr(i, at - i);
+        inThink_ = !inThink_;
+        i = at + marker.size();
+    }
+    // One event per token fills a pipe faster than a UI draws it, so tokens go in small batches.
+    pending_ += visibleText;
+    if (std::chrono::steady_clock::now() - lastTokens_ >= kTokenBatch) flushTokens();
 }
 
 void JsonEventOutputHandler::printStreamEnd() {
-    // No event — stream end is signaled by the answer event.
+    // Legacy: no event — stream end is signaled by the answer event.
+    if (!stdio()) return;
+    if (!inThink_) pending_ += held_;
+    flushTokens();
+    resetStream();
 }
 
 void JsonEventOutputHandler::printAnswerRetracted(const std::string&) {
+    if (stdio()) {
+        resetStream();
+        emit({{"type", "status"},
+              {"phase", "answer_check"},
+              {"message", "Checking the answer"},
+              {"retracts_answer", true}});
+        return;
+    }
     emit({{"type", "status"},
           {"status", "working"},
           {"phase", "answer_check"},
