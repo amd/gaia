@@ -304,6 +304,21 @@ def resolve_skill_body(
     )
 
 
+def _payload_text(payload: Dict[str, Any], key: str) -> Optional[str]:
+    """A payload value as text, or ``None`` when it is neither text nor a number.
+
+    ``put_delta`` only ever stores text, so anything else is a hand-edited row.
+    ``str()`` would turn ``null`` into the instruction "None"; skipping the row
+    is also what gaiacpp does, and both agents must give the same skill.
+    """
+    value = payload.get(key, "")
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
 def _apply_bucket(
     section: Section,
     bucket: List[SkillDelta],
@@ -362,8 +377,17 @@ def _apply_bucket(
                     "authored text kept — re-approve to apply it to the new text",
                 )
             )
+        elif (body := _payload_text(winner.payload, "body")) is None:
+            notes.append(
+                ResolutionNote(
+                    winner.id,
+                    section.slug,
+                    "malformed_payload",
+                    "the replacement is not text; skipped",
+                )
+            )
         else:
-            text = str(winner.payload.get("body", ""))
+            text = body
             notes.append(
                 ResolutionNote(winner.id, section.slug, "applied", "section replaced")
             )
@@ -373,8 +397,18 @@ def _apply_bucket(
     # own anchor, so these survive a digest change that whole-section edits do
     # not — but a miss is reported, never approximated.
     for delta in [d for d in bucket if d.kind == KIND_REPLACE_SNIPPET]:
-        old = str(delta.payload.get("old", ""))
-        new = str(delta.payload.get("new", ""))
+        old = _payload_text(delta.payload, "old")
+        new = _payload_text(delta.payload, "new")
+        if old is None or new is None:
+            notes.append(
+                ResolutionNote(
+                    delta.id,
+                    section.slug,
+                    "malformed_payload",
+                    "the replacement is not text; skipped",
+                )
+            )
+            continue
         if not old or not find_snippet_spans(text, old):
             notes.append(
                 ResolutionNote(
