@@ -47,7 +47,9 @@ on:
       - 'cpp/agents/gaiacpp/gaia-agent.yaml'
       - 'cpp/agents/gaiacpp/main.cpp'
       - 'cpp/agents/gaiacpp/stdio_server.cpp'
+      - 'cpp/agents/gaiacpp/gaia_setup.h'
       - 'cpp/src/model_registry.cpp'
+      - 'cpp/src/memory_store.cpp'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
@@ -135,7 +137,9 @@ on:
       - 'cpp/agents/gaiacpp/gaia-agent.yaml'
       - 'cpp/agents/gaiacpp/main.cpp'
       - 'cpp/agents/gaiacpp/stdio_server.cpp'
+      - 'cpp/agents/gaiacpp/gaia_setup.h'
       - 'cpp/src/model_registry.cpp'
+      - 'cpp/src/memory_store.cpp'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.

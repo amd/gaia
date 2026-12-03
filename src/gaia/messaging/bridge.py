@@ -27,6 +27,7 @@ and ``tests/unit/messaging/test_bridge.py`` pins its absence.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -60,6 +61,13 @@ def written_file_path(tool: str, args: Any) -> Optional[str]:
     raw = args.get("file_path") or args.get("path")
     return raw if isinstance(raw, str) else ""
 
+
+#: Tells the agent which front-end it serves; without it the agent answers as
+#: the terminal app. Contract with ``gaiapy.stdio.SURFACE_ENV``.
+SURFACE_ENV = "GAIA_AGENT_SURFACE"
+
+#: A chat app on the user's phone: neither the desktop app nor the terminal app.
+MESSAGING_SURFACE = "messaging"
 
 #: Discriminator marking a stdin line as control rather than a query.
 #: Contract with ``gaiapy.stdio.CONTROL_KEY``.
@@ -367,7 +375,10 @@ class AgentChannel:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                env=self._env,
+                env={
+                    **(os.environ if self._env is None else self._env),
+                    SURFACE_ENV: MESSAGING_SURFACE,
+                },
                 text=True,
                 bufsize=1,
                 encoding="utf-8",

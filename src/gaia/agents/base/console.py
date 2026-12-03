@@ -137,6 +137,14 @@ def cli_refusal_message(tool_name: str) -> str:
     )
 
 
+def cli_skipped_step_note(tool_name: str) -> str:
+    """The line a ``gaia -p`` answer reached after a denied step ends with."""
+    return (
+        f"Note: I skipped '{tool_name}' because it needs your approval, and "
+        f"gaia -p has nobody to ask. {cli_approval_remedy(tool_name)}"
+    )
+
+
 def unattended_denial_message(tool_name: str, surface: str = "") -> str:
     """Actionable denial text for a gated tool with no human to ask.
 
@@ -446,6 +454,12 @@ class OutputHandler(ABC):
     never inherit the previous tool's explanation.
     """
 
+    _succeeded_since_denial: bool = False
+    """A tool call ran and succeeded after :attr:`_last_denial` was recorded."""
+
+    _denied_tools: Optional[List[str]] = None
+    """Tool names denied during this run, in the order first denied."""
+
     # === Core Progress/State Methods (Required) ===
 
     @abstractmethod
@@ -544,8 +558,14 @@ class OutputHandler(ABC):
         the same thing in words for clients that only show text. Optional.
         """
 
-    def report_draft(self, tool: str, text: str) -> None:
-        """The text a tool call is being written with, so far. Optional."""
+    def report_draft(self, tool: str, text: str, target: str = "") -> None:
+        """The text a tool call is being written with, so far. Optional.
+
+        ``target`` is the file the text is for, when the tool names one.
+        """
+
+    def report_speed(self, tokens: int, ms: int) -> None:
+        """How fast the model is writing: *tokens* after its first, *ms* since it. Optional."""
 
     def restart_answer(self, message: str) -> None:
         """The reply streamed so far was cut off and the step starts over.
@@ -827,6 +847,10 @@ class OutputHandler(ABC):
     ) -> bool:
         """Record and log a denial, then return False for the caller to return."""
         self._last_denial = Denial(tool_name, reason, timed_out, unattended)
+        self._succeeded_since_denial = False
+        denied = self._lazy_attribute("_denied_tools", list)
+        if tool_name not in denied:
+            denied.append(tool_name)
         # gaia -p ends the turn on this refusal and prints it; stderr says it once.
         level = (
             logging.INFO
@@ -863,6 +887,19 @@ class OutputHandler(ABC):
         """The most recent denial when nothing could ask a person, else None."""
         recorded = self._last_denial
         return recorded if recorded and recorded.unattended else None
+
+    def note_tool_succeeded(self) -> None:
+        """Record that a tool call ran and succeeded (after any denial so far)."""
+        if self._last_denial is not None:
+            self._succeeded_since_denial = True
+
+    def recovered_from_denial(self) -> bool:
+        """True when a tool call succeeded after the most recent denial."""
+        return self._last_denial is not None and self._succeeded_since_denial
+
+    def denied_tools(self) -> List[str]:
+        """Tool names denied during this run, in the order first denied."""
+        return list(getattr(self, "_denied_tools", None) or ())
 
     def print_policy_alert(
         self,

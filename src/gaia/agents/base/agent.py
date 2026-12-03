@@ -141,6 +141,7 @@ from gaia.agents.base.model_features import (
     platform_withheld_tools,
     withheld_tools,
 )
+from gaia.agents.base.person_approval import visible_strict
 from gaia.agents.base.planted_instructions import (
     acted_after,
     flag_tool_result,
@@ -226,6 +227,7 @@ from gaia.agents.base.verification import (
     VERIFY_AFTER_CHANGE_TAG,
     build_verification_scope,
     check_output,
+    check_was_executed,
     observed_text,
     project_has_tests,
     strip_verification_scope,
@@ -374,6 +376,8 @@ DEFAULT_MAX_STEPS = 50
 # Per-reply output caps. A local model's 32K ctx must also hold a ~7.7K-token
 # system prompt plus history, so 8K is the most output it can spare.
 LOCAL_MAX_OUTPUT_TOKENS = 8192
+#: Output cap for a first reply that thinks (see ``_first_reply_thinks``).
+FIRST_REPLY_THINKING_TOKENS = 4096
 # A cloud reasoning model spends output tokens on thinking too; its window is
 # the provider's, not local hardware's.
 CLOUD_MAX_OUTPUT_TOKENS = 32768
@@ -2693,7 +2697,7 @@ _FILE_WRITE_VERBS = r"(?:saved|stored|wrote|written|exported|created)"
 # Adverbs the model sprinkles around the verb. They carry no meaning for the
 # guard, but every slot they can occupy has to be spelled out or the claim
 # reads as unmatched ("has been successfully written" vs "has been written").
-_WRITE_ADVERBS = r"(?:(?:just|now|already|successfully)\s+)*"
+_WRITE_ADVERBS = r"(?:(?:just|now|already|successfully|also|then|additionally)\s+)*"
 _FILE_WRITE_CLAIM_PATTERNS = (
     # "I saved …", "I've written …", "I have now created …"
     re.compile(
@@ -2704,7 +2708,7 @@ _FILE_WRITE_CLAIM_PATTERNS = (
     # "are exported from `__init__.py`" names a module's source, not a save.
     re.compile(
         rf"\b(?:has|have|had|was|were|is|are)\s+{_WRITE_ADVERBS}"
-        rf"(?:been\s+)?{_WRITE_ADVERBS}{_FILE_WRITE_VERBS}\b(?!(?<=exported)\s+from\b)",
+        rf"(?:been\s+{_WRITE_ADVERBS})?{_FILE_WRITE_VERBS}\b(?!(?<=exported)\s+from\b)",
         re.IGNORECASE,
     ),
     # A bare "Saved to …" / "Report saved successfully at …" opening a line.
@@ -3467,6 +3471,11 @@ def _judged_path(path: str) -> str:
         return path
 
 
+def _shown_lines(text: str) -> str:
+    """*text* with every hidden or reordering character coded, its lines kept."""
+    return "\n".join(visible_strict(line) for line in str(text).split("\n"))
+
+
 def _record_refused_write(
     agent: Any, tool_name: str, tool_args: Any, result: Any
 ) -> None:
@@ -3639,7 +3648,7 @@ def resolve_agent_provider(
     """
     if provider is None:
         return use_claude, model_id, None
-    from gaia.llm.cloud_keys import PROVIDERS as CLOUD_PROVIDERS
+    from gaia.llm.cloud_keys import known_providers
     from gaia.llm.factory import REMOVED_PROVIDER_MESSAGE
 
     name = str(provider).strip().lower()
@@ -3647,7 +3656,8 @@ def resolve_agent_provider(
         raise ValueError(REMOVED_PROVIDER_MESSAGE)
     if name == "claude":
         return True, model_id, None
-    known = ("lemonade", "claude", *CLOUD_PROVIDERS)
+    cloud = known_providers()
+    known = ("lemonade", "claude", *cloud)
     if name not in known:
         raise ValueError(
             f"Unknown provider {provider!r}. Use one of: {', '.join(known)}. "
@@ -3659,7 +3669,7 @@ def resolve_agent_provider(
             "provider='claude' (or use_claude=True alone) for the Claude API."
         )
     prefix, dot, rest = (model_id or "").partition(".")
-    names_cloud = bool(dot and rest and prefix in CLOUD_PROVIDERS)
+    names_cloud = bool(dot and rest and prefix in cloud)
     if name == "lemonade":
         if names_cloud:
             raise ValueError(
@@ -3729,7 +3739,18 @@ def connect_hosted_provider(provider: str, model_id: str, client: Any) -> None:
         )
 
 
-class Agent(abc.ABC):
+class _AgentMeta(abc.ABCMeta):
+    """Scopes a whole construction, so tools a subclass registers after
+    ``Agent.__init__`` took its snapshot still reach the agent's own set."""
+
+    def __call__(cls, *args, **kwargs):
+        with tool_build() as late:
+            agent = super().__call__(*args, **kwargs)
+        agent._adopt_late_tools(late)
+        return agent
+
+
+class Agent(metaclass=_AgentMeta):
     """
     Base Agent class that provides core functionality for domain-specific agents.
 
@@ -3822,6 +3843,8 @@ class Agent(abc.ABC):
     no_one_to_ask: bool = False
     # How many replies this turn were cut off that way.
     _thinking_cut_offs: int = 0
+    # Whether this turn's first model call has been made; outside a turn, it has.
+    _first_reply_done: bool = True
 
     # Skills: lazily built manager + the skills loaded into this agent.
     # Instance-level once set, so one agent's skills never leak into a sibling.
@@ -4475,6 +4498,9 @@ Do NOT wrap conversational replies in JSON.
         # _response_format_template must be set above before this call).
         with tool_build():
             self._register_tools()
+        # The registry is process-wide: a later agent's build replaces these closures.
+        if self._instance_tools is None:
+            self._snapshot_tools()
         self._install_path_access_prompt()
         from gaia.agents.base.artifacts import ArtifactStore
 
@@ -4565,7 +4591,29 @@ Do NOT wrap conversational replies in JSON.
         """Output-token cap for the next LLM call, re-read per call so a model
         switch mid-session takes effect, and lowered to what fits the time
         left under a time limit."""
-        return self._time_capped_output_tokens(self._output_token_cap())
+        cap = self._output_token_cap()
+        if self._first_reply_thinks():
+            cap = min(cap, FIRST_REPLY_THINKING_TOKENS)
+        return self._time_capped_output_tokens(cap)
+
+    def _first_reply_thinks(self) -> bool:
+        """Whether this turn's first model call thinks, for a model run without.
+
+        The 2B skips the call a request needs (remember, above all) with
+        thinking off and makes it with thinking on; thinking on every step
+        loops, so only the first reply of a turn thinks.
+        """
+        if getattr(self, "_first_reply_done", True):
+            return False
+        if self._thinking_cut_off or self._thinking_cut_offs:
+            return False
+        from gaia.llm.lemonade_client import find_model_requirement
+
+        model = getattr(self.chat, "effective_model", None)
+        if not isinstance(model, str):
+            return False
+        mr = find_model_requirement(model)
+        return bool(mr and mr.thinking is False and mr.think_first_reply)
 
     def _output_token_cap(self) -> int:
         if self.max_output_tokens is not None:
@@ -4717,7 +4765,19 @@ Do NOT wrap conversational replies in JSON.
         if tool_filter is not None and tools_block is not None:
             parts.append(tools_block)
 
+        # Changes with the filter, so it follows everything that does not.
+        if tool_filter is not None:
+            parts.append(self._unlisted_tools_menu())
+
         return "\n\n".join(p for p in parts if p)
+
+    def _unlisted_tools_menu(self) -> str:
+        """Text naming tools a filtered list leaves out, for the prompt's end.
+
+        Default: none. It must depend only on the active filter and the
+        registry, so an unchanged list renders the same bytes.
+        """
+        return ""
 
     # ── per-turn performance recording (dev mode, opt-in) ──────────────────
 
@@ -5593,9 +5653,8 @@ Do NOT wrap conversational replies in JSON.
     def _tools_registry(self) -> MutableMapping[str, Any]:
         """Return this agent's effective tool registry.
 
-        Uses the per-instance snapshot if ``_snapshot_tools()`` was called,
-        otherwise falls back to the global ``_TOOL_REGISTRY`` for backward
-        compatibility with agents that predate the snapshot mechanism.
+        The per-instance snapshot ``Agent.__init__`` takes. The global
+        ``_TOOL_REGISTRY`` fallback only serves objects built without it.
         """
         if self._instance_tools is not None:
             return self._instance_tools
@@ -5623,6 +5682,24 @@ Do NOT wrap conversational replies in JSON.
         }
         if hasattr(self, "_tool_overrides"):
             self._instance_tools.update(self._tool_overrides)
+
+    def _adopt_late_tools(self, names: set[str]) -> None:
+        """Add tools registered after the snapshot, e.g. in a subclass's
+        ``__init__`` past ``super().__init__()``. A name already withheld
+        from the model stays withheld."""
+        if self._instance_tools is None or not names:
+            return
+        withheld = self._withheld_tool_entries
+        for name in names:
+            entry = _TOOL_REGISTRY.get(name)
+            if entry is None:  # unregistered again before construction ended
+                continue
+            if name in withheld:
+                withheld[name] = entry
+            else:
+                self._instance_tools[name] = entry
+        if hasattr(self, "_system_prompt_cache"):
+            del self._system_prompt_cache
 
     def apply_context_eviction(self, model_id: Optional[str], cloud: bool) -> None:
         """Turn context eviction on or off for *model_id*, as a new agent on it would."""
@@ -5660,17 +5737,22 @@ Do NOT wrap conversational replies in JSON.
 
     def _offer_features(self, features: ModelFeatures) -> None:
         """Withhold the tools *features* turns off; give back the rest."""
-        if self._instance_tools is not None:
-            # getattr: tests build agents without running Agent.__init__.
-            self._instance_tools.update(getattr(self, "_withheld_tool_entries", {}))
-            self._withheld_tool_entries = {
-                name: self._instance_tools.pop(name)
-                for name in sorted(
-                    withheld_tools(features) | set(platform_withheld_tools())
-                )
-                if name in self._instance_tools
-            }
-            self._fit_load_skill_hint()
+        tools = self._instance_tools
+        if tools is None:
+            raise RuntimeError(
+                f"{type(self).__name__} has no tool snapshot to withhold tools "
+                "from; Agent.__init__ takes one after _register_tools()."
+            )
+        # getattr: tests build agents without running Agent.__init__.
+        tools.update(getattr(self, "_withheld_tool_entries", {}))
+        self._withheld_tool_entries = {
+            name: tools.pop(name)
+            for name in sorted(
+                withheld_tools(features) | set(platform_withheld_tools())
+            )
+            if name in tools
+        }
+        self._fit_load_skill_hint()
         self.model_features = features
 
     def _fit_load_skill_hint(self) -> None:
@@ -7051,16 +7133,6 @@ Do NOT wrap conversational replies in JSON.
         legacy = type(self).__name__
         return (current,) if legacy == current else (current, legacy)
 
-    def _effective_skill_body(self, skill) -> str:
-        """This agent's view of *skill* with its approved learned changes applied.
-
-        Thin wrapper over :func:`effective_skill_body` so subclasses can
-        override resolution. The render path calls the module-level function
-        directly, so an agent that composes ``get_skills_system_prompt`` without
-        this method still renders its authored skills.
-        """
-        return effective_skill_body(self, skill)
-
     @property
     def overlaid_skills(self) -> Dict[str, List[str]]:
         """Loaded skills currently running with an overlay -> applied delta ids.
@@ -7247,6 +7319,8 @@ Do NOT wrap conversational replies in JSON.
             provider.tool_call_draft = self._report_tool_call_draft
         if provider is not None and hasattr(provider, "reasoning_progress"):
             provider.reasoning_progress = self._report_reasoning_progress
+        if provider is not None and hasattr(provider, "writing_speed"):
+            provider.writing_speed = self._report_writing_speed
         backend = getattr(provider, "_backend", None)
         if backend is not None and hasattr(backend, "model_load_listener"):
             backend.model_load_listener = self._model_load_listener(
@@ -7303,17 +7377,51 @@ Do NOT wrap conversational replies in JSON.
         )
 
     def _report_tool_call_draft(self, tool: str, arguments: str) -> None:
-        field = (self._tools_registry.get(tool) or {}).get("draft_argument")
+        entry = self._tools_registry.get(tool) or {}
+        field = entry.get("draft_argument")
         if not field:
             return
         text = partial_json_string(arguments, field)
-        if text:
+        if not text:
+            return
+        target = self._draft_target(entry, field, arguments)
+        if target:
+            self.console.report_draft(tool, text, target=target)
+        else:
             self.console.report_draft(tool, text)
+
+    @staticmethod
+    def _draft_target(entry: Dict[str, Any], field: str, arguments: str) -> str:
+        """The file a tool call's draft is for, once its path has been written."""
+        resolve = entry.get("draft_target")
+        if resolve is None:
+            return ""
+        # Only an argument written before the draft text is whole.
+        draft_at = arguments.find(f'"{field}"')
+        written = {
+            name: value
+            for name, spec in entry.get("parameters", {}).items()
+            if name != field
+            and spec.get("type") == "string"
+            and -1 < arguments.find(f'"{name}"') < draft_at
+            and (value := partial_json_string(arguments, name)) is not None
+        }
+        if not written:
+            return ""
+        try:
+            return str(resolve(written))
+        except (KeyError, TypeError, ValueError, OSError) as e:
+            # The call itself reports a bad path when it runs; the draft goes unnamed.
+            logger.debug("No target for the draft of %s: %s", entry.get("name"), e)
+            return ""
 
     def _report_reasoning_progress(self, words: int) -> None:
         self.console.report_phase(
             "reasoning", reasoning_progress_message(words), words=words
         )
+
+    def _report_writing_speed(self, tokens: int, seconds: float) -> None:
+        self.console.report_speed(tokens, round(seconds * 1000))
 
     def _tool_call_retry_prompt(self, reason: Exception) -> str:
         """Build the recovery turn sent after a tool-call parse failure.
@@ -9259,14 +9367,17 @@ Do NOT wrap conversational replies in JSON.
         )
         request = " ".join(str(raw or "").split())
         purpose = f" to finish “{request[:160]}”" if request else ""
+        # Names and commands read as the approval card shows them.
+        rendered = _shown_lines(denial.rendered)
         earlier = (
-            f"You declined `{denial.rendered}`"
+            f"You declined `{rendered}`"
             if denial.by_user
-            else f"`{denial.rendered}` was refused"
+            else f"`{rendered}` was refused"
         )
         question = (
             f"{earlier} earlier in this request. My next "
-            f"step{purpose} {effect.describe()} another way:\n\n{command}\n\n"
+            f"step{purpose} {_shown_lines(effect.describe())} another way:"
+            f"\n\n{_shown_lines(command)}\n\n"
             "I stopped instead of running it. Allow it once?"
         )
         timeout = getattr(console, "confirm_timeout_seconds", None) or 300
@@ -9500,6 +9611,8 @@ Do NOT wrap conversational replies in JSON.
         # past the turn's own total.
         if (recorder is None and step_timer is None) or not outermost:
             result = self._execute_tool(tool_name, tool_args)
+            if outermost:
+                self._note_tool_success(result)
             self._note_verification_signal(tool_name, tool_args, result, before=before)
             result = self._with_computation_note(tool_name, result)
             if scope is not None:
@@ -9519,6 +9632,7 @@ Do NOT wrap conversational replies in JSON.
         try:
             result = self._execute_tool(tool_name, tool_args)
             ok = not self._is_error_result(result)
+            self._note_tool_success(result)
             self._note_verification_signal(tool_name, tool_args, result, before=before)
             result = self._with_computation_note(tool_name, result)
             if scope is not None:
@@ -9548,6 +9662,16 @@ Do NOT wrap conversational replies in JSON.
                     )
                 except Exception as e:  # noqa: BLE001 - never displace a tool error
                     logger.warning("could not record tool timing: %s", e)
+
+    def _note_tool_success(self, result: Any) -> None:
+        """Tell the console a call ran and succeeded (gaia -p keeps a recovered answer)."""
+        if tool_result_failed(result, FAILED_STATUSES) or not check_was_executed(
+            result
+        ):
+            return
+        note = getattr(getattr(self, "console", None), "note_tool_succeeded", None)
+        if note is not None:
+            note()
 
     def _note_edit_removals(self, tool_args: Any, result: Any) -> None:
         """Keep the lines a "change nothing else" edit removed unasked."""
@@ -10007,7 +10131,8 @@ Do NOT wrap conversational replies in JSON.
             prompt_args = {
                 **prompt_args,
                 RISK_NOTE_ARG: (
-                    f"{outside} is outside this chat's folders. Allowing this "
+                    f"{visible_strict(str(outside))} is outside this chat's "
+                    "folders. Allowing this "
                     "also lets GAIA use that file for the rest of the chat."
                 ),
             }
@@ -12097,7 +12222,13 @@ Do NOT wrap conversational replies in JSON.
             if effort:
                 return {"reasoning_effort": effort}
         chosen = getattr(self, "reasoning_effort_kwargs", None)
-        return chosen() if chosen is not None else {}
+        kwargs = dict(chosen() if chosen is not None else {})
+        if self._first_reply_thinks():
+            template = dict(kwargs.get("chat_template_kwargs") or {})
+            template["enable_thinking"] = True
+            kwargs["chat_template_kwargs"] = template
+        self._first_reply_done = True
+        return kwargs
 
     def _history_for_request(self) -> List[Dict[str, Any]]:
         """``conversation_history``, with earlier requests' reasoning stripped.
@@ -12543,7 +12674,8 @@ Do NOT wrap conversational replies in JSON.
         did not fix. The loop then makes each call itself, through the same
         approval gates as any call, once per turn, and has the model answer from
         the result. A call goes here only when its arguments come straight from
-        the request ("remember X", "add the skill at <path>"). Empty by default.
+        the request ("remember X", "add the skill at <path>") or the model wrote
+        them in a request that offered only that tool. Empty by default.
         """
         return []
 
@@ -13700,11 +13832,11 @@ Do NOT wrap conversational replies in JSON.
         self.close()
 
     def _expand_skill_command(self, user_input: Any) -> Any:
-        """Run ``/<skill-name> request`` on that skill, as Claude Code does.
+        """Run the skill a message names as ``/<skill-name>``, as Claude Code does.
 
-        A message that does not start with an installed skill's name is
-        returned unchanged, so a path like ``/tmp`` still reads as text. Only an
-        agent with the skill library (``activate_skill``) takes commands.
+        A message that names no installed skill is returned unchanged, so a
+        path like ``/tmp`` still reads as text. Only an agent with the skill
+        library (``activate_skill``) takes commands.
         """
         activate = getattr(self, "activate_skill", None)
         if not callable(activate) or not isinstance(user_input, str):
@@ -13713,7 +13845,11 @@ Do NOT wrap conversational replies in JSON.
             MEMORY_CONTEXT_FOOTER,
             MEMORY_CONTEXT_HEADER,
         )
-        from gaia.skills.command import parse_skill_command, skill_command_message
+        from gaia.skills.command import (
+            names_a_skill,
+            parse_skill_command,
+            skill_command_message,
+        )
 
         # MemoryMixin puts its per-turn block before the user's text; keep it.
         memory, typed = "", user_input
@@ -13721,11 +13857,11 @@ Do NOT wrap conversational replies in JSON.
         if user_input.startswith(MEMORY_CONTEXT_HEADER) and fence in user_input:
             head, _, typed = user_input.partition(fence)
             memory = head + fence
-        command = parse_skill_command(typed)
-        if command is None:
+        if not names_a_skill(typed):
             return user_input
         # Rescanned: the user may have added the skill since this chat began.
-        if command.name not in self.skill_manager.discover(force=True):
+        command = parse_skill_command(typed, self.skill_manager.discover(force=True))
+        if command is None:
             return user_input
         # A withheld load_skill covers the typed command too, not just the model.
         if command.name not in self.loaded_skills and not _tool_permitted(
@@ -14242,6 +14378,7 @@ Do NOT wrap conversational replies in JSON.
         self._step_stats_recorded = False
         self._thinking_cut_off = False
         self._thinking_cut_offs = 0
+        self._first_reply_done = False
 
         # Store query for error context (used in _execute_tool for error formatting)
         self._current_query = user_input

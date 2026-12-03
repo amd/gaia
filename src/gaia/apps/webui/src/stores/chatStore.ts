@@ -10,15 +10,19 @@ import type { ActiveRuns, AwaitingUser, Session, Message, Document, AgentStep, S
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
+import { MOBILE_MAX_PX } from '../utils/constants';
+import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
 import { addCard } from '../utils/connectCards';
-import { DEFAULT_LOCALE, applyLocale, isLocaleCode } from '../i18n/registry';
+import { DEFAULT_LOCALE, applyLocale, isLocaleCode, matchLocale } from '../i18n/registry';
 import { restore as restoreQueues, type QueuedMessage } from '../utils/messageQueue';
 
 /** Settings sections, in the order the settings nav shows them. */
 export type SettingsSection =
     | 'general'
     | 'setup'
+    | 'mode'
     | 'model'
+    | 'features'
     | 'images'
     | 'permissions'
     | 'skills'
@@ -30,6 +34,7 @@ export type SettingsSection =
     | 'notifications'
     | 'voice'
     | 'advanced'
+    | 'developer'
     | 'about';
 
 export interface SettingsJump {
@@ -103,26 +108,47 @@ export function readLocale(): string {
     }
     const system = typeof navigator === 'undefined' ? [] : (navigator.languages?.length ? navigator.languages : [navigator.language]);
     for (const tag of system) {
-        const code = (tag ?? '').split('-')[0].toLowerCase();
-        if (isLocaleCode(code)) return code;
+        const code = matchLocale(tag ?? '');
+        if (code) return code;
     }
     return DEFAULT_LOCALE;
 }
 
 /** Persist a UI preference. Never throws: a zustand setter must still update state. */
-function writePref(key: string, value: string): void {
+function writePref(key: string, value: string): boolean {
     try {
         localStorage.setItem(key, value);
+        return true;
     } catch (err) {
         log.system.warn(
             `Preference "${key}" not saved -- it will reset on reload. ` +
                 'localStorage is blocked -- check private-browsing or site-data settings.',
             err,
         );
+        return false;
     }
 }
 
 const QUEUES_KEY = 'gaia-chat-message-queues';
+const QUEUES_RETURNING_KEY = 'gaia-chat-queues-returning-to-draft';
+// If saving Stop fails, don't put that chat's sendable queue back on disk.
+const memoryOnlyQueues = new Set<string>();
+
+function writeQueues(queues: Record<string, QueuedMessage[]>): void {
+    const saved = Object.fromEntries(Object.entries(queues).filter(([id]) => !memoryOnlyQueues.has(id)));
+    writePref(QUEUES_KEY, JSON.stringify(saved));
+}
+
+function readQueuesReturningToDraft(): string[] {
+    try {
+        const saved: unknown = JSON.parse(readPref(QUEUES_RETURNING_KEY, '[]'));
+        if (Array.isArray(saved) && saved.every((id) => typeof id === 'string')) return saved;
+        log.system.warn('Saved queue stop requests are not a list of chat IDs.');
+    } catch (err) {
+        log.system.warn('Could not read saved queue stop requests.', err);
+    }
+    return [];
+}
 
 /** Queued messages saved before a reload; unreadable ones are reported, not guessed at. */
 function readQueues(): Record<string, QueuedMessage[]> {
@@ -213,6 +239,9 @@ interface ChatState {
     /** Chats whose queued message found the chat busy, waiting a moment before trying again. */
     queueHolds: Record<string, boolean>;
     setQueueHold: (sessionId: string, hold: boolean) => void;
+    /** Stop returns these chats' pending messages to the composer instead of sending them. */
+    queuesReturningToDraft: string[];
+    setQueueReturningToDraft: (sessionId: string, returning: boolean) => boolean;
 
     // Messages (for current session)
     messages: Message[];
@@ -248,6 +277,10 @@ interface ChatState {
     /** Counts skill_use events, so the session panel's Skills section re-reads mid-reply. */
     skillUses: number;
     clearAgentSteps: () => void;
+    /** GAIA's reaction to her latest finished reply, and when it was set. It outlives the reply so a short one can't cut it off; the eyes play it only while fresh. */
+    gaiaMood: { mood: EyesMood; at: number } | null;
+    /** Note the reaction to a finished reply; null or a word the eyes can't draw is ignored. */
+    setGaiaMood: (word: string | null | undefined) => void;
     /** What the model is doing right now, from the latest phase status event; null before one arrives. */
     liveStatus: string | null;
     /** The backend's phase for `liveStatus` (`loading_model`, `reasoning`, `tool`…); null when it sent none. */
@@ -322,6 +355,7 @@ interface ChatState {
     /** The section Settings was last closed on, so it reopens there this session. */
     lastSettingsSection: SettingsSection;
     showMemoryDashboard: boolean;
+    showUsageDashboard: boolean;
     showSchedules: boolean;
     /** Permission mode picked on the new-chat screen, applied when the chat is created. */
     draftPermissionMode: PermissionMode;
@@ -371,6 +405,7 @@ interface ChatState {
     jumpToSetting: (jump: SettingsJump, provider?: ProviderId) => void;
     closeSettings: () => void;
     setShowMemoryDashboard: (show: boolean) => void;
+    setShowUsageDashboard: (show: boolean) => void;
     setShowSchedules: (show: boolean) => void;
     /** The user's pick on the new-chat chip. */
     setDraftPermissionMode: (mode: PermissionMode) => void;
@@ -405,8 +440,8 @@ export function onSessionRemoved(listener: (id: string) => void): () => void {
     return () => removedListeners.delete(listener);
 }
 
-/** The sidebar's Memory, Scheduled tasks and Documents: opening one closes the others. */
-const NO_DESTINATION = { showMemoryDashboard: false, showSchedules: false, showDocLibrary: false };
+/** The sidebar's Memory, Usage, Scheduled tasks and Documents: opening one closes the others. */
+const NO_DESTINATION = { showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false, showDocLibrary: false };
 
 /** The key in `research` for the new-chat screen, which has no session yet. */
 export const NEW_CHAT_RESEARCH = '';
@@ -471,7 +506,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             const messageQueues = { ...state.messageQueues };
             if (after.length) messageQueues[sessionId] = after;
             else delete messageQueues[sessionId];
-            writePref(QUEUES_KEY, JSON.stringify(messageQueues));
+            writeQueues(messageQueues);
             return { messageQueues };
         }),
     queueHolds: {},
@@ -483,6 +518,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
             else delete queueHolds[sessionId];
             return { queueHolds };
         }),
+    queuesReturningToDraft: readQueuesReturningToDraft(),
+    setQueueReturningToDraft: (sessionId, returning) => {
+        const state = get();
+        if (state.queuesReturningToDraft.includes(sessionId) === returning) return !memoryOnlyQueues.has(sessionId);
+        const queuesReturningToDraft = returning
+            ? [...state.queuesReturningToDraft, sessionId]
+            : state.queuesReturningToDraft.filter((id) => id !== sessionId);
+        const saved = writePref(QUEUES_RETURNING_KEY, JSON.stringify(queuesReturningToDraft));
+        if (returning && !saved) {
+            memoryOnlyQueues.add(sessionId);
+            writeQueues(state.messageQueues);
+        } else {
+            memoryOnlyQueues.delete(sessionId);
+        }
+        set({ queuesReturningToDraft });
+        return saved;
+    },
     setSessions: (sessions) =>
         set((state) => ({
             // Filter out any sessions that are pending backend deletion so poll
@@ -491,12 +543,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
         })),
     // Opening a chat leaves Memory and closes Scheduled tasks.
     setCurrentSession: (id) => set(id
-        ? { currentSessionId: id, showMemoryDashboard: false, showSchedules: false }
+        ? { currentSessionId: id, showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false }
         : { currentSessionId: id }),
     addSession: (session) =>
         set((state) => ({ sessions: [session, ...state.sessions] })),
     // The chat's queued messages go with it; the delete button says so first.
     removeSession: (id) => {
+        memoryOnlyQueues.delete(id);
         set((state) => {
             const next: Partial<ChatState> = {
                 sessions: state.sessions.filter((s) => s.id !== id),
@@ -506,13 +559,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
             if (state.messageQueues[id]) {
                 const messageQueues = { ...state.messageQueues };
                 delete messageQueues[id];
-                writePref(QUEUES_KEY, JSON.stringify(messageQueues));
+                writeQueues(messageQueues);
                 next.messageQueues = messageQueues;
             }
             if (state.queueHolds[id]) {
                 const queueHolds = { ...state.queueHolds };
                 delete queueHolds[id];
                 next.queueHolds = queueHolds;
+            }
+            if (state.queuesReturningToDraft.includes(id)) {
+                next.queuesReturningToDraft = state.queuesReturningToDraft.filter((sessionId) => sessionId !== id);
+                writePref(QUEUES_RETURNING_KEY, JSON.stringify(next.queuesReturningToDraft));
             }
             return next;
         });
@@ -548,10 +605,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Streaming
     isStreaming: false,
     streamingContent: '',
-    setStreaming: (streaming) => set({ isStreaming: streaming }),
+    // A new turn starts without the last reply's mood, so its eyes react to the new message.
+    setStreaming: (streaming) => set(streaming ? { isStreaming: true, gaiaMood: null } : { isStreaming: false }),
     setStreamContent: (content) => set({ streamingContent: content }),
     clearStreamContent: () => set({ streamingContent: '' }),
-    resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
+    resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], gaiaMood: null, liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
 
     // Agent activity
     agentSteps: [],
@@ -613,6 +671,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set((state) => ({ agentSteps: beforeRunningCall(state.agentSteps, step) })),
     skillUses: 0,
     clearAgentSteps: () => set({ agentSteps: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
+    gaiaMood: null,
+    setGaiaMood: (word) => {
+        const mood = asEyesMood(word);
+        if (mood) set({ gaiaMood: { mood, at: Date.now() } });
+    },
     liveStatus: null,
     livePhase: null,
     setLiveStatus: (status, phase = null) => set({ liveStatus: status, livePhase: phase }),
@@ -702,6 +765,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     settingsJump: null,
     lastSettingsSection: 'general',
     showMemoryDashboard: false,
+    showUsageDashboard: false,
     showSchedules: false,
     draftPermissionMode: 'ask',
     draftPermissionModeChosen: false,
@@ -745,7 +809,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         writePref('gaia-chat-palette', 'custom');
         set({ customColors: colors, palette: 'custom' });
     },
-    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > 768 : true,
+    sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > MOBILE_MAX_PX : true,
     sidebarCollapsed: readPref('gaia-chat-sidebar-collapsed', 'false') === 'true',
     isLoadingMessages: false,
     pendingPrompt: null,
@@ -784,6 +848,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     })),
     setShowMemoryDashboard: (show) =>
         set(show ? { ...NO_DESTINATION, showMemoryDashboard: true } : { showMemoryDashboard: false }),
+    setShowUsageDashboard: (show) =>
+        set(show ? { ...NO_DESTINATION, showUsageDashboard: true } : { showUsageDashboard: false }),
     setShowSchedules: (show) =>
         set(show ? { ...NO_DESTINATION, showSchedules: true } : { showSchedules: false }),
     setDraftPermissionMode: (mode) => set({ draftPermissionMode: mode, draftPermissionModeChosen: true }),

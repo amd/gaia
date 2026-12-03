@@ -57,6 +57,7 @@ from gaia.ui.event_narration import (
     sanitize_memory_result,
 )
 from gaia.ui.sidecar.native_tools import (
+    NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
     as_flagship_call,
     native_prompt_summary,
@@ -79,6 +80,10 @@ logger = get_logger(__name__)
 #: ``source`` on the terminal ``error`` the daemon synthesizes when an agent's
 #: stream ends with no terminal event (``gaia.daemon.relay``).
 _DAEMON_RELAY_SOURCE = "daemon_relay"
+
+#: A turn's cause (``done.failure``) when the agent itself stopped: it
+#: couldn't start, crashed, or its stream ended. Switching agents may help.
+AGENT_FAILED = "agent_failed"
 
 #: GAIA's own model server failing to start, in the outage bar's words. The
 #: daemon starts it again on the next message, so that comes first.
@@ -279,6 +284,7 @@ def _dispatch_one(
     offers_always: bool = False,
     session_id: Optional[str] = None,
     approved_before: Optional[List[str]] = None,
+    on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> bool:
     """Emit one canonical event as a UI event. Returns True if terminal.
 
@@ -391,6 +397,18 @@ def _dispatch_one(
             "type": "status",
             "message": str(event.get("message", "")),
         }
+        skipped = event.get("auto_approved")
+        if isinstance(skipped, dict):
+            # Full access ran a gated tool: word it as the in-process agent does.
+            raw_args = skipped.get("args")
+            tool, args = as_flagship_call(
+                str(skipped.get("action", "")),
+                raw_args if isinstance(raw_args, dict) else {},
+            )
+            status["message"] = (
+                "Full access is on, so GAIA didn't ask first. "
+                f"{derive_narration(tool, args if isinstance(args, dict) else {})}"
+            )
         if event.get("level") == "warning":
             status["status"] = "warning"
         # The phase is what makes it the live line ("Reading your request").
@@ -402,13 +420,16 @@ def _dispatch_one(
         handler._emit(status)
 
     elif etype == "draft":
-        handler._emit(
-            {
-                "type": "draft",
-                "tool": str(event.get("tool", "")),
-                "text": str(event.get("text", "")),
-            }
-        )
+        # gaiacpp drafts under its own tool name; the UI knows the flagship's.
+        shown_tool, _ = as_flagship_call(str(event.get("tool", "")), None)
+        draft = {
+            "type": "draft",
+            "tool": shown_tool,
+            "text": str(event.get("text", "")),
+        }
+        if event.get("target"):
+            draft["target"] = str(event["target"])
+        handler._emit(draft)
 
     elif etype == "token":
         delta = event.get("delta", "")
@@ -478,7 +499,7 @@ def _dispatch_one(
                 "narration": narration,
             }
         )
-        if tool in profile.mutating_tools:
+        if tool in profile.mutating_tools or sent_tool in NATIVE_MUTATING_TOOLS:
             handler._emit(
                 {
                     "type": "status",
@@ -544,6 +565,12 @@ def _dispatch_one(
                 "sensitive": bool(event.get("sensitive", False)),
                 "timeout_seconds": event.get("timeout_seconds"),
             }
+        )
+
+    elif etype == "speed":
+        # Live writing speed from a sidecar on contract 2.33, for the strip's Speed tile.
+        handler._emit(
+            {"type": "speed", "tokens": event.get("tokens"), "ms": event.get("ms")}
         )
 
     elif etype == "context_usage":
@@ -614,6 +641,7 @@ def _dispatch_one(
         return True
 
     elif etype == "error":
+        failure = None
         if event.get("source") == _DAEMON_RELAY_SOURCE:
             # The daemon's crash frame is worded for API callers, not chat users.
             logger.warning(
@@ -622,21 +650,33 @@ def _dispatch_one(
                 event.get("detail"),
             )
             content = profile.stream_ended_text()
+            failure = AGENT_FAILED
         else:
             detail = (
                 event.get("detail")
                 or f"Unknown error from the {profile.display_name} agent."
             )
             content = _augment_error_detail(str(detail), profile)
-        handler._emit(
-            {
-                "type": "agent_error",
-                "content": content,
-                # Ends the turn, unlike an in-process tool's agent_error.
-                "fatal": True,
-            }
-        )
+        error = {
+            "type": "agent_error",
+            "content": content,
+            # Ends the turn, unlike an in-process tool's agent_error.
+            "fatal": True,
+        }
+        if failure:
+            error["failure"] = failure
+        handler._emit(error)
         return True
+
+    elif etype == "followup_taken":
+        text = event.get("text")
+        if isinstance(text, str) and text and on_followup_taken is not None:
+            on_followup_taken(text)
+
+    elif etype == "followup_returned":
+        # Untaken messages are returned uniformly by close_relay_inbox() when
+        # the turn closes so normal end and Stop cancel behave identically.
+        pass
 
     else:
         handler._emit(
@@ -771,6 +811,7 @@ def relay_query(
     surface: Optional[str] = None,
     turns: Optional[List[List[Dict[str, Any]]]] = None,
     reasoning: bool = False,
+    on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
 
@@ -1002,6 +1043,7 @@ def relay_query(
                 offers_always,
                 session_id,
                 approved_before,
+                on_followup_taken=on_followup_taken,
             ):
                 terminated = True
                 break
@@ -1095,7 +1137,14 @@ def relay_query(
         # No terminal event arrived — the sidecar generation is still decoding
         # on the single GPU slot; stop it or later queries death-spiral.
         _best_effort_cancel(proxy, rid)
-        handler._emit({"type": "agent_error", "content": crash_message, "fatal": True})
+        handler._emit(
+            {
+                "type": "agent_error",
+                "content": crash_message,
+                "fatal": True,
+                "failure": AGENT_FAILED,
+            }
+        )
 
 
 __all__ = [

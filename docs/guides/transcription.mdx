@@ -290,7 +290,7 @@ users never transcribe anything. They arrive on first use instead:
 |---|---|---|
 | ffmpeg | ~80 MB | Installed via winget / brew / apt if it isn't on `PATH`. |
 | Whisper-Large-v3-Turbo | 1.62 GB | Downloaded on first transcription. The chat shows the download and its progress before transcribing starts. |
-| `sherpa-onnx` + speaker models | ~40 MB + ~33 MB | Installed for diarization on first transcription. Not fatal if it can't — the transcript is still produced, falling back to text-only speaker inference, and the file says which method ran. |
+| `sherpa-onnx` + speaker models | ~40 MB + ~33 MB | Installed for diarization on first transcription. Not fatal if it can't — the transcript is still produced, falling back to text-only speaker inference, and the file says which method ran. The Linux GAIA app also needs the system ALSA library (`libasound.so.2`), which most desktops already have. |
 | `yt-dlp` | ~10 MB | Installed the first time you give GAIA a link. Not included in packaged desktop builds yet: there, download the video and attach the file. |
 
 Each step reports progress rather than sitting on a spinner. If one can't
@@ -319,6 +319,22 @@ complete, it fails with the command that fixes it.
     (see [First run](#first-run)) and turns were inferred from pauses
     instead. Either way, tell the agent who's who and ask it to rewrite the
     transcript.
+  </Accordion>
+
+  <Accordion title="Speaker identification says the ALSA library is missing (Linux)">
+    The Linux GAIA app doesn't ship its own copy of the ALSA sound library;
+    speaker identification uses the one your system provides. Minimal and
+    server installs can lack it. Install it, then transcribe again:
+
+    ```bash
+    sudo apt install libasound2      # Debian, Ubuntu 22.04
+    sudo apt install libasound2t64   # Ubuntu 24.04 and newer
+    sudo dnf install alsa-lib        # Fedora, RHEL, Rocky
+    ```
+
+    Until then the transcript is still produced, with speakers inferred from
+    the text instead. A source install (`pip install sherpa-onnx`) brings its
+    own copy and doesn't need this.
   </Accordion>
 
   <Accordion title="A short clip only found one speaker">

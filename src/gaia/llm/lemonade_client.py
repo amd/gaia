@@ -46,6 +46,11 @@ from typing import (
 import requests
 
 from gaia.env import child_env, load_env
+from gaia.harness_modes import (
+    COMPACT_CONTEXT,
+    COMPACT_LLAMACPP_ARGS,
+    vision_original,
+)
 from gaia.llm import call_ledger, stream_watchdog
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
 from gaia.llm.lazy_openai import OpenAI, loaded_openai_errors, openai
@@ -479,6 +484,10 @@ SMALL_DEFAULT_MODEL_NAME = "Qwen3.5-4B-GGUF"
 # model would leave other apps too little (~3.8 GB at 64K). A Lemonade
 # built-in, pulled by name.
 TINY_DEFAULT_MODEL_NAME = "Qwen3.5-2B-GGUF"
+#: The same weights registered without the vision projector, about 1 GB lighter
+#: once loaded. The chat model while Settings › Features has image reading off.
+SMALL_TEXT_MODEL_NAME = "user.Qwen3.5-4B-Text-GGUF"
+TINY_TEXT_MODEL_NAME = "user.Qwen3.5-2B-Text-GGUF"
 
 # The multimodal big-PC alternative: a 125B MoE with 6B active. Not a
 # Lemonade built-in — registered as a ``user.`` model on first pull (see its
@@ -555,21 +564,22 @@ VISION_CHAT_MODELS = frozenset(
         MUSE_GLIMMER_MODEL_NAME,
         SMALL_DEFAULT_MODEL_NAME,
         TINY_DEFAULT_MODEL_NAME,
+        NPU_DEFAULT_MODEL_NAME,
     }
 )
 
 
-#: Why there is no vision model: GAIA reads no images while chat runs on the NPU.
+#: Why there is no vision model: chat runs on an NPU model that doesn't read images.
 VISION_OFF_ON_NPU = (
-    "GAIA can't read images while it runs on the NPU, because the NPU model "
-    "doesn't read images. To read images, switch the chat model to the GPU in "
-    "Settings > Agent & model."
+    "GAIA can't read images with this chat model: it runs on the NPU and "
+    "doesn't read images. To read images, pick Gemma 4 E4B NPU, or a model on "
+    "the GPU, as the chat model in Settings > Agent & model."
 )
 
 #: Why there is no vision model on the NPU when none that reads images is downloaded.
 VISION_NOT_INSTALLED = (
     "No image-reading model is installed on this PC, and the chat model runs on "
-    "the NPU, which doesn't read images. To read images, pick Gemma 4 E4B as the "
+    "the NPU and doesn't read images. To read images, pick Gemma 4 E4B as the "
     "chat model in Settings > Agent & model (GAIA offers to download it), then ask again."
 )
 
@@ -608,9 +618,10 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     *chat_model* is the model chat runs now, for a session that switched;
     default: the model chat reopens on.
 
-    None while the chat model runs on the NPU: reading images is off there, so
-    no second model is loaded next to it (:func:`vision_off_reason` says why).
-    A cloud chat leaves the NPU idle, so images are read there.
+    While the chat model runs on the NPU no second model is loaded next to it:
+    the chat model reads images itself when it can, else None
+    (:func:`vision_off_reason` says why). A cloud chat leaves the NPU idle, so
+    images are read there.
     Otherwise ``vision_model`` from setup when the user chose one; else the
     model chat reopens on, then the default chat model, whichever reads
     images first, because those are already downloaded; else
@@ -628,7 +639,7 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     # The catalog only changes the answer for an -FLM id, so only that asks it.
     if not cloud and runs_on_npu(current):
         if not is_cloud_model_with_catalog(current):
-            return None
+            return current if current in VISION_CHAT_MODELS else None
         cloud = True
     chosen = config.vision_model
     if chosen:
@@ -791,7 +802,15 @@ def cloud_model_provider(
         return metadata.get("cloud_provider") or provider
     if provider in {"fireworks", "amd"}:
         return provider
-    return None
+    from gaia.config import GaiaConfigError
+    from gaia.llm.cloud_providers import is_added
+
+    try:
+        return provider if is_added(provider) else None
+    except GaiaConfigError as e:
+        # Reported where config.json is read; an error path must keep its own message.
+        log.warning("Classifying %s without added providers: %s", model_id, e)
+        return None
 
 
 #: Lowest ``reasoning_effort`` each cloud model family accepts, matched as a
@@ -937,12 +956,46 @@ CONVERSATION_SLOT = 0
 SIDE_SLOT = 1
 FULL_TOOLS_SLOT = 2
 
+
+def full_model_server_on() -> bool:
+    """Whether Settings › Features runs the full-size model server."""
+    from gaia import harness_modes
+
+    return harness_modes.current().on("full_model_server")
+
+
+#: llama.cpp also holds token-embedding tables in host RAM (2.2 GB for Gemma-4-E4B);
+#: on Vulkan they live on the GPU alone, which the fit check already charges.
+GPU_TOKEN_EMBD_ARGS = "--override-tensor token_embd=Vulkan0"
+
+
+def with_gpu_token_embd(args: str) -> str:
+    """*args* with the token-embedding tables placed on the Vulkan GPU."""
+    flags = args.split()
+    if "--override-tensor" in flags or "-ot" in flags:
+        return args
+    return f"{args} {GPU_TOKEN_EMBD_ARGS}".strip()
+
+
+def without_gpu_token_embd(args: str) -> str:
+    """*args* without GAIA's Vulkan placement, for a load on another backend."""
+    return " ".join(args.replace(GPU_TOKEN_EMBD_ARGS, " ").split())
+
+
+def chat_llamacpp_args() -> str:
+    """GAIA's llama.cpp flags for a chat model: compact when Settings › Features says so."""
+    return CHAT_LLAMACPP_ARGS if full_model_server_on() else COMPACT_LLAMACPP_ARGS
+
+
 #: Chat flags GAIA has saved into Lemonade's recipe_options.json itself: the
 #: current set and the ones before it. Saved args outside this set are the
 #: user's, and a chat load keeps them instead of sending GAIA's.
 _GAIA_SAVED_CHAT_ARGS = frozenset(
     {
         CHAT_LLAMACPP_ARGS,
+        COMPACT_LLAMACPP_ARGS,
+        with_gpu_token_embd(CHAT_LLAMACPP_ARGS),
+        with_gpu_token_embd(COMPACT_LLAMACPP_ARGS),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 1",
@@ -1772,6 +1825,11 @@ def resolve_ctx_size(
             on_npu = runs_on_npu(model)
             ctx = NPU_CTX_SIZE if on_npu else GPU_CTX_SIZE
             how = "NPU default" if on_npu else "GPU default"
+        # The compact server is llama.cpp's; an NPU model keeps its own window.
+        compact = not runs_on_npu(model) and not full_model_server_on()
+        if chosen is None and not pinned and compact:
+            ctx = min(ctx, COMPACT_CONTEXT)
+            how += ", capped by the compact model server (Settings › Features)"
     else:
         if device is None:
             from gaia.config import GaiaConfig
@@ -2063,6 +2121,9 @@ class ModelRequirement:
     # mode is GAIA's choice rather than the chat template's default. None sends
     # nothing, for models whose template has no such switch.
     thinking: Optional[bool] = None
+    # With thinking off, still think on a turn's first reply, where the model
+    # decides which call the request needs.
+    think_first_reply: bool = False
     # Sent as ``chat_template_kwargs.reasoning_effort`` (``low``/``medium``/
     # ``high``) for templates that grade reasoning instead of switching it.
     reasoning_effort: Optional[str] = None
@@ -2185,10 +2246,41 @@ MODELS = {
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=False,
+        # Saves memories on 74% of asks thinking, 10% not (small_models_2026-11.md).
+        think_first_reply=True,
         # Weights 1.34 + vision projector 0.67 GB: the size Lemonade lists.
         size_gb=2.01,
         # 6 of 24 layers: 2 KV heads x 256 dims x K+V x f16 = 12 KiB/token,
         # 0.8 GB at 64K. Stays at 64K, like the 4B.
+        kv_bytes_per_token=12288,
+        feature_tier="compact",
+    ),
+    # --- Text-only twins: the weights above, no vision projector ---
+    "qwen3.5-4b-text": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=SMALL_TEXT_MODEL_NAME,
+        display_name="Qwen3.5 4B (text only)",
+        min_ctx_size=GPU_CTX_SIZE,
+        tool_calling=True,
+        thinking=False,
+        checkpoint="unsloth/Qwen3.5-4B-GGUF:Qwen3.5-4B-UD-Q4_K_XL.gguf",
+        recipe="llamacpp",
+        size_gb=2.91,
+        kv_bytes_per_token=32768,
+        feature_tier="compact",
+    ),
+    "qwen3.5-2b-text": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=TINY_TEXT_MODEL_NAME,
+        display_name="Qwen3.5 2B (text only)",
+        min_ctx_size=GPU_CTX_SIZE,
+        tool_calling=True,
+        thinking=False,
+        # Saves memories on 74% of asks thinking, 10% not (small_models_2026-11.md).
+        think_first_reply=True,
+        checkpoint="unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-UD-Q4_K_XL.gguf",
+        recipe="llamacpp",
+        size_gb=1.34,
         kv_bytes_per_token=12288,
         feature_tier="compact",
     ),
@@ -2628,6 +2720,8 @@ def local_sampling_defaults(
     *enable_thinking* is the request's ``chat_template_kwargs`` switch; ``None``
     means the model runs in its default mode.
     """
+    # A text-only twin samples as the model it shares weights with.
+    model_id = vision_original(model_id) or model_id
     for registered, card in MODEL_SAMPLING_PROFILES.items():
         if _model_ids_match(registered, model_id):
             return card.for_mode(enable_thinking)
@@ -4498,6 +4592,14 @@ def is_provider_context_overflow(status: Optional[int], body: Any) -> bool:
     return False
 
 
+def _provider_key_missing(body: Any) -> bool:
+    """The model server says it holds no key for the cloud provider."""
+    return any(
+        kind == "message" and "no api key for cloud provider" in value.lower()
+        for kind, value in _error_body_fields(body)
+    )
+
+
 #: Said when the model server's own key check refuses GAIA, not a provider.
 OWN_KEY_REFUSED = (
     "GAIA's model server refused GAIA's access key (HTTP 401), so the request "
@@ -4535,6 +4637,10 @@ def _cloud_request_error(
     """
     if is_provider_context_overflow(status, body):
         return CloudContextOverflowError(status)
+    if provider and _provider_key_missing(body):
+        return CloudProviderDisconnectedError(
+            provider, model, "it holds no key for it now"
+        )
     if status in {401, 403}:
         return LemonadeAuthError(
             f"Cloud authentication or access was denied (HTTP {status}). "
@@ -5727,11 +5833,15 @@ class LemonadeClient:
         Returns whether the provider is usable afterwards (True when *model*
         needs no kept key).
         """
-        from gaia.llm.cloud_keys import PROVIDERS, CloudKeyError, reconnect_provider
+        from gaia.llm.cloud_keys import (
+            CloudKeyError,
+            known_providers,
+            reconnect_provider,
+        )
         from gaia.llm.gateway import GatewayError
 
         provider = self.cloud_model_provider(model or self.model or "")
-        if provider not in PROVIDERS:
+        if provider not in known_providers():
             return True
         try:
             usable = reconnect_provider(provider, client=self)
@@ -6728,6 +6838,29 @@ class LemonadeClient:
         backend = llamacpp.get("default_backend")
         return backend if isinstance(backend, str) and backend else None
 
+    def _token_tables_go_on_gpu(self, backend: Optional[str]) -> bool:
+        """Whether a load on *backend* (None: Lemonade's default) has a GPU for its tables.
+
+        Without a GPU, Lemonade's Vulkan build runs on the CPU and naming
+        ``Vulkan0`` stops llama-server from starting.
+        """
+        from gaia.llm.model_fit import gpu_available
+
+        try:
+            info = self.get_system_info(timeout=15)
+        except LemonadeAuthError:
+            raise
+        except LemonadeClientError as e:
+            self.log.warning(
+                f"Could not read {self.base_url}/system-info ({e}); loading with "
+                "llama.cpp's own placement of the token-embedding tables, in RAM."
+            )
+            return False
+        if backend is None:
+            llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
+            backend = llamacpp.get("default_backend")
+        return backend == "vulkan" and gpu_available(info.get("devices") or {})
+
     def _post_embedder_load(
         self,
         url: str,
@@ -6761,6 +6894,10 @@ class LemonadeClient:
             with _PINNED_BACKENDS_LOCK:
                 _CPU_FALLBACK_EMBEDDERS.add((self.base_url, model_name))
             request_data["llamacpp_backend"] = "cpu"
+            if request_data.get("llamacpp_args"):
+                request_data["llamacpp_args"] = without_gpu_token_embd(
+                    request_data["llamacpp_args"]
+                )
             return self._post_load_with_transient_retry(
                 url, request_data, timeout, model_name, load_retries
             )
@@ -6974,8 +7111,8 @@ class LemonadeClient:
             CloudProviderUnreachableError: it holds a key but lists no models.
         """
         from gaia.llm.cloud_keys import (
-            PROVIDERS,
             CloudKeyError,
+            known_providers,
             provider_found_no_models,
             provider_lost,
             reconnect_provider,
@@ -6985,7 +7122,7 @@ class LemonadeClient:
         from gaia.llm.local_only import CloudDisabledError
 
         provider = error.provider or self.cloud_model_provider(model)
-        if not self.follows_gaia_lemonade or provider not in PROVIDERS:
+        if not self.follows_gaia_lemonade or provider not in known_providers():
             return False
         try:
             if not provider_lost(provider, client=self):
@@ -7009,10 +7146,10 @@ class LemonadeClient:
                 return True
             if reconnect_provider(provider, client=self):
                 reason = None
-            elif provider == "fireworks":
-                reason = "GAIA could not give it a working key"
-            else:
+            elif provider == "amd":
                 reason = "GAIA does not set the gateway up again on its own"
+            else:
+                reason = "GAIA could not give it a working key"
         except (CloudKeyError, GatewayError, requests.RequestException) as e:
             if isinstance(e, CloudDisabledError):
                 raise
@@ -9051,31 +9188,6 @@ class LemonadeClient:
         if backend.get("state") in ("installable", "update_required"):
             self.install_backend(NPU_BACKEND_SPEC, timeout=NPU_BACKEND_INSTALL_TIMEOUT)
 
-    def uninstall_backend(self, spec: str, timeout: int = 120) -> Dict[str, Any]:
-        """Uninstall a Lemonade backend.
-
-        Args:
-            spec: Backend specification (e.g. 'flm:npu', 'llamacpp:vulkan')
-            timeout: Request timeout in seconds
-
-        Returns:
-            Dict containing uninstall status
-
-        Raises:
-            ValueError: If *spec* is not in ``recipe:backend`` form
-            LemonadeClientError: If the uninstall fails
-        """
-        self.log.info(f"Uninstalling backend: {spec}")
-        recipe, backend = split_backend_spec(spec)
-        request_data: Dict[str, Any] = {"recipe": recipe, "backend": backend}
-        url = f"{self.base_url}/uninstall"
-        try:
-            response = self._send_request("post", url, request_data, timeout=timeout)
-            self.log.info(f"Uninstalled backend {spec}: {response}")
-            return response
-        except Exception as e:
-            raise LemonadeClientError(f"Failed to uninstall backend {spec}: {e}") from e
-
     def get_recipe_status(self, recipe: str) -> Optional[Dict[str, Any]]:
         """Get the status of a specific recipe from system-info.
 
@@ -10441,6 +10553,7 @@ class LemonadeClient:
 
         managed_embedder = manages_embedder_backend(model_name)
         users_args: Optional[str] = None
+        gaia_chat_args = False
         # An embedder load saves its options; never save the chat flags.
         if (
             llamacpp_args is None
@@ -10472,7 +10585,8 @@ class LemonadeClient:
                         "chat flags."
                     )
                 else:
-                    llamacpp_args = CHAT_LLAMACPP_ARGS
+                    llamacpp_args = chat_llamacpp_args()
+                    gaia_chat_args = True
         # Saved args are left for Lemonade to apply, exactly as a load the user
         # runs: request args would replace them and the architecture defaults.
         if llamacpp_args is None and not users_args and model_name in EMBEDDER_MODELS:
@@ -10515,6 +10629,15 @@ class LemonadeClient:
             # A save replaces the model's whole entry, so one the user
             # configured is left alone whatever the caller asked for.
             save_options = False
+        # Only GAIA's own flag sets: a caller's explicit args are sent unchanged.
+        if not users_args and (
+            gaia_chat_args or llamacpp_args == EMBEDDER_LLAMACPP_ARGS
+        ):
+            backend = request_data.get("llamacpp_backend")
+            if (backend is None or backend == "vulkan") and (
+                self._token_tables_go_on_gpu(backend)
+            ):
+                llamacpp_args = with_gpu_token_embd(llamacpp_args)
         if llamacpp_args:
             request_data["llamacpp_args"] = llamacpp_args
         if ctx_size is not None:

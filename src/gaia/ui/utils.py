@@ -81,6 +81,7 @@ FOLDER_INDEX_EXTENSIONS = frozenset(
         ".markdown",
         ".rst",
         ".csv",
+        ".tsv",
         ".json",
         ".xlsx",
         ".epub",

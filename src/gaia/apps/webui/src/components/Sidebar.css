@@ -177,6 +177,13 @@
     outline: none;
     background: transparent;
     font-size: 13px;
+    /* Typed text takes its own direction; the box and its clear button keep the page's. */
+    unicode-bidi: plaintext;
+}
+
+/* Right-to-left text in a left-to-right box ends at the clear button; keep them apart. */
+.sb-search input::-webkit-search-cancel-button {
+    margin-inline-start: 6px;
 }
 
 .sb-search input:focus-visible {
@@ -214,6 +221,7 @@
 
 .sb-row:hover,
 .sb-row:focus-within,
+.sb-row.is-menu-open,
 .sb-row.is-active {
     --sb-row-bg: var(--bg-hover);
     background: var(--sb-row-bg);
@@ -504,8 +512,86 @@
     gap: 10px;
 }
 
-.sb-row-menu .sb-row-menu-delete {
+.sb-row-menu .popover-item svg {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+}
+
+.sb-row-menu .sb-row-menu-copy-id {
+    align-items: flex-start;
+}
+
+.sb-row-menu .sb-row-menu-copy-icon {
+    margin-block-start: 2px;
+}
+
+.sb-row-menu-copy-body {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+    gap: 1px;
+}
+
+.sb-row-menu-id {
+    display: block;
+    overflow: hidden;
+    text-overflow: clip;
+    white-space: nowrap;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    direction: ltr;
+    text-align: left;
+    --fade-to: right;
+}
+
+html[dir='rtl'] .sb-row-menu-id {
+    text-align: right;
+    --fade-to: right;
+}
+
+.sb-row-menu .sb-row-menu-delete,
+.sb-row-menu .sb-row-menu-delete svg {
     color: var(--danger);
+}
+
+.sb-context-menu {
+    position: fixed;
+    z-index: 100;
+    min-width: 210px;
+    max-width: min(270px, calc(100vw - 16px));
+    border: 1px solid var(--border-light);
+    user-select: none;
+}
+
+.sb-row-menu.is-context .popover-item {
+    min-height: 30px;
+    padding: 6px 8px;
+    gap: 8px;
+}
+
+.sb-row-menu.is-context .sb-row-menu-copy-id {
+    padding-block: 6px;
+}
+
+.sb-copy-toast {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 8px 0;
+    padding: 6px 10px;
+    border-radius: var(--radius-md);
+    background: var(--bg-hover);
+    color: var(--text-primary);
+    font-size: 12px;
+}
+
+.sb-copy-toast svg {
+    flex-shrink: 0;
+    color: var(--accent-green);
 }
 
 .sb-row-menu-note {

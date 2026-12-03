@@ -198,7 +198,7 @@ Image imageFromPart(const json& part) {
 
 /// Text and images of one OpenAI message `content`.
 void parseContent(const json& content, bool allowImages, std::string& text,
-                  std::vector<Image>& images) {
+                  std::vector<Image>& images, const std::string& imagesOff = "") {
     if (content.is_string()) { text = content.get<std::string>(); return; }
     if (content.is_null()) return;
     if (!content.is_array()) throw RequestError(400, "message content must be a string or array");
@@ -207,6 +207,8 @@ void parseContent(const json& content, bool allowImages, std::string& text,
         if (type == "text") {
             if (!text.empty()) text += "\n";
             text += part.value("text", "");
+        } else if (type == "image_url" && allowImages && !imagesOff.empty()) {
+            throw RequestError(400, imagesOff);
         } else if (type == "image_url" && allowImages) {
             images.push_back(imageFromPart(part));
         } else {
@@ -221,7 +223,7 @@ struct Conversation {
 };
 
 /// OpenAI `messages` -> prior history + the final user turn.
-Conversation parseConversation(const json& messages, bool rejectSystem) {
+Conversation parseConversation(const json& messages, bool rejectSystem, const std::string& imagesOff) {
     if (!messages.is_array() || messages.empty()) {
         throw RequestError(400, "'messages' is required and must be a non-empty array");
     }
@@ -245,7 +247,7 @@ Conversation parseConversation(const json& messages, bool rejectSystem) {
         if (role == "user") {
             std::string text;
             std::vector<Image> images;
-            parseContent(content, true, text, images);
+            parseContent(content, true, text, images, imagesOff);
             Message msg = Message::fromUser(text, images);
             if (last) conv.finalTurn = std::move(msg);
             else conv.history.push_back(std::move(msg));
@@ -676,7 +678,7 @@ struct ApiServer::Impl {
         bool includeUsage = false;
         try {
             conv = parseConversation(body.contains("messages") ? body["messages"] : json(),
-                                     opts.rejectSystemMessages);
+                                     opts.rejectSystemMessages, opts.imagesOffNotice);
             stream = body.value("stream", false);
             includeUsage = body.contains("stream_options") &&
                            body["stream_options"].is_object() &&
@@ -894,6 +896,10 @@ struct ApiServer::Impl {
                           "invalid_request_error");
                 return;
             }
+        }
+        if (const std::string off = agent.tools().offNotice(toolName); !off.empty()) {
+            sendError(res, 403, off, "tool_off");
+            return;
         }
         if (!agent.tools().hasTool(toolName)) {
             std::string resolved = agent.tools().resolveName(toolName);

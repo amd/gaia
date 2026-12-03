@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -162,12 +163,27 @@ bool isLink(const fs::file_status& st) {
 }
 }  // namespace
 
-// The folder of the virtual environment whose python `path` is (<venv>/bin/python* beside
-// <venv>/pyvenv.cfg), or "" when it is not one.
+bool isVenvScriptsFolder(const std::string& name) {
+    if (name == "bin") return true;
+#ifdef _WIN32
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower == "scripts";
+#else
+    return false;
+#endif
+}
+
+// The folder of the virtual environment whose python `path` is (<venv>/bin/python* or, on
+// Windows, <venv>\Scripts\python*, beside <venv>/pyvenv.cfg), or "" when it is not one.
 std::string venvRootOf(const std::string& path) {
     const fs::path program = fs::u8path(path);
     std::error_code ec;
-    if (program.filename().u8string().rfind("python", 0) != 0 || program.parent_path().filename() != "bin") return "";
+    if (program.filename().u8string().rfind("python", 0) != 0 ||
+        !isVenvScriptsFolder(program.parent_path().filename().u8string())) {
+        return "";
+    }
     if (!fs::is_regular_file(program.parent_path().parent_path() / "pyvenv.cfg", ec)) return "";
     return program.parent_path().parent_path().u8string();
 }
@@ -341,6 +357,32 @@ bool Workspace::isGitBashDevicePath(const std::string& path) {
     return name.rfind("fd/", 0) != 0;
 }
 
+bool Workspace::reportsOnlySizes(const std::string& program, const std::vector<std::string>& args) {
+    if (program == "df") return true;
+    if (program != "du") return false;
+    // Exact words only: GNU du also takes abbreviations, so --al is --all.
+    static const std::set<std::string> plainLong = {
+        "--", "--null", "--apparent-size", "--bytes", "--total", "--dereference-args", "--human-readable", "--si",
+        "--inodes", "--dereference", "--count-links", "--no-dereference", "--separate-dirs", "--summarize",
+        "--one-file-system"};
+    static const std::string plainShort = "0bcDHhkLlmPSsxAgr";
+    bool summarizes = false;
+    for (const std::string& word : args) {
+        if (word.find_first_of("$`") != std::string::npos) return false;
+        std::string a;  // as the shell passes it: '-a' and \-a are -a
+        std::copy_if(word.begin(), word.end(), std::back_inserter(a), [](char c) { return c != '\'' && c != '"' && c != '\\'; });
+        if (a.size() < 2 || a[0] != '-') continue;
+        if (a[1] == '-') {
+            if (!plainLong.count(a)) return false;
+            summarizes = summarizes || a == "--summarize";
+        } else {
+            if (a.find_first_not_of(plainShort, 1) != std::string::npos) return false;
+            summarizes = summarizes || a.find('s') != std::string::npos;
+        }
+    }
+    return summarizes;
+}
+
 std::string Workspace::checkCommand(const std::string& command, bool posixShell) const {
     return judgeCommand(command, posixShell).refusal;
 }
@@ -384,6 +426,21 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
         }
         return fs::u8path(program).filename().u8string();
     };
+    // The words after the program in the command segment a word at `at` belongs to.
+    const auto argsAround = [&command](size_t at) {
+        const size_t segStart = command.find_last_of(";|&\n(", at);
+        const size_t from = segStart == std::string::npos ? 0 : segStart + 1;
+        const size_t segEnd = command.find_first_of(";|&\n)", at);
+        std::istringstream seg(command.substr(from, segEnd == std::string::npos ? std::string::npos : segEnd - from));
+        std::vector<std::string> args;
+        std::string w;
+        bool sawProgram = false;
+        while (seg >> w) {
+            if (sawProgram) args.push_back(w);
+            else sawProgram = w.find('=') == std::string::npos && w != "sudo";
+        }
+        return args;
+    };
     // The word at `at` is what grep or rg searches for, not where: their first plain argument,
     // unless an option before it (-e, -f) already gave the pattern.
     const auto isSearchPattern = [&](size_t at) {
@@ -409,6 +466,8 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
     for (const auto& [tokenAt, tokenText] : pathWords) {
         std::string token = tokenText;
         if (!posixShell && looksLikeCmdSwitch(token)) continue;
+        // A size is not the files' contents: a folder df or du -s names gets a run card, never a grant of it.
+        if (reportsOnlySizes(programBefore(tokenAt), argsAround(tokenAt))) continue;
         if (token.rfind("//", 0) == 0) {
             // After a colon it is the tail of a URL (https://…).
             const size_t at = tokenAt;
@@ -456,6 +515,11 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
 #endif
         const std::string expanded = expandHome(fromShellPath(token));
         if (contains(expanded)) continue;
+        // As with a relative cd below: the shell may step beside an attached file, and what runs there is judged then.
+        const std::string program = programBefore(tokenAt);
+        if ((program == "cd" || program == "chdir" || program == "pushd") && !attachedFileFolder(expanded).empty()) {
+            continue;
+        }
         // A virtual environment's python inside an allowed environment runs like a program on PATH.
         const std::string venv = venvRootOf(expanded);
         if (!venv.empty() && contains(venv)) continue;
@@ -784,6 +848,16 @@ ToolInfo Workspace::confine(ToolInfo tool, std::shared_ptr<const Workspace> ws,
         }
         return inner(args);
     };
+    if (tool.draftTarget) {
+        // A draft is never named after a file the call would be refused.
+        tool.draftTarget = [target = std::move(tool.draftTarget), ws, pathArgs](const json& written) {
+            for (const auto& name : pathArgs) {
+                if (!written.contains(name) || !written[name].is_string()) continue;
+                if (!ws->checkPath(written[name].get<std::string>()).empty()) return std::string();
+            }
+            return target(written);
+        };
+    }
     return tool;
 }
 

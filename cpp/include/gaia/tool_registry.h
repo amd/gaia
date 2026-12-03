@@ -29,6 +29,10 @@ using ToolPreCheck = std::function<std::optional<json>(const ToolInfo& tool, con
 /// Runs before the pre-check and may correct the arguments the tool will get.
 using ToolArgRewrite = std::function<void(const ToolInfo& tool, json& args)>;
 
+/// The grant an "always" answer to this call records ("bash_execute:cmd:git status"),
+/// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
+GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
+
 class GAIA_API ToolRegistry {
 public:
     /// Install (or clear, with {}) the argument correction.
@@ -66,6 +70,12 @@ public:
 
     /// Remove a tool from the registry.
     bool removeTool(const std::string& name);
+
+    /// Name a tool the user switched off: a call to it gets `why` instead of "not found".
+    void setOffNotice(const std::string& name, std::string why) { offNotices_[name] = std::move(why); }
+
+    /// Why `name` is switched off, "" when it isn't.
+    std::string offNotice(const std::string& name) const;
 
     /// Get all registered tools (ordered by name).
     const std::map<std::string, ToolInfo>& allTools() const;
@@ -165,6 +175,7 @@ private:
     ToolPreCheck preCheck_;
     ToolArgRewrite argRewrite_;
     std::map<std::string, ToolInfo> tools_;
+    std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;
     ToolPolicy defaultPolicy_ = ToolPolicy::ALLOW;
     std::shared_ptr<AllowedToolsStore> allowedStore_;

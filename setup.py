@@ -24,9 +24,30 @@ AGENT_WHEEL_PACKAGES = [
 setup(
     name="amd-gaia",
     version=gaia_version,
-    description="GAIA is a lightweight agent framework designed for the edge and AI PCs.",
+    description=(
+        "AMD GAIA: open-source agent framework and SDK for building, running "
+        "and embedding local AI agents."
+    ),
     author="AMD",
     url="https://github.com/amd/gaia",
+    project_urls={
+        "Homepage": "https://amd-gaia.ai",
+        "Documentation": "https://amd-gaia.ai/docs",
+        "Release notes": "https://amd-gaia.ai/docs/releases",
+        "Issues": "https://github.com/amd/gaia/issues",
+    },
+    keywords=[
+        "ai-agents",
+        "local-ai",
+        "agent-framework",
+        "agent-harness",
+        "agent-sdk",
+        "local-llm",
+        "mcp",
+        "rag",
+        "amd",
+        "ryzen-ai",
+    ],
     license="MIT",
     license_files=["LICENSE.md", "THIRD_PARTY_NOTICES.md", "licenses/*"],
     package_dir={"": "src"},
@@ -92,6 +113,8 @@ setup(
         "gaia.skills.audit",
     ],
     package_data={
+        "gaia": ["harness_modes.json"],
+        "gaia.ui": ["release_highlights.json"],
         "gaia.eval.memory": ["scenarios/*.yaml"],
         "gaia.eval.bench": ["swebench_verified_ids.json"],
         # Browser-mode Agent UI bundle. Recursive globs in package_data are
@@ -273,7 +296,6 @@ setup(
             "pylint",
             "isort",
             "flake8",
-            "autoflake",
             "mypy",
             "bandit",
             # CVSS 4.0 scoring for the security-audit workflow (util/cvss4.py,
@@ -285,7 +307,7 @@ setup(
             # gaia.connectors runtime deps surfaced in [dev] so that
             # `pip install -e ".[dev]"` is sufficient to run the unit suite
             # without pulling in the heavier [ui] extra.
-            "httpx>=0.27.0,<0.29.0",
+            "httpx>=0.27.0,<0.30.0",
             "respx>=0.21.0,<0.24.0",
             "keyring>=24.0.0,<26.0.0",
             # Tokenizer proxy for the tool-prompt cost harness (#1448,
@@ -293,7 +315,6 @@ setup(
             "tiktoken>=0.7.0,<1.0.0",
         ],
         "eval": [
-            "bs4",
             "numpy>=2.0,<2.3.0",
             "pypdf>=6.21.0",
             "reportlab",
@@ -345,7 +366,6 @@ setup(
             "pylint",
             "isort",
             "flake8",
-            "autoflake",
             "mypy",
             "bandit",
         ],

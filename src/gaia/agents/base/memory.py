@@ -666,6 +666,21 @@ _REFUSED_SECRET = (
     "This was not saved to memory: GAIA does not keep passwords or other secrets."
 )
 _NOTHING_SAVED = "Nothing was saved to memory."
+#: The one request that asks the model to write the save it skipped.
+SAVE_REQUIRED_PROMPT = (
+    "The user asked you to keep something in memory and it was not saved. Call "
+    "remember once for each separate thing they asked you to keep, in a full "
+    "sentence of their own words. Keep nothing they asked you to leave out."
+)
+SAVE_REQUIRED_MAX_TOKENS = 2048
+SAVE_REQUIRED_MAX_CALLS = 30
+#: Any hint of a detail to leave out: the model-written save is then not asked for.
+_LEAVE_OUT = re.compile(
+    r"\b(?:don'?t|do\s+not|never|no\s+need\s+to|won'?t\s+need\s+to|not\s+to)\s+"
+    r"(?:\w+\s+){0,2}?(?:remember|keep|store|save|record|note|memori[sz]e)\b"
+    r"|\bforget\w*|\bnever\s*mind\b|\bscratch\s+that\b|\bprivate\b",
+    re.IGNORECASE,
+)
 _DECLINED_SAVE = "This was not saved to memory: you asked to leave it out."
 #: What remember returns for a detail the user declined. Opens with "Not
 #: stored": the model repeats a tool result's first words to the user.
@@ -795,6 +810,34 @@ def claims_memory_save(answer: str) -> bool:
     """True when *answer* tells the user something was saved, with no denial beside it."""
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", answer or ""):
         if _SAVE_CLAIM.search(sentence) and not _NOT_SAVED.search(sentence):
+            return True
+    return False
+
+
+_COLLECTIVE_WORDS = re.compile(
+    r"\b(?:"
+    r"both"
+    r"|all\s+(?:of\s+)?(?:them|those|these|that|it)"
+    r"|everything"
+    r"|each\s+of\s+(?:them|those|these)"
+    r")\b",
+    re.IGNORECASE,
+)
+_DISCLOSED_OMISSION = re.compile(
+    r"\b(?:except|left\b.*\bout)\b",
+    re.IGNORECASE,
+)
+
+
+def claims_collective_save(answer: str) -> bool:
+    """True when *answer* claims to have saved all or both requested items."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", answer or ""):
+        if (
+            _SAVE_CLAIM.search(sentence)
+            and not _NOT_SAVED.search(sentence)
+            and not _DISCLOSED_OMISSION.search(sentence)
+            and _COLLECTIVE_WORDS.search(sentence)
+        ):
             return True
     return False
 
@@ -1721,6 +1764,16 @@ def reconcile_memories(
 #: never pulled into a *running* Lemonade, a pulled model Lemonade cannot
 #: load, and Lemonade not running at all each have a different fix.
 MEMORY_UNAVAILABLE_DISABLED_BY_ENV = "disabled_by_env"
+MEMORY_UNAVAILABLE_TURNED_OFF = "turned_off"
+
+
+def _memory_feature_on() -> bool:
+    """Whether Settings › Features (``harness_mode``/``harness_parts``) runs memory."""
+    from gaia import harness_modes
+
+    return harness_modes.current().on("memory")
+
+
 MEMORY_UNAVAILABLE_MODEL_NOT_PULLED = "model_not_pulled"
 MEMORY_UNAVAILABLE_MODEL_LOAD_FAILED = "model_load_failed"
 MEMORY_UNAVAILABLE_SERVICE_UNREACHABLE = "service_unreachable"
@@ -1839,12 +1892,15 @@ class MemoryMixin(ProceduralMemoryMixin):
         self._memory_unavailable_warning_reported = False
 
         if os.environ.get("GAIA_MEMORY_DISABLED") == "1":
-            logger.info(
-                "[MemoryMixin] memory disabled via GAIA_MEMORY_DISABLED=1; "
-                "skipping init"
-            )
+            off_reason = MEMORY_UNAVAILABLE_DISABLED_BY_ENV
+        elif not _memory_feature_on():
+            off_reason = MEMORY_UNAVAILABLE_TURNED_OFF
+        else:
+            off_reason = None
+        if off_reason is not None:
+            logger.info("[MemoryMixin] memory off (%s); skipping init", off_reason)
             self._memory_store = None
-            self._memory_unavailable_reason = MEMORY_UNAVAILABLE_DISABLED_BY_ENV
+            self._memory_unavailable_reason = off_reason
             self._memory_context = context
             self._auto_extract_enabled = False
             self._incognito = True
@@ -2451,6 +2507,12 @@ class MemoryMixin(ProceduralMemoryMixin):
                 "GAIA_MEMORY_DISABLED=1. Unset it and restart the agent to "
                 "enable memory."
             )
+        if reason == MEMORY_UNAVAILABLE_TURNED_OFF:
+            return (
+                "Memory is turned off under Settings › Features in the Agent UI "
+                "(or /features in the terminal app). Turn it on there to use it; "
+                "new chats pick it up."
+            )
         if reason == MEMORY_UNAVAILABLE_MODEL_NOT_PULLED:
             # Startup downloads a registered embedder, so a restart is the retry.
             if find_model_requirement(model) is not None:
@@ -2706,16 +2768,6 @@ class MemoryMixin(ProceduralMemoryMixin):
             )
         else:
             logger.debug(message, *args)
-
-    def memory_write_failures(self) -> Dict[str, int]:
-        """Per-kind count of memory writes that lost data this session.
-
-        Keys are ``WRITE_FAILURE_EMBED`` (saved without a search vector),
-        ``WRITE_FAILURE_INDEX`` (vector not in the search index) and
-        ``WRITE_FAILURE_STORE`` (not saved).
-        """
-        with _WRITE_FAILURE_LOCK:
-            return dict(getattr(self, "_memory_write_failures", None) or {})
 
     def _embed_and_index(
         self, knowledge_id: str, text: str, what: str, *, replace: bool = False
@@ -5246,17 +5298,36 @@ class MemoryMixin(ProceduralMemoryMixin):
         call remember; a nudge alone did not stop either.
         """
         problems = super().answer_problems(answer)
-        saves = self._memory_saves_this_turn()
-        if any(s.get("status") in ("stored", "updated") for s in saves):
-            return problems
         request = getattr(self, "_original_user_input", None) or ""
+        saves = self._memory_saves_this_turn()
+        stored = [s for s in saves if s.get("status") in ("stored", "updated")]
+        refused = [s for s in saves if s.get("status") == "skipped"]
+
+        if stored:
+            if refused and claims_collective_save(answer):
+                declined = any(
+                    "the user said to leave this" in str(r.get("message") or "")
+                    for r in refused
+                )
+                secret = any(
+                    _CREDENTIAL_NOT_STORED in str(r.get("message") or "")
+                    for r in refused
+                )
+                if secret:
+                    problems.append(_REFUSED_SECRET)
+                elif declined:
+                    problems.append(_DECLINED_SAVE)
+                else:
+                    problems.append(_REFUSED_SAVE)
+                return problems
+            return problems
+
         if declined_details(request) and claims_memory_save(answer):
             problems.append(_DECLINED_SAVE)
             return problems
         # Only a turn the user asked to remember: "saved" elsewhere is a file.
         if not asks_to_keep_in_memory(request):
             return problems
-        refused = [s for s in saves if s.get("status") == "skipped"]
         if refused and claims_memory_save(answer):
             secret = _CREDENTIAL_NOT_STORED in str(refused[-1].get("message") or "")
             problems.append(_REFUSED_SECRET if secret else _REFUSED_SAVE)
@@ -5274,24 +5345,80 @@ class MemoryMixin(ProceduralMemoryMixin):
         called = {r.get("tool") for r in getattr(self, "_turn_tool_executions", [])}
         if not self._unsaved_memory_request(called):
             return calls
-        fact = fact_to_keep(getattr(self, "_original_user_input", None) or "")
+        request = getattr(self, "_original_user_input", None) or ""
+        fact = fact_to_keep(request)
         if fact:
             calls.append(("remember", {"fact": fact}))
+        else:
+            calls.extend(self._saves_written_by_model(request))
         return calls
+
+    def _saves_written_by_model(self, request: str) -> List[Tuple[str, Dict[str, Any]]]:
+        """The remember calls the model writes when offered nothing else.
+
+        Small models skip remember beside a long tool list, yet write a right
+        call when it is the only tool and a call is required.
+        """
+        uses_native = getattr(self, "_uses_native_tool_calls", None)
+        if not request or uses_native is None or not uses_native():
+            return []
+        if _LEAVE_OUT.search(_straight_apostrophes(request)):
+            return []
+        schemas = self._build_openai_tool_schemas(filter_to=["remember"])
+        if not schemas:
+            return []
+        reply = self.chat.send_messages(
+            messages=[{"role": "user", "content": request}],
+            system_prompt=SAVE_REQUIRED_PROMPT,
+            tools=schemas,
+            tool_choice="required",
+            max_tokens=SAVE_REQUIRED_MAX_TOKENS,
+        )
+        parsed = self._parse_llm_response(strip_reasoning(reply.text or ""))
+        calls = parsed.get("tool_calls") or (
+            [{"name": parsed["tool"], "tool_args": parsed.get("tool_args")}]
+            if parsed.get("tool")
+            else []
+        )
+        saves = []
+        for call in calls:
+            args = call.get("tool_args")
+            if call.get("name") != "remember" or not isinstance(args, dict):
+                continue
+            if str(args.get("fact") or "").strip():
+                saves.append(("remember", args))
+        return saves[:SAVE_REQUIRED_MAX_CALLS]
 
     def answer_repair_prompt(self, problems):
         prompt = super().answer_repair_prompt(problems)
+        saves = self._memory_saves_this_turn()
+        stored = [s for s in saves if s.get("status") in ("stored", "updated")]
         if _REFUSED_SAVE in problems or _REFUSED_SECRET in problems:
-            prompt += (
-                " Your answer says it was saved; remember refused it. Say plainly "
-                "that it was not saved, and why. Do not call remember again."
-            )
+            if stored:
+                prompt += (
+                    " Your answer says both were saved, but remember refused "
+                    "one. Say plainly what was saved and that the other was not "
+                    "saved, and why. Do not call remember again."
+                )
+            else:
+                prompt += (
+                    " Your answer says it was saved; remember refused it. Say "
+                    "plainly that it was not saved, and why. Do not call "
+                    "remember again."
+                )
         if _DECLINED_SAVE in problems:
-            prompt += (
-                " Your answer says it was saved, but the user said to leave it out "
-                "and nothing was saved. Say plainly that you left it out. Do not "
-                "call remember."
-            )
+            if stored:
+                prompt += (
+                    " Your answer says both were saved, but the user said to "
+                    "leave one out. Say plainly what was saved and that you "
+                    "left the other out. Do not call remember."
+                )
+            else:
+                prompt += (
+                    " Your answer says it was saved, but the user said to leave "
+                    "it out and nothing was saved. Say plainly that you left "
+                    "it out. Do not call remember."
+                )
         if _NOTHING_SAVED in problems:
             prompt += (
                 " Call remember now with what the user asked you to keep, then "

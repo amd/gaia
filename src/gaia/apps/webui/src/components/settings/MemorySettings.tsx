@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useState } from 'react';
+import * as api from '../../services/api';
 import * as memoryApi from '../../services/memoryApi';
 import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useT } from '../../i18n/useT';
+import { log } from '../../utils/logger';
 import { EmbedderSetting } from './EmbedderSetting';
 
 /** Memory on/off and the way into the Memory dashboard. */
@@ -18,11 +20,19 @@ export function MemorySettings() {
     const [settings, setSettings] = useState<memoryApi.MemorySettings | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
+    const [offInFeatures, setOffInFeatures] = useState(false);
 
     useEffect(() => {
         memoryApi.getMemorySettings()
             .then(setSettings)
             .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+    }, []);
+
+    useEffect(() => {
+        api.getHarness()
+            .then((h) => setOffInFeatures(!h.parts.memory))
+            // Only the notice depends on it; the memory switch itself still works.
+            .catch((err) => log.system.warn('Could not read Features for the Memory pane', err));
     }, []);
 
     const toggle = useCallback(async () => {
@@ -50,6 +60,14 @@ export function MemorySettings() {
                     </button>
                 </div>
             )}
+            {offInFeatures && (
+                <div className="settings-notice" role="status">
+                    <p>{t('settings.memory.offInFeatures')}</p>
+                    <button type="button" className="btn-secondary" onClick={() => openSettings('features')}>
+                        {t('settings.memory.openFeatures')}
+                    </button>
+                </div>
+            )}
             <section className="settings-card" aria-label={t('settings.section.memory')}>
                 <label className="setting-row">
                     <span>{t('settings.memory.remember')}</span>
@@ -58,7 +76,7 @@ export function MemorySettings() {
                             type="checkbox"
                             checked={!!settings?.memory_enabled}
                             onChange={() => void toggle()}
-                            disabled={!settings || saving}
+                            disabled={!settings || saving || offInFeatures}
                             aria-label={t('settings.memory.remember')}
                         />
                         <span className="toggle-track" />

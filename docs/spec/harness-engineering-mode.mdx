@@ -17,6 +17,11 @@ managed clone/worktrees, diagnosis/code-scope approval, native app handoff, and
 reported preview/result records. The user-facing workflow is documented in
 [Improve GAIA while using it](/guides/harness-engineering).
 
+Developer mode is a saved setting (`developer_mode` in `~/.gaia/config.json`)
+with a switch in both apps, and it runs only on a DeepSeek model served by
+Fireworks with the Python harness. The fix loop that follows from it is scoped
+in [Developer mode](/plans/developer-mode).
+
 Repeated iteration uses individually approved feedback snapshots. **Live grants,
 automatic event/trace capture, verified preview supervision/controls, a dedicated
 job-card UI, packaged build-manifest generation, and automatic release/PR lookup

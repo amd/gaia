@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/lemonade"
 	"github.com/amd/gaia/tui/internal/setupapi"
 	"github.com/amd/gaia/tui/internal/setupapi/setupapitest"
@@ -315,6 +316,9 @@ func TestMain(m *testing.M) {
 	if runtime.GOOS == "" { // keeps the import used on every platform
 		return
 	}
+	// Automatic features follow this PC's RAM; pin it so a test that saves no
+	// mode runs Full on every machine.
+	os.Setenv("GAIA_HARNESS_RAM_GB", "64")
 	// A developer's own Local only must not change what these tests write.
 	os.Setenv("GAIA_POLICY_FILE", filepath.Join(os.TempDir(), "gaia-preflight-test-no-policy.json"))
 	// A down Lemonade must never start the developer's real one: by default
@@ -323,6 +327,13 @@ func TestMain(m *testing.M) {
 	tryAutoStartLemonade = func(context.Context) (bool, string, string) { return false, "", "" }
 	// Nor may a test start the developer's real daemon to replay a key.
 	replayKeptKey = func(context.Context, string) (bool, error) { return false, nil }
+	// Nor register a text-only twin on the developer's real Lemonade.
+	ensureTextTwin = func(_ context.Context, _, model string) error {
+		if _, twin := catalog.TextTwinRegistration(model); !twin {
+			return nil
+		}
+		return errors.New("no Lemonade in tests")
+	}
 	// Nor reach the network to check the AMD gateway.
 	probeChatGateway = func(context.Context, string, string) error { return nil }
 	// Full motion by default: go test's stdout is not a terminal, which would

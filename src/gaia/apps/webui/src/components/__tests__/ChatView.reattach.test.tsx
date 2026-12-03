@@ -112,4 +112,19 @@ describe('a pending permission prompt (#5247)', () => {
         await act(async () => {});
         expect(attaches.a).toHaveLength(1);
     });
+
+    it('dismisses the prompt and clears awaitingUser on permission_resolved', async () => {
+        render(<ChatView key="a" sessionId="a" />);
+        expect(await screen.findByRole('button', { name: /Allow once/ })).toBeInTheDocument();
+        expect(useChatStore.getState().awaitingUser).toBe(true);
+
+        act(() => attaches.a[0].onAgentEvent({
+            type: 'permission_resolved', confirm_id: 'confirm-1',
+        } as unknown as StreamEvent));
+
+        await waitFor(() => {
+            expect(screen.queryByRole('button', { name: /Allow once/ })).not.toBeInTheDocument();
+        });
+        expect(useChatStore.getState().awaitingUser).toBe(false);
+    });
 });

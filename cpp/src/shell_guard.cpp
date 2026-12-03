@@ -1133,8 +1133,8 @@ private:
         return false;
     }
 
-    // The folder of the virtual environment `program` runs from: <venv>/bin/python* beside
-    // <venv>/pyvenv.cfg. "" when it is not one.
+    // The folder of the virtual environment `program` runs from: <venv>/bin/python* (on
+    // Windows also <venv>\Scripts\python*) beside <venv>/pyvenv.cfg. "" when it is not one.
     std::string venvRoot(const std::string& program, const State& st) const {
         if (!ws_ || st.folderUnknown) return "";
         const fs::path name = fs::u8path(program).filename();
@@ -1145,7 +1145,10 @@ private:
         for (const auto& base : bases) {
             const fs::path link = absolute ? fs::u8path(program) : fs::u8path(base) / fs::u8path(program);
             const fs::path bin = link.parent_path();
-            if (bin.filename() != "bin" || !fs::is_regular_file(bin.parent_path() / "pyvenv.cfg", ec)) continue;
+            if (!isVenvScriptsFolder(bin.filename().u8string()) ||
+                !fs::is_regular_file(bin.parent_path() / "pyvenv.cfg", ec)) {
+                continue;
+            }
             const fs::path root = fs::weakly_canonical(bin.parent_path(), ec);
             if (!ec) return root.u8string();
         }
@@ -1168,7 +1171,10 @@ private:
             const Workspace::Place bin = ws_->locate(link.parent_path().u8string(), "");
             if (!bin.allowed || bin.system || bin.real.empty()) return false;
             const fs::path binReal = fs::u8path(bin.real);
-            if (binReal.filename() != "bin" || !fs::is_regular_file(binReal.parent_path() / "pyvenv.cfg", ec)) return false;
+            if (!isVenvScriptsFolder(binReal.filename().u8string()) ||
+                !fs::is_regular_file(binReal.parent_path() / "pyvenv.cfg", ec)) {
+                return false;
+            }
             const fs::file_status target = fs::status(link, ec);
             if (ec || !fs::is_regular_file(target) || (target.permissions() & fs::perms::owner_exec) == fs::perms::none) {
                 return false;
@@ -2008,14 +2014,44 @@ private:
         for (size_t j = i + 1; j < fields.size(); ++j) {
             const std::string t = fields[j].unknown ? "" : fields[j].text();
             if (sub == "archive" && t.rfind("--remote", 0) == 0) online = true;
-            // A repository in a folder on this PC is not another computer: a path, not a host or a saved name.
-            const bool written = t.rfind("/", 0) == 0 || t.rfind("./", 0) == 0 || t.rfind("../", 0) == 0 ||
-                                 t.rfind("~/", 0) == 0 || t == "." || t == "..";
-            if (online && (sub == "clone" || sub == "fetch" || sub == "pull" || sub == "ls-remote") &&
-                !isOption(fields[j]) && written && t.find("://") == std::string::npos) {
-                online = false;
+        }
+        // A repository in a folder on this PC is not another computer: a path, not a host or a saved
+        // name. Only the repository word counts: the first word that isn't an option, after options
+        // known to take no value (in `git pull -s . origin`, the . is -s's value and origin the
+        // repository). Pushes and every other command stay online: where they land depends on settings
+        // and hooks the command line doesn't show.
+        if (online && (sub == "clone" || sub == "fetch" || sub == "pull" || sub == "ls-remote")) {
+            static const Names noValue = {"-q", "--quiet", "-v", "--verbose", "--bare", "--mirror", "--ff-only", "--ff",
+                                          "--no-ff", "--rebase", "--no-rebase", "--tags", "--no-tags", "-t", "-p",
+                                          "--prune", "-f", "--force", "--heads", "--refs", "-h", "--no-checkout",
+                                          "-n", "--single-branch", "--no-single-branch", "--progress", "--no-progress",
+                                          "--no-recurse-submodules", "--no-edit", "--stat", "--no-stat", "--shared",
+                                          "-s", "-l", "--local", "--no-local", "--no-hardlinks", "--update-head-ok"};
+            for (size_t j = i + 1; j < fields.size(); ++j) {
+                if (fields[j].unknown) break;
+                const std::string t = fields[j].text();
+                if (isOption(fields[j])) {
+                    // A clone's branch, depth and remote name take a value that names no host.
+                    static const Names cloneValue = {"-b", "--branch", "--depth", "-o", "--origin"};
+                    if (sub == "clone" && cloneValue.count(t) && j + 1 < fields.size() && !fields[j + 1].unknown) {
+                        ++j;
+                        continue;
+                    }
+                    if (sub == "clone" && (t.rfind("--branch=", 0) == 0 || t.rfind("--depth=", 0) == 0 ||
+                                           t.rfind("--origin=", 0) == 0)) {
+                        continue;
+                    }
+                    // -s is --shared for clone and --strategy (with a value) for pull.
+                    const bool flag = noValue.count(t) > 0 && !(t == "-s" && sub != "clone") &&
+                                      !(t == "-l" && sub != "clone") && !(t == "-t" && sub == "clone");
+                    if (flag) continue;
+                    break;  // an option this rule doesn't know may take the next word as its value
+                }
+                const bool written = t.rfind("/", 0) == 0 || t.rfind("./", 0) == 0 || t.rfind("../", 0) == 0 ||
+                                     t.rfind("~/", 0) == 0 || t == "." || t == "..";
+                if (written && t.find("://") == std::string::npos && t.find("::") == std::string::npos) online = false;
+                break;
             }
-            if (t.rfind("file://", 0) == 0) online = false;
         }
         if (online) network("git " + sub + (sub == "remote" || sub == "submodule" || sub == "lfs" ? " " + named(second) : ""));
         // Only plumbing that runs nothing the repository's own settings name; the rest asks first.
@@ -2195,6 +2231,12 @@ private:
                     }
                 }
             }
+        }
+        // A size is not the files' contents: a folder named here gets a run card, never a grant of it.
+        if (std::none_of(fields.begin() + from + 1, fields.end(), [](const Field& f) { return f.unknown; })) {
+            std::vector<std::string> args;
+            for (size_t i = from + 1; i < fields.size(); ++i) args.push_back(fields[i].text());
+            if (Workspace::reportsOnlySizes(name, args)) return;
         }
         operands(fields, first, st, inPlaceWriters().count(name) > 0, skipFirst);
         if (name == "sort" || name == "shuf" || name == "tree" || name == "iconv") {

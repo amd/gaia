@@ -43,6 +43,7 @@ var paletteCommands = []paletteCommand{
 	{"/slack", "Connect this agent to Slack, or show the connection's status"},
 	{"/discord", "Message GAIA from a Discord DM: set it up, or show its status"},
 	{"/automations", "List reminders, alerts and triggers; pause, resume or remove one"},
+	{"/mode", "Run chat on this PC or in the cloud: /mode local, /mode cloud; alone, shows both"},
 	{"/model", "Switch the model this session runs on (gaia flagship agent only)"},
 	{"/skills", "List skills, or add one or a library: /skills add <GitHub or skills.sh link>"},
 	{"/research", "Research a topic on the web for a cited report: /research <topic>; alone, switches research mode"},
@@ -55,7 +56,9 @@ var paletteCommands = []paletteCommand{
 	{"/read-aloud", "Read the last reply aloud; again (or /read-aloud stop) stops it"},
 	{"/voice", "Pick the read-aloud voice and speed, or read every reply"},
 	{agentCommand, "See or switch the agent program: gaiapy, or gaiacpp (Beta)"},
+	{featuresCommand, "Choose which parts of the agent run to save memory: Light, Balanced or Full"},
 	{"/agents", "List installed agents and switch this session to one"},
+	{developerCommand, "Developer settings: turn developer mode on or off, and see this launch's diagnostics"},
 	{"/image", "Choose the image model, size and steps; /image open shows the last image"},
 	{"/update", "Check for a newer GAIA, install one (/update now, /update v0.25.0), or set auto-update"},
 	{"/sessions", "Reopen a past session — ones waiting on you come first"},
@@ -173,7 +176,13 @@ func filterPaletteCommands(value string, available map[string]bool) []paletteCom
 			continue
 		}
 		if strings.HasPrefix(c.Name, q) {
-			out = append(out, c)
+			// A name typed in full is what Enter runs, ahead of longer names
+			// listed before it that it starts ("/model" before "/models").
+			if c.Name == q {
+				out = append([]paletteCommand{c}, out...)
+			} else {
+				out = append(out, c)
+			}
 		}
 	}
 	return out

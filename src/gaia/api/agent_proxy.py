@@ -53,7 +53,6 @@ AUTH_SCHEME = local_http.AUTH_SCHEME
 
 #: Connect timeout — a dead daemon should fail fast on TCP connect.
 CONNECT_TIMEOUT = 10.0
-
 #: HTTP methods the fixed-function relay accepts. OPTIONS/HEAD are intentionally
 #: left to the CORS middleware / FastAPI defaults.
 RELAY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]

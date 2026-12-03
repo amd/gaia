@@ -40,6 +40,16 @@ describe('shortcut labels', () => {
         expect(shortcutList()).toEqual(['Ctrl+Shift+O', 'Ctrl+K', 'Ctrl+B', 'Ctrl+,', 'Ctrl+/', 'Enter', 'Shift+Enter', '↑', 'Esc']);
     });
 
+    it('marks every shortcut keycap dir="ltr" so RTL does not reverse key order', () => {
+        onPlatform('MacIntel');
+        render(<GeneralSettings />);
+        const kbds = Array.from(document.querySelectorAll('.shortcut-list kbd'));
+        expect(kbds.length).toBeGreaterThan(0);
+        for (const kbd of kbds) {
+            expect(kbd).toHaveAttribute('dir', 'ltr');
+        }
+    });
+
     it('match the platform in sidebar tooltips', () => {
         onPlatform('MacIntel');
         const { unmount } = render(<Sidebar onNewChat={vi.fn()} />);

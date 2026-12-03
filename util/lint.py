@@ -101,6 +101,13 @@ TOOL_VERSIONS = {
     # Pinned because MYPY_CLEAN_MODULES blocks: a new mypy release must not
     # fail CI on code nobody touched.
     "mypy": "2.3.1",
+    # astroid 4.4.0 reports a false E1136 on unchanged code; pylint floats astroid, so pin both.
+    "pylint": "4.1.5",
+}
+
+#: Extra packages pinned into a tool's uvx environment.
+TOOL_EXTRAS = {
+    "pylint": ["astroid==4.3.4"],
 }
 
 
@@ -113,7 +120,8 @@ def uvx(tool: str, *args: str) -> list[str]:
         spec = tool
         if tool in TOOL_VERSIONS:
             spec = f"{tool}=={TOOL_VERSIONS[tool]}"
-        return ["uvx", spec, *args]
+        extras = [arg for pin in TOOL_EXTRAS.get(tool, []) for arg in ("--with", pin)]
+        return ["uvx", *extras, spec, *args]
     else:
         # Fall back to direct tool execution (assumes tools are installed)
         return [tool, *args]
