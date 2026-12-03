@@ -199,6 +199,8 @@ GAIA loads configs in order of increasing priority:
 
 Both files are merged at startup. Servers defined in the local file override same-named entries from the global file. Servers defined only in one file are always included.
 
+A local file starts the programs it lists, so GAIA reads `./mcp_servers.json` only from a folder you trust (`gaia project trust add`, or answering yes when GAIA asks about the folder) or from the folder of the script you ran. Anywhere else it is skipped with a warning naming the command to trust the folder.
+
 ### Config file format
 
 ```json
