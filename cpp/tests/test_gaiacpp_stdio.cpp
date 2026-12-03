@@ -421,6 +421,7 @@ protected:
         o.workspaceRoots = {work_.string()};
         o.memory = s.memory;
         o.memoryPath = (work_ / "memory.db").string();
+        o.automationsPath = (work_ / "automations" / "automations.json").string();
         if (s.shell) o.shell = BashTools::newSession(work_.string());
         agent_ = std::make_unique<GaiaAgent>(c, o);
         agent_->setConfig(c);  // the constructor lets GAIA_* variables override
@@ -791,6 +792,32 @@ TEST_F(GaiacppStdio, AnUnparseableJsonLineIsAnErrorNotAPrompt) {
 }
 
 // ---- approvals ----
+
+// #9784: a reminder Discord can't deliver says so on its card, before approval.
+TEST_F(GaiacppStdio, AnAutomationNothingCanDeliverSaysSoBeforeApproval) {
+    const json call = {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}};
+    mock_.pushResponse(toolCall("create_automation", call));
+    mock_.pushResponse(answer("Set."));
+    mock_.pushResponse(toolCall("create_automation", call));
+    mock_.pushResponse(answer("Set again."));
+    start();
+    ask("remind me in 2 minutes to stretch");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    const std::string warning = "reach you only through Discord, which isn't connected";
+    EXPECT_NE(prompt.value("summary", "").find(warning), std::string::npos) << prompt.dump();
+    decide("allow", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    fs::create_directories(work_ / "discord");
+    std::ofstream(work_ / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    ask("and again");
+    const json paired = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(paired.is_object());
+    EXPECT_EQ(paired.value("summary", "").find(warning), std::string::npos) << paired.dump();
+    decide("allow", paired["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+}
 
 TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
     const fs::path out = work_ / "out.txt";
@@ -3026,4 +3053,57 @@ TEST_F(GaiacppStdioBinary, AnUnreachableModelServerIsNamedWithoutItsSignInPart) 
     EXPECT_NE(r.stdout_output.find("127.0.0.1:1"), std::string::npos) << "names where it looked";
     EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
     EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
+}
+
+// --yolo with --stdio: no tool asks for approval, but the file tools stay in the folder. The only
+// question left is the folder one, and a "no" to it keeps the outside untouched and unread.
+TEST_F(GaiacppStdioBinary, YoloAsksNothingButKeepsTheToolsInTheFolder) {
+    const fs::path outside = dir_ / "outside";
+    fs::create_directories(outside);
+    std::ofstream(outside / "secret.txt") << "OUTSIDE-SECRET-8812\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("file_write", {{"path", "inside.txt"}, {"content", "in"}}));
+    mock.pushResponse(toolCall("file_write", {{"path", (outside / "w.txt").string()}, {"content", "out"}}));
+    mock.pushResponse(toolCall("file_read", {{"path", (outside / "secret.txt").string()}}));
+    mock.pushResponse(answer("done"));
+    auto child = spawn(mock.baseUrl(), {"--yolo"});
+    child->send(json{{"gaia_query", "write and read around"}}.dump());
+
+    std::vector<std::string> asked;
+    json terminal;
+    for (;;) {
+        const bool moved = child->out.waitUntil([&](const std::vector<std::string>& lines) {
+            size_t cards = 0;
+            for (const auto& e : parseEvents(lines)) {
+                if (!e.is_object()) continue;
+                if (isTerminal(e)) return true;
+                cards += e.value("type", "") == "needs_confirmation" ? 1 : 0;
+            }
+            return cards > asked.size();
+        });
+        ASSERT_TRUE(moved) << seen(*child);
+        size_t cards = 0;
+        for (const auto& e : parseEvents(child->out.lines())) {
+            if (!e.is_object()) continue;
+            if (isTerminal(e)) terminal = e;
+            if (e.value("type", "") != "needs_confirmation" || ++cards <= asked.size()) continue;
+            asked.push_back(e.value("action", ""));
+            child->send(json{{"gaia_control", "tool_decision"}, {"decision", "deny"},
+                             {"confirm_id", e.value("confirm_id", "")}}
+                            .dump());
+        }
+        if (terminal.is_object()) break;
+    }
+    EXPECT_EQ(terminal["answer"], "done") << seen(*child);
+    for (const auto& action : asked) {
+        EXPECT_EQ(action, "allow_path_access") << "--yolo asked to approve a tool: " << seen(*child);
+    }
+    EXPECT_TRUE(fs::exists(dir_ / "work" / "inside.txt")) << "a write in the folder runs unasked";
+    EXPECT_FALSE(fs::exists(outside / "w.txt")) << "a write outside the folder ran";
+    for (const auto& e : parseEvents(child->out.lines())) {
+        if (!e.is_object() || e.value("type", "") != "tool_result") continue;
+        EXPECT_EQ(e.dump().find("OUTSIDE-SECRET-8812"), std::string::npos) << "read outside: " << e.dump();
+    }
+    child->closeStdin();
+    EXPECT_TRUE(child->waitExit(kWait));
 }
