@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/amd/gaia/tui/internal/browser"
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/gaiamodel"
 	"github.com/amd/gaia/tui/internal/lemonade"
 	"github.com/amd/gaia/tui/internal/ui/theme"
@@ -15,13 +17,16 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// Seams for tests; the real calls shell out to `gaia model` and read config.json.
+// Seams for tests. Checking and adding a link shell out to `gaia model`;
+// removing talks to Lemonade and config.json directly, so it needs no `gaia`.
 var (
 	checkLink        = gaiamodel.CheckLink
 	addLink          = gaiamodel.Add
-	removeModel      = gaiamodel.Remove
+	linkCLIMissing   = gaiamodel.Missing
+	removeModel      = (*lemonade.Client).RemoveCustomModel
 	readCustomModels = lemonade.ReadCustomModels
 	readChosenModels = lemonade.ReadChosenModels
+	openInstallPage  = browser.Open
 )
 
 type customCheckedMsg struct {
@@ -31,7 +36,7 @@ type customCheckedMsg struct {
 }
 
 type customRemovedMsg struct {
-	removed gaiamodel.Removed
+	removed lemonade.CustomRemoved
 	err     error
 }
 
@@ -50,6 +55,11 @@ func (m Model) openAdd() (Model, tea.Cmd) {
 	m.addQuant = ""
 	m.stage = "add"
 	m.note = ""
+	// Checking a link is GAIA's Python code; a gaia-cli + gaiacpp install has none.
+	m.addNeedsGAIA = linkCLIMissing()
+	if m.addNeedsGAIA {
+		return m, nil
+	}
 	return m, textinput.Blink
 }
 
@@ -85,10 +95,18 @@ func (m Model) updateAdd(v tea.KeyMsg) (Model, tea.Cmd) {
 		m.note = ""
 		return m, nil
 	case "enter":
+		if m.addNeedsGAIA {
+			if err := openInstallPage(catalog.InstallerURL); err != nil {
+				m.note = fmt.Sprintf("Could not open %s: %v", catalog.InstallerURL, err)
+			} else {
+				m.note = "Opened GAIA's install page in your browser."
+			}
+			return m, nil
+		}
 		passed := m.addReport != nil && m.addReport.OK
 		return m.runLink(m.addQuant, passed)
 	case "tab":
-		if r := m.addReport; r != nil && len(r.Variants) > 1 {
+		if r := m.addReport; !m.addNeedsGAIA && r != nil && len(r.Variants) > 1 {
 			next := 0
 			for i, variant := range r.Variants {
 				if variant.File == m.addQuant {
@@ -97,6 +115,9 @@ func (m Model) updateAdd(v tea.KeyMsg) (Model, tea.Cmd) {
 			}
 			return m.runLink(r.Variants[next].File, false)
 		}
+		return m, nil
+	}
+	if m.addNeedsGAIA {
 		return m, nil
 	}
 	before := m.addInput.Value()
@@ -152,11 +173,11 @@ func (m Model) updateRemove(v tea.KeyMsg) (Model, tea.Cmd) {
 		m.removing = nil
 		return m, nil
 	case "enter", "y":
-		id, ctx := m.removing.Recommended.ID, m.ctx
+		id, ctx, client := m.removing.Recommended.ID, m.ctx, m.client
 		m.busy = true
 		m.activity = "Removing the model"
 		return m, tea.Batch(m.spin.Tick, func() tea.Msg {
-			r, err := removeModel(ctx, id)
+			r, err := removeModel(client, ctx, id)
 			return customRemovedMsg{removed: r, err: err}
 		})
 	}
@@ -194,6 +215,14 @@ func (m Model) addView(w int) []string {
 	dim := lipgloss.NewStyle().Foreground(theme.Dim)
 	ok := lipgloss.NewStyle().Foreground(theme.Success)
 	warn := lipgloss.NewStyle().Foreground(theme.Warning)
+	if m.addNeedsGAIA {
+		return []string{
+			title.Render("Add a model from Hugging Face"),
+			"Checking a link needs GAIA's full install, and this PC has only the terminal UI and its agent.",
+			"",
+			"Press enter to open GAIA's install page in your browser. Models you already added still work, and you can remove them here.",
+		}
+	}
 	f := m.addInput
 	f.Width = max(10, w-4)
 	lines := []string{

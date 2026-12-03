@@ -877,10 +877,17 @@ def _foreign_words(title: str, source: str) -> set:
 _TITLE_SECRET_VALUE_RE = _re.compile(
     r"\b(?:pin|otp|passcode|password|passwort|kennwort|contrase(?:ñ|n)a|senha"
     r"|(?:locker|door|alarm|gate|safe|access|entry|lock|security|verification|"
-    r"otp|2fa|wifi|wi-fi)\s+code|(?:spind|t(?:ü|ue)r|tresor|zugangs|sicherheits|schloss|safe|alarm)code|account\s+number|card\s+number|iban"
-    r"|kontonummer)s?"
+    r"otp|2fa|wifi|wi-fi)\s+code|(?:spind|t(?:ü|ue)r|tresor|zugangs|sicherheits|schloss|safe|alarm)code)s?"
     r"(?:\s+(?:is|was|ist|lautet|es|est|é|era))?\s*[:=]?\s*"
     r"(?P<value>[^\s,;!?()\"'`]*\d[^\s,;!?()\"'`]*)",
+    _re.IGNORECASE,
+)
+#: A card, account number or IBAN, whose value runs on across spaced or dashed groups.
+_TITLE_NUMBER_VALUE_RE = _re.compile(
+    r"\b(?:account\s+number|card\s+number|iban|kontonummer)s?"
+    r"(?:\s+(?:is|was|ist|lautet|es|est|é|era))?\s*[:=]?\s*"
+    r"(?P<value>[^\s,;!?()\"'`]*\d[^\s,;!?()\"'`]*"
+    r"(?:[ \t-][A-Za-z0-9]*\d[A-Za-z0-9]*)*)",
     _re.IGNORECASE,
 )
 _TITLE_SECRET_MASK = "•••"
@@ -892,6 +899,9 @@ def _title_secrets(text: str) -> list[str]:
 
     values = [m.group("value") for m in _PASSWORD_VALUE_RE.finditer(text or "")]
     values += [m.group("value") for m in _TITLE_SECRET_VALUE_RE.finditer(text or "")]
+    for m in _TITLE_NUMBER_VALUE_RE.finditer(text or ""):
+        # A model title may repeat only some of the groups.
+        values += [m.group("value"), *_re.split(r"[ \t-]", m.group("value"))]
     stripped = (v.strip(".,;:!?\"'`()[]‘’“”") for v in values)
     return sorted({v for v in stripped if len(v) >= 3}, key=len, reverse=True)
 
