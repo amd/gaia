@@ -181,6 +181,31 @@ bool Agent::drainFollowupsOrSeal(std::vector<Message>& messages, bool canContinu
     return true;
 }
 
+void Agent::drainEvents(std::vector<Message>& messages) {
+    std::vector<AgentEvent> events = events_->take();
+    if (events.empty()) return;
+    Message m;
+    m.role = MessageRole::USER;
+    m.content = EventInbox::frame(events);
+    messages.push_back(std::move(m));
+    console_->printInfo("Picked up " + std::to_string(events.size()) + " event(s), first from " + events[0].source);
+}
+
+std::optional<json> Agent::processEvents(int maxSteps) {
+    if (inFlight_.load()) throw std::runtime_error("Agent::processQuery is not re-entrant");
+    std::vector<AgentEvent> events = events_->take();
+    if (events.empty()) return std::nullopt;
+    Message m;
+    m.role = MessageRole::USER;
+    m.content = EventInbox::frame(events);
+    try {
+        return processQueryInternal({m}, maxSteps);
+    } catch (...) {
+        events_->restore(std::move(events));
+        throw;
+    }
+}
+
 Agent::Agent(const AgentConfig& config)
     : config_(config),
       lemonade_(LemonadeClientConfig{config.baseUrl, config.modelId, config.contextSize, config.debug}) {
@@ -581,6 +606,7 @@ void Agent::reportVersionPin(const SkillRef& ref) const {
 }
 
 Agent::~Agent() {
+    events_->close();
     disconnectAllMcp();
 }
 
@@ -1908,8 +1934,10 @@ void frameTurnContext(std::vector<Message>& messages, size_t turnStart, const st
     for (size_t i = messages.size(); i > turnStart; --i) {
         Message& m = messages[i - 1];
         if (m.role != MessageRole::USER) continue;
+        const bool event = EventInbox::isFramed(m.content);
         const std::string fence = "[GAIA Memory Context]\n" + context +
-                                  "\n[End GAIA Memory Context \xE2\x80\x94 the rest of this message is from the user]\n\n";
+                                  (event ? "\n[End GAIA Memory Context]\n\n"
+                                         : "\n[End GAIA Memory Context \xE2\x80\x94 the rest of this message is from the user]\n\n");
         if (!m.parts) {
             m.content = fence + m.content;
             return;
@@ -2221,8 +2249,17 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         throw std::invalid_argument("Agent::processQuery: all user messages are empty");
     }
 
+    // Declared before the guard so a host woken at turn end finds the agent free.
+    struct EventTurn {
+        EventInbox& inbox;
+        bool open = false;
+        ~EventTurn() { if (open) inbox.closeTurn(); }
+    } eventTurn{*events_};
     // Re-entrancy guard (RAII — releases on any exit path incl. exceptions).
     InFlightGuard guard(inFlight_);
+    // Events posted from here on wait for a step boundary instead of waking the host.
+    events_->openTurn();
+    eventTurn.open = true;
     struct NpuTurnRelease {
         std::unique_ptr<MachineLock>& lock;
         ~NpuTurnRelease() { lock.reset(); }
@@ -2244,7 +2281,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 if (part.kind == ContentPart::Kind::TEXT) asked += part.text + " ";
             }
         }
-        tools_.beginTurn(asked);
+        // An event's text can't re-offer a call the user declined.
+        tools_.beginTurn(EventInbox::isFramed(asked) ? std::string() : asked);
     }
 
     // Snapshot config at start of query for thread-safe consistency throughout.
@@ -2508,6 +2546,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // Drain queued follow-ups after the cancel check so a cancelled turn
         // never consumes input it cannot answer; close intake on the last step.
         drainFollowups(messages);
+        drainEvents(messages);
         if (stepsTaken + 1 >= stepsLimit) {
             std::lock_guard<std::mutex> lock(followupMutex_);
             acceptingFollowups_ = false;

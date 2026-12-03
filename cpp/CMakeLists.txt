@@ -261,6 +261,7 @@ add_library(gaia_core
     src/http_client.cpp
     src/lemonade_client.cpp
     src/agent.cpp
+    src/agent_events.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
@@ -491,6 +492,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_json_utils.cpp
         tests/test_agent.cpp
         tests/test_agent_vlm.cpp
+        tests/test_agent_events.cpp
         tests/test_mcp_client.cpp
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp
