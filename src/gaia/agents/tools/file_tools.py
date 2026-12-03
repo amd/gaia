@@ -81,13 +81,21 @@ logger = get_logger(__name__)
 
 
 def _read_delimited_rows(content: str, delimiter: str) -> tuple:
-    """Assume a header, but flag files whose first row may instead be data."""
+    """Rows, column names and a note on the header.
+
+    A first row that holds a number where the rows below do, and that the
+    sniffer doesn't take for a header, is data: every row is read and the
+    columns are numbered 1, 2, …, because local models trust the totals they
+    are given. Numbers that look like years (``Region,2024,2025``)
+    keep the header, with a note that it may be data.
+    """
     lines = content.splitlines()
     first_rows = list(itertools.islice(csv.reader(lines, delimiter=delimiter), 2))
     if not first_rows:
         return [], [], None
 
     header_note = None
+    fieldnames = None
     if len(first_rows) > 1:
         try:
             sniffer_says_header = csv.Sniffer().has_header(content[:4096])
@@ -101,21 +109,33 @@ def _read_delimited_rows(content: str, delimiter: str) -> tuple:
             except ValueError:
                 return False
 
-        repeated_numeric_column = any(
-            numeric(first) and i < len(first_rows[1]) and numeric(first_rows[1][i])
-            for i, first in enumerate(first_rows[0])
-        )
-        if not sniffer_says_header and repeated_numeric_column:
-            first_row_preview = repr(first_rows[0][:10])
-            if len(first_rows[0]) > 10 or len(first_row_preview) > 200:
-                first_row_preview = first_row_preview[:200] + "..."
-            header_note = (
-                "The first row was read as column names. If it is actually data, "
-                "row counts and totals exclude it; check the file to confirm. "
-                f"First row: {first_row_preview}."
-            )
+        def year_like(value: str) -> bool:
+            value = value.strip()
+            return value.isdigit() and 1900 <= int(value) <= 2100
 
-    reader = csv.DictReader(lines, delimiter=delimiter)
+        repeated_numeric = [
+            first
+            for i, first in enumerate(first_rows[0])
+            if numeric(first) and i < len(first_rows[1]) and numeric(first_rows[1][i])
+        ]
+        if not sniffer_says_header and repeated_numeric:
+            if not all(year_like(v) for v in repeated_numeric):
+                fieldnames = [str(i + 1) for i in range(len(first_rows[0]))]
+                header_note = (
+                    "This file has no header row, so every row was read as data "
+                    "and the columns are numbered 1, 2, … in file order."
+                )
+            else:
+                first_row_preview = repr(first_rows[0][:10])
+                if len(first_rows[0]) > 10 or len(first_row_preview) > 200:
+                    first_row_preview = first_row_preview[:200] + "..."
+                header_note = (
+                    "The first row was read as column names. If it is actually data, "
+                    "row counts and totals exclude it; check the file to confirm. "
+                    f"First row: {first_row_preview}."
+                )
+
+    reader = csv.DictReader(lines, fieldnames=fieldnames, delimiter=delimiter)
     rows = [dict(row) for row in reader]
     return rows, reader.fieldnames or [], header_note
 

@@ -70,19 +70,53 @@ function nameLikeArg(key: string): boolean {
     return NAME_LIKE_ARG.test(snake);
 }
 
+/** Nesting past this depth is printed without further indent, so the text stays as long as the payload. */
+const ARGS_INDENT_DEPTH = 64;
+
 /**
- * Argument values as the main field shows them: each name-like string, alone or in a
- * list, marked with that field's rule, so the expanded view reads like the card above it.
- * The rest — code, prose, the approved-exact text — stay as written for the prose pass.
+ * The arguments as `JSON.stringify(args, null, 2)` prints them, with each name-like string,
+ * alone or in a list, marked with the main field's rule, so the expanded view reads like the
+ * card above it. The rest — code, prose, the approved-exact text — stay as written for the
+ * prose pass. Built with a stack, not recursion: no nesting depth can overflow it.
  */
-function shownArgs(args: Record<string, unknown>): Record<string, unknown> {
-    const shown = (key: string, value: unknown): unknown => {
-        if (typeof value === 'string') return nameLikeArg(key) ? shownField(key, value).shown : value;
-        if (Array.isArray(value)) return value.map((item) => shown(key, item));
-        if (value && typeof value === 'object') return shownArgs(value as Record<string, unknown>);
-        return value;
-    };
-    return Object.fromEntries(Object.entries(args).map(([key, value]) => [key, shown(key, value)]));
+function argsText(args: Record<string, unknown>): string {
+    type Step = { text: string } | { key: string; value: unknown; indent: string; depth: number };
+    const out: string[] = [];
+    const steps: Step[] = [{ key: '', value: args, indent: '', depth: 0 }];
+    while (steps.length) {
+        const step = steps.pop()!;
+        if ('text' in step) {
+            out.push(step.text);
+            continue;
+        }
+        const { key, value, indent, depth } = step;
+        if (typeof value === 'string') {
+            out.push(JSON.stringify(nameLikeArg(key) ? shownField(key, value).shown : value));
+            continue;
+        }
+        if (value === null || typeof value !== 'object') {
+            out.push(JSON.stringify(value) ?? 'null');
+            continue;
+        }
+        const list = Array.isArray(value);
+        // A list's items keep its key's rule; an object's values take their own keys'.
+        const items: Array<[string, unknown]> = list
+            ? (value as unknown[]).map((item) => [key, item])
+            : Object.entries(value).filter(([, v]) => v !== undefined && typeof v !== 'function');
+        if (!items.length) {
+            out.push(list ? '[]' : '{}');
+            continue;
+        }
+        const inner = depth < ARGS_INDENT_DEPTH ? `${indent}  ` : indent;
+        const next: Step[] = [{ text: list ? '[' : '{' }];
+        items.forEach(([k, v], i) => {
+            next.push({ text: `${i ? ',' : ''}\n${inner}${list ? '' : `${JSON.stringify(k)}: `}` });
+            next.push({ key: k, value: v, indent: inner, depth: depth + 1 });
+        });
+        next.push({ text: `\n${indent}${list ? ']' : '}'}` });
+        for (let i = next.length - 1; i >= 0; i--) steps.push(next[i]);
+    }
+    return out.join('');
 }
 
 /** Automation write tools whose cadence, days, and action must stay visible instead of collapsing to `args.name`. */
@@ -546,7 +580,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <ChevronRight size={13} className={showArgs ? 'is-open' : ''} aria-hidden="true" />
                         {t(fileChange(args) ? 'prompt.technicalDetails' : 'prompt.details')}
                     </button>
-                    {showArgs && <pre dir="ltr" className="perm-card-pre">{visibleText(JSON.stringify(shownArgs(detailArgs), null, 2), true)}</pre>}
+                    {showArgs && <pre dir="ltr" className="perm-card-pre">{visibleText(argsText(detailArgs), true)}</pre>}
                 </div>
             )}
             {suggestAlways && !expired && (

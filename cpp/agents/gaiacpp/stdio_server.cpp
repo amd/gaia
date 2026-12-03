@@ -421,14 +421,24 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
                       args["path"].is_string();
     // Judged off the lock: it reads the filesystem and PATH.
     const bool acceptable = edit && editIsInside(args["path"].get<std::string>(), options_.editRoots);
+    // Read off the lock: it looks at the files the command names.
+    const bool shell = isShellTool(tool);
+    const std::string command =
+        shell && args.is_object() && args.contains("command") && args["command"].is_string()
+            ? args["command"].get<std::string>()
+            : "";
+    const std::string unchecked = shell ? agent_.shellApprovalNote(command) : "";
     auto note = [this](const std::string& line) {
         std::lock_guard<std::mutex> logLock(logMutex_);
         log() << "[gaiacpp] " << line << std::endl;
     };
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        // Full access here turns tool prompts off; it never opens another folder unasked.
-        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool)) return ToolConfirmResult::ALLOW_ONCE;
+        // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
+        // can't check could reach one, so its card still shows.
+        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        }
         if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
         if (cancelled_ || inputClosed_ || hostGone_) {
             note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
