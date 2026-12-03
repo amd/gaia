@@ -373,6 +373,12 @@ TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
                    {"params", {{"name", "query_documents"}, {"arguments", {{"query", "units"}}}}}}
                   .dump()
            << "\n";
+        in << json{{"jsonrpc", "2.0"}, {"id", 4}, {"method", "tools/call"},
+                   {"params", {{"name", "file_write"},
+                               {"arguments", {{"path", (dir_ / "work" / "not-written.txt").string()},
+                                              {"content", "test"}}}}}}
+                  .dump()
+           << "\n";
     }
     std::string bin = GAIACPP_BIN;
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
@@ -389,7 +395,7 @@ TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
         const json j = json::parse(line, nullptr, false);
         if (j.is_object() && j.contains("id")) replies[j["id"].get<int>()] = j;
     }
-    ASSERT_EQ(replies.size(), 3u) << r.stdout_output;
+    ASSERT_EQ(replies.size(), 4u) << r.stdout_output;
     std::set<std::string> listed;
     for (const auto& t : replies[1]["result"]["tools"]) listed.insert(t["name"].get<std::string>());
     EXPECT_TRUE(listed.count("file_read")) << r.stdout_output.substr(0, 400);
@@ -404,6 +410,51 @@ TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
     EXPECT_NE(replies[3]["result"]["content"][0]["text"].get<std::string>().find("Document search is turned off"),
               std::string::npos)
         << replies[3].dump();
+    ASSERT_EQ(replies[4]["result"]["isError"], true);
+    const std::string refusal = replies[4]["result"]["content"][0]["text"].get<std::string>();
+    EXPECT_NE(refusal.find("MCP client's own file tools"), std::string::npos) << refusal;
+    EXPECT_NE(refusal.find("configured gaiacpp manually"), std::string::npos) << refusal;
+    EXPECT_EQ(refusal.find("Run gaiacpp again"), std::string::npos) << refusal;
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "not-written.txt"));
+}
+
+TEST_F(GaiacppCli, AMissingKeyStopsAModelRunButNotTheMcpServer) {
+    const std::string unset = "GAIA_TEST_UNSET_KEY_9731";
+    std::map<std::string, std::string> env = isolated();
+    env[unset] = "";
+
+    bench::MockLlmServer mock;
+    const gaia::ProcessResult printRun = run(mock, "", " --api-key-env " + unset, {{unset, ""}});
+    EXPECT_NE(printRun.exitCode, 0);
+    EXPECT_NE(printRun.stderr_output.find(unset), std::string::npos) << printRun.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0) << "the key is checked before any request";
+
+    const fs::path script = dir_ / "mcp.jsonl";
+    {
+        std::ofstream in(script);
+        in << json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}}.dump() << "\n";
+        in << json{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/call"},
+                   {"params", {{"name", "file_read"}, {"arguments", {{"path", "note.txt"}}}}}}
+                  .dump()
+           << "\n";
+    }
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " --mcp --base-url http://127.0.0.1:9/api/v1 --api-key-env " + unset +
+                            " --no-memory --no-skills --no-web < \"" + script.string() + "\"";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    std::map<int, json> replies;
+    std::istringstream lines(r.stdout_output);
+    for (std::string line; std::getline(lines, line);) {
+        const json j = json::parse(line, nullptr, false);
+        if (j.is_object() && j.contains("id")) replies[j["id"].get<int>()] = j;
+    }
+    ASSERT_EQ(replies.size(), 2u) << r.stdout_output;
+    EXPECT_FALSE(replies[1]["result"]["tools"].empty());
+    EXPECT_NE(replies[2]["result"]["isError"], true) << replies[2].dump();
+    EXPECT_NE(replies[2].dump().find("hello"), std::string::npos) << replies[2].dump();
 }
 
 TEST_F(GaiacppCli, ATurnThatRanOutOfStepsWithAnAnswerIsIncompleteAndExitsOne) {

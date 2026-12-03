@@ -67,7 +67,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
             embed = [this](const std::vector<std::string>& texts) {
                 const AgentConfig c = this->config();
                 embedClient_->setBaseUrl(c.baseUrl);
-                embedClient_->setApiKey(c.apiKey);
+                embedClient_->setApiKey(resolveApiKey(c));
                 return embedClient_->embeddings(options_.embeddingModel, texts);
             };
         }
@@ -444,11 +444,11 @@ void GaiaAgent::registerTools() {
         m.chatEndpoint = [this] {
             const AgentConfig c = this->config();
             LemonadeClient normalize(LemonadeClientConfig{c.baseUrl});
-            return MediaEndpoint{normalize.baseUrl(), c.apiKey};
+            return MediaEndpoint{normalize.baseUrl(), resolveApiKey(c)};
         };
         if (!options_.audioBaseUrl.empty()) {
             const std::string url = options_.audioBaseUrl;
-            m.audioEndpoint = [this, url] { return MediaEndpoint{url, this->config().apiKey}; };
+            m.audioEndpoint = [this, url] { return MediaEndpoint{url, resolveApiKey(this->config())}; };
         }
         if (ws) m.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
         MediaTools::registerAll(toolRegistry(), std::move(m));
@@ -1357,7 +1357,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             }
         }
         visionClient_->setBaseUrl(c.baseUrl);
-        visionClient_->setApiKey(c.apiKey);
+        visionClient_->setApiKey(resolveApiKey(c));
         Message m = Message::fromUser(args.value("question", ""), {*img});
         // A reasoning model thinks before it describes: 2048 tokens were all spent thinking about a
         // chess board in Terminal-Bench. Room up to the agent's own reply limit, capped so one

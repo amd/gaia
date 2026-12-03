@@ -752,6 +752,8 @@ Settings buildSettings(const Cli& cli) {
                                  " and keeps its key in GAIA's credential store, which gaiacpp can't read. "
                                  "Export LEMONADE_API_KEY with that key, or pass --base-url for another server.");
     }
+    // Without a model, --mcp reports a missing key only from a tool that needs one.
+    if (reachesModel) (void)gaia::resolveApiKey(s.cfg);
     gaia::noteKeySource(s.server, s.cfg, gaiaKey);
     return s;
 }
@@ -891,7 +893,9 @@ int runMcp(const Cli& cli) {
         }
         return skip ? gaia::ToolConfirmResult::ALLOW_ONCE : gaia::ToolConfirmResult::UNATTENDED;
     });
-    agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
+    agent.setUnattendedRemedy(
+        "Use your MCP client's own file tools, or, if you configured gaiacpp manually, "
+        "add --dangerously-skip-permissions to that server's arguments.");
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     withholdDisallowed(agent, cli);
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
