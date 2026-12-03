@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { ArrowLeft, ArrowRight, Ellipsis, Eraser, ExternalLink, Lock, LockOpen, MonitorSmartphone, PanelRight, Plus, RotateCcwSquare, RotateCw, SquareCode, SquareDashedMousePointer, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Download, Ellipsis, Eraser, ExternalLink, Lock, LockOpen, MonitorSmartphone, PanelRight, Plus, RotateCcwSquare, RotateCw, SquareCode, SquareDashedMousePointer, X } from 'lucide-react';
 import { Popover } from '../Popover';
 import { CLAIMS_ESCAPE, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { log } from '../../utils/logger';
@@ -151,7 +151,7 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChrom
                 <ResponsiveMenu api={api} tab={active} />
                 <SignedInSitesMenu api={api} activeUrl={active.url} onOpenChromeImport={onOpenChromeImport} importSupported={importSupported} />
                 <DevServersMenu api={api} servers={pane.devServers} />
-                <PaneMenu api={api} tab={active} />
+                <PaneMenu api={api} tab={active} onOpenChromeImport={onOpenChromeImport} />
                 <button
                     type="button"
                     className="btn-icon-sm"
@@ -317,7 +317,7 @@ function AddressBar({ tab, api, inputRef, onSubmit }: {
     );
 }
 
-function PaneMenu({ api, tab }: { api: GaiaBrowserPaneAPI; tab: TabState }) {
+function PaneMenu({ api, tab, onOpenChromeImport }: { api: GaiaBrowserPaneAPI; tab: TabState; onOpenChromeImport?: () => void }) {
     const [open, setOpen] = useState(false);
     const anchor = useRef<HTMLButtonElement>(null);
     const close = () => setOpen(false);
@@ -366,6 +366,21 @@ function PaneMenu({ api, tab }: { api: GaiaBrowserPaneAPI; tab: TabState }) {
                         <span className="popover-item-title">{t('browserPane.openExternal')}</span>
                     </span>
                 </button>
+                {onOpenChromeImport && (
+                    <button
+                        type="button"
+                        className="popover-item"
+                        onClick={() => {
+                            close();
+                            onOpenChromeImport();
+                        }}
+                    >
+                        <Download size={14} aria-hidden="true" />
+                        <span className="popover-item-body">
+                            <span className="popover-item-title">{t('browserPane.chromeImport.action')}</span>
+                        </span>
+                    </button>
+                )}
                 <button
                     type="button"
                     className="popover-item"

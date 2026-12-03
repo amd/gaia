@@ -30,6 +30,7 @@ export type SettingsSection =
     | 'messaging'
     | 'automations'
     | 'memory'
+    | 'browser'
     | 'privacy'
     | 'notifications'
     | 'voice'

@@ -96,6 +96,9 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
         return true;
     });
     const [importModal, setImportModal] = useState<ChromeImportModalState>({ open: false });
+    const [signedInCount, setSignedInCount] = useState<number | null>(null);
+    const signedInSeqRef = useRef(0);
+    const aliveRef = useRef(true);
     const t = useT();
     const resize = useDockedResize({
         width,
@@ -105,6 +108,32 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
         max: PANE_MAX_WIDTH,
         defaultWidth: PANE_DEFAULT_WIDTH,
     });
+
+    const refreshSignedInCount = useCallback(() => {
+        if (typeof api.listSignedInSites !== 'function') return;
+        const callId = ++signedInSeqRef.current;
+        api.listSignedInSites()
+            .then((sites) => {
+                if (aliveRef.current && signedInSeqRef.current === callId) {
+                    setSignedInCount(sites.length);
+                }
+            })
+            .catch((err) => {
+                log.ui.warn('Browser pane: list signed-in sites failed', err);
+            });
+    }, [api]);
+
+    useEffect(() => {
+        aliveRef.current = true;
+        refreshSignedInCount();
+        const off = typeof api.onSignedInSitesChanged === 'function'
+            ? api.onSignedInSitesChanged(() => refreshSignedInCount())
+            : undefined;
+        return () => {
+            aliveRef.current = false;
+            off?.();
+        };
+    }, [api, refreshSignedInCount]);
 
     useEffect(() => {
         if (!hasChromePreview) {
@@ -205,7 +234,7 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
                         onOpen={(url) => {
                             api.navigate(active.id, url).catch((err) => log.ui.error('Browser pane: navigate failed', err));
                         }}
-                        onOpenChromeImport={chromeImportSupported ? () => openChromeImport(false) : undefined}
+                        onOpenChromeImport={chromeImportSupported && signedInCount === 0 ? () => openChromeImport(false) : undefined}
                     />
                 )}
             </div>
@@ -214,6 +243,7 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
                     open={importModal.open}
                     onClose={closeChromeImport}
                     api={api}
+                    onImported={refreshSignedInCount}
                     initialFocusGoogle={importModal.open ? importModal.initialFocusGoogle : false}
                 />
             )}

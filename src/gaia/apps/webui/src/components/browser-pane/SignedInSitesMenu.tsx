@@ -83,7 +83,7 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
     }, [open, refresh]);
 
     useEffect(() => {
-        if (!open || importSupported !== undefined || lazySupported !== null || !hasChromePreview) return;
+        if (!open || sites.length > 0 || importSupported !== undefined || lazySupported !== null || !hasChromePreview) return;
         api.previewChromeLogins()
             .then((preview) => {
                 if (alive.current) setLazySupported(Boolean(preview?.supported));
@@ -91,7 +91,7 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
             .catch((err) => {
                 log.ui.warn('Browser pane: browser import availability check failed', err);
             });
-    }, [open, importSupported, lazySupported, hasChromePreview, api]);
+    }, [open, sites.length, importSupported, lazySupported, hasChromePreview, api]);
 
     useEffect(() => {
         if (typeof api.onSignedInSitesChanged !== 'function') return;
@@ -137,12 +137,6 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
                     <span className="bp-signed-sites-title">{t('browserPane.signedInSites')}</span>
                     {sites.length > 0 && <span className="bp-signed-sites-count">{sites.length}</span>}
                 </div>
-                {canShowImport && (
-                    <button type="button" className="bp-signed-sites-import-btn" onClick={handleOpenImport}>
-                        <Download size={14} aria-hidden="true" />
-                        <span>{t('browserPane.chromeImport.action')}</span>
-                    </button>
-                )}
                 {showSearch && (
                     <div className="bp-signed-sites-search">
                         <Search size={13} className="bp-signed-sites-search-icon" aria-hidden="true" />
@@ -157,7 +151,15 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
                     </div>
                 )}
                 {sites.length === 0 ? (
-                    <p className="bp-signed-sites-empty">{t('browserPane.signedInSitesEmpty')}</p>
+                    <>
+                        <p className="bp-signed-sites-empty">{t('browserPane.signedInSitesEmpty')}</p>
+                        {canShowImport && (
+                            <button type="button" className="bp-signed-sites-import-btn" onClick={handleOpenImport}>
+                                <Download size={14} aria-hidden="true" />
+                                <span>{t('browserPane.chromeImport.action')}</span>
+                            </button>
+                        )}
+                    </>
                 ) : (
                     <div className="bp-signed-sites-list">
                         {filteredSites.length === 0 ? (

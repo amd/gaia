@@ -28,7 +28,12 @@ const {
 } = require(path.join(WEBUI, "services/browser-pane/chrome-cookie-import.cjs"));
 const { PaneHost } = require(path.join(WEBUI, "services/browser-pane/pane-host.cjs"));
 const { isNoiseCookieDomain } = require(path.join(WEBUI, "services/browser-pane/cookie-sites.cjs"));
-const { CHANNELS, createBrowserPaneService, fileHistoryStore } = require(path.join(WEBUI, "services/browser-pane/ipc.cjs"));
+const {
+  CHANNELS,
+  createBrowserPaneService,
+  fileHistoryStore,
+  fileImportStatusStore,
+} = require(path.join(WEBUI, "services/browser-pane/ipc.cjs"));
 
 const KEYCHAIN_PASSWORD = "super-secret-chrome-safe-storage-pass";
 const AES_IV = Buffer.alloc(16, 0x20);
@@ -1313,6 +1318,18 @@ describe("noise cookie domain filtering and signed-in site ranking", () => {
     expect(isNoiseCookieDomain("3lift.com")).toBe(true);
     expect(isNoiseCookieDomain("doubleclick.net")).toBe(true);
     expect(isNoiseCookieDomain(".cm.g.doubleclick.net")).toBe(true);
+    expect(isNoiseCookieDomain("onelink.me")).toBe(true);
+    expect(isNoiseCookieDomain(".apps.onelink.me")).toBe(true);
+    expect(isNoiseCookieDomain("onetag-sys.com")).toBe(true);
+    expect(isNoiseCookieDomain("ortb.net")).toBe(true);
+    expect(isNoiseCookieDomain("otm-r.com")).toBe(true);
+    expect(isNoiseCookieDomain("adform.net")).toBe(true);
+    expect(isNoiseCookieDomain("adroll.com")).toBe(true);
+    expect(isNoiseCookieDomain("kargo.com")).toBe(true);
+    expect(isNoiseCookieDomain("mgid.com")).toBe(true);
+    expect(isNoiseCookieDomain("revcontent.com")).toBe(true);
+    expect(isNoiseCookieDomain("spot.im")).toBe(true);
+    expect(isNoiseCookieDomain("zemanta.com")).toBe(true);
 
     expect(isNoiseCookieDomain("google.com")).toBe(false);
     expect(isNoiseCookieDomain(".mail.google.com")).toBe(false);
@@ -1412,5 +1429,293 @@ describe("noise cookie domain filtering and signed-in site ranking", () => {
       { site: "alpha.org", url: "https://alpha.org", cookieCount: 1 },
       { site: "porkbun.com", url: "https://porkbun.com", cookieCount: 1 },
     ]);
+  });
+});
+
+describe("BrowserImportStatus persistence, IPC, and clear reset", () => {
+  test("PaneHost.getImportStatus tracks preview profileName across login and history-only imports and resets on clearBrowsingData", async () => {
+    const { ses } = makeMockSession();
+    const window = new BrowserWindow();
+    const onSignedInSitesChanged = jest.fn();
+    let persistedStatus = {
+      lastImportedAt: null,
+      profileDir: null,
+      profileName: null,
+      importedSiteCount: 0,
+      historyImportedCount: 0,
+    };
+    const importStatusStore = {
+      load: () => ({ ...persistedStatus }),
+      save: jest.fn((status) => {
+        persistedStatus = { ...status };
+      }),
+    };
+    const historyStore = {
+      load: () => [],
+      save: jest.fn(),
+    };
+    const chromeImporter = {
+      listImportableChromeSites: jest.fn(async () => ({
+        supported: true,
+        profiles: [
+          { dir: "dia:Default", name: "Dia - Personal", historyCount: 2 },
+          { dir: "Default", name: "Google Chrome - Work", historyCount: 1 },
+        ],
+        selectedProfile: "dia:Default",
+        historyCount: 2,
+        sites: [
+          { site: "google.com", label: "Google & Gmail", url: "https://mail.google.com", cookieCount: 4, isGoogle: true },
+          { site: "github.com", label: "github.com", url: "https://github.com", cookieCount: 2, isGoogle: false },
+        ],
+      })),
+      importChromeSites: jest.fn(async ({ sites }) => ({
+        ok: true,
+        importedSites: sites,
+        importedCookies: sites.length * 2,
+        skippedCookies: 0,
+        hasGoogle: sites.includes("google.com"),
+      })),
+      readImportableHistory: jest.fn(() => [
+        { url: "https://github.com/amd/gaia", title: "GAIA", visitCount: 4, lastVisitedAt: 2000 },
+        { url: "https://docs.amd.com/", title: "AMD Docs", visitCount: 2, lastVisitedAt: 1000 },
+      ]),
+    };
+
+    const host = new PaneHost({
+      window,
+      session: ses,
+      publish: jest.fn(),
+      blockedPorts: () => [],
+      recentStore: { load: () => new Map(), save: jest.fn() },
+      historyStore,
+      importStatusStore,
+      goneChats: new Set(),
+      onToggleRequest: jest.fn(),
+      onShowRequest: jest.fn(),
+      openExternal: jest.fn(),
+      onSignedInSitesChanged,
+      chromeImporter,
+    });
+
+    expect(host.getImportStatus()).toEqual({
+      lastImportedAt: null,
+      profileDir: null,
+      profileName: null,
+      importedSiteCount: 0,
+      historyImportedCount: 0,
+    });
+
+    await host.previewChromeLogins("dia:Default");
+    await host.importChromeLogins(["google.com", "github.com"], "dia:Default");
+
+    const afterCookies = host.getImportStatus();
+    expect(afterCookies.lastImportedAt).toEqual(expect.any(Number));
+    expect(afterCookies.profileDir).toBe("dia:Default");
+    expect(afterCookies.profileName).toBe("Dia - Personal");
+    expect(afterCookies.importedSiteCount).toBe(2);
+    expect(afterCookies.historyImportedCount).toBe(0);
+    expect(importStatusStore.save).toHaveBeenLastCalledWith(afterCookies);
+    expect(onSignedInSitesChanged).toHaveBeenCalledTimes(1);
+
+    // History-only import without a fresh preview preserves resolved profileName and triggers site refresh.
+    const hostAfterRestart = new PaneHost({
+      window,
+      session: ses,
+      publish: jest.fn(),
+      blockedPorts: () => [],
+      recentStore: { load: () => new Map(), save: jest.fn() },
+      historyStore,
+      importStatusStore,
+      goneChats: new Set(),
+      onToggleRequest: jest.fn(),
+      onShowRequest: jest.fn(),
+      openExternal: jest.fn(),
+      onSignedInSitesChanged,
+      chromeImporter,
+    });
+
+    await hostAfterRestart.importChromeLogins([], "dia:Default", { includeHistory: true });
+    const afterHistory = hostAfterRestart.getImportStatus();
+    expect(afterHistory.lastImportedAt).toEqual(expect.any(Number));
+    expect(afterHistory.profileDir).toBe("dia:Default");
+    expect(afterHistory.profileName).toBe("Dia - Personal");
+    expect(afterHistory.importedSiteCount).toBe(2);
+    expect(afterHistory.historyImportedCount).toBe(2);
+    expect(onSignedInSitesChanged).toHaveBeenCalledTimes(2);
+
+    // Switching to another profile without preview does not reuse the previous profile's display name.
+    await hostAfterRestart.importChromeLogins(["github.com"], "Profile 9");
+    const beforeFailure = hostAfterRestart.getImportStatus();
+    expect(beforeFailure).toMatchObject({
+      profileDir: "Profile 9",
+      profileName: "Profile 9",
+      importedSiteCount: 1,
+      historyImportedCount: 2,
+    });
+
+    // A failed import leaves importStatus untouched and does not persist or broadcast a change.
+    const saveCallsBeforeFail = importStatusStore.save.mock.calls.length;
+    const notifyCallsBeforeFail = onSignedInSitesChanged.mock.calls.length;
+    chromeImporter.importChromeSites.mockRejectedValueOnce(new Error("macOS Keychain access was cancelled."));
+    await expect(hostAfterRestart.importChromeLogins(["google.com"], "dia:Default")).rejects.toThrow(/Keychain/);
+    expect(hostAfterRestart.getImportStatus()).toEqual(beforeFailure);
+    expect(importStatusStore.save).toHaveBeenCalledTimes(saveCallsBeforeFail);
+    expect(onSignedInSitesChanged).toHaveBeenCalledTimes(notifyCallsBeforeFail);
+
+    await hostAfterRestart.clearBrowsingData();
+    const afterClear = hostAfterRestart.getImportStatus();
+    expect(afterClear).toEqual({
+      lastImportedAt: null,
+      profileDir: null,
+      profileName: null,
+      importedSiteCount: 0,
+      historyImportedCount: 0,
+    });
+    expect(importStatusStore.save).toHaveBeenLastCalledWith(afterClear);
+  });
+
+  test("fileImportStatusStore persists atomically with 0600 mode, validates fields, and wires IPC getImportStatus", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-import-status-"));
+    try {
+      const statusFile = path.join(dir, "browser-pane-import-status.json");
+      const store = fileImportStatusStore(statusFile);
+      expect(store.load()).toEqual({
+        lastImportedAt: null,
+        profileDir: null,
+        profileName: null,
+        importedSiteCount: 0,
+        historyImportedCount: 0,
+      });
+
+      const sample = {
+        lastImportedAt: 1712345678901,
+        profileDir: "dia:Default",
+        profileName: "Dia - Personal",
+        importedSiteCount: 5,
+        historyImportedCount: 120,
+      };
+      store.save(sample);
+      expect(fs.statSync(statusFile).mode & 0o777).toBe(0o600);
+      expect(fs.existsSync(`${statusFile}.tmp`)).toBe(false);
+      expect(store.load()).toEqual(sample);
+
+      fs.writeFileSync(
+        statusFile,
+        JSON.stringify({
+          lastImportedAt: -10,
+          profileDir: "",
+          profileName: 42,
+          importedSiteCount: "3",
+          historyImportedCount: 1.5,
+          extra: "ignored",
+        })
+      );
+      expect(store.load()).toEqual({
+        lastImportedAt: null,
+        profileDir: null,
+        profileName: null,
+        importedSiteCount: 0,
+        historyImportedCount: 0,
+      });
+
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+      for (const bad of ["{bad json", JSON.stringify([1, 2, 3])]) {
+        fs.writeFileSync(statusFile, bad);
+        errorSpy.mockClear();
+        expect(store.load()).toEqual({
+          lastImportedAt: null,
+          profileDir: null,
+          profileName: null,
+          importedSiteCount: 0,
+          historyImportedCount: 0,
+        });
+        expect(errorSpy).toHaveBeenCalled();
+      }
+      errorSpy.mockRestore();
+      fs.unlinkSync(statusFile);
+
+      const { ses } = makeMockSession();
+      const window1 = new BrowserWindow();
+      const service1 = createBrowserPaneService({
+        ipcMain,
+        session: ses,
+        shell: { openExternal: jest.fn(() => Promise.resolve()) },
+        userDataDir: dir,
+        savePathFor: (name) => path.join("/dl", name),
+        blockedPorts: () => [],
+        devServers: { list: () => [], stop: jest.fn() },
+      });
+      const host1 = service1.attach(window1);
+      host1.chromeImporter = {
+        listImportableChromeSites: jest.fn(async () => ({
+          supported: true,
+          profiles: [{ dir: "dia:Default", name: "Dia - Personal", historyCount: 1 }],
+          selectedProfile: "dia:Default",
+          historyCount: 1,
+          sites: [{ site: "github.com", label: "github.com", url: "https://github.com", cookieCount: 1, isGoogle: false }],
+        })),
+        importChromeSites: jest.fn(async () => ({
+          ok: true,
+          importedSites: ["github.com"],
+          importedCookies: 1,
+          skippedCookies: 0,
+          hasGoogle: false,
+        })),
+        readImportableHistory: jest.fn(() => [
+          { url: "https://github.com/amd/gaia", title: "GAIA", visitCount: 3, lastVisitedAt: 5000 },
+        ]),
+      };
+
+      const invoke = (channel, sender, ...args) => ipcMain._handlers.get(channel)({ sender }, ...args);
+
+      expect(() => invoke(CHANNELS.getImportStatus, { send: jest.fn() })).toThrow(/Only the GAIA window/);
+      expect(await invoke(CHANNELS.getImportStatus, window1.webContents)).toEqual({
+        lastImportedAt: null,
+        profileDir: null,
+        profileName: null,
+        importedSiteCount: 0,
+        historyImportedCount: 0,
+      });
+
+      await invoke(CHANNELS.previewChromeLogins, window1.webContents, "dia:Default");
+      await invoke(CHANNELS.importChromeLogins, window1.webContents, ["github.com"], "dia:Default", {
+        includeHistory: true,
+      });
+
+      const statusAfterImport = await invoke(CHANNELS.getImportStatus, window1.webContents);
+      expect(statusAfterImport).toMatchObject({
+        profileDir: "dia:Default",
+        profileName: "Dia - Personal",
+        importedSiteCount: 1,
+        historyImportedCount: 1,
+      });
+      expect(statusAfterImport.lastImportedAt).toEqual(expect.any(Number));
+      expect(fs.statSync(statusFile).mode & 0o777).toBe(0o600);
+
+      // Simulate restart: a new service reading the same userDataDir restores importStatus & history.
+      const window2 = new BrowserWindow();
+      const service2 = createBrowserPaneService({
+        ipcMain,
+        session: ses,
+        shell: { openExternal: jest.fn(() => Promise.resolve()) },
+        userDataDir: dir,
+        savePathFor: (name) => path.join("/dl", name),
+        blockedPorts: () => [],
+        devServers: { list: () => [], stop: jest.fn() },
+      });
+      service2.attach(window2);
+      expect(await invoke(CHANNELS.getImportStatus, window2.webContents)).toEqual(statusAfterImport);
+
+      await invoke(CHANNELS.clearData, window2.webContents);
+      expect(await invoke(CHANNELS.getImportStatus, window2.webContents)).toEqual({
+        lastImportedAt: null,
+        profileDir: null,
+        profileName: null,
+        importedSiteCount: 0,
+        historyImportedCount: 0,
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

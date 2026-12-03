@@ -49,6 +49,7 @@ const {
 /** @typedef {import("./contract").CssRect} CssRect */
 /** @typedef {import("./contract").HistoryAction} HistoryAction */
 /** @typedef {import("./contract").HistoryEntry} HistoryEntry */
+/** @typedef {import("./contract").BrowserImportStatus} BrowserImportStatus */
 
 const PANE_PARTITION = "persist:gaia-browser-pane";
 // Docks DevTools inside the tab's own view, so it stays in the pane and moves with it.
@@ -283,6 +284,17 @@ function profileOpts(profileDir) {
   return profileDir !== undefined && profileDir !== null ? { profileDir } : {};
 }
 
+/** @returns {BrowserImportStatus} */
+function defaultImportStatus() {
+  return {
+    lastImportedAt: null,
+    profileDir: null,
+    profileName: null,
+    importedSiteCount: 0,
+    historyImportedCount: 0,
+  };
+}
+
 function upsertHistoryEntry(byUrl, raw) {
   if (!raw || typeof raw.url !== "string" || !raw.url) return;
   const url = raw.url;
@@ -478,6 +490,7 @@ class PaneHost {
    *   blockedPorts: () => number[],
    *   recentStore: { load: () => Map<ChatKey, RecentPage[]>, save: (pages: Map<ChatKey, RecentPage[]>) => void },
    *   historyStore?: { load: () => HistoryEntry[], save: (entries: HistoryEntry[]) => void },
+   *   importStatusStore?: { load: () => BrowserImportStatus, save: (status: BrowserImportStatus) => void },
    *   goneChats: Set<string>,
    *   onToggleRequest: () => void,
    *   onShowRequest: (chat: string) => void,
@@ -490,7 +503,8 @@ class PaneHost {
    */
   constructor(deps) {
     const historyStore = deps.historyStore || { load: () => [], save: () => {} };
-    this.deps = { ...deps, historyStore };
+    const importStatusStore = deps.importStatusStore || { load: defaultImportStatus, save: () => {} };
+    this.deps = { ...deps, historyStore, importStatusStore };
     this.chromeImporter = deps.chromeImporter || chromeCookieImport;
     this.window = deps.window;
     /** Every chat's tabs; each record's `chat` says whose. */
@@ -516,6 +530,16 @@ class PaneHost {
     /** Imported browsing history entries used for address bar suggestions. */
     /** @type {HistoryEntry[]} */
     this.importedHistory = Array.isArray(loadedHistory) ? loadedHistory.slice(0, IMPORTED_HISTORY_LIMIT) : [];
+    const loadedImportStatus = this.deps.importStatusStore.load();
+    /** App-wide summary of the last browser import. */
+    /** @type {BrowserImportStatus} */
+    this.importStatus =
+      loadedImportStatus && typeof loadedImportStatus === "object"
+        ? { ...defaultImportStatus(), ...loadedImportStatus }
+        : defaultImportStatus();
+    /** Cache of profileDir -> display name observed during previewChromeLogins. */
+    /** @type {Map<string, string>} */
+    this.knownProfileNames = new Map();
     this.disposed = false;
     /** Chats the user deleted, shared by every window this app run; their ids never come back. */
     /** @type {Set<string>} */
@@ -837,6 +861,8 @@ class PaneHost {
     this.deps.recentStore.save(this.recent);
     this.importedHistory = [];
     this.deps.historyStore.save([]);
+    this.importStatus = defaultImportStatus();
+    this.deps.importStatusStore.save(this.importStatus);
     for (const tab of this.tabs.values()) {
       if (tab.saved) {
         const current = tab.saved.entries[tab.saved.index];
@@ -922,7 +948,15 @@ class PaneHost {
 
   /** @param {string} [profileDir] @returns {Promise<import("./contract").ChromeImportPreview>} */
   async previewChromeLogins(profileDir) {
-    return await this.chromeImporter.listImportableChromeSites(profileOpts(profileDir));
+    const preview = await this.chromeImporter.listImportableChromeSites(profileOpts(profileDir));
+    if (preview && Array.isArray(preview.profiles)) {
+      for (const profile of preview.profiles) {
+        if (profile && typeof profile.dir === "string" && profile.dir && typeof profile.name === "string" && profile.name) {
+          this.knownProfileNames.set(profile.dir, profile.name);
+        }
+      }
+    }
+    return preview;
   }
 
   /** @param {string[]} sites @param {string} [profileDir] @param {import("./contract").ChromeImportOptions} [options] @returns {Promise<import("./contract").ChromeImportResult>} */
@@ -955,8 +989,6 @@ class PaneHost {
           wc.reload();
         }
       });
-
-      this.flushSignedInSitesChanged();
     }
 
     if (includeHistory && typeof this.chromeImporter.readImportableHistory === "function") {
@@ -987,7 +1019,32 @@ class PaneHost {
       if (seededRecents) this.publish();
     }
 
+    const resolvedDir = profileDir || this.importStatus.profileDir || null;
+    const resolvedName =
+      (profileDir && this.knownProfileNames.get(profileDir)) ||
+      (resolvedDir && this.knownProfileNames.get(resolvedDir)) ||
+      (resolvedDir && resolvedDir === this.importStatus.profileDir ? this.importStatus.profileName : null) ||
+      resolvedDir ||
+      null;
+    this.importStatus = {
+      lastImportedAt: Date.now(),
+      profileDir: resolvedDir,
+      profileName: resolvedName,
+      importedSiteCount:
+        siteList.length > 0
+          ? (Array.isArray(result.importedSites) ? result.importedSites.length : this.importStatus.importedSiteCount)
+          : this.importStatus.importedSiteCount,
+      historyImportedCount: this.importedHistory.length,
+    };
+    this.deps.importStatusStore.save(this.importStatus);
+    this.flushSignedInSitesChanged();
+
     return result;
+  }
+
+  /** @returns {BrowserImportStatus} */
+  getImportStatus() {
+    return { ...this.importStatus, historyImportedCount: this.importedHistory.length };
   }
 
   /**

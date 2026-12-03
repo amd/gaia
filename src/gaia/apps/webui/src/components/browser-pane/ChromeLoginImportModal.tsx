@@ -9,6 +9,7 @@ import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useT, type Translate } from '../../i18n/useT';
 import { log } from '../../utils/logger';
 import type {
+    BrowserImportStatus,
     ChromeImportPreview,
     ChromeImportResult,
     GaiaBrowserPaneAPI,
@@ -100,6 +101,7 @@ export function ChromeLoginImportModal({
     const [selectedSites, setSelectedSites] = useState<Set<string>>(() => new Set());
     const [includeHistory, setIncludeHistory] = useState(false);
     const [search, setSearch] = useState('');
+    const [importStatus, setImportStatus] = useState<BrowserImportStatus | null>(null);
 
     const isImporting = phase.kind === 'importing';
     const handleClose = useCallback(() => {
@@ -147,6 +149,25 @@ export function ChromeLoginImportModal({
         setIncludeHistory(false);
         void loadPreview(undefined, null);
     }, [open, loadPreview]);
+
+    useEffect(() => {
+        if (!open || typeof api.getImportStatus !== 'function') {
+            setImportStatus(null);
+            return;
+        }
+        let active = true;
+        setImportStatus(null);
+        api.getImportStatus()
+            .then((status) => {
+                if (active) setImportStatus(status);
+            })
+            .catch((err) => {
+                log.ui.warn('Browser pane: get import status failed', err);
+            });
+        return () => {
+            active = false;
+        };
+    }, [open, api]);
 
     const activePreview =
         phase.kind === 'ready' || phase.kind === 'importing'
@@ -325,6 +346,14 @@ export function ChromeLoginImportModal({
                                 </p>
                             )}
 
+                            {importStatus?.lastImportedAt != null && (
+                                <p className="bp-chrome-import-synced">
+                                    {importStatus.profileName
+                                        ? t('browserPane.chromeImport.lastSyncedFrom', { profile: importStatus.profileName })
+                                        : t('browserPane.chromeImport.lastSynced')}
+                                </p>
+                            )}
+
                             {showProfilePicker && activePreview && (
                                 <div className="bp-chrome-import-profile">
                                     <label className="bp-chrome-import-profile-label" htmlFor={profileSelectId}>
@@ -452,7 +481,9 @@ export function ChromeLoginImportModal({
                                         {t('browserPane.chromeImport.historyOption')}
                                     </span>
                                     <span className="bp-chrome-import-option-hint">
-                                        {t('browserPane.chromeImport.historyHint')}
+                                        {importStatus?.lastImportedAt != null && importStatus.historyImportedCount > 0
+                                            ? t.plural('browserPane.chromeImport.historyAlreadyImported', importStatus.historyImportedCount)
+                                            : t('browserPane.chromeImport.historyHint')}
                                     </span>
                                 </label>
                             )}

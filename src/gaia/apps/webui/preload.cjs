@@ -107,6 +107,7 @@ contextBridge.exposeInMainWorld("gaiaBrowserPane", {
   onSignedInSitesChanged: (cb) => onEvent("pane:signed-in-sites-changed", cb),
   previewChromeLogins: (profileDir) => ipcRenderer.invoke("pane:preview-chrome-logins", profileDir),
   importChromeLogins: (sites, profileDir, options) => ipcRenderer.invoke("pane:import-chrome-logins", sites, profileDir, options),
+  getImportStatus: () => ipcRenderer.invoke("pane:get-import-status"),
   searchHistory: (query, limit) => ipcRenderer.invoke("pane:search-history", query, limit),
   openExternal: (tabId) => ipcRenderer.invoke("pane:open-external", tabId),
   setControl: (tabId, control) => ipcRenderer.invoke("pane:set-control", tabId, control),

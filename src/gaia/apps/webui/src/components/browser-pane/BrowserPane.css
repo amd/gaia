@@ -741,6 +741,17 @@
     line-height: 1.45;
 }
 
+.bp-chrome-import-synced {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+    line-height: 1.4;
+}
+
+.bp-chrome-import-subtitle + .bp-chrome-import-synced {
+    margin-top: -6px;
+}
+
 .bp-chrome-import-status {
     display: flex;
     flex-direction: column;

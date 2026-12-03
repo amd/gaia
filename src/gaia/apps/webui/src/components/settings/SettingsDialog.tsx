@@ -15,6 +15,7 @@ import { FeatureSettings } from './FeatureSettings';
 import { PermissionsSettings } from './PermissionsSettings';
 import { SkillsSettings } from './SkillsSettings';
 import { MemorySettings } from './MemorySettings';
+import { BrowserSettings } from './BrowserSettings';
 import { PrivacySettings } from './PrivacySettings';
 import { NotificationSettings } from './NotificationSettings';
 import { ReadAloudSettings } from './ReadAloudSettings';
@@ -33,7 +34,7 @@ const AdvancedPane = lazy(() => import('./AdvancedSettings').then((m) => ({ defa
 const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
 const SECTIONS: SettingsSection[] = [
-    'general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
+    'general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'browser', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
 ];
 
 /** One settings window with a section list on the left. */
@@ -134,6 +135,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'messaging': return <MessagingPane />;
             case 'automations': return <AutomationsPane />;
             case 'memory': return <MemorySettings />;
+            case 'browser': return <BrowserSettings />;
             case 'notifications': return <NotificationSettings />;
             case 'voice': return <ReadAloudSettings />;
             case 'privacy': return <PrivacySettings />;

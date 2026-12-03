@@ -16,6 +16,7 @@ import type {
     GaiaBrowserPaneAPI,
     ImportableChromeSite,
     PaneState,
+    SignedInSite,
     TabId,
 } from '../../../../services/browser-pane/contract';
 
@@ -121,9 +122,9 @@ function mockPaneApi(
         history: vi.fn(() => Promise.resolve()),
         toggleDevTools: vi.fn(() => Promise.resolve()),
         clearBrowsingData: vi.fn(() => Promise.resolve()),
-        listSignedInSites: vi.fn(() => Promise.resolve([])),
-        signOutSite: vi.fn(() => Promise.resolve([])),
-        onSignedInSitesChanged: vi.fn(() => () => {}),
+        listSignedInSites: vi.fn((): Promise<SignedInSite[]> => Promise.resolve([])),
+        signOutSite: vi.fn((): Promise<SignedInSite[]> => Promise.resolve([])),
+        onSignedInSitesChanged: vi.fn((_cb: () => void) => () => {}),
         previewChromeLogins: vi.fn(() => Promise.resolve(preview)),
         importChromeLogins: vi.fn(() => Promise.resolve(result)),
         openExternal: vi.fn(() => Promise.resolve()),
@@ -474,6 +475,38 @@ describe('ChromeLoginImportModal', () => {
         expect(raw.importChromeLogins).toHaveBeenCalledWith([], 'Default', { includeHistory: true });
         expect(await screen.findByText('Imported 1 history entry into GAIA Browser.')).toBeInTheDocument();
     });
+
+    it('displays last-synced status and Already imported (N) history hint when getImportStatus reports prior import', async () => {
+        const { api } = mockPaneApi(makePreview({ historyCount: 42 }));
+        api.getImportStatus = vi.fn(() => Promise.resolve({
+            lastImportedAt: 1700000000000,
+            profileDir: 'dia:Default',
+            profileName: 'Dia - Personal',
+            importedSiteCount: 3,
+            historyImportedCount: 42,
+        }));
+
+        const first = render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
+
+        await screen.findByRole('group', { name: 'Sites from browser' });
+        expect(await screen.findByText('Last synced from Dia - Personal.')).toBeInTheDocument();
+        expect(screen.getByText('Already imported (42)')).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: /Also import browsing history/ })).not.toBeChecked();
+        first.unmount();
+
+        const noProfile = mockPaneApi(makePreview({ historyCount: 1 }));
+        noProfile.api.getImportStatus = vi.fn(() => Promise.resolve({
+            lastImportedAt: 1700000000000,
+            profileDir: null,
+            profileName: null,
+            importedSiteCount: 1,
+            historyImportedCount: 1,
+        }));
+        render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={noProfile.api} />);
+
+        expect(await screen.findByText('Previously synced from your browser.')).toBeInTheDocument();
+        expect(screen.getByText('Already imported (1)')).toBeInTheDocument();
+    });
 });
 
 describe('Chrome login import entry points', () => {
@@ -520,13 +553,30 @@ describe('Chrome login import entry points', () => {
         await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import from browser' })).toBeNull());
     });
 
-    it('opens from NewTabPage inside BrowserPane', async () => {
-        const { api } = mockPaneApi(makePreview(), undefined, makePaneState());
+    it('opens from NewTabPage inside BrowserPane when no signed-in sites exist, and hides once signed-in sites exist', async () => {
+        let onSitesChanged: () => void = () => {};
+        let sites: { site: string; url: string; cookieCount: number }[] = [];
+        const { api, raw } = mockPaneApi(makePreview(), undefined, makePaneState());
+        raw.listSignedInSites = vi.fn(() => Promise.resolve(sites));
+        raw.onSignedInSitesChanged = vi.fn((cb: () => void) => {
+            onSitesChanged = cb;
+            return () => {};
+        });
         act(() => useBrowserPaneStore.setState({ draftOpen: true }));
         render(<BrowserPane api={api} />);
 
-        await userEvent.click(await screen.findByRole('button', { name: 'Import from browser' }));
-        expect(await screen.findByRole('dialog', { name: 'Import from browser' })).toBeInTheDocument();
+        const newTabImport = await screen.findByRole('button', { name: 'Import from browser' });
+        await userEvent.click(newTabImport);
+        const dialog = await screen.findByRole('dialog', { name: 'Import from browser' });
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import from browser' })).toBeNull());
+
+        sites = [{ site: 'github.com', url: 'https://github.com', cookieCount: 4 }];
+        await act(async () => {
+            onSitesChanged();
+            await Promise.resolve();
+        });
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Import from browser' })).toBeNull());
     });
 
     it('hides entry points inside BrowserPane when previewChromeLogins reports supported: false', async () => {

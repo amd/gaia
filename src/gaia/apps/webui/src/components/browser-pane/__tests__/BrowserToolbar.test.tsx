@@ -3,7 +3,7 @@
 
 import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentStrip, BrowserToolbar, PickStrip } from '../BrowserToolbar';
 import { useAppOverlayOpen } from '../../../hooks/useAppOverlayOpen';
@@ -68,9 +68,22 @@ function fakeApi(): GaiaBrowserPaneAPI {
     } as unknown as GaiaBrowserPaneAPI;
 }
 
-function renderToolbar(state: PaneState, api = fakeApi()) {
+function renderToolbar(
+    state: PaneState,
+    api = fakeApi(),
+    options?: { onOpenChromeImport?: () => void; importSupported?: boolean },
+) {
     const onClosePane = vi.fn();
-    render(<BrowserToolbar pane={state} api={api} onClosePane={onClosePane} addressRef={createRef()} />);
+    render(
+        <BrowserToolbar
+            pane={state}
+            api={api}
+            onClosePane={onClosePane}
+            addressRef={createRef()}
+            onOpenChromeImport={options?.onOpenChromeImport}
+            importSupported={options?.importSupported}
+        />,
+    );
     return { api, onClosePane };
 }
 
@@ -146,11 +159,28 @@ describe('BrowserToolbar', () => {
     it('the menu clears browsing data and opens the page in the system browser', async () => {
         const { api } = renderToolbar(pane([tab()]));
         await userEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
+        expect(screen.queryByRole('button', { name: /Import from browser/ })).toBeNull();
         await userEvent.click(screen.getByRole('button', { name: /Open in system browser/ }));
         expect(api.openExternal).toHaveBeenCalledWith('tab-1');
         await userEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
         await userEvent.click(screen.getByRole('button', { name: /Clear browsing data/ }));
         expect(api.clearBrowsingData).toHaveBeenCalled();
+    });
+
+    it('the menu renders Import from browser above Clear browsing data when onOpenChromeImport is provided', async () => {
+        const onOpenChromeImport = vi.fn();
+        renderToolbar(pane([tab()]), fakeApi(), { onOpenChromeImport, importSupported: true });
+
+        await userEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
+        const menu = await screen.findByRole('dialog', { name: 'Browser actions' });
+        const importBtn = within(menu).getByRole('button', { name: 'Import from browser' });
+        const clearBtn = within(menu).getByRole('button', { name: /Clear browsing data/ });
+
+        expect(importBtn.compareDocumentPosition(clearBtn) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+        await userEvent.click(importBtn);
+        expect(onOpenChromeImport).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole('dialog', { name: 'Browser actions' })).toBeNull();
     });
 
     it('the close button closes the pane', async () => {
@@ -470,23 +500,39 @@ describe('Signed-in sites', () => {
         expect(reopened.querySelector('.bp-signed-sites-count')).toHaveTextContent('1');
     });
 
-    it('pins Import from browser at the top of the popover above the sites list', async () => {
-        const api = fakeApi();
-        api.listSignedInSites = vi.fn(() => Promise.resolve([github, posthog]));
-        api.previewChromeLogins = vi.fn(() => Promise.resolve({
+    it('shows Import from browser in the Key popover only when empty, and hides it once signed-in sites exist', async () => {
+        const onOpenEmpty = vi.fn();
+        const emptyApi = fakeApi();
+        emptyApi.listSignedInSites = vi.fn(() => Promise.resolve([]));
+        emptyApi.previewChromeLogins = vi.fn(() => Promise.resolve({
             supported: true,
             profiles: [{ dir: 'Default', name: 'Personal' }],
             selectedProfile: 'Default',
             sites: [],
         }));
-        renderToolbar(pane([tab()]), api);
+        renderToolbar(pane([tab()]), emptyApi, { onOpenChromeImport: onOpenEmpty, importSupported: true });
+
+        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        const emptyPopover = await screen.findByRole('dialog', { name: 'Signed-in sites' });
+        const importBtn = await within(emptyPopover).findByRole('button', { name: 'Import from browser' });
+        await userEvent.click(importBtn);
+        expect(onOpenEmpty).toHaveBeenCalledTimes(1);
+        cleanup();
+
+        const populatedApi = fakeApi();
+        populatedApi.listSignedInSites = vi.fn(() => Promise.resolve([github, posthog]));
+        populatedApi.previewChromeLogins = vi.fn(() => Promise.resolve({
+            supported: true,
+            profiles: [{ dir: 'Default', name: 'Personal' }],
+            selectedProfile: 'Default',
+            sites: [],
+        }));
+        renderToolbar(pane([tab()]), populatedApi, { onOpenChromeImport: vi.fn(), importSupported: true });
 
         await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
         const popover = await screen.findByRole('dialog', { name: 'Signed-in sites' });
-        const importBtn = await within(popover).findByRole('button', { name: 'Import from browser' });
-        const githubRow = await within(popover).findByRole('group', { name: 'Saved session for github.com' });
-
-        expect(importBtn.compareDocumentPosition(githubRow) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+        await within(popover).findByRole('group', { name: 'Saved session for github.com' });
+        expect(within(popover).queryByRole('button', { name: 'Import from browser' })).toBeNull();
     });
 
     it('shows inline search only when more than 6 sites exist, filters sites and gmail, and resets on close', async () => {

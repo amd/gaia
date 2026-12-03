@@ -96,6 +96,15 @@ export interface ChromeImportResult {
   importedHistoryCount?: number;
 }
 
+/** App-wide summary of the user's last browser import for this GAIA profile. */
+export interface BrowserImportStatus {
+  lastImportedAt: number | null;
+  profileDir: string | null;
+  profileName: string | null;
+  importedSiteCount: number;
+  historyImportedCount: number;
+}
+
 /** A screen to emulate. size null fills the pane; colorScheme null follows the system. */
 export interface ViewportChoice {
   size: { width: number; height: number; mobile: boolean } | null;
@@ -313,6 +322,8 @@ export interface GaiaBrowserPaneAPI {
   importChromeLogins(sites: string[], profileDir?: string, options?: ChromeImportOptions): Promise<ChromeImportResult>;
   /** Searches GAIA Browser's recent pages and imported browsing history for address bar suggestions. */
   searchHistory?(query: string, limit?: number): Promise<HistoryEntry[]>;
+  /** App-wide status of the user's browser import (last profile, timestamp, counts). */
+  getImportStatus?(): Promise<BrowserImportStatus>;
   openExternal(tabId: TabId): Promise<void>;
   /** Pause and Resume on the strip, and marking a tab private. */
   setControl(tabId: TabId, control: TabControl): Promise<void>;
