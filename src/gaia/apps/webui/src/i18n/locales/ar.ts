@@ -1281,6 +1281,7 @@ const messages: Messages = {
     'taskList.status.failed': 'فشل',
     'tool.update_tasks.done': 'حدّث قائمة المهام',
     'tool.update_tasks.active': 'تحديث قائمة المهام',
+    'tool.update_tasks.action': 'تحديث قائمة المهام',
     'tool.sleep.done': 'انتظر',
     'tool.sleep.active': 'الانتظار',
     'tool.sleep.action': 'الانتظار',

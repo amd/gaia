@@ -1282,6 +1282,7 @@ export const enMessages = {
     'taskList.status.failed': 'failed',
     'tool.update_tasks.done': 'Updated the task list',
     'tool.update_tasks.active': 'Updating the task list',
+    'tool.update_tasks.action': 'updating the task list',
     'tool.sleep.done': 'Waited',
     'tool.sleep.active': 'Waiting',
     'tool.sleep.action': 'waiting',
