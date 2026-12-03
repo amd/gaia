@@ -3558,7 +3558,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             console_->printWarning(finalAnswer);
             failed = true;
         } else if (checkedAnswerStands) {
-            stoppedShort = true;  // a caveat on it is not waved through: its check did not finish
+            // The checked answer is the turn's answer: judged like any other, a caveat only on it is a
+            // caveat only, a contradicted claim a failure (withUnresolved above).
         } else if (stopReason != "loop" || lastToolFailed) {
             // A loop the model then answered from is a finished turn, as in the Python agent.
             incomplete = true;

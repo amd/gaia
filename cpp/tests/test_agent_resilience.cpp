@@ -2924,6 +2924,25 @@ protected:
 };
 }  // namespace
 
+// A restored answer with only a caveat is judged as the same caveat on any turn: a caveat only, exit 0.
+TEST(AgentHeadlessChecks, ARestoredAnswerWithOnlyACaveatIsACaveatOnly) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("Fixed it."));
+    for (int i = 0; i < 6; ++i) mock.pushResponse(call("k" + std::to_string(i), "add", "{\"a\":" + std::to_string(i + 2) + "}"));
+    mock.pushResponse(answerReply(""));  // the closing ask gets nothing usable
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 8;
+    CaveatAgent agent(cfg);
+    agent.caveat = "No tests were run this turn";
+    agent.initForTest();
+    const json r = agent.processQuery("fix it");
+    EXPECT_EQ(r["result"].get<std::string>().rfind("Fixed it.", 0), 0u) << r.dump();
+    EXPECT_EQ(r["status"], "incomplete") << r.dump();
+    EXPECT_EQ(r["caveats_only"], true) << "as on a turn that wasn't checked: " << r.dump();
+}
+
 // The answer the check restores when it runs out of room still gets its claim check: one the record
 // contradicts is not a finished turn.
 TEST(AgentHeadlessChecks, AnAnswerRestoredAfterTheCheckRanOutHasItsClaimsChecked) {
