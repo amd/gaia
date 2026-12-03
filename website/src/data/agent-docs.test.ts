@@ -22,6 +22,7 @@ import { AGENT_PROMPT, ARCHITECTURE, AUDIENCES, CAPABILITIES, LEDE, SUMMARY, UNI
 import { WINDOWS_INSTALL_COMMAND } from '../scripts/download-target';
 
 const DOCS_JSON = fileURLToPath(new URL('../../../docs/docs.json', import.meta.url));
+const HARNESS_MODES = fileURLToPath(new URL('../../../src/gaia/harness_modes.json', import.meta.url));
 const SERVE_JSON = fileURLToPath(new URL('../../public/serve.json', import.meta.url));
 const ROBOTS_TXT = fileURLToPath(new URL('../../public/robots.txt', import.meta.url));
 
@@ -57,6 +58,12 @@ describe('/llms.txt', () => {
       const body = llms.split(`${heading}\n\n`)[1].split('\n## ')[0];
       expect(body, `${heading} has no links`).toMatch(/^- \[[^\]]+\]\(https:\/\/[^)]+\)/m);
     }
+  });
+
+  it('names the same small-PC memory limit the agent uses', () => {
+    const limit = JSON.parse(readFileSync(HARNESS_MODES, 'utf8')).auto.light_max_ram_gb;
+    const documents = CAPABILITIES.find((c) => c.title === 'Answers from your documents');
+    expect(documents?.body).toContain(`${limit} GB of RAM or less`);
   });
 
   it('says the app needs no other AI tool, and the landing page names none', () => {

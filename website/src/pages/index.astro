@@ -115,14 +115,14 @@ const TELEMETRY = [
         <li>
           <h3 class="g-label">Runs locally</h3>
           <p class="g-body mt-1.5 text-[14px]">
-            By default, on the NPU and GPU of an AMD Ryzen™ AI PC. It also runs on other
-            Windows, macOS and Linux machines.
+            On your PC's GPU by default, or the NPU of an AMD Ryzen™ AI PC if you choose it.
+            Needs 8&nbsp;GB of RAM, on Windows, macOS (Apple Silicon) or Linux.
           </p>
         </li>
         <li>
           <h3 class="g-label">First launch</h3>
           <p class="g-body mt-1.5 text-[14px]">
-            Downloads a ~6&nbsp;GB model (~23&nbsp;GB on Ryzen&nbsp;AI&nbsp;Max, which runs the larger Qwen3.6).
+            Downloads one model, 2.5 to 30&nbsp;GB depending on your PC's memory. Setup picks it for you.
           </p>
         </li>
         <li>
@@ -141,7 +141,7 @@ const TELEMETRY = [
       <p class="g-kicker g-reveal">Use or build</p>
       <h2 class="g-h-section g-reveal mt-4 max-w-[22ch] text-balance">Use the GAIA agent, or build your own.</h2>
       <p class="g-lede-sm g-reveal mt-5 max-w-[640px]">
-        Anyone can build an agent harness with GAIA. The GAIA agent is the one the project
+        Anyone can build an agent with GAIA. The GAIA agent is the one the project
         ships, made with the same skills and SDKs you get.
       </p>
 
@@ -224,6 +224,9 @@ const TELEMETRY = [
           <p class="g-body g-reveal mt-5 max-w-[520px] text-[15px] leading-[1.7]">
             GAIA is MIT-licensed and developed on GitHub. Skills, bug reports and
             fixes are all welcome, and some issues are tagged for first-time contributors.
+            It is on version 0.x: stable releases pass a release gate, and a minor release
+            can change an API, so pin a version.
+            <a href={`${DOCS}/reference/stability`} class="prose-link">How GAIA releases</a>.
           </p>
 
           <div class="mt-7 flex flex-wrap items-center gap-4">

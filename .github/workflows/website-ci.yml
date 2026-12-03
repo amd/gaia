@@ -31,6 +31,7 @@ on:
     paths:
       - 'website/**'
       - 'src/gaia/apps/webui/src/styles/index.css'
+      - 'src/gaia/harness_modes.json'
       - 'tui/internal/ui/theme/theme.go'
       - 'docs/spec/gaia-design-language.mdx'
       - 'docs/docs.json'
@@ -44,6 +45,7 @@ on:
     paths:
       - 'website/**'
       - 'src/gaia/apps/webui/src/styles/index.css'
+      - 'src/gaia/harness_modes.json'
       - 'tui/internal/ui/theme/theme.go'
       - 'docs/spec/gaia-design-language.mdx'
       - 'docs/docs.json'

@@ -9,8 +9,8 @@ export const SITE = 'https://amd-gaia.ai';
 export const DOCS = `${SITE}/docs`;
 export const REPO_URL = 'https://github.com/amd/gaia';
 
-// The one description of GAIA. The README, setup.py, the docs landing page and
-// the npm package carry the same sentence; change them together.
+// The one description of GAIA. The README opens with the same sentence, and
+// setup.py and the docs landing page carry a shorter form of it.
 export const SUMMARY =
   "GAIA is AMD's open-source (MIT) agent framework and harness, with Python and C++ SDKs, " +
   'for building, running and embedding AI agents. It runs models locally by default on ' +
@@ -20,8 +20,9 @@ export const SUMMARY =
 // The hero's second line. It names no other AI tool: a mention of one reads as
 // something the app needs.
 export const LEDE =
-  'GAIA is an open-source framework for AI agents that run on your own PC. The GAIA agent ' +
-  'is the one we built with it. It works on its own: no account and no other AI tool needed.';
+  'GAIA is a free, open-source AI agent that runs on your own PC. It works with your files, ' +
+  'your documents and the web, and what you give it stays on your machine by default. ' +
+  'No account and no other AI tool needed.';
 
 export const UNIX_INSTALL_COMMAND = 'curl -fsSL https://amd-gaia.ai/install.sh | sh';
 
@@ -54,7 +55,7 @@ export const AUDIENCES: Audience[] = [
   {
     id: 'use',
     title: 'Use GAIA',
-    lede: 'Install the GAIA agent and give it work over your files, data and code.',
+    lede: 'Install the ready-made GAIA agent and give it work over your files, data and code.',
     paths: [
       {
         title: 'GAIA Agent UI',
@@ -68,17 +69,17 @@ export const AUDIENCES: Audience[] = [
         href: `${DOCS}/guides/tui`,
       },
       {
-        title: 'Embed it in your own app',
-        body: 'Run the agent as a local sidecar from Node, or call it over an OpenAI-compatible API.',
-        code: 'npm install @amd-gaia/gaia',
-        href: `${DOCS}/guides/embed`,
+        title: 'Ready-made skills',
+        body: 'Add a published skill to teach the agent a new task. Each one is signed and checked on install.',
+        code: 'gaia skill install <name>',
+        href: `${SITE}/hub`,
       },
     ],
   },
   {
     id: 'build',
     title: 'Build with GAIA',
-    lede: 'Make your own agent harness with the same tools that built the GAIA agent.',
+    lede: 'Make your own agent, or put one inside your app, with the tools that built the GAIA agent.',
     paths: [
       {
         title: 'Skills',
@@ -87,15 +88,16 @@ export const AUDIENCES: Audience[] = [
         href: `${DOCS}/guides/building-skills`,
       },
       {
-        title: 'Python SDK',
-        body: 'A base agent class with tool calling, state and error recovery. A minimal harness is a prompt and some tools.',
+        title: 'Python and C++ SDKs',
+        body: 'A base agent class that runs the tool loop, state and error recovery. A minimal agent is a prompt and some tools.',
         code: 'pip install amd-gaia',
         href: `${DOCS}/sdk`,
       },
       {
-        title: 'C++ SDK',
-        body: 'A C++17 agent framework for a CMake project: the agent loop, a tool registry and an MCP client.',
-        href: `${DOCS}/cpp/overview`,
+        title: 'Embed it in your own app',
+        body: 'Run the agent as a local service from Node, or call it from any OpenAI client.',
+        code: 'npm install @amd-gaia/gaia',
+        href: `${DOCS}/guides/embed`,
       },
     ],
   },
@@ -110,16 +112,16 @@ export interface Bullet {
 // What the agent does in both apps, each with the limit that applies to it:
 // Light mode (16 GB of RAM or less, local model) keeps chat, files, code, the
 // shell and the web but not document search; automations deliver through
-// Discord; mail, spreadsheets, pictures and transcripts need a larger model or
-// Full mode.
+// Discord; mail, calendar and spreadsheets are withheld on the compact model
+// tier (Gemma E4B, the small Qwen3.5 models).
 export const CAPABILITIES: Bullet[] = [
   {
     title: 'Answers from your documents',
-    body: 'PDFs and notes indexed on the machine, never uploaded. On by default with more than 16 GB of RAM, or with a cloud model.',
+    body: 'PDFs and notes are indexed on your PC, and with a local model nothing leaves it. Starts switched off on PCs with 16 GB of RAM or less.',
   },
   {
     title: 'Works on your files and code',
-    body: 'Reads, edits and runs commands in the folders you allow, with the rest of the disk off limits.',
+    body: 'Reads, edits and runs commands in the folders you allow. Anything outside them asks first.',
   },
   {
     title: 'Looks things up on the web',
@@ -130,8 +132,8 @@ export const CAPABILITIES: Bullet[] = [
     body: 'Reminders, alerts and scheduled summaries it runs on its own and sends you on Discord. Pause or remove any of them.',
   },
   {
-    title: 'Does more on a bigger PC',
-    body: 'Mail and calendar, spreadsheets, pictures and transcripts of recordings, on PCs with the memory for a larger model.',
+    title: 'More with a larger model',
+    body: 'Mail, calendar and spreadsheets work with a large local model or a cloud model.',
   },
   {
     title: 'Asks before it acts',
@@ -169,7 +171,7 @@ export const ARCHITECTURE: Bullet[] = [
   },
   {
     title: 'A native agent too',
-    body: 'The same agent as one native binary with no Python runtime. Across 388 long coding tasks its memory peaked at a median of 17 MB and never passed 47 MB. In beta as',
+    body: 'One small native program, no Python needed. Across 388 coding tasks the agent itself never passed 47 MB of memory; the model runs separately. Fewer features so far, in beta as',
     link: { label: 'gaiacpp', href: `${DOCS}/cpp/gaia-agent` },
   },
 ];

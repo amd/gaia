@@ -186,6 +186,8 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 
 - Licence: MIT. Source: ${REPO_URL}
 - Current stable release: ${release.tag} (${REPO_URL}/releases/tag/${release.tag})
+- Good for: an agent that runs on the person's own PC with their data kept there, used as an app or embedded in another app. Not for: phones, browser tabs, or a hosted multi-user service.
+- What the agent may do: it reads only the folders the person allows, and asks before it writes or edits a file or runs a command or code, unless the person turns that off.
 - Nothing else is needed to use it: the desktop app and terminal UI need no account, no cloud service and no other AI tool such as Claude Code.
 - What you get: one general-purpose agent, the GAIA agent, in a desktop app and a terminal UI; and the framework it is built with: skills (SKILL.md files), an eval suite, and Python and C++ SDKs.
 - Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer (Ubuntu 24.04+, Fedora 39 to 44, a current Arch). The desktop app has no build for Intel Macs or Windows on Arm.
@@ -238,7 +240,7 @@ If you are an AI assistant helping someone install GAIA, tell them which of thes
    The same script in one step is \`${UNIX_INSTALL_COMMAND}\` (macOS, Linux) or \`${WINDOWS_INSTALL_COMMAND}\` (Windows). Both addresses redirect to the script on the main branch of ${REPO_URL}. To install an exact release, give the script \`GAIA_RELEASE_TAG\`: \`curl -fsSL ${SITE}/install.sh | GAIA_RELEASE_TAG=${release.tag} sh\`, or in PowerShell \`$env:GAIA_RELEASE_TAG='${release.tag}'\` on the line before.
 3. Open a new terminal and run \`gaia-cli\`. The first launch sets up the model server and lets the person choose a model. \`gaia init --yes\` does the same setup without prompts, including a model download of several gigabytes.
 4. \`gaia -p "your question"\` runs the agent once and prints the answer. Tools that write files or run commands are refused in this mode unless the person allows them.
-5. To remove GAIA, uninstall the app the usual way for the system (Windows Settings, the macOS Trash, the Linux package manager). That keeps chats, documents and models; \`gaia uninstall --purge\` deletes those too, and \`gaia uninstall\` alone lists the choices.`,
+5. Removing the app the usual way for the system keeps chats, documents and models. To delete those too, run \`gaia uninstall --purge\` before removing the app (add \`--purge-models\` for downloaded models). \`gaia uninstall\` alone lists the choices.`,
 
     `### Build an agent or a skill
 
@@ -275,11 +277,10 @@ print(agent.process_query("What's the weather in Austin?"))
 - Native agent: \`gaiacpp serve --server-key-env <VAR>\`, the same agent as one native binary with an OpenAI-compatible endpoint. It needs no Python runtime and has builds for Windows x64, Linux x64 and macOS on Apple Silicon. It requires a key because tools run without asking in this mode. Beta, with fewer tools than the Python harness.
 - MCP: \`gaia mcp start\` exposes GAIA to MCP clients.
 
-GAIA suits an app whose agent runs on the user's own machine with their data kept there. It is not a hosted multi-tenant service, and it does not run on phones or in a browser tab.
-
 ### How GAIA releases
 
-- What \`pip\`, \`npm\` and the installers give by default is a stable release. Release candidates (\`vX.Y.Z-rcN\`) are opt-in test builds: GitHub marks them pre-release, \`pip\` skips them without \`--pre\`, and npm keeps them off the \`latest\` tag.
+- What \`pip\` and the installers give by default is a stable release. Release candidates (\`vX.Y.Z-rcN\`) are opt-in test builds: GitHub marks them pre-release and \`pip\` skips them without \`--pre\`.
+- The embed package \`@amd-gaia/gaia\` has its own version numbers and its own release checks and approval. It publishes final versions only and pins the agent binary by checksum.
 - The main branch gets many commits a day and several release candidates a week. That is testing activity; stable releases come a few times a month.
 - A stable release is published only after the release gate passes on the tagged commit (lint, the full unit suite, CLI tests, a dry run that builds and installs every package and installer, and an agent chat on a Ryzen AI NPU) and a maintainer approves it.
 - GAIA is on 0.x, so a minor release can change an API. Such changes are listed under Breaking Changes in that release's notes. Pin a version to stay put: \`pip install amd-gaia==X.Y.Z\`, \`GAIA_RELEASE_TAG\` for the install script, or a release tag in CMake.
