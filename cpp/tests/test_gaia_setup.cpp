@@ -208,6 +208,9 @@ TEST_F(GaiaSetup, ModelIsLastModelThenDefaultModelThenGemma) {
     EXPECT_EQ(resolveGaiaModel(), "Qwen3.6-35B-A3B-GGUF");
     writeConfig({{"default_model", "Qwen3.6-35B-A3B-GGUF"}, {"last_model", "Qwen3.5-2B-GGUF"}});
     EXPECT_EQ(resolveGaiaModel(), "Qwen3.5-2B-GGUF") << "the model picked in the app wins over gaia init's";
+    EXPECT_EQ(resolveGaiaModel(ModelOrder::SavedDefaultFirst), "Qwen3.6-35B-A3B-GGUF") << "an app's child";
+    writeConfig({{"last_model", "Qwen3.5-2B-GGUF"}});
+    EXPECT_EQ(resolveGaiaModel(ModelOrder::SavedDefaultFirst), "Qwen3.5-2B-GGUF") << "no default: the last pick";
     writeConfig({{"default_model", "Qwen3.6-35B-A3B-GGUF"}, {"last_model", "fireworks.glm-5p3-flash"}});
     EXPECT_EQ(resolveGaiaModel(), "fireworks.glm-5p3-flash");
 }

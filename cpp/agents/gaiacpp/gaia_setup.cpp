@@ -363,10 +363,11 @@ GaiaServer resolveGaiaServer() {
     return s;
 }
 
-std::string resolveGaiaModel() {
+std::string resolveGaiaModel(ModelOrder order) {
     const fs::path path = gaiaConfigFile();
     const json cfg = readJsonObject(path);
-    for (const char* key : {"last_model", "default_model"}) {
+    const bool lastFirst = order == ModelOrder::LastPickFirst;
+    for (const char* key : {lastFirst ? "last_model" : "default_model", lastFirst ? "default_model" : "last_model"}) {
         std::string model = stringSetting(cfg, key, path);
         if (lower(model) == "hybrid") {
             model = stringSetting(cfg, "hybrid_cheap_model", path);
@@ -389,8 +390,8 @@ std::string fireworksModelId(const std::string& model) {
     return name.find('/') == std::string::npos ? native + name : "";
 }
 
-std::string resolveFireworksModel() {
-    const std::string own = fireworksModelId(resolveGaiaModel());
+std::string resolveFireworksModel(ModelOrder order) {
+    const std::string own = fireworksModelId(resolveGaiaModel(order));
     return own.empty() ? kFireworksDefaultModel : own;
 }
 

@@ -852,6 +852,95 @@ TEST_F(GaiacppCli, FlagsStillBeatGaiasSetup) {
     EXPECT_EQ(run(mock, "").exitCode, 0);
 }
 
+// gaia -p reopens on the last pick; the apps' --stdio child starts on the saved default.
+TEST_F(GaiacppCli, APrintRunFollowsTheLastPickAndTheStdioChildTheSavedDefault) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"saved-model","downloaded":true},{"id":"picked-model","downloaded":true}]})");
+    const fs::path home = dir_ / "gaia-home";
+    fs::create_directories(home);
+    std::ofstream(home / "config.json") << json{{"default_model", "saved-model"}, {"last_model", "picked-model"}}.dump();
+    auto env = isolated();
+    env["LEMONADE_BASE_URL"] = mock.baseUrl() + "/api/v1";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult p = gaia::ProcessRunner::run(
+        bin + " -p hi --native-tools always --no-memory --no-skills --no-web", 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(p.exitCode, 0) << p.stderr_output;
+    ASSERT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[0])["model"], "picked-model");
+
+    const fs::path script = dir_ / "stdio.jsonl";
+    std::ofstream(script) << json{{"gaia_query", "hi"}}.dump() << "\n";
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto s = gaia::ProcessRunner::run(
+        bin + " --stdio --native-tools always --no-memory --no-skills --no-web < \"" + script.string() + "\"", 60000,
+        (dir_ / "work").string(), env);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u) << s.stdout_output << s.stderr_output;
+    EXPECT_EQ(json::parse(bodies[1])["model"], "saved-model");
+}
+
+// A Lemonade the user named serves a Fireworks pick itself; the run doesn't go around it to Fireworks.
+TEST_F(GaiacppCli, AFireworksPickGoesThroughTheLemonadeTheUserNamed) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"fireworks.some-model","downloaded":true}]})");
+    const fs::path home = dir_ / "gaia-home";
+    fs::create_directories(home);
+    auto env = isolated();
+    env["FIREWORKS_API_KEY"] = "";
+    env["GAIA_VAULT_FILE"] = (dir_ / "no-vault.enc").string();
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " -p hi --no-memory --no-skills --no-web";
+
+    // LEMONADE_BASE_URL
+    std::ofstream(home / "config.json")
+        << json{{"default_model", "saved-model"}, {"last_model", "fireworks.some-model"}}.dump();
+    env["LEMONADE_BASE_URL"] = mock.baseUrl() + "/api/v1";
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto a = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(a.exitCode, 0) << a.stderr_output;
+    ASSERT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[0])["model"], "fireworks.some-model");
+
+    // `gaia lemonade connect`
+    env["LEMONADE_BASE_URL"] = "";
+    std::ofstream(home / "config.json") << json{{"default_model", "saved-model"},
+                                                {"last_model", "fireworks.some-model"},
+                                                {"lemonade_mode", "external"},
+                                                {"lemonade_base_url", mock.baseUrl()}}
+                                               .dump();
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto b = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(b.exitCode, 0) << b.stderr_output;
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[1])["model"], "fireworks.some-model");
+}
+
+// The Fireworks key saved in GAIA goes only to Fireworks; FIREWORKS_API_KEY goes where the user points it.
+TEST_F(GaiacppCli, TheSavedFireworksKeyGoesOnlyToFireworks) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const std::map<std::string, std::string> noKey = {{"FIREWORKS_API_KEY", ""},
+                                                      {"GAIA_VAULT_FILE", (dir_ / "no-vault.enc").string()}};
+    // run() passes --base-url <mock>.
+    const gaia::ProcessResult refused = run(mock, "", " --provider fireworks", noKey);
+    EXPECT_NE(refused.exitCode, 0);
+    const std::string said = refused.stdout_output + refused.stderr_output;
+    EXPECT_NE(said.find("sent only to https://api.fireworks.ai/"), std::string::npos) << said;
+    EXPECT_NE(said.find("FIREWORKS_API_KEY"), std::string::npos) << said;
+    EXPECT_EQ(mock.requestCount(), 0) << "no request without a key the user chose";
+
+    const gaia::ProcessResult own =
+        run(mock, "", " --provider fireworks", {{"FIREWORKS_API_KEY", "users-own-key"}});
+    ASSERT_EQ(own.exitCode, 0) << own.stderr_output;
+    ASSERT_FALSE(mock.receivedAuthorization().empty());
+    EXPECT_EQ(mock.receivedAuthorization().back(), "Bearer users-own-key");
+}
+
 TEST_F(GaiacppCli, MissingModelIsNotDownloadedWithoutAYes) {
     bench::MockLlmServer mock;
     mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":false,"size":6.2}]})");

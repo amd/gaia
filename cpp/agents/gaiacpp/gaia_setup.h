@@ -75,12 +75,17 @@ GaiaServer runningGaiaServer();
 /// Lemonade's standard port. Throws when GAIA's config.json can't be read.
 GaiaServer resolveGaiaServer();
 
-/// The chat model a run uses when nothing chose one: config.json's
-/// last_model (the model last picked in the TUI or Agent UI), then
-/// default_model, then kGaiaFallbackModel, the order gaia -p and both apps use.
-/// "hybrid" runs on hybrid_cheap_model; a Claude id is skipped, as gaiacpp has
-/// no Claude provider.
-std::string resolveGaiaModel();
+/// Which of config.json's two models a run starts on.
+enum class ModelOrder {
+    LastPickFirst,      // a run of its own (-p, the REPL, serve): last_model, as gaia -p reopens on it
+    SavedDefaultFirst,  // a child an app starts (--stdio, the daemon's sidecar): default_model
+};
+
+/// The chat model a run uses when nothing chose one: config.json's last_model
+/// (the model last picked in the TUI or Agent UI) and default_model, in `order`,
+/// then kGaiaFallbackModel. "hybrid" runs on hybrid_cheap_model; a Claude id is
+/// skipped, as gaiacpp has no Claude provider.
+std::string resolveGaiaModel(ModelOrder order = ModelOrder::LastPickFirst);
 
 /// Fireworks' model when --provider fireworks names none: the first of GAIA's
 /// recommended cloud models (gaia.llm.recommended_models, tui/internal/lemonade/cloud.go).
@@ -93,7 +98,7 @@ std::string fireworksModelId(const std::string& model);
 
 /// The model a Fireworks run uses when nothing named one: GAIA's chosen model
 /// (resolveGaiaModel) when it is a Fireworks one, else kFireworksDefaultModel.
-std::string resolveFireworksModel();
+std::string resolveFireworksModel(ModelOrder order = ModelOrder::LastPickFirst);
 
 /// The Fireworks key saved in GAIA's TUI or Agent UI, or "" when none is
 /// saved. Throws, naming FIREWORKS_API_KEY as the way around it, when GAIA's

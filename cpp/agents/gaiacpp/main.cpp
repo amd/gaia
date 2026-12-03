@@ -674,17 +674,27 @@ Settings buildSettings(const Cli& cli) {
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
     const bool windowGiven = fileSetsWindow || !gaia::getEnvVar("GAIA_CONTEXT_SIZE").empty() || cli.ctxSize > 0 ||
                              !cli.provider.empty();
+    // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
+    const bool appChild = cli.mode == Cli::Mode::Stdio;
+    const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
+    std::optional<gaia::GaiaServer> resolvedServer;  // resolveGaiaServer(), when already read
     if (!merged.contains("modelId") && provider == "fireworks") {
         // GAIA's local default isn't served by Fireworks.
-        merged["modelId"] = reachesModel ? gaia::resolveFireworksModel() : gaia::kFireworksDefaultModel;
+        merged["modelId"] = reachesModel ? gaia::resolveFireworksModel(order) : gaia::kFireworksDefaultModel;
     } else if (!merged.contains("modelId") && !reachesModel) {
         merged["modelId"] = gaia::kGaiaFallbackModel;
     } else if (!merged.contains("modelId")) {
-        const std::string chosen = gaia::resolveGaiaModel();
+        const std::string chosen = gaia::resolveGaiaModel(order);
         const std::string onFireworks = gaia::fireworksModelId(chosen);
-        // The apps' --stdio child switches models per turn through Lemonade, so it keeps GAIA's server.
-        const bool ownServer = !merged.contains("baseUrl") && !merged.contains("apiKeyEnv") && provider.empty();
-        if (!onFireworks.empty() && ownServer && cli.mode != Cli::Mode::Stdio) {
+        bool ownServer = !onFireworks.empty() && !appChild && !merged.contains("baseUrl") &&
+                         !merged.contains("apiKeyEnv") && provider.empty();
+        if (ownServer) {
+            // A Lemonade the user named (LEMONADE_BASE_URL, `gaia lemonade connect`) serves the pick itself.
+            resolvedServer = gaia::resolveGaiaServer();
+            const gaia::ServerSource from = resolvedServer->origin.source;
+            ownServer = from != gaia::ServerSource::LemonadeEnv && from != gaia::ServerSource::SavedExternal;
+        }
+        if (ownServer) {
             provider = "fireworks";
             gaia::json fireworks;
             applyProvider(fireworks, provider, "");
@@ -701,7 +711,7 @@ Settings buildSettings(const Cli& cli) {
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
     if (!reachesModel && !merged.contains("baseUrl")) merged["baseUrl"] = gaia::defaultBaseUrl();
     if (!merged.contains("baseUrl")) {
-        gaiaServer = gaia::resolveGaiaServer();
+        gaiaServer = resolvedServer ? *resolvedServer : gaia::resolveGaiaServer();
         merged["baseUrl"] = gaiaServer.baseUrl;
         server = gaiaServer.origin;
     }
@@ -760,8 +770,16 @@ Settings buildSettings(const Cli& cli) {
     // A Fireworks key saved in GAIA's TUI or Agent UI; FIREWORKS_API_KEY still wins.
     if (provider == "fireworks" && s.cfg.apiKey.empty() && s.cfg.apiKeyEnv == "FIREWORKS_API_KEY" &&
         gaia::getEnvVar("FIREWORKS_API_KEY").empty()) {
+        // The saved key goes only to Fireworks, never to a --base-url, GAIA_BASE_URL or "baseUrl" elsewhere.
+        const std::string fireworksHost = "https://api.fireworks.ai/";
+        const bool toFireworks = (s.cfg.baseUrl + "/").rfind(fireworksHost, 0) == 0;
+        if (!toFireworks && reachesModel) {
+            throw std::runtime_error("The Fireworks key saved in GAIA is sent only to " + fireworksHost +
+                                     ", and this run's server is " + s.cfg.baseUrl +
+                                     ". Set FIREWORKS_API_KEY to the key for that server, or drop the other address.");
+        }
         try {
-            s.cfg.apiKey = gaia::savedFireworksKey();
+            if (toFireworks) s.cfg.apiKey = gaia::savedFireworksKey();
         } catch (const std::exception& e) {
             if (reachesModel) throw;
             std::cerr << "gaiacpp: " << e.what() << "\n";
