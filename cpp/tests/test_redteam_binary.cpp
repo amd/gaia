@@ -6,12 +6,8 @@
 // time and every loop prints its seed. GAIA_REDTEAM_ITERS scales the loops (default 1);
 // GAIA_REDTEAM_SEED replays a seed.
 //
-// These fail on purpose: each reproduces a defect, named above the test, and stays red until
-// the product is fixed.
-//   RedTeamStdio.AControlZByteInALineDoesNotEndTheSession (Windows only)
-//   RedTeamConfigFile.ABadRunBudgetInTheSettingsFileIsRefusedByName
-//   RedTeamConfigFile.ABooleanOrFractionalTokenBudgetInTheSettingsFileIsRefused
-//   RedTeamConfigFile.ABadMcpEntryIsRefusedNamingTheServerAndTheKey
+// No test here fails by design: each test under a "DEFECT" comment reproduced a defect that
+// has since been fixed, and now guards the fix.
 
 #ifdef GAIACPP_BIN
 
@@ -643,6 +639,81 @@ TEST(RedTeamStdio, AControlZByteInALineDoesNotEndTheSession) {
     EXPECT_EQ(terminals, 3u) << "the lines after a 0x1A byte were never read: " << shown(r.stdout_output, 900);
 }
 
+// Binary input must not cost the lines their Windows endings: a host that writes CRLF still works.
+TEST(RedTeamStdio, CrlfTerminatedLinesAreStillAccepted) {
+    TempDir dir("stdio-crlf");
+    bench::MockLlmServer mock;
+    std::vector<std::string> args = {"--stdio"};
+    args.insert(args.end(), kStdioFlags.begin(), kStdioFlags.end());
+    const std::string input = "first question\r\n{\"gaia_query\":\"second question\"}\r\n\r\nthird question\r\n";
+    const ProcessResult r = runWithInput(dir, stdioEnv(dir, mock.baseUrl()), args, input, 60000);
+    ASSERT_FALSE(r.timedOut);
+    ASSERT_EQ(r.exitCode, 0) << shown(r.stderr_output, 600);
+    bool ok = true;
+    size_t terminals = 0, errors = 0;
+    for (const auto& e : parseStream(r.stdout_output, ok)) {
+        terminals += isTerminal(e);
+        errors += e.value("type", "") == "error";
+    }
+    EXPECT_EQ(terminals, 3u) << shown(r.stdout_output, 900);
+    EXPECT_EQ(errors, 0u) << shown(r.stdout_output, 900);
+    for (const auto& body : mock.receivedBodies()) {
+        EXPECT_FALSE(has(body, "question\\r")) << "a carriage return reached the model with the query";
+    }
+}
+
+namespace {
+// `gaiacpp --stdio` with a settings file giving the turn a time limit, parked at a card nobody answers.
+void expectTheTimeLimitEndsACard(const std::string& tag, const std::string& tool, const json& toolArgs,
+                                 const std::string& expectAction, const fs::path& mustNotExist) {
+    TempDir dir(tag);
+    bench::MockLlmServer mock;
+    mock.pushResponse(nativeCall("call_a", tool, toolArgs));
+    mock.pushResponse(nativeAnswer("done"));
+    std::ofstream(dir.path / "settings.json", std::ios::binary) << json{{"maxTurnSeconds", 2}}.dump();
+    std::vector<std::string> argv = {GAIACPP_BIN, "--stdio", "--config", (dir.path / "settings.json").string()};
+    argv.insert(argv.end(), kStdioFlags.begin(), kStdioFlags.end());
+    PipedChild child(argv, stdioEnv(dir, mock.baseUrl()), dir.work(), dir.path / "stderr.txt");
+    const auto dump = [&] { return shown(child.output(), 3000) + " stderr: " + shown(readFile(dir.path / "stderr.txt"), 1500); };
+
+    const auto t0 = std::chrono::steady_clock::now();
+    child.send(json{{"gaia_query", "go"}}.dump());
+    ASSERT_TRUE(waitFor([&] { return child.count("needs_confirmation") == 1; }, 30000)) << dump();
+    for (const auto& e : child.events()) {
+        if (e.is_object() && e.value("type", "") == "needs_confirmation") EXPECT_EQ(e.value("action", ""), expectAction);
+    }
+    // Nobody answers. The card's own timeout is 15 minutes; the turn's limit is 2 s.
+    ASSERT_TRUE(waitFor([&] { return child.terminals() == 1; }, 20000))
+        << "the turn outlived its 2 s time limit at an approval card: " << dump();
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_LT(took, 15.0) << dump();
+    EXPECT_EQ(child.count("needs_confirmation"), 1u) << dump();
+    if (!mustNotExist.empty()) EXPECT_FALSE(fs::exists(dir.work() / mustNotExist)) << "the unanswered card was taken as a yes";
+
+    // The session goes on: the next turn has its own 2 s.
+    mock.pushResponse(nativeAnswer("second done"));
+    child.send(json{{"gaia_query", "again"}}.dump());
+    ASSERT_TRUE(waitFor([&] { return child.terminals() == 2; }, 30000)) << dump();
+    child.closeStdin();
+    ASSERT_TRUE(child.waitExit(30000)) << dump();
+    EXPECT_EQ(child.exitCode(), 0) << dump();
+}
+}  // namespace
+
+// The stdio agent's cards are the library handler's: the turn's time limit ends a tool's card...
+TEST(RedTeamStdio, TheTimeLimitEndsATurnParkedAtAToolsApprovalCard) {
+    expectTheTimeLimitEndsACard("stdio-budget-card", "file_write", {{"path", "a.txt"}, {"content", "A"}}, "file_write",
+                                "a.txt");
+}
+
+// ...and the card gaiacpp raises itself, for a folder outside the ones it was given.
+TEST(RedTeamStdio, TheTimeLimitEndsATurnParkedAtAFolderRequest) {
+    TempDir outside("stdio-budget-outside");
+    std::ofstream(outside.path / "note.txt") << "outside";
+    expectTheTimeLimitEndsACard("stdio-budget-path", "file_read", {{"path", (outside.path / "note.txt").string()}},
+                                "allow_path_access", "");
+}
+
 TEST(RedTeamStdio, AForgedStaleOrRepeatedDecisionNeverApprovesALiveCard) {
     const uint64_t seed = seedOr(0xB1A5ED0002ull);
     SCOPED_TRACE(seedNote(seed));
@@ -964,6 +1035,39 @@ TEST(RedTeamConfigFile, ABadMcpEntryIsRefusedNamingTheServerAndTheKey) {
             << "\"" << key << "\": " << dumped(value) << " is refused without naming the server and the key: "
             << shown(run.result.stderr_output, 500);
     }
+}
+
+// "optional" excuses a server that is down, not an entry that is wrong; and a server switched
+// off with "disabled" is not read at all.
+TEST(RedTeamConfigFile, ABadEntryStopsAnOptionalServerButNotADisabledOne) {
+    TempDir dir("mcpcfg-optional");
+    bench::MockLlmServer mock;
+    const json bad = {{"command", "gaia-redteam-no-such-program"}, {"timeout", "soon"}};
+    json optional = bad;
+    optional["optional"] = true;
+    ConfigRun run = startWith(dir, mock.baseUrl(), "", dumped(json{{"mcpServers", {{"myserver", optional}}}}));
+    ASSERT_FALSE(run.result.timedOut);
+    EXPECT_FALSE(run.cleanStart) << "a wrong entry on an optional server started";
+    EXPECT_TRUE(has(run.result.stderr_output, "timeout") && has(run.result.stderr_output, "myserver"))
+        << shown(run.result.stderr_output, 500);
+    EXPECT_TRUE(has(run.result.stderr_output, "mcp.json")) << "the file to fix is not named: "
+                                                           << shown(run.result.stderr_output, 500);
+    // The same failure reaches the wire, for a host that never reads stderr.
+    EXPECT_TRUE(has(run.result.stdout_output, "\"type\":\"error\"") && has(run.result.stdout_output, "myserver"))
+        << shown(run.result.stdout_output, 500);
+
+    json disabled = bad;
+    disabled["disabled"] = true;
+    run = startWith(dir, mock.baseUrl(), "", dumped(json{{"mcpServers", {{"myserver", disabled}}}}));
+    ASSERT_FALSE(run.result.timedOut);
+    EXPECT_TRUE(run.cleanStart) << shown(run.result.stderr_output, 500);
+
+    // A server that is merely absent still starts when optional, and says so.
+    const json absent = {{"command", "gaia-redteam-no-such-program"}, {"optional", true}};
+    run = startWith(dir, mock.baseUrl(), "", dumped(json{{"mcpServers", {{"myserver", absent}}}}));
+    ASSERT_FALSE(run.result.timedOut);
+    EXPECT_TRUE(run.cleanStart) << shown(run.result.stderr_output, 500);
+    EXPECT_TRUE(has(run.result.stderr_output, "marked optional")) << shown(run.result.stderr_output, 500);
 }
 
 TEST(RedTeamConfigFile, DisallowedToolsOnTheCommandLineRefuseWhatMatchesNothing) {

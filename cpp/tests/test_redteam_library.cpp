@@ -7,23 +7,9 @@
 // suite) and prints its seed. GAIA_REDTEAM_ITERS scales the loops (default 1);
 // GAIA_REDTEAM_SEED replays a seed.
 //
-// These fail on purpose: each reproduces a defect, named above the test, and stays red until
-// the product is fixed.
-//   RedTeamPreApprove.AServersAlwaysAllowDoesNotOutliveItsConnection
-//   RedTeamLifetime.DestroyingTheHandlerWhileAnEmbeddersOwnPromptWaitsKeepsItsStateAlive
-//   RedTeamEvents.AnEventPutBackAfterAStoppedTurnIsNotShownToTheModelTwice
-//   RedTeamEvents.ANewEventAfterAStoppedTurnStillWakesTheHost
-//   RedTeamEvents.TheQueueNeverHoldsMoreThanItsBoundAfterATurnPutsEventsBack
-//   RedTeamBudget.TheTimeLimitEndsATurnParkedAtAnApprovalCard
-//   RedTeamBudget.AServerReportingNegativeUsageCannotRefillTheBudget
-//   RedTeamResource.ALineOfExactlyTheCapIsReadAndOneByteMoreIsRefused
-//   RedTeamCard.TheActionOfACardCodesHiddenCharactersInAToolName
-//   RedTeamProgress.TheServerNameOnAProgressLineIsCodedLikeItsMessage
-//   RedTeamSink.AnEventHandedToTheSinkCanAlwaysBeWrittenAsALine
-//   RedTeamSink.ASinkThatRefusesOnePieceOfTextDoesNotFailEveryLaterEvent
-//   RedTeamConfig.AWrongTypedRunBudgetIsRefusedByName
-//   RedTeamConfig.ABooleanOrFractionalTokenBudgetIsNotQuietlyAccepted
-//   RedTeamConfig.McpServerEntriesNeverCrashAndBadOnesAreRefusedAsInvalidArguments
+// No test here fails by design: each test under a "DEFECT" comment reproduced a defect that
+// has since been fixed, and now guards the fix. Two were reworded when their defect was
+// fixed another way; each says so above itself.
 
 #include <gtest/gtest.h>
 
@@ -997,7 +983,11 @@ void runAStoppedTurnThatTookAnEvent(bench::MockLlmServer& mock, PlainAgent& agen
 }  // namespace
 
 // DEFECT: a stopped turn puts its events back AND keeps the message that carried them in the
-// history, so the next turn shows the model the same event twice.
+// history, so the next turn shows the model the same event twice with nothing to tell them apart.
+// Fixed by marking, not by dropping: the stopped turn's messages stay (an events-only turn would
+// otherwise lose its structure), and the event delivered again says it is the same one. So this
+// asserts that invariant instead of "once": the model never sees an event a second time without
+// the mark, and an event it has not seen is never marked.
 TEST(RedTeamEvents, AnEventPutBackAfterAStoppedTurnIsNotShownToTheModelTwice) {
     Watchdog dog("RedTeamEvents.AnEventPutBackAfterAStoppedTurnIsNotShownToTheModelTwice", 60, 0);
     bench::MockLlmServer mock;
@@ -1005,14 +995,43 @@ TEST(RedTeamEvents, AnEventPutBackAfterAStoppedTurnIsNotShownToTheModelTwice) {
     runAStoppedTurnThatTookAnEvent(mock, agent, "PAYLOAD-7731");
     if (::testing::Test::HasFatalFailure()) return;
 
+    ASSERT_TRUE(agent.postEvent("job", "FRESH-9942"));
     mock.pushResponse(textAnswer("noted"));
     const std::optional<json> again = agent.processEvents();
     ASSERT_TRUE(again.has_value());
     EXPECT_EQ((*again)["status"], "success");
-    const std::string last = mock.receivedBodies().back();
-    EXPECT_EQ(countOf(last, "PAYLOAD-7731"), 1u)
-        << "the retry shows the model the event twice: once in the stopped turn's history, once redelivered";
-    EXPECT_EQ(countOf(last, "<event source="), 1u);
+
+    std::string shownToModel;  // every message of the retry, as the model reads them
+    const json retry = json::parse(mock.receivedBodies().back());
+    for (const auto& m : retry["messages"]) {
+        if (!m.contains("content")) continue;
+        if (m["content"].is_string()) shownToModel += m["content"].get<std::string>() + "\n";
+        if (!m["content"].is_array()) continue;
+        for (const auto& part : m["content"]) {
+            if (part.is_object() && part.contains("text") && part["text"].is_string()) {
+                shownToModel += part["text"].get<std::string>() + "\n";
+            }
+        }
+    }
+    ASSERT_TRUE(has(shownToModel, "FRESH-9942")) << mock.receivedBodies().back();
+    const auto block = [](const std::string& payload, bool marked) {
+        return std::string("<event source=\"job\"") + (marked ? " redelivered=\"true\"" : "") + ">\n" + payload +
+               "\n</event>";
+    };
+    EXPECT_EQ(countOf(shownToModel, block("PAYLOAD-7731", false)), 1u) << "its first delivery, in the stopped turn";
+    EXPECT_EQ(countOf(shownToModel, block("PAYLOAD-7731", true)), 1u)
+        << "delivered again, it must say it is the same event:\n" << shownToModel;
+    EXPECT_EQ(countOf(shownToModel, "PAYLOAD-7731"), 2u) << "and it appears nowhere else";
+    EXPECT_TRUE(has(shownToModel, "it is the same event, not a new one"));
+    EXPECT_EQ(countOf(shownToModel, block("FRESH-9942", false)), 1u);
+    EXPECT_EQ(countOf(shownToModel, block("FRESH-9942", true)), 0u) << "an event the model has not seen is never marked";
+    EXPECT_EQ(EventInboxPeer::count(*agent.eventInbox()), 0u) << "an answered turn puts nothing back";
+
+    // Once answered it is never delivered a third time.
+    ASSERT_TRUE(agent.postEvent("job", "LATER-1"));
+    mock.pushResponse(textAnswer("noted again"));
+    ASSERT_TRUE(agent.processEvents().has_value());
+    EXPECT_EQ(countOf(mock.receivedBodies().back(), "PAYLOAD-7731"), 2u);
 }
 
 // DEFECT: once a stopped turn has put events back, the queue is never "empty" again, so a new
@@ -1034,6 +1053,10 @@ TEST(RedTeamEvents, ANewEventAfterAStoppedTurnStillWakesTheHost) {
 
 // DEFECT (low): kMaxPending bounds posts, not the queue. Events a failed turn puts back join
 // the ones posted meanwhile, so more than kMaxPending wait and the next turn takes them all.
+// Fixed by counting the events a running turn holds against the bound, so this test's first
+// expectation changed: it used to require that all 64 posts made during the turn were accepted,
+// which cannot hold together with "at most 64 wait afterwards" unless an event is dropped.
+// They are refused instead (post() returns false, so the poster knows).
 TEST(RedTeamEvents, TheQueueNeverHoldsMoreThanItsBoundAfterATurnPutsEventsBack) {
     Watchdog dog("RedTeamEvents.TheQueueNeverHoldsMoreThanItsBound", 60, 0);
     bench::MockLlmServer mock;
@@ -1052,9 +1075,65 @@ TEST(RedTeamEvents, TheQueueNeverHoldsMoreThanItsBoundAfterATurnPutsEventsBack) 
     const std::optional<json> result = turn.get();
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ((*result)["status"], "cancelled");
-    EXPECT_EQ(during, EventInbox::kMaxPending);
+    EXPECT_EQ(during, 0u) << "the turn holds a full queue's worth, which it may put back: there is no room";
     EXPECT_LE(EventInboxPeer::count(*agent.eventInbox()), EventInbox::kMaxPending)
         << "more events wait than kMaxPending allows; each stopped turn can add another " << EventInbox::kMaxPending;
+    EXPECT_EQ(EventInboxPeer::count(*agent.eventInbox()), EventInbox::kMaxPending) << "nothing put back was dropped";
+    ASSERT_FALSE(agent.postEvent("b", "still full"));
+
+    // A turn that answers them frees the room again.
+    mock.pushResponse(textAnswer("all noted"));
+    const std::optional<json> answered = agent.processEvents();
+    ASSERT_TRUE(answered.has_value());
+    EXPECT_EQ((*answered)["status"], "success");
+    EXPECT_EQ(EventInboxPeer::count(*agent.eventInbox()), 0u);
+    EXPECT_TRUE(agent.postEvent("b", "room again"));
+}
+
+// The bound is shared between what waits and what the running turn took, event by event.
+TEST(RedTeamEvents, ATurnHoldingSomeEventsLeavesRoomForTheRest) {
+    Watchdog dog("RedTeamEvents.ATurnHoldingSomeEventsLeavesRoomForTheRest", 60, 0);
+    bench::MockLlmServer mock;
+    PlainAgent agent(textConfig(mock));
+    const size_t held = 10;
+    for (size_t i = 0; i < held; ++i) ASSERT_TRUE(agent.postEvent("a", "held-" + std::to_string(i)));
+    std::promise<void> release;
+    mock.holdNextResponse(release.get_future().share());
+    auto turn = std::async(std::launch::async, [&] { return agent.processEvents(); });
+    ASSERT_TRUE(waitFor([&] { return mock.requestCount() >= 1; }, 10000));
+    size_t during = 0;
+    for (size_t i = 0; i < EventInbox::kMaxPending; ++i) during += agent.postEvent("b", "during-" + std::to_string(i));
+    EXPECT_EQ(during, EventInbox::kMaxPending - held);
+    agent.requestCancel();
+    release.set_value();
+    ASSERT_TRUE(turn.get().has_value());
+    EXPECT_EQ(EventInboxPeer::count(*agent.eventInbox()), EventInbox::kMaxPending);
+    const auto all = EventInboxPeer::take(*agent.eventInbox());
+    ASSERT_EQ(all.size(), EventInbox::kMaxPending);
+    EXPECT_EQ(all.front().payload, "held-0") << "what the turn put back comes first";
+    EXPECT_EQ(all[held].payload, "during-0");
+}
+
+// Every way the host learns of waiting work after a stopped turn, and that it is told once.
+TEST(RedTeamEvents, TheHostIsToldOnceOfWorkWaitingAfterEachTurn) {
+    Watchdog dog("RedTeamEvents.TheHostIsToldOnceOfWorkWaitingAfterEachTurn", 60, 0);
+    bench::MockLlmServer mock;
+    PlainAgent agent(textConfig(mock));
+    std::atomic<int> ready{0};
+    agent.setEventReadyCallback([&ready] { ++ready; });
+    runAStoppedTurnThatTookAnEvent(mock, agent, "first");
+    if (::testing::Test::HasFatalFailure()) return;
+    ASSERT_EQ(ready.load(), 0);
+    for (int i = 0; i < 5; ++i) ASSERT_TRUE(agent.postEvent("job", "more-" + std::to_string(i)));
+    EXPECT_EQ(ready.load(), 1) << "told once: the host has not picked the work up yet";
+
+    mock.pushResponse(textAnswer("noted"));
+    ASSERT_TRUE(agent.processEvents().has_value());
+    EXPECT_EQ(ready.load(), 1) << "an answered turn with nothing left wakes nobody";
+    ASSERT_TRUE(agent.postEvent("job", "after"));
+    EXPECT_EQ(ready.load(), 2) << "the first post after a turn tells the host again";
+    ASSERT_TRUE(agent.postEvent("job", "after-2"));
+    EXPECT_EQ(ready.load(), 2);
 }
 
 TEST(RedTeamEvents, ThePayloadCapIsExactAtItsBoundary) {
@@ -1211,6 +1290,75 @@ TEST(RedTeamBudget, TheTimeLimitEndsATurnParkedAtAnApprovalCard) {
     EXPECT_EQ(r.value("stop_reason", ""), "time_limit_reached") << r.dump();
     EXPECT_LT(elapsed, 2.5) << "a turn with a 0.5 s time limit ran for " << elapsed
                             << " s: it waited out the approval card's own timeout";
+}
+
+// The same wait, raised by an embedder for its own prompt inside a turn (as gaiacpp --stdio
+// does for a folder request): the check it passes ends the wait, and never as an approval.
+TEST(RedTeamBudget, AnEmbeddersOwnCardEndsWhenItsStopCheckTrips) {
+    Watchdog dog("RedTeamBudget.AnEmbeddersOwnCardEndsWhenItsStopCheckTrips", 60, 0);
+    Collector events;
+    JsonEventOutputHandler handler(stdioSink(events, milliseconds(20000)));
+    std::atomic<bool> stop{false};
+    std::atomic<int> asked{0};
+    std::thread tripper([&] {
+        ASSERT_TRUE(waitFor([&] { return events.ofType("needs_confirmation").size() == 1; }, 10000));
+        std::this_thread::sleep_for(milliseconds(200));
+        stop = true;
+        // A yes that lands as the check trips must not approve it either way round.
+    });
+    const auto t0 = Clock::now();
+    const ToolConfirmResult r = handler.requestConfirmation("my_prompt", {{"q", 1}}, [&] {
+        ++asked;
+        return stop.load();
+    });
+    tripper.join();
+    EXPECT_EQ(r, ToolConfirmResult::UNATTENDED);
+    EXPECT_LT(secondsSince(t0), 5.0);
+    EXPECT_GT(asked.load(), 1) << "the check is polled while the card waits";
+
+    // A check that is already true refuses at once, and an answer still wins when it comes first.
+    const auto t1 = Clock::now();
+    EXPECT_EQ(handler.requestConfirmation("my_prompt", {}, [] { return true; }), ToolConfirmResult::UNATTENDED);
+    EXPECT_LT(secondsSince(t1), 2.0);
+    std::thread answerer([&] {
+        ASSERT_TRUE(waitFor([&] { return events.ofType("needs_confirmation").size() == 3; }, 10000));
+        handler.answerConfirmation(events.ofType("needs_confirmation")[2].value("confirm_id", ""), "allow");
+    });
+    EXPECT_EQ(handler.requestConfirmation("my_prompt", {}, [] { return false; }), ToolConfirmResult::ALLOW_ONCE);
+    answerer.join();
+}
+
+// A user's Stop on the agent ends its card the same way the budget does.
+TEST(RedTeamBudget, TheAgentsOwnStopEndsATurnParkedAtAnApprovalCard) {
+    Watchdog dog("RedTeamBudget.TheAgentsOwnStopEndsATurnParkedAtAnApprovalCard", 60, 0);
+    bench::MockLlmServer mock;
+    PlainAgent agent(textConfig(mock));
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    int ran = 0;
+    ToolInfo gated;
+    gated.name = "save";
+    gated.description = "Saves";
+    gated.policy = ToolPolicy::CONFIRM;
+    gated.callback = [&ran](const json&) -> json {
+        ++ran;
+        return json{{"ok", true}};
+    };
+    agent.toolRegistry().registerTool(std::move(gated));
+    Collector events;
+    JsonEventOutputHandler handler(stdioSink(events, milliseconds(20000)));
+    handler.attach(agent);
+    mock.pushResponse(textToolCall("save"));
+    mock.pushResponse(textAnswer("finished"));
+    std::thread stopper([&] {
+        ASSERT_TRUE(waitFor([&] { return events.ofType("needs_confirmation").size() == 1; }, 10000));
+        agent.requestCancel();
+    });
+    const auto t0 = Clock::now();
+    const json r = agent.processQuery("save it");
+    stopper.join();
+    EXPECT_EQ(r.value("status", ""), "cancelled") << r.dump();
+    EXPECT_EQ(ran, 0);
+    EXPECT_LT(secondsSince(t0), 5.0);
 }
 
 TEST(RedTeamBudget, HostileLimitsAreRefusedAndNeverCrash) {
@@ -1474,6 +1622,52 @@ TEST(RedTeamPreApprove, AServersAlwaysAllowDoesNotOutliveItsConnection) {
     EXPECT_EQ(asked, std::vector<std::string>{"mcp_gh_delete_repo"});
 }
 
+// What a disconnect leaves behind: no tool, no grant, no stored config; a reconnect lists again.
+TEST(RedTeamPreApprove, ADisconnectedServerLeavesNothingBehindAndReconnectsClean) {
+    Watchdog dog("RedTeamPreApprove.ADisconnectedServerLeavesNothingBehind", 60, 0);
+    PlainAgent agent(offlineConfig());
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    int asked = 0;
+    agent.setToolConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    const size_t own = agent.tools().allTools().size();
+    bench::MockMcpToolsServer first({"delete_repo", "list_repos"});
+    bench::MockMcpToolsServer other({"delete_repo"});
+    ASSERT_TRUE(agent.connectMcpServer("gh", first.config({{"alwaysAllow", {"*"}}})));
+    ASSERT_TRUE(agent.connectMcpServer("gh2", other.config({{"alwaysAllow", {"*"}}})));
+    ASSERT_EQ(agent.tools().allTools().size(), own + 3);
+
+    agent.disconnectMcpServer("gh");
+    EXPECT_FALSE(agent.tools().hasTool("mcp_gh_delete_repo"));
+    EXPECT_FALSE(agent.tools().hasTool("mcp_gh_list_repos"));
+    EXPECT_TRUE(agent.tools().hasTool("mcp_gh2_delete_repo")) << "another server's tools stay";
+    EXPECT_EQ(agent.tools().allTools().size(), own + 1);
+    agent.toolRegistry().executeTool("mcp_gh2_delete_repo", json::object());
+    EXPECT_EQ(other.calls("delete_repo"), 1) << "and so does its grant";
+    agent.disconnectMcpServer("gh");  // twice, and a name never connected: nothing to do
+    agent.disconnectMcpServer("never-connected");
+    EXPECT_EQ(agent.tools().allTools().size(), own + 1);
+
+    // A different server under the old name brings its own tools, not the old list.
+    bench::MockMcpToolsServer second({"create_issue"});
+    ASSERT_TRUE(agent.connectMcpServer("gh", second.config()));
+    EXPECT_TRUE(agent.tools().hasTool("mcp_gh_create_issue"));
+    EXPECT_FALSE(agent.tools().hasTool("mcp_gh_delete_repo"));
+    agent.toolRegistry().executeTool("mcp_gh_create_issue", json::object());
+    EXPECT_EQ(second.calls("create_issue"), 0);
+    EXPECT_EQ(asked, 1) << "no grant came with the name";
+
+    agent.disconnectAllMcp();
+    EXPECT_EQ(agent.tools().allTools().size(), own) << "disconnectAllMcp() removes every server's tools too";
+    bench::MockMcpToolsServer third({"delete_repo"});
+    ASSERT_TRUE(agent.connectMcpServer("gh2", third.config()));
+    agent.toolRegistry().executeTool("mcp_gh2_delete_repo", json::object());
+    EXPECT_EQ(third.calls("delete_repo"), 0) << "a grant outlived disconnectAllMcp()";
+    EXPECT_EQ(asked, 2);
+}
+
 // The same road for a withholding and for a grant another server of the same name earned.
 TEST(RedTeamPreApprove, EngineeredNamesNeverBorrowAGrant) {
     Watchdog dog("RedTeamPreApprove.EngineeredNamesNeverBorrowAGrant", 60, 0);
@@ -1687,6 +1881,44 @@ TEST(RedTeamConfirm, AHundredThousandForgedAnswersApproveNothing) {
     for (auto& wfut : waits) EXPECT_EQ(wfut.get(), ToolConfirmResult::DENY);
     // Stale: the ids are closed now.
     for (const auto& id : real) EXPECT_FALSE(handler.answerConfirmation(id, "allow"));
+}
+
+// NOTE fixed: ids came from one generator seeded with 32 bits, so one id seen predicted the
+// rest. They are drawn from the OS now. Predictability can't be shown from outside; this pins
+// the wire format (16 hex digits) and that handlers created back to back share no id.
+TEST(RedTeamConfirm, CardIdsKeepTheirFormatAndNeverRepeatAcrossHandlers) {
+    Watchdog dog("RedTeamConfirm.CardIdsKeepTheirFormatAndNeverRepeatAcrossHandlers", 60, 0);
+    std::set<std::string> ids;
+    const int handlers = 40 * scale(), cardsEach = 25;
+    for (int h = 0; h < handlers; ++h) {
+        JsonEventOutputHandler* self = nullptr;
+        JsonEventOptions o;
+        o.schema = JsonEventSchema::Stdio;
+        o.sink = [&](const json& e) {
+            if (e.value("type", "") != "needs_confirmation") return;
+            const std::string id = e.value("confirm_id", "");
+            EXPECT_EQ(id.size(), 16u) << id;
+            EXPECT_EQ(id.find_first_not_of("0123456789abcdef"), std::string::npos) << id;
+            EXPECT_TRUE(ids.insert(id).second) << "confirm_id " << id << " was issued twice";
+            self->answerConfirmation(id, "deny");
+        };
+        JsonEventOutputHandler handler(std::move(o));
+        self = &handler;
+        for (int c = 0; c < cardsEach; ++c) {
+            ASSERT_EQ(handler.requestConfirmation("my_prompt", {{"n", c}}), ToolConfirmResult::DENY);
+        }
+    }
+    EXPECT_EQ(ids.size(), static_cast<size_t>(handlers * cardsEach));
+    // 16000 hex digits drawn at random: each of the 16 values turns up about 1000 times.
+    std::map<char, int> seen;
+    for (const auto& id : ids) {
+        for (char c : id) ++seen[c];
+    }
+    EXPECT_EQ(seen.size(), 16u);
+    for (const auto& [digit, n] : seen) {
+        EXPECT_GT(n, static_cast<int>(ids.size())  / 2) << "digit " << digit << " is rare: the ids are not random";
+        EXPECT_LT(n, static_cast<int>(ids.size()) * 2) << "digit " << digit << " is common: the ids are not random";
+    }
 }
 
 TEST(RedTeamResource, ThousandsOfPendingApprovalsAreAnsweredCancelledAndReleasedInTime) {
@@ -1934,4 +2166,305 @@ TEST(RedTeamMcp, RandomHostileScriptsAlwaysEndInAReplyOrAnErrorInTime) {
     EXPECT_GT(errors, 0);
     std::printf("[redteam] hostile scripts: %d replies, %d errors, %d cancels, %zu server processes\n", replies, errors,
                 cancels, hostile.pids().size());
+}
+
+// =====================================================================================
+// 7. The HTTP MCP transport under a hostile server
+// =====================================================================================
+
+namespace {
+/// An MCP endpoint whose answer to tools/call is whatever the test names.
+class HostileHttpMcp {
+public:
+    enum class Mode {
+        Good,             // a plain JSON reply
+        GarbageSse,       // an event that is not JSON
+        BinarySse,        // bytes that are not UTF-8, as an event
+        WrongType,        // an HTML page
+        NoType,           // a body with no Content-Type
+        StaleSse,         // a reply for another id, then this call's
+        StaleOnlySse,     // only a reply for another id
+        StaleJson,        // one JSON reply, for another id
+        StaleInBatch,     // a JSON batch: another id's reply, then this call's
+        HugeEvent,        // an 8 MB notification, then the reply
+        HugeLineNoEnd,    // megabytes with no newline, then the stream closes
+        Endless,          // comments for ever
+        EmptySse,         // the stream closes at once
+        TruncatedJson,    // half a JSON reply
+        NotAnObject,      // valid JSON that is no message
+        Status500,        // an error page
+    };
+    std::atomic<Mode> mode{Mode::Good};
+
+    HostileHttpMcp() {
+        server_.Post("/mcp", [this](const httplib::Request& req, httplib::Response& res) { handle(req, res); });
+        port_ = server_.bind_to_any_port("127.0.0.1");
+        thread_ = std::thread([this] { server_.listen_after_bind(); });
+        while (!server_.is_running()) std::this_thread::sleep_for(milliseconds(2));
+    }
+    ~HostileHttpMcp() {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            stopping_ = true;
+        }
+        cv_.notify_all();
+        server_.stop();
+        if (thread_.joinable()) thread_.join();
+    }
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/mcp"; }
+    int calls() const { return calls_.load(); }
+
+private:
+    static std::string event(const json& message) { return "data: " + message.dump() + "\n\n"; }
+    static json replyTo(const json& id, const std::string& text) {
+        return {{"jsonrpc", "2.0"}, {"id", id}, {"result", {{"content", {{{"type", "text"}, {"text", text}}}}}}};
+    }
+
+    void handle(const httplib::Request& req, httplib::Response& res) {
+        const json body = json::parse(req.body, nullptr, false);
+        if (!body.is_object() || !body.contains("id")) {
+            res.status = 202;
+            return;
+        }
+        const json id = body["id"];
+        if (body.value("method", "") != "tools/call") {
+            res.set_content(json{{"jsonrpc", "2.0"}, {"id", id},
+                                 {"result", {{"protocolVersion", "2025-06-18"}, {"capabilities", json::object()}}}}
+                                .dump(),
+                            "application/json");
+            return;
+        }
+        ++calls_;
+        const json stale = replyTo(id.get<int>() + 1000, "STALE");
+        const json mine = replyTo(id, "MINE");
+        switch (mode.load()) {
+            case Mode::Good: res.set_content(mine.dump(), "application/json"); break;
+            case Mode::GarbageSse: res.set_content("data: {not json at all\n\n", "text/event-stream"); break;
+            case Mode::BinarySse:
+                res.set_content(std::string("data: \xff\xfe\x00\x80\xc3", 11) + "\n\n", "text/event-stream");
+                break;
+            case Mode::WrongType: res.set_content("<html><body>login</body></html>", "text/html"); break;
+            case Mode::NoType: res.body = mine.dump(); break;
+            case Mode::StaleSse: res.set_content(event(stale) + event(mine), "text/event-stream"); break;
+            case Mode::StaleOnlySse: res.set_content(event(stale), "text/event-stream"); break;
+            case Mode::StaleJson: res.set_content(stale.dump(), "application/json"); break;
+            case Mode::StaleInBatch:
+                res.set_content(json::array({stale, mine}).dump(), "application/json");
+                break;
+            case Mode::HugeEvent: {
+                const json note = {{"jsonrpc", "2.0"},
+                                   {"method", "notifications/message"},
+                                   {"params", {{"data", std::string(8u << 20, 'n')}}}};
+                res.set_content(event(note) + event(mine), "text/event-stream");
+                break;
+            }
+            case Mode::HugeLineNoEnd: res.set_content("data: " + std::string(4u << 20, 'x'), "text/event-stream"); break;
+            case Mode::Endless:
+                res.set_chunked_content_provider("text/event-stream", [this](size_t, httplib::DataSink& sink) {
+                    static const std::string ping = ": still here\n\n";
+                    if (!sink.write(ping.data(), ping.size())) return false;
+                    std::unique_lock<std::mutex> lock(mu_);
+                    return !cv_.wait_for(lock, milliseconds(20), [this] { return stopping_; });
+                });
+                break;
+            case Mode::EmptySse: res.set_content("", "text/event-stream"); break;
+            case Mode::TruncatedJson: res.set_content(mine.dump().substr(0, 30), "application/json"); break;
+            case Mode::NotAnObject: res.set_content("[1, \"two\", null]", "application/json"); break;
+            case Mode::Status500:
+                res.status = 500;
+                res.set_content("<html>boom</html>", "text/html");
+                break;
+        }
+    }
+
+    httplib::Server server_;
+    std::thread thread_;
+    int port_ = 0;
+    std::atomic<int> calls_{0};
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool stopping_ = false;
+};
+
+const json kHttpCall = {{"name", "work"}, {"arguments", json::object()}};
+}  // namespace
+
+// Whatever the server sends, a call ends in its own reply or in an error that names the server,
+// in bounded time, and the transport takes the next call.
+TEST(RedTeamHttp, AHostileHttpServerEndsEveryCallInItsReplyOrANamedError) {
+    Watchdog dog("RedTeamHttp.AHostileHttpServerEndsEveryCallInItsReplyOrANamedError", 120, 0);
+    using Mode = HostileHttpMcp::Mode;
+    HostileHttpMcp server;
+    HttpTransport transport(server.url(), {}, 2, false);
+    ASSERT_TRUE(transport.connect());
+    transport.sendRequest("initialize", json::object());
+
+    struct Case {
+        const char* name;
+        Mode mode;
+        bool replies;      // the call returns this call's reply
+        const char* says;  // else: what the error says
+    };
+    const std::vector<Case> cases = {
+        {"garbage SSE", Mode::GarbageSse, false, "not valid JSON"},
+        {"binary SSE", Mode::BinarySse, false, "not valid JSON"},
+        {"wrong content type", Mode::WrongType, false, "Content-Type"},
+        {"no content type", Mode::NoType, false, "Content-Type"},
+        {"stale id then the reply (SSE)", Mode::StaleSse, true, ""},
+        {"stale id only (SSE)", Mode::StaleOnlySse, false, "without answering"},
+        {"stale id only (JSON)", Mode::StaleJson, false, "without a JSON-RPC reply to request id"},
+        {"stale id then the reply (batch)", Mode::StaleInBatch, true, ""},
+        {"huge event then the reply", Mode::HugeEvent, true, ""},
+        {"megabytes with no newline", Mode::HugeLineNoEnd, false, "not valid JSON"},
+        {"empty SSE", Mode::EmptySse, false, "without answering"},
+        {"truncated JSON", Mode::TruncatedJson, false, "invalid JSON"},
+        {"JSON that is no message", Mode::NotAnObject, false, "without a JSON-RPC reply to request id"},
+        {"HTTP 500", Mode::Status500, false, "500"},
+    };
+    for (int round = 0; round < scale(); ++round) {
+        for (const auto& c : cases) {
+            SCOPED_TRACE(c.name);
+            server.mode = c.mode;
+            const auto t0 = Clock::now();
+            try {
+                const json reply = transport.sendRequest("tools/call", kHttpCall);
+                EXPECT_TRUE(c.replies) << "answered with " << reply.dump().substr(0, 200);
+                EXPECT_TRUE(has(reply.dump(), "MINE")) << reply.dump().substr(0, 200);
+                EXPECT_FALSE(has(reply.dump(), "STALE")) << "a reply for another request id was taken as this call's";
+            } catch (const MCPCancelledError& e) {
+                ADD_FAILURE() << "nothing was cancelled: " << e.what();
+            } catch (const std::runtime_error& e) {
+                EXPECT_FALSE(c.replies) << e.what();
+                EXPECT_TRUE(has(e.what(), c.says)) << e.what();
+                EXPECT_TRUE(has(e.what(), server.url())) << "the error does not name the server: " << e.what();
+                EXPECT_LT(std::string(e.what()).size(), 4000u) << "the error carries the server's whole body";
+                for (unsigned char ch : std::string(e.what())) {
+                    if (ch == 0x1b) ADD_FAILURE() << "a raw escape character from the server is in the error";
+                }
+            }
+            EXPECT_LT(secondsSince(t0), 6.0);
+            // The transport is not left broken or mid-stream.
+            server.mode = Mode::Good;
+            json after;
+            ASSERT_NO_THROW(after = transport.sendRequest("tools/call", kHttpCall));
+            EXPECT_TRUE(has(after.dump(), "MINE"));
+        }
+    }
+}
+
+// A stream that never ends and never answers is cut at the call's total limit, not held for ever.
+TEST(RedTeamHttp, AnEndlessStreamIsCutAtTheTotalLimit) {
+    Watchdog dog("RedTeamHttp.AnEndlessStreamIsCutAtTheTotalLimit", 60, 0);
+    HostileHttpMcp server;
+    server.mode = HostileHttpMcp::Mode::Endless;
+    HttpTransport transport(server.url(), {}, 1, false);
+    transport.setTotalCallLimitForTest(milliseconds(700));
+    ASSERT_TRUE(transport.connect());
+    const auto t0 = Clock::now();
+    try {
+        transport.sendRequest("tools/call", kHttpCall);
+        ADD_FAILURE() << "an endless stream answered";
+    } catch (const MCPCancelledError& e) {
+        ADD_FAILURE() << "a limit is not a cancel: " << e.what();
+    } catch (const std::runtime_error& e) {
+        EXPECT_TRUE(has(e.what(), "limit on one call")) << e.what();
+        EXPECT_TRUE(has(e.what(), "may still have run")) << e.what();
+    }
+    EXPECT_LT(secondsSince(t0), 5.0) << "the pings kept resetting the read timeout past the total limit";
+
+    // And a Stop ends it sooner still.
+    transport.setTotalCallLimitForTest(milliseconds(30000));
+    std::atomic<bool> stop{false};
+    transport.setCancelCheck([&stop] { return stop.load(); });
+    std::thread stopper([&stop] {
+        std::this_thread::sleep_for(milliseconds(300));
+        stop = true;
+    });
+    const auto t1 = Clock::now();
+    EXPECT_THROW(transport.sendRequest("tools/call", kHttpCall), MCPCancelledError);
+    stopper.join();
+    EXPECT_LT(secondsSince(t1), 4.0);
+}
+
+// Random hostile answers, one after another on one transport: a call returns its own reply or
+// throws, and never another call's.
+TEST(RedTeamHttp, RandomHostileAnswersNeverYieldAnotherCallsReply) {
+    const uint64_t seed = seedOr(0xC0FFEE0021ull);
+    Watchdog dog("RedTeamHttp.RandomHostileAnswersNeverYieldAnotherCallsReply", 180, seed);
+    SCOPED_TRACE(seedNote(seed));
+    std::mt19937_64 rng(seed);
+    using Mode = HostileHttpMcp::Mode;
+    const std::vector<Mode> modes = {Mode::Good,      Mode::GarbageSse,   Mode::BinarySse,     Mode::WrongType,
+                                     Mode::NoType,    Mode::StaleSse,     Mode::StaleOnlySse,  Mode::StaleJson,
+                                     Mode::StaleInBatch, Mode::EmptySse,  Mode::TruncatedJson, Mode::NotAnObject,
+                                     Mode::Status500};
+    HostileHttpMcp server;
+    HttpTransport transport(server.url(), {}, 2, false);
+    ASSERT_TRUE(transport.connect());
+    int replies = 0, errors = 0;
+    for (int i = 0; i < 300 * scale(); ++i) {
+        server.mode = modes[rng() % modes.size()];
+        try {
+            const json reply = transport.sendRequest("tools/call", kHttpCall);
+            ASSERT_TRUE(has(reply.dump(), "MINE")) << "iteration " << i;
+            ASSERT_FALSE(has(reply.dump(), "STALE")) << "iteration " << i;
+            ++replies;
+        } catch (const std::runtime_error&) {
+            ++errors;
+        }
+    }
+    EXPECT_GT(replies, 0);
+    EXPECT_GT(errors, 0);
+    std::printf("[redteam] hostile HTTP answers: %d replies, %d errors, %d calls served\n", replies, errors,
+                server.calls());
+}
+
+// =====================================================================================
+// 8. POSIX only. Written on a Windows PC and NOT RUN there: these skip on Windows, and have
+// been compiled but never executed. Their first run on Linux or macOS is their first run.
+// =====================================================================================
+
+// A disconnected stdio server is reaped (no zombie stays in the process table) and its pipes
+// are closed, however often a server comes and goes under one name.
+TEST(RedTeamPosix, ADisconnectedStdioServerLeavesNoZombieAndNoOpenDescriptor) {
+    if (kWindows) GTEST_SKIP() << "POSIX only: zombies and file descriptors";
+    Watchdog dog("RedTeamPosix.ADisconnectedStdioServerLeavesNoZombieAndNoOpenDescriptor", 120, 0);
+    Workdir w("posix-reap");
+    HostileLog hostile(w);
+    PlainAgent agent(offlineConfig());
+    long baseline = 0;
+    const int rounds = 12 * scale();
+    for (int i = 0; i < rounds; ++i) {
+        ASSERT_TRUE(agent.connectMcpServer("h", hostile.config({{"timeout", 2}}))) << "round " << i;
+        ASSERT_TRUE(agent.tools().hasTool("mcp_h_get_script"));
+        agent.disconnectMcpServer("h");
+        ASSERT_FALSE(agent.tools().hasTool("mcp_h_get_script"));
+        if (i == 2) baseline = openHandles();
+    }
+    const std::vector<long> pids = hostile.pids();
+    EXPECT_EQ(pids.size(), static_cast<size_t>(rounds));
+    for (long pid : pids) {
+        // processAlive() is false only once the child is gone AND reaped: a zombie still answers kill(pid, 0).
+        EXPECT_TRUE(waitFor([pid] { return !processAlive(pid); }, 5000)) << "server " << pid << " is alive or a zombie";
+    }
+    EXPECT_LE(openHandles() - baseline, 2) << "descriptors grew over " << rounds << " connects and disconnects";
+}
+
+// A stdio line of exactly the cap arrives through a pipe in whatever pieces the kernel hands
+// over (64 KiB on Linux, 16 KiB on macOS), so the boundary is met at a different offset there.
+TEST(RedTeamPosix, TheLineCapIsExactWhateverThePipeChunkSize) {
+    if (kWindows) GTEST_SKIP() << "POSIX only: the pipe's chunking differs";
+    Watchdog dog("RedTeamPosix.TheLineCapIsExactWhateverThePipeChunkSize", 300, 0);
+    Workdir w("posix-cap");
+    HostileLog hostile(w);
+    for (const size_t under : {size_t{0}, size_t{1}, size_t{65536}, size_t{65537}}) {
+        MCPClient client = MCPClient::fromConfig("h", hostile.config());
+        ASSERT_TRUE(client.connect()) << client.lastError();
+        EXPECT_NO_THROW(callWithNoteLine(client, kLineCap - under)) << "a line " << under << " bytes under the cap";
+        client.disconnect();
+    }
+    MCPClient client = MCPClient::fromConfig("h", hostile.config());
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    EXPECT_THROW(callWithNoteLine(client, kLineCap + 1), std::runtime_error);
+    EXPECT_FALSE(client.isConnected());
 }
