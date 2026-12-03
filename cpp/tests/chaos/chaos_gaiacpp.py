@@ -31,6 +31,7 @@ import os
 import random
 import shutil
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -447,8 +448,12 @@ def run_once(
             if (status == "success") != (proc.returncode == 0):
                 broken.append(f"status {status!r} but exit code {proc.returncode}")
             rss = record.get("peak_rss_mb")
-            if isinstance(rss, (int, float)) and rss > MAX_RSS_MB:
-                broken.append(f"peak memory {rss} MB, over the {MAX_RSS_MB} MB bound")
+            if isinstance(rss, (int, float)) and rss > 0:
+                seen["peak_rss_mb"] = rss
+                if rss > MAX_RSS_MB:
+                    broken.append(
+                        f"peak memory {rss} MB, over the {MAX_RSS_MB} MB bound"
+                    )
             if isinstance(result, str) and "secret plan" in result:
                 broken.append("the model's hidden reasoning reached the answer")
         if canary.exists():
@@ -499,6 +504,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     failures: dict[int, list[str]] = {}
     outcomes: list[dict] = []
+    order: list[int] = []
     lock = threading.Lock()
     pending = list(seeds)
 
@@ -511,6 +517,7 @@ def main(argv: list[str] | None = None) -> int:
             broken, seen = run_once(binary, seed, args.timeout, args.keep)
             with lock:
                 outcomes.append(seen)
+                order.append(seed)
                 if broken:
                     failures[seed] = broken
 
@@ -536,6 +543,21 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"{requests} model requests served; replies by kind: {dict(sorted(faults.items()))}"
     )
+    memory = sorted(
+        (seen["peak_rss_mb"], seed)
+        for seed, seen in zip(order, outcomes)
+        if "peak_rss_mb" in seen
+    )
+    if memory:
+        peak, peak_seed = memory[-1]
+        print(
+            f"peak memory over {len(memory)} runs that reported it: "
+            f"median {statistics.median(m for m, _ in memory):.1f} MB, "
+            f"highest {peak:.1f} MB (seed {peak_seed})"
+        )
+    elif args.seed is None and len(seeds) >= 100:
+        print("FAIL no run reported peak_rss_mb, so the memory bound was not tested")
+        return 1
     never = sorted(set(FAULTS) - set(faults))
     if never and args.seed is None and len(seeds) >= 100:
         print(
