@@ -13,14 +13,14 @@ export const REPO_URL = 'https://github.com/amd/gaia';
 // setup.py and the docs landing page carry a shorter form of it.
 export const SUMMARY =
   "GAIA is AMD's open-source (MIT) agent framework and harness, with Python and C++ SDKs, " +
-  'for building, running and embedding AI agents. It runs models locally by default on ' +
+  'for building, running and embedding local AI agents. It runs models on your own PC by default, on ' +
   'Windows, macOS (Apple Silicon) and Linux, is tuned for AMD Ryzen AI PCs, and can use ' +
   'cloud models when you opt in.';
 
 // The hero's second line. It names no other AI tool: a mention of one reads as
 // something the app needs.
 export const LEDE =
-  'GAIA is a free, open-source AI agent that runs on your own PC. It works with your files, ' +
+  'GAIA is a free, open-source local AI agent: it runs on your own PC. It works with your files, ' +
   'your documents and the web, and what you give it stays on your machine by default. ' +
   'No account and no other AI tool needed.';
 
