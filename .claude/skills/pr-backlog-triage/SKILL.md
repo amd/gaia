@@ -197,8 +197,8 @@ Keep the backlog moving:
 
 ## Per-PR subagent dispatch
 
-One `Agent` call per PR, or per small batch of related PRs. Run at most 3 at once
-(see "Infra realities"). Each subagent's prompt should carry:
+One `Agent` call per PR, or per small batch of related PRs, `isolation: "worktree"`.
+Run at most 3 at once (see "Infra realities"). Each subagent's prompt should carry:
 
 1. **The PR number, title, and author** — enough that the agent doesn't have to
    guess what it's for from the diff alone.
@@ -220,10 +220,11 @@ One `Agent` call per PR, or per small batch of related PRs. Run at most 3 at onc
      an issue if nothing already tracks it (see "What a subagent should still do"
      below).
 4. **Fork vs. same-repo handling.** Check `headRepositoryOwner`/`headRepository`
-   before assuming push access. Same-repo branches: push fixes directly. Fork
-   branches: push to the fork remote (`git push <fork-owner>-fork HEAD:branch`),
-   never to `amd/gaia` directly, and never force. A push that ends up on the wrong
-   remote (easy to do when a worktree still has `origin` pointed at the main repo)
+   before assuming push access. Same-repo branches: push fixes directly. A
+   maintainer's fork: push to the fork remote (`git push <fork-owner>-fork HEAD:branch`),
+   never to `amd/gaia` directly, and never force. An outside contributor's fork: no code
+   pushes (see "Community PRs"); merging `main` in is the only push. A push that ends up
+   on the wrong remote (easy to do when a worktree still has `origin` pointed at the main repo)
    needs to be deleted and redone, not left stray.
 5. **The eval-gating rule.** If the diff touches a system prompt, tool docstring,
    tool-call schema, tool-registration/availability logic, retry/recovery prompts,
