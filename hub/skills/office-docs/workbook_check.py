@@ -38,7 +38,18 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from pathlib import Path
-from typing import IO, Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import (
+    IO,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from gaia.logger import get_logger
 from gaia.skills.context import (
@@ -128,12 +139,33 @@ RECALC_TIMEOUT_S = 180
 # Calc's "Recalculation on file load" for Excel 2007+ and ODF files defaults to
 # never, which keeps the values the last program cached instead of computing
 # them. 0 is "always recalculate"; seeded into the private profile per run.
+# Links never update (Update/Link 1) and macros never run: a check reads the
+# workbook, it does not let the workbook reach out.
 _ALWAYS_RECALC_PROFILE = """<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 <item oor:path="/org.openoffice.Office.Calc/Formula/Load"><prop oor:name="OOXMLRecalcMode" oor:op="fuse"><value>0</value></prop></item>
 <item oor:path="/org.openoffice.Office.Calc/Formula/Load"><prop oor:name="ODFRecalcMode" oor:op="fuse"><value>0</value></prop></item>
+<item oor:path="/org.openoffice.Office.Calc/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>1</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
 </oor:items>
 """
+
+#: Workbook parts that pull data from another file, a database or the web.
+_OUTSIDE_PARTS = re.compile(
+    r"^xl/(?:externalLinks/|connections\.xml$|queryTables/)", re.IGNORECASE
+)
+#: Formula text that fetches a URL or reads another workbook or file.
+_OUTSIDE_FORMULA = re.compile(
+    r"\bWEBSERVICE\s*\(|(?<![\w\]])\[\d+\]|\bfile:", re.IGNORECASE
+)
+#: A DDE link (``app|topic!item``): a ``|`` outside text and sheet names.
+_DDE = re.compile(r"\|")
+#: What a recalculation is skipped for, when the workbook reaches outside itself.
+OUTSIDE_DATA = (
+    "the workbook reads data from outside itself ({what}), which a check never "
+    "fetches"
+)
 
 _ARITHMETIC = frozenset({"+", "-", "*", "/", "^"})
 _CELL = re.compile(r"^([A-Z]{1,3})(\d{1,7})$")
@@ -915,6 +947,33 @@ def recalculate(path: Path) -> Path:
     return result
 
 
+def _outside_parts(stream: IO[bytes]) -> List[str]:
+    """The names of the workbook's parts that link to data outside it."""
+    try:
+        with zipfile.ZipFile(stream) as archive:
+            return [n for n in archive.namelist() if _OUTSIDE_PARTS.match(n)]
+    except zipfile.BadZipFile as e:
+        raise NotAWorkbook(str(e)) from e
+    finally:
+        stream.seek(0)
+
+
+def _reaches_outside(
+    parts: Sequence[str], formulas: Mapping[str, Mapping[Tuple[int, int], str]]
+) -> str:
+    """What in the workbook reads data from outside it, or ``""``."""
+    if parts:
+        return f"it holds {parts[0]}"
+    for sheet, cells in formulas.items():
+        for (row, col), formula in cells.items():
+            code = re.sub(r'"(?:[^"]|"")*"', '""', formula)
+            if _OUTSIDE_FORMULA.search(code) or _DDE.search(
+                re.sub(r"'(?:[^']|'')*'", "''", code)
+            ):
+                return f"{cell_label(sheet, row, col)} is {formula}"
+    return ""
+
+
 def _refuse_if_too_large(path: Path, stream: IO[bytes]) -> None:
     """Raise unless the workbook is small enough to load and check in time.
 
@@ -1143,6 +1202,7 @@ def check_workbook(
     """
     with opener(path) as stream:
         _refuse_if_too_large(path, stream)
+        outside_parts = _outside_parts(stream)
         wb = _load(stream)
         try:
             sheets = _Sheets(wb)
@@ -1188,7 +1248,11 @@ def check_workbook(
 
     computed: Optional[Dict[str, Dict[Tuple[int, int], Any]]] = None
     reason = not_recalculated
-    if formula_count and recalculator is not None:
+    outside = _reaches_outside(outside_parts, sheets.formulas)
+    if formula_count and recalculator is not None and outside:
+        reason = OUTSIDE_DATA.format(what=outside)
+        result["recalc_skipped"] = f"Not recalculated: {reason}."
+    elif formula_count and recalculator is not None:
         try:
             computed = _computed_values(recalculator(path))
             result["recalculated"] = True
