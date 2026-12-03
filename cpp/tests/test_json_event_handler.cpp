@@ -1222,13 +1222,257 @@ TEST(JsonEventLifetime, AttachKeepsTheEmbeddersEarlierCancelCheck) {
     std::ostream out(&sink);
     JsonEventOutputHandler h(stdioOptions(out));
     h.attach(agent);
-    ASSERT_TRUE(agent.cancelCheck());
-    EXPECT_FALSE(agent.cancelCheck()());
+    EXPECT_FALSE(agent.isCancelled());
     embedderStop = true;
-    EXPECT_TRUE(agent.cancelCheck()()) << "attach() must not drop a check set before it";
+    EXPECT_TRUE(agent.isCancelled()) << "attach() must not drop a check set before it";
     embedderStop = false;
     h.cancelConfirmations();
-    EXPECT_TRUE(agent.cancelCheck()()) << "the handler's own stop still works";
+    EXPECT_TRUE(agent.isCancelled()) << "the handler's own stop still works";
+}
+
+TEST(JsonEventLifetime, ACancelCheckSetAfterAttachLeavesTheHandlersStopWorking) {
+    bench::MockLlmServer mock;
+    GatedAgent agent(mockConfig(mock));
+    agent.initForTest();
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.attach(agent);
+    std::atomic<bool> embedderStop{false};
+    agent.setCancelCheck([&embedderStop] { return embedderStop.load(); });
+    agent.setCancelCheck([&embedderStop] { return embedderStop.load(); });  // replacing it again changes nothing
+    EXPECT_FALSE(agent.isCancelled());
+    embedderStop = true;
+    EXPECT_TRUE(agent.isCancelled());
+    embedderStop = false;
+    agent.setCancelCheck({});
+    EXPECT_FALSE(agent.isCancelled());
+    h.cancelConfirmations();
+    EXPECT_TRUE(agent.isCancelled()) << "setCancelCheck() after attach() dropped the handler's stop";
+}
+
+TEST(JsonEventLifetime, AReplacedHandlerNoLongerStopsTheAgent) {
+    bench::MockLlmServer mock;
+    GatedAgent agent(mockConfig(mock));
+    agent.initForTest();
+    LineSink sink;
+    std::ostream out(&sink);
+    {
+        JsonEventOutputHandler old(stdioOptions(out));
+        old.attach(agent);
+        old.cancelConfirmations();
+        EXPECT_TRUE(agent.isCancelled());
+    }
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.attach(agent);  // the old handler's callback, and with it its state, is gone
+    EXPECT_FALSE(agent.isCancelled()) << "a destroyed handler's stop outlived it";
+    h.cancelConfirmations();
+    EXPECT_TRUE(agent.isCancelled());
+}
+
+TEST(JsonEventLifetime, ManyAddedCancelChecksAllCount) {
+    bench::MockLlmServer mock;
+    GatedAgent agent(mockConfig(mock));
+    agent.initForTest();
+    std::vector<std::unique_ptr<std::atomic<bool>>> stops;
+    for (int i = 0; i < 500; ++i) {
+        stops.push_back(std::make_unique<std::atomic<bool>>(false));
+        std::atomic<bool>* stop = stops.back().get();
+        agent.addCancelCheck([stop] { return stop->load(); });
+        if (i % 7 == 0) agent.setCancelCheck([] { return false; });
+    }
+    EXPECT_FALSE(agent.isCancelled());
+    for (auto& stop : stops) {
+        *stop = true;
+        ASSERT_TRUE(agent.isCancelled());
+        *stop = false;
+    }
+    EXPECT_FALSE(agent.isCancelled());
+}
+
+// ---- the embedder's policy around a card, and its own sink ----
+
+TEST(JsonEventPolicy, ThePolicySettlesACallWithNoCardOrAsks) {
+    std::atomic<int> seen{0};
+    std::string mode = "allow";
+    JsonEventOptions options;
+    options.confirmPolicy = [&](const std::string& tool, const json& args,
+                                const std::function<ToolConfirmResult()>& ask) {
+        ++seen;
+        EXPECT_EQ(tool, "write");
+        EXPECT_EQ(args.value("path", ""), "a.txt");
+        if (mode == "allow") return ToolConfirmResult::ALLOW_ONCE;
+        if (mode == "refuse") return ToolConfirmResult::UNATTENDED;
+        return ask();
+    };
+    GatedRun run(options);
+    run.mock.pushResponse(toolCall("write", {{"path", "a.txt"}}));
+    run.mock.pushResponse(answerReply("Saved."));
+    run.start();
+    run.join();
+    EXPECT_EQ(run.agent.ran.load(), 1) << "the policy allowed it";
+    EXPECT_EQ(run.sink.count("needs_confirmation"), 0u) << "a call the policy settles raises no card";
+    std::string why;
+    EXPECT_FALSE(run.handler->answerConfirmation("", "deny", &why)) << "the settled approval was left open";
+
+    mode = "refuse";
+    run.mock.pushResponse(toolCall("write", {{"path", "a.txt"}}));
+    run.mock.pushResponse(answerReply("Not saved."));
+    run.start();
+    run.join();
+    EXPECT_EQ(run.agent.ran.load(), 1);
+    EXPECT_EQ(run.sink.count("needs_confirmation"), 0u);
+
+    mode = "ask";
+    run.mock.pushResponse(toolCall("write", {{"path", "a.txt"}}));
+    run.mock.pushResponse(answerReply("Saved."));
+    run.start();
+    const json card = run.sink.waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object());
+    EXPECT_TRUE(run.handler->answerConfirmation(card["confirm_id"], "allow"));
+    run.join();
+    EXPECT_EQ(run.agent.ran.load(), 2);
+    EXPECT_EQ(seen.load(), 3);
+}
+
+TEST(JsonEventPolicy, AnEmbeddersOwnPromptGoesThroughThePolicyToo) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOptions options = stdioOptions(out);
+    options.confirmPolicy = [](const std::string& tool, const json&, const std::function<ToolConfirmResult()>& ask) {
+        return tool == "allow_path_access" ? ToolConfirmResult::DENY : ask();
+    };
+    JsonEventOutputHandler h(options);
+    EXPECT_EQ(h.requestConfirmation("allow_path_access", {{"path", "C:/x"}}), ToolConfirmResult::DENY);
+    EXPECT_EQ(sink.count("needs_confirmation"), 0u);
+}
+
+// A refusal sent once the policy has started must reach the card the policy then raises:
+// that is what lets an embedder close a session without a card left waiting.
+TEST(JsonEventPolicy, ARefusalSentWhileThePolicyDecidesIsNotLost) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOptions options = stdioOptions(out);
+    options.confirmTimeout = std::chrono::minutes(10);
+    JsonEventOutputHandler* handler = nullptr;
+    options.confirmPolicy = [&handler](const std::string&, const json&,
+                                       const std::function<ToolConfirmResult()>& ask) {
+        EXPECT_TRUE(handler->answerConfirmation("", "timeout"));
+        return ask();
+    };
+    JsonEventOutputHandler h(options);
+    handler = &h;
+    for (int i = 0; i < 300; ++i) {
+        ASSERT_EQ(h.requestConfirmation("write", {{"path", "p"}}), ToolConfirmResult::UNATTENDED);
+    }
+}
+
+TEST(JsonEventPolicy, AThrowingPolicyLeavesNoApprovalOpen) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOptions options = stdioOptions(out);
+    options.confirmPolicy = [](const std::string&, const json&, const std::function<ToolConfirmResult()>&)
+        -> ToolConfirmResult { throw std::runtime_error("policy failed"); };
+    JsonEventOutputHandler h(options);
+    for (int i = 0; i < 100; ++i) EXPECT_THROW(h.requestConfirmation("write", json::object()), std::runtime_error);
+    std::string why;
+    EXPECT_FALSE(h.answerConfirmation("", "deny", &why));
+    EXPECT_NE(why.find("nothing is waiting"), std::string::npos) << why;
+}
+
+// Many threads ask while another flips the policy and refuses: every call ends, none hangs.
+TEST(JsonEventPolicy, StressPolicyAndRefusalsFromManyThreads) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOptions options = stdioOptions(out);
+    options.confirmTimeout = std::chrono::minutes(10);
+    std::atomic<bool> closed{false};
+    std::atomic<int> asked{0};
+    options.confirmPolicy = [&](const std::string&, const json&, const std::function<ToolConfirmResult()>& ask) {
+        if (closed) return ToolConfirmResult::UNATTENDED;
+        ++asked;
+        return ask();
+    };
+    JsonEventOutputHandler h(options);
+    std::atomic<bool> done{false};
+    std::thread closer([&] {
+        while (!done) {
+            closed = true;  // the flag first, then the refusal: the order an embedder must use
+            h.answerConfirmation("", "timeout");
+            std::this_thread::yield();
+            closed = false;
+            std::this_thread::yield();
+        }
+        closed = true;
+        h.answerConfirmation("", "timeout");
+    });
+    std::vector<std::thread> askers;
+    std::atomic<int> answered{0};
+    for (int t = 0; t < 6; ++t) {
+        askers.emplace_back([&] {
+            for (int k = 0; k < 300; ++k) {
+                EXPECT_EQ(h.requestConfirmation("write", {{"path", "p"}}), ToolConfirmResult::UNATTENDED);
+                ++answered;
+            }
+        });
+    }
+    // A card raised just after the closer's last refusal would wait: keep refusing until all are in.
+    std::thread sweeper([&] {
+        while (answered < 6 * 300) {
+            h.answerConfirmation("", "timeout");
+            std::this_thread::yield();
+        }
+    });
+    for (auto& a : askers) a.join();
+    done = true;
+    closer.join();
+    sweeper.join();
+    EXPECT_EQ(answered.load(), 6 * 300);
+    EXPECT_EQ(sink.count("needs_confirmation"), static_cast<size_t>(asked.load()));
+}
+
+TEST(JsonEventPolicy, TheSinkTakesEveryEventInPlaceOfTheStream) {
+    LineSink unused;
+    std::ostream out(&unused);
+    std::vector<json> got;
+    JsonEventOptions options = stdioOptions(out);
+    options.sink = [&got](const json& event) { got.push_back(event); };
+    {
+        JsonEventOutputHandler h(options);
+        h.printProcessingStart("q", 5, "m");
+        h.printStreamToken("Hi");
+        h.printStreamEnd();
+        h.emitRunResult({{"status", "success"}, {"result", "Hi"}});
+    }
+    ASSERT_EQ(got.size(), 3u) << json(got).dump();
+    EXPECT_EQ(got[0]["type"], "status");
+    EXPECT_EQ(got[1], json({{"type", "token"}, {"delta", "Hi"}}));
+    EXPECT_EQ(got[2], json({{"type", "final"}, {"answer", "Hi"}}));
+    EXPECT_TRUE(unused.lines().empty()) << "the stream was written beside the sink";
+}
+
+// gaiacpp --stdio ends a stopped turn with an empty final and nothing more of the answer.
+TEST(JsonEventStdio, AStoppedRunDropsAnswerTextNotSentYet) {
+    // Whether the second token is still held depends on the 30 ms batch clock, so try until it is.
+    for (int attempt = 0; attempt < 200; ++attempt) {
+        LineSink sink;
+        std::ostream out(&sink);
+        JsonEventOutputHandler h(stdioOptions(out));
+        h.printProcessingStart("q", 5, "m");
+        h.printStreamToken("first ");
+        h.printStreamToken("held back");
+        if (sink.count("token") != 1) continue;
+        h.emitRunResult({{"status", "cancelled"}, {"result", ""}});
+        const auto ev = sink.events();
+        ASSERT_EQ(ev.size(), 3u) << json(sink.lines()).dump();
+        EXPECT_EQ(ev[1], json({{"type", "token"}, {"delta", "first "}}));
+        EXPECT_EQ(ev[2], json({{"type", "final"}, {"answer", ""}}));
+        h.printProcessingStart("q", 5, "m");
+        h.emitRunResult({{"status", "success"}, {"result", "ok"}});
+        EXPECT_EQ(sink.count("token"), 1u) << "the dropped text came back in the next run";
+        return;
+    }
+    FAIL() << "the second token was never held back";
 }
 
 TEST(JsonEventLifetime, CancelRacingTheAgentsDestructionIsSafe) {

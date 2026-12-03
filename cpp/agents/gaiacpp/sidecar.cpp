@@ -356,9 +356,6 @@ std::string toolCategory(const ToolInfo& t) {
     return it == known.end() ? "agent" : it->second;
 }
 
-// The Agent UI's own name for the folder card, as the Python agent raises it.
-constexpr const char* kPathAccessPrompt = "allow_path_access";
-
 bool sameOrInside(const std::string& path, const std::string& folder) {
     if (path.rfind(folder, 0) != 0) return false;
     return path.size() == folder.size() || path[folder.size()] == '/' || path[folder.size()] == '\\';

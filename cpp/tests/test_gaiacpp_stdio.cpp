@@ -1188,6 +1188,64 @@ TEST_F(GaiacppStdio, ADecisionForAnotherApprovalIsDropped) {
     EXPECT_EQ(count("needs_confirmation"), 1u);
 }
 
+// A host that answers one card twice: the first answer is the one that counts.
+TEST_F(GaiacppStdio, TheFirstAnswerToACardStands) {
+    const fs::path first = work_ / "first.txt", second = work_ / "second.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", first.string()}, {"content", "hi"}}));
+    mock_.pushResponse(answer("Written."));
+    mock_.pushResponse(toolCall("file_write", {{"path", second.string()}, {"content", "hi"}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write the first");
+    json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    decide("allow", prompt["confirm_id"]);
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_TRUE(fs::exists(first)) << "a later deny replaced the allow";
+
+    ask("write the second");
+    prompt = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(prompt.is_object());
+    decide("deny", prompt["confirm_id"]);
+    decide("allow", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_FALSE(fs::exists(second)) << "a later allow replaced the deny";
+}
+
+TEST_F(GaiacppStdio, StdinClosingWhileACardIsOpenRefusesItAndTheTurnStillEnds) {
+    const fs::path out = work_ / "out.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));
+    mock_.pushResponse(answer("Not written."));
+    Start s;
+    s.hostAlive = [] { return true; };
+    start(s);
+    ask("write it");
+    ASSERT_TRUE(waitFor("needs_confirmation").is_object());
+    inBuf_.close();
+    ASSERT_TRUE(waitTerminal(1).is_object()) << "the card waited on a host that can't answer";
+    EXPECT_FALSE(fs::exists(out));
+    EXPECT_TRUE(logBuf_.contains("the host left before answering"));
+}
+
+// Cancel after cancel with a card open each time: every turn ends, and none inherits the last one's stop.
+TEST_F(GaiacppStdio, StressCancelWithACardOpenTurnAfterTurn) {
+    const fs::path out = work_ / "out.txt";
+    start();
+    const size_t turns = 40;
+    for (size_t n = 1; n <= turns; ++n) {
+        mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));
+        ask("write it");
+        ASSERT_TRUE(waitFor("needs_confirmation", n).is_object()) << "turn " << n << " raised no card";
+        control({{"gaia_control", "cancel"}});
+        const json terminal = waitTerminal(n);
+        ASSERT_TRUE(terminal.is_object()) << "turn " << n << " never ended";
+        EXPECT_EQ(terminal["answer"], "");
+    }
+    EXPECT_FALSE(fs::exists(out));
+    EXPECT_EQ(mock_.requestCount(), static_cast<int>(turns));
+}
+
 TEST_F(GaiacppStdio, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
     const fs::path source = work_ / "src" / "a.py", sibling = work_ / "src" / "b.py",
                    above = work_ / "c.py", hook = work_ / ".git" / "hooks" / "pre-commit";

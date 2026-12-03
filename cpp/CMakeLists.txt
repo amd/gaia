@@ -277,6 +277,7 @@ add_library(gaia_core
     src/vector_index.cpp
     src/repl.cpp
     src/json_event_handler.cpp
+    src/approval_text.cpp
     src/chunking.cpp
     src/skill.cpp
     src/skill_yaml.cpp

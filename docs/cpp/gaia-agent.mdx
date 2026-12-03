@@ -413,7 +413,7 @@ printf '%s\n' '{"gaia_query": "What is in this folder?"}' | gaiacpp --stdio -m Q
 
 | Control | Fields | Effect |
 |---|---|---|
-| `tool_decision` | `decision` (`allow`, `deny`, `always`, `timeout`), `confirm_id` | Answers the open approval. An answer for another `confirm_id`, or with nothing waiting, is dropped and the tool does not run. Without a `confirm_id`, `deny` and `timeout` answer the open approval, and `allow` and `always` are dropped |
+| `tool_decision` | `decision` (`allow`, `deny`, `always`, `timeout`), `confirm_id` | Answers the open approval; the first answer to a card stands, and a second one is dropped. An answer for another `confirm_id`, or with nothing waiting, is dropped and the tool does not run. Without a `confirm_id`, `deny` and `timeout` answer the open approval, and `allow` and `always` are dropped |
 | `full_access` | `enabled` | Approval prompts off or on, from the next tool call |
 | `accept_edits` | `enabled` | File edits inside the working directory run without asking |
 | `cancel` | | Stops the running turn, which still ends with its one terminal event. A shell command in flight is ended with everything it started, and a streamed reply stops at its next chunk. A query that was read but hasn't started ends at once with an empty `final`. `/model` and the sentinel queries run to completion once started. The process and the conversation stay |

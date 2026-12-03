@@ -10,7 +10,6 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
-#include <random>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -36,34 +35,13 @@ namespace gaia {
 namespace {
 
 using wire::dumps;
-using wire::randomHex;
 
 const char* const kQueryKey = "gaia_query";
 const char* const kControlKey = "gaia_control";
 const std::string kClearQuery("\0gaia:clear_conversation\0", 25);
 const std::string kMemoryDumpQuery("\0gaia:memory_dump\0", 18);
 const std::string kWarmUpQuery("\0gaia:warm_up\0", 14);
-const char* const kLlmFailure = "Unable to complete task due to LLM error: ";
-// The TUI answers within its own 10 minutes; this only fires when nobody can.
-constexpr auto kOrphanedConfirmTimeout = std::chrono::minutes(15);
 constexpr int kStatusProbeSeconds = 3;
-constexpr auto kTokenBatch = std::chrono::milliseconds(30);
-constexpr size_t kMaxEventData = 20000;
-
-std::string clip(const std::string& s, size_t n) {
-    if (s.size() <= n) return s;
-    size_t cut = n;
-    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
-    return s.substr(0, cut) + "…";
-}
-
-std::string argOf(const json& args, const char* key) {
-    if (args.is_object() && args.contains(key) && args[key].is_string()) return args[key].get<std::string>();
-    return "";
-}
-
-// The terminal UI's own name for the folder prompt, as the Python agent raises it.
-constexpr const char* kPathAccessPrompt = "allow_path_access";
 
 // The field as a string, "" when absent; a value of another type is a malformed message.
 std::string controlString(const json& message, const char* key) {
@@ -106,125 +84,20 @@ bool tooBroad(const fs::path& root) {
     return !home.empty() && pathKey(real) == pathKey(fs::u8path(home));
 }
 
-// Agent activity -> canonical events. Tool args and results arrive through
-// prettyPrintJson with their titles, the way the agent loop reports them.
-class CanonicalEmitter : public OutputHandler {
+// The library's stdio events, plus the step lines --dev adds.
+class StdioEvents : public JsonEventOutputHandler {
 public:
-    explicit CanonicalEmitter(StdioServer& server) : server_(server) {}
+    StdioEvents(JsonEventOptions options, bool dev) : JsonEventOutputHandler(std::move(options)), dev_(dev) {}
 
-    void printProcessingStart(const std::string&, int, const std::string&) override {
-        resetStream();
-        status("Thinking");
-    }
     void printStepHeader(int step, int limit) override {
-        if (server_.dev()) status("Step " + std::to_string(step) + " of " + std::to_string(limit));
+        if (dev_) printInfo("Step " + std::to_string(step) + " of " + std::to_string(limit));
     }
     void printStateInfo(const std::string& m) override {
-        if (server_.dev()) status(m);
-    }
-    void printThought(const std::string&) override {}
-    void printGoal(const std::string&) override {}
-    void printPlan(const json&, int) override {}
-    void printToolUsage(const std::string& toolName) override {
-        flushTokens();
-        tool_ = toolName;
-    }
-    void printToolComplete() override {}
-    void prettyPrintJson(const json& data, const std::string& title) override {
-        if (title == "Tool Args") {
-            json event = {{"type", "tool_call"}, {"tool", tool_}, {"args", data.is_object() ? data : json::object()}};
-            const std::string narration = toolNarration(tool_, data);
-            if (!narration.empty()) event["narration"] = narration;
-            server_.write(event);
-        } else if (title == "Tool Result") {
-            json shown = data;
-            const std::string dumped = dumps(data);
-            if (dumped.size() > kMaxEventData) shown = {{"truncated", true}, {"text", clip(dumped, kMaxEventData)}};
-            server_.write({{"type", "tool_result"}, {"tool", tool_}, {"data", shown}, {"preview", toolResultPreview(tool_, data)}});
-        }
-    }
-    void printError(const std::string& m) override { status(m); }
-    void printWarning(const std::string& m) override { status(m); }
-    void printInfo(const std::string& m) override { status(m); }
-    void printToolProgress(const std::string& phase, const std::string& m) override {
-        server_.write({{"type", "status"}, {"message", m}, {"phase", phase}});
-    }
-    void printReasoningProgress(size_t words) override {
-        server_.write({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
-                       {"message", "Reasoning - " + std::to_string(words) + " words so far"}});
-    }
-    void startProgress(const std::string&) override {}
-    void stopProgress() override {}
-    void printFinalAnswer(const std::string&, const UsageStats&) override {}
-    void printCompletion(int, int) override {}
-    void printStreamEnd() override {
-        if (!inThink_) pending_ += held_;
-        flushTokens();
-        resetStream();
-    }
-    void printAnswerRetracted(const std::string&) override {
-        resetStream();
-        server_.write({{"type", "status"},
-                       {"phase", "answer_check"},
-                       {"message", "Checking the answer"},
-                       {"retracts_answer", true}});
-    }
-    void printStreamToken(const std::string& token) override {
-        // Reasoning stays out of the answer. A tag may be split across tokens,
-        // so a possible tag prefix is held back.
-        std::string text = held_ + token;
-        held_.clear();
-        std::string visible;
-        size_t i = 0;
-        while (i < text.size()) {
-            const std::string marker = inThink_ ? "</think>" : "<think>";
-            const size_t at = text.find(marker, i);
-            if (at == std::string::npos) {
-                size_t keep = 0;
-                for (size_t k = std::min(marker.size() - 1, text.size() - i); k > 0; --k) {
-                    if (text.compare(text.size() - k, k, marker, 0, k) == 0) {
-                        keep = k;
-                        break;
-                    }
-                }
-                if (!inThink_) visible += text.substr(i, text.size() - i - keep);
-                held_ = text.substr(text.size() - keep);
-                break;
-            }
-            if (!inThink_) visible += text.substr(i, at - i);
-            inThink_ = !inThink_;
-            i = at + marker.size();
-        }
-        // A fast model writes hundreds of tokens a second. One event each fills
-        // the pipe faster than a UI draws them, and a cancel then waits behind
-        // that backlog, so tokens are sent in small batches.
-        pending_ += visible;
-        if (std::chrono::steady_clock::now() - lastTokens_ >= kTokenBatch) flushTokens();
+        if (dev_) printInfo(m);
     }
 
 private:
-    void status(const std::string& message) {
-        flushTokens();
-        if (!message.empty()) server_.write({{"type", "status"}, {"message", message}});
-    }
-    void flushTokens() {
-        if (pending_.empty()) return;
-        server_.write({{"type", "token"}, {"delta", pending_}});
-        pending_.clear();
-        lastTokens_ = std::chrono::steady_clock::now();
-    }
-    void resetStream() {
-        inThink_ = false;
-        held_.clear();
-        pending_.clear();
-    }
-
-    StdioServer& server_;
-    std::string tool_;
-    bool inThink_ = false;
-    std::string held_;
-    std::string pending_;
-    std::chrono::steady_clock::time_point lastTokens_{};
+    const bool dev_;
 };
 
 }  // namespace
@@ -404,10 +277,13 @@ void StdioServer::cancelInFlightLocked(const std::string& why) {
     if (!inFlight_) return;
     cancelled_ = true;
     agent_.requestCancel();
-    decisionCv_.notify_all();
+    refuseOpenApprovals();
     std::lock_guard<std::mutex> lock(logMutex_);
     log() << "[gaiacpp] stopping the running turn: " << why << std::endl;
 }
+
+// Nobody will answer: an open card ends as unanswered, which is not the user's no.
+void StdioServer::refuseOpenApprovals() { events_->answerConfirmation("", "timeout"); }
 
 void StdioServer::applyControl(const json& message) {
     const std::string verb = controlString(message, kControlKey);
@@ -444,10 +320,7 @@ void StdioServer::applyControl(const json& message) {
             id = controlString(message, "confirm_id");
         } catch (const std::invalid_argument&) {
             // An unreadable answer is not consent: the open approval is denied.
-            if (!pendingConfirmId_.empty()) {
-                decision_ = "deny";
-                decisionCv_.notify_all();
-            }
+            events_->answerConfirmation("", "deny");
             throw;
         }
         const auto& known = decisions();
@@ -455,17 +328,15 @@ void StdioServer::applyControl(const json& message) {
             note("unknown tool decision '" + decision + "', denying");
             decision = "deny";
         }
-        if (pendingConfirmId_.empty()) {
-            note("dropped a '" + decision + "' decision: nothing is waiting for one");
-        } else if (!id.empty() && id != pendingConfirmId_) {
-            note("dropped a '" + decision + "' decision for " + id + ": the open approval is " + pendingConfirmId_);
-        } else if (id.empty() && decision != "deny" && decision != "timeout") {
-            // A late yes for an approval that already closed must not approve the next one.
-            note("dropped a '" + decision + "' decision with no confirm_id: approving needs the id of " +
-                 pendingConfirmId_);
+        // A yes needs the card's id (a late one must not approve the next card), and the first answer stands.
+        std::string why;
+        if (events_->answerConfirmation(id, decision, &why)) {
+            answered_ = decision;
         } else {
-            decision_ = decision;
-            decisionCv_.notify_all();
+            const bool refusal = decision == "deny" || decision == "timeout";
+            note("dropped a '" + decision + "' decision" +
+                 (!id.empty() ? " for " + id : refusal ? "" : " with no confirm_id") + ": " +
+                 (openCards_ == 0 ? "nothing is waiting for one" : why.substr(why.rfind(": ") + 2)));
         }
     } else {
         note("ignored unknown control verb '" + verb + "'");
@@ -511,7 +382,7 @@ void StdioServer::pumpStdin() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         inputClosed_ = true;
-        decisionCv_.notify_all();
+        refuseOpenApprovals();
         queue_.push_back({Item::Stop, ""});
         queueCv_.notify_all();
     }
@@ -519,13 +390,6 @@ void StdioServer::pumpStdin() {
 }
 
 bool StdioServer::askForPath(const std::string& path) {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (runId_ != declinedRun_) {
-            declinedRun_ = runId_;
-            declinedPaths_.clear();
-        }
-    }
     // One prompt per place per turn: a no is not asked again for what is inside it.
     for (const auto& d : declinedPaths_) {
         if (path.rfind(d, 0) == 0 &&
@@ -537,77 +401,50 @@ bool StdioServer::askForPath(const std::string& path) {
     std::error_code ec;
     if (fs::is_directory(fs::u8path(path), ec)) args["kind"] = "folder";
     else if (fs::is_regular_file(fs::u8path(path), ec)) args["kind"] = "file";
-    const bool granted = confirm(kPathAccessPrompt, args) == ToolConfirmResult::ALLOW_ONCE;
+    const bool granted = events_->requestConfirmation(kPathAccessPrompt, args) == ToolConfirmResult::ALLOW_ONCE;
     if (!granted) declinedPaths_.insert(path);
     return granted;
 }
 
-ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args) {
+// gaiacpp's policy around a card: what runs unasked, and when nobody is left to ask.
+ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
+                                      const std::function<ToolConfirmResult()>& ask) {
     const bool pathAccess = tool == kPathAccessPrompt;
-    // "Always" is only offered where the grant is narrower than the tool: a
-    // write's grant covers the one folder it lands in, never every later write.
-    const ToolInfo* info = agent_.tools().findTool(tool);
-    const bool shell = isShellTool(tool);
-    // A line of several commands gets "always" only as the programs it names (`cmd:mkdir, cp`):
-    // the line as written would read as covering less than it does. `chained` is a line kept exact.
-    const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
-    const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
-                         judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-    const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
-    // Read off the lock: it looks at the files the command names.
-    const std::string unchecked = shell ? agent_.shellApprovalNote(argOf(args, "command")) : "";
-    const bool edit = tool == "file_write" || tool == "file_edit";
+    const bool edit = (tool == "file_write" || tool == "file_edit") && args.is_object() && args.contains("path") &&
+                      args["path"].is_string();
     // Judged off the lock: it reads the filesystem and PATH.
-    const bool acceptable = edit && editIsInside(argOf(args, "path"), options_.editRoots);
+    const bool acceptable = edit && editIsInside(args["path"].get<std::string>(), options_.editRoots);
     auto note = [this](const std::string& line) {
         std::lock_guard<std::mutex> logLock(logMutex_);
         log() << "[gaiacpp] " << line << std::endl;
     };
-    std::unique_lock<std::mutex> lock(mutex_);
-    // Full access here turns tool prompts off; it never opens another folder unasked.
-    if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool)) return ToolConfirmResult::ALLOW_ONCE;
-    if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
-    if (cancelled_ || inputClosed_ || hostGone_) {
-        note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
-        return ToolConfirmResult::UNATTENDED;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Full access here turns tool prompts off; it never opens another folder unasked.
+        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool)) return ToolConfirmResult::ALLOW_ONCE;
+        if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
+        if (cancelled_ || inputClosed_ || hostGone_) {
+            note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
+            return ToolConfirmResult::UNATTENDED;
+        }
+        ++openCards_;
+        answered_.clear();
     }
-    const std::string confirmId = randomHex(16);
-    const std::string summary = approvalSummary(tool, args, unchecked);
-    json event = {{"type", "needs_confirmation"},
-                  {"run_id", runId_},
-                  {"action", tool},
-                  {"summary", summary},
-                  {"confirm_id", confirmId}};
-    // The terminal UI labels the folder prompt by its action.
-    if (!pathAccess) event["risk"] = toolRisk(tool);
-    if (!key.empty()) event["always_scope"] = grantLabel(key);
-    pendingConfirmId_ = confirmId;
-    decision_.clear();
-    lock.unlock();
-    agent_.releaseNpu();
-    write(event);
-    lock.lock();
-    const bool answered = decisionCv_.wait_for(lock, kOrphanedConfirmTimeout, [this] {
-        return !decision_.empty() || cancelled_ || inputClosed_ || hostGone_;
-    });
-    const std::string decision = decision_;
-    pendingConfirmId_.clear();
-    decision_.clear();
-    if (decision == "allow") return ToolConfirmResult::ALLOW_ONCE;
-    if (decision == "always") {
-        if (!key.empty()) return ToolConfirmResult::ALWAYS_ALLOW;
-        if (!pathAccess) note("'always' was not offered for " + tool + ": allowed this one call");
-        return ToolConfirmResult::ALLOW_ONCE;
-    }
-    if (decision.empty()) {
+    // The library gives up the NPU for a tool's card; the folder prompt is this server's own.
+    if (pathAccess) agent_.releaseNpu();
+    const ToolConfirmResult result = ask();
+    std::lock_guard<std::mutex> lock(mutex_);
+    --openCards_;
+    if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always" && !pathAccess) {
+        note("'always' was not offered for " + tool + ": allowed this one call");
+    } else if (result == ToolConfirmResult::UNATTENDED) {
         note("denied " + tool + ": " +
-             (!answered ? "no answer to the approval request in 15 minutes"
-                        : cancelled_ ? "the turn was cancelled" : "the host left before answering"));
-    } else if (decision == "timeout") {
-        note("denied " + tool + ": the host's approval prompt timed out");
+             (answered_ == "timeout" ? "the host's approval prompt timed out"
+              : cancelled_ ? "the turn was cancelled"
+              : inputClosed_ || hostGone_ ? "the host left before answering"
+              : "no answer to the approval request in 15 minutes"));
     }
-    // Only an answered "deny" is the user's no.
-    return decision == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::UNATTENDED;
+    return result;
 }
 
 json StdioServer::switchableModels() {
@@ -741,36 +578,6 @@ json StdioServer::memoryDump() {
             {"contexts", contexts}, {"shown", items.size()}, {"total", total}, {"items", items}};
 }
 
-json StdioServer::runTurn(const std::string& query) {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        runId_ = "run-" + std::to_string(++turnCounter_);
-    }
-    const json result = agent_.processQuery(query);
-    const std::string answer = result.value("result", "");
-    const std::string status = result.value("status", "success");
-    if (status == "cancelled") return {{"type", "final"}, {"answer", ""}};
-    if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
-        return {{"type", "error"},
-                {"detail", "The model server at " + agent_.config().baseUrl + " did not answer: " +
-                               answer.substr(std::string(kLlmFailure).size())}};
-    }
-    json terminal = {{"type", "final"}, {"answer", answer}};
-    json usage = json::object();
-    if (result.value("steps_taken", 0) > 0) usage["steps"] = result["steps_taken"];
-    if (result.contains("usage") && result["usage"].is_object()) {
-        const json& u = result["usage"];
-        if (u.value("prompt_tokens", 0) > 0) {
-            usage["input_tokens"] = u["prompt_tokens"];
-            usage["cached_tokens"] = u.value("cached_tokens", 0);
-        }
-        if (u.value("completion_tokens", 0) > 0) usage["tokens"] = u["completion_tokens"];
-    }
-    if (result.value("tool_calls", 0) > 0) usage["tools_used"] = result["tool_calls"];
-    if (!usage.empty()) terminal["usage"] = usage;
-    return terminal;
-}
-
 // A fresh conversation starts with nothing pre-approved: the "always" answers went with the old one.
 void StdioServer::clearConversation() {
     agent_.clearHistory();
@@ -779,6 +586,7 @@ void StdioServer::clearConversation() {
 
 void StdioServer::runQuery(const std::string& query) {
     json terminal;
+    std::optional<json> turn;  // an agent turn's result: the library writes its terminal event
     try {
         if (cancelled_) {
             terminal = {{"type", "final"}, {"answer", ""}};
@@ -797,7 +605,8 @@ void StdioServer::runQuery(const std::string& query) {
                 const size_t at = trimmed.find_first_not_of(' ', 6);
                 terminal = runModelCommand(at == std::string::npos ? "" : trimmed.substr(at));
             } else {
-                terminal = runTurn(query);
+                declinedPaths_.clear();
+                turn = agent_.processQuery(query);
             }
         }
     } catch (const std::exception& e) {
@@ -812,17 +621,26 @@ void StdioServer::runQuery(const std::string& query) {
         inFlight_ = false;
         cancelled_ = false;
     }
-    write(terminal);
+    if (turn) events_->emitRunResult(*turn);
+    else write(terminal);
 }
 
 int StdioServer::run() {
     int code = 0;
     std::string failure;
     try {
-        agent_.setOutputHandler(std::make_unique<CanonicalEmitter>(*this));
+        // The events and the approval wait are the library's; this server adds gaiacpp's policy.
+        JsonEventOptions wire;
+        wire.schema = JsonEventSchema::Stdio;
+        wire.sink = [this](const json& event) { write(event); };
+        wire.shellNote = [this](const std::string& command) { return agent_.shellApprovalNote(command); };
+        wire.confirmPolicy = [this](const std::string& tool, const json& args,
+                                    const std::function<ToolConfirmResult()>& ask) { return decide(tool, args, ask); };
+        auto events = std::make_unique<StdioEvents>(std::move(wire), options_.dev);
+        events_ = events.get();
+        events_->attach(agent_);
+        agent_.setOutputHandler(std::move(events));
         agent_.setAllowedToolsStore(grants_);
-        agent_.setToolConfirmCallback(
-            [this](const std::string& tool, const json& args) { return confirm(tool, args); });
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
         // A cancel that lands before the agent resets its own flag still holds.
         agent_.setCancelCheck([this] { return cancelled_.load(); });
