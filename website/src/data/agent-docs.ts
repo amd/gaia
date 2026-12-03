@@ -187,7 +187,7 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 - Licence: MIT. Source: ${REPO_URL}
 - Current stable release: ${release.tag} (${REPO_URL}/releases/tag/${release.tag})
 - Good for: an agent that runs on the person's own PC with their data kept there, used as an app or embedded in another app. Not for: phones, browser tabs, or a hosted multi-user service.
-- What the agent may do: it reads only the folders the person allows, and asks before it writes or edits a file or runs a command or code, unless the person turns that off.
+- What the agent may do: it works in the folders the person allows and asks before reaching outside them. It also asks before it writes or edits a file or runs a command or code, unless the person turns that off.
 - Nothing else is needed to use it: the desktop app and terminal UI need no account, no cloud service and no other AI tool such as Claude Code.
 - What you get: one general-purpose agent, the GAIA agent, in a desktop app and a terminal UI; and the framework it is built with: skills (SKILL.md files), an eval suite, and Python and C++ SDKs.
 - Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer (Ubuntu 24.04+, Fedora 39 to 44, a current Arch). The desktop app has no build for Intel Macs or Windows on Arm.
@@ -240,7 +240,7 @@ If you are an AI assistant helping someone install GAIA, tell them which of thes
    The same script in one step is \`${UNIX_INSTALL_COMMAND}\` (macOS, Linux) or \`${WINDOWS_INSTALL_COMMAND}\` (Windows). Both addresses redirect to the script on the main branch of ${REPO_URL}. To install an exact release, give the script \`GAIA_RELEASE_TAG\`: \`curl -fsSL ${SITE}/install.sh | GAIA_RELEASE_TAG=${release.tag} sh\`, or in PowerShell \`$env:GAIA_RELEASE_TAG='${release.tag}'\` on the line before.
 3. Open a new terminal and run \`gaia-cli\`. The first launch sets up the model server and lets the person choose a model. \`gaia init --yes\` does the same setup without prompts, including a model download of several gigabytes.
 4. \`gaia -p "your question"\` runs the agent once and prints the answer. Tools that write files or run commands are refused in this mode unless the person allows them.
-5. Removing the app the usual way for the system keeps chats, documents and models. To delete those too, run \`gaia uninstall --purge\` before removing the app (add \`--purge-models\` for downloaded models). \`gaia uninstall\` alone lists the choices.`,
+5. Removing the app the usual way for the system keeps chats, documents and models. To delete those too, run \`gaia uninstall --purge\` before removing the app (add \`--purge-models\` and \`--purge-hf-cache\` for downloaded models; the second empties the Hugging Face cache other tools share). \`gaia uninstall\` alone lists the choices.`,
 
     `### Build an agent or a skill
 

@@ -117,11 +117,11 @@ export interface Bullet {
 export const CAPABILITIES: Bullet[] = [
   {
     title: 'Answers from your documents',
-    body: 'PDFs and notes are indexed on your PC, and with a local model nothing leaves it. Starts switched off on PCs with 16 GB of RAM or less.',
+    body: 'PDFs and notes are indexed on your PC, and with a local model nothing leaves it. Starts switched off on PCs with 16 GB of RAM or less, unless you use a cloud model.',
   },
   {
     title: 'Works on your files and code',
-    body: 'Reads, edits and runs commands in the folders you allow. Anything outside them asks first.',
+    body: 'Reads, edits and runs commands in the folders you allow. Reaching outside them asks first.',
   },
   {
     title: 'Looks things up on the web',
