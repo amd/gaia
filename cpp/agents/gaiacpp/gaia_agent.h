@@ -54,6 +54,7 @@ public:
         bool vision = true;          // analyze_image
         bool visionOff = false;      // the user switched image reading off: calls and the prompt say so
         std::string visionModel;     // empty = the agent's own model
+        int visionTimeoutSec = 900;  // one analyze_image call, as long as any model request
         std::string transcribeModel; // empty = no transcribe_audio
         std::string audioBaseUrl;    // empty = the agent's endpoint
         std::string imageModel;      // empty = no generate_image
@@ -75,6 +76,9 @@ public:
     /// folders: `ask` returns true to let that path in for the agent's lifetime.
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
+
+    /// Files the user took off this chat; the prompt names them so the model leaves them alone.
+    void setRemovedDocuments(std::vector<std::string> paths);
 
     /// Whether the background goal loop may be running this turn. Unset = never, so
     /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
@@ -321,6 +325,14 @@ private:
     std::unique_ptr<MemoryStore> memory_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
+    // analyze_image off for the rest of the run, and why: the model can't take images, or every
+    // try so far failed. Later calls answer at once instead of spending another request.
+    // All of it is for one vision model: another model (a /model switch, --vision-model) starts over.
+    std::mutex visionOffMu_;
+    std::string visionStateModel_;
+    std::string visionOffWhy_;
+    int visionFailures_ = 0;   // the model's own failures (no description), not the server's
+    int visionSuccesses_ = 0;
 
     json delegateTasks(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access
@@ -328,6 +340,7 @@ private:
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool()> goalRunCheck_;
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
+    std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {

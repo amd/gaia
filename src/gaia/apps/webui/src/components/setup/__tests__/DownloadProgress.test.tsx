@@ -459,4 +459,21 @@ describe('speed after a resume', () => {
         expect(detail).toHaveTextContent('150 MB/s');
         expect(detail.textContent).not.toMatch(/\d{4} MB\/s/);
     });
+
+    it('does not call setup 100% done while the GAIA assistant is still downloading', () => {
+        render(<DownloadProgress status={runStatus([
+            progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 }),
+        ], { components: { backend: 'done', agent: 'active' } })} names={NAMES} />);
+        const line = screen.getByText(/Overall/);
+        expect(line).toHaveTextContent('Waiting for GAIA assistant');
+        expect(line).not.toHaveTextContent(/100%|Estimating/);
+        expect(screen.getByRole('progressbar', { name: /overall/i })).toHaveAttribute('aria-valuenow', '99');
+    });
+
+    it('says 100% once the GAIA assistant is in too', () => {
+        render(<DownloadProgress status={runStatus([
+            progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 }),
+        ], { components: { backend: 'done', agent: 'done' } })} names={NAMES} />);
+        expect(screen.getByText(/Overall/)).toHaveTextContent('100%');
+    });
 });

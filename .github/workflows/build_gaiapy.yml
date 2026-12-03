@@ -291,6 +291,10 @@ jobs:
         run: |
           set -eu
           if [ "${{ matrix.pkg }}" = apt ]; then
+            # Use the Azure mirror for Ubuntu package sources on GitHub-hosted runners.
+            for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+              [ -f "$f" ] && sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' "$f"
+            done
             apt-get -o Acquire::Retries=5 update
             DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y \
               --no-install-recommends python3 ca-certificates git

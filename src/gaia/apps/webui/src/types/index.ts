@@ -309,7 +309,8 @@ export interface InferenceStats {
     steps?: number | null;
     /** The model that wrote the answer; absent on answers saved before it was recorded. */
     model?: string | null;
-    /** Set when the answer came from Retry with…: how long its model took, loading included. */
+    /** How long the answer took, from the turn's opening message less `waiting_seconds`; absent on
+     *  answers saved before it was recorded. From Retry with…: how long its model took, loading included. */
     seconds?: number | null;
     /** True only for an answer kept from Retry with…. */
     retried?: boolean | null;

@@ -4565,6 +4565,14 @@ def is_provider_context_overflow(status: Optional[int], body: Any) -> bool:
     return False
 
 
+def _provider_key_missing(body: Any) -> bool:
+    """The model server says it holds no key for the cloud provider."""
+    return any(
+        kind == "message" and "no api key for cloud provider" in value.lower()
+        for kind, value in _error_body_fields(body)
+    )
+
+
 #: Said when the model server's own key check refuses GAIA, not a provider.
 OWN_KEY_REFUSED = (
     "GAIA's model server refused GAIA's access key (HTTP 401), so the request "
@@ -4602,6 +4610,10 @@ def _cloud_request_error(
     """
     if is_provider_context_overflow(status, body):
         return CloudContextOverflowError(status)
+    if provider and _provider_key_missing(body):
+        return CloudProviderDisconnectedError(
+            provider, model, "it holds no key for it now"
+        )
     if status in {401, 403}:
         return LemonadeAuthError(
             f"Cloud authentication or access was denied (HTTP {status}). "

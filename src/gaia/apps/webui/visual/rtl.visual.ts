@@ -941,6 +941,28 @@ for (const locale of ['en', 'ar']) {
         expect(overlap, 'pin and delete cover the name being typed').toBeLessThanOrEqual(0);
     });
 
+    test(`right-clicking a sidebar chat opens its context menu cleanly (${locale})`, async ({ page }) => {
+        await open(page, '', locale);
+        const row = page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' });
+        await expect(row).toBeVisible();
+        await row.click({ button: 'right' });
+        const menu = page.getByRole('menu');
+        await expect(menu).toBeVisible();
+        await expect(menu).toHaveCSS('opacity', '1');
+        await expect(menu.getByRole('menuitem')).toHaveCount(5);
+        const idEl = menu.locator('.sb-row-menu-id');
+        await expect(idEl).toHaveAttribute('dir', 'ltr');
+        await expect(idEl).toHaveCSS('direction', 'ltr');
+        const box = (await menu.boundingBox())!;
+        const vp = page.viewportSize()!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.y).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
+        expect(box.y + box.height).toBeLessThanOrEqual(vp.height);
+        await shot(page, `sidebar-context-menu-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
     test(`the chat search box keeps the interface direction whatever script is typed (${locale})`, async ({ page }) => {
         await open(page, '', locale);
         const search = page.getByRole('searchbox');
@@ -2565,6 +2587,45 @@ test('resource usage chooser and tip in Arabic', async ({ page }) => {
     expect(await audit(page)).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar-chooser.png' });
 });
+
+/** An answer still being written, with the model's live speed every 400 ms: 30 tok/s. */
+function holdOnWriting(): void {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!url.includes('/api/chat/send')) return realFetch(input, init);
+        const send = (c: ReadableStreamDefaultController<Uint8Array>, e: object) =>
+            c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`));
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                send(controller, { type: 'chunk', content: 'The action items from Aug 28 are' });
+                let ms = 3000;
+                send(controller, { type: 'speed', tokens: 90, ms });
+                window.setInterval(() => { ms += 400; send(controller, { type: 'speed', tokens: (ms * 30) / 1000, ms }); }, 400);
+            },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+}
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`the Speed tile shows the answer's speed live while it is written (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await page.addInitScript(holdOnWriting);
+        await open(page, `#${ANSWER_SESSION}`, locale, withResourceStrip);
+        const box = page.getByRole('textbox').first();
+        await box.fill('List the action items');
+        await box.press('Enter');
+        const speed = page.locator('.resource-strip .kind-speed');
+        await expect(speed).toHaveClass(/is-live/);
+        await expect(speed.locator('.resource-value')).toHaveText('30.0 tok/s');
+        await speed.hover();
+        await expect(speed.locator('.resource-tip')).toContainText(locale === 'ar' ? 'الآن' : 'right now');
+        await expectClearOfPanel(page);
+        expect(await audit(page)).toEqual([]);
+        await page.screenshot({ path: `visual/test-results/resource-strip-${locale}-live-speed.png` });
+    });
+}
 
 for (const [locale, theme] of [['en', 'light'], ['ar', 'light'], ['en', 'dark']] as const) {
     test(`usage panel (${locale}, ${theme})`, async ({ page }) => {

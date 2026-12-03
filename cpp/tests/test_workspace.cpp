@@ -267,6 +267,25 @@ TEST(WorkspaceTest, ReadsOfAGrantedFileStayInsideFromItsFolder) {
     EXPECT_FALSE(staysInside(ws, "ls", d.other.string())) << "an outside folder is not listed";
 }
 
+// The attached file's folder may hold other chats' uploads, so stepping into it never offers the whole folder.
+TEST(WorkspaceTest, CdIntoAnAttachedFilesFolderByItsFullPathAsksForNoFolder) {
+    Dirs d;
+    const fs::path uploads = d.other / "uploads";
+    fs::create_directories(uploads / "nested");
+    std::ofstream(uploads / "orders.csv") << "region,qty,price\n";
+    std::ofstream(uploads / "theirs.txt") << "another chat's upload";
+    Workspace ws({d.work.string(), fs::canonical(uploads / "orders.csv").generic_string()});
+    const std::string up = fs::canonical(uploads).generic_string(), work = d.work.string();
+    for (const std::string& stepIn : {"cd " + up + " && python3 -c 'print(1)'", "cd \"" + up + "/\" && wc -l orders.csv"}) {
+        const Workspace::Outside out = ws.judgeCommand(stepIn, true, work);
+        EXPECT_TRUE(out.refusal.empty()) << stepIn << ": " << out.refusal;
+        EXPECT_TRUE(out.askPath.empty()) << stepIn << " asks for " << out.askPath;
+    }
+    for (const std::string& outside : {"cat " + up + "/theirs.txt", "cd " + up + "/nested", "ls " + up}) {
+        EXPECT_FALSE(ws.judgeCommand(outside, true, work).refusal.empty()) << outside;
+    }
+}
+
 TEST(WorkspaceTest, TerminalRefusalNamesAllowDir) {
     Dirs d;
     Workspace ws({d.work.string()});

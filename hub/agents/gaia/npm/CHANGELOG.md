@@ -6,10 +6,33 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
+Requires the `gaia` Python CLI 0.27.2+ on `PATH`, released with GAIA 0.27.2.
+
+## [0.3.8]
+
+Released with GAIA 0.27.1, and requires the `gaia` Python CLI 0.27.1+ on `PATH`.
+The agent follows the Light, Balanced and Full feature modes, answers questions
+about the GAIA app from its own guides, and keeps a `gaia -p` answer reached
+after a denied step. File search, spreadsheets, shell approvals and image
+reading on the NPU each got a fix, and the Linux binary drops two LGPL libraries.
 
 ### Added
 
+- **A skill named anywhere in a message runs, as in Claude Code.** A
+  `/<skill-name>` command only ran at the start of a query, so "rewrite this
+  with /humanizer" was sent as plain text. An installed skill named as a whole
+  word anywhere now runs; the first one named wins, and a command later in a
+  sentence stays in the request. Paths such as `/tmp/x.txt` and URLs still
+  never match.
+- **Live writing speed (contract 2.33).** While a local model writes, the
+  stream carries `speed` events, `{ tokens, ms }`, at most twice a second, so
+  a client can show how fast the answer is being written before it ends. Only
+  llama.cpp's GGUF builds send them, since only there is each streamed delta
+  one token; cloud models never do.
+- **A model server that lost its cloud key says so.** When GAIA's model server
+  had no key for the cloud provider, the turn ended with "the cloud request
+  failed without an error code". It now says the server lost its connection to
+  the provider and how to reconnect it.
 - The agent follows Settings › Features (`harness_mode` and `harness_parts` in
   `~/.gaia/config.json`): a part that is off is not built and its tools are not
   offered. With memory off the memory store never starts, so the embedding
@@ -21,6 +44,12 @@ Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
 
 ### Changed
 
+- **A short menu names the MCP tools a turn doesn't list yet.** A local model
+  starts on its most-used tools, so connected MCP tools wait for a turn that
+  needs them, and a model that only sees declared tools had no way to know they
+  existed. The prompt now ends with one line per server naming them and
+  telling the model to call `search_tools`: 72 to 148 tokens for 1 to 5
+  servers of 5 tools (`python -m gaia.eval.tool_cost --mcp`, proxy tokenizer).
 - **The `linux-x64` sidecar no longer ships ALSA (LGPL).** Speaker labelling
   loads the system `libasound.so.2` instead. Desktop distros already have it;
   on one without it, transcription still works and the speaker-labelling error
@@ -63,6 +92,31 @@ Requires the `gaia` Python CLI 0.27.1+ on `PATH`, released with GAIA 0.27.1.
   `ImportError`; TLS, `hashlib` and `sqlite3` are unchanged. The release build
   fails if libkeyutils comes back, and its smoke test now makes a verified
   HTTPS request from inside the binary on every supported distro.
+- **`find_files` stops sooner and doesn't pass off a cut list as a count.**
+  A file named in full that sits in the chat's folder is returned without
+  walking the rest of the home folder, and a list cut at its limit says
+  "more than 25" instead of reading as a total.
+- **A spreadsheet whose first row may be data is flagged.** A CSV or TSV whose
+  header looks like numbers gets a note to check it, with totals unchanged,
+  and `.tsv` files can be uploaded and indexed with their columns intact.
+- **A leftover `%VAR%` in a Windows `PATH` no longer gates every read.**
+  Read-only commands such as `ls` and `git log` asked for approval every time
+  on such a PC; they run without asking again.
+- **`git checkout` and `git restore` can't overwrite edits unattended.** The
+  path-overwrite forms are refused in an unattended run, as the forced forms
+  already were.
+- **Saves are judged right.** Generated audio saved where the user asked counts
+  as the save, and an answer claiming every fact was remembered is rejected
+  when one `remember` call was refused.
+- **Gemma 4 E4B on the NPU reads images.** Picking it no longer turns image
+  reading off in chats and document indexing.
+- **Local only keeps web search.** It restricts which models run, and no longer
+  switches off web search.
+- **Document search ranks strong keyword matches near the top again,** and a
+  damaged Word file gets a short "looks damaged" message instead of a parser
+  error.
+- **Agents built on the base `Agent` keep their own tools.** A second agent in
+  the same process no longer rewires the first agent's tools to its folder.
 
 ## [0.3.7]
 
@@ -98,12 +152,6 @@ into audio and drive the GAIA desktop browser pane.
   runners, so a fix could not be checked; it now gets the reach `claude -p`
   already had as the other coder, which is also what the `gaia-fixes` eval
   measured.
-- **A skill named anywhere in a message runs, as in Claude Code.** A
-  `/<skill-name>` command only ran at the start of a query, so "rewrite this
-  with /humanizer" was sent as plain text. An installed skill named as a whole
-  word anywhere now runs; the first one named wins, and a command later in a
-  sentence stays in the request. Paths such as `/tmp/x.txt` and URLs still
-  never match.
 - **`gaia -p` flags work on an installed GAIA (contract 2.32).** There the
   turn runs on this sidecar, which had no way to take a time limit, a tool
   restriction or a permission override, so `gaia -p` refused them and a
@@ -379,12 +427,6 @@ into audio and drive the GAIA desktop browser pane.
   as `.wav`.
 ### Changed
 
-- **A short menu names the MCP tools a turn doesn't list yet.** A local model
-  starts on its most-used tools, so connected MCP tools wait for a turn that
-  needs them, and a model that only sees declared tools had no way to know they
-  existed. The prompt now ends with one line per server naming them and
-  telling the model to call `search_tools`: 72 to 148 tokens for 1 to 5
-  servers of 5 tools (`python -m gaia.eval.tool_cost --mcp`, proxy tokenizer).
 - **A file a skill's tool saves counts as saved.** A deck or report written by
   a skill tool existed on disk, yet the turn ended "incomplete" with "No
   successful write to `deck.pptx` is recorded for this turn", because the

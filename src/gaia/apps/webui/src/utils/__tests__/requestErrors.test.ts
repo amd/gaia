@@ -15,7 +15,7 @@ describe('requestErrorText', () => {
         );
 
         expect(requestErrorParam(error)).toEqual({ ref: 'settings.privacy.localOnlyBlocked' });
-        expect(requestErrorText(error)).toBe('Blocked by Local only. Turn it off in Settings to use cloud models or web search.');
+        expect(requestErrorText(error)).toBe('Blocked by Local only. Turn it off in Settings to use cloud models.');
     });
 
     it('says a document was refused because Document search is off, in the UI words', () => {

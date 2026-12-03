@@ -484,6 +484,7 @@
             "group": "Release Notes",
             "pages": [
               "releases/index",
+              "releases/v0.27.2",
               "releases/v0.27.1",
               "releases/v0.27.0",
               "releases/v0.26.1",
@@ -554,7 +555,7 @@
   "navbar": {
     "links": [
       {
-        "label": "v0.27.1 \u00b7 Lemonade 2026.48.3",
+        "label": "v0.27.2 \u00b7 Lemonade 2026.48.3",
         "href": "https://github.com/amd/gaia/releases"
       },
       {

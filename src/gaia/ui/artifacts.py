@@ -30,7 +30,7 @@ from gaia.logger import get_logger
 from gaia.security import protected_directory_of, read_block
 from gaia.utils.file_lock import write_bytes_atomic
 
-from . import session_outputs
+from . import session_environment, session_outputs
 from .database import ChatDatabase
 from .utils import document_roots
 
@@ -122,6 +122,18 @@ def list_artifacts(db: ChatDatabase, session_id: str) -> List[Dict[str, Any]]:
     return items
 
 
+def _in_granted_folder(db: ChatDatabase, session_id: str, resolved: Path) -> bool:
+    """Whether *resolved* sits in a folder this chat was given, home or not."""
+    session = db.get_session(session_id)
+    if session is None:
+        return False
+    scope = session_environment.describe(db, session)
+    return any(
+        session_environment.within(str(resolved), entry["path"])
+        for entry in scope["folders"]
+    )
+
+
 def _locate(db: ChatDatabase, session_id: str, path: str) -> Path:
     """*path* as one of the chat's documents, checked before it is opened."""
     if not path or "\x00" in path:
@@ -141,7 +153,9 @@ def _locate(db: ChatDatabase, session_id: str, path: str) -> Path:
     if raw.is_symlink():
         raise ArtifactError(400, "symlink", "Symbolic links are not opened here.")
     resolved = raw.resolve(strict=False)
-    if not any(resolved.is_relative_to(root) for root in document_roots()):
+    if not any(
+        resolved.is_relative_to(root) for root in document_roots()
+    ) and not _in_granted_folder(db, session_id, resolved):
         raise ArtifactError(
             403, "outside", "That document is outside the folders GAIA shows."
         )

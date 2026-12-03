@@ -335,10 +335,11 @@ describe('SetupScreen: a cold PC (no model server yet)', () => {
         mockedApi.startSetup.mockResolvedValue({ state: 'failed', server_only: true, error: 'Lemonade did not start within 20 seconds.', steps: [] });
         renderSetup();
         await screen.findByRole('alert');
-        fireEvent.click(screen.getByRole('button', { name: 'Checks log' }));
-        const text = document.querySelector('.setup-log-pre')?.textContent ?? '';
-        expect(text).toMatch(/^This PC: GPU and NPU not read \(no model server answered\)/);
-        expect(text).not.toMatch(/no GPU reported/);
+        // "Having trouble?" opens a render after the alert, and the PC line waits on the preflight.
+        fireEvent.click(await screen.findByRole('button', { name: 'Checks log' }));
+        const log = () => document.querySelector('.setup-log-pre')?.textContent ?? '';
+        await waitFor(() => expect(log()).toMatch(/^This PC: GPU and NPU not read \(no model server answered\)/));
+        expect(log()).not.toMatch(/no GPU reported/);
     });
 
     describe("when GAIA's own engine won't start (a broken build)", () => {
@@ -1766,8 +1767,8 @@ describe('SetupScreen: cloud', () => {
         const gateway = screen.getByRole('radio', { name: /AMD LLM Gateway/ });
         expect(fireworks).toBeDisabled();
         expect(gateway).toBeDisabled();
-        expect(fireworks).toHaveTextContent('Blocked by Local only. Turn it off in Settings to use cloud models or web search.');
-        expect(screen.getByRole('alert')).toHaveTextContent('Blocked by Local only. Turn it off in Settings to use cloud models or web search.');
+        expect(fireworks).toHaveTextContent('Blocked by Local only. Turn it off in Settings to use cloud models.');
+        expect(screen.getByRole('alert')).toHaveTextContent('Blocked by Local only. Turn it off in Settings to use cloud models.');
         expect(screen.getByRole('button', { name: /Test and connect/ })).toBeDisabled();
         expect(mockedApi.getCloudPrices).not.toHaveBeenCalled();
     });

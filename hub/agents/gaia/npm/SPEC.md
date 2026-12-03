@@ -1,6 +1,6 @@
 # `@amd-gaia/gaia` — technical reference
 
-Version **0.3.6**. Companion to [`README.md`](./README.md), which is the
+Version **0.3.8**. Companion to [`README.md`](./README.md), which is the
 user-facing doc. This file specifies the wire and file formats the package
 depends on and the guarantees it makes.
 
@@ -32,11 +32,11 @@ of truth for what is downloaded and what it must hash to.
 ```jsonc
 {
   "schemaVersion": "3.0",
-  "agentVersion": "0.3.6",
+  "agentVersion": "0.3.8",
   "components": {
     "sidecar": {
-      "componentVersion": "0.3.6",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.6",
+      "componentVersion": "0.3.8",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.8",
       "platforms": { "<platformKey>": { /* entry */ } }
     },
     "tui": {
@@ -265,7 +265,7 @@ the header.
 | ------------------ | --------------------------------------- |
 | Default port       | `8141` (`DEFAULT_PORT` in `server.py`)  |
 | Reserved port      | `4001` — refused with a `RangeError`    |
-| Contract version   | `API_VERSION = "2.32"`                  |
+| Contract version   | `API_VERSION = "2.33"`                  |
 | Agent id / prefix  | `gaia` → `/v1/gaia/...`                 |
 
 ### 5.1 Endpoints
@@ -492,6 +492,13 @@ It is the same event an in-process turn streams at turn start, so a composer's
 context meter fills during a long turn instead of staying blank until `final`.
 The counts are the shared estimate; the `final.context` copy that follows is
 measured with the loaded model's own tokenizer when it can be.
+
+While a local model writes, the stream also carries `speed` events, at most
+twice a second (contract ≥ 2.33): `{ "type": "speed", "tokens", "ms" }`, the
+tokens written after the first over the milliseconds since it. They come only
+from a model that streams one token per delta (llama.cpp's GGUF builds), never
+from a cloud model, and stop while a tool call's arguments stream. They are not
+terminal; the measured speed comes with `final.performance`.
 
 `reasoning` (contract ≥ 2.22), when `true`, streams the model's reasoning as
 `reasoning` events, `{ "type": "reasoning", "delta": "…" }`, so a client can

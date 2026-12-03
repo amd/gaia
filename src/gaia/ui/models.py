@@ -788,7 +788,8 @@ class InferenceStatsResponse(BaseModel):
     steps: Optional[int] = None
     # The model that wrote the answer; unset on answers saved before it was recorded.
     model: Optional[str] = None
-    # Set when the answer was kept from "Retry with…": how long it took, loading included.
+    # How long the answer took: from the turn's opening message, less waiting_seconds;
+    # for one kept from "Retry with…", how long its model took, loading included.
     seconds: Optional[float] = None
     # True only for an answer kept from "Retry with…".
     retried: Optional[bool] = None
@@ -1086,6 +1087,8 @@ class OpenFileRequest(BaseModel):
     reveal: bool = True
     # Open the file itself in its default app; documents and images only.
     launch: bool = False
+    # The chat asking: a folder it was granted opens even outside the home folder.
+    session_id: Optional[str] = None
 
 
 class FileStatusRequest(BaseModel):
