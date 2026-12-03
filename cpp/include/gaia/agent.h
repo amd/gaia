@@ -246,11 +246,15 @@ public:
     }
 
     bool hasPendingEvents() const { return events_->hasPending(); }
-    size_t pendingEventCount() const { return events_->pendingCount(); }
 
     /// Run a turn on the waiting events, with no user message. Returns
     /// std::nullopt when none are waiting; throws like processQuery() when a
-    /// turn is already running. If the turn throws, its events are queued again.
+    /// turn is already running.
+    ///
+    /// Any turn that throws, or returns without an answer (status other than
+    /// "success", or "incomplete" with a "stop_reason"), puts back every event
+    /// it took, ahead of newer ones. The ready callback does not fire for them:
+    /// the error or status is the signal, and hasPendingEvents() says they wait.
     std::optional<json> processEvents(int maxSteps = 0);
 
     /// See EventInbox::setReadyCallback: schedule processEvents() from it.
@@ -497,7 +501,9 @@ private:
     /// conversation turn: concurrency guard, empty-input validation,
     /// ensureModelLoaded, history prepend, LLM loop, and end-of-turn
     /// history write (text-only; image parts stripped).
-    json processQueryInternal(const std::vector<Message>& userMessages, int maxSteps);
+    /// `taken`: events this turn already holds (processEvents), put back if it isn't answered.
+    json processQueryInternal(const std::vector<Message>& userMessages, int maxSteps,
+                              std::vector<AgentEvent> taken = {});
 
     void applyFollowups(const std::deque<std::string>& batch, std::vector<Message>& messages,
                         bool replacingDraft = false);
@@ -614,6 +620,7 @@ private:
     std::function<void(const std::string&)> followupTakenCallback_;
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
+    std::vector<AgentEvent>* turnEvents_ = nullptr;  // the running turn's, set while it holds inFlight_
     void drainEvents(std::vector<Message>& messages);
 
     AgentState executionState_ = AgentState::PLANNING;

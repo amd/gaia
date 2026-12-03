@@ -46,17 +46,16 @@ public:
     bool post(const std::string& source, const std::string& payload);
 
     bool hasPending() const;
-    size_t pendingCount() const;
 
-    /// Remove and return the waiting events, oldest first, for a host that
-    /// handles them without a turn.
-    std::vector<AgentEvent> take();
-
-    /// Called with no lock held when events are waiting and no turn will pick
-    /// them up: on a post to an empty queue while no turn runs, and when a turn
-    /// ends with events still queued. It runs on the posting thread or on the
-    /// thread finishing the turn, so it must only schedule work (it must not
-    /// run a turn itself) and must not throw: an exception ends the program.
+    /// Called with no lock held when a new event is waiting and no turn will
+    /// pick it up: on a post to an empty queue while no turn runs, and when a
+    /// turn ends with events posted during it still queued. Events a turn took
+    /// back because it ended without an answer don't call it; the turn's error
+    /// or status says so. It runs on the posting thread or on the thread
+    /// finishing the turn, so it must only schedule work and must not throw: an
+    /// exception ends the program. Destroying the agent waits for a callback
+    /// running on another thread, so don't destroy it while holding a lock that
+    /// callback takes.
     void setReadyCallback(std::function<void()> cb);
 
     /// The user-role message text that carries `events` to the model. Payloads
@@ -68,10 +67,12 @@ public:
 
 private:
     friend class Agent;
+    friend struct EventInboxPeer;  // tests
+    size_t pendingCount() const;
+    std::vector<AgentEvent> take();
     void openTurn();
-    void closeTurn();
-    /// Put back events a failed turn took, ahead of any posted since.
-    void restore(std::vector<AgentEvent> events);
+    /// Put `unanswered` back ahead of anything posted since, without waking the host for them.
+    void closeTurn(std::vector<AgentEvent> unanswered);
     /// Refuse further posts, drop what's queued, and wait out callbacks
     /// running on other threads.
     void close();
@@ -82,7 +83,7 @@ private:
     std::deque<AgentEvent> queue_;
     std::function<void()> onReady_;
     std::vector<std::thread::id> inCallback_;
-    bool turnOpen_ = false;
+    int turnsOpen_ = 0;
     bool closed_ = false;
 };
 

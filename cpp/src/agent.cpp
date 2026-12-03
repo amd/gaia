@@ -189,6 +189,8 @@ void Agent::drainEvents(std::vector<Message>& messages) {
     m.content = EventInbox::frame(events);
     messages.push_back(std::move(m));
     console_->printInfo("Picked up " + std::to_string(events.size()) + " event(s), first from " + events[0].source);
+    turnEvents_->insert(turnEvents_->end(), std::make_move_iterator(events.begin()),
+                        std::make_move_iterator(events.end()));
 }
 
 std::optional<json> Agent::processEvents(int maxSteps) {
@@ -198,12 +200,7 @@ std::optional<json> Agent::processEvents(int maxSteps) {
     Message m;
     m.role = MessageRole::USER;
     m.content = EventInbox::frame(events);
-    try {
-        return processQueryInternal({m}, maxSteps);
-    } catch (...) {
-        events_->restore(std::move(events));
-        throw;
-    }
+    return processQueryInternal({m}, maxSteps, std::move(events));
 }
 
 Agent::Agent(const AgentConfig& config)
@@ -2224,7 +2221,17 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
     return *answer;
 }
 
-json Agent::processQueryInternal(const std::vector<Message>& userMessages, int maxSteps) {
+json Agent::processQueryInternal(const std::vector<Message>& userMessages, int maxSteps,
+                                 std::vector<AgentEvent> taken) {
+    // Opened before anything can throw, so events taken are never lost, and before the
+    // guard, so no post in between wakes the host. Closed after the guard is released.
+    struct EventTurn {
+        EventInbox& inbox;
+        std::vector<AgentEvent> taken;
+        bool answered = false;
+        EventTurn(EventInbox& i, std::vector<AgentEvent> t) : inbox(i), taken(std::move(t)) { inbox.openTurn(); }
+        ~EventTurn() { inbox.closeTurn(answered ? std::vector<AgentEvent>() : std::move(taken)); }
+    } eventTurn{*events_, std::move(taken)};
     // Empty-input validation FIRST — no HTTP call, no /load.
     if (userMessages.empty()) {
         throw std::invalid_argument("Agent::processQuery: empty message list");
@@ -2249,17 +2256,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         throw std::invalid_argument("Agent::processQuery: all user messages are empty");
     }
 
-    // Declared before the guard so a host woken at turn end finds the agent free.
-    struct EventTurn {
-        EventInbox& inbox;
-        bool open = false;
-        ~EventTurn() { if (open) inbox.closeTurn(); }
-    } eventTurn{*events_};
     // Re-entrancy guard (RAII — releases on any exit path incl. exceptions).
     InFlightGuard guard(inFlight_);
-    // Events posted from here on wait for a step boundary instead of waking the host.
-    events_->openTurn();
-    eventTurn.open = true;
+    turnEvents_ = &eventTurn.taken;
+    struct TurnEventsSink {
+        std::vector<AgentEvent>*& sink;
+        ~TurnEventsSink() { sink = nullptr; }
+    } turnEventsSink{turnEvents_};
     struct NpuTurnRelease {
         std::unique_ptr<MachineLock>& lock;
         ~NpuTurnRelease() { lock.reset(); }
@@ -3300,6 +3303,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (totalUsage.totalTokens > 0) {
         result["usage"] = totalUsage.toJson();
     }
+    // Any other ending (cancelled, error, a stop) never answered the events this turn took.
+    const std::string status = result["status"].get<std::string>();
+    eventTurn.answered = status == "success" || (status == "incomplete" && !result.contains("stop_reason"));
     return result;
 }
 
