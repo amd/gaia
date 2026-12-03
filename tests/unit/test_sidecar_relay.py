@@ -772,10 +772,13 @@ class TestSidecarHTTPErrorDetail:
 
     def test_a_tool_refused_connection_is_not_a_server_outage(self):
         """A web fetch that was refused says what it said, not that GAIA's server is down."""
-        detail = "fetch_page failed: https://example.com refused: connection refused"
-        content = relay._augment_error_detail(detail)
-        assert relay.SERVER_DOWN_MESSAGE not in content
-        assert content.startswith(detail)
+        for detail in (
+            "fetch_page failed: https://example.com refused: connection refused",
+            "GET http://localhost:8080/api/v1/items failed: could not connect",
+        ):
+            content = relay._augment_error_detail(detail)
+            assert relay.SERVER_DOWN_MESSAGE not in content, detail
+            assert content.startswith(detail)
 
     def test_a_server_that_could_not_start_gets_the_outage_wording(self):
         """Its raw reason goes to the log; the daemon starts it again on resend."""

@@ -115,7 +115,10 @@ _REFUSED_RE = re.compile(
     re.IGNORECASE,
 )
 #: The failed call was to the model server, not a tool's own fetch.
-_MODEL_SERVER_RE = re.compile(r"model server|\bLLM\b|lemonade|/api/v1/", re.IGNORECASE)
+_MODEL_SERVER_RE = re.compile(
+    r"model server|\bLLM\b|lemonade|/api/v1/(?:health|chat|completions|models|load)\b",
+    re.IGNORECASE,
+)
 
 #: What the chat says when the model server refused the connection; the
 #: address and socket error go to the log, and the app's banner offers Start.
