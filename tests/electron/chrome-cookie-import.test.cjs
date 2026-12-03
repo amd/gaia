@@ -27,6 +27,7 @@ const {
   withCopiedSqliteDb,
 } = require(path.join(WEBUI, "services/browser-pane/chrome-cookie-import.cjs"));
 const { PaneHost } = require(path.join(WEBUI, "services/browser-pane/pane-host.cjs"));
+const { isNoiseCookieDomain } = require(path.join(WEBUI, "services/browser-pane/cookie-sites.cjs"));
 const { CHANNELS, createBrowserPaneService, fileHistoryStore } = require(path.join(WEBUI, "services/browser-pane/ipc.cjs"));
 
 const KEYCHAIN_PASSWORD = "super-secret-chrome-safe-storage-pass";
@@ -1297,5 +1298,119 @@ describe("Browsing history import, search, and clearing", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("noise cookie domain filtering and signed-in site ranking", () => {
+  test("isNoiseCookieDomain filters raw IP addresses and ad-tech trackers while keeping real apps", () => {
+    expect(isNoiseCookieDomain("100.125.167.98")).toBe(true);
+    expect(isNoiseCookieDomain(".100.125.167.98")).toBe(true);
+    expect(isNoiseCookieDomain("2001:db8::1")).toBe(true);
+    expect(isNoiseCookieDomain("[2001:db8::1]")).toBe(true);
+    expect(isNoiseCookieDomain("0cf.io")).toBe(true);
+    expect(isNoiseCookieDomain("360yield.com")).toBe(true);
+    expect(isNoiseCookieDomain("33across.com")).toBe(true);
+    expect(isNoiseCookieDomain("3lift.com")).toBe(true);
+    expect(isNoiseCookieDomain("doubleclick.net")).toBe(true);
+    expect(isNoiseCookieDomain(".cm.g.doubleclick.net")).toBe(true);
+
+    expect(isNoiseCookieDomain("google.com")).toBe(false);
+    expect(isNoiseCookieDomain(".mail.google.com")).toBe(false);
+    expect(isNoiseCookieDomain("cloudflare.com")).toBe(false);
+    expect(isNoiseCookieDomain("porkbun.com")).toBe(false);
+    expect(isNoiseCookieDomain("x.com")).toBe(false);
+  });
+
+  test("listImportableChromeSites excludes raw IPs and ad-tech trackers while keeping real apps", () => {
+    const homeDir = makeTempHome();
+    try {
+      const chromeDir = chromeDirFor(homeDir);
+      const cookiesPath = path.join(chromeDir, "Default", "Cookies");
+      const future = chromeTimestampUs(Math.floor(Date.now() / 1000) + 3600 * 24);
+      const db = createChromeCookiesDb(cookiesPath, {
+        cookies: [
+          { hostKey: "100.125.167.98", name: "sess", expiresUtc: future },
+          { hostKey: "2001:db8::1", name: "sess", expiresUtc: future },
+          { hostKey: ".0cf.io", name: "uid", expiresUtc: future },
+          { hostKey: ".360yield.com", name: "tuuid", expiresUtc: future },
+          { hostKey: ".33across.com", name: "33x", expiresUtc: future },
+          { hostKey: ".3lift.com", name: "tluid", expiresUtc: future },
+          { hostKey: ".cm.g.doubleclick.net", name: "IDE", expiresUtc: future },
+          { hostKey: ".google.com", name: "SID", expiresUtc: future },
+          { hostKey: ".cloudflare.com", name: "cf_auth", expiresUtc: future },
+          { hostKey: ".porkbun.com", name: "pb_sess", expiresUtc: future },
+          { hostKey: ".x.com", name: "auth_token", expiresUtc: future },
+        ],
+      });
+      db.close();
+
+      const preview = listImportableChromeSites({ platform: "darwin", homeDir, profileDir: "Default" });
+      expect(preview.sites.map((s) => s.site)).toEqual([
+        "google.com",
+        "cloudflare.com",
+        "porkbun.com",
+        "x.com",
+      ]);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("PaneHost.listSignedInSites excludes noise domains and sorts Google, recent pages, cookie counts, and site name", async () => {
+    const { ses } = makeMockSession();
+    ses.cookies.get = jest.fn(async () => [
+      { domain: "100.125.167.98", name: "sess" },
+      { domain: "2001:db8::1", name: "sess" },
+      { domain: ".0cf.io", name: "uid" },
+      { domain: ".360yield.com", name: "tuuid" },
+      { domain: ".33across.com", name: "33x" },
+      { domain: ".3lift.com", name: "tluid" },
+      { domain: ".cm.g.doubleclick.net", name: "IDE" },
+      { domain: ".porkbun.com", name: "pb_sess" },
+      { domain: ".alpha.org", name: "alpha_sess" },
+      { domain: ".cloudflare.com", name: "cf_1" },
+      { domain: ".cloudflare.com", name: "cf_2" },
+      { domain: ".cloudflare.com", name: "cf_3" },
+      { domain: ".x.com", name: "auth_token" },
+      { domain: ".github.com", name: "user_session" },
+      { domain: ".github.com", name: "dotcom_user" },
+      { domain: ".google.com", name: "SID" },
+    ]);
+
+    const window = new BrowserWindow();
+    const recentStore = {
+      load: () =>
+        new Map([
+          [
+            null,
+            [
+              { url: "https://x.com/home", title: "X" },
+              { url: "https://github.com/amd/gaia", title: "GAIA" },
+            ],
+          ],
+        ]),
+      save: jest.fn(),
+    };
+    const host = new PaneHost({
+      window,
+      session: ses,
+      publish: jest.fn(),
+      blockedPorts: () => [],
+      recentStore,
+      goneChats: new Set(),
+      onToggleRequest: jest.fn(),
+      onShowRequest: jest.fn(),
+      openExternal: jest.fn(),
+    });
+
+    const sites = await host.listSignedInSites();
+    expect(sites).toEqual([
+      { site: "google.com", url: "https://google.com", cookieCount: 1 },
+      { site: "x.com", url: "https://x.com/home", cookieCount: 1 },
+      { site: "github.com", url: "https://github.com/amd/gaia", cookieCount: 2 },
+      { site: "cloudflare.com", url: "https://cloudflare.com", cookieCount: 3 },
+      { site: "alpha.org", url: "https://alpha.org", cookieCount: 1 },
+      { site: "porkbun.com", url: "https://porkbun.com", cookieCount: 1 },
+    ]);
   });
 });

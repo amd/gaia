@@ -51,6 +51,79 @@ const GOOGLE_AUTH_COOKIE_NAMES = new Set([
   "__secure-1psid", "__secure-3psid", "__secure-1papisid", "__secure-3papisid",
 ]);
 
+const AD_TRACKER_DOMAINS = new Set([
+  "0cf.io",
+  "1rx.io",
+  "33across.com",
+  "360yield.com",
+  "3lift.com",
+  "nextmillmedia.com",
+  "doubleclick.net",
+  "googlesyndication.com",
+  "googleadservices.com",
+  "adnxs.com",
+  "rubiconproject.com",
+  "pubmatic.com",
+  "openx.net",
+  "casalemedia.com",
+  "criteo.com",
+  "criteo.net",
+  "taboola.com",
+  "outbrain.com",
+  "sharethrough.com",
+  "bidswitch.net",
+  "rlcdn.com",
+  "demdex.net",
+  "krxd.net",
+  "tapad.com",
+  "bluekai.com",
+  "scorecardresearch.com",
+  "quantserve.com",
+  "adsrvr.org",
+  "crwdcntrl.net",
+  "mathtag.com",
+  "liadm.com",
+  "id5-sync.com",
+  "lijit.com",
+  "contextweb.com",
+  "gumgum.com",
+  "indexww.com",
+  "media.net",
+  "smartadserver.com",
+  "teads.tv",
+  "triplelift.com",
+  "yieldmo.com",
+  "zeotap.com",
+  "amazon-adsystem.com",
+  "clarity.ms",
+  "hotjar.com",
+  "dotomi.com",
+  "everesttech.net",
+  "exelator.com",
+  "eyeota.net",
+  "ipredictive.com",
+  "mookie1.com",
+  "narrative.io",
+  "nexac.com",
+  "omnitagjs.com",
+  "pippio.com",
+  "pub.network",
+  "rfihub.com",
+  "richaudience.com",
+  "rtbhouse.com",
+  "samba.tv",
+  "semasio.net",
+  "simpli.fi",
+  "sitescout.com",
+  "spotxchange.com",
+  "stickyadstv.com",
+  "tappx.com",
+  "tremorhub.com",
+  "turn.com",
+  "unrulymedia.com",
+  "w55c.net",
+]);
+
 function isLoggedOutCookie(cookie) {
   if (!cookie) return false;
   const name = String(cookie.name || "").trim().toLowerCase();
@@ -82,8 +155,12 @@ function isLoopbackCookieDomain(domain) {
   return domain === "localhost" || domain.endsWith(".localhost") || domain === "127.0.0.1" || domain === "::1" || domain === "[::1]";
 }
 
+function isIpAddressHost(host) {
+  return /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":");
+}
+
 function baseDomainOf(host) {
-  if (!host || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":")) return host;
+  if (!host || isIpAddressHost(host)) return host;
   const labels = host.split(".").filter(Boolean);
   if (labels.length <= 2) return labels.join(".");
   const lastTwo = `${labels[labels.length - 2]}.${labels[labels.length - 1]}`;
@@ -93,15 +170,32 @@ function baseDomainOf(host) {
   return labels.slice(-2).join(".");
 }
 
+function isNoiseCookieDomain(domain) {
+  const normalized = normalizeCookieDomain(domain);
+  if (!normalized) return false;
+  if (isIpAddressHost(normalized)) return true;
+  return AD_TRACKER_DOMAINS.has(baseDomainOf(normalized));
+}
+
+function compareGoogleFirst(a, b) {
+  if (a === b) return 0;
+  if (a === "google.com") return -1;
+  if (b === "google.com") return 1;
+  return 0;
+}
+
 module.exports = {
+  AD_TRACKER_DOMAINS,
   AUTH_SESSION_COOKIE_NAMES,
   GOOGLE_AUTH_COOKIE_NAMES,
   MULTI_LABEL_TLDS,
   NON_AUTH_COOKIE_NAMES,
   NON_AUTH_COOKIE_PREFIXES,
   baseDomainOf,
+  compareGoogleFirst,
   isLoggedOutCookie,
   isLoopbackCookieDomain,
+  isNoiseCookieDomain,
   isNonAuthCookie,
   normalizeCookieDomain,
 };

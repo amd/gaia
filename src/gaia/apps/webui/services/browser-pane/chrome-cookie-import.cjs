@@ -12,7 +12,9 @@ const { DatabaseSync } = require("node:sqlite");
 const {
   GOOGLE_AUTH_COOKIE_NAMES,
   baseDomainOf,
+  compareGoogleFirst,
   isLoopbackCookieDomain,
+  isNoiseCookieDomain,
   isNonAuthCookie,
   normalizeCookieDomain,
 } = require("./cookie-sites.cjs");
@@ -533,12 +535,6 @@ function activeCookieSite(hostKey, expiresUtc, nowSec) {
   return baseDomainOf(domain) || null;
 }
 
-function compareGoogleFirst(a, b) {
-  if (a === "google.com") return -1;
-  if (b === "google.com") return 1;
-  return 0;
-}
-
 function isPreservedGoogleAuthCookie(site, name) {
   if (site !== "google.com") return false;
   return GOOGLE_IMPORT_AUTH_COOKIES.has(String(name || "").trim().toLowerCase());
@@ -564,7 +560,7 @@ function listImportableChromeSites({ platform = process.platform, homeDir = os.h
     const rows = db.prepare("SELECT host_key, name, expires_utc, is_secure FROM cookies").all();
     for (const row of rows) {
       const site = activeCookieSite(row.host_key, row.expires_utc, nowSec);
-      if (!site) continue;
+      if (!site || isNoiseCookieDomain(site)) continue;
       if (!isPreservedGoogleAuthCookie(site, row.name) && isNonAuthCookie({ name: row.name })) {
         continue;
       }

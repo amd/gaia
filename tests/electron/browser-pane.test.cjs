@@ -630,9 +630,9 @@ describe("signed-in sites", () => {
       { url: "http://example.co.uk/insecure", title: "HTTP" },
     ];
     expect(groupSignedInSites(cookies, recent)).toEqual([
-      { site: "example.co.uk", url: "https://app.example.co.uk", cookieCount: 1 },
       { site: "github.com", url: "https://github.com/amd/gaia", cookieCount: 1 },
       { site: "posthog.com", url: "https://us.posthog.com", cookieCount: 3 },
+      { site: "example.co.uk", url: "https://app.example.co.uk", cookieCount: 1 },
     ]);
   });
 
@@ -667,8 +667,8 @@ describe("signed-in sites", () => {
 
     const before = await invoke(CHANNELS.listSignedInSites, window.webContents);
     expect(before).toEqual([
-      { site: "github.com", url: "https://github.com", cookieCount: 1 },
       { site: "posthog.com", url: "https://us.posthog.com", cookieCount: 2 },
+      { site: "github.com", url: "https://github.com", cookieCount: 1 },
     ]);
 
     const after = await invoke(CHANNELS.signOutSite, window.webContents, "posthog.com");
@@ -711,11 +711,11 @@ describe("signed-in sites", () => {
       { url: "https://accounts.google.com/v3/signin/rejected", title: "Rejected" },
     ];
     expect(groupSignedInSites(cookies, recent)).toEqual([
+      { site: "github.com", url: "https://github.com", cookieCount: 1 },
       { site: "acme.com", url: "https://app.acme.com", cookieCount: 1 },
       { site: "alice.github.io", url: "https://alice.github.io", cookieCount: 1 },
       { site: "bob.github.io", url: "https://bob.github.io", cookieCount: 1 },
       { site: "four.appspot.com", url: "https://four.appspot.com", cookieCount: 1 },
-      { site: "github.com", url: "https://github.com", cookieCount: 1 },
       { site: "one.vercel.app", url: "https://one.vercel.app", cookieCount: 1 },
       { site: "three.pages.dev", url: "https://three.pages.dev", cookieCount: 1 },
       { site: "two.netlify.app", url: "https://two.netlify.app", cookieCount: 1 },
@@ -797,8 +797,8 @@ describe("signed-in sites", () => {
       )
     ).toEqual([
       { site: "example.com", url: "https://rails.example.com", cookieCount: 1 },
-      { site: "example.net", url: "https://next.example.net", cookieCount: 1 },
       { site: "example.org", url: "https://php.example.org", cookieCount: 1 },
+      { site: "example.net", url: "https://next.example.net", cookieCount: 1 },
     ]);
   });
 

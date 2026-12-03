@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, KeyRound, LogOut, PanelTopOpen } from 'lucide-react';
+import { Download, KeyRound, LogOut, PanelTopOpen, Search } from 'lucide-react';
 import { Popover } from '../Popover';
 import { log } from '../../utils/logger';
 import { useT } from '../../i18n/useT';
@@ -11,6 +11,19 @@ import type { GaiaBrowserPaneAPI, SignedInSite } from '../../../services/browser
 
 function run(what: string, call: Promise<unknown>): void {
     call.catch((err) => log.ui.error(`Browser pane: ${what} failed`, err));
+}
+
+function matchesSiteFilter(site: SignedInSite, query: string, googleLabel: string): boolean {
+    if (!query) return true;
+    if (site.site.toLowerCase().includes(query)) return true;
+    if (site.site === 'google.com') {
+        return (
+            googleLabel.toLowerCase().includes(query) ||
+            'gmail.com'.includes(query) ||
+            'google'.includes(query)
+        );
+    }
+    return false;
 }
 
 export interface SignedInSitesMenuProps {
@@ -24,12 +37,17 @@ export interface SignedInSitesMenuProps {
 export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSupported }: SignedInSitesMenuProps) {
     const [open, setOpen] = useState(false);
     const [sites, setSites] = useState<SignedInSite[]>([]);
+    const [filter, setFilter] = useState('');
     const [lazySupported, setLazySupported] = useState<boolean | null>(null);
     const [localImportOpen, setLocalImportOpen] = useState(false);
     const anchor = useRef<HTMLButtonElement>(null);
     const seq = useRef(0);
     const alive = useRef(true);
-    const close = () => setOpen(false);
+    // Keep stable so Popover does not refocus its first item while typing in search.
+    const close = useCallback(() => {
+        setOpen(false);
+        setFilter('');
+    }, []);
     const t = useT();
     const hasChromePreview = typeof api.previewChromeLogins === 'function';
     const effectiveSupported = importSupported !== undefined ? importSupported : lazySupported;
@@ -41,6 +59,10 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
             alive.current = false;
         };
     }, []);
+
+    useEffect(() => {
+        if (!open) setFilter('');
+    }, [open]);
 
     const refresh = useCallback(() => {
         const callId = ++seq.current;
@@ -67,7 +89,7 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
                 if (alive.current) setLazySupported(Boolean(preview?.supported));
             })
             .catch((err) => {
-                log.ui.warn('Browser pane: Chrome import availability check failed', err);
+                log.ui.warn('Browser pane: browser import availability check failed', err);
             });
     }, [open, importSupported, lazySupported, hasChromePreview, api]);
 
@@ -92,6 +114,11 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
         else setLocalImportOpen(true);
     };
 
+    const showSearch = sites.length > 6;
+    const query = showSearch ? filter.trim().toLowerCase() : '';
+    const googleLabel = t('browserPane.chromeImport.googleLabel');
+    const filteredSites = query ? sites.filter((s) => matchesSiteFilter(s, query, googleLabel)) : sites;
+
     return (
         <div className="bp-menu">
             <button
@@ -106,47 +133,76 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
                 <KeyRound size={15} />
             </button>
             <Popover open={open} onClose={close} anchor={anchor} label={t('browserPane.signedInSites')} placement="below" align="end">
-                <div className="popover-heading">{t('browserPane.signedInSites')}</div>
-                {sites.length === 0 && (
-                    <p className="bp-signed-sites-empty">{t('browserPane.signedInSitesEmpty')}</p>
-                )}
-                {sites.map((s) => (
-                    <div key={s.site} className="bp-signed-site" role="group" aria-label={t('browserPane.signedInSiteNamed', { site: s.site })}>
-                        <div className="bp-signed-site-head">
-                            <span className="bp-signed-site-name" dir="ltr">{s.site}</span>
-                            <span className="bp-signed-site-count">{t('browserPane.signedInSiteCookies', { n: s.cookieCount })}</span>
-                        </div>
-                        <div className="bp-signed-site-actions">
-                            <button
-                                type="button"
-                                className="bp-chip"
-                                onClick={() => {
-                                    close();
-                                    run('open signed-in site', api.openTab(s.url));
-                                }}
-                            >
-                                <PanelTopOpen size={12} aria-hidden="true" /> {t('browserPane.openInPane')}
-                            </button>
-                            <button
-                                type="button"
-                                className="bp-chip"
-                                onClick={() => signOut(s.site)}
-                            >
-                                <LogOut size={12} aria-hidden="true" /> {t('browserPane.signOut')}
-                            </button>
-                        </div>
-                    </div>
-                ))}
+                <div className="bp-signed-sites-header">
+                    <span className="bp-signed-sites-title">{t('browserPane.signedInSites')}</span>
+                    {sites.length > 0 && <span className="bp-signed-sites-count">{sites.length}</span>}
+                </div>
                 {canShowImport && (
-                    <>
-                        {sites.length > 0 && <div className="popover-divider" />}
-                        <button type="button" className="popover-item" onClick={handleOpenImport}>
-                            <Download size={14} aria-hidden="true" />
-                            <span className="popover-item-body">
-                                <span className="popover-item-title">{t('browserPane.chromeImport.action')}</span>
-                            </span>
-                        </button>
-                    </>
+                    <button type="button" className="bp-signed-sites-import-btn" onClick={handleOpenImport}>
+                        <Download size={14} aria-hidden="true" />
+                        <span>{t('browserPane.chromeImport.action')}</span>
+                    </button>
+                )}
+                {showSearch && (
+                    <div className="bp-signed-sites-search">
+                        <Search size={13} className="bp-signed-sites-search-icon" aria-hidden="true" />
+                        <input
+                            type="search"
+                            className="bp-signed-sites-search-input"
+                            value={filter}
+                            onChange={(e) => setFilter(e.target.value)}
+                            placeholder={t('browserPane.signedInSitesSearch')}
+                            aria-label={t('browserPane.signedInSitesSearch')}
+                        />
+                    </div>
+                )}
+                {sites.length === 0 ? (
+                    <p className="bp-signed-sites-empty">{t('browserPane.signedInSitesEmpty')}</p>
+                ) : (
+                    <div className="bp-signed-sites-list">
+                        {filteredSites.length === 0 ? (
+                            <p className="bp-signed-sites-empty">{t('browserPane.signedInSitesNoMatches')}</p>
+                        ) : (
+                            filteredSites.map((s) => {
+                                const isGoogle = s.site === 'google.com';
+                                return (
+                                    <div
+                                        key={s.site}
+                                        className="bp-signed-site"
+                                        role="group"
+                                        aria-label={t('browserPane.signedInSiteNamed', { site: s.site })}
+                                    >
+                                        <span className="bp-signed-site-name" dir={isGoogle ? undefined : 'ltr'}>
+                                            {isGoogle ? googleLabel : s.site}
+                                        </span>
+                                        <div className="bp-signed-site-actions">
+                                            <button
+                                                type="button"
+                                                className="btn-icon-sm"
+                                                aria-label={t('browserPane.openInPane')}
+                                                title={t('browserPane.openInPane')}
+                                                onClick={() => {
+                                                    close();
+                                                    run('open signed-in site', api.openTab(s.url));
+                                                }}
+                                            >
+                                                <PanelTopOpen size={14} aria-hidden="true" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className="btn-icon-sm"
+                                                aria-label={t('browserPane.signOut')}
+                                                title={t('browserPane.signOut')}
+                                                onClick={() => signOut(s.site)}
+                                            >
+                                                <LogOut size={14} aria-hidden="true" />
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
                 )}
             </Popover>
             {hasChromePreview && !onOpenChromeImport && (

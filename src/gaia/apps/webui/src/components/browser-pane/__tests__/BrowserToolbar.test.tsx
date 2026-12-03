@@ -433,6 +433,7 @@ describe('Dev servers', () => {
 describe('Signed-in sites', () => {
     const github: SignedInSite = { site: 'github.com', url: 'https://github.com/', cookieCount: 4 };
     const posthog: SignedInSite = { site: 'posthog.com', url: 'https://posthog.com/', cookieCount: 2 };
+    const google: SignedInSite = { site: 'google.com', url: 'https://mail.google.com/', cookieCount: 8 };
 
     it('shows the empty state when no sites have saved cookies', async () => {
         renderToolbar(pane([tab()]));
@@ -440,7 +441,7 @@ describe('Signed-in sites', () => {
         expect(screen.getByText(/No saved site logins yet/)).toBeInTheDocument();
     });
 
-    it('lists signed-in sites, opens a site in the pane, and signs out', async () => {
+    it('lists compact single-row signed-in sites without cookie counts, opens a site in the pane, and signs out', async () => {
         const api = fakeApi();
         api.listSignedInSites = vi.fn(() => Promise.resolve([github, posthog]));
         api.signOutSite = vi.fn(() => Promise.resolve([posthog]));
@@ -449,20 +450,98 @@ describe('Signed-in sites', () => {
         const button = screen.getByRole('button', { name: 'Signed-in sites' });
         await userEvent.click(button);
 
-        const githubRow = await screen.findByRole('group', { name: 'Saved session for github.com' });
+        const popover = await screen.findByRole('dialog', { name: 'Signed-in sites' });
+        const githubRow = await within(popover).findByRole('group', { name: 'Saved session for github.com' });
         expect(githubRow).toHaveTextContent('github.com');
-        expect(githubRow).toHaveTextContent('4 cookies');
+        expect(githubRow).not.toHaveTextContent(/cookies/i);
+        expect(popover.querySelector('.bp-signed-sites-count')).toHaveTextContent('2');
         expect(button).toHaveAttribute('title', 'Signed-in sites (2)');
 
-        await userEvent.click(screen.getAllByRole('button', { name: 'Open in pane' })[0]);
+        await userEvent.click(within(githubRow).getByRole('button', { name: 'Open in pane' }));
         expect(api.openTab).toHaveBeenCalledWith('https://github.com/');
 
         await userEvent.click(button);
-        await screen.findByRole('group', { name: 'Saved session for github.com' });
-        await userEvent.click(screen.getAllByRole('button', { name: 'Sign out' })[0]);
+        const reopened = await screen.findByRole('dialog', { name: 'Signed-in sites' });
+        const githubReopened = await within(reopened).findByRole('group', { name: 'Saved session for github.com' });
+        await userEvent.click(within(githubReopened).getByRole('button', { name: 'Sign out' }));
         expect(api.signOutSite).toHaveBeenCalledWith('github.com');
-        expect(screen.queryByRole('group', { name: 'Saved session for github.com' })).toBeNull();
-        expect(screen.getByRole('group', { name: 'Saved session for posthog.com' })).toBeInTheDocument();
+        expect(within(reopened).queryByRole('group', { name: 'Saved session for github.com' })).toBeNull();
+        expect(within(reopened).getByRole('group', { name: 'Saved session for posthog.com' })).toBeInTheDocument();
+        expect(reopened.querySelector('.bp-signed-sites-count')).toHaveTextContent('1');
+    });
+
+    it('pins Import from browser at the top of the popover above the sites list', async () => {
+        const api = fakeApi();
+        api.listSignedInSites = vi.fn(() => Promise.resolve([github, posthog]));
+        api.previewChromeLogins = vi.fn(() => Promise.resolve({
+            supported: true,
+            profiles: [{ dir: 'Default', name: 'Personal' }],
+            selectedProfile: 'Default',
+            sites: [],
+        }));
+        renderToolbar(pane([tab()]), api);
+
+        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        const popover = await screen.findByRole('dialog', { name: 'Signed-in sites' });
+        const importBtn = await within(popover).findByRole('button', { name: 'Import from browser' });
+        const githubRow = await within(popover).findByRole('group', { name: 'Saved session for github.com' });
+
+        expect(importBtn.compareDocumentPosition(githubRow) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    });
+
+    it('shows inline search only when more than 6 sites exist, filters sites and gmail, and resets on close', async () => {
+        const sixSites: SignedInSite[] = [
+            github,
+            posthog,
+            { site: 'slack.com', url: 'https://slack.com/', cookieCount: 1 },
+            { site: 'notion.so', url: 'https://notion.so/', cookieCount: 1 },
+            { site: 'linear.app', url: 'https://linear.app/', cookieCount: 1 },
+            { site: 'figma.com', url: 'https://figma.com/', cookieCount: 1 },
+        ];
+        const sevenSites: SignedInSite[] = [
+            google,
+            ...sixSites,
+        ];
+
+        const sixApi = fakeApi();
+        sixApi.listSignedInSites = vi.fn(() => Promise.resolve(sixSites));
+        const firstView = render(<BrowserToolbar pane={pane([tab()])} api={sixApi} onClosePane={vi.fn()} addressRef={createRef()} />);
+        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        await screen.findByRole('group', { name: 'Saved session for github.com' });
+        expect(screen.queryByRole('searchbox', { name: 'Filter sites…' })).toBeNull();
+        firstView.unmount();
+
+        const sevenApi = fakeApi();
+        sevenApi.listSignedInSites = vi.fn(() => Promise.resolve(sevenSites));
+        renderToolbar(pane([tab()]), sevenApi);
+
+        const trigger = screen.getByRole('button', { name: 'Signed-in sites' });
+        await userEvent.click(trigger);
+
+        const search = await screen.findByRole('searchbox', { name: 'Filter sites…' });
+        expect(screen.getByRole('group', { name: 'Saved session for google.com' })).toHaveTextContent('Google & Gmail');
+        expect(screen.getAllByRole('group')).toHaveLength(7);
+
+        await userEvent.type(search, 'git');
+        expect(search).toHaveFocus();
+        expect(screen.getAllByRole('group')).toHaveLength(1);
+        expect(screen.getByRole('group', { name: 'Saved session for github.com' })).toBeInTheDocument();
+
+        await userEvent.clear(search);
+        await userEvent.type(search, 'gmail');
+        expect(screen.getAllByRole('group')).toHaveLength(1);
+        expect(screen.getByRole('group', { name: 'Saved session for google.com' })).toBeInTheDocument();
+
+        await userEvent.clear(search);
+        await userEvent.type(search, 'no-such-domain');
+        expect(screen.queryByRole('group')).toBeNull();
+        expect(screen.getByText('No matching sites')).toBeInTheDocument();
+
+        await userEvent.keyboard('{Escape}');
+        await userEvent.click(trigger);
+        const reopenedSearch = await screen.findByRole('searchbox', { name: 'Filter sites…' });
+        expect(reopenedSearch).toHaveValue('');
+        expect(screen.getAllByRole('group')).toHaveLength(7);
     });
 
     it('live-refreshes when onSignedInSitesChanged fires', async () => {

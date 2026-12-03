@@ -81,7 +81,7 @@ function matchesSearch(site: ImportableChromeSite, query: string, t: Translate):
     return false;
 }
 
-/** Modal that previews Chrome profiles/sites on macOS and imports selected logins after one Keychain approval. */
+/** Modal that previews browser profiles/sites on macOS and imports selected logins after one Keychain approval. */
 export function ChromeLoginImportModal({
     open,
     onClose,
@@ -513,9 +513,11 @@ export function ChromeLoginImportModal({
                                                 disabled={isImporting || !hasSelection}
                                                 onClick={() => void startImport()}
                                             >
-                                                {hasImportableSites && !historyOnlyMode
-                                                    ? t.plural('browserPane.chromeImport.importAction', selectedSites.size)
-                                                    : t('browserPane.chromeImport.importHistoryOnly')}
+                                                {historyOnlyMode || !hasImportableSites
+                                                    ? t('browserPane.chromeImport.importHistoryOnly')
+                                                    : effectiveIncludeHistory
+                                                        ? t.plural('browserPane.chromeImport.importWithHistory', selectedSites.size)
+                                                        : t.plural('browserPane.chromeImport.importAction', selectedSites.size)}
                                             </button>
                                         ) : null}
                                     </>

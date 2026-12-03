@@ -33,8 +33,10 @@ const {
   AUTH_SESSION_COOKIE_NAMES,
   GOOGLE_AUTH_COOKIE_NAMES,
   baseDomainOf,
+  compareGoogleFirst,
   isLoggedOutCookie,
   isLoopbackCookieDomain,
+  isNoiseCookieDomain,
   isNonAuthCookie,
   normalizeCookieDomain,
 } = require("./cookie-sites.cjs");
@@ -378,7 +380,7 @@ function groupSignedInSites(cookies, recentPages = []) {
     const domain = normalizeCookieDomain(cookie.domain);
     if (!domain || isLoopbackCookieDomain(domain)) continue;
     const site = baseDomainOf(domain);
-    if (!site) continue;
+    if (!site || isNoiseCookieDomain(site)) continue;
     const name = String(cookie.name || "").trim().toLowerCase();
     if (isLoggedOutCookie(cookie)) {
       loggedOutSites.add(site);
@@ -409,6 +411,8 @@ function groupSignedInSites(cookies, recentPages = []) {
   let sawRejectedGoogle = false;
   /** @type {Map<string, string>} */
   const recentUrlBySite = new Map();
+  /** @type {Map<string, number>} */
+  const recentRankBySite = new Map();
   for (const page of recentPages || []) {
     if (!page || typeof page.url !== "string") continue;
     if (isGoogleSigninRejectedUrl(page.url)) {
@@ -425,7 +429,11 @@ function groupSignedInSites(cookies, recentPages = []) {
     const host = normalizeCookieDomain(parsed.hostname);
     if (!host) continue;
     const site = baseDomainOf(host);
-    if (!groups.has(site) || recentUrlBySite.has(site)) continue;
+    if (!groups.has(site)) continue;
+    if (!recentRankBySite.has(site)) {
+      recentRankBySite.set(site, recentRankBySite.size);
+    }
+    if (recentUrlBySite.has(site)) continue;
     if (host !== site && isAuthHostUrl(parsed.href)) continue;
     const targetUrl = AUTH_PATH_RE.test(parsed.pathname) ? parsed.origin : parsed.href;
     recentUrlBySite.set(site, targetUrl);
@@ -450,7 +458,15 @@ function groupSignedInSites(cookies, recentPages = []) {
     }
     sites.push({ site, url, cookieCount: entry.cookieCount });
   }
-  return sites.sort((a, b) => a.site.localeCompare(b.site));
+  return sites.sort((a, b) => {
+    const googleOrder = compareGoogleFirst(a.site, b.site);
+    if (googleOrder !== 0) return googleOrder;
+    const aRecent = recentRankBySite.get(a.site) ?? Infinity;
+    const bRecent = recentRankBySite.get(b.site) ?? Infinity;
+    if (aRecent !== bRecent) return aRecent - bRecent;
+    if (a.cookieCount !== b.cookieCount) return b.cookieCount - a.cookieCount;
+    return a.site.localeCompare(b.site);
+  });
 }
 
 class PaneHost {

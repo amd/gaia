@@ -154,8 +154,8 @@ describe('ChromeLoginImportModal', () => {
         const view = render(<ChromeLoginImportModal open={true} onClose={onClose} api={api} initialFocusGoogle={true} />);
         expect(overlay.current).toBe(true);
 
-        const dialog = await screen.findByRole('dialog', { name: 'Import logins from Chrome' });
-        const list = await within(dialog).findByRole('group', { name: 'Sites from Chrome' });
+        const dialog = await screen.findByRole('dialog', { name: 'Import from browser' });
+        const list = await within(dialog).findByRole('group', { name: 'Sites from browser' });
         const checkboxes = within(list).getAllByRole('checkbox');
 
         expect(checkboxes).toHaveLength(3);
@@ -172,7 +172,7 @@ describe('ChromeLoginImportModal', () => {
         expect(rows[2]).toHaveTextContent('1 saved');
 
         expect(within(dialog).getByRole('button', { name: 'Import 3 sites' })).toBeEnabled();
-        expect(within(dialog).queryByLabelText('Chrome profile')).toBeNull();
+        expect(within(dialog).queryByLabelText('Browser profile')).toBeNull();
 
         await userEvent.keyboard('{Escape}');
         expect(onClose).toHaveBeenCalledTimes(1);
@@ -185,7 +185,7 @@ describe('ChromeLoginImportModal', () => {
         const { api } = mockPaneApi();
         render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
 
-        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        await screen.findByRole('group', { name: 'Sites from browser' });
         const search = screen.getByRole('searchbox', { name: 'Search sites' });
 
         await userEvent.type(search, 'git');
@@ -232,7 +232,7 @@ describe('ChromeLoginImportModal', () => {
             .mockResolvedValueOnce(workPreview);
 
         render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
-        const select = await screen.findByLabelText('Chrome profile');
+        const select = await screen.findByLabelText('Browser profile');
         expect(select).toHaveValue('Default');
 
         await userEvent.selectOptions(select, 'Profile 1');
@@ -254,7 +254,7 @@ describe('ChromeLoginImportModal', () => {
         const onImported = vi.fn();
 
         render(<ChromeLoginImportModal open={true} onClose={onClose} api={api} onImported={onImported} />);
-        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        await screen.findByRole('group', { name: 'Sites from browser' });
 
         await userEvent.click(screen.getByRole('checkbox', { name: /slack\.com/ }));
         await userEvent.click(screen.getByRole('button', { name: 'Import 2 sites' }));
@@ -323,7 +323,7 @@ describe('ChromeLoginImportModal', () => {
             });
 
         render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
-        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        await screen.findByRole('group', { name: 'Sites from browser' });
 
         await userEvent.click(screen.getByRole('checkbox', { name: /slack\.com/ }));
         await userEvent.click(screen.getByRole('button', { name: 'Import 2 sites' }));
@@ -340,9 +340,9 @@ describe('ChromeLoginImportModal', () => {
     });
 
     it.each([
-        ['unsupported platform', makePreview({ supported: false, profiles: [], selectedProfile: null, sites: [] }), 'Importing logins from Chrome is only available on macOS.'],
-        ['no Chrome profiles', makePreview({ supported: true, profiles: [], selectedProfile: null, sites: [] }), 'No Chrome profiles with saved logins were found on this Mac.'],
-        ['empty sites', makePreview({ supported: true, sites: [] }), 'No saved logins were found in this Chrome profile.'],
+        ['unsupported platform', makePreview({ supported: false, profiles: [], selectedProfile: null, sites: [] }), 'Importing from a browser is only available on macOS.'],
+        ['no browser profiles', makePreview({ supported: true, profiles: [], selectedProfile: null, sites: [] }), 'No supported browser profile found on this Mac.'],
+        ['empty sites', makePreview({ supported: true, sites: [] }), 'No saved logins found in this browser profile.'],
     ])('renders a clean empty state with a Close button for %s', async (_label, preview, expectedText) => {
         const { api } = mockPaneApi(preview);
         const onClose = vi.fn();
@@ -357,13 +357,13 @@ describe('ChromeLoginImportModal', () => {
     it('hides the history toggle when historyCount is absent or 0, and shows it unchecked by default when > 0', async () => {
         const absent = mockPaneApi(makePreview());
         const first = render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={absent.api} />);
-        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        await screen.findByRole('group', { name: 'Sites from browser' });
         expect(screen.queryByRole('checkbox', { name: /Also import browsing history/ })).toBeNull();
         first.unmount();
 
         const zero = mockPaneApi(makePreview({ historyCount: 0 }));
         const second = render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={zero.api} />);
-        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        await screen.findByRole('group', { name: 'Sites from browser' });
         expect(screen.queryByRole('checkbox', { name: /Also import browsing history/ })).toBeNull();
         second.unmount();
 
@@ -381,7 +381,7 @@ describe('ChromeLoginImportModal', () => {
         expect(await screen.findByRole('checkbox', { name: /Also import browsing history/ })).not.toBeChecked();
     });
 
-    it('passes { includeHistory: true } when checked and renders combined success summary', async () => {
+    it('updates the CTA to "Import N site(s) & history" when both sites and history are checked', async () => {
         const { api, raw } = mockPaneApi(
             makePreview({ historyCount: 25 }),
             {
@@ -395,12 +395,20 @@ describe('ChromeLoginImportModal', () => {
         );
         render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
 
-        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        await screen.findByRole('group', { name: 'Sites from browser' });
         await userEvent.click(screen.getByRole('checkbox', { name: /slack\.com/ }));
-        await userEvent.click(screen.getByRole('checkbox', { name: /Also import browsing history/ }));
+        expect(screen.getByRole('button', { name: 'Import 2 sites' })).toBeInTheDocument();
 
+        await userEvent.click(screen.getByRole('checkbox', { name: /Also import browsing history/ }));
+        expect(screen.getByRole('button', { name: 'Import 2 sites & history' })).toBeEnabled();
+
+        // Singular form when 1 site + history is checked.
+        await userEvent.click(screen.getByRole('checkbox', { name: /github\.com/ }));
+        expect(screen.getByRole('button', { name: 'Import 1 site & history' })).toBeEnabled();
+
+        await userEvent.click(screen.getByRole('checkbox', { name: /github\.com/ }));
         expect(screen.getByText(/Chrome Safe Storage/)).toBeInTheDocument();
-        await userEvent.click(screen.getByRole('button', { name: 'Import 2 sites' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Import 2 sites & history' }));
 
         expect(raw.importChromeLogins).toHaveBeenCalledWith(
             ['google.com', 'github.com'],
@@ -424,7 +432,7 @@ describe('ChromeLoginImportModal', () => {
         );
         render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
 
-        await screen.findByRole('group', { name: 'Sites from Chrome' });
+        await screen.findByRole('group', { name: 'Sites from browser' });
         await userEvent.click(screen.getByRole('button', { name: 'Clear' }));
         expect(screen.getByRole('button', { name: 'Import 0 sites' })).toBeDisabled();
 
@@ -453,7 +461,7 @@ describe('ChromeLoginImportModal', () => {
         );
         render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
 
-        expect(await screen.findByText('No saved logins were found in this Chrome profile.')).toBeInTheDocument();
+        expect(await screen.findByText('No saved logins found in this browser profile.')).toBeInTheDocument();
         const historyBox = screen.getByRole('checkbox', { name: /Also import browsing history/ });
         expect(historyBox).not.toBeChecked();
         expect(screen.getByRole('button', { name: 'Import history' })).toBeDisabled();
@@ -475,14 +483,14 @@ describe('Chrome login import entry points', () => {
         const first = render(<SignedInSitesMenu api={api} activeUrl={null} onOpenChromeImport={onOpen} />);
 
         await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
-        await userEvent.click(await screen.findByRole('button', { name: 'Import logins from Chrome' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Import from browser' }));
         expect(onOpen).toHaveBeenCalledTimes(1);
         first.unmount();
 
         const unsupported = mockPaneApi(makePreview({ supported: false, profiles: [], selectedProfile: null, sites: [] }));
         render(<SignedInSitesMenu api={unsupported.api} activeUrl={null} onOpenChromeImport={vi.fn()} />);
         await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
-        await waitFor(() => expect(screen.queryByRole('button', { name: 'Import logins from Chrome' })).toBeNull());
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Import from browser' })).toBeNull());
     });
 
     it('opens from auth-blocked NoticeBar inside BrowserPane with Google highlighted and occludes the live page', async () => {
@@ -500,16 +508,16 @@ describe('Chrome login import entry points', () => {
         act(() => useBrowserPaneStore.setState({ draftOpen: true }));
         render(<BrowserPane api={api} />);
 
-        const noticeButton = await screen.findByRole('button', { name: 'Import Google login from Chrome' });
+        const noticeButton = await screen.findByRole('button', { name: 'Import Google login' });
         await userEvent.click(noticeButton);
 
-        const dialog = await screen.findByRole('dialog', { name: 'Import logins from Chrome' });
+        const dialog = await screen.findByRole('dialog', { name: 'Import from browser' });
         await waitFor(() => expect(raw.setOccluded).toHaveBeenLastCalledWith(true));
         const rows = Array.from(dialog.querySelectorAll('.bp-chrome-import-row'));
         expect(rows[0]).toHaveClass('is-highlighted');
 
         await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import logins from Chrome' })).toBeNull());
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import from browser' })).toBeNull());
     });
 
     it('opens from NewTabPage inside BrowserPane', async () => {
@@ -517,8 +525,8 @@ describe('Chrome login import entry points', () => {
         act(() => useBrowserPaneStore.setState({ draftOpen: true }));
         render(<BrowserPane api={api} />);
 
-        await userEvent.click(await screen.findByRole('button', { name: 'Import logins from Chrome' }));
-        expect(await screen.findByRole('dialog', { name: 'Import logins from Chrome' })).toBeInTheDocument();
+        await userEvent.click(await screen.findByRole('button', { name: 'Import from browser' }));
+        expect(await screen.findByRole('dialog', { name: 'Import from browser' })).toBeInTheDocument();
     });
 
     it('hides entry points inside BrowserPane when previewChromeLogins reports supported: false', async () => {
@@ -528,9 +536,9 @@ describe('Chrome login import entry points', () => {
         render(<BrowserPane api={api} />);
 
         await screen.findByRole('complementary', { name: 'Browser pane' });
-        await waitFor(() => expect(screen.queryByRole('button', { name: 'Import logins from Chrome' })).toBeNull());
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Import from browser' })).toBeNull());
 
         await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
-        expect(screen.queryByRole('button', { name: 'Import logins from Chrome' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Import from browser' })).toBeNull();
     });
 });
