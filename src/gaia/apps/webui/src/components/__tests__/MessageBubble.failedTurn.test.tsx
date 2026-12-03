@@ -116,3 +116,20 @@ describe('describeFailedTurn', () => {
         expect(describeFailedTurn(answer).raw).toBe(false);
     });
 });
+
+describe('a turn that failed because the model server is down', () => {
+    afterEach(() => useChatStore.setState({ locale: 'en' }));
+
+    it('reads in the UI language, in the card and its error step', () => {
+        const english = "The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, "
+            + 'so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.';
+        useChatStore.setState({ locale: 'ar' });
+        const { container } = render(
+            <MessageBubble message={{ ...baseMessage, content: english, failed: true }} agentSteps={[errorStep(english)]} />,
+        );
+        expect(container.textContent).toContain('خادم النماذج لا يستجيب، لذلك لا يستطيع GAIA الرد بعد.');
+        // Arabic glosses a label with its English in brackets, so the sentence is only ever that gloss.
+        expect(container.textContent).toContain(`(${english})`);
+        expect(container.textContent?.split("isn't answering").length).toBe(2);
+    });
+});
