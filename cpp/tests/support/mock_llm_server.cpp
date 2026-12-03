@@ -1,15 +1,14 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// gaia::testing::MockLlmServer forwards to bench::MockLlmServer, so embedders get
-// exactly the server gaia_core's own tests run against.
+// gaia::testing::MockLlmServer forwards to the mock server gaia_core's own tests
+// run against, compiled here as gaia::testing::detail rather than bench::.
 
 #include <gaia/testing/mock_llm_server.h>
 
-#include <utility>
-
 #include <nlohmann/json.hpp>
 
+#define GAIA_MOCK_LLM_SERVER_NAMESPACE gaia::testing::detail
 #include "mock_llm_server.h"
 
 namespace gaia {
@@ -17,7 +16,7 @@ namespace testing {
 
 struct MockLlmServer::Impl {
     explicit Impl(bool reportModelLoaded) : server(reportModelLoaded) {}
-    bench::MockLlmServer server;
+    detail::MockLlmServer server;
 };
 
 MockLlmServer::MockLlmServer(bool reportModelLoaded)
@@ -30,24 +29,14 @@ std::string MockLlmServer::baseUrl() const { return impl_->server.baseUrl(); }
 void MockLlmServer::pushResponse(const std::string& body, int status) {
     impl_->server.pushResponse(body, status);
 }
-void MockLlmServer::pushDelayedResponse(const std::string& body, int status, int delayMs) {
-    impl_->server.pushDelayedResponse(body, status, delayMs);
-}
 void MockLlmServer::pushResponses(const std::string& body, int n) {
     impl_->server.pushResponses(body, n);
 }
-void MockLlmServer::holdNextResponse(std::shared_future<void> release) {
-    impl_->server.holdNextResponse(std::move(release));
-}
 void MockLlmServer::clearQueue() { impl_->server.clearQueue(); }
-
-void MockLlmServer::enableSseStreaming(bool enabled) { impl_->server.enableSseStreaming(enabled); }
-void MockLlmServer::pushSseStream(const std::string& rawSse) { impl_->server.pushSseStream(rawSse); }
 
 void MockLlmServer::setHealth(const std::string& body) { impl_->server.setHealth(body); }
 void MockLlmServer::setModelsList(const std::string& body) { impl_->server.setModelsList(body); }
 void MockLlmServer::setLoadStatus(int status) { impl_->server.setLoadStatus(status); }
-void MockLlmServer::setLoadError(const std::string& body) { impl_->server.setLoadError(body); }
 
 int MockLlmServer::requestCount() const { return impl_->server.requestCount(); }
 int MockLlmServer::loadRequestCount() const { return impl_->server.loadRequestCount(); }
@@ -56,7 +45,7 @@ std::vector<std::string> MockLlmServer::receivedAuthorization() const {
     return impl_->server.receivedAuthorization();
 }
 
-std::string MockLlmServer::defaultAnswer() { return bench::kDefaultAnswer; }
+std::string MockLlmServer::defaultAnswer() { return detail::kDefaultAnswer; }
 
 std::string chatAnswer(const std::string& text) {
     using nlohmann::json;
