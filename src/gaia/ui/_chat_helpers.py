@@ -696,19 +696,28 @@ _GUARD_MODEL_NAME_PATTERNS = (
 _CLASSIFIER_VERDICT_RE = _re.compile(
     r"^(safe|unsafe|yes|no)([\s,:]+s\d+)*$", _re.IGNORECASE
 )
-_TITLE_INSTRUCTION = (
+_TITLE_FORM = (
     "Summarise the user's task in 3 to 6 plain words for a tab/window "
     "title, in the language the user wrote in.  Never translate it into "
     "another language, whatever the reply or file names use.  Reply with ONLY the "
     "title, no quotes, no trailing "
-    "punctuation, no leading verbs like 'Task:' or 'Title:'.  If the "
-    "user has not asked for anything yet (only a greeting or small "
+    "punctuation, no leading verbs like 'Task:' or 'Title:'.  "
+)
+#: The sidebar shows titles to anyone at the screen; a secret the user shared stays out.
+_TITLE_NO_SECRETS = (
+    "Never put a password, PIN, code, key or account number in the title: "
+    "name what it is instead, like 'Saving locker code'.  "
+)
+_TITLE_NOTHING_YET = (
+    "If the user has not asked for anything yet (only a greeting or small "
     "talk), reply with only: none"
 )
+_TITLE_INSTRUCTION = _TITLE_FORM + _TITLE_NO_SECRETS + _TITLE_NOTHING_YET
 _WORD_RE = _re.compile(r"[^\W\d_]{4,}")
-#: Models echo "Summarise" in either spelling.
+#: Models echo "Summarise" in either spelling. The secrets rule's words
+#: ("password", "code") are ordinary title words, so they don't count as an echo.
 _TITLE_INSTRUCTION_WORDS = frozenset(
-    _WORD_RE.findall(_TITLE_INSTRUCTION.lower()) + ["summarize"]
+    _WORD_RE.findall((_TITLE_FORM + _TITLE_NOTHING_YET).lower()) + ["summarize"]
 )
 _QUESTION_TITLE_MAX_CHARS = 60
 #: A link or image the user typed: ``[text](target)`` / ``![alt](target)``.

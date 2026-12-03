@@ -1522,6 +1522,14 @@ class TestSessionTitleRequest:
 
         assert "never translate" in ch._TITLE_INSTRUCTION.lower()
 
+    def test_the_prompt_keeps_a_secret_the_user_shared_out_of_the_title(self):
+        from gaia.ui import _chat_helpers as ch
+
+        rule = ch._TITLE_INSTRUCTION.lower()
+        assert "never put a password, pin, code, key or account number" in rule
+        sent = self._prompt_for("Remember my locker code copper-heron-58", "Saved.")
+        assert "Never put a password" in sent
+
     @staticmethod
     def _prompt_for(user_msg, assistant_msg):
         from gaia.ui import _chat_helpers as ch
@@ -1826,7 +1834,13 @@ class TestEchoedInstructionTitles:
 
     @pytest.mark.parametrize(
         "title",
-        ["Read notes.txt file", "Translate the task for a user", "Plain Words Title"],
+        [
+            "Read notes.txt file",
+            "Translate the task for a user",
+            "Plain Words Title",
+            "Reset account password code key",
+            "Saving locker code instead",
+        ],
     )
     def test_titles_sharing_a_few_prompt_words_are_kept(self, title):
         assert self._title_reply(title) == title
