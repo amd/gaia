@@ -5,10 +5,9 @@ package providers
 
 import (
 	"fmt"
-	"os/exec"
-	"runtime"
 	"strings"
 
+	"github.com/amd/gaia/tui/internal/browser"
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/gaiamodel"
 	"github.com/amd/gaia/tui/internal/lemonade"
@@ -27,26 +26,8 @@ var (
 	removeModel      = (*lemonade.Client).RemoveCustomModel
 	readCustomModels = lemonade.ReadCustomModels
 	readChosenModels = lemonade.ReadChosenModels
-	openInstallPage  = openInBrowser
+	openInstallPage  = browser.Open
 )
-
-// openInBrowser hands an https address to the platform's own opener.
-func openInBrowser(u string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", u)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
-	default:
-		cmd = exec.Command("xdg-open", u)
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
-}
 
 type customCheckedMsg struct {
 	report gaiamodel.Report
