@@ -1356,7 +1356,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         visionClient_->setApiKey(c.apiKey);
         Message m = Message::fromUser(args.value("question", ""), {*img});
         // A reasoning model thinks before it describes: 2048 tokens were all spent thinking about a
-        // chess board in Terminal-Bench. Room up to the agent's own reply limit, capped so one
+        // chess board. Room up to the agent's own reply limit, capped so one
         // look at an image can't take minutes.
         // The agent's own limit fits only the agent's own model: a separate --vision-model keeps 2048.
         const int limit = model == c.modelId ? (std::max)(2048, (std::min)(c.replyTokenLimit(), 8192)) : 2048;

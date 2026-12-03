@@ -683,10 +683,11 @@ struct ReplyLimitReached : std::runtime_error {
 
 /// A streamed reply stopped because its reasoning passed cfg.reasoningBudget before any answer.
 struct ReasoningBudgetSpent : std::runtime_error {
-    ReasoningBudgetSpent(const std::string& what, int tokens, std::string tail)
-        : std::runtime_error(what), tokens(tokens), tail(std::move(tail)) {}
-    int tokens;        // about how many the reply had generated: they count toward usage
+    ReasoningBudgetSpent(const std::string& what, int tokens, std::string tail, UsageStats usage)
+        : std::runtime_error(what), tokens(tokens), tail(std::move(tail)), usage(usage) {}
+    int tokens;        // about how many the reply had generated
     std::string tail;  // the last part of the reasoning, from a line start
+    UsageStats usage;  // what the stopped request cost: the server's count, or an estimate
 };
 
 /// The last `keep` bytes of `text` or fewer, from a line start when one is near, never inside a
@@ -1014,6 +1015,17 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         } clearReasoning{lemonade_, reasoningStopped_};
         firstPieceAt_.reset();
         requestSentAt_ = std::chrono::steady_clock::now();
+        // A stopped reply still cost its whole prompt and what it reasoned: the server's count when the
+        // stream sent one, else about four bytes a token of each.
+        const auto stoppedUsage = [&](UsageStats sent) {
+            if (sent.totalTokens > 0 || sent.promptTokens > 0) return sent;
+            UsageStats about;
+            about.promptTokens = static_cast<int>(requestBody.dump().size() / 4);
+            about.completionTokens = static_cast<int>(reasonedBytes / 4);
+            about.totalTokens = about.promptTokens + about.completionTokens;
+            about.peakContextTokens = about.totalTokens;
+            return about;
+        };
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
@@ -1032,7 +1044,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             if (reasoningStopped_.exchange(false) && !cancelRequested() && accumulated.empty() && !acted) {
                 throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
                                                " tokens of reasoning with no answer or tool call",
-                                           static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes));
+                                           static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes),
+                                           stoppedUsage(UsageStats{}));
             }
             if (accumulated.empty() || cancelRequested()) throw;
             console_->printStreamEnd();
@@ -1047,7 +1060,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         if (reasoningStopped_.exchange(false) && accumulated.empty() && streamedToolCalls.empty()) {
             throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
                                            " tokens of reasoning with no answer or tool call",
-                                       static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes));
+                                       static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes),
+                                       stoppedUsage(summarizeStream(rawResponse).usage));
         }
 
         // Never consume tool_calls we did not ask for. Some servers volunteer
@@ -1416,8 +1430,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.reasoningCapped = true;
                 cut.stoppedReasoning = spent->tail;
                 cut.cutOffReport = e.what();
-                cut.usage.completionTokens = spent->tokens;
-                cut.usage.totalTokens = spent->tokens;
+                cut.usage = spent->usage;
                 return cut;
             }
             // A streamed reply that thought to the reply limit: unattended, it is asked again like a
@@ -1433,7 +1446,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             if (dynamic_cast<const PartialStreamError*>(&e) && !cfg.headless) throw;
             // Lemonade's cloud relay answers 500 with this text when the provider's reply has no
             // content, which is a reply cut off at the length limit while still reasoning: in
-            // Terminal-Bench traces its time grew with max_tokens (9 s at 2048, 2 min at 32768,
+            // traces its time grew with max_tokens (9 s at 2048, 2 min at 32768,
             // 7 min at 131072). Only a reply that ran long enough to fill the limit is taken as
             // one; a quick 500 with the same words is the server failing, and is retried below.
             if (const auto* http = dynamic_cast<const HttpError*>(&e);
@@ -2691,8 +2704,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             AgentConfig stepCfg = shortNext ? shortCfg : cfg;
             // Unattended, from the second runaway think in a row the budget drops to a quarter (at
             // least 4096) until a tool works again: by then thinking longer has not helped, and the
-            // stopped reasoning is handed on, so the next think starts from its plan. In Terminal-Bench
-            // (adaptive-rejection-sampler) eight thinks of 8-16K tokens each drafted the same file.
+            // stopped reasoning is handed on, so the next think starts from its plan (eight thinks of
+            // 8-16K tokens each have drafted the same file).
             if (cfg.headless && cfg.reasoningBudget > 0 && cutOffsInARow >= 2) {
                 stepCfg.reasoningBudget = (std::min)(cfg.reasoningBudget, (std::max)(4096, cfg.reasoningBudget / 4));
             }
@@ -2961,13 +2974,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             shortNext = atLimit && cfg.compactFeatures();
             // A reply that thought to a limit (the reasoning budget, or the whole reply limit) with no
             // answer: the same request samples a different think, so it is asked again up to three
-            // times before the turn gives up, not once. In Terminal-Bench (dna-insert) a task with
-            // every tool call working ended after two such replies, with time to spare.
+            // times before the turn gives up, not once: a turn with every tool call working has ended
+            // after two such replies, with time to spare.
             const bool thoughtToALimit = capped || atLimit;
             cutOffsInARow = thoughtToALimit ? cutOffsInARow + 1 : 0;
             cutOffsThisTurn += thoughtToALimit ? 1 : 0;
             // Unattended, the run keeps going while steps remain, up to ten in a row (each costs at most
-            // the budget); with someone watching, one ask, as before. In Terminal-Bench 2.1, 6 of 10
+            // the budget); with someone watching, one ask, as before. In one set of runs, 6 of 10
             // tasks ended after 2-3 cut-offs with most of their time left.
             // A turn that keeps thinking to a limit between single tool calls ends too: without a step
             // or time limit nothing else would stop it.

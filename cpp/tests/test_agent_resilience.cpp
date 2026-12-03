@@ -2514,6 +2514,8 @@ TEST(AgentReasoningBudget, AStoppedReplysTokensCountTowardUsage) {
     agent.initForTest();
     json r = agent.processQuery("go");
     EXPECT_GE(r["usage"].value("completion_tokens", 0), 1000) << r.dump();
+    // Its prompt was read in full before the stop: it counts too.
+    EXPECT_GT(r["usage"].value("prompt_tokens", 0), 0) << r.dump();
 }
 
 
