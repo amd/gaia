@@ -2323,12 +2323,14 @@ TEST(GaiaAgentTest, ACodeCommentThatNamesAnAgentIsNotAddressedToOne) {
 TEST(GaiaAgentTest, OnlyATurnThatChangedSomethingIsChecked) {
     for (const char* look : {"cat notes.txt", "cd /app && ls -la src && grep -rn TODO src | head -20",
                              "git log --oneline -5 && git status", "find . -name '*.py' | wc -l",
-                             "sed -n 1,40p a.py", "uname -a 2>&1", "echo hi >/dev/null"}) {
+                             "sed -n 1,40p a.py", "uname -a 2>&1", "echo hi >/dev/null",
+                             "curl -s -L https://example.com/page", "wget -qO - https://example.com | head"}) {
         EXPECT_TRUE(GaiaAgent::onlyLooks(look)) << look;
     }
     for (const char* change : {"echo x > out.txt", "sed -i s/a/b/ f.py", "python gen.py", "make",
                                "pytest -q", "find . -name '*.pyc' -delete", "git commit -am wip",
-                               "cat a >> b", "npm install"}) {
+                               "cat a >> b", "npm install", "curl -sLo lib.tgz https://x/lib.tgz",
+                               "curl -O https://x/a.py", "wget https://x/a.py"}) {
         EXPECT_FALSE(GaiaAgent::onlyLooks(change)) << change;
     }
     using C = GaiaAgent::CallSeen;

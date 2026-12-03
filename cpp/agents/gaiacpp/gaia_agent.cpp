@@ -3730,12 +3730,15 @@ bool GaiaAgent::onlyLooks(const std::string& command) {
     // A redirect to a file (not 2>&1, not >/dev/null) writes.
     static const std::regex redirect(R"((?:^|[^>&0-9<])>>?\s*(?!&|/dev/null\b)[^\s&|>])");
     if (std::regex_search(command, redirect)) return false;
-    static const std::regex writes(R"(\s-(?:delete|exec|execdir|ok|fprint\w*)\b|\bsed\s+(?:-[^\s]*\s+)*-[a-zA-Z]*i)");
+    // find's actions, sed -i, and a fetch saved to a file (curl -o/-O, wget without -O -).
+    static const std::regex writes(
+        R"(\s-(?:delete|exec|execdir|ok|fprint\w*)\b|\bsed\s+(?:-[^\s]*\s+)*-[a-zA-Z]*i)"
+        R"(|\bcurl\b.*\s(?:-[a-zA-Z]*[oO]|--output|--remote-name\w*)\b|\bwget\b(?!.*\s-[a-zA-Z]*O\s*-(?:\s|$)))");
     if (std::regex_search(command, writes)) return false;
     static const std::regex looker(
         R"(^\s*(?:cd|pushd|popd|ls|ll|dir|tree|pwd|cat|bat|head|tail|less|more|wc|file|stat|du|df|find|fd|grep|egrep|)"
         R"(fgrep|rg|ag|ack|sort|uniq|cut|tr|column|nl|diff|cmp|jq|yq|echo|printf|which|type|whereis|command|env|)"
-        R"(printenv|uname|whoami|id|date|hostname|true|readlink|realpath|basename|dirname|sed\s+-n|awk|)"
+        R"(printenv|uname|whoami|id|date|hostname|true|readlink|realpath|basename|dirname|sed\s+-n|awk|curl|wget|)"
         R"(git\s+(?:-C\s+\S+\s+)?(?:log|show|diff|status|branch\s*$|remote|rev-parse|ls-files|ls-tree|blame|grep|describe)))"
         R"((?:\s|$))");
     for (const std::string& segment : shellSegments(command)) {
