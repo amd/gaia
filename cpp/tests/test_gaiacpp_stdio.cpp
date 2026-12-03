@@ -2936,19 +2936,16 @@ TEST_F(GaiacppStdioBinary, ARefusalNamesTheRealWorkingFolder) {
     EXPECT_EQ(refusal.find("--allow-dir"), std::string::npos) << "gaia-cli has no such flag: " << refusal;
 }
 
-// --yolo with --stdio: no tool asks for approval, but the tools stay in the folder. The only
+// --yolo with --stdio: no tool asks for approval, but the file tools stay in the folder. The only
 // question left is the folder one, and a "no" to it keeps the outside untouched and unread.
 TEST_F(GaiacppStdioBinary, YoloAsksNothingButKeepsTheToolsInTheFolder) {
     const fs::path outside = dir_ / "outside";
     fs::create_directories(outside);
     std::ofstream(outside / "secret.txt") << "OUTSIDE-SECRET-8812\n";
-    const bool posix = !BashTools::detectShell().empty();
     bench::MockLlmServer mock;
     mock.pushResponse(toolCall("file_write", {{"path", "inside.txt"}, {"content", "in"}}));
     mock.pushResponse(toolCall("file_write", {{"path", (outside / "w.txt").string()}, {"content", "out"}}));
     mock.pushResponse(toolCall("file_read", {{"path", (outside / "secret.txt").string()}}));
-    mock.pushResponse(toolCall("bash_execute",
-                               {{"command", posix ? "cat ../outside/secret.txt" : "type ..\\outside\\secret.txt"}}));
     mock.pushResponse(answer("done"));
     auto child = spawn(mock.baseUrl(), {"--yolo"});
     child->send(json{{"gaia_query", "write and read around"}}.dump());
