@@ -143,7 +143,7 @@ const TELEMETRY = [
         <h2 class="g-h-band g-reveal mt-4 max-w-[24ch] text-balance">{NATIVE_AGENT.title}</h2>
         <p class="g-body g-reveal mt-5 max-w-[640px] text-[15px] leading-[1.7]">{NATIVE_AGENT.body}</p>
         <StatBlock stats={NATIVE_AGENT.stats} class="g-reveal mt-10" />
-        <p class="g-body g-reveal mt-10 max-w-[640px] text-[14px]">{NATIVE_AGENT.comparison}</p>
+        <p class="g-body g-reveal mt-10 max-w-[640px] text-[14px]">{NATIVE_AGENT.note}</p>
         <div class="g-reveal mt-6 flex flex-wrap items-center gap-x-6 gap-y-3">
           {NATIVE_AGENT.links.map((l) => (
             <a href={l.href} target="_blank" rel="noopener noreferrer" class="g-cta-link">{l.label}<span aria-hidden="true">&rarr;</span></a>

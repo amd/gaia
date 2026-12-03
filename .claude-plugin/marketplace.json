@@ -1,12 +1,19 @@
 {
   "name": "amd-gaia",
   "description": "Plugins from AMD GAIA, the open-source framework for local AI agents",
-  "owner": { "name": "AMD" },
+  "owner": {
+    "name": "AMD"
+  },
   "plugins": [
     {
       "name": "gaia",
       "source": "./plugins/gaia",
-      "description": "GAIA's local tools in Claude Code through gaiacpp, the native GAIA agent (documents, code search, keyless web search, files and shell, confined to the project), and how to add a local AI agent to an app"
+      "description": "GAIA inside Claude Code: hand tasks to gaiacpp, GAIA's native agent, as a subagent on a local or cloud model, and use its tools over MCP (document and code search, keyless web search)"
+    },
+    {
+      "name": "gaia-embed",
+      "source": "./plugins/gaia-embed",
+      "description": "Add a local AI agent to your own app with AMD GAIA: whether it fits, which way in to use (gaiacpp's OpenAI-compatible server, MCP, headless runs, the C++ or Python SDK), the commands, and the limits"
     }
   ]
 }

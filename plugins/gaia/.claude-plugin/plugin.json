@@ -1,12 +1,22 @@
 {
   "name": "gaia",
   "version": "0.2.0",
-  "description": "GAIA's local tools in Claude Code through gaiacpp, the native GAIA agent (documents, code search, keyless web search, files and shell, confined to the project), and how to add a local AI agent to an app",
-  "author": { "name": "AMD" },
+  "description": "GAIA inside Claude Code: hand tasks to gaiacpp, GAIA's native agent, as a subagent on a local or cloud model, and use its tools over MCP (document and code search, keyless web search)",
+  "author": {
+    "name": "AMD"
+  },
   "homepage": "https://amd-gaia.ai",
   "repository": "https://github.com/amd/gaia",
   "license": "MIT",
-  "keywords": ["local-ai-agent", "agent-framework", "amd", "ryzen-ai", "local-llm", "mcp", "gaiacpp"],
+  "keywords": [
+    "local-ai-agent",
+    "agent-framework",
+    "amd",
+    "ryzen-ai",
+    "local-llm",
+    "mcp",
+    "gaiacpp"
+  ],
   "mcpServers": {
     "gaia": {
       "type": "stdio",

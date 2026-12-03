@@ -110,6 +110,30 @@ def test_gaia_mcp_server_is_gaiacpp_confined_to_the_project():
         assert flag not in args, f"the plugin must not start gaiacpp with {flag}"
 
 
+def test_gaia_subagent_only_runs_gaiacpp_and_keeps_its_approval_gate():
+    agent = REPO_ROOT / "plugins" / "gaia" / "agents" / "gaia.md"
+    fields = _frontmatter(agent)
+    assert fields["name"] == agent.stem
+    assert "Use when" in fields["description"]
+    # Bash alone: the subagent dispatches to gaiacpp and does no work itself.
+    assert fields["tools"] == "Bash"
+    body = agent.read_text(encoding="utf-8").split("\n---\n", 1)[1]
+    assert "gaiacpp -p" in body and "--output-format json" in body
+    assert "lemonade-server serve`; that command no longer exists" in body
+    assert "never add `--full-access` or\n`--yolo`" in body
+
+
+def test_app_integration_and_claude_code_use_are_separate_plugins():
+    plugins = {entry["name"]: folder for entry, folder in _plugins()}
+    assert set(plugins) == {"gaia", "gaia-embed"}
+    # Someone embedding GAIA in an app gets no MCP server started for them.
+    embed = json.loads(
+        (plugins["gaia-embed"] / ".claude-plugin" / "plugin.json").read_text("utf-8")
+    )
+    assert "mcpServers" not in embed
+    assert not (plugins["gaia-embed"] / "agents").exists()
+
+
 def test_each_skill_is_named_after_its_folder_and_says_when_to_use_it():
     skills = [s for _, folder in _plugins() for s in folder.glob("skills/*/SKILL.md")]
     assert skills, "the plugin ships no skill"

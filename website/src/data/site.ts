@@ -184,8 +184,8 @@ export interface Stat {
 
 // gaiacpp's own figures. Sizes are the v0.27.1 release files; memory is the
 // agent's peak_rss_mb over 388 benchmark trials on Linux, the figures
-// docs/cpp/gaia-agent.mdx states; start-up is launch to answering an MCP tools/list on Windows, warm.
-// The Python agent's are the npm package's binaries and a 40-turn Windows run.
+// docs/cpp/gaia-agent.mdx states; start-up is launch to answering an MCP tools/list on Windows, warm;
+// the one-task time is gaiacpp -p against a model server that replies at once (docs/guides/embed.mdx).
 export const NATIVE_AGENT = {
   title: 'gaiacpp: the whole agent in 11 to 19 MB.',
   body:
@@ -197,9 +197,8 @@ export const NATIVE_AGENT = {
     { value: '17 MB', label: 'Median peak memory' },
     { value: '47 MB', label: 'Most it used in 388 tasks' },
   ] as Stat[],
-  comparison:
-    'The Python agent is 156 to 169 MB and uses about 190 MB of memory once running. ' +
-    'Given the same one-tool task with model time left out, gaiacpp finished in 0.08 s and the Python agent in 5.9 s. ' +
+  note:
+    'A task that reads a file and answers takes it 0.08 s of its own time; the rest is the model. ' +
     'Choose gaiacpp in the desktop app under Settings › Agent & model, or with /agent gaiacpp in the terminal.',
   links: [
     { label: 'Embed it in your app', href: `${DOCS}/guides/embed` },

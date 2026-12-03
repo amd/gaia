@@ -138,7 +138,7 @@ const LINK_SECTIONS: { title: string; links: DocLink[] }[] = [
       { title: 'C++ integration', path: 'cpp/integration', note: 'add the C++ framework to a CMake project' },
       { title: 'gaiacpp', path: 'cpp/gaia-agent', note: 'the native agent: headless runs, server and MCP modes, every flag' },
       { title: 'MCP', path: 'integrations/mcp', note: 'give an MCP client GAIA tools with gaiacpp --mcp' },
-      { title: 'Claude Code plugin', path: 'integrations/claude-code', note: 'a skill that tells Claude Code how to add GAIA to an app' },
+      { title: 'Claude Code plugins', path: 'integrations/claude-code', note: 'gaia runs gaiacpp as a subagent on a local or cloud model; gaia-embed tells Claude Code how to add GAIA to an app' },
       { title: 'The two harnesses', path: 'reference/harnesses', note: 'gaiapy and gaiacpp, and how they differ' },
     ],
   },
@@ -193,7 +193,7 @@ export function renderLlmsTxt(input: { release: AgentDocsRelease; skills: { id: 
 - What the agent may do: it works in the folders the person allows and asks before reaching outside them. It also asks before it writes or edits a file or runs a command or code, unless the person turns that off.
 - Nothing else is needed to use it: the desktop app and terminal UI need no account, no cloud service and no other AI tool such as Claude Code.
 - What you get: one general-purpose agent, the GAIA agent, in a desktop app and a terminal UI; and the framework it is built with: skills (SKILL.md files), an eval suite, and Python and C++ SDKs.
-- Native agent: \`gaiacpp\` is the GAIA agent as one binary with no Python runtime: 11 MB on Windows, 14 MB on macOS, 19 MB on Linux (5 to 7 MB compressed); under 50 ms to start; peak memory of 17 MB at the median and 47 MB at most over 388 multi-step coding tasks. The Python agent is 156 to 169 MB and uses about 190 MB. \`gaiacpp\` has fewer tools than the Python agent so far, and builds for Windows x64, Linux x64 and macOS on Apple Silicon. The embedding guide starts with it, and it is the GAIA MCP server for coding agents.
+- Native agent: \`gaiacpp\` is the GAIA agent as one binary with no Python runtime: 11 MB on Windows, 14 MB on macOS, 19 MB on Linux (5 to 7 MB compressed); under 50 ms to start; peak memory of 17 MB at the median and 47 MB at most over 388 multi-step coding tasks; 0.08 s of its own time for a task that reads a file and answers. \`gaiacpp\` has fewer tools than the Python agent so far, and builds for Windows x64, Linux x64 and macOS on Apple Silicon. The embedding guide starts with it, and it is the GAIA MCP server for coding agents.
 - Platforms: Windows 10/11 on x64; macOS 14 or later on Apple Silicon; Linux with glibc 2.38 or newer (Ubuntu 24.04+, Fedora 39 to 44, a current Arch). The desktop app has no build for Intel Macs or Windows on Arm.
 - Hardware: 8 GB of RAM or more to run a model on the PC. About 1 GB of disk for the app, plus 2.5 GB to 30 GB for a model, which GAIA picks to fit the PC.
 - Models run on the PC by default, on the GPU, or on the NPU of an AMD Ryzen AI PC when the person chooses it. GAIA installs and starts its own model server (Lemonade). Cloud models (Fireworks AI, AMD LLM Gateway) are used only when the person chooses one.
@@ -344,7 +344,7 @@ ${NATIVE_AGENT.body}
 
 ${NATIVE_AGENT.stats.map((s) => `- ${s.label}: ${s.value}`).join('\n')}
 
-${NATIVE_AGENT.comparison} ${NATIVE_AGENT.links.map((l) => `[${l.label}](${l.href})`).join(', ')}.`,
+${NATIVE_AGENT.note} ${NATIVE_AGENT.links.map((l) => `[${l.label}](${l.href})`).join(', ')}.`,
     `## Under the hood\n\n${bullets(ARCHITECTURE)}`,
 
     `## Open source
