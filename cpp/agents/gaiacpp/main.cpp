@@ -39,6 +39,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #include <psapi.h>
 #else
 #include <poll.h>
@@ -547,6 +549,17 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
                             "imageModel", "mcpConfig", "provider", "reasoningEffort"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
     }
+    if (j.contains("maxTurnTokens")) {
+        const gaia::json& v = j["maxTurnTokens"];
+        if (!(v.is_number_integer() && v >= 0)) fail("maxTurnTokens", "a whole number of tokens, 0 for no limit");
+    }
+    if (j.contains("maxTurnSeconds")) {
+        const gaia::json& v = j["maxTurnSeconds"];
+        // A comparison, not isfinite: it refuses NaN and infinity too.
+        if (!(v.is_number() && v.get<double>() >= 0.0 && v.get<double>() <= 1e9)) {
+            fail("maxTurnSeconds", "a number of seconds from 0 (no limit) to 1e9");
+        }
+    }
     for (const char* key : {"contextSize", "maxTokens"}) {
         if (!j.contains(key)) continue;
         const gaia::json& v = j[key];
@@ -842,12 +855,29 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
                                  " has no \"mcpServers\" object naming the servers to connect");
     }
     for (auto& [name, server] : doc[key].items()) {
-        if (!server.is_object() || server.value("disabled", false)) continue;
+        if (!server.is_object()) continue;
+        for (const char* flag : {"disabled", "optional"}) {
+            if (server.contains(flag) && !server[flag].is_boolean()) {
+                throw std::runtime_error("MCP server '" + name + "' in " + path + ": \"" + flag +
+                                         "\" must be true or false, got " +
+                                         server[flag].dump(-1, ' ', false, gaia::json::error_handler_t::replace)
+                                             .substr(0, 200) +
+                                         ". Fix that value in the file and run again.");
+            }
+        }
+        if (server.value("disabled", false)) continue;
         // "optional" is this file's own word for "start without it"; the server never sees it.
         const bool optional = server.value("optional", false);
         gaia::json spec = server;
         spec.erase("optional");
-        if (agent.connectMcpServer(name, spec)) continue;
+        bool connected = false;
+        try {
+            connected = agent.connectMcpServer(name, spec);
+        } catch (const std::invalid_argument& e) {
+            // A wrong entry stops the agent even when optional: it is a typo, not a server that is down.
+            throw std::runtime_error(std::string(e.what()) + " (MCP config " + path + ")");
+        }
+        if (connected) continue;
         if (!optional) {
             throw std::runtime_error("Could not connect MCP server '" + name + "' from " + path +
                                      " (details above). Fix or disable it, or mark it "
@@ -988,6 +1018,10 @@ bool stdoutHasReader() {
 
 // The GAIA terminal UI's agent child: queries and controls on stdin, events on stdout.
 int runStdio(const Cli& cli) {
+#ifdef _WIN32
+    // A text-mode stdin ends at a 0x1A byte, which a line may carry. Each line's CR is still trimmed.
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
 #ifndef _WIN32
     // A host that closed stdout shows up as a failed write, not as a signal that kills.
     std::signal(SIGPIPE, SIG_IGN);

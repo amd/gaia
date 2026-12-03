@@ -869,13 +869,15 @@ private:
             std::lock_guard<std::mutex> lock(s.currentMu);
             run = s.current;
         }
+        // An MCP server chooses its tools' names: hidden characters are coded before a person reads one.
+        const std::string shownTool = visible(tool, Shown::Name);
         if (s.bypass.load() && !needsPersonToApprove(tool)) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
                 run->push({{"type", "status"},
                            {"level", "warning"},
                            {"message", "Full access is on, so GAIA didn't ask first."},
-                           {"auto_approved", {{"action", tool}, {"args", args}}}});
+                           {"auto_approved", {{"action", shownTool}, {"args", args}}}});
             }
             return ToolConfirmResult::ALLOW_ONCE;
         }
@@ -911,16 +913,16 @@ private:
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                           : pathAccess ? approvalSummary(tool, args)
-                                                       : !autoSummary.empty() ? autoSummary : "Use " + tool;
+                                                       : !autoSummary.empty() ? autoSummary : "Use " + shownTool;
         json ev = {{"type", "needs_confirmation"},
                    {"run_id", run->id},
-                   {"action", tool},
+                   {"action", shownTool},
                    {"summary", summary},
                    {"confirm_id", confirmId},
                    {"args", args}};
         if (!pathAccess) {
             ev["risk"] = toolRisk(tool);
-            ev["tool_label"] = tool;
+            ev["tool_label"] = shownTool;
         }
         if (!key.empty()) {
             const std::string folder = changedFolder(key);
@@ -949,7 +951,7 @@ private:
             run->push({{"type", "status"},
                        {"message", pathAccess ? "No answer to the folder request in 10 minutes, so " +
                                                     visible(args.value("path", ""), Shown::Name) + " stays closed."
-                                              : "No answer to the approval request in 10 minutes, so " + tool +
+                                              : "No answer to the approval request in 10 minutes, so " + shownTool +
                                                     " was not run."}});
         }
         if (s.turnLock) {
@@ -971,7 +973,8 @@ private:
             if (!key.empty()) return ToolConfirmResult::ALWAYS_ALLOW;
             if (!pathAccess) {
                 run->push({{"type", "status"},
-                           {"message", "'Always' isn't offered for " + tool + ", so only this call was allowed."}});
+                           {"message",
+                            "'Always' isn't offered for " + shownTool + ", so only this call was allowed."}});
             }
             return ToolConfirmResult::ALLOW_ONCE;
         }

@@ -197,7 +197,7 @@ bool Agent::drainFollowupsOrSeal(std::vector<Message>& messages, bool canContinu
 }
 
 void Agent::drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken) {
-    std::vector<AgentEvent> events = events_->take();
+    std::vector<AgentEvent> events = events_->take(true);
     if (events.empty()) return;
     Message m;
     m.role = MessageRole::USER;
@@ -209,7 +209,7 @@ void Agent::drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>&
 
 std::optional<json> Agent::processEvents(int maxSteps) {
     if (inFlight_.load()) throw std::runtime_error("Agent::processQuery is not re-entrant");
-    std::vector<AgentEvent> events = events_->take();
+    std::vector<AgentEvent> events = events_->take(true);
     if (events.empty()) return std::nullopt;
     Message m;
     m.role = MessageRole::USER;
@@ -1605,8 +1605,17 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         std::lock_guard<std::mutex> lock(configMutex_);
         debugMode = config_.debug;
     }
+    // A bad entry is the caller's to fix, so it is thrown, not printed: a console may show nothing.
+    std::unique_ptr<MCPClient> client;
     try {
-        auto client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, 30, debugMode));
+        client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, 30, debugMode));
+    } catch (const std::invalid_argument&) {
+        throw;
+    } catch (const std::exception& e) {
+        console_->printError("Error connecting to MCP server '" + name + "': " + e.what());
+        return false;
+    }
+    try {
         if (!client->connect()) {
             console_->printError("Failed to connect to MCP server '" + name + "': " + client->lastError());
             return false;
@@ -1780,12 +1789,24 @@ bool Agent::reconnectMcpServer(const std::string& name) {
     }
 }
 
+void Agent::dropMcpServerTools(const std::string& name) {
+    std::vector<std::string> gone;
+    for (const auto& [toolName, info] : tools_.allTools()) {
+        if (info.mcpServer && *info.mcpServer == name) gone.push_back(toolName);
+    }
+    // removeTool() forgets the tool's "alwaysAllow" grant with it.
+    for (const auto& toolName : gone) tools_.removeTool(toolName);
+    mcpServerConfigs_.erase(name);
+    if (!gone.empty()) rebuildSystemPrompt();
+}
+
 void Agent::disconnectMcpServer(const std::string& name) {
     auto it = mcpClients_.find(name);
     if (it != mcpClients_.end()) {
         it->second->disconnect();
         mcpClients_.erase(it);
     }
+    dropMcpServerTools(name);
 }
 
 void Agent::disconnectAllMcp() {
@@ -1793,6 +1814,9 @@ void Agent::disconnectAllMcp() {
         client->disconnect();
     }
     mcpClients_.clear();
+    std::set<std::string> servers;
+    for (const auto& [name, config] : mcpServerConfigs_) servers.insert(name);
+    for (const auto& name : servers) dropMcpServerTools(name);
 }
 
 // Resources and prompts are read through generic tools that name the server, so
@@ -2520,7 +2544,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     json llmCallLog = json::array();
     auto logLlmCall = [&llmCallLog, this](int step, std::chrono::steady_clock::time_point started,
                                           const UsageStats& u) {
-        const long long spent = static_cast<long long>(u.promptTokens) + u.completionTokens;
+        // A server's negative count must not refill the budget.
+        const long long spent =
+            static_cast<long long>((std::max)(u.promptTokens, 0)) + (std::max)(u.completionTokens, 0);
         budget_.addTokens(spent);
         if (paidBy_) paidBy_->addTokens(spent);
         // A streamed call is timed from its last attempt, as ttft_s is, so retries and backoff

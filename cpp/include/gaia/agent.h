@@ -105,7 +105,11 @@ public:
     /// @param name Friendly name for the server
     /// @param config Config with "command" and optional "args"
     /// @return true if connection succeeded
-    /// @throws std::invalid_argument if "alwaysAllow" is not an array of non-empty strings
+    /// @return true if connection succeeded; false, after printing why, if the server
+    ///         could not be started or reached
+    /// @throws std::invalid_argument naming the server and the key when the entry itself
+    ///         is wrong: "timeout", "alwaysAllow", "command", "args", "env", "type",
+    ///         "url" or "headers" of the wrong type or out of range. Nothing is started.
     bool connectMcpServer(const std::string& name, const json& config);
 
     /// Connect to an MCP server named by its configured id, resolving the
@@ -128,10 +132,12 @@ public:
     /// that keep their MCP config somewhere other than the config directory).
     bool connectMcpServerById(const std::string& id, const MCPRegistry& registry);
 
-    /// Disconnect from an MCP server.
+    /// Disconnect from an MCP server and remove its tools, their "alwaysAllow"
+    /// grants and its stored config: a server connected later under the same
+    /// name starts from its own config.
     void disconnectMcpServer(const std::string& name);
 
-    /// Disconnect from all MCP servers.
+    /// disconnectMcpServer() for every server.
     void disconnectAllMcp();
 
     /// Get the tool registry (for inspection/testing).
@@ -605,6 +611,7 @@ private:
 
     /// Attempt to reconnect to a previously registered MCP server using its stored config.
     bool reconnectMcpServer(const std::string& name);
+    void dropMcpServerTools(const std::string& name);
 
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.

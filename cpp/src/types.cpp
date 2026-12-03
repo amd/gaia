@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 
 namespace gaia {
@@ -359,6 +360,13 @@ std::string resolveApiKey(const AgentConfig& config) {
     return key;
 }
 
+namespace {
+std::string wrongType(const json& j, const char* key, const char* expected) {
+    return std::string("config \"") + key + "\" must be " + expected + ", got " +
+           j.at(key).dump(-1, ' ', false, json::error_handler_t::replace).substr(0, 200);
+}
+}  // namespace
+
 AgentConfig AgentConfig::fromJson(const json& j) {
     AgentConfig c;
     c.baseUrl               = j.value("baseUrl",               c.baseUrl);
@@ -378,8 +386,12 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.cardSampling          = j.value("cardSampling",          c.cardSampling);
     c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
-    c.skillSet              = j.value("skillSet",              c.skillSet);
-    c.skillManifest         = j.value("skillManifest",         c.skillManifest);
+    for (const auto& [key, field] : {std::pair<const char*, std::string*>{"skillSet", &c.skillSet},
+                                     {"skillManifest", &c.skillManifest}}) {
+        if (!j.contains(key)) continue;
+        if (!j.at(key).is_string()) throw std::invalid_argument(wrongType(j, key, "a string"));
+        *field = j.at(key).get<std::string>();
+    }
     if (j.contains("disallowedTools")) {
         const json& tools = j.at("disallowedTools");
         const bool ok = tools.is_array() && std::all_of(tools.begin(), tools.end(), [](const json& t) {
@@ -398,8 +410,24 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
     c.featureTier           = j.value("featureTier",           c.featureTier);
-    c.maxTurnTokens         = j.value("maxTurnTokens",         c.maxTurnTokens);
-    c.maxTurnSeconds        = j.value("maxTurnSeconds",        c.maxTurnSeconds);
+    if (j.contains("maxTurnTokens")) {
+        const json& v = j.at("maxTurnTokens");
+        // A whole number only: 0.9 would read as 0, which means no limit.
+        const bool tooBig = v.is_number_unsigned() &&
+                            v.get<unsigned long long>() >
+                                static_cast<unsigned long long>((std::numeric_limits<long long>::max)());
+        if (!v.is_number_integer() || tooBig) {
+            throw std::invalid_argument(wrongType(j, "maxTurnTokens", "a whole number of tokens (0 = no limit)"));
+        }
+        c.maxTurnTokens = v.get<long long>();
+    }
+    if (j.contains("maxTurnSeconds")) {
+        const json& v = j.at("maxTurnSeconds");
+        if (!v.is_number()) {
+            throw std::invalid_argument(wrongType(j, "maxTurnSeconds", "a number of seconds (0 = no limit)"));
+        }
+        c.maxTurnSeconds = v.get<double>();
+    }
     if (j.contains("apiKey")) {
         throw std::invalid_argument(
             "config must not carry an API key: name its environment variable in "

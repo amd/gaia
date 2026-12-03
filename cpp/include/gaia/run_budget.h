@@ -43,7 +43,10 @@ public:
     };
 
     /// Count tokens (input plus output) spent on the turn, by its agent or by a helper working for it.
-    void addTokens(long long n) { tokens_ += n; }
+    /// A negative count is ignored.
+    void addTokens(long long n) {
+        if (n > 0) tokens_ += n;
+    }
     long long tokens() const { return tokens_.load(); }
 
     /// True once a limit is latched or the deadline has passed (which latches Stop::Time).

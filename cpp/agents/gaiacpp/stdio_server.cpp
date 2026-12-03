@@ -401,7 +401,10 @@ bool StdioServer::askForPath(const std::string& path) {
     std::error_code ec;
     if (fs::is_directory(fs::u8path(path), ec)) args["kind"] = "folder";
     else if (fs::is_regular_file(fs::u8path(path), ec)) args["kind"] = "file";
-    const bool granted = events_->requestConfirmation(kPathAccessPrompt, args) == ToolConfirmResult::ALLOW_ONCE;
+    // Asked inside a turn, so the turn's stop or time limit ends the wait.
+    const bool granted = events_->requestConfirmation(kPathAccessPrompt, args, [this] {
+        return agent_.isCancelled();
+    }) == ToolConfirmResult::ALLOW_ONCE;
     if (!granted) declinedPaths_.insert(path);
     return granted;
 }

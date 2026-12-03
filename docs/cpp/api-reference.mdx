@@ -46,7 +46,8 @@ Your application should check the `status` field (`success`, `incomplete` when t
 `maxTurnTokens` and `maxTurnSeconds` cap one `processQuery()` turn; 0 (the default) is no limit, and each turn starts with the whole budget.
 
 - **Tokens** are input plus output, summed over the turn's model calls, and checked before each model call. gaiacpp's helpers count too, and stop when the turn's budget is spent; an agent your own tool runs inside a turn counts once you call `helper.countTokensToward(parent)`. The reply that crosses the limit still has its tool calls run; the next call is the one not made. A server that reports no token counts can't be held to it, and the agent warns once.
-- **Seconds** count from the start of the turn, and also end a model call or shell command in flight.
+- **Seconds** count from the start of the turn, and also end a model call, a shell command or an MCP call in flight, and a wait at a `JsonEventOutputHandler` approval card (refused, never approved).
+- From a config file, `maxTurnTokens` must be a whole number and `maxTurnSeconds` a number; anything else is refused naming the key. A negative token count from a model server counts as zero.
 
 A trip ends the turn like a cancel, with no closing call: `status` is `incomplete`, `stop_reason` is `token_limit_reached` or `time_limit_reached`, and `result` says where it stopped, for example `[Stopped at the turn's token limit of 5000 after 3 step(s)]`. An answer that reaches the agent is never relabelled: it stands, as `success`. If a user's cancel and a budget trip both land, the one the agent sees first wins, and a cancel seen at the same check wins; a cancel is always `status: "cancelled"` with no budget reason.
 
@@ -408,11 +409,12 @@ public:
     // Events from the host, not the user: a finished job, a changed file,
     // fresh state. A running turn appends them at its next step boundary;
     // an idle agent holds them for processEvents(). Safe from any thread.
-    // Returns false when EventInbox::kMaxPending (64) are already waiting;
+    // Returns false when EventInbox::kMaxPending (64) are already held: those
+    // waiting plus those the running turn took and may put back;
     // throws std::invalid_argument for a source that isn't 1-64 of [A-Za-z0-9._:/-].
     bool postEvent(const std::string& source, const std::string& payload);
     // nullopt when none wait. A turn that throws or ends without an answer puts
-    // its events back, without calling the ready callback.
+    // its events back, without calling the ready callback; the next post calls it.
     std::optional<json> processEvents(int maxSteps = 0);
     void setEventReadyCallback(std::function<void()> cb);  // must only schedule
     std::shared_ptr<EventInbox> eventInbox() const;       // outlives the agent; ->hasPending()
@@ -420,8 +422,11 @@ public:
     // MCP server management
     // Discovered tools are registered with ToolPolicy::CONFIRM unless the
     // server proves them read-only — see /cpp/security.
+    // false (after printing why) when the server can't be started or reached;
+    // throws std::invalid_argument naming the server and the key for a wrong entry.
     bool connectMcpServer(const std::string& name, const json& config);
     bool connectMcpServerById(const std::string& id);  // resolves via MCPRegistry
+    // Also removes the server's tools, their "alwaysAllow" grants and its config.
     void disconnectMcpServer(const std::string& name);
     void disconnectAllMcp();
 
@@ -660,8 +665,8 @@ h->answerConfirmation(confirmId, "allow");  // or applyControl(the TUI's tool_de
 
 - **Events:** `status`, `token`, `tool_call` (with `narration`), `tool_result` (with `data` and a one-line `preview`), `needs_confirmation` (`run_id`, `action`, `summary`, `confirm_id`, `risk`, and `always_scope` where "always" is offered), `final` (with `usage`) and `error`. Names and values match `tests/fixtures/stdio/gaia_stdio_wire.json`, and a test runs the same turn through both and compares them. `gaiacpp --stdio` writes its events and waits on its approvals through this class, and the card text, narration and preview (`approvalSummary()`, `toolNarration()`, `toolResultPreview()` in `<gaia/approval_text.h>`) are shared with the sidecar too.
 - **Answers** are `allow`, `deny`, `always` or `timeout`; any other value denies. An answer for an unknown, closed or already answered `confirm_id` returns `false` and changes nothing, so a forged, repeated or late answer can't approve anything. Without an id, `deny` and `timeout` answer every open card, and `allow` and `always` are dropped. Only `deny` is the person's no; a timeout, `cancelConfirmations()` (which also stops the attached agent's run), a stream that fails, or the handler being destroyed refuse the call without recording a no (`UNATTENDED`).
-- An unanswered card is refused after `confirmTimeout` (15 minutes by default). The card's `summary` writes hidden and reordering characters as `[U+XXXX]` and never cuts a command. Set `shellNote` to put a warning under a shell command, as `gaiacpp` does with `GaiaAgent::shellApprovalNote`. Policy such as full access or accept edits stays with your app: set `confirmPolicy`, which is asked before every card and either returns a result (no card is raised) or calls `ask()` to raise the card and wait. An approval is open from before the policy runs, so a `deny` or `timeout` with no id sent after it starts still reaches the card. Set `sink` to take each event as JSON yourself in place of `out`.
-- `attach()` sets the agent's confirm callback and adds a cancel check with `Agent::addCancelCheck`, which stops a run beside your own `setCancelCheck`: `setCancelCheck` replaces only the check it set, never an added one. Attaching the same handler again replaces its check rather than adding another. The handler keeps no reference to the agent, so either may be destroyed first, and a destroyed handler's check is dropped. `addCancelCheck` is safe to call from any thread, during a run too; pass it an `owner` (a `std::weak_ptr`) to get the same replace-and-drop behaviour for your own checks.
+- An unanswered card is refused after `confirmTimeout` (15 minutes by default), and an attached agent's card as soon as its turn stops: its Stop, a cancel check, or its run budget. For a prompt of your own raised inside a turn, pass `requestConfirmation()` a third argument such as `[&agent] { return agent.isCancelled(); }` to get the same. The card's `summary` and `action` write hidden and reordering characters as `[U+XXXX]`, and the summary never cuts a command. Set `shellNote` to put a warning under a shell command, as `gaiacpp` does with `GaiaAgent::shellApprovalNote`. Policy such as full access or accept edits stays with your app: set `confirmPolicy`, which is asked before every card and either returns a result (no card is raised) or calls `ask()` to raise the card and wait. An approval is open from before the policy runs, so a `deny` or `timeout` with no id sent after it starts still reaches the card. Set `sink` to take each event as JSON yourself in place of `out`: every string in it is valid UTF-8 (other bytes become U+FFFD), so `dump()` never throws, and what your sink throws reaches the caller of the handler's method.
+- `attach()` sets the agent's confirm callback and adds a cancel check with `Agent::addCancelCheck`, which stops a run beside your own `setCancelCheck`: `setCancelCheck` replaces only the check it set, never an added one. Attaching the same handler again replaces its check rather than adding another. The handler keeps no reference to the agent, so either may be destroyed first, and a destroyed handler's check is dropped. A `requestConfirmation()` still waiting when the handler is destroyed returns `UNATTENDED`; every other call must have returned first. `addCancelCheck` is safe to call from any thread, during a run too; pass it an `owner` (a `std::weak_ptr`) to get the same replace-and-drop behaviour for your own checks.
 - A stopped run ends in an empty `final`; answer text not sent yet is dropped with it.
 
 ### MCPClient
@@ -693,7 +698,9 @@ not on the whole call: on stdio each `notifications/progress` for the call resta
 over HTTP every SSE event does (httplib's read timeout is per read). However often a server
 reports, one call ends after 10× its timeout (5 minutes at the 30 s
 default), at most an hour. The HTTP connect timeout is the smaller of the timeout and 30 s.
-A stdio line (one message) over 64 MB stops the server.
+A stdio line (one message) over 64 MB, its newline not counted, stops the server.
+`command` must be a string, `args` an array of strings and `env` an object; a wrong type is a
+`std::invalid_argument` naming the server and the key.
 
 The agent passes its Stop check (after the handshake, so a Stop left from the last turn
 can't fail a connect) and a progress callback to every server it connects. Stop ends a call

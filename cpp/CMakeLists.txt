@@ -608,6 +608,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_api_server.cpp
         tests/test_plan_review_example.cpp
         tests/test_testing_lib.cpp
+        tests/test_redteam_library.cpp
+        tests/test_redteam_binary.cpp
     )
 
     if(NOT TARGET gaia_testing)
