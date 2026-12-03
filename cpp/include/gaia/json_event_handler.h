@@ -30,6 +30,7 @@
 #include <mutex>
 #include <string>
 
+#include "gaia/approval_text.h"
 #include "gaia/console.h"
 #include "gaia/export.h"
 
@@ -51,36 +52,17 @@ struct JsonEventOptions {
     /// The warning a shell command's card carries under the command, "" for none. With
     /// gaiacpp's GaiaAgent: `[&agent](const std::string& c) { return agent.shellApprovalNote(c); }`.
     std::function<std::string(const std::string& command)> shellNote;
+    /// The embedder's policy around every approval: return a result to settle the call with
+    /// no card, or `ask()` to raise the card and wait. Runs on the asking thread, no lock held.
+    /// The approval is open from before it runs, so a deny or timeout with no id sent once
+    /// the policy has started is never lost.
+    std::function<ToolConfirmResult(const std::string& tool, const json& args,
+                                    const std::function<ToolConfirmResult()>& ask)>
+        confirmPolicy;
+    /// Takes every event in place of `out`, one call at a time, for an embedder that writes
+    /// the lines itself. A reader that left is then the embedder's to notice.
+    std::function<void(const json& event)> sink;
 };
-
-/// How visible() writes a field. Prose keeps its line breaks; Line codes them.
-/// Name (a path, URL, id, program or "always allow" label) codes every character
-/// kept in prose and every variation selector too, CR included, as Python's
-/// visible_strict does; Command does the same to a command's words but keeps
-/// its tabs and line breaks.
-enum class Shown { Prose, Line, Name, Command };
-
-/// Characters that hide or reorder text written as [U+XXXX], as the Python agent's
-/// approval cards show them, so the card reads as the call. Bytes that aren't
-/// UTF-8 pass through unchanged. Every approval card goes through it.
-GAIA_API std::string visible(const std::string& raw, Shown how = Shown::Prose);
-
-/// The body of an approval card: what the call will do, with no tool name or JSON,
-/// and `shellNote` (see JsonEventOptions::shellNote) under a command.
-GAIA_API std::string approvalSummary(const std::string& tool, const json& args,
-                                     const std::string& shellNote = "");
-
-/// A card's `risk`: execute, read or write.
-GAIA_API std::string toolRisk(const std::string& tool);
-
-/// What an "always" answer covers, as a card's `always_scope` says it, from its grant key.
-GAIA_API std::string grantLabel(const std::string& key);
-
-/// The one-line `narration` of a tool_call event, "" for a tool with none.
-GAIA_API std::string toolNarration(const std::string& tool, const json& args);
-
-/// The `preview` of a tool_result event: one plain line on what the call did.
-GAIA_API std::string toolResultPreview(const std::string& tool, const json& result);
 
 /// Emits structured JSONL events for gaia-tui, the Agent UI, or any embedder.
 ///
@@ -101,9 +83,9 @@ public:
 
     /// Route the agent's CONFIRM-policy tools through needs_confirmation events,
     /// and stop its run on cancelConfirmations() or a failed output. Replaces the
-    /// agent's confirm callback; a cancel check set before attach() still stops
-    /// the run, but one set after it replaces the handler's. Attach once. The
-    /// handler keeps no reference to the agent, so either may be destroyed first.
+    /// agent's confirm callback and adds a cancel check beside the embedder's own
+    /// (Agent::addCancelCheck). Attach once. The handler keeps no reference to the
+    /// agent, so either may be destroyed first.
     /// Throws std::logic_error under the Legacy schema.
     void attach(Agent& agent);
 
@@ -177,10 +159,10 @@ public:
     void printStreamEnd() override;
     void printAnswerRetracted(const std::string& detail) override;
 
+private:
     /// Shared with the confirm callback, so a wait outlives a destroyed handler safely.
     struct State;
 
-private:
     /// Write a JSON object as a single line.
     void emit(const json& event);
     bool stdio() const { return options_.schema == JsonEventSchema::Stdio; }

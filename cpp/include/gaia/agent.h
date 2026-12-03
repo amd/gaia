@@ -272,7 +272,8 @@ public:
     /// Also stop when `check` returns true. Unlike requestCancel(), it isn't
     /// reset when a run starts, so a Stop that lands just before one holds.
     void setCancelCheck(std::function<bool()> check) { cancelCheck_ = std::move(check); }
-    const std::function<bool()>& cancelCheck() const { return cancelCheck_; }
+    /// One more check beside it. setCancelCheck() replaces only the check it set, never an added one.
+    void addCancelCheck(std::function<bool()> check) { addedCancelChecks_.push_back(std::move(check)); }
 
     /// Called after every model call and tool call of a turn, as it happens,
     /// so a turn that is killed or hangs still leaves a record.
@@ -620,6 +621,7 @@ private:
     // Reset at the start of each processQuery().
     std::atomic<bool> cancelled_{false};
     std::function<bool()> cancelCheck_;
+    std::vector<std::function<bool()>> addedCancelChecks_;
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
     // The running turn's run budget (AgentConfig::maxTurnTokens / maxTurnSeconds).
@@ -628,7 +630,13 @@ private:
     std::atomic<long long> turnDeadlineNs_{0};            // steady_clock ns; 0 = no limit
     std::atomic<long long> turnTokenBudget_{0};           // 0 = no limit
     std::atomic<long long> turnOwnTokens_{0};             // this turn's own model calls, input plus output
-    bool userCancelRequested() const { return cancelled_.load() || (cancelCheck_ && cancelCheck_()); }
+    bool userCancelRequested() const {
+        if (cancelled_.load() || (cancelCheck_ && cancelCheck_())) return true;
+        for (const auto& check : addedCancelChecks_) {
+            if (check()) return true;
+        }
+        return false;
+    }
     bool budgetStopped() const;
     // A user's stop is checked first, so one seen at the same moment as the budget wins.
     bool cancelRequested() const { return userCancelRequested() || budgetStopped(); }
