@@ -483,15 +483,16 @@ TEST(RunBudgetTime, TheLimitEndsAModelCallInFlight) {
     EXPECT_EQ(next["result"], "second turn");
 }
 
+// Limits here leave room for a model call: a mock round trip takes ~160 ms on Linux CI.
 TEST(RunBudgetTime, TheLimitPassingDuringAToolStopsTheTurnOnceTheToolReturns) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "nap", json::object()));
     mock.pushResponse(answer("never asked"));
     AgentConfig cfg = cfgFor(mock);
-    cfg.maxTurnSeconds = 0.15;
+    cfg.maxTurnSeconds = 1.0;
     BudgetAgent agent(cfg);
     agent.initForTest();
-    agent.napMs = 500;
+    agent.napMs = 1500;
 
     const json r = agent.processQuery("nap");
     EXPECT_EQ(agent.executed, (std::vector<std::string>{"nap"}));
@@ -608,13 +609,13 @@ bool has(const std::string& text, const std::string& part) { return text.find(pa
 TEST(RunBudgetStopReason, NamesTheUserTheClockOrTheTokensAndNothingWhenIdle) {
     bench::MockLlmServer mock;
     AgentConfig cfg = cfgFor(mock);
-    cfg.maxTurnSeconds = 0.05;
+    cfg.maxTurnSeconds = 1.0;
     BudgetAgent agent(cfg);
     agent.initForTest();
     EXPECT_EQ(agent.stopReason(), "");
 
     std::string during;
-    agent.napMs = 200;
+    agent.napMs = 1500;
     agent.duringNap = [&during](BudgetAgent& a) { during = a.stopReason(); };
     mock.pushResponse(call("c1", "nap", json::object()));
     agent.processQuery("nap");
@@ -642,7 +643,7 @@ TEST(RunBudgetStopReason, AToolStoppedByTheTimeLimitIsToldItWasNotTheUser) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "hold", json::object()));
     AgentConfig cfg = cfgFor(mock);
-    cfg.maxTurnSeconds = 0.1;
+    cfg.maxTurnSeconds = 1.0;
     BudgetAgent agent(cfg);
     agent.initForTest();
 
@@ -663,7 +664,7 @@ TEST(RunBudgetStopReason, AToolTheUserStoppedCarriesNoBudgetReason) {
     BudgetAgent agent(cfg);
     agent.initForTest();
     // The user's stop lands while the tool waits, as a time limit would.
-    const auto stopAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+    const auto stopAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
     agent.setCancelCheck([stopAt] { return std::chrono::steady_clock::now() >= stopAt; });
 
     const json r = agent.processQuery("hold");
@@ -678,10 +679,10 @@ TEST(RunBudgetStopReason, AToolThatWasNotStoppedIsLeftAsItIs) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "nap", json::object()));
     AgentConfig cfg = cfgFor(mock);
-    cfg.maxTurnSeconds = 0.05;
+    cfg.maxTurnSeconds = 1.0;
     BudgetAgent agent(cfg);
     agent.initForTest();
-    agent.napMs = 200;
+    agent.napMs = 1500;
 
     agent.processQuery("nap");
     const std::string told = toolMessages(agent);
@@ -710,10 +711,10 @@ TEST(RunBudgetCancel, ABudgetSeenBeforeTheCancelWins) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "nap", json::object()));
     AgentConfig cfg = cfgFor(mock);
-    cfg.maxTurnSeconds = 0.05;
+    cfg.maxTurnSeconds = 1.0;
     BudgetAgent agent(cfg);
     agent.initForTest();
-    agent.napMs = 200;
+    agent.napMs = 1500;
     agent.duringNap = [](BudgetAgent& a) {
         EXPECT_TRUE(a.isCancelled()) << "the limit has passed";
         a.requestCancel();  // the user's stop lands after the budget was seen
@@ -728,10 +729,10 @@ TEST(RunBudgetCancel, ACancelSeenBeforeTheBudgetWins) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "nap", json::object()));
     AgentConfig cfg = cfgFor(mock);
-    cfg.maxTurnSeconds = 0.05;
+    cfg.maxTurnSeconds = 1.0;
     BudgetAgent agent(cfg);
     agent.initForTest();
-    agent.napMs = 200;
+    agent.napMs = 1500;
     agent.duringNap = [](BudgetAgent& a) { a.requestCancel(); };
 
     const json r = agent.processQuery("nap");
