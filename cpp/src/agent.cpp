@@ -1485,9 +1485,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.cutOffReport = "the server reported it as HTTP 500: " + http->body().substr(0, 200);
                 return cut;
             }
+            // A request carrying reasoning that the server refuses (any 4xx but a timeout, a rate
+            // limit or a full context: 400, 422, a body that names only the message) is sent again
+            // without it, once.
             if (const auto* http = dynamic_cast<const HttpError*>(&e);
-                http && http->status() == 400 && !reasoningRefused_ &&
-                http->body().find("reasoning") != std::string::npos &&
+                http && http->status() >= 400 && http->status() < 500 && http->status() != 408 &&
+                http->status() != 429 && !isContextOverflow(e) && !reasoningRefused_ &&
                 std::any_of(messages.begin(), messages.end(), [](const Message& m) { return m.reasoning.has_value(); })) {
                 reasoningRefused_ = true;
                 dropOldReasoning(messages, 0);

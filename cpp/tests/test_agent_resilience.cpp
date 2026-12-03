@@ -2812,6 +2812,7 @@ TEST(AgentResendReasoning, AStreamedReplysReasoningGoesBackWithItForTheRestOfThe
         mock.pushSseStream(streamedThoughtThenCall("SECOND_STEP", "c2"));
         mock.pushSseStream(reasoningThen(0, "Done."));
         AgentConfig cfg = cfgFor(mock);
+        cfg.resendReasoning = true;
         cfg.streaming = true;
         cfg.resendReasoning = resend;
         ResilienceAgent agent(cfg);
@@ -2834,7 +2835,9 @@ TEST(AgentResendReasoning, ANonStreamedReplysReasoningGoesBackToo) {
     withThought["choices"][0]["message"]["reasoning_content"] = "WORKED_IT_OUT";
     mock.pushResponse(withThought.dump());
     mock.pushResponse(answer("Done."));
-    ResilienceAgent agent(cfgFor(mock));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.resendReasoning = true;
+    ResilienceAgent agent(cfg);
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("go")["result"], "Done.");
     EXPECT_EQ(sentReasoning(mock.receivedBodies().at(1)), std::vector<std::string>({"WORKED_IT_OUT"}));
@@ -2845,7 +2848,9 @@ TEST(AgentResendReasoning, AServerThatSendsNoReasoningIsSentNone) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", R"({"a":1})"));
     mock.pushResponse(answer("Done."));
-    ResilienceAgent agent(cfgFor(mock));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.resendReasoning = true;
+    ResilienceAgent agent(cfg);
     agent.initForTest();
     agent.processQuery("go");
     EXPECT_EQ(mock.receivedBodies().at(1).find("reasoning_content"), std::string::npos);
@@ -2859,6 +2864,7 @@ TEST(AgentResendReasoning, ReasoningIsNotKeptForTheNextTurn) {
     mock.pushSseStream(reasoningThen(0, "Done."));
     mock.pushSseStream(reasoningThen(0, "Second."));
     AgentConfig cfg = cfgFor(mock);
+    cfg.resendReasoning = true;
     cfg.streaming = true;
     ResilienceAgent agent(cfg);
     agent.initForTest();
@@ -2880,6 +2886,7 @@ TEST(AgentResendReasoning, AFullContextDropsOldReasoningFirst) {
     mock.pushResponse(R"({"error":{"message":"request exceeds the available context size"}})", 400);
     mock.pushResponse(answer("Fits."));
     AgentConfig cfg = cfgFor(mock);
+    cfg.resendReasoning = true;
     ResilienceAgent agent(cfg);
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("go")["result"], "Fits.");
@@ -2916,7 +2923,9 @@ TEST(AgentResendReasoning, TheServersOwnFieldNameIsEchoed) {
     withThought["choices"][0]["message"]["reasoning"] = "VIA_REASONING";
     mock.pushResponse(withThought.dump());
     mock.pushResponse(answer("Done."));
-    ResilienceAgent agent(cfgFor(mock));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.resendReasoning = true;
+    ResilienceAgent agent(cfg);
     agent.initForTest();
     agent.processQuery("go");
     const json sent = json::parse(mock.receivedBodies().at(1));
@@ -2932,6 +2941,42 @@ TEST(AgentResendReasoning, TheServersOwnFieldNameIsEchoed) {
 
 // A server that turns a request away over the reasoning field gets none from then on, and the
 // request is sent again without it.
+// Off unless asked for: the core sends no reasoning back by default.
+TEST(AgentResendReasoning, NoneIsSentBackByDefault) {
+    EXPECT_FALSE(AgentConfig{}.resendReasoning);
+    bench::MockLlmServer mock;
+    json withThought = json::parse(call("c1", "add", R"({"a":1})"));
+    withThought["choices"][0]["message"]["reasoning_content"] = "WORKED_IT_OUT";
+    mock.pushResponse(withThought.dump());
+    mock.pushResponse(answer("Done."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.processQuery("go");
+    EXPECT_EQ(mock.receivedBodies().at(1).find("reasoning_content"), std::string::npos);
+}
+
+// A server that refuses with 422, or a 400 whose body names only the message, is sent the same
+// request without the reasoning.
+TEST(AgentResendReasoning, AnyRefusalOfARequestWithReasoningIsRetriedWithout) {
+    for (const auto& [status, body] : {std::pair<int, std::string>{422, R"({"detail":"messages.1: extra fields not permitted"})"},
+                                       {400, R"({"error":{"message":"Invalid message at index 1"}})"}}) {
+        bench::MockLlmServer mock;
+        json withThought = json::parse(call("c1", "add", R"({"a":1})"));
+        withThought["choices"][0]["message"]["reasoning_content"] = "THOUGHT";
+        mock.pushResponse(withThought.dump());
+        mock.pushResponse(body, status);
+        mock.pushResponse(answer("Done."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.resendReasoning = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("go")["result"], "Done.") << status;
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u) << status;
+        EXPECT_EQ(bodies[2].find("reasoning_content"), std::string::npos) << status;
+    }
+}
+
 TEST(AgentResendReasoning, AServerThatRefusesTheFieldGetsNoneFromThenOn) {
     bench::MockLlmServer mock;
     json withThought = json::parse(call("c1", "add", R"({"a":1})"));
@@ -2942,7 +2987,9 @@ TEST(AgentResendReasoning, AServerThatRefusesTheFieldGetsNoneFromThenOn) {
     again["choices"][0]["message"]["reasoning_content"] = "LATER_THOUGHT";
     mock.pushResponse(again.dump());
     mock.pushResponse(answer("Done."));
-    ResilienceAgent agent(cfgFor(mock));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.resendReasoning = true;
+    ResilienceAgent agent(cfg);
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("go")["result"], "Done.");
     const auto bodies = mock.receivedBodies();
@@ -2967,7 +3014,9 @@ TEST(AgentResendReasoning, ASecondOverflowDropsTheNewestReasoningToo) {
     mock.pushResponse(full, 400);
     mock.pushResponse(full, 400);
     mock.pushResponse(answer("Fits."));
-    ResilienceAgent agent(cfgFor(mock));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.resendReasoning = true;
+    ResilienceAgent agent(cfg);
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("go")["result"], "Fits.");
     const auto bodies = mock.receivedBodies();
