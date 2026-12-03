@@ -54,6 +54,7 @@ public:
     bool tokensSpent() const;
 
     /// Name `stop` as what ended the turn, unless a limit is already latched.
+    /// Does nothing outside a turn.
     void latch(Stop stop) const;
 
     /// The limit that stopped the turn, as latched.
@@ -61,6 +62,7 @@ public:
 
 private:
     mutable std::atomic<int> stop_{0};
+    std::atomic<bool> open_{false};         // a Turn is alive
     std::atomic<long long> deadlineNs_{0};  // steady_clock ns; 0 = no limit
     std::atomic<long long> tokenLimit_{0};  // 0 = no limit
     std::atomic<long long> tokens_{0};

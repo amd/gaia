@@ -43,9 +43,11 @@ RunBudget::Turn::Turn(RunBudget& budget, long long maxTokens, double maxSeconds)
     budget_.tokens_.store(0);
     budget_.tokenLimit_.store(maxTokens);
     budget_.deadlineNs_.store(maxSeconds > 0 ? steadyNowNs() + static_cast<long long>(maxSeconds * 1e9) : 0);
+    budget_.open_.store(true);
 }
 
 RunBudget::Turn::~Turn() {
+    budget_.open_.store(false);  // first: see latch()
     budget_.deadlineNs_.store(0);
     budget_.tokenLimit_.store(0);
     budget_.stop_.store(0);
@@ -65,8 +67,11 @@ bool RunBudget::tokensSpent() const {
 }
 
 void RunBudget::latch(Stop stop) const {
+    if (!open_.load()) return;
     int none = 0;
     stop_.compare_exchange_strong(none, static_cast<int>(stop));
+    // A check that began as the turn closed must not leave its latch for the idle agent.
+    if (!open_.load()) stop_.store(0);
 }
 
 }  // namespace gaia

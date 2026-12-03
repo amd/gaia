@@ -146,6 +146,38 @@ TEST(RunBudgetClass, NothingStopsWithNoLimitsOrOutsideATurn) {
         EXPECT_FALSE(budget.stopped());
     }
     EXPECT_EQ(budget.stop(), RunBudget::Stop::None);
+    budget.latch(RunBudget::Stop::Time);
+    EXPECT_FALSE(budget.stopped()) << "nothing latches outside a turn";
+}
+
+TEST(RunBudgetClass, AChecksRacingTheEndOfATurnLeaveNoLatchBehind) {
+    RunBudget budget;
+    std::atomic<bool> done{false};
+    std::vector<std::thread> checkers;
+    for (int t = 0; t < 4; ++t) {
+        checkers.emplace_back([&] {
+            while (!done.load()) {
+                budget.stopped();
+                if (budget.tokensSpent()) budget.latch(RunBudget::Stop::Tokens);
+            }
+        });
+    }
+    int stale = 0;
+    for (int round = 0; round < 3000; ++round) {
+        {
+            RunBudget::Turn turn(budget, 1, 1e-9);  // both limits are passed at once
+            budget.addTokens(1);
+            std::this_thread::yield();
+        }
+        // No turn is open: a checker caught mid-latch clears it at once, so it never stays.
+        bool cleared = false;
+        for (int spin = 0; spin < 1000000 && !cleared; ++spin) cleared = budget.stop() == RunBudget::Stop::None;
+        stale += !cleared;
+    }
+    done = true;
+    for (auto& th : checkers) th.join();
+    EXPECT_EQ(stale, 0);
+    EXPECT_FALSE(budget.stopped());
 }
 
 TEST(RunBudgetClass, TheFirstLimitLatchedIsTheOneReported) {
