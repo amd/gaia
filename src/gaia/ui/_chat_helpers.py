@@ -706,7 +706,7 @@ _TITLE_FORM = (
 #: The sidebar shows titles to anyone at the screen; a secret the user shared stays out.
 _TITLE_NO_SECRETS = (
     "Never put a password, PIN, code, key or account number in the title: "
-    "name what it is instead, like 'Saving locker code'.  "
+    "name what it is instead.  "
 )
 _TITLE_NOTHING_YET = (
     "If the user has not asked for anything yet (only a greeting or small "
@@ -873,6 +873,47 @@ def _foreign_words(title: str, source: str) -> set:
     }
 
 
+#: A word that names a secret, then a value with a digit: "PIN 4471", "locker code is copper-heron-58".
+_TITLE_SECRET_VALUE_RE = _re.compile(
+    r"\b(?:pin|otp|passcode|password|passwort|kennwort|contrase(?:ñ|n)a|senha"
+    r"|(?:locker|door|alarm|gate|safe|access|entry|lock|security|verification|"
+    r"otp|2fa|wifi|wi-fi)\s+code|[^\W\d_]+code|account\s+number|card\s+number|iban"
+    r"|kontonummer)s?"
+    r"(?:\s+(?:is|was|ist|lautet|es|est|é|era))?\s*[:=]?\s*"
+    r"(?P<value>[^\s,;!?()\"'`]*\d[^\s,;!?()\"'`]*)",
+    _re.IGNORECASE,
+)
+_TITLE_SECRET_MASK = "•••"
+
+
+def _title_secrets(text: str) -> list[str]:
+    """The secret values in *text*: a password after "is", or a code, PIN or account number."""
+    from gaia.agents.base.memory import _PASSWORD_VALUE_RE
+
+    values = [m.group("value") for m in _PASSWORD_VALUE_RE.finditer(text or "")]
+    values += [m.group("value") for m in _TITLE_SECRET_VALUE_RE.finditer(text or "")]
+    stripped = (v.strip(".,;:!?\"'`()[]‘’“”") for v in values)
+    return sorted({v for v in stripped if len(v) >= 3}, key=len, reverse=True)
+
+
+def _mask_title_secrets(title: str, source: str) -> str:
+    """*title* with every secret from *source* or the title itself masked."""
+    from gaia.agents.base.memory import MemoryMixin
+
+    for value in _title_secrets(f"{source}\n{title}"):
+        title = _re.sub(
+            rf"(?<!\w){_re.escape(value)}(?!\w)",
+            _TITLE_SECRET_MASK,
+            title,
+            flags=_re.IGNORECASE,
+        )
+    # Key shapes ("sk-…", card numbers) with no word before them.
+    for start, end in reversed(MemoryMixin._credential_spans(title)):
+        if _TITLE_SECRET_MASK not in title[start:end]:
+            title = title[:start] + _TITLE_SECRET_MASK + title[end:]
+    return title
+
+
 def _title_from_question(user_msg: str) -> Optional[str]:
     """The first question itself, cut at a word boundary, as a title.
 
@@ -884,6 +925,7 @@ def _title_from_question(user_msg: str) -> Optional[str]:
     text = " ".join(_MARKDOWN_LINK_RE.sub(r"\1", words).split())
     if not text and (first := UPLOAD_LINK_RE.search(user_msg)):
         text = first.group("label").strip() or first.group("name")
+    text = _mask_title_secrets(text, text)
     if len(text) > _QUESTION_TITLE_MAX_CHARS:
         cut = text[:_QUESTION_TITLE_MAX_CHARS]
         text = (cut.rsplit(" ", 1)[0] or cut) + "…"
@@ -1092,7 +1134,7 @@ async def _generate_session_title(
             "/".join(sorted(foreign)).lower(),
         )
         return _title_from_question(user_msg)
-    return title[:64]
+    return _mask_title_secrets(title, source)[:64]
 
 
 async def _has_side_slot(base_url: str, model_id: str) -> bool:
