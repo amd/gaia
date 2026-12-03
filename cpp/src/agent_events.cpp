@@ -64,10 +64,13 @@ bool EventInbox::post(const std::string& source, const std::string& payload) {
     }
     AgentEvent event{source, cleanPayload(payload)};
     std::unique_lock<std::mutex> lock(mu_);
-    if (closed_ || queue_.size() >= kMaxPending) return false;
+    if (closed_ || queue_.size() + inTurn_ >= kMaxPending) return false;
     const bool wasEmpty = queue_.empty();
     queue_.push_back(std::move(event));
-    if (wasEmpty && turnsOpen_ == 0) fire(lock);
+    if (turnsOpen_ == 0 && (wasEmpty || !hostTold_)) {
+        hostTold_ = true;
+        fire(lock);
+    }
     return true;
 }
 
@@ -106,7 +109,10 @@ void EventInbox::openTurn() {
 void EventInbox::closeTurn(std::vector<AgentEvent> unanswered, bool shown) {
     std::unique_lock<std::mutex> lock(mu_);
     --turnsOpen_;
+    if (turnsOpen_ == 0) inTurn_ = 0;
     const bool postedDuring = !queue_.empty();
+    // What the turn puts back wakes nobody, so the next post must.
+    hostTold_ = false;
     if (!closed_) {
         if (shown) {
             for (auto& e : unanswered) e.redelivered = true;
@@ -114,13 +120,17 @@ void EventInbox::closeTurn(std::vector<AgentEvent> unanswered, bool shown) {
         queue_.insert(queue_.begin(), std::make_move_iterator(unanswered.begin()),
                       std::make_move_iterator(unanswered.end()));
     }
-    if (postedDuring && turnsOpen_ == 0) fire(lock);
+    if (postedDuring && turnsOpen_ == 0) {
+        hostTold_ = true;
+        fire(lock);
+    }
 }
 
-std::vector<AgentEvent> EventInbox::take() {
+std::vector<AgentEvent> EventInbox::take(bool forTurn) {
     std::lock_guard<std::mutex> lock(mu_);
     std::vector<AgentEvent> out(std::make_move_iterator(queue_.begin()), std::make_move_iterator(queue_.end()));
     queue_.clear();
+    if (forTurn) inTurn_ += out.size();
     return out;
 }
 

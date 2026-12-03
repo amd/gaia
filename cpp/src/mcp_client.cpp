@@ -965,7 +965,9 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
                 throw std::runtime_error("Server closed connection");
             }
             pending.append(chunk.data(), static_cast<size_t>(n));
-            if (pending.size() > kMaxStdioLineBytes) {
+            // The cap is on one line: what follows its newline is the next line's.
+            const size_t lineEnd = pending.find('\n', scanned);
+            if ((lineEnd == std::string::npos ? pending.size() : lineEnd) > kMaxStdioLineBytes) {
                 abandon();
                 throw std::runtime_error(
                     "MCP server wrote a line over " + std::to_string(kMaxStdioLineBytes >> 20) +
@@ -1557,19 +1559,37 @@ MCPClient MCPClient::fromConfig(const std::string& name, const json& config,
         return MCPClient(name, std::move(transport), debug);
     }
 
+    const auto got = [](const json& v) { return std::string(v.type_name()); };
     if (!config.contains("command")) {
-        throw std::invalid_argument("Config must include 'command' field");
+        throw std::invalid_argument("MCP server '" + name + "' has no \"command\": name the program that "
+                                    "starts it, or give a \"url\" for an HTTP server.");
+    }
+    if (!config["command"].is_string()) {
+        throw std::invalid_argument("MCP server '" + name + "': \"command\" must be a string naming the program "
+                                    "to start (its arguments go in \"args\"), got " + got(config["command"]));
     }
 
     std::string command = config["command"].get<std::string>();
     std::vector<std::string> args;
     if (config.contains("args")) {
-        for (const auto& arg : config["args"]) {
+        const json& list = config["args"];
+        const bool ok = list.is_array() &&
+                        std::all_of(list.begin(), list.end(), [](const json& a) { return a.is_string(); });
+        if (!ok) {
+            throw std::invalid_argument(
+                "MCP server '" + name + "': \"args\" must be an array of strings, e.g. [\"-y\", \"server\"], got " +
+                snippet(list.dump(-1, ' ', false, json::error_handler_t::replace)));
+        }
+        for (const auto& arg : list) {
             args.push_back(arg.get<std::string>());
         }
     }
 
     std::map<std::string, std::string> envVars;
+    if (config.contains("env") && !config["env"].is_object() && !config["env"].is_null()) {
+        throw std::invalid_argument("MCP server '" + name + "': \"env\" must be an object of variable names "
+                                    "and values, got " + got(config["env"]));
+    }
     if (config.contains("env") && config["env"].is_object()) {
         for (const auto& kv : config["env"].items()) {
             const json& v = kv.value();
@@ -1756,7 +1776,7 @@ std::string describeMcpProgress(const std::string& server, const json& params) {
     const std::string progress = number("progress");
     const std::string total = number("total");
     std::string count = progress.empty() ? "" : total.empty() ? progress : progress + "/" + total;
-    std::string line = server + ":";
+    std::string line = visible(server, Shown::Name) + ":";
     if (!message.empty()) line += " " + message;
     if (!count.empty()) line += message.empty() ? " " + count : " (" + count + ")";
     if (message.empty() && count.empty()) line += " working";
