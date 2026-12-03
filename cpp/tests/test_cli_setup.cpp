@@ -16,6 +16,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <winsock2.h>  // before windows.h, which would pull in the old winsock.h
 #include <windows.h>
 #endif
 
