@@ -559,13 +559,16 @@ struct StdioTransport::Impl {
             // probing the group then shows whether a wrapper's real server is still shutting down.
             bool reaped = false;
             bool groupEmpty = false;
-            for (int i = 0; i < 100 && !groupEmpty; ++i) {
+            // A deadline, not a count of sleeps: a loaded machine oversleeps each one.
+            const auto graceEnd = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!groupEmpty) {
                 if (!reaped && leaderExited()) {
                     int status;
                     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
                     reaped = true;
                 }
                 if (reaped && kill(-pid, 0) != 0) groupEmpty = true;
+                else if (std::chrono::steady_clock::now() >= graceEnd) break;
                 else std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
             if (groupEmpty) return;
