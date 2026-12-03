@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/mcp_client.h"
+#include "gaia/json_event_handler.h"  // visible()
 #include "gaia/keyring.h"
 #include "gaia/process.h"
+#include "gaia/tool_registry.h"
 
 #include <algorithm>
 #include <cctype>
@@ -12,6 +14,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -1409,6 +1413,31 @@ int mcpServerTimeout(const std::string& name, const json& config, int fallback) 
     return static_cast<int>(std::ceil(it->get<double>()));
 }
 
+std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& config) {
+    std::vector<std::string> out;
+    if (!config.is_object() || !config.contains("alwaysAllow")) return out;
+    const std::string where = "MCP server '" + name + "': \"alwaysAllow\"";
+    const json& list = config["alwaysAllow"];
+    if (!list.is_array()) {
+        throw std::invalid_argument(where + " must be an array of tool names or globs, e.g. [\"get_*\"], got " +
+                                    std::string(list.type_name()) + ". Fix the entry in your MCP config.");
+    }
+    for (size_t i = 0; i < list.size(); ++i) {
+        const std::string at = where + "[" + std::to_string(i) + "]";
+        if (!list[i].is_string()) {
+            throw std::invalid_argument(at + " must be a tool name or glob, got " +
+                                        std::string(list[i].type_name()) + ". Fix the entry in your MCP config.");
+        }
+        const std::string pattern = list[i].get<std::string>();
+        if (const std::string why = ToolRegistry::toolGlobProblem(pattern); !why.empty()) {
+            throw std::invalid_argument(at + " " + why + ". Name one of the server's tools, or a glob such as "
+                                             "\"get_*\". Fix the entry in your MCP config.");
+        }
+        out.push_back(pattern);
+    }
+    return out;
+}
+
 MCPClient MCPClient::fromConfig(const std::string& name, const json& config,
                                  int timeout, bool debug) {
     if (!config.is_object()) {
@@ -1648,6 +1677,64 @@ void MCPClient::setCancelCheck(std::function<bool()> check) {
 
 void MCPClient::setProgressCallback(std::function<void(const json&)> onProgress) {
     transport_->setProgressCallback(std::move(onProgress));
+}
+
+namespace {
+// One line for a server's notifications/progress: "server: message (3/10)". The text is the
+// server's, so it is clipped and its hidden characters coded before a console shows it.
+std::string describeMcpProgress(const std::string& server, const json& params) {
+    constexpr size_t kMax = 200;
+    const auto clip = [](std::string& s) {
+        if (s.size() <= kMax) return;
+        size_t cut = kMax;
+        while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
+        s.resize(cut);
+    };
+    std::string message;
+    const auto text = params.find("message");
+    if (text != params.end() && text->is_string()) message = text->get<std::string>();
+    clip(message);  // before coding too, so a huge message costs nothing
+    message = visible(message, Shown::Line);
+    clip(message);
+    // What the coding leaves as written (a tab) must not move a console's cursor either.
+    for (char& c : message) {
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
+    }
+    const auto number = [&params](const char* key) -> std::string {
+        const auto it = params.find(key);
+        if (it == params.end() || !it->is_number()) return "";
+        const double v = it->get<double>();
+        if (!std::isfinite(v)) return "";
+        std::ostringstream out;
+        out << v;
+        return out.str();
+    };
+    const std::string progress = number("progress");
+    const std::string total = number("total");
+    std::string count = progress.empty() ? "" : total.empty() ? progress : progress + "/" + total;
+    std::string line = server + ":";
+    if (!message.empty()) line += " " + message;
+    if (!count.empty()) line += message.empty() ? " " + count : " (" + count + ")";
+    if (message.empty() && count.empty()) line += " working";
+    return line;
+}
+}  // namespace
+
+void MCPClient::setProgressLineCallback(std::function<void(const std::string&)> show) {
+    struct Last {
+        std::mutex mu;
+        std::optional<std::chrono::steady_clock::time_point> shown;
+    };
+    auto last = std::make_shared<Last>();
+    setProgressCallback([server = name_, show = std::move(show), last](const json& params) {
+        {
+            std::lock_guard<std::mutex> lock(last->mu);
+            const auto now = std::chrono::steady_clock::now();
+            if (last->shown && now - *last->shown < std::chrono::milliseconds(250)) return;
+            last->shown = now;
+        }
+        show(describeMcpProgress(server, params));
+    });
 }
 
 json MCPClient::request(const std::string& method, const json& params) {

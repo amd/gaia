@@ -73,6 +73,12 @@ constexpr int mcpTotalCallLimit(int timeoutSec) {
 ///         number in (0, 600]: a string, a boolean, 0, a negative number, NaN or more.
 GAIA_API int mcpServerTimeout(const std::string& name, const json& config, int fallback);
 
+/// The server's own `"alwaysAllow"` from its mcp_servers.json entry: globs over that
+/// server's tool names, to pre-approve for the session. Empty when the entry has none.
+/// @throws std::invalid_argument naming the server and the entry when it is not an
+///         array of non-empty strings no longer than a tool-name glob may be.
+GAIA_API std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& config);
+
 /// A request the caller stopped waiting for (its cancel check returned true). The
 /// message names the method and the JSON-RPC request id. A stdio server was stopped;
 /// an HTTP server was sent `notifications/cancelled` for that id (never for
@@ -330,6 +336,12 @@ public:
 
     /// See MCPTransport::setProgressCallback().
     void setProgressCallback(std::function<void(const json&)> onProgress);
+
+    /// setProgressCallback() for a console: each report becomes one line,
+    /// "server: message (3/10)", with the server's text clipped and its hidden or
+    /// control characters written as [U+XXXX]. At most one line every 250 ms, since a
+    /// server may report thousands of times a second.
+    void setProgressLineCallback(std::function<void(const std::string&)> show);
 
     /// Get the server name.
     const std::string& name() const { return name_; }

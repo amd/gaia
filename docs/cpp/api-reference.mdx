@@ -662,6 +662,8 @@ public:
 
     void setCancelCheck(std::function<bool()> check);                   // MCPCancelledError
     void setProgressCallback(std::function<void(const json&)> onProgress);
+    // The same, as one console line per report: "server: message (3/10)".
+    void setProgressLineCallback(std::function<void(const std::string&)> show);
 };
 ```
 
@@ -677,7 +679,9 @@ A stdio line (one message) over 64 MB stops the server.
 The agent passes its Stop check (after the handshake, so a Stop left from the last turn
 can't fail a connect) and a progress callback to every server it connects. Stop ends a call
 within about half a second; progress shows through `printToolProgress("mcp", …)`, at most
-one line every 250 ms per server. A progress callback makes `tools/call` carry
+one line every 250 ms per server (`setProgressLineCallback()`). The message is the server's
+text, so it is clipped to 200 bytes and its hidden, reordering and control characters are
+written as `[U+XXXX]`, as on an approval card. A progress callback makes `tools/call` carry
 `_meta.progressToken`; without one the request is unchanged.
 
 **When the client gives up**, on a timeout, the total limit or a cancel:

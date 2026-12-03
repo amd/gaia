@@ -1592,84 +1592,6 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
 
 // ---- MCP Integration ----
 
-namespace {
-
-// A server entry's "alwaysAllow": globs over that server's own tool names.
-std::vector<std::string> mcpAlwaysAllow(const std::string& server, const json& config) {
-    std::vector<std::string> out;
-    if (!config.is_object() || !config.contains("alwaysAllow")) return out;
-    const std::string where = "MCP server '" + server + "': \"alwaysAllow\"";
-    const json& list = config["alwaysAllow"];
-    if (!list.is_array()) {
-        throw std::invalid_argument(where + " must be an array of tool names or globs, e.g. [\"get_*\"], got " +
-                                    std::string(list.type_name()) + ". Fix the entry in your MCP config.");
-    }
-    for (size_t i = 0; i < list.size(); ++i) {
-        const std::string at = where + "[" + std::to_string(i) + "]";
-        if (!list[i].is_string()) {
-            throw std::invalid_argument(at + " must be a tool name or glob, got " +
-                                        std::string(list[i].type_name()) + ". Fix the entry in your MCP config.");
-        }
-        const std::string pattern = list[i].get<std::string>();
-        if (const std::string why = ToolRegistry::toolGlobProblem(pattern); !why.empty()) {
-            throw std::invalid_argument(at + " " + why + ". Name one of the server's tools, or a glob such as "
-                                             "\"get_*\". Fix the entry in your MCP config.");
-        }
-        out.push_back(pattern);
-    }
-    return out;
-}
-
-// One line for a server's notifications/progress: "server: message (3/10)". The text is the
-// server's, so it is clipped and kept free of control characters before a console shows it.
-std::string describeMcpProgress(const std::string& server, const json& params) {
-    std::string message;
-    const auto text = params.find("message");
-    if (text != params.end() && text->is_string()) message = text->get<std::string>();
-    if (message.size() > 200) message.resize(utf8Boundary(message, 200));
-    for (char& c : message) {
-        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) c = ' ';
-    }
-    const auto number = [&params](const char* key) -> std::string {
-        const auto it = params.find(key);
-        if (it == params.end() || !it->is_number()) return "";
-        const double v = it->get<double>();
-        if (!std::isfinite(v)) return "";
-        std::ostringstream out;
-        out << v;
-        return out.str();
-    };
-    const std::string progress = number("progress");
-    const std::string total = number("total");
-    std::string count = progress.empty() ? "" : total.empty() ? progress : progress + "/" + total;
-    std::string line = server + ":";
-    if (!message.empty()) line += " " + message;
-    if (!count.empty()) line += message.empty() ? " " + count : " (" + count + ")";
-    if (message.empty() && count.empty()) line += " working";
-    return line;
-}
-
-// At most one progress line every 250 ms per server: one may send thousands a second, and
-// each line becomes a status event in the apps.
-std::function<void(const json&)> throttledMcpProgress(const std::string& server,
-                                                      std::function<void(const std::string&)> show) {
-    struct Last {
-        std::mutex mu;
-        std::optional<std::chrono::steady_clock::time_point> shown;
-    };
-    auto last = std::make_shared<Last>();
-    return [server, show = std::move(show), last](const json& params) {
-        {
-            std::lock_guard<std::mutex> lock(last->mu);
-            const auto now = std::chrono::steady_clock::now();
-            if (last->shown && now - *last->shown < std::chrono::milliseconds(250)) return;
-            last->shown = now;
-        }
-        show(describeMcpProgress(server, params));
-    };
-}
-} // namespace
-
 bool Agent::connectMcpServer(const std::string& name, const json& config) {
     const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
     bool debugMode;
@@ -1683,8 +1605,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
             console_->printError("Failed to connect to MCP server '" + name + "': " + client->lastError());
             return false;
         }
-        client->setProgressCallback(throttledMcpProgress(
-            name, [this](const std::string& line) { console_->printToolProgress("mcp", line); }));
+        client->setProgressLineCallback(
+            [this](const std::string& line) { console_->printToolProgress("mcp", line); });
 
         // Store config for potential reconnect later
         mcpServerConfigs_[name] = config;
@@ -1822,8 +1744,8 @@ bool Agent::reconnectMcpServer(const std::string& name) {
             return false;
         }
         client->setCancelCheck([this] { return cancelRequested(); });
-        client->setProgressCallback(throttledMcpProgress(
-            name, [this](const std::string& line) { console_->printToolProgress("mcp", line); }));
+        client->setProgressLineCallback(
+            [this](const std::string& line) { console_->printToolProgress("mcp", line); });
         mcpClients_.emplace(name, std::move(client));
         console_->printInfo("Reconnected to MCP server '" + name + "'");
         return true;
