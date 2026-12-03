@@ -637,6 +637,36 @@ TEST(DelegateTask, CancellingTheParentStopsItsHelpers) {
     }
 }
 
+TEST(DelegateTask, HelpersStopWhenTheTurnsTokenBudgetIsSpent) {
+    Workdir w;
+    std::atomic<int> n{0}, helperCalls{0}, parentCalls{0};
+    RoutedServer server([&](const json& req) {
+        if (isHelper(req)) {
+            ++helperCalls;
+            return RoutedServer::Reply{call("file_search", {{"pattern", "*" + std::to_string(++n) + ".txt"}}), 200, 20};
+        }
+        ++parentCalls;
+        if (!has(text(req), "call_delegate_task")) {
+            return RoutedServer::Reply{call("delegate_task", tasksFor({"1", "2", "3", "4"}))};
+        }
+        return RoutedServer::Reply{answer("never asked")};
+    });
+    AgentConfig cfg = cfgFor(server.lemonadeUrl());
+    cfg.maxTurnTokens = 1000;  // every call here costs 110
+    GaiaAgent agent(cfg, optionsFor(w));
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    const json r = agent.processQuery("Search for the files.");
+    fs::current_path(before);
+
+    EXPECT_EQ(r.value("stop_reason", ""), "token_limit_reached") << r.dump(2);
+    EXPECT_EQ(r.value("status", ""), "incomplete");
+    EXPECT_EQ(parentCalls.load(), 1) << "no model call after the helpers spent the budget";
+    // Eight helper calls fit beside the parent's one; the four helpers may each have one more in flight.
+    EXPECT_LE(helperCalls.load(), 8 + 4) << "four helpers of 30 steps would make 120 calls unchecked";
+    EXPECT_LE(r["usage"]["total_tokens"].get<int>(), 1000 + 4 * 110);
+}
+
 TEST(DelegateTask, ALongAnswerIsClippedAndTheRestKeptForReadToolOutput) {
     Workdir w;
     const std::string body = "FIRST " + std::string(5000, 'x') + " LAST";

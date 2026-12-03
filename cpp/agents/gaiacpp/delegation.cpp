@@ -249,7 +249,7 @@ json GaiaAgent::delegateTasks(const json& args) {
     cfg.showPrompts = false;
     cfg.structuredEvents = false;
     cfg.maxSteps = options_.helperMaxSteps;
-    // The run budget is this turn's: its clock reaches helpers through isCancelled(), its tokens count theirs.
+    // The run budget is this turn's: helpers stop when its clock or tokens (theirs included) run out.
     cfg.maxTurnTokens = 0;
     cfg.maxTurnSeconds = 0;
     // A helper's whole job is reading, so one file may take more of its window than the agent's own cap.
@@ -355,6 +355,7 @@ json GaiaAgent::delegateTasks(const json& args) {
     std::vector<std::string> answers(tasks.size());
     std::atomic<size_t> next{0};
     size_t finished = 0, failedSoFar = 0;  // under helperMu_
+    std::atomic<long long> spentSoFar{0};  // these helpers' tokens, as each model call returns
 
     auto runOne = [&](size_t i) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -371,8 +372,8 @@ json GaiaAgent::delegateTasks(const json& args) {
                 HelperAgent helper(cfg, workspace_);
                 const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
                 std::atomic<bool> timedOut{false};
-                helper.setCancelCheck([this, deadline, &timedOut] {
-                    if (isCancelled()) return true;
+                helper.setCancelCheck([this, deadline, &timedOut, &spentSoFar] {
+                    if (isCancelled() || turnTokenBudgetSpent(spentSoFar.load())) return true;
                     if (std::chrono::steady_clock::now() < deadline) return false;
                     timedOut.store(true);
                     return true;
@@ -384,7 +385,10 @@ json GaiaAgent::delegateTasks(const json& args) {
                     const long long seconds = static_cast<long long>(left.count()) + 1;
                     return static_cast<int>(seconds < 1 ? 1 : seconds);
                 });
-                helper.setStepLogger([this, i](const json& step) {
+                helper.setStepLogger([this, i, &spentSoFar](const json& step) {
+                    if (step.value("kind", "") == "llm") {
+                        spentSoFar += step.value("input_tokens", 0LL) + step.value("output_tokens", 0LL);
+                    }
                     json line = step;
                     line["helper"] = i + 1;
                     std::lock_guard<std::mutex> lock(helperMu_);

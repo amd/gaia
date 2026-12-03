@@ -45,7 +45,7 @@ Your application should check the `status` field (`success`, `incomplete` when t
 
 `maxTurnTokens` and `maxTurnSeconds` cap one `processQuery()` turn; 0 (the default) is no limit, and each turn starts with the whole budget.
 
-- **Tokens** are input plus output, summed over the turn's model calls (helpers included), and checked before each model call. The reply that crosses the limit still has its tool calls run; the next call is the one not made. A server that reports no token counts can't be held to it, and the agent warns once.
+- **Tokens** are input plus output, summed over the turn's model calls, and checked before each model call. gaiacpp's helpers count too, and stop when the turn's budget is spent. The reply that crosses the limit still has its tool calls run; the next call is the one not made. A server that reports no token counts can't be held to it, and the agent warns once.
 - **Seconds** count from the start of the turn, and also end a model call or shell command in flight.
 
 A trip ends the turn like a cancel, with no closing call: `status` is `incomplete`, `stop_reason` is `token_limit_reached` or `time_limit_reached`, and `result` says where it stopped, for example `[Stopped at the turn's token limit of 5000 after 3 step(s)]`. An answer that reaches the agent is never relabelled: it stands, as `success`. If a user's cancel and a budget trip both land, the one the agent sees first wins, and a cancel seen at the same check wins; a cancel is always `status: "cancelled"` with no budget reason.
@@ -100,7 +100,8 @@ path: an unknown id on an arbitrary OpenAI-compatible server says nothing about
 tool-calling support, and that path works everywhere. Running such a model that
 does take tool calls? Set `NativeToolCalls::Always`. When the server answers none of
 its probes (model details, catalog, a llama.cpp server's `/props`), the agent says so
-once on stderr for that server and model, and asks again next turn.
+once for that server and model, through the output handler's `printWarning`, and asks
+again next turn.
 
 On the prompt-JSON path a reply may say what it is about to do and then end with
 the call (`I'll read the file. {"tool": ...}`); the call runs. An object in the

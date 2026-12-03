@@ -15,12 +15,14 @@
 #include <iostream>
 #include <limits>
 #include <random>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <gaia/agent.h>
 #include <gaia/console.h>
+#include <gaia/json_event_handler.h>
 
 #include "support/mock_llm_server.h"
 
@@ -160,15 +162,20 @@ TEST(RunBudgetConfig, NegativeNanInfiniteAndHugeValuesAreRefused) {
     EXPECT_ANY_THROW(AgentConfig::fromJson(json{{"maxTurnSeconds", "ten"}}));
 }
 
-TEST(RunBudgetConfig, ABadBudgetGivenAtConstructionFailsTheTurnBeforeAnyRequest) {
+TEST(RunBudgetConfig, ABadBudgetIsRefusedBeforeAnyRequest) {
     bench::MockLlmServer mock;
-    AgentConfig cfg = cfgFor(mock);
-    cfg.maxTurnSeconds = -3;  // the constructor does not validate; the turn does
-    BudgetAgent agent(cfg);
+    AgentConfig bad = cfgFor(mock);
+    bad.maxTurnSeconds = -3;
+    EXPECT_THROW(BudgetAgent{bad}, std::invalid_argument);
+    bad.maxTurnSeconds = 0;
+    bad.maxTurnTokens = -1;
+    EXPECT_THROW(BudgetAgent{bad}, std::invalid_argument);
+
+    BudgetAgent agent(cfgFor(mock));
     agent.initForTest();
-    EXPECT_THROW(agent.processQuery("hi"), std::invalid_argument);
+    EXPECT_THROW(agent.setConfig(bad), std::invalid_argument);
+    EXPECT_EQ(agent.config().maxTurnTokens, 0) << "a refused config leaves the old one";
     EXPECT_EQ(mock.requestCount(), 0);
-    EXPECT_THROW(agent.setConfig(cfg), std::invalid_argument);
 }
 
 TEST(RunBudgetFuzz, ValidationAcceptsExactlyTheInRangeValues) {
@@ -504,6 +511,8 @@ TEST(AutoToolCallingNotice, AServerAnsweringNoProbeIsToldOncePerModel) {
     cfg.modelId = "some-third-party-model";
     BudgetAgent agent(cfg);
     agent.initForTest();
+    std::vector<std::string> warnings;
+    agent.setOutputHandler(std::make_unique<WarningLog>(warnings));
 
     testing::internal::CaptureStderr();
     agent.processQuery("one", 1);
@@ -512,15 +521,42 @@ TEST(AutoToolCallingNotice, AServerAnsweringNoProbeIsToldOncePerModel) {
     agent.processQuery("three", 1);
     const std::string err = testing::internal::GetCapturedStderr();
 
-    const std::string first = "didn't say whether some-third-party-model takes native tool calls";
-    const size_t at = err.find(first);
-    ASSERT_NE(at, std::string::npos) << err;
-    EXPECT_EQ(err.find(first, at + 1), std::string::npos) << "said once, not every turn: " << err;
-    EXPECT_NE(err.find(mock.baseUrl()), std::string::npos) << err;
-    EXPECT_NE(err.find("nativeToolCalls"), std::string::npos) << "names the setting that decides it: " << err;
-    EXPECT_NE(err.find("didn't say whether another-unlisted-model"), std::string::npos) << err;
+    std::vector<std::string> told;
+    for (const auto& w : warnings) {
+        if (w.find("didn't say whether") != std::string::npos) told.push_back(w);
+    }
+    ASSERT_EQ(told.size(), 2u) << "once per model, not every turn";
+    EXPECT_NE(told[0].find("didn't say whether some-third-party-model takes native tool calls"), std::string::npos);
+    EXPECT_NE(told[0].find(mock.baseUrl()), std::string::npos) << told[0];
+    EXPECT_NE(told[0].find("nativeToolCalls"), std::string::npos) << "names the setting that decides it";
+    EXPECT_NE(told[1].find("another-unlisted-model"), std::string::npos) << told[1];
+    EXPECT_EQ(err.find("didn't say whether"), std::string::npos) << "through the output handler, not stderr";
     EXPECT_EQ(err.find("[agent] no model details"), std::string::npos) << "each probe's error only under debug";
     EXPECT_FALSE(json::parse(mock.receivedBodies().back()).contains("tools")) << "behaviour is unchanged";
+}
+
+TEST(AutoToolCallingNotice, UnderJsonEventsTheNoticeIsAnEventAndStdoutStaysJson) {
+    bench::MockLlmServer mock;
+    mock.setModelsList("not a catalog");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "some-third-party-model";
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<JsonEventOutputHandler>());
+
+    testing::internal::CaptureStdout();
+    agent.processQuery("one", 1);
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    bool seen = false;
+    std::istringstream lines(out);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.empty()) continue;
+        const json event = json::parse(line, nullptr, false);
+        ASSERT_FALSE(event.is_discarded()) << "a stdout line that is not an event: " << line;
+        seen = seen || event.value("message", "").find("didn't say whether") != std::string::npos;
+    }
+    EXPECT_TRUE(seen) << out;
 }
 
 TEST(AutoToolCallingNotice, DebugAlsoNamesTheModelDetailsFailure) {
@@ -547,10 +583,10 @@ TEST(AutoToolCallingNotice, AnAnsweringServerOrAnExplicitSettingSaysNothing) {
         if (explicitSetting) cfg.nativeToolCalls = NativeToolCalls::Never;
         BudgetAgent agent(cfg);
         agent.initForTest();
+        std::vector<std::string> warnings;
+        agent.setOutputHandler(std::make_unique<WarningLog>(warnings));
 
-        testing::internal::CaptureStderr();
         agent.processQuery("one", 1);
-        const std::string err = testing::internal::GetCapturedStderr();
-        EXPECT_EQ(err.find("didn't say whether"), std::string::npos) << err;
+        for (const auto& w : warnings) EXPECT_EQ(w.find("didn't say whether"), std::string::npos) << w;
     }
 }
