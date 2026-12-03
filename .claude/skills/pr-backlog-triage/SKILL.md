@@ -48,7 +48,7 @@ the bot has already cleared.
 - **Outside contributors' PRs always get a line-by-line security review** before merging,
   whatever the bot says. Report a vulnerability privately to the maintainer, never in a PR
   comment.
-- Two gates still hold: an LLM-behaviour change needs eval evidence (dispatch item 5), and an
+- Two gates still hold: an LLM-behaviour change needs eval evidence (dispatch item 6), and an
   agent that pushed code to a PR never merges it (see "Verification").
 
 ## Finding the work each round
@@ -135,8 +135,8 @@ lane's verifier pass once **all** of these hold; the review bot's approval stand
 
 Anything that breaks a condition, touches security or permission gating, or is
 LLM-behaviour-affecting skips this lane and goes through the merge bar above: an
-LLM-behaviour change still needs eval evidence (item 5 of the dispatch list), and a security
-one gets the fail-closed trace in item 9. An outside
+LLM-behaviour change still needs eval evidence (item 6 of the dispatch list), and a security
+one gets the fail-closed trace in item 10. An outside
 contributor's PR gets its line-by-line security review before it can take this lane.
 A bot "Approve" doesn't clear a PR you've already held for a known blocker; keep a hold list
 and check it first. A held contributor PR once merged on the bot's approval alone and
@@ -204,7 +204,14 @@ Run at most 3 at once (see "Infra realities"). Each subagent's prompt should car
 1. **The PR number, title, and author** — enough that the agent doesn't have to
    guess what it's for from the diff alone.
 2. **The sync-to-main step above**, inline — a fresh worktree needs it too.
-3. **Known non-blocking CI causes, as categories, not hardcoded issue numbers.**
+3. **Never block a PR on a test failure unrelated to its change.** Root-cause every
+   red check from its log. If the failure isn't caused by the PR's own diff — infra,
+   a flake, a break already on `main`, a runner policy, a cancelled duplicate run —
+   it doesn't hold the merge: say what it was in one line and merge. Only a failure
+   in the PR's own area or caused by its changes blocks it. A red that's unrelated
+   but real still gets an issue (see "What a subagent should still do"), but it
+   never holds an unrelated PR.
+4. **Known non-blocking CI causes, as categories, not hardcoded issue numbers.**
    Issue numbers for flakes get fixed and re-opened as the codebase moves; a skill
    that hardcodes "failure X is always issue #1234, ignore it" goes stale and
    becomes wrong in the opposite direction — treating a *new* regression as a known
@@ -220,14 +227,14 @@ Run at most 3 at once (see "Infra realities"). Each subagent's prompt should car
      PR's own changes present — proves the PR isn't the cause; still worth filing
      an issue if nothing already tracks it (see "What a subagent should still do"
      below).
-4. **Fork vs. same-repo handling.** Check `headRepositoryOwner`/`headRepository`
+5. **Fork vs. same-repo handling.** Check `headRepositoryOwner`/`headRepository`
    before assuming push access. Same-repo branches: push fixes directly. A
    maintainer's fork: push to the fork remote (`git push <fork-owner>-fork HEAD:branch`),
    never to `amd/gaia` directly, and never force. An outside contributor's fork: no code
    pushes (see "Community PRs"); merging `main` in is the only push. A push that ends up
    on the wrong remote (easy to do when a worktree still has `origin` pointed at the main repo)
    needs to be deleted and redone, not left stray.
-5. **The eval-gating rule.** If the diff touches a system prompt, tool docstring,
+6. **The eval-gating rule.** If the diff touches a system prompt, tool docstring,
    tool-call schema, tool-registration/availability logic, retry/recovery prompts,
    or verification/grounding logic, it's LLM-behavior-affecting and needs a real
    `gaia eval agent` (or `gaia eval tasks`) run with posted results before merge —
@@ -236,7 +243,7 @@ Run at most 3 at once (see "Infra realities"). Each subagent's prompt should car
    PR body ("needs the eval run", "draft until...") after the PR left draft is a
    strong signal the author knows this gate is unmet — don't treat coming out of
    draft as the gate having cleared.
-6. **What to actually do**, in order: read the diff, description, and every
+7. **What to actually do**, in order: read the diff, description, and every
    comment (not just the latest) — a bot review's finding from hours ago is still
    unaddressed if no commit followed it. Check fork status. Fix merge conflicts
    (additively — when two features touched the same lines, keep both, don't drop
@@ -251,18 +258,18 @@ Run at most 3 at once (see "Infra realities"). Each subagent's prompt should car
    repo's merge queue rejects a direct squash (`"! The merge strategy for main is set by the merge
    queue"` is the queue accepting it, not refusing it — re-check `state`/`mergedAt`
    afterward since a queued merge can still fail later and the PR stays open).
-7. **When to hold instead of merge:** a real bug whose fix is still incomplete: a
+8. **When to hold instead of merge:** a real bug whose fix is still incomplete: a
    confirmation prompt that can approve a declined action's full scope without
    showing it, a cache keyed wrong, a leak path only half-closed, a race "narrowed"
    rather than closed, a doc deletion that hides a still-live, still-supported
    surface rather than reflecting an actual retirement. State the gap precisely —
    "what's missing before this can merge" — not just "needs more review."
-8. **Large PRs (roughly >5k lines or a full subsystem rewrite):** resolve them to a
+9. **Large PRs (roughly >5k lines or a full subsystem rewrite):** resolve them to a
    clean, CI-green, conflict-free state and do the full conflict and bug-hunting work.
    Then they follow the same merge bar as anything else: an approving review, addressed
    comments, and green or unrelated-red CI. Size alone doesn't hold a PR, but one that is
    massive and complex and carries real risk is held, not merged, even with green CI.
-9. **Security-sensitive PRs** (permission prompts, confirmation gating, path-scope
+10. **Security-sensitive PRs** (permission prompts, confirmation gating, path-scope
    enforcement, anything in the "ask before doing X" family) get the same
    fail-closed scrutiny every time. Trace what happens:
    - on timeout;
@@ -271,7 +278,7 @@ Run at most 3 at once (see "Infra realities"). Each subagent's prompt should car
    - whether a grant can be scoped wider than what was actually shown to the user.
 
    A real gap is a hold. When the mechanism checks out, it merges under the normal bar.
-10. **Public text:** no eval scores, costs, token or time figures, or task ids in PR
+11. **Public text:** no eval scores, costs, token or time figures, or task ids in PR
     bodies, commits or comments. A squash merge copies the PR body into the commit, so
     pass a custom `--body` when the body carries figures. Commits titled with an AI-tool
     prefix (e.g. `claude:`) merge with a custom `--subject "<title> (#N)"`. No AI
