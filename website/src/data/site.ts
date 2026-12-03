@@ -13,7 +13,8 @@ export const REPO_URL = 'https://github.com/amd/gaia';
 // setup.py and the docs landing page carry a shorter form of it.
 export const SUMMARY =
   "GAIA is AMD's open-source (MIT) agent framework and harness, with Python and C++ SDKs, " +
-  'for building, running and embedding local AI agents. It runs models on your own PC by default, on ' +
+  'for building, running and embedding local AI agents. Its native agent, gaiacpp, is one 11 to 19 MB ' +
+  'binary that typically uses under 30 MB of memory. It runs models on your own PC by default, on ' +
   'Windows, macOS (Apple Silicon) and Linux, is tuned for AMD Ryzen AI PCs, and can use ' +
   'cloud models when you opt in.';
 
@@ -95,8 +96,8 @@ export const AUDIENCES: Audience[] = [
       },
       {
         title: 'Embed it in your own app',
-        body: 'Run the agent as a local service from Node, or call it from any OpenAI client.',
-        code: 'npm install @amd-gaia/gaia',
+        body: 'Run gaiacpp, the native agent, beside your app and call it from any OpenAI client or over MCP. It adds a few megabytes to your download.',
+        code: 'gaiacpp serve --server-key-env SERVE_KEY',
         href: `${DOCS}/guides/embed`,
       },
     ],
@@ -170,8 +171,37 @@ export const ARCHITECTURE: Bullet[] = [
     body: 'Files, web, SQL and search: one set every agent composes by name.',
   },
   {
-    title: 'A native agent too',
-    body: 'One small native program, no Python needed. Across 388 coding tasks the agent itself never passed 47 MB of memory; the model runs separately. Fewer features so far, in beta as',
+    title: 'A native agent',
+    body: 'One small native program with no Python, in the desktop app, the terminal or your own app. Fewer tools than the Python agent so far. See',
     link: { label: 'gaiacpp', href: `${DOCS}/cpp/gaia-agent` },
   },
 ];
+
+export interface Stat {
+  value: string;
+  label: string;
+}
+
+// gaiacpp's own figures. Sizes are the v0.27.1 release files; memory is the
+// agent's peak_rss_mb over 388 benchmark trials on Linux, the figures
+// docs/cpp/gaia-agent.mdx states; start-up is launch to answering an MCP tools/list on Windows, warm;
+// the one-task time is gaiacpp -p against a model server that replies at once (docs/guides/embed.mdx).
+export const NATIVE_AGENT = {
+  title: 'gaiacpp: the whole agent in 11 to 19 MB.',
+  body:
+    'gaiacpp is the GAIA agent as one native program: files, shell, code, documents, web search and memory, ' +
+    'with no Python runtime. The model runs separately, so the agent stays this small on any PC.',
+  stats: [
+    { value: '11 MB', label: 'Binary on Windows (5 MB zipped)' },
+    { value: '50 ms', label: 'To start and list its tools' },
+    { value: '17 MB', label: 'Median peak memory' },
+    { value: '47 MB', label: 'Most it used in 388 tasks' },
+  ] as Stat[],
+  note:
+    'A task that reads a file and answers takes it 0.08 s of its own time; the rest is the model. ' +
+    'Choose gaiacpp in the desktop app under Settings › Agent & model, or with /agent gaiacpp in the terminal.',
+  links: [
+    { label: 'Embed it in your app', href: `${DOCS}/guides/embed` },
+    { label: 'gaiacpp guide', href: `${DOCS}/cpp/gaia-agent` },
+  ],
+};
