@@ -4791,6 +4791,9 @@ const messages: Messages = {
     'browserPane.signedInSitesSearch': 'تصفية المواقع…',
     'browserPane.signedInSitesNoMatches': 'لا توجد مواقع مطابقة',
     'browserPane.signOut': 'تسجيل الخروج',
+    'browserPane.confirmSignOut': 'تسجيل الخروج؟',
+    'browserPane.confirmSignOutNamed': 'تأكيد تسجيل الخروج من {site}',
+    'browserPane.cancelSignOut': 'إلغاء تسجيل الخروج',
     'browserPane.signedInSiteNamed': 'جلسة محفوظة لموقع {site}',
     'browserPane.devServers': 'خوادم التطوير',
     'browserPane.devServersRunning': 'خوادم التطوير قيد التشغيل: {n}',
@@ -4878,6 +4881,8 @@ const messages: Messages = {
     'browserPane.chromeImport.lastSynced': 'تمت المزامنة مسبقًا من متصفحك.',
     'browserPane.chromeImport.historyAlreadyImported.one': 'تم الاستيراد بالفعل ({n})',
     'browserPane.chromeImport.historyAlreadyImported.other': 'تم الاستيراد بالفعل ({n})',
+    'browserPane.chromeImport.alreadyInGaia': 'موجود في GAIA',
+    'browserPane.chromeImport.googleSessionWarning': 'قد يسجّل Google خروجك من متصفحك الآخر لاحقًا عندما يتشاركان الجلسة نفسها.',
 };
 
 export const ar: Locale = {

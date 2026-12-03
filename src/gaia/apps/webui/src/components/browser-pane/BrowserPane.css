@@ -685,6 +685,19 @@
     gap: 2px;
 }
 
+.bp-chip-danger {
+    border-color: var(--danger);
+    background: var(--danger-dim);
+    color: var(--danger);
+    font-weight: 500;
+}
+
+.bp-chip-danger:hover,
+.bp-chip-danger:focus-visible {
+    background: var(--danger);
+    color: var(--bg-primary);
+}
+
 .bp-notice.is-auth-blocked {
     display: flex;
     flex-wrap: wrap;
@@ -869,6 +882,14 @@
     background: var(--accent-dim);
 }
 
+.bp-chrome-import-row.is-already-imported {
+    opacity: 0.72;
+}
+
+.bp-chrome-import-row.is-already-imported:hover {
+    opacity: 1;
+}
+
 .bp-chrome-import-checkbox {
     flex-shrink: 0;
     accent-color: var(--accent-solid);
@@ -898,6 +919,17 @@
     border-radius: var(--radius-full);
     background: var(--accent-fill);
     color: var(--accent-fill-text);
+    font-size: var(--fs-caption);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.bp-chrome-import-saved-badge {
+    flex-shrink: 0;
+    padding: 1px 7px;
+    border-radius: var(--radius-full);
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
     font-size: var(--fs-caption);
     font-weight: 500;
     white-space: nowrap;
@@ -962,6 +994,25 @@
     gap: 8px;
     color: var(--text-primary);
     font-size: var(--fs-label);
+}
+
+.bp-chrome-import-warning {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 9px 12px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    background: var(--accent-dim);
+    color: var(--text-primary);
+    font-size: var(--fs-label);
+    line-height: 1.4;
+}
+
+.bp-chrome-import-warning-icon {
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: var(--accent-fill-text);
 }
 
 .bp-chrome-import-error {

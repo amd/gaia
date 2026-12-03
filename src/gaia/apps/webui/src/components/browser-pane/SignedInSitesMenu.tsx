@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, KeyRound, LogOut, PanelTopOpen, Search } from 'lucide-react';
+import { Download, KeyRound, LogOut, PanelTopOpen, Search, X } from 'lucide-react';
 import { Popover } from '../Popover';
 import { log } from '../../utils/logger';
 import { useT } from '../../i18n/useT';
@@ -38,6 +38,7 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
     const [open, setOpen] = useState(false);
     const [sites, setSites] = useState<SignedInSite[]>([]);
     const [filter, setFilter] = useState('');
+    const [confirmSignOut, setConfirmSignOut] = useState<string | null>(null);
     const [lazySupported, setLazySupported] = useState<boolean | null>(null);
     const [localImportOpen, setLocalImportOpen] = useState(false);
     const anchor = useRef<HTMLButtonElement>(null);
@@ -47,6 +48,7 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
     const close = useCallback(() => {
         setOpen(false);
         setFilter('');
+        setConfirmSignOut(null);
     }, []);
     const t = useT();
     const hasChromePreview = typeof api.previewChromeLogins === 'function';
@@ -61,7 +63,10 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
     }, []);
 
     useEffect(() => {
-        if (!open) setFilter('');
+        if (!open) {
+            setFilter('');
+            setConfirmSignOut(null);
+        }
     }, [open]);
 
     const refresh = useCallback(() => {
@@ -99,6 +104,7 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
     }, [api, refresh]);
 
     const signOut = (site: string) => {
+        setConfirmSignOut(null);
         const callId = ++seq.current;
         api.signOutSite(site).then(
             (remaining) => {
@@ -144,7 +150,10 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
                             type="search"
                             className="bp-signed-sites-search-input"
                             value={filter}
-                            onChange={(e) => setFilter(e.target.value)}
+                            onChange={(e) => {
+                                setFilter(e.target.value);
+                                setConfirmSignOut(null);
+                            }}
                             placeholder={t('browserPane.signedInSitesSearch')}
                             aria-label={t('browserPane.signedInSitesSearch')}
                         />
@@ -167,6 +176,7 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
                         ) : (
                             filteredSites.map((s) => {
                                 const isGoogle = s.site === 'google.com';
+                                const isConfirming = confirmSignOut === s.site;
                                 return (
                                     <div
                                         key={s.site}
@@ -178,27 +188,51 @@ export function SignedInSitesMenu({ api, activeUrl, onOpenChromeImport, importSu
                                             {isGoogle ? googleLabel : s.site}
                                         </span>
                                         <div className="bp-signed-site-actions">
-                                            <button
-                                                type="button"
-                                                className="btn-icon-sm"
-                                                aria-label={t('browserPane.openInPane')}
-                                                title={t('browserPane.openInPane')}
-                                                onClick={() => {
-                                                    close();
-                                                    run('open signed-in site', api.openTab(s.url));
-                                                }}
-                                            >
-                                                <PanelTopOpen size={14} aria-hidden="true" />
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className="btn-icon-sm"
-                                                aria-label={t('browserPane.signOut')}
-                                                title={t('browserPane.signOut')}
-                                                onClick={() => signOut(s.site)}
-                                            >
-                                                <LogOut size={14} aria-hidden="true" />
-                                            </button>
+                                            {isConfirming ? (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        className="bp-chip bp-chip-danger"
+                                                        aria-label={t('browserPane.confirmSignOutNamed', { site: s.site })}
+                                                        onClick={() => signOut(s.site)}
+                                                    >
+                                                        {t('browserPane.confirmSignOut')}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="btn-icon-sm"
+                                                        aria-label={t('browserPane.cancelSignOut')}
+                                                        title={t('browserPane.cancelSignOut')}
+                                                        onClick={() => setConfirmSignOut(null)}
+                                                    >
+                                                        <X size={13} aria-hidden="true" />
+                                                    </button>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        className="btn-icon-sm"
+                                                        aria-label={t('browserPane.openInPane')}
+                                                        title={t('browserPane.openInPane')}
+                                                        onClick={() => {
+                                                            close();
+                                                            run('open signed-in site', api.openTab(s.url));
+                                                        }}
+                                                    >
+                                                        <PanelTopOpen size={14} aria-hidden="true" />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="btn-icon-sm"
+                                                        aria-label={t('browserPane.signOut')}
+                                                        title={t('browserPane.signOut')}
+                                                        onClick={() => setConfirmSignOut(s.site)}
+                                                    >
+                                                        <LogOut size={14} aria-hidden="true" />
+                                                    </button>
+                                                </>
+                                            )}
                                         </div>
                                     </div>
                                 );

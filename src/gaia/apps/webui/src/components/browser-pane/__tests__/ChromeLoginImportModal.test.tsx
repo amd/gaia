@@ -147,12 +147,12 @@ afterEach(() => {
 });
 
 describe('ChromeLoginImportModal', () => {
-    it('pins Google & Gmail first, checks all discovered sites by default, and joins the overlay registry', async () => {
+    it('pins Google & Gmail first, checks all discovered sites on first run, and joins the overlay registry', async () => {
         const { result: overlay } = renderHook(() => useAppOverlayOpen());
         const { api } = mockPaneApi();
         const onClose = vi.fn();
 
-        const view = render(<ChromeLoginImportModal open={true} onClose={onClose} api={api} initialFocusGoogle={true} />);
+        const view = render(<ChromeLoginImportModal open={true} onClose={onClose} api={api} />);
         expect(overlay.current).toBe(true);
 
         const dialog = await screen.findByRole('dialog', { name: 'Import from browser' });
@@ -166,7 +166,6 @@ describe('ChromeLoginImportModal', () => {
         expect(rows[0]).toHaveTextContent('Google & Gmail');
         expect(rows[0]).toHaveTextContent('Gmail & Google');
         expect(rows[0]).toHaveTextContent('8 saved');
-        expect(rows[0]).toHaveClass('is-highlighted');
         expect(rows[1]).toHaveTextContent('github.com');
         expect(rows[1]).toHaveTextContent('4 saved');
         expect(rows[2]).toHaveTextContent('slack.com');
@@ -180,6 +179,62 @@ describe('ChromeLoginImportModal', () => {
 
         view.unmount();
         expect(overlay.current).toBe(false);
+    });
+
+    it('when opened with initialFocusGoogle, highlights and pre-checks only Google & Gmail', async () => {
+        const { api } = mockPaneApi();
+        render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} initialFocusGoogle={true} />);
+
+        const list = await screen.findByRole('group', { name: 'Sites from browser' });
+        const rows = Array.from(list.querySelectorAll('.bp-chrome-import-row'));
+        expect(rows[0]).toHaveTextContent('Google & Gmail');
+        expect(rows[0]).toHaveClass('is-highlighted');
+        expect(screen.getByRole('checkbox', { name: /Google & Gmail/ })).toBeChecked();
+        expect(screen.getByRole('checkbox', { name: /github\.com/ })).not.toBeChecked();
+        expect(screen.getByRole('checkbox', { name: /slack\.com/ })).not.toBeChecked();
+        expect(screen.getByRole('button', { name: 'Import 1 site' })).toBeEnabled();
+    });
+
+    it('pins missing sites first, pre-checks only missing sites, and badges already-imported sites', async () => {
+        const { api, raw } = mockPaneApi();
+        raw.listSignedInSites.mockResolvedValue([
+            { site: 'github.com', url: 'https://github.com/', cookieCount: 4 },
+            { site: 'slack.com', url: 'https://slack.com/', cookieCount: 1 },
+        ]);
+
+        render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
+
+        const list = await screen.findByRole('group', { name: 'Sites from browser' });
+        const rows = Array.from(list.querySelectorAll('.bp-chrome-import-row'));
+        expect(rows[0]).toHaveTextContent('Google & Gmail');
+        expect(rows[0]).not.toHaveTextContent('Already in GAIA');
+        expect(rows[1]).toHaveTextContent('github.com');
+        expect(rows[1]).toHaveTextContent('Already in GAIA');
+        expect(rows[1]).toHaveClass('is-already-imported');
+        expect(rows[2]).toHaveTextContent('slack.com');
+        expect(rows[2]).toHaveTextContent('Already in GAIA');
+        expect(rows[2]).toHaveClass('is-already-imported');
+
+        expect(screen.getByRole('checkbox', { name: /Google & Gmail/ })).toBeChecked();
+        expect(screen.getByRole('checkbox', { name: /github\.com/ })).not.toBeChecked();
+        expect(screen.getByRole('checkbox', { name: /slack\.com/ })).not.toBeChecked();
+        expect(screen.getByRole('button', { name: 'Import 1 site' })).toBeEnabled();
+    });
+
+    it('shows the Google shared-session warning only while Google & Gmail is checked', async () => {
+        const { api } = mockPaneApi();
+        render(<ChromeLoginImportModal open={true} onClose={vi.fn()} api={api} />);
+
+        await screen.findByRole('group', { name: 'Sites from browser' });
+        expect(screen.getByRole('note')).toHaveTextContent(
+            'Google may sign you out in your other browser later when both share the same session.',
+        );
+
+        await userEvent.click(screen.getByRole('checkbox', { name: /Google & Gmail/ }));
+        expect(screen.queryByRole('note')).toBeNull();
+
+        await userEvent.click(screen.getByRole('checkbox', { name: /Google & Gmail/ }));
+        expect(screen.getByRole('note')).toBeInTheDocument();
     });
 
     it('filters by search and toggles Select all / Clear cleanly', async () => {

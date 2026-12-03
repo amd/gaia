@@ -493,7 +493,20 @@ describe('Signed-in sites', () => {
         await userEvent.click(button);
         const reopened = await screen.findByRole('dialog', { name: 'Signed-in sites' });
         const githubReopened = await within(reopened).findByRole('group', { name: 'Saved session for github.com' });
+
+        // First click asks for confirmation instead of signing out immediately.
         await userEvent.click(within(githubReopened).getByRole('button', { name: 'Sign out' }));
+        expect(api.signOutSite).not.toHaveBeenCalled();
+        expect(within(githubReopened).getByRole('button', { name: 'Confirm sign out of github.com' })).toBeInTheDocument();
+
+        // Cancel restores the default row actions without signing out.
+        await userEvent.click(within(githubReopened).getByRole('button', { name: 'Cancel sign out' }));
+        expect(api.signOutSite).not.toHaveBeenCalled();
+        expect(within(githubReopened).getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+
+        // Clicking Sign out then confirming signs out the site.
+        await userEvent.click(within(githubReopened).getByRole('button', { name: 'Sign out' }));
+        await userEvent.click(within(githubReopened).getByRole('button', { name: 'Confirm sign out of github.com' }));
         expect(api.signOutSite).toHaveBeenCalledWith('github.com');
         expect(within(reopened).queryByRole('group', { name: 'Saved session for github.com' })).toBeNull();
         expect(within(reopened).getByRole('group', { name: 'Saved session for posthog.com' })).toBeInTheDocument();

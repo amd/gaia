@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, ExternalLink, KeyRound, Loader2, Search, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, ExternalLink, KeyRound, Loader2, Search, X } from 'lucide-react';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
@@ -57,14 +57,26 @@ function formatImportError(err: unknown, t: Translate): string {
     return clean || t('browserPane.chromeImport.error.generic');
 }
 
-function orderImportableSites(sites: readonly ImportableChromeSite[]): ImportableChromeSite[] {
-    const google: ImportableChromeSite[] = [];
-    const rest: ImportableChromeSite[] = [];
+function orderImportableSites(
+    sites: readonly ImportableChromeSite[],
+    existingSites: ReadonlySet<string>,
+): ImportableChromeSite[] {
+    const missingGoogle: ImportableChromeSite[] = [];
+    const missingRest: ImportableChromeSite[] = [];
+    const existingGoogle: ImportableChromeSite[] = [];
+    const existingRest: ImportableChromeSite[] = [];
     for (const site of sites) {
-        if (site.isGoogle) google.push(site);
-        else rest.push(site);
+        const isExisting = existingSites.has(site.site);
+        if (isExisting) {
+            if (site.isGoogle) existingGoogle.push(site);
+            else existingRest.push(site);
+        } else if (site.isGoogle) {
+            missingGoogle.push(site);
+        } else {
+            missingRest.push(site);
+        }
     }
-    return [...google, ...rest];
+    return [...missingGoogle, ...missingRest, ...existingGoogle, ...existingRest];
 }
 
 function matchesSearch(site: ImportableChromeSite, query: string, t: Translate): boolean {
@@ -99,6 +111,7 @@ export function ChromeLoginImportModal({
     const seqRef = useRef(0);
     const [phase, setPhase] = useState<ModalPhase>({ kind: 'loading' });
     const [selectedSites, setSelectedSites] = useState<Set<string>>(() => new Set());
+    const [alreadyInGaia, setAlreadyInGaia] = useState<Set<string>>(() => new Set());
     const [includeHistory, setIncludeHistory] = useState(false);
     const [search, setSearch] = useState('');
     const [importStatus, setImportStatus] = useState<BrowserImportStatus | null>(null);
@@ -118,13 +131,29 @@ export function ChromeLoginImportModal({
             const callId = ++seqRef.current;
             if (!fallbackPreview) setPhase({ kind: 'loading' });
             try {
-                const rawPreview = await api.previewChromeLogins(profileDir);
+                const signedInPromise =
+                    typeof api.listSignedInSites === 'function'
+                        ? api.listSignedInSites().catch(() => [])
+                        : Promise.resolve([]);
+                const [rawPreview, signedInList] = await Promise.all([
+                    api.previewChromeLogins(profileDir),
+                    signedInPromise,
+                ]);
                 if (seqRef.current !== callId) return;
+                const existingSites = new Set(signedInList.map((s) => s.site));
+                setAlreadyInGaia(existingSites);
+                const orderedSites = orderImportableSites(rawPreview.sites ?? [], existingSites);
                 const preview: ChromeImportPreview = {
                     ...rawPreview,
-                    sites: orderImportableSites(rawPreview.sites ?? []),
+                    sites: orderedSites,
                 };
-                setSelectedSites(new Set(preview.sites.map((s) => s.site)));
+                const defaultSelected =
+                    initialFocusGoogle && orderedSites.some((s) => s.isGoogle)
+                        ? orderedSites.filter((s) => s.isGoogle).map((s) => s.site)
+                        : existingSites.size > 0
+                            ? orderedSites.filter((s) => !existingSites.has(s.site)).map((s) => s.site)
+                            : orderedSites.map((s) => s.site);
+                setSelectedSites(new Set(defaultSelected));
                 setPhase({ kind: 'ready', preview });
             } catch (err) {
                 if (seqRef.current !== callId) return;
@@ -135,17 +164,19 @@ export function ChromeLoginImportModal({
                 });
             }
         },
-        [api],
+        [api, initialFocusGoogle],
     );
 
     useEffect(() => {
         if (!open) {
             seqRef.current += 1;
+            setAlreadyInGaia(new Set());
             setIncludeHistory(false);
             return;
         }
         setSearch('');
         setSelectedSites(new Set());
+        setAlreadyInGaia(new Set());
         setIncludeHistory(false);
         void loadPreview(undefined, null);
     }, [open, loadPreview]);
@@ -263,6 +294,7 @@ export function ChromeLoginImportModal({
     const canImportAnything = hasImportableSites || canImportHistory;
     const hasSelection = selectedSites.size > 0 || effectiveIncludeHistory;
     const historyOnlyMode = selectedSites.size === 0 && effectiveIncludeHistory;
+    const googleSelected = Boolean(activePreview?.sites.some((s) => s.isGoogle && selectedSites.has(s.site)));
 
     return (
         <div
@@ -429,11 +461,12 @@ export function ChromeLoginImportModal({
                                         ) : (
                                             filteredSites.map((site) => {
                                                 const checked = selectedSites.has(site.site);
+                                                const isExisting = alreadyInGaia.has(site.site);
                                                 const highlighted = initialFocusGoogle && site.isGoogle;
                                                 return (
                                                     <label
                                                         key={site.site}
-                                                        className={`bp-chrome-import-row${highlighted ? ' is-highlighted' : ''}`}
+                                                        className={`bp-chrome-import-row${highlighted ? ' is-highlighted' : ''}${isExisting && !checked ? ' is-already-imported' : ''}`}
                                                     >
                                                         <input
                                                             type="checkbox"
@@ -454,6 +487,11 @@ export function ChromeLoginImportModal({
                                                             {site.isGoogle && (
                                                                 <span className="bp-chrome-import-badge">
                                                                     {t('browserPane.chromeImport.googleBadge')}
+                                                                </span>
+                                                            )}
+                                                            {isExisting && (
+                                                                <span className="bp-chrome-import-saved-badge">
+                                                                    {t('browserPane.chromeImport.alreadyInGaia')}
                                                                 </span>
                                                             )}
                                                         </span>
@@ -486,6 +524,13 @@ export function ChromeLoginImportModal({
                                             : t('browserPane.chromeImport.historyHint')}
                                     </span>
                                 </label>
+                            )}
+
+                            {googleSelected && !isImporting && (
+                                <div className="bp-chrome-import-warning" role="note">
+                                    <AlertTriangle size={14} className="bp-chrome-import-warning-icon" aria-hidden="true" />
+                                    <span>{t('browserPane.chromeImport.googleSessionWarning')}</span>
+                                </div>
                             )}
 
                             {hasImportableSites && activePreview && selectedSites.size > 0 && (

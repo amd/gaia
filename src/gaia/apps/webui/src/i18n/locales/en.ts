@@ -4795,6 +4795,9 @@ export const enMessages = {
     'browserPane.signedInSitesSearch': 'Filter sites…',
     'browserPane.signedInSitesNoMatches': 'No matching sites',
     'browserPane.signOut': 'Sign out',
+    'browserPane.confirmSignOut': 'Sign out?',
+    'browserPane.confirmSignOutNamed': 'Confirm sign out of {site}',
+    'browserPane.cancelSignOut': 'Cancel sign out',
     'browserPane.signedInSiteNamed': 'Saved session for {site}',
     'browserPane.devServers': 'Dev servers',
     'browserPane.devServersRunning': 'Dev servers: {n} running',
@@ -4882,6 +4885,8 @@ export const enMessages = {
     'browserPane.chromeImport.lastSynced': 'Previously synced from your browser.',
     'browserPane.chromeImport.historyAlreadyImported.one': 'Already imported ({n})',
     'browserPane.chromeImport.historyAlreadyImported.other': 'Already imported ({n})',
+    'browserPane.chromeImport.alreadyInGaia': 'Already in GAIA',
+    'browserPane.chromeImport.googleSessionWarning': 'Google may sign you out in your other browser later when both share the same session.',
 } as const;
 
 export const en: Locale = {
