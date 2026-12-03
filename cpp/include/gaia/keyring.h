@@ -1,7 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// Read secrets that the Python runtime stored with the `keyring` library, so a
+// Read secrets that the Python runtime stored with the `keyring` library (or in
+// its encrypted vault, see readGaiaSecret), so a
 // `{"$keyring": "gaia.connections:<connector>:<KEY>"}` reference written by
 // `gaia connectors` works from C++ too. Read-only: C++ never writes or
 // deletes keyring entries.
@@ -30,6 +31,14 @@ GAIA_API std::optional<std::string> readKeyringSecret(const std::string& service
 /// Resolve a "<service>:<username>" reference as written by `gaia connectors`.
 /// Throws std::runtime_error when it is malformed or holds no secret.
 GAIA_API std::string resolveKeyringReference(const std::string& reference);
+
+/// A secret GAIA's Python runtime saved under `slot` in service gaia.connections
+/// (e.g. "secret:fireworks_api_key"), read the way it reads it: from the
+/// encrypted vault (GAIA_VAULT_FILE, else ~/.gaia/connectors/vault.enc, keyed by
+/// the store's vault-master-key), else from the slot's own pre-vault item.
+/// nullopt when neither holds it. Throws std::runtime_error, naming the
+/// remedy, when the vault or the store can't be read.
+GAIA_API std::optional<std::string> readGaiaSecret(const std::string& slot);
 
 /// Replace the OS backend (tests). Pass an empty function to restore it.
 using KeyringBackend =

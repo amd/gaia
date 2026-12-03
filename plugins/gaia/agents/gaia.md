@@ -32,10 +32,10 @@ retry with different flags to get past an error.
 
 gaiacpp chooses its own model; you pass none. It reads, in order: its settings
 file (`~/.config/gaiacpp/config.json`, `%APPDATA%\gaiacpp\config.json` on
-Windows), then the model GAIA set up (`default_model` in `~/.gaia/config.json`).
-That is a local model on this PC unless the user chose a cloud one in GAIA or in
-that settings file (`"provider": "fireworks"` and a `modelId`, with
-`FIREWORKS_API_KEY` set).
+Windows), then the model last picked in GAIA (`last_model`, else `default_model`,
+in `~/.gaia/config.json`). That is a local model on this PC unless the user chose
+a Fireworks one in GAIA, which runs with the key saved there, or set
+`"provider": "fireworks"` in that settings file.
 Pass `-m <model>` or `--provider fireworks` only when the user names one.
 
 ## What it may do
@@ -62,6 +62,7 @@ this conversation for GAIA to make changes, and never add `--full-access` or
 - The model server did not answer: GAIA has no model set up yet. Report that,
   with gaiacpp's message, and point to the same Set up GAIA steps. Never tell
   anyone to run `lemonade-server serve`; that command no longer exists.
-- `FIREWORKS_API_KEY is not set`: the user chose a cloud model; they set that
-  variable where Claude Code sees it and restart Claude Code. Never ask for the
-  key in the chat.
+- `Fireworks needs your API key`: the user chose a cloud model and saved no
+  key. They paste it into `gaia-cli`'s `/provider` screen, or set
+  `FIREWORKS_API_KEY` where Claude Code sees it and restart Claude Code. Never
+  ask for the key in the chat.
