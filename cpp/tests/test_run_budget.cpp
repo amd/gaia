@@ -25,6 +25,7 @@
 #include <gaia/json_event_handler.h>
 
 #include "support/mock_llm_server.h"
+#include "support/recording_console.h"
 
 using namespace gaia;
 
@@ -73,16 +74,6 @@ protected:
             {});
     }
     std::string getSystemPrompt() const override { return "test"; }
-};
-
-// Keeps every warning the agent prints.
-class WarningLog : public SilentConsole {
-public:
-    explicit WarningLog(std::vector<std::string>& into) : into_(into) {}
-    void printWarning(const std::string& message) override { into_.push_back(message); }
-
-private:
-    std::vector<std::string>& into_;
 };
 
 AgentConfig cfgFor(const bench::MockLlmServer& mock) {
@@ -360,13 +351,12 @@ TEST(RunBudgetTokens, AServerThatCountsNoTokensIsWarnedAboutOnce) {
     cfg.maxTurnTokens = 10;
     BudgetAgent agent(cfg);
     agent.initForTest();
-    std::vector<std::string> warnings;
-    agent.setOutputHandler(std::make_unique<WarningLog>(warnings));
+    const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
 
     const json r = agent.processQuery("go");
     EXPECT_EQ(r["status"], "success") << "the limit can't be kept, so the turn runs";
     int told = 0;
-    for (const auto& w : warnings) told += w.find("reports no token counts") != std::string::npos;
+    for (const auto& w : console->warnings()) told += w.find("reports no token counts") != std::string::npos;
     EXPECT_EQ(told, 1);
 }
 
@@ -775,8 +765,7 @@ TEST(AutoToolCallingNotice, AServerAnsweringNoProbeIsToldOncePerModel) {
     cfg.modelId = "some-third-party-model";
     BudgetAgent agent(cfg);
     agent.initForTest();
-    std::vector<std::string> warnings;
-    agent.setOutputHandler(std::make_unique<WarningLog>(warnings));
+    const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
 
     testing::internal::CaptureStderr();
     agent.processQuery("one", 1);
@@ -786,7 +775,7 @@ TEST(AutoToolCallingNotice, AServerAnsweringNoProbeIsToldOncePerModel) {
     const std::string err = testing::internal::GetCapturedStderr();
 
     std::vector<std::string> told;
-    for (const auto& w : warnings) {
+    for (const auto& w : console->warnings()) {
         if (w.find("didn't say whether") != std::string::npos) told.push_back(w);
     }
     ASSERT_EQ(told.size(), 2u) << "once per model, not every turn";
@@ -847,10 +836,9 @@ TEST(AutoToolCallingNotice, AnAnsweringServerOrAnExplicitSettingSaysNothing) {
         if (explicitSetting) cfg.nativeToolCalls = NativeToolCalls::Never;
         BudgetAgent agent(cfg);
         agent.initForTest();
-        std::vector<std::string> warnings;
-        agent.setOutputHandler(std::make_unique<WarningLog>(warnings));
+        const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
 
         agent.processQuery("one", 1);
-        for (const auto& w : warnings) EXPECT_EQ(w.find("didn't say whether"), std::string::npos) << w;
+        for (const auto& w : console->warnings()) EXPECT_EQ(w.find("didn't say whether"), std::string::npos) << w;
     }
 }

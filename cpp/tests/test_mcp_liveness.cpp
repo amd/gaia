@@ -8,6 +8,7 @@
 
 #include "../src/mcp_limits.h"
 #include "support/mock_llm_server.h"
+#include "support/recording_console.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/agent.h>
@@ -243,10 +244,8 @@ TEST(MCPProgressTest, StdioProgressIsSurfacedAndRestartsTheTimeout) {
                                         {"params", {{"progress", i}, {"total", 6}, {"message", "step"}}}}}});
     }
     script.push_back({{"reply", {{"done", true}}}});
-    const auto start = Clock::now();
     const json reply = transport.sendRequest("tools/call", call(script));
-    EXPECT_GT(secondsSince(start), 2.0) << "the call outlived its 1 s timeout only because it reported progress";
-    EXPECT_EQ(reply["result"]["done"], true);
+    EXPECT_EQ(reply["result"]["done"], true) << "2.4 s of work outlived the 1 s timeout by reporting progress";
     ASSERT_EQ(seen.size(), 6u);
     for (int i = 0; i < 6; ++i) EXPECT_EQ(seen[i]["progress"], i + 1);
 }
@@ -497,15 +496,7 @@ TEST(MCPHostileServerTest, FuzzRandomStreamsAroundTheReply) {
 // ---- Agent wiring ----
 
 namespace {
-class ProgressConsole : public SilentConsole {
-public:
-    void printToolProgress(const std::string& phase, const std::string& message) override {
-        std::lock_guard<std::mutex> lock(mu);
-        lines.push_back(phase + "|" + message);
-    }
-    std::mutex mu;
-    std::vector<std::string> lines;
-};
+using ProgressConsole = bench::RecordingConsole;
 
 class McpTestAgent : public Agent {
 public:
@@ -522,9 +513,8 @@ std::unique_ptr<McpTestAgent> makeAgent(ProgressConsole** console = nullptr) {
     cfg.silentMode = true;
     auto agent = std::make_unique<McpTestAgent>(cfg);
     agent->initForTest();
-    auto handler = std::make_unique<ProgressConsole>();
-    if (console) *console = handler.get();
-    agent->setOutputHandler(std::move(handler));
+    ProgressConsole* attached = ProgressConsole::attach(*agent);
+    if (console) *console = attached;
     return agent;
 }
 }  // namespace
@@ -625,13 +615,14 @@ TEST(MCPAgentLivenessTest, ProgressReachesTheConsoleClippedAndWithoutControlChar
          {{"progress", {{"own_token", true}, {"params", json::object()}}}},
          {{"reply", json::object()}}});
     agent->toolRegistry().executeTool("mcp_h_get_script", {{"script", script}});
-    ASSERT_EQ(console->lines.size(), 4u);
-    EXPECT_EQ(console->lines[0], "mcp|h: Indexing (2/5)");
-    EXPECT_EQ(console->lines[1].find('\x1b'), std::string::npos);
-    EXPECT_EQ(console->lines[1].find('\n'), std::string::npos);
-    EXPECT_LT(console->lines[1].size(), 260u);
-    EXPECT_EQ(console->lines[2], "mcp|h: 7");
-    EXPECT_EQ(console->lines[3], "mcp|h: working");
+    const std::vector<std::string> lines = console->progress();
+    ASSERT_EQ(lines.size(), 4u);
+    EXPECT_EQ(lines[0], "mcp|h: Indexing (2/5)");
+    EXPECT_EQ(lines[1].find('\x1b'), std::string::npos);
+    EXPECT_EQ(lines[1].find('\n'), std::string::npos);
+    EXPECT_LT(lines[1].size(), 260u);
+    EXPECT_EQ(lines[2], "mcp|h: 7");
+    EXPECT_EQ(lines[3], "mcp|h: working");
 }
 
 // ---- HTTP: timeout, cancel, progress ----
@@ -740,10 +731,8 @@ TEST(MCPHttpLivenessTest, TheHttpTimeoutIsResetByEverySseEvent) {
     server.progressGapMs = 400;
     HttpTransport transport(server.url(), {}, 1, false);
     ASSERT_TRUE(transport.connect());
-    const auto start = Clock::now();
     const json reply = transport.sendRequest("tools/call", toolCall());
-    EXPECT_GT(secondsSince(start), 2.0);
-    EXPECT_EQ(reply["result"]["done"], true);
+    EXPECT_EQ(reply["result"]["done"], true) << "2.4 s of events outlived the 1 s timeout";
 }
 
 TEST(MCPHttpLivenessTest, HttpProgressIsSurfacedForItsOwnTokenOnly) {
@@ -828,10 +817,11 @@ TEST(MCPProgressTest, ProgressCannotKeepAStdioCallAliveForever) {
     ServerLog log("total-stdio");
     StdioTransport transport(hostileCommand(), {log.path()}, 1, false);
     transport.setProgressCallback([](const json&) {});
+    transport.setTotalCallLimitForTest(std::chrono::milliseconds(700));  // in place of 10x the 1 s timeout
     ASSERT_TRUE(transport.connect());
     json forever = json::array();
     for (int i = 0; i < 100; ++i) {
-        forever.push_back({{"sleep_ms", 300}});
+        forever.push_back({{"sleep_ms", 100}});
         forever.push_back({{"progress", {{"own_token", true}, {"params", {{"progress", i}}}}}});
     }
     forever.push_back({{"reply", json::object()}});
@@ -840,28 +830,28 @@ TEST(MCPProgressTest, ProgressCannotKeepAStdioCallAliveForever) {
         transport.sendRequest("tools/call", call(forever));
         FAIL() << "a call that only ever reports progress must still end";
     } catch (const std::runtime_error& e) {
-        EXPECT_TRUE(contains(e.what(), "10s limit on one call"));
+        EXPECT_TRUE(contains(e.what(), "0.7s limit on one call")) << e.what();
     }
-    EXPECT_GT(secondsSince(start), 9.0);
-    EXPECT_LT(secondsSince(start), 14.0);
+    EXPECT_LT(secondsSince(start), 5.0) << "the 100 reports would take 10 s";
     EXPECT_FALSE(transport.isConnected());
 }
 
 TEST(MCPHttpLivenessTest, AStreamCannotKeepAnHttpCallAliveForever) {
     SlowMcpHttpServer server;
     server.progressEvents = 100;
-    server.progressGapMs = 300;
+    server.progressGapMs = 100;
     HttpTransport transport(server.url(), {}, 1, false);
+    transport.setTotalCallLimitForTest(std::chrono::milliseconds(700));  // in place of 10x the 1 s timeout
     ASSERT_TRUE(transport.connect());
     const auto start = Clock::now();
     try {
         transport.sendRequest("tools/call", toolCall());
         FAIL() << "a stream that never answers must still end";
     } catch (const std::runtime_error& e) {
-        EXPECT_TRUE(contains(e.what(), "10s limit on one call"));
+        EXPECT_TRUE(contains(e.what(), "0.7s limit on one call")) << e.what();
         EXPECT_TRUE(contains(e.what(), "request id 0"));
     }
-    EXPECT_LT(secondsSince(start), 14.0);
+    EXPECT_LT(secondsSince(start), 5.0) << "the 100 events would take 10 s";
     const auto ids = server.cancelledIds();
     ASSERT_EQ(ids.size(), 1u);
     EXPECT_EQ(ids[0], 0);
@@ -909,8 +899,8 @@ TEST(MCPAgentLivenessTest, AProgressFloodBecomesAFewConsoleLines) {
     const auto start = Clock::now();
     agent->toolRegistry().executeTool("mcp_h_get_script", {{"script", script}});
     const size_t allowed = static_cast<size_t>(secondsSince(start) / 0.25) + 2;
-    EXPECT_GE(console->lines.size(), 1u);
-    EXPECT_LE(console->lines.size(), allowed);
+    EXPECT_GE(console->progress().size(), 1u);
+    EXPECT_LE(console->progress().size(), allowed);
 }
 
 // ---- One server entry, read in one place: progress lines and alwaysAllow ----

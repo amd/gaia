@@ -22,6 +22,7 @@
 
 #include "../src/tool_limits.h"
 #include "support/mock_mcp_tools_server.h"
+#include "support/recording_console.h"
 
 using namespace gaia;
 
@@ -372,22 +373,6 @@ protected:
     void registerTools() override {}
 };
 
-class WarningConsole : public SilentConsole {
-public:
-    void printWarning(const std::string& message) override {
-        std::lock_guard<std::mutex> lock(mu_);
-        warnings_.push_back(message);
-    }
-    std::vector<std::string> warnings() const {
-        std::lock_guard<std::mutex> lock(mu_);
-        return warnings_;
-    }
-
-private:
-    mutable std::mutex mu_;
-    std::vector<std::string> warnings_;
-};
-
 class AlwaysAllow : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -396,9 +381,7 @@ protected:
         cfg.silentMode = true;
         agent_ = std::make_unique<McpAgent>(cfg);
         agent_->initForTest();
-        auto console = std::make_unique<WarningConsole>();
-        console_ = console.get();
-        agent_->setOutputHandler(std::move(console));
+        console_ = bench::RecordingConsole::attach(*agent_);
         agent_->setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
         agent_->setToolConfirmCallback([this](const std::string& tool, const json&) {
             asked_.push_back(tool);
@@ -418,7 +401,7 @@ protected:
     }
 
     std::unique_ptr<McpAgent> agent_;
-    WarningConsole* console_ = nullptr;
+    bench::RecordingConsole* console_ = nullptr;
     std::vector<std::string> asked_;
 };
 
