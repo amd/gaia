@@ -307,6 +307,13 @@ void AgentConfig::validate() const {
         throw std::invalid_argument("llmRetries must be >= 0");
     if (maxToolResultChars < 1000)
         throw std::invalid_argument("maxToolResultChars must be >= 1000");
+    if (maxTurnTokens < 0)
+        throw std::invalid_argument("maxTurnTokens must be >= 0 (0 = no limit), got " +
+                                    std::to_string(maxTurnTokens));
+    // Bounded so the deadline can't overflow the clock; a billion seconds is over 30 years.
+    if (!(maxTurnSeconds >= 0.0 && maxTurnSeconds <= 1e9))
+        throw std::invalid_argument("maxTurnSeconds must be a number from 0 (no limit) to 1e9, got " +
+                                    std::to_string(maxTurnSeconds));
     if (toolChoice != "auto" && toolChoice != "required")
         throw std::invalid_argument(
             "toolChoice must be \"auto\" or \"required\", got \"" + toolChoice +
@@ -383,6 +390,8 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
     c.featureTier           = j.value("featureTier",           c.featureTier);
+    c.maxTurnTokens         = j.value("maxTurnTokens",         c.maxTurnTokens);
+    c.maxTurnSeconds        = j.value("maxTurnSeconds",        c.maxTurnSeconds);
     if (j.contains("apiKey")) {
         throw std::invalid_argument(
             "config must not carry an API key: name its environment variable in "
@@ -441,7 +450,9 @@ json AgentConfig::toJson() const {
         {"llmRetries",            llmRetries},
         {"maxToolResultChars",    maxToolResultChars},
         {"stepBudgetNotices",     stepBudgetNotices},
-        {"featureTier",           featureTier}
+        {"featureTier",           featureTier},
+        {"maxTurnTokens",         maxTurnTokens},
+        {"maxTurnSeconds",        maxTurnSeconds}
     };
 }
 

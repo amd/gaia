@@ -2105,18 +2105,20 @@ void repairToolCallPairing(std::vector<Message>& messages) {
 // A stopped request left with no reply reads as pending, and the model carries it out next turn.
 const char* const kStoppedReplyNote =
     "(The user stopped this reply before it finished. Don't continue it unless they ask again.)";
+const char* const kBudgetStoppedReplyNote =
+    "(This reply stopped at its run limit before it finished. Don't continue it unless the user asks again.)";
 
-void appendStopNote(std::vector<Message>& messages) {
+void appendStopNote(std::vector<Message>& messages, const char* stopNote = kStoppedReplyNote) {
     if (!messages.empty() && messages.back().role == MessageRole::ASSISTANT &&
         messages.back().toolCalls.empty() && !messages.back().parts.has_value()) {
         Message& last = messages.back();
         if (!last.content.empty()) last.content += "\n\n";
-        last.content += kStoppedReplyNote;
+        last.content += stopNote;
         return;
     }
     Message note;
     note.role = MessageRole::ASSISTANT;
-    note.content = kStoppedReplyNote;
+    note.content = stopNote;
     messages.push_back(std::move(note));
 }
 
@@ -2148,6 +2150,23 @@ void Agent::setHistory(std::vector<Message> history) {
     conversationHistory_ = std::move(history);
 }
 
+namespace {
+long long steadyNowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+}  // namespace
+
+bool Agent::budgetStopped() const {
+    if (budgetStop_.load() != kNoBudgetStop) return true;
+    const long long deadline = turnDeadlineNs_.load();
+    if (deadline == 0 || steadyNowNs() < deadline) return false;
+    int none = kNoBudgetStop;
+    budgetStop_.compare_exchange_strong(none, kTimeBudgetStop);
+    return true;
+}
+
 bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
     if (auto known = knownToolCalling(cfg.modelId)) return *known;
     const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
@@ -2163,8 +2182,9 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
     try {
         const json model = lemonade_.getModelDetails(cfg.modelId);
         if (model.is_object() && model.value("id", "") == cfg.modelId) answer = toolCalling(model);
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
         // No such route on this server, or an id it cannot take in a path: the catalog answers instead.
+        if (cfg.debug) std::cerr << "[agent] no model details at " << cfg.baseUrl << ": " << e.what() << "\n";
     }
     if (!answer) {
         try {
@@ -2191,7 +2211,16 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
     }
     // A server that says nothing either way keeps the text protocol every server accepts,
     // and is asked again next turn.
-    if (!answer) return false;
+    if (!answer) {
+        if (!toldNoProbeAnswer_[key]) {
+            toldNoProbeAnswer_[key] = true;
+            std::cerr << "[agent] " << cfg.baseUrl << " didn't say whether " << cfg.modelId
+                      << " takes native tool calls (no model details, model catalog or /props answered), so "
+                         "tools are called through the JSON text protocol. Set nativeToolCalls to always or "
+                         "never (gaiacpp: --native-tools) to choose; run with debug on to see each probe's error.\n";
+        }
+        return false;
+    }
     serverToolCalling_[key] = *answer;
     return *answer;
 }
@@ -2253,6 +2282,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::lock_guard<std::mutex> lock(configMutex_);
         cfg = config_;
     }
+    // Each turn gets the whole run budget; none of it outlives the turn.
+    if (cfg.maxTurnTokens < 0 || !(cfg.maxTurnSeconds >= 0.0 && cfg.maxTurnSeconds <= 1e9)) cfg.validate();
+    budgetStop_.store(kNoBudgetStop);
+    turnDeadlineNs_.store(cfg.maxTurnSeconds > 0
+                              ? steadyNowNs() + static_cast<long long>(cfg.maxTurnSeconds * 1e9)
+                              : 0);
+    struct BudgetScope {
+        Agent& a;
+        ~BudgetScope() {
+            a.turnDeadlineNs_.store(0);
+            a.budgetStop_.store(kNoBudgetStop);
+        }
+    } budgetScope{*this};
 
     // The server may serve a larger window than the configured one, so only what none can hold.
     size_t requestBytes = 0;
@@ -2496,12 +2538,42 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
         return answer + "\n\n" + notes;
     };
+    // A run-budget stop ends the turn as a cancel does, under its own name; an answer is never relabelled.
+    int budgetStop = kNoBudgetStop;  // the budget that ended the turn, fixed when it stopped
+    bool toldNoUsage = false;
+    const auto stopRequested = [&] {
+        if (cfg.maxTurnTokens <= 0) return cancelRequested();
+        UsageStats used = totalUsage;
+        used += sideUsage();
+        const long long tokens = static_cast<long long>(used.promptTokens) + used.completionTokens;
+        if (!llmCallLog.empty() && tokens == 0 && !toldNoUsage) {
+            toldNoUsage = true;
+            console_->printWarning("The model server reports no token counts, so the turn's token limit of " +
+                                   std::to_string(cfg.maxTurnTokens) + " can't be kept.");
+        }
+        int none = kNoBudgetStop;
+        if (tokens >= cfg.maxTurnTokens && !userCancelRequested()) {
+            budgetStop_.compare_exchange_strong(none, kTokenBudgetStop);
+        }
+        return cancelRequested();
+    };
+    const auto halt = [&](bool warn) {
+        const int budget = budgetStop = budgetStop_.load();
+        std::ostringstream seconds;
+        seconds << cfg.maxTurnSeconds;
+        const std::string why = budget == kTokenBudgetStop
+                                    ? "Stopped at the turn's token limit of " + std::to_string(cfg.maxTurnTokens)
+                                : budget == kTimeBudgetStop
+                                    ? "Stopped at the turn's time limit of " + seconds.str() + " s"
+                                    : "Cancelled";
+        if (warn) console_->printWarning(budget ? why : "Cancelled by user");
+        finalAnswer = "[" + why + " after " + std::to_string(stepsTaken) + " step(s)]";
+    };
 
     while (stepsTaken < stepsLimit && finalAnswer.empty()) {
         // ---- Cancel check ----
-        if (cancelRequested()) {
-            console_->printWarning("Cancelled by user");
-            finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+        if (stopRequested()) {
+            halt(true);
             break;
         }
 
@@ -2573,8 +2645,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         } catch (const std::exception& e) {
             if (!cfg.streaming) console_->stopProgress();
             if (cancelRequested()) {
-                console_->printWarning("Cancelled by user");
-                finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+                halt(true);
                 break;
             }
             console_->printError(std::string("LLM error: ") + e.what());
@@ -3058,7 +3129,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
 
     // Out of steps, stopped in a loop, or no reply: one tool-free call for an honest wrap-up.
-    if (finalAnswer.empty() && !cancelRequested()) {
+    if (finalAnswer.empty() && !stopRequested()) {
         if (stopReason.empty()) stopReason = "cap";
         const char* why = stopReason == "loop"  ? "[Stopped: repeated tool calls]"
                           : stopReason == "empty" ? "[Stopped: empty replies]"
@@ -3127,9 +3198,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             incomplete = true;
         }
     }
-    if (finalAnswer.empty() && cancelRequested()) {
-        finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
-    }
+    if (finalAnswer.empty() && cancelRequested()) halt(false);
 
     // A failed turn still says what it changed: those edits are on disk.
     if (failed && !cancelRequested()) {
@@ -3221,21 +3290,29 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     }
     repairToolCallPairing(messages);
-    const bool stopped = cancelRequested();
+    const bool stopped = budgetStop == kNoBudgetStop && userCancelRequested();
     if (stopped) appendStopNote(messages);
+    if (budgetStop != kNoBudgetStop) appendStopNote(messages, kBudgetStoppedReplyNote);
     conversationHistory_ = messages;
 
     json result = {
         {"result", finalAnswer},
         {"steps_taken", stepsTaken},
         {"steps_limit", stepsLimit},
-        {"status", stopped ? "cancelled" : failed ? "error" : incomplete ? "incomplete" : "success"},
+        {"status", stopped                       ? "cancelled"
+                   : budgetStop != kNoBudgetStop ? "incomplete"
+                   : failed                      ? "error"
+                   : incomplete                  ? "incomplete"
+                                                 : "success"},
         {"tool_errors", errorCount},
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()}
     };
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
+    if (budgetStop != kNoBudgetStop) {
+        result["stop_reason"] = budgetStop == kTokenBudgetStop ? "token_limit_reached" : "time_limit_reached";
+    }
     json toolCallLog = json::array();
     for (const auto& call : turnToolCalls_) {
         // Arguments are what make a trace readable; capped so one huge write can't bloat the log.
