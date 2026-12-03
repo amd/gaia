@@ -1623,6 +1623,42 @@ def _powershell_body_escape(ps_cmd: str) -> Optional[str]:
     return None
 
 
+#: wmic's built-in /FORMAT names. Anything else names a stylesheet, whose
+#: script runs when wmic applies it.
+_WMIC_BUILTIN_FORMATS = frozenset(
+    {
+        "csv",
+        "hform",
+        "htable",
+        "list",
+        "mof",
+        "rawxml",
+        "table",
+        "textvaluelist",
+        "value",
+        "xml",
+    }
+)
+
+#: wmic switches that send the query to another machine or sign in to one.
+_WMIC_REMOTE_SWITCHES = ("node", "user", "password", "authority")
+
+
+def _wmic_unchecked_switch(token: str) -> Optional[str]:
+    """What a wmic switch does that a read-only check cannot vouch for, or None."""
+    if not token or token[0] not in "/-":
+        return None
+    name, _, value = token.lstrip("/-").partition(":")
+    name = name.lower()
+    if len(name) >= 2 and "format".startswith(name):
+        if value.strip("'\"").lower() in _WMIC_BUILTIN_FORMATS:
+            return None
+        return "applies a stylesheet that can run script"
+    if len(name) >= 2 and any(full.startswith(name) for full in _WMIC_REMOTE_SWITCHES):
+        return "reaches another machine or signs in to one"
+    return None
+
+
 def _is_file_write_flag(token: str) -> bool:
     """True when *token* is a write-to-a-file flag in any of its spellings.
 
@@ -1810,7 +1846,33 @@ def _outside_double_quotes(text: str) -> str:
     """
     if text.count('"') % 2:
         return text
-    return " ".join(text.split('"')[::2])
+    # cmd.exe reads ^" outside quotes as a literal quote that opens nothing,
+    # so `^"&x&^"` leaves both & live; sh reads it as a quote. Take cmd's
+    # reading: it only ever leaves more text to scan.
+    spans: list = []
+    current: list = []
+    quoted = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            if not quoted:
+                spans.append("".join(current))
+                current = []
+            quoted = not quoted
+        elif quoted:
+            pass
+        elif char == "^":
+            current.append(text[index : index + 2])
+            index += 2
+            continue
+        else:
+            current.append(char)
+        index += 1
+    if quoted:
+        return text
+    spans.append("".join(current))
+    return " ".join(spans)
 
 
 #: The two stderr redirections that create nothing: one merges the stream into
@@ -5806,7 +5868,8 @@ _GIT_PLAIN_CONFIG_KEY = re.compile(
     r"|symlinks|ignorecase|precomposeunicode|autocrlf|eol|longpaths)"
     r"|remote\.[^\n]*\.(?:url|pushurl|fetch|prune|tagopt)"
     r"|branch\.[^\n]*\.(?:remote|merge|rebase|pushremote|description"
-    r"|vscode-merge-base)"
+    r"|vscode-merge-base|gh-merge-base|github-pr-owner-number)"
+    r"|http\.[^\n]*\.extraheader"
     r"|extensions\.worktreeconfig|lfs\.repositoryformatversion|rerere\.enabled"
     r"|user\.(?:name|email)|init\.defaultbranch|pull\.rebase|fetch\.prune"
     r"|gui\.wmstate|gui\.geometry)$"
@@ -5921,6 +5984,30 @@ def _git_may_run_repo_programs(segment: list, cwd: str) -> bool:
             return True
         where = where / globals_[1]
         globals_ = globals_[2:]
+    return not _git_repo_config_is_plain(str(where))
+
+
+def _git_reads_repo_programs(segment: list, cwd: str) -> bool:
+    """Whether this git call reads a repo config that may name a program.
+
+    Unlike :func:`_git_may_run_repo_programs` the subcommand does not matter:
+    a granted read is judged on the repository alone.
+    """
+    if not segment or (_program_behind(segment[0]) or segment[0]).lower() != "git":
+        return False
+    where = Path(cwd)
+    rest = segment[1:]
+    while rest and rest[0].startswith("-"):
+        if rest[0] == "-C" and len(rest) >= 2:
+            where = where / rest[1]
+            rest = rest[2:]
+        elif rest[0] in GIT_GLOBAL_FLAGS_NO_VALUE:
+            rest = rest[1:]
+        elif rest[0] in GIT_TERMINAL_FLAGS:
+            break
+        else:
+            # --git-dir, --work-tree, -c ...: another repo or setting is read.
+            return True
     return not _git_repo_config_is_plain(str(where))
 
 
@@ -7359,6 +7446,8 @@ class ShellToolsMixin:
                 },
                 command,
             )
+        if error is None:
+            error = self._git_repo_program_block(steps, cwd)
         # A line that already asks names every such address; one that wouldn't
         # asks only when a program on it can connect.
         private = _private_hosts(command, steps, whole_line=error is not None)
@@ -7385,6 +7474,37 @@ class ShellToolsMixin:
             if refusal is not None:
                 return {"tier": TIER_REFUSE, **refusal, **NOT_EXECUTED}, steps
         return error, steps
+
+    @staticmethod
+    def _git_repo_program_block(steps: list, cwd: str) -> Optional[Dict[str, Any]]:
+        """The prompt for a git call in a repo whose own config names a program.
+
+        A skill grant or a blanket pre-approval would otherwise run ``git
+        status`` there unasked, and the repo's ``core.fsmonitor`` or
+        ``diff.external`` with it.
+        """
+        walk_cwd = cwd
+        for step in steps:
+            if step.is_cd:
+                walk_cwd = os.path.join(walk_cwd, _expand_home(step.cd_target) or "")
+                continue
+            for segment in step.segments:
+                if _git_reads_repo_programs(segment, walk_cwd):
+                    return {
+                        **NOT_EXECUTED,
+                        "status": "error",
+                        "tier": TIER_CONFIRM,
+                        "error": (
+                            "This repository's own git config names a program "
+                            "git may run, so git here needs the user's approval."
+                        ),
+                        "has_errors": True,
+                        "hint": (
+                            "It runs once the user approves it at the prompt. "
+                            "If they decline, do not run it another way."
+                        ),
+                    }
+        return None
 
     def _server_refusal(
         self, command: str, working_directory: Any
@@ -8324,6 +8444,16 @@ class ShellToolsMixin:
                         },
                         NOTE_UNINSPECTABLE,
                     )
+                unchecked = _wmic_unchecked_switch(part)
+                if unchecked is not None:
+                    return _confirm_once(
+                        {
+                            "status": "error",
+                            "error": f"wmic '{part}' {unchecked}, which GAIA's read-only checks do not cover.",
+                            "has_errors": True,
+                        },
+                        NOTE_UNINSPECTABLE,
+                    )
             cmd_lower = command.lower()
             dangerous_wmic_ops = {"call", "create", "delete", "set"}
             cmd_words = set(cmd_lower.split())
@@ -8415,6 +8545,20 @@ class ShellToolsMixin:
             # A single-quoted string is literal text, never a command:
             # 'sunset_SDXL-Turbo.png' names a file, not a cmdlet.
             code = _ps_code_outside_literals(ps_cmd)
+            # An alias or program inside ( ) or { } runs with no hyphen for the
+            # cmdlet check below to see: Get-Item (ri x).
+            if re.search(r"[({]", code):
+                return _confirm_once(
+                    {
+                        "status": "error",
+                        "error": (
+                            "PowerShell subexpressions and script blocks run "
+                            "commands the read-only cmdlet allowlist cannot inspect."
+                        ),
+                        "has_errors": True,
+                    },
+                    NOTE_UNINSPECTABLE,
+                )
             # Verify each cmdlet is safe
             for segment in code.split("|"):
                 head = re.match(r"\s*([a-z]+-[a-z]+)\b", segment)
@@ -8514,9 +8658,17 @@ class ShellToolsMixin:
             }
             operands = []
             skip_next = False
+            options_ended = False
             for part in cmd_parts[1:]:
+                if options_ended:
+                    operands.append(part)
+                    continue
                 if skip_next:
                     skip_next = False
+                    continue
+                if part == "--":
+                    # Every word after it is a file, `-out` included.
+                    options_ended = True
                     continue
                 if part in _uniq_value_flags:
                     skip_next = True
