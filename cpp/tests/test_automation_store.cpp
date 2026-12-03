@@ -3,13 +3,16 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <set>
 #include <string>
+#include <thread>
 
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/automation_store.h>
@@ -514,5 +517,66 @@ TEST(AutomationCheckRunTest, ALongCheckOutputIsClipped) {
     EXPECT_NE(r.output.find("(1000 more chars)"), std::string::npos)
         << r.output.substr(r.output.size() > 3990 ? 3990 : 0);
     EXPECT_LT(r.output.size(), AutomationStore::kMaxCheckOutputChars + 40);
+}
+#endif
+
+namespace {
+
+std::string readText(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+TEST(AutomationCheckRunTest, ACheckTimeoutOfZeroIsRefused) {
+    EXPECT_THROW(AutomationStore::runCheck("gh pr view 12 --repo amd/gaia", std::chrono::milliseconds(0)),
+                 std::invalid_argument);
+}
+
+#ifdef CHECK_SLEEPER_BIN
+// A check that never finishes is killed at its deadline and reported as a failure, on every OS.
+TEST(AutomationCheckRunTest, ACheckThatOutlivesItsDeadlineIsKilledAndFails) {
+    TempDir dir;
+#ifdef _WIN32
+    fs::copy_file(fs::u8path(CHECK_SLEEPER_BIN), dir.path / "gh.exe");
+#else
+    fs::copy_file(fs::u8path(CHECK_SLEEPER_BIN), dir.path / "gh");
+    fs::permissions(dir.path / "gh", fs::perms::owner_all, fs::perm_options::replace);
+#endif
+    ScopedPath path(dir.path);
+    const auto started = std::chrono::steady_clock::now();
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/gaia", std::chrono::milliseconds(1500));
+    const auto took = std::chrono::steady_clock::now() - started;
+    EXPECT_FALSE(r.ok) << "a check cut off at its deadline is not a pass: " << r.output;
+    EXPECT_EQ(r.output, "`gh pr view 12 --repo amd/gaia` did not finish within 1500ms.");
+    EXPECT_GE(took, std::chrono::milliseconds(1500)) << "the deadline came early";
+    EXPECT_LT(took, std::chrono::seconds(20)) << "the deadline was not kept";
+
+    const fs::path beat = dir.path / "heartbeat.txt";
+    ASSERT_TRUE(fs::exists(beat)) << "the check never started, so its deadline went untested";
+    const std::string before = readText(beat);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_EQ(readText(beat), before) << "the check kept running after its deadline";
+}
+#endif
+
+#ifndef _WIN32
+// The whole process group goes at the deadline, not just the program the check named.
+TEST(AutomationCheckRunTest, ACheckPastItsDeadlineTakesItsChildrenWithIt) {
+    TempDir dir;
+    const fs::path count = dir.path / "child-count.txt";
+    writeFakeGh(dir.path, "( i=0; while :; do i=$((i+1)); echo $i > '" + count.string() +
+                              "'; done ) &\nwhile :; do :; done\n");
+    ScopedPath path(dir.path);
+    const auto r = AutomationStore::runCheck("gh pr view 12 --repo amd/gaia", std::chrono::milliseconds(1500));
+    EXPECT_FALSE(r.ok) << r.output;
+    EXPECT_EQ(r.output, "`gh pr view 12 --repo amd/gaia` did not finish within 1500ms.");
+    ASSERT_TRUE(fs::exists(count)) << "the child never started";
+    // The child may have been cut off mid-write; give the kill a moment to land first.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const std::string before = readText(count);
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    EXPECT_EQ(readText(count), before) << "the check's child outlived the deadline";
 }
 #endif

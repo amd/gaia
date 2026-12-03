@@ -15,6 +15,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -57,6 +58,8 @@ struct StdioOptions {
     std::shared_ptr<SessionHistoryFile> history;
     // Its listing for a host (--session-kind); needs `history`.
     std::shared_ptr<SessionIndex> sessionIndex;
+    // The terminal UI answers within its own 10 minutes; this only fires when nobody can.
+    std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
 };
 
 /// How visible() writes a field. Prose keeps its line breaks; Line codes them.

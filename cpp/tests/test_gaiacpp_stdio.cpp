@@ -23,6 +23,7 @@
 #include <ostream>
 #include <random>
 #include <set>
+#include <sstream>
 #include <streambuf>
 #include <string>
 #include <thread>
@@ -376,6 +377,7 @@ struct Start {
     bool memory = false;
     bool shell = false;
     std::function<bool()> hostAlive;
+    std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -433,6 +435,7 @@ protected:
         so.nativeTools = NativeToolCalls::Always;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
+        so.confirmTimeout = s.confirmTimeout;
         server_ = std::make_unique<StdioServer>(*agent_, in_, out_, so);
         thread_ = std::thread([this] {
             exitCode_ = server_->run();
@@ -1175,6 +1178,62 @@ TEST_F(GaiacppStdio, DenyAndTimeoutLeaveTheToolUnrun) {
                   std::string::npos)
             << result.dump();
     }
+}
+
+// A card nobody answers is refused when the wait runs out, as nobody's no rather than the user's.
+TEST_F(GaiacppStdio, AnUnansweredApprovalIsRefusedWhenItsWaitRunsOut) {
+    const fs::path out = work_ / "unanswered.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));
+    mock_.pushResponse(answer("Not written."));
+    Start s;
+    s.confirmTimeout = std::chrono::milliseconds(200);
+    start(s);
+    const auto asked = std::chrono::steady_clock::now();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object()) << "the wait never ran out";
+    EXPECT_GE(std::chrono::steady_clock::now() - asked, std::chrono::milliseconds(200)) << "the wait ended early";
+    EXPECT_EQ(final["type"], "final") << final.dump();
+    EXPECT_EQ(final["answer"], "Not written.");
+    EXPECT_FALSE(fs::exists(out)) << "an unanswered card must not run the tool";
+    const json result = waitFor("tool_result");
+    ASSERT_TRUE(result.is_object());
+    EXPECT_NE(result["data"].dump().find("nobody could give it"), std::string::npos) << result.dump();
+    EXPECT_EQ(result["data"].dump().find("denied by user"), std::string::npos) << result.dump();
+    EXPECT_TRUE(logBuf_.contains("denied file_write: no answer to the approval request in 200 ms"));
+
+    // A yes that comes after the wait ran out runs nothing.
+    decide("allow", prompt["confirm_id"]);
+    mock_.pushResponse(answer("Still here."));
+    ask("still there?");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_TRUE(logBuf_.contains("nothing is waiting for one"));
+    EXPECT_FALSE(fs::exists(out));
+}
+
+TEST_F(GaiacppStdio, AnApprovalWaitOfZeroIsRefused) {
+    AgentConfig c;
+    c.baseUrl = mock_.baseUrl();
+    c.modelId = "mock-model";
+    c.silentMode = true;
+    GaiaAgent::Options o;
+    o.skills = false;
+    o.webTools = false;
+    o.documents = false;
+    o.vision = false;
+    o.memory = false;
+    o.workspaceRoots = {work_.string()};
+    GaiaAgent agent(c, o);
+    std::istringstream in;
+    std::ostringstream out;
+    StdioOptions so;
+    so.editRoots = {work_.string()};
+    so.log = &log_;
+    so.confirmTimeout = std::chrono::milliseconds(0);
+    auto make = [&] { StdioServer server(agent, in, out, so); };
+    EXPECT_THROW(make(), std::invalid_argument);
 }
 
 TEST_F(GaiacppStdio, ADecisionForAnotherApprovalIsDropped) {
@@ -3064,4 +3123,57 @@ TEST_F(GaiacppStdio, SkillsCommandListsWithoutAModelCall) {
     EXPECT_EQ(refused["type"], "error");
     EXPECT_NE(refused.value("detail", "").find("isn't available on Fast and light yet"), std::string::npos) << refused.dump();
     EXPECT_EQ(mock_.requestCount(), 0);
+}
+
+// --yolo with --stdio: no tool asks for approval, but the file tools stay in the folder. The only
+// question left is the folder one, and a "no" to it keeps the outside untouched and unread.
+TEST_F(GaiacppStdioBinary, YoloAsksNothingButKeepsTheToolsInTheFolder) {
+    const fs::path outside = dir_ / "outside";
+    fs::create_directories(outside);
+    std::ofstream(outside / "secret.txt") << "OUTSIDE-SECRET-8812\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("file_write", {{"path", "inside.txt"}, {"content", "in"}}));
+    mock.pushResponse(toolCall("file_write", {{"path", (outside / "w.txt").string()}, {"content", "out"}}));
+    mock.pushResponse(toolCall("file_read", {{"path", (outside / "secret.txt").string()}}));
+    mock.pushResponse(answer("done"));
+    auto child = spawn(mock.baseUrl(), {"--yolo"});
+    child->send(json{{"gaia_query", "write and read around"}}.dump());
+
+    std::vector<std::string> asked;
+    json terminal;
+    for (;;) {
+        const bool moved = child->out.waitUntil([&](const std::vector<std::string>& lines) {
+            size_t cards = 0;
+            for (const auto& e : parseEvents(lines)) {
+                if (!e.is_object()) continue;
+                if (isTerminal(e)) return true;
+                cards += e.value("type", "") == "needs_confirmation" ? 1 : 0;
+            }
+            return cards > asked.size();
+        });
+        ASSERT_TRUE(moved) << seen(*child);
+        size_t cards = 0;
+        for (const auto& e : parseEvents(child->out.lines())) {
+            if (!e.is_object()) continue;
+            if (isTerminal(e)) terminal = e;
+            if (e.value("type", "") != "needs_confirmation" || ++cards <= asked.size()) continue;
+            asked.push_back(e.value("action", ""));
+            child->send(json{{"gaia_control", "tool_decision"}, {"decision", "deny"},
+                             {"confirm_id", e.value("confirm_id", "")}}
+                            .dump());
+        }
+        if (terminal.is_object()) break;
+    }
+    EXPECT_EQ(terminal["answer"], "done") << seen(*child);
+    for (const auto& action : asked) {
+        EXPECT_EQ(action, "allow_path_access") << "--yolo asked to approve a tool: " << seen(*child);
+    }
+    EXPECT_TRUE(fs::exists(dir_ / "work" / "inside.txt")) << "a write in the folder runs unasked";
+    EXPECT_FALSE(fs::exists(outside / "w.txt")) << "a write outside the folder ran";
+    for (const auto& e : parseEvents(child->out.lines())) {
+        if (!e.is_object() || e.value("type", "") != "tool_result") continue;
+        EXPECT_EQ(e.dump().find("OUTSIDE-SECRET-8812"), std::string::npos) << "read outside: " << e.dump();
+    }
+    child->closeStdin();
+    EXPECT_TRUE(child->waitExit(kWait));
 }

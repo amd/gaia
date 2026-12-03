@@ -1,8 +1,9 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// Web tools: search the web and fetch a page as readable text. Mirrors
-// Python's BrowserToolsMixin (search_web and fetch_page).
+// Web tools: search the web, fetch a page as readable text, and open a link in
+// the browser. Mirrors Python's BrowserToolsMixin (search_web and fetch_page)
+// and the flagship's open_url.
 
 #pragma once
 
@@ -97,6 +98,15 @@ public:
     /// Where a download goes when no folder is named: the user's Downloads folder.
     static std::string defaultDownloadFolder();
 
+    /// Starts the default browser on a URL; false when none could be started.
+    using UrlOpener = std::function<bool(const std::string& url)>;
+
+    /// open_url: open a public http(s) URL in the default web browser, the
+    /// Python agent's tool of the same name. The address gets web_fetch's
+    /// screen (GAIA_WEB_FETCH_ALLOW_PRIVATE=1 lifts it). Policy: ALLOW, as on
+    /// the Python agent. `opener` replaces the browser launch (tests).
+    static ToolInfo openUrl(UrlOpener opener = nullptr);
+
     /// HTML to readable text: drops script/style/head, turns block tags into
     /// line breaks, decodes common entities, collapses blank runs.
     static std::string htmlToText(const std::string& html);
@@ -114,6 +124,7 @@ public:
 private:
     static json doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache);
     static json doWebSearch(const json& args);
+    static json doOpenUrl(const json& args, const UrlOpener& opener);
 };
 
 } // namespace gaia

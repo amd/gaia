@@ -47,8 +47,6 @@ const std::string kClearQuery("\0gaia:clear_conversation\0", 25);
 const std::string kMemoryDumpQuery("\0gaia:memory_dump\0", 18);
 const std::string kWarmUpQuery("\0gaia:warm_up\0", 14);
 const char* const kLlmFailure = "Unable to complete task due to LLM error: ";
-// The TUI answers within its own 10 minutes; this only fires when nobody can.
-constexpr auto kOrphanedConfirmTimeout = std::chrono::minutes(15);
 constexpr int kStatusProbeSeconds = 3;
 constexpr auto kTokenBatch = std::chrono::milliseconds(30);
 constexpr size_t kMaxEventData = 20000;
@@ -689,6 +687,10 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       fullAccess_(options_.fullAccess),
       acceptEdits_(options_.acceptEdits) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
+    if (options_.confirmTimeout.count() <= 0) {
+        throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
+                                    std::to_string(options_.confirmTimeout.count()));
+    }
     // The terminal UI starts this program itself, so its user has no --max-tokens to pass.
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
@@ -1015,7 +1017,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     agent_.releaseNpu();
     write(event);
     lock.lock();
-    const bool answered = decisionCv_.wait_for(lock, kOrphanedConfirmTimeout, [this] {
+    const bool answered = decisionCv_.wait_for(lock, options_.confirmTimeout, [this] {
         return !decision_.empty() || cancelled_ || inputClosed_ || hostGone_;
     });
     const std::string decision = decision_;
@@ -1029,7 +1031,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     }
     if (decision.empty()) {
         note("denied " + tool + ": " +
-             (!answered ? "no answer to the approval request in 15 minutes"
+             (!answered ? "no answer to the approval request in " + wire::waitWords(options_.confirmTimeout)
                         : cancelled_ ? "the turn was cancelled" : "the host left before answering"));
     } else if (decision == "timeout") {
         note("denied " + tool + ": the host's approval prompt timed out");

@@ -52,6 +52,7 @@
     "list_windows",
     "load_skill",
     "notify_desktop",
+    "open_url",
     "pause_automation",
     "query_data",
     "query_documents",
