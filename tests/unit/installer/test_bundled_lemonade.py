@@ -171,10 +171,12 @@ def test_install_writes_the_run_value_only_to_put_a_users_back():
         install,
     )
     assert install.count("WriteRegStr") == 1
-    # The one literal value is for a user who already chose it before the rename.
+    # Only the choice carries over: the old value can name an exe the update
+    # removed (gaia-desktop.exe), so the value is rebuilt from this install's.
     assert install.count("--minimized") == 1
     assert re.search(
-        r'\$\{If\} \$GaiaRunValue == ""\s+\$\{AndIf\} \$GaiaRunLegacy != ""\s+StrCpy',
+        r'\$\{If\} \$GaiaRunValue != ""\s+\$\{OrIf\} \$GaiaRunLegacy != ""\s+'
+        r"StrCpy \$GaiaRunValue '\"\$INSTDIR\\\$\{PRODUCT_FILENAME\}\.exe\" --minimized'",
         install,
     )
 

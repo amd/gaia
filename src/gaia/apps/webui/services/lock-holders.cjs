@@ -134,7 +134,8 @@ function isGaiaExecutable(exePath) {
   if (!p) return false;
   if (/\\\.gaia\\(?:venv\\scripts|agents|bin)\\/.test(p)) return true;
   const base = p.split("\\").pop();
-  return base === "gaia-desktop.exe" || base === "gaia-agent.exe";
+  // gaia-desktop.exe is the desktop app's name before it became gaia-ui.exe.
+  return base === "gaia-ui.exe" || base === "gaia-desktop.exe" || base === "gaia-agent.exe";
 }
 
 /** Where a holder came from, for people: the folder holding its `.gaia`, else its own folder. */
