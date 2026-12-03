@@ -576,6 +576,31 @@ To show a tool's text while the model is still writing the call, set `ToolInfo::
 
 See the [Custom Agent](/cpp/custom-agent) guide for full OutputHandler examples including headless/embedded usage.
 
+### JsonEventOutputHandler
+
+An `OutputHandler` that writes one JSON object per line. By default it writes the older SSE-style events (`step`, `thinking`, `tool_start`, `answer` ...). With `JsonEventSchema::Stdio` it writes the same events as [`gaiacpp --stdio`](/cpp/gaia-agent#running-as-the-agent-of-the-gaia-terminal-ui), approvals included, so an app that drives a library agent reads the same protocol the terminal UI reads.
+
+```cpp
+#include <gaia/json_event_handler.h>
+
+gaia::JsonEventOptions opts;
+opts.schema = gaia::JsonEventSchema::Stdio;
+opts.out = &myStream;  // default: std::cout
+auto events = std::make_unique<gaia::JsonEventOutputHandler>(opts);
+gaia::JsonEventOutputHandler* h = events.get();
+h->attach(agent);  // CONFIRM tools now ask with a needs_confirmation event
+agent.setOutputHandler(std::move(events));
+
+h->emitRunResult(agent.processQuery("Tidy up the notes folder"));  // the run's one final or error
+
+// From any thread, when the person answers the card:
+h->answerConfirmation(confirmId, "allow");  // or applyControl(the TUI's tool_decision line)
+```
+
+- **Events:** `status`, `token`, `tool_call` (with `narration`), `tool_result` (with `data` and a one-line `preview`), `needs_confirmation` (`run_id`, `action`, `summary`, `confirm_id`, `risk`, and `always_scope` where "always" is offered), `final` (with `usage`) and `error`. Names and values match `tests/fixtures/stdio/gaia_stdio_wire.json`, and a test runs the same turn through both and compares them. `toolNarration()` and `toolResultPreview()` are the functions `gaiacpp` uses.
+- **Answers** are `allow`, `deny`, `always` or `timeout`; any other value denies. An answer for an unknown, closed or already answered `confirm_id` returns `false` and changes nothing, so a forged, repeated or late answer can't approve anything. Without an id, `deny` and `timeout` answer every open card, and `allow` and `always` are dropped. Only `deny` is the person's no; a timeout, `cancelConfirmations()` (which also stops the agent), a stream that fails, or the handler being destroyed refuse the call without recording a no (`UNATTENDED`).
+- An unanswered card is refused after `confirmTimeout` (15 minutes by default). The card's `summary` writes hidden and reordering characters as `[U+XXXX]` and never cuts a command; pass `summarize` to write your own. Policy such as full access or accept edits stays with your app.
+
 ### MCPClient
 
 ```cpp

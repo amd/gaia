@@ -3,18 +3,30 @@
 //
 // JSON-line event output handler for TUI / WebUI integration.
 //
-// Emits one JSON object per line to stdout, following the SSE event protocol
-// defined in docs/plans/cpp-webui-integration.md. Each OutputHandler method
-// maps to a single JSONL event.
+// Two schemas, one JSON object per line:
+//   - Legacy (default): the SSE event protocol in docs/plans/cpp-webui-integration.md.
+//   - Stdio: the `gaiacpp --stdio` contract (docs/cpp/gaia-agent.mdx), approvals included.
 //
-// Usage:
+// Usage (legacy):
 //   agent.setOutputHandler(std::make_unique<gaia::JsonEventOutputHandler>());
 //   agent.config().structuredEvents = true;
 //   agent.config().streaming = false;  // avoid raw JSON tokens
+//
+// Usage (stdio contract, with approvals):
+//   auto events = std::make_unique<gaia::JsonEventOutputHandler>(
+//       gaia::JsonEventOptions{gaia::JsonEventSchema::Stdio});
+//   gaia::JsonEventOutputHandler* h = events.get();
+//   h->attach(agent);  // CONFIRM tools now raise needs_confirmation
+//   agent.setOutputHandler(std::move(events));
+//   // any thread: h->answerConfirmation(confirmId, "allow");
+//   h->emitRunResult(agent.processQuery(q));  // the turn's one final/error
 
 #pragma once
 
+#include <chrono>
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -23,12 +35,85 @@
 
 namespace gaia {
 
-/// Emits structured JSONL events to stdout for consumption by gaia-tui
-/// or the Python CppAgentBackend subprocess bridge.
+class Agent;
+
+enum class JsonEventSchema {
+    Legacy,  ///< step / thinking / tool_start / tool_result / answer ... (SSE protocol)
+    Stdio,   ///< status / token / tool_call / tool_result / needs_confirmation / final / error
+};
+
+struct JsonEventOptions {
+    JsonEventSchema schema = JsonEventSchema::Legacy;
+    /// Where lines go; null = std::cout. Must outlive the handler.
+    std::ostream* out = nullptr;
+    /// How long an approval waits before it is refused as unanswered.
+    std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
+    /// The approval card's body for a call; unset = a built-in summary that codes hidden characters.
+    std::function<std::string(const std::string& tool, const json& args)> summarize;
+};
+
+/// The one-line `narration` of a tool_call event, "" for a tool with none.
+GAIA_API std::string toolNarration(const std::string& tool, const json& args);
+
+/// The `preview` of a tool_result event: one plain line on what the call did.
+GAIA_API std::string toolResultPreview(const std::string& tool, const json& result);
+
+/// Emits structured JSONL events for gaia-tui, the Agent UI, or any embedder.
 ///
-/// Thread-safe: all emit() calls are serialized via mutex.
+/// Thread-safe: lines are written whole under a mutex, and answerConfirmation(),
+/// applyControl() and cancelConfirmations() may be called from any thread while
+/// the handler exists.
 class GAIA_API JsonEventOutputHandler : public OutputHandler {
 public:
+    JsonEventOutputHandler();
+    explicit JsonEventOutputHandler(JsonEventOptions options);
+    /// Refuses (UNATTENDED) every approval still waiting.
+    ~JsonEventOutputHandler() override;
+
+    JsonEventOutputHandler(const JsonEventOutputHandler&) = delete;
+    JsonEventOutputHandler& operator=(const JsonEventOutputHandler&) = delete;
+
+    // --- Approvals (Stdio schema) ---
+
+    /// Route the agent's CONFIRM-policy tools through needs_confirmation events.
+    /// Replaces any confirm callback the agent had. The agent must outlive this
+    /// handler's use of it. Throws std::logic_error under the Legacy schema.
+    void attach(Agent& agent);
+
+    /// Emit needs_confirmation for one call and block until it is answered,
+    /// cancelled, timed out or the handler is destroyed. attach() wires this as
+    /// the agent's confirm callback; an embedder may call it for its own prompts.
+    ToolConfirmResult requestConfirmation(const std::string& tool, const json& args);
+
+    /// Answer an open approval, as the `tool_decision` control does:
+    /// `decision` is allow, deny, always or timeout; any other value denies.
+    /// With an empty id, deny and timeout answer every open approval and
+    /// allow/always are dropped, so a late yes can't approve the next card.
+    /// Returns false, changing nothing, for an unknown, closed or already
+    /// answered id; `why` (optional) then says which.
+    bool answerConfirmation(const std::string& confirmId, const std::string& decision,
+                            std::string* why = nullptr);
+
+    /// Apply a `{"gaia_control": "tool_decision" | "cancel", ...}` message as
+    /// `gaiacpp --stdio` does. A tool_decision with a field of the wrong type
+    /// denies the open approvals and returns false. Other verbs are the
+    /// embedder's own policy: they return false and change nothing.
+    bool applyControl(const json& message, std::string* why = nullptr);
+
+    /// Refuse every open approval, and every new one until the next run starts.
+    /// With an attached agent, also asks it to stop (Agent::requestCancel()).
+    void cancelConfirmations();
+
+    // --- Run boundaries (Stdio schema) ---
+
+    /// Emit the run's one terminal event from Agent::processQuery()'s result:
+    /// `final` with `usage`, an empty `final` when cancelled, or `error` when
+    /// the model server could not answer.
+    void emitRunResult(const json& result);
+
+    /// Emit an `error` terminal event, e.g. for an exception processQuery() threw.
+    void emitRunError(const std::string& detail);
+
     // === Core Progress/State ===
     void printProcessingStart(const std::string& query, int maxSteps,
                               const std::string& modelId) override;
@@ -42,6 +127,8 @@ public:
     void printToolUsage(const std::string& toolName) override;
     void printToolComplete() override;
     void prettyPrintJson(const json& data, const std::string& title) override;
+    void printToolProgress(const std::string& phase, const std::string& message) override;
+    void printReasoningProgress(size_t words) override;
 
     // === Status Messages ===
     void printError(const std::string& message) override;
@@ -62,15 +149,32 @@ public:
     void printStreamEnd() override;
     void printAnswerRetracted(const std::string& detail) override;
 
+    /// Shared with the confirm callback, so a wait outlives a destroyed handler safely.
+    struct State;
+
 private:
-    /// Write a JSON object as a single line to stdout.
+    /// Write a JSON object as a single line.
     void emit(const json& event);
+    bool stdio() const { return options_.schema == JsonEventSchema::Stdio; }
+
+    // Stdio schema: a non-empty status line, after any held answer text.
+    void status(const std::string& message);
+    void flushTokens();
+    void resetStream();
+
+    JsonEventOptions options_;
+    std::shared_ptr<State> state_;
 
     std::string currentTool_;
     int stepsTaken_ = 0;
     int stepsLimit_ = 0;
     int toolsUsed_ = 0;
-    std::mutex mutex_;
+
+    // Stdio schema: answer text held back from <think> tags and batched.
+    bool inThink_ = false;
+    std::string held_;
+    std::string pending_;
+    std::chrono::steady_clock::time_point lastTokens_{};
 };
 
 } // namespace gaia

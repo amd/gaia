@@ -19,6 +19,7 @@
 #include <gaia/console.h>
 #include <gaia/file_tools.h>
 #include <gaia/http_client.h>
+#include <gaia/json_event_handler.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/shell_guard.h>
@@ -61,115 +62,8 @@ std::string argOf(const json& args, const char* key) {
     return "";
 }
 
-// One plain line on what a call is doing, for the TUI's activity log.
-std::string narrate(const std::string& tool, const json& args) {
-    if (tool == "file_read") return "Reading " + argOf(args, "path");
-    if (tool == "file_write") return "Writing " + argOf(args, "path");
-    if (tool == "file_edit") return "Editing " + argOf(args, "path");
-    if (tool == "file_search") return "Searching files";
-    if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
-    if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
-    if (tool == "get_shell_state") return "Checking the shell session";
-    if (tool == "reset_shell_session") return "Resetting the shell session";
-    if (tool == "web_fetch") return "Reading " + argOf(args, "url");
-    if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
-    if (tool == "remember") return "Saving to memory";
-    if (tool == "recall") return "Checking memory";
-    if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
-    if (tool == "query_documents") return "Searching the documents";
-    if (tool == "index_document") return "Indexing " + argOf(args, "path");
-    if (tool == "search_code") return "Searching the code";
-    if (tool == "get_index_status") return "Checking code index status";
-    if (tool == "clear_code_index") return "Clearing code index";
-    if (tool == "delegate_task") {
-        const size_t n = args.is_object() && args.contains("tasks") && args["tasks"].is_array() ? args["tasks"].size() : 0;
-        return n > 0 ? "Handing " + std::to_string(n) + (n == 1 ? " task" : " tasks") + " to helpers"
-                     : "Handing work to helpers";
-    }
-    return "";
-}
-
 std::string counted(long long n, const char* one, const char* many) {
     return std::to_string(n) + " " + (n == 1 ? one : many);
-}
-
-std::string leafOf(const std::string& path) {
-    const size_t cut = path.find_last_of("/\\");
-    return cut == std::string::npos ? path : path.substr(cut + 1);
-}
-
-// What a finished call did, when its result is counts and flags and not text.
-std::string outcomeOf(const std::string& tool, const json& r) {
-    if (r.contains("error")) return "";
-    const std::string name = r.contains("path") && r["path"].is_string() ? leafOf(r["path"].get<std::string>()) : "the file";
-    const auto number = [&r](const char* key) { return r.contains(key) && r[key].is_number_integer(); };
-    if (tool == "file_edit" && number("replacements")) {
-        return "Changed " + counted(r["replacements"].get<long long>(), "place", "places") + " in " + name;
-    }
-    if (tool == "file_write" && number("bytes_written")) {
-        return "Saved " + name + " (" + counted(r["bytes_written"].get<long long>(), "byte", "bytes") + ")";
-    }
-    if (tool == "file_read" && number("lines")) {
-        return "Read " + counted(r["lines"].get<long long>(), "line", "lines") + " from " + name;
-    }
-    if (tool == "file_search" && number("total")) {
-        return "Found " + counted(r["total"].get<long long>(), "match", "matches");
-    }
-    if (tool == "bash_execute" && number("exit_code")) {
-        if (r.value("timed_out", false)) return "Timed out";
-        std::string said;
-        for (const char* key : {"stdout", "stderr"}) {
-            if (said.empty() && r.contains(key) && r[key].is_string()) said = r[key].get<std::string>();
-        }
-        const long long code = r["exit_code"].get<long long>();
-        if (code == 0) return said.empty() ? "Finished with no output" : clip(said, 200);
-        if (r.contains("expected_exit") && r["expected_exit"].is_string()) {
-            return r["expected_exit"].get<std::string>() + " (exit " + std::to_string(code) + ")";
-        }
-        return "Failed (exit " + std::to_string(code) + ")" + (said.empty() ? "" : ": " + clip(said, 160));
-    }
-    if (tool == "web_fetch" && number("total_chars")) {
-        return "Read " + counted(r["total_chars"].get<long long>(), "character", "characters") + " from the page";
-    }
-    if (tool == "web_search" && r.contains("results") && r["results"].is_array()) {
-        const auto n = static_cast<long long>(r["results"].size());
-        return n == 0 ? "No results found" : "Found " + counted(n, "result", "results");
-    }
-    return "";
-}
-
-// A result with no line of text, as "key: value" pairs instead of its JSON.
-std::string plainPairs(const json& result) {
-    std::string out;
-    for (const auto& [key, value] : result.items()) {
-        if (!value.is_primitive() || value.is_null()) continue;
-        std::string word = key;
-        std::replace(word.begin(), word.end(), '_', ' ');
-        if (!out.empty()) out += ", ";
-        out += word + ": " + (value.is_string() ? value.get<std::string>() : dumps(value));
-    }
-    return out;
-}
-
-std::string previewOf(const std::string& tool, const json& result) {
-    if (result.is_string()) return clip(result.get<std::string>(), 200);
-    if (result.is_object()) {
-        const std::string outcome = outcomeOf(tool, result);
-        if (!outcome.empty()) return outcome;
-        // A delegation's "error" also carries advice meant for the model; its summary is the line for a person.
-        if (result.contains("helpers") && result["helpers"].is_array() && result.contains("summary") &&
-            result["summary"].is_string()) {
-            return clip(result["summary"].get<std::string>(), 200);
-        }
-        for (const char* key : {"error", "message", "output", "stdout", "content", "summary"}) {
-            if (result.contains(key) && result[key].is_string() && !result[key].get<std::string>().empty()) {
-                return clip(result[key].get<std::string>(), 200);
-            }
-        }
-        const std::string pairs = plainPairs(result);
-        return pairs.empty() ? "Done" : clip(pairs, 200);
-    }
-    return clip(dumps(result), 200);
 }
 
 // Cut to about n bytes and count what was left out: a bare "…" reads as the whole value.
@@ -503,14 +397,14 @@ public:
     void prettyPrintJson(const json& data, const std::string& title) override {
         if (title == "Tool Args") {
             json event = {{"type", "tool_call"}, {"tool", tool_}, {"args", data.is_object() ? data : json::object()}};
-            const std::string narration = narrate(tool_, data);
+            const std::string narration = toolNarration(tool_, data);
             if (!narration.empty()) event["narration"] = narration;
             server_.write(event);
         } else if (title == "Tool Result") {
             json shown = data;
             const std::string dumped = dumps(data);
             if (dumped.size() > kMaxEventData) shown = {{"truncated", true}, {"text", clip(dumped, kMaxEventData)}};
-            server_.write({{"type", "tool_result"}, {"tool", tool_}, {"data", shown}, {"preview", previewOf(tool_, data)}});
+            server_.write({{"type", "tool_result"}, {"tool", tool_}, {"data", shown}, {"preview", toolResultPreview(tool_, data)}});
         }
     }
     void printError(const std::string& m) override { status(m); }
