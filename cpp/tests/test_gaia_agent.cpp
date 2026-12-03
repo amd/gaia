@@ -4887,6 +4887,69 @@ TEST(GaiaAgentTest, NoReviewerIsAskedAboutAnEmptyChange) {
 // DeepSWE eicrud, end to end: the tests pass in the project only because the run rebuilt a file git
 // ignores. The fresh check finds the file, reruns the passing tests in a clean copy where they fail,
 // asks a reviewer that sees only the task and the diff, and sends the findings back once.
+// A turn that edits, commits its change, then answers changed something: `git status` is clean
+// again, but HEAD moved, so the check before finishing runs (benchmark runs committed before every
+// answer, and the check never ran).
+TEST(GaiaAgentTest, ATurnThatCommitsItsChangeIsChecked) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the commands are POSIX shell";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    const fs::path repo = fs::temp_directory_path() / testsupport::perProcess("gaia_commit_gate");
+    fs::remove_all(repo);
+    fs::create_directories(repo);
+    std::ofstream(repo / "calc.sh") << "x=1\n";
+    const std::string q = "'" + repo.u8string() + "'";
+    ASSERT_EQ(ProcessRunner::run("git -C " + q + " init -q && git -C " + q +
+                                     " -c user.email=t@t -c user.name=t add -A && git -C " + q +
+                                     " -c user.email=t@t -c user.name=t commit -q -m base",
+                                 30000)
+                  .exitCode,
+              0);
+    for (const bool commits : {true, false}) {
+        bench::MockLlmServer mock;
+        if (commits) {
+            mock.pushResponse(shellCall("cd " + q + " && echo x=2 > calc.sh && git -c user.email=t@t -c user.name=t "
+                                        "commit -q -a -m fix"));
+        } else {
+            mock.pushResponse(shellCall("cd " + q + " && cat calc.sh"));  // only looks
+        }
+        mock.pushResponse(answer("Done."));
+        mock.pushResponse(answer("Checked."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.maxSteps = 20;
+        GaiaAgent::Options o;
+        o.skills = false;
+        o.webTools = false;
+        o.memoryPath = ":memory:";
+        o.fullAccess = true;
+        o.unattended = true;
+        o.shell = BashTools::newSession(repo.u8string());
+        const fs::path before = fs::current_path();
+        fs::current_path(repo);
+        json r;
+        {
+            GaiaAgent agent(cfg, o);
+            agent.toolRegistry().setConfirmCallback(
+                [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+            r = agent.processQuery("Make x 2 in calc.sh and commit it.");
+        }
+        fs::current_path(before);
+        const auto bodies = mock.receivedBodies();
+        if (commits) {
+            ASSERT_GE(bodies.size(), 3u) << r.dump(-1, ' ', false, json::error_handler_t::replace);
+            EXPECT_NE(bodies[2].find("[Check before finishing]"), std::string::npos) << "the commit is a change";
+        } else {
+            EXPECT_EQ(bodies.size(), 2u) << "a turn that only looked is not checked";
+            EXPECT_EQ(r["result"], "Done.");
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(repo, ec);
+#endif
+}
+
 TEST(GaiaAgentTest, TheFreshCheckRerunsPassingTestsInACleanCopyAndAsksAReviewer) {
 #ifdef _WIN32
     GTEST_SKIP() << "the fake runner is a POSIX shell script";
