@@ -19,12 +19,16 @@ on:
     branches: [ main ]
     paths:
       - 'hub/agents/gaia/npm/**'
+      - 'hub/agents/gaia/python/gaiapy/caller_auth.py'
+      - 'hub/agents/gaia/python/gaiapy/server.py'
       - '.github/workflows/test_agent_gaia_npm.yml'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'hub/agents/gaia/npm/**'
+      - 'hub/agents/gaia/python/gaiapy/caller_auth.py'
+      - 'hub/agents/gaia/python/gaiapy/server.py'
       - '.github/workflows/test_agent_gaia_npm.yml'
   merge_group:
   workflow_dispatch:

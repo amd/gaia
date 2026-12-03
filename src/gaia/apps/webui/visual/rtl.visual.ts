@@ -8011,6 +8011,21 @@ for (const locale of ['ar', 'en']) {
         await shot(page, `permission-path-${locale}`);
     });
 
+    test(`a path-access prompt for a file the user removed says so (${locale})`, async ({ page }) => {
+        const removed = { path: '/Users/you/.gaia/chat/uploads/warehouse-policy.md', kind: 'file', removed: true };
+        await page.addInitScript(streamThenWait, [{ ...PATH_PROMPT[0], args: removed }]);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('look in warehouse-policy.md');
+        await page.keyboard.press('Enter');
+        const question = page.locator('.perm-card-question');
+        await expect(question).toBeVisible();
+        await expect(question).toContainText(locale === 'ar' ? 'أزلت' : 'You removed');
+        await expect(question.locator('bdi[dir="ltr"]').first()).toHaveText('warehouse-policy.md');
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'bdi, pre')).toEqual([]);
+        await shot(page, `permission-path-removed-${locale}`);
+    });
+
     test(`a path-access prompt keeps a path's double spaces (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{ ...PATH_PROMPT[0], args: { path: QUOTED_PATH, kind: 'file' } }]);
         await open(page, `#${ANSWER_SESSION}`, locale);
