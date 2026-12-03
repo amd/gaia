@@ -1516,7 +1516,7 @@ Deleting a chat deletes its copies.
 
 <AccordionGroup>
   <Accordion title="POST /api/files/open">
-    Open a file or folder in the system file explorer. On Windows this launches Explorer, on macOS it uses `open`, and on Linux it uses `xdg-open`. Symbolic links are rejected for security.
+    Open a file or folder in the system file explorer. On Windows this launches Explorer, on macOS it uses `open`, and on Linux it uses `xdg-open`. Symbolic links are rejected for security. On macOS an app or other code bundle (an `.app`, `.workflow` and the like, or any folder holding `Contents` or `Info.plist`) is revealed in Finder, never opened, since opening it would run it.
 
     **Request:**
     ```json
