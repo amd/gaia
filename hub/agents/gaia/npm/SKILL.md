@@ -41,11 +41,6 @@ The package is **ESM-only** (`"type": "module"`) and needs **Node 18+** for the
 built-in `fetch`. Use `import`, not `require`; from CommonJS use
 `await import("@amd-gaia/gaia")`.
 
-> `@amd-gaia/gaia` **publishes with this release** — it is not on npm yet. Until
-> the release tag lands, `npx @amd-gaia/gaia` will not resolve. Run the agent from
-> a source checkout in the meantime (see
-> [the guide](https://amd-gaia.ai/docs/guides/gaia)).
-
 ## 2. What `npx @amd-gaia/gaia` actually does
 
 1. Resolves the host platform key (`` `${process.platform}-${process.arch}` ``).

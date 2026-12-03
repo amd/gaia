@@ -78,13 +78,21 @@ double selfPeakRssMb() {
     PROCESS_MEMORY_COUNTERS pmc{};
     if (!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) return -1;
     return static_cast<double>(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
+#elif defined(__linux__)
+    // VmHWM, not ru_maxrss: Linux keeps ru_maxrss across exec, so it holds the launcher's peak.
+    std::ifstream status("/proc/self/status");
+    std::string line;
+    while (std::getline(status, line)) {
+        if (line.rfind("VmHWM:", 0) == 0) return std::strtod(line.c_str() + 6, nullptr) / 1024.0;
+    }
+    return -1;
 #else
     struct rusage ru {};
     if (getrusage(RUSAGE_SELF, &ru) != 0) return -1;
 #ifdef __APPLE__
     return static_cast<double>(ru.ru_maxrss) / (1024.0 * 1024.0);  // bytes on macOS
 #else
-    return static_cast<double>(ru.ru_maxrss) / 1024.0;  // kilobytes on Linux
+    return static_cast<double>(ru.ru_maxrss) / 1024.0;  // kilobytes elsewhere
 #endif
 #endif
 }
