@@ -250,12 +250,12 @@ bool referenceMatch(const std::string& p, size_t pi, const std::string& t, size_
 
 TEST(ToolGlobFuzz, AgreesWithAReferenceAndNeverHangs) {
     std::mt19937 rng(20261203);
-    const std::string small = "ab*?";
+    const std::string alphabet = "ab*?";
     const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < 4000; ++i) {
         std::string p, t;
         const int pl = static_cast<int>(rng() % 9), tl = static_cast<int>(rng() % 9);
-        for (int k = 0; k < pl; ++k) p += small[rng() % small.size()];
+        for (int k = 0; k < pl; ++k) p += alphabet[rng() % alphabet.size()];
         for (int k = 0; k < tl; ++k) t += "ab"[rng() % 2];
         ASSERT_EQ(globMatch(p, t), referenceMatch(p, 0, t, 0)) << "pattern '" << p << "' name '" << t << "'";
     }
