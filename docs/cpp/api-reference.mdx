@@ -593,6 +593,8 @@ public:
 };
 ```
 
+A server's `"timeout"` in its config (seconds, at most 600) overrides the `timeout` argument, as it does in the Python client; a value that is not a positive number up to 600 throws `std::invalid_argument`. Reconnects re-read it.
+
 ### McpStdioServer
 
 Serves an agent's tools to an MCP client over a pair of streams (`#include <gaia/mcp_stdio_server.h>`). Calls go through the tool registry, so each tool's policy and the agent's confirm callback apply; with no callback set, a tool that needs approval is refused.
