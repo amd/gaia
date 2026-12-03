@@ -3601,6 +3601,25 @@ Which parts of the agent run: Automatic (GAIA picks for the PC), `light`,
 While document search is off, the document upload, reindex and index-folder
 routes answer **409** `features_documents_off`.
 
+### What's new
+
+The list of highlights the app shows once after an update to a final release.
+
+<AccordionGroup>
+  <Accordion title="GET /api/whats-new">
+    `due` (true on the first start after an update to a final release, until the
+    list is shown), `version`, and `highlights` (the list, or `null` when not
+    due). A fresh install, an RC, or a start with no newer version only records
+    the version. **500** `whats_new_failed` when the saved state can't be read
+    or written.
+  </Accordion>
+  <Accordion title="POST /api/whats-new/shown">
+    Records the list as shown before the UI shows it, and returns
+    `{"shown": true}`. **409** `whats_new_settled` when it was already shown,
+    for example by another window; **500** `whats_new_failed`.
+  </Accordion>
+</AccordionGroup>
+
 ### Cloud prices and spending
 
 What cloud models cost before one is picked, what this month's cloud chats
