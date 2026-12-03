@@ -1202,6 +1202,17 @@ jobs:
             --bundle gaiacpp-bundle/lemonade --tag "${TAG_NAME}" \
             --version "${NPM_VERSION}" --out release-assets
 
+      # The three binaries above as one MCP bundle, and the MCP Registry entry
+      # that names it; a maintainer publishes that entry with mcp-publisher.
+      - name: Pack gaiacpp as an MCP bundle
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+          NPM_VERSION: ${{ needs.validate.outputs.npm_version }}
+        run: |
+          python3 util/gaiacpp_mcpb.py \
+            --assets release-assets --tag "${TAG_NAME}" \
+            --version "${NPM_VERSION}" --out release-assets
+
       # After the checksum step, which covers the terminal binaries only.
       - name: Download the combined Windows setup
         if: needs.windows-setup.outputs.ok == 'true'
