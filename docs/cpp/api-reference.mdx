@@ -174,7 +174,7 @@ tool call sent → fails (timeout, unreadable reply) → reconnect → return an
 tool call sent → Stop → return an error now, reconnect on next use
 ```
 
-A call that failed after it was sent is never sent a second time: the server may already have run it, and repeating a `create_issue` or `send_message` would do it twice. The error tells the model so. The subprocess is re-launched and re-initialized either way; if reconnection fails, the tool call returns an error and the LLM is notified.
+A call that failed after it was sent is never sent a second time: the server may already have run it, and repeating a `create_issue` or `send_message` would do it twice. The error tells the model so. The subprocess is re-launched and re-initialized either way; if reconnection fails, the tool call returns an error and the LLM is notified. A turn that has already stopped (Stop, or its run budget) doesn't reconnect: the call returns the stop at once, with its `stop_reason`, and the server starts again on next use.
 
 ### Loop Detection
 
@@ -739,7 +739,7 @@ written as `[U+XXXX]`, as on an approval card. A progress callback makes `tools/
 
 | | stdio | HTTP |
 |---|---|---|
-| The server | Stopped at once, with everything it started (a Windows job), so a late reply can't be taken for a later answer. Sent nothing first: a write to a server that stopped reading could block. It restarts on next use. | Sent `notifications/cancelled` with the request id, then left running: the call may finish unobserved. The session stays open. |
+| The server | Stopped with everything it started, so a late reply can't be taken for a later answer. On Linux and macOS the server runs in its own process group: the group gets SIGTERM and up to 5 s to exit, then SIGKILL, so a wrapper such as `npx` or `uvx` takes the real server down with it. On Windows a job object ends them at once. Sent nothing first: a write to a server that stopped reading could block. It restarts on next use. | Sent `notifications/cancelled` with the request id, then left running: the call may finish unobserved. The session stays open. |
 | The error | Names the method and the JSON-RPC request id. | Names the request id and says the call may still have run, so the model can check before repeating it. |
 
 A cancel throws `MCPCancelledError`; the agent returns it to the model without reconnecting.
