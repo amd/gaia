@@ -269,6 +269,7 @@ A running turn picks an event up at its next step; an idle agent holds it for `p
 | `Skill set '<name>' is not declared by this agent. Valid sets: …` | `skillSet` or `--skill-set` names a set the manifest lacks | Use one of the listed sets, or add it to `skill_sets:` |
 | `Could not connect MCP server '<name>' from <file> (details above). Fix or disable it, or mark it "optional": true to start without it, then retry.` | An MCP server failed to start or answer | Read the details above it; mark it `"optional": true` to go on without it |
 | `MCP server '<name>' has timeout … in its config; it must be a positive number of seconds, at most 600.` | A bad `timeout` value | Fix it in the MCP config |
+| `MCP server '<name>': "args" must be an array of strings, e.g. ["-y", "server"], got … (MCP config <file>)` | An entry with a key of the wrong type. This stops start-up even for an `"optional": true` server | Fix that key |
 | `Settings file <path>: "<key>" must be <type>, got <value>. Fix that value in the file and run again.` | A wrongly typed setting | Fix the value |
 | `config must not carry an API key: name its environment variable in "apiKeyEnv" instead` | `apiKey` in a settings file | Move the key to a variable and name it in `apiKeyEnv` |
 | `The memory store at <path> could not be opened: …` | `memory.db` can't be read or upgraded | Move the file aside to start a new memory, or run with `--no-memory` |
