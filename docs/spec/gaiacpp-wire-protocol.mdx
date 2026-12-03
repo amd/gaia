@@ -78,7 +78,9 @@ The protocol the GAIA terminal UI speaks with its agent, and the one to use from
 
 ### Input
 
-One message per line on stdin. Blank lines are skipped.
+One message per line on stdin, `
+` or `
+` ended. Blank lines are skipped. stdin is read as bytes on every OS, so a Ctrl-Z byte in a line doesn't end the session on Windows.
 
 | Line | Read as |
 |---|---|
@@ -93,7 +95,7 @@ One message per line on stdin. Blank lines are skipped.
 |---|---|---|
 | `tool_decision` | `decision`: `allow`, `deny`, `always` or `timeout`; `confirm_id` | Answers the approval with that `confirm_id`. The first answer stands; a later one, or one for an id nobody is waiting on, is dropped and the tool does not run. Without `confirm_id`, `deny` and `timeout` answer every open approval and `allow`/`always` are dropped. An unknown decision counts as `deny` |
 | `cancel` | | Stops the running turn, which still ends with its one terminal event. Open approvals are answered `timeout`. A query read but not started ends at once with an empty `final` |
-| `full_access` | `enabled` (boolean) | Approval prompts off or on from the next tool call. Folder prompts and `install_cli` still ask |
+| `full_access` | `enabled` (boolean) | Approval prompts off or on from the next tool call. Folder prompts, `install_cli` and shell commands GAIA can't check still ask |
 | `accept_edits` | `enabled` (boolean) | File writes and edits inside the working folder run without asking |
 | `clear_history` | | Forgets the conversation and its "always" answers after the running turn. Emits nothing |
 
@@ -120,7 +122,7 @@ Only these event types are written, one JSON object per line:
 | `token` | `delta`: answer text, batched about 30 ms apart, `<think>` blocks removed. Only when the model calls tools natively; otherwise the answer arrives whole in `final` |
 | `tool_call` | `tool`, `args`, and `narration` when there is one |
 | `tool_result` | `tool`, `data` (over 20,000 bytes it becomes `{"truncated": true, "text": …}`), `preview` |
-| `needs_confirmation` | `run_id` (`run-1`, `run-2`, …, counting only queries whose turn started), `action` (the tool), `summary`, `confirm_id`, `risk` (`read`, `write`, `execute`; absent on a folder prompt), and `always_scope` only when "always" is on offer |
+| `needs_confirmation` | `run_id` (`run-1`, `run-2`, …, counting only queries whose turn started), `action` (the tool; hidden, reordering and control characters written as `[U+XXXX]`, as in `summary`), `summary`, `confirm_id`, `risk` (`read`, `write`, `execute`; absent on a folder prompt), and `always_scope` only when "always" is on offer |
 | `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used`; a zero count is left out |
 | `error` | `detail` |
 
@@ -128,7 +130,7 @@ Only these event types are written, one JSON object per line:
 
 ### The approval round trip
 
-1. gaiacpp writes `needs_confirmation` and waits, up to 15 minutes.
+1. gaiacpp writes `needs_confirmation` and waits, up to 15 minutes. The wait also ends, refusing the call, when the turn stops: a `cancel`, or the run budget (`maxTurnSeconds`, `maxTurnTokens`).
 2. The host answers `{"gaia_control": "tool_decision", "decision": "allow", "confirm_id": "<from the event>"}`.
 3. `allow` runs the call once; `always` also allows that `always_scope` for the rest of the session (or once, when there was no `always_scope`); `deny` refuses it and the model is told; `timeout` refuses it as unanswered.
 
@@ -192,7 +194,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `GET`, `POST /v1/gaia/memory`; `PUT`, `DELETE /v1/gaia/memory/{id}` | The shared memory store. See [the memory routes](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui) |
 | `GET /v1/gaia/skills` | Installed skills |
 
-**`POST /v1/gaia/query` body.** `query` and `run_id` (`[A-Za-z0-9_.:-]`, 1 to 128 characters) are required, with `context` (the earlier messages) or `turns`. Optional: `session_id`, `model`, `provider` (`lemonade` or `local`), `working_directory` (absolute, existing), `allowed_paths` and `documents` (absolute paths), `memory` (`on`, `private`, `off`), `internet_off`, `max_steps`, `reasoning`, `surface`, `can_answer_questions`, `changes_turn_id`. A request **without** `session_id` may also carry the one-shot fields `time_limit` (seconds), `disallowed_tools` (globs), `no_web`, `no_skills`, `skip_permissions` and `full_access`; beside a `session_id` they are a 422. A request's `disallowed_tools` adds to the settings file's [`disallowedTools`](/cpp/gaiacpp-reference#giving-the-agent-a-role), which every chat withholds; no request can bring back a tool the file withheld, and `final.withheld_tools` lists both. A reused `run_id`, or a chat already answering, is 409; more than 32 turns at once is 503.
+**`POST /v1/gaia/query` body.** `query` and `run_id` (`[A-Za-z0-9_.:-]`, 1 to 128 characters) are required, with `context` (the earlier messages) or `turns`. Optional: `session_id`, `model`, `provider` (`lemonade` or `local`), `working_directory` (absolute, existing), `allowed_paths` and `documents` (absolute paths), `memory` (`on`, `private`, `off`), `internet_off`, `max_steps`, `reasoning`, `surface`, `can_answer_questions`, `changes_turn_id`. A request **without** `session_id` may also carry the one-shot fields `time_limit` (seconds), `disallowed_tools` (globs), `no_web`, `no_skills`, `skip_permissions` and `full_access`; beside a `session_id` they are a 422. `skip_permissions` doesn't approve a shell command GAIA can't check: with nobody to answer, the run stops there; `full_access` runs it. A request's `disallowed_tools` adds to the settings file's [`disallowedTools`](/cpp/gaiacpp-reference#giving-the-agent-a-role), which every chat withholds; no request can bring back a tool the file withheld, and `final.withheld_tools` lists both. A reused `run_id`, or a chat already answering, is 409; more than 32 turns at once is 503.
 
 **Stream.** Each event is a `data: <json>` line; a `: keepalive` comment comes after 10 idle seconds. A client that disconnects cancels the run.
 
@@ -203,7 +205,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `reasoning` | `delta`, only when the request set `reasoning: true` |
 | `tool_call`, `tool_result` | `tool`, and `args` or `data` |
 | `draft` | `tool`, `text`, `target`: a `file_write` as the model writes it |
-| `needs_confirmation` | `run_id`, `action`, `summary`, `confirm_id`, `args`, `risk`, `tool_label`, `always_scope`, `always_label`, `prompt_context`. Unanswered after 10 minutes, it is refused |
+| `needs_confirmation` | `run_id`, `action`, `summary`, `confirm_id`, `args`, `risk`, `tool_label`, `always_scope`, `always_label`, `prompt_context`. Unanswered after 10 minutes (`GAIA_CONFIRM_TIMEOUT_MS` in the daemon's environment changes it), it is refused as nobody's answer, not the user's no |
 | `followup_taken`, `followup_returned` | `text` / `texts`: whether a follow-up made it into the turn |
 | `final` | `answer`, `usage`, `performance`, `context_error`, and when they apply `failed`, `failure` (`model_server_down` when nothing answered), `time_limit_reached`, `withheld_tools`, `model_messages` |
 | `error` | `detail`, `status` (an HTTP-style code) |

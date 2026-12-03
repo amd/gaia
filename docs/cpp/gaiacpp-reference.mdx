@@ -43,9 +43,9 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 | Flag | Values (default) | Modes | What it does |
 |---|---|---|---|
-| `-m`, `--model ID` | A model id (the model GAIA set up) | All | The model to run. Env `GAIA_MODEL_ID`. With neither, `default_model`, then `last_model`, from `~/.gaia/config.json`, else `Gemma-4-E4B-it-GGUF` |
+| `-m`, `--model ID` | A model id (the model last picked in GAIA) | All | The model to run. Env `GAIA_MODEL_ID`. With neither, `last_model`, then `default_model`, from `~/.gaia/config.json`, else `Gemma-4-E4B-it-GGUF`; `--stdio` and the daemon start on `default_model` first. A `fireworks.…` model with no server named runs on Fireworks; see [Using what GAIA set up](/cpp/gaia-agent#using-what-gaia-set-up) |
 | `--base-url URL` | OpenAI-compatible endpoint (GAIA's own model server) | All | Where requests go. Env `GAIA_BASE_URL`; see [Using what GAIA set up](/cpp/gaia-agent#using-what-gaia-set-up) for the default |
-| `--provider NAME` | `lemonade` (default), `fireworks` | All | `fireworks` sets Fireworks' endpoint, `FIREWORKS_API_KEY`, native tool calls, a 131072-token window and `nomic-ai/nomic-embed-text-v1.5` for document search |
+| `--provider NAME` | `lemonade` (default), `fireworks` | All | `fireworks` sets Fireworks' endpoint, its key (`FIREWORKS_API_KEY`, else the one saved in GAIA, sent only to Fireworks), native tool calls, a 131072-token window and `nomic-ai/nomic-embed-text-v1.5` for document search |
 | `--api-key-env VAR` | A variable name (`GAIA_API_KEY`, then `LEMONADE_API_KEY`) | All | The variable holding the endpoint's key. A named variable that is unset stops the run |
 | `--native-tools MODE` | `auto` (default), `always`, `never` | All | Whether tools go to the model as OpenAI tool definitions. `auto` asks GAIA's model table, then the server |
 | `--feature-tier TIER` | `auto` (default), `full`, `compact` | All | `compact` offers fewer tools for a shorter prompt. Env `GAIA_FEATURE_TIER` |
@@ -73,7 +73,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 | Flag | Modes | What it does |
 |---|---|---|
-| `--no-web` | All, daemon | Leaves out `web_search` and `web_fetch`, and refuses shell commands that go online |
+| `--no-web` | All, daemon | Leaves out `web_search`, `web_fetch` and `open_url`, and refuses shell commands that go online |
 | `--no-skills` | All, daemon | Leaves out the skills the model picks for itself (the catalog, `list_skills`, `load_skill`). A skill set named by `--skill-manifest` or `--skill-set` still loads |
 | `--no-memory` | All, daemon | No memory tools, nothing remembered or recalled |
 | `--no-documents` | All, daemon | No document or code search tools, and the embedding model is never loaded |
@@ -93,9 +93,9 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | Flag | Modes | What it does |
 |---|---|---|
 | `--allow-dir DIR` | All | Also lets the tools use `DIR`. Repeatable |
-| `--dangerously-skip-permissions` | Interactive, `-p`, `--stdio`, `--mcp` | Runs gated tools (shell commands that change things, file writes) without asking. Without it, `-p` and `--mcp` deny them, and each denial is reported on stderr. A shell command GAIA can't check still needs `--full-access`, except with `--stdio`, where this flag turns approval prompts off as `--full-access` does there |
-| `--full-access` | All | Interactive, `-p`, `serve`, `--mcp`: lifts the folder confinement and runs shell commands GAIA can't check. **With `--stdio` it only turns approval prompts off;** the tools stay in the folders |
-| `--yolo` | All | `--full-access` plus `--dangerously-skip-permissions`. Only in a sandbox you can throw away |
+| `--dangerously-skip-permissions` | Interactive, `-p`, `--stdio`, `--mcp` | Runs gated tools (shell commands that change things, file writes) without asking. Without it, `-p` and `--mcp` deny them, and each denial is reported on stderr. A shell command GAIA can't check still needs `--full-access`; with `--stdio` this flag turns approval prompts off as `--full-access` does there |
+| `--full-access` | All | Interactive, `-p`, `serve`, `--mcp`: lifts the folder confinement and runs shell commands GAIA can't check. **With `--stdio` it only turns approval prompts off,** except for a shell command GAIA can't check, which still asks; the tools stay in the folders |
+| `--yolo` | All | `--full-access` plus `--dangerously-skip-permissions`. Only in a sandbox you can throw away. With `--stdio` a command GAIA can't check still asks |
 | `--accept-edits` | `--stdio` | File edits inside the working folder run without asking |
 | `--dev` | `--stdio` | Step-by-step `status` events and debug lines on stderr |
 
@@ -125,7 +125,7 @@ A mistake on the command line (an unknown flag, a missing value, a number out of
 
 Each source overrides the one before it:
 
-1. Built-in defaults: the model server and model GAIA set up, a 32768-token window, a reply limit sized from it, 1000 steps, and the model card's sampling
+1. Built-in defaults: GAIA's model server and the model last picked in GAIA, a 32768-token window, a reply limit sized from it, 1000 steps, and the model card's sampling
 2. The [settings file](#settings-file)
 3. [Environment variables](#environment-variables)
 4. Flags
@@ -225,11 +225,13 @@ A manifest that can't be read, a set it doesn't declare, or a skill that isn't i
 | `GAIA_STREAMING` | `1` streams replies |
 | `GAIACPP_CONFIG` | Settings file path |
 | `GAIA_HOME` | Moves `~/.gaia` (memory, sessions, skills, automations) |
-| `GAIA_CONFIG_FILE`, `GAIA_CONFIG_DIR` | Move GAIA's `config.json` alone (read for the model GAIA set up) |
+| `GAIA_CONFIG_FILE`, `GAIA_CONFIG_DIR` | Move GAIA's `config.json` alone (read for the model picked in GAIA) |
 | `GAIA_MEMORY_DB` | Memory database path |
 | `GAIA_HUB_URL` | Skill hub for `skills install` |
 | `GAIA_WEB_FETCH_ALLOW_PRIVATE` | `1` lets `web_fetch` reach the local network |
 | `GAIA_WEB_SEARCH_URL` | Search endpoints `web_search` uses in place of DuckDuckGo's, comma-separated |
+| `GAIA_CONFIRM_TIMEOUT_MS` | Daemon sidecar only: how long an approval card waits before its call is refused (10 minutes). `--stdio` waits 15 minutes |
+| `GAIA_VAULT_FILE` | Moves the file GAIA's credential store keeps secrets in, where a saved key is read from |
 | `GAIA_TURN_LOG` | `-p` appends one JSON line per run to this file |
 | `GAIA_STEP_LOG` | One JSON line per model call and tool call, written as each finishes |
 | `GAIA_GAIA_SIDECAR_TOKEN_FILE`, `GAIA_GAIA_SIDECAR_TOKEN` | Set by the GAIA daemon: start the [sidecar](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse) |
@@ -273,9 +275,11 @@ A flag beats the variable. The library's `Agent` constructor applies `GAIA_BASE_
 
 An `env` or `headers` value can also be `{"$keyring": "gaia.connections:<connector>:<KEY>"}`: the secret is read from the OS keyring and kept in memory only.
 
+An entry that is itself wrong (a key of the wrong type, a `timeout` out of range) stops start-up with the server, the key and the file named, even when the entry says `"optional": true`: `optional` covers a server that can't be reached, not a mistake in the file.
+
 ## Built-in tools
 
-A default run on a full-tier model offers 41 tools (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 2, a compact model leaves out 12, and `--bare` leaves out 15. MCP servers add their own.
+A default run on a full-tier model offers 42 tools (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 2, a compact model leaves out 12, and `--bare` leaves out 16. MCP servers add their own.
 
 **Policy** says whether a call asks first: **Ask** tools raise an approval (or are denied in `-p` and `--mcp` without `--dangerously-skip-permissions`); **Free** tools just run.
 
@@ -287,7 +291,7 @@ A default run on a full-tier model offers 41 tools (`GET /health` from `gaiacpp 
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
 | Shell | `env_inspect` | Free | Not on the compact tier |
 | Git | `git_status`, `git_diff`, `git_log`, `git_show` | Free | Not on the compact tier |
-| Web | `web_search`, `web_fetch` | Free | Not with `--no-web`, `--bare` |
+| Web | `web_search`, `web_fetch`, `open_url` (opens a public link in the default browser) | Free | Not with `--no-web`, `--bare` |
 | Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
 | Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on the compact tier |
 | Memory | `remember`, `recall`, `search_past_conversations` | Free | Not with `--no-memory`, `--bare` |
