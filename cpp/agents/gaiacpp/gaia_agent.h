@@ -24,6 +24,8 @@
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
+#include "fresh_check.h"
+
 #include <atomic>
 #include <ctime>
 #include <filesystem>
@@ -44,6 +46,8 @@ public:
         // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
         // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
         bool unattended = false;
+        // The fresh reviewer: a short system prompt of its own, not the steps for doing a task.
+        bool reviewer = false;
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval
@@ -121,7 +125,11 @@ protected:
     /// Sends an answer back once when it says a file was saved that doesn't exist.
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
-    std::optional<std::string> unconfirmedClaims(const std::string& answer) override;
+    std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
+    std::optional<std::string> partialSuiteNote() override;
+    std::string checklistPath() const override;
+    bool turnMadeChanges() const override;
+    std::optional<std::string> freshCheckNote(int seconds) override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
@@ -151,6 +159,11 @@ public:
 
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
+    /// Linux under WSL, with Windows drives under /mnt: a Microsoft kernel alone is not enough, since
+    /// a Docker Desktop container runs on one too, with no Windows drives in reach.
+    /// `wslDistroNamed`: WSL's own sign (WSL_DISTRO_NAME, WSL_INTEROP or the WSLInterop handler).
+    static bool looksLikeWsl(const std::string& procVersion, bool inContainer, bool wslDistroNamed,
+                             bool windowsDriveMounted);
 
     /// What a chat user can do about a reply cut off at the limit: the app and the terminal UI
     /// set the limit themselves, so "--max-tokens" names nothing they can reach.
@@ -171,6 +184,35 @@ public:
     /// The files a turn changed and the commands it ran, for the user, or "" when it did neither.
     static std::string describeWork(const std::vector<CallSeen>& calls);
 
+    /// When a turn that changed code ran `cargo test` only with -p/--package inside a Cargo
+    /// workspace (a Cargo.toml with [workspace] in the folder it ran in or above), a note naming
+    /// `cargo test --workspace` with the flags it used; nullopt otherwise. `read` returns a file's
+    /// text, "" when there is none.
+    static std::optional<std::string> partialWorkspaceTestNote(
+        const std::vector<CallSeen>& calls, const std::function<std::string(const std::string&)>& read);
+
+    /// The folder a test runner in `command` ran in: the shell's folder before it (`before`),
+    /// moved by any `cd` ahead of the runner in the command; `after` (the shell's folder once the
+    /// command ended) when no runner is named or a `cd` can't be followed.
+    static std::string runnerFolder(const std::string& command, const std::string& before, const std::string& after);
+
+    /// What the fresh reviewer is asked: the task, the diff, the copy it works in, and the tests to write.
+    static std::string freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff);
+
+    /// The latest run of each test command that passed after the last code change, as
+    /// {command, folder it ran in}: what a clean copy of the change should pass too.
+    static std::vector<std::pair<std::string, std::string>> passingTestRuns(const std::vector<CallSeen>& calls);
+    /// The fresh reviewer has nothing new: after its last edit its tests ran and all passed, and
+    /// `quietCalls` more calls changed nothing. It is stopped then, its tests counted as passing.
+    static bool reviewSettled(const std::vector<CallSeen>& calls, size_t quietCalls);
+    static constexpr size_t kReviewQuietCalls = 6;
+    /// The fresh reviewer's limits: steps, the least time worth starting it with, and the diff it is
+    /// shown (the stat comes first, so a long change is still named in full).
+    static constexpr int kReviewMaxSteps = 40;
+    static constexpr int kReviewMinSeconds = 120;
+    static constexpr size_t kReviewDiffChars = 8000;
+    static constexpr size_t kReviewTaskChars = 12000;
+
     /// Why the turn's record doesn't back the answer's report that tests passed: no test
     /// ran, the latest run of each failed, the latest run of some test command after the
     /// last code change failed and the answer doesn't plainly say a test still fails (a
@@ -178,11 +220,16 @@ public:
     /// (a file tool or a shell edit), or ran in a folder apart from the changed file. A run
     /// whose result could be lost (`pytest | head -3`, `pytest || true`, `pytest; echo $?`,
     /// `pytest > out.txt`, `! pytest`, `pytest &`) counts only by its own summary, and is
-    /// ignored when it has none. `first` is the claim as worded, `second` the reason.
-    /// nullopt when there is no such claim, or the runs after the last change back it. A
-    /// command counts as a test run when it names a runner (not to install it or ask its
-    /// version) or its output holds a runner's summary that the command didn't just print.
-    static std::optional<std::pair<std::string, std::string>> unsupportedTestClaim(
+    /// ignored when it has none. nullopt when there is no such claim, or the runs after the last
+    /// change back it. A command counts as a test run when a runner starts one of its commands
+    /// (not to install it or ask its version) or its output holds a runner's summary that the
+    /// command didn't just print.
+    struct TestClaimGap {
+        std::string claim;   // as the answer words it
+        std::string reason;  // why the record doesn't back it
+        ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed;
+    };
+    static std::optional<TestClaimGap> unsupportedTestClaim(
         const std::string& answer, const std::vector<CallSeen>& calls,
         const std::string& request = "");
 
@@ -295,6 +342,8 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    // The OS, its shell and the Python command: the environment lines a reviewer needs too.
+    std::string platformLines() const;
     std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 
     /// The chat's switches, checked before a tool can ask for approval.
@@ -318,6 +367,16 @@ private:
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
+    // The unattended check: a private folder for the turn (the checklist, the clean copy, the
+    // reviewer's tests), removed when the turn ends; and the project as the turn began.
+    std::string turnCheckDir_;
+    void removeTurnCheckDir();
+    std::string turnChecklist_;
+    std::string turnGitRoot_;                    // "" when the working folder is in no git work tree
+    std::string turnBaseCommit_;                 // the project as the turn began (fresh::turnBase)
+    std::string turnFolder_;                     // the working folder as the turn began
+    fresh::TreeState turnTree_;                  // its files as the turn began, for turnMadeChanges
+    std::filesystem::file_time_type turnFileClock_{};  // file time as the turn began
     std::unique_ptr<SkillLibrary> skills_;
     bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;

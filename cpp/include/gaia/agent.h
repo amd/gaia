@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "console.h"
+#include "final_check.h"
 #include "json_utils.h"
 #include "lemonade_client.h"
 #include "mcp_client.h"
@@ -53,6 +54,17 @@ GAIA_API std::string stripReasoning(const std::string& text);
 /// `maxRun`. A backtracking pattern costs the square of such a run, so the checks
 /// never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
+
+/// A result the final answer reports that the turn's record doesn't show.
+struct ClaimGap {
+    enum class Kind {
+        NoTestRun,     // no test run on record: a task with no suite, or none run
+        Unconfirmed,   // a run whose result can't be read, ran elsewhere, or ran before the last change
+        Contradicted,  // a test run after the last change failed, and no later run passed
+    };
+    std::string text;  // for the user: "I couldn't confirm all of this: ..."
+    Kind kind = Kind::Unconfirmed;
+};
 
 class GAIA_API Agent {
 public:
@@ -347,6 +359,15 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// The time left before this turn's time limit, if it has one.
+    std::optional<std::chrono::steady_clock::duration> turnTimeLeft() const {
+        if (!turnDeadline_) return std::nullopt;
+        return *turnDeadline_ - turnClock();
+    }
+
+    /// Tests only: move the clock the time limit is measured on forward, as a long command would.
+    void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
+
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
     /// This exists because virtual dispatch doesn't work from base constructors in C++.
@@ -403,9 +424,29 @@ protected:
     /// What the final answer reports that no tool this turn shows, in words for the user,
     /// whether or not the answer was sent back. It is added under the answer and the turn
     /// ends incomplete; nullopt adds nothing.
-    virtual std::optional<std::string> unconfirmedClaims(const std::string& /*answer*/) {
+    virtual std::optional<ClaimGap> unconfirmedClaims(const std::string& /*answer*/) {
         return std::nullopt;
     }
+
+    /// Unattended, before the first answer stands: tests this turn that ran only part of a
+    /// multi-package project (one Cargo package of a workspace), as a note naming the command for
+    /// the whole of it; nullopt when the record shows nothing missing.
+    virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
+
+    /// Unattended check: where the model keeps its requirement checklist, a file outside the
+    /// project it can write; "" = the checklist goes in its reply instead.
+    virtual std::string checklistPath() const { return ""; }
+    /// Whether this turn changed anything (a file written, a command that does more than look).
+    /// The check before finishing runs only then: a question answered by reading needs none.
+    virtual bool turnMadeChanges() const { return true; }
+
+    /// Unattended check, last stage: a check of the final change apart from this conversation
+    /// (a clean copy of it, a fresh reviewer) in at most `seconds`, as a note of what failed;
+    /// nullopt when it found nothing or could not run.
+    virtual std::optional<std::string> freshCheckNote(int /*seconds*/) { return std::nullopt; }
+
+    /// The either/or moments of this turn's reasoning, read as it streamed (unattended only).
+    const DecisionLedger& decisionLedger() const { return ledger_; }
 
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
@@ -489,6 +530,11 @@ private:
         std::string finishReason;
         /// The reply carried reasoning text, whether or not it answered.
         bool reasoned = false;
+        /// The reply was stopped part-way because its reasoning passed cfg.reasoningBudget.
+        bool reasoningCapped = false;
+        /// When stopped at the budget: the last part of the reasoning (at most about 16 KB, from a line
+        /// start), so the next ask can act on the plan or draft instead of working it out again.
+        std::string stoppedReasoning;
         /// Set when the server reported a reply cut off at the limit as an error instead of a
         /// "length" finish: what it said, so the user sees the server's own words.
         std::string cutOffReport;
@@ -571,6 +617,15 @@ private:
     // Cancel flag — set by requestCancel(), checked between loop steps.
     // Reset at the start of each processQuery().
     std::atomic<bool> cancelled_{false};
+    /// Set while a streamed reply's reasoning has passed cfg.reasoningBudget: the stream stops.
+    std::atomic<bool> reasoningStopped_{false};
+    // When the model call in flight must end, wall clock (turnClock ticks; 0 = no limit). A reply
+    // that keeps streaming never trips a read timeout, so the stream is stopped at this time.
+    std::atomic<std::chrono::steady_clock::rep> callCutoff_{0};
+    bool pastCallCutoff() const {
+        const auto at = callCutoff_.load();
+        return at != 0 && turnClock().time_since_epoch().count() >= at;
+    }
     std::function<bool()> cancelCheck_;
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
@@ -594,6 +649,14 @@ private:
     std::string turnRequest_;
     std::map<std::string, bool> serverToolCalling_;  // base URL + model id -> label seen
     int turnStep_ = 0;
+    /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
+    std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
+    DecisionLedger ledger_;  // either/or moments in this turn's reasoning, for the final check
+    bool ledgerOn_ = false;  // reading reasoning into ledger_ this turn
+    /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which
+    /// only tests set (to run a 15-minute limit in a second).
+    std::chrono::steady_clock::duration clockSkew_{};
+    std::chrono::steady_clock::time_point turnClock() const { return std::chrono::steady_clock::now() + clockSkew_; }
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
