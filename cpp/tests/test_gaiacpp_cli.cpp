@@ -383,6 +383,50 @@ TEST_F(GaiacppCli, AMissingKeyStopsAModelRunButNotTheMcpServer) {
     EXPECT_NE(replies[2].dump().find("hello"), std::string::npos) << replies[2].dump();
 }
 
+// The MCP server starts without the key; a tool that needs the model says the key is missing
+// and sends nothing, rather than an unauthenticated request.
+TEST_F(GaiacppCli, AnMcpToolThatNeedsTheMissingKeySaysSoAndSendsNothing) {
+    const std::string unset = "GAIA_TEST_UNSET_KEY_9731";
+    std::map<std::string, std::string> env = isolated();
+    env[unset] = "";
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", dir_ / "work" / "tiny.png");
+
+    const fs::path script = dir_ / "mcp-key.jsonl";
+    {
+        std::ofstream in(script);
+        in << json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/call"},
+                   {"params", {{"name", "analyze_image"},
+                               {"arguments", {{"path", "tiny.png"}, {"question", "What colour is it?"}}}}}}
+                  .dump()
+           << "\n";
+        in << json{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/call"},
+                   {"params", {{"name", "file_read"}, {"arguments", {{"path", "note.txt"}}}}}}
+                  .dump()
+           << "\n";
+    }
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " --mcp --base-url " + mock.baseUrl() + " --api-key-env " + unset +
+                            " --no-memory --no-skills --no-web < \"" + script.string() + "\"";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    std::map<int, json> replies;
+    std::istringstream lines(r.stdout_output);
+    for (std::string line; std::getline(lines, line);) {
+        const json j = json::parse(line, nullptr, false);
+        if (j.is_object() && j.contains("id")) replies[j["id"].get<int>()] = j;
+    }
+    ASSERT_EQ(replies.size(), 2u) << r.stdout_output;
+    EXPECT_EQ(replies[1]["result"]["isError"], true) << replies[1].dump();
+    EXPECT_NE(replies[1].dump().find("API key variable " + unset + " is not set"), std::string::npos)
+        << replies[1].dump();
+    EXPECT_EQ(mock.requestCount(), 0) << "nothing is sent to the model server without its key";
+    EXPECT_NE(replies[2]["result"]["isError"], true) << "the next call still works: " << replies[2].dump();
+    EXPECT_NE(replies[2].dump().find("hello"), std::string::npos) << replies[2].dump();
+}
+
 TEST_F(GaiacppCli, ATurnThatRanOutOfStepsWithAnAnswerIsIncompleteAndExitsOne) {
     bench::MockLlmServer mock;
     pushReads(mock, dir_ / "work", 3);

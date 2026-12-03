@@ -4080,3 +4080,85 @@ TEST(GaiaAgentTest, ASeparateVisionModelKeepsTheSmallerReplyLimit) {
     ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 2048);
 }
+
+namespace {
+// Sets one environment variable for a test and puts back what was there.
+struct ScopedEnvVar {
+    std::string name, prev;
+    bool had = false;
+    ScopedEnvVar(std::string n, const std::string& value) : name(std::move(n)) {
+        if (const char* v = std::getenv(name.c_str())) {
+            prev = v;
+            had = true;
+        }
+        put(value);
+    }
+    ~ScopedEnvVar() { put(had ? prev : ""); }
+    void put(const std::string& v) const {
+#ifdef _WIN32
+        _putenv_s(name.c_str(), v.c_str());
+#else
+        if (v.empty()) unsetenv(name.c_str());
+        else setenv(name.c_str(), v.c_str(), 1);
+#endif
+    }
+};
+}  // namespace
+
+// Local only restricts which models answer, not the web: Internet off is the web's switch.
+TEST(GaiaAgentTest, LocalOnlyLeavesWebSearchOn) {
+    httplib::Server srv;
+    std::atomic<int> hits{0};
+    srv.Post("/html/", [&](const httplib::Request&, httplib::Response& res) {
+        ++hits;
+        res.set_content(
+            R"(<html><body>
+               <div class="result">
+                 <a class="result__a" href="https://github.com/amd/gaia">AMD GAIA GitHub</a>
+                 <a class="result__snippet">Open-source local AI agents.</a>
+               </div>
+               </body></html>)",
+            "text/html; charset=utf-8");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread runner([&] { srv.listen_after_bind(); });
+    struct StopSearchServer {
+        httplib::Server& s;
+        std::thread& t;
+        ~StopSearchServer() {
+            s.stop();
+            if (t.joinable()) t.join();
+        }
+    } stop{srv, runner};
+
+    // Local only, both where GAIA keeps it and where GAIA_POLICY_FILE points.
+    Workdir home;
+    const fs::path policy = home.path / "policy.json";
+    std::ofstream(policy) << R"({"network_policy": "local_ai_only"})";
+    ScopedEnvVar gaiaHome("GAIA_HOME", home.path.u8string());
+    ScopedEnvVar policyFile("GAIA_POLICY_FILE", policy.u8string());
+
+    Workdir w;
+    bench::MockLlmServer mock;
+    AllowPrivateFetch allow;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    o.internetOff = std::make_shared<std::atomic<bool>>(false);
+    GaiaAgent agent(cfgFor(mock), o);
+    ScopedSearchUrl url("http://127.0.0.1:" + std::to_string(port) + "/html/");
+
+    const json r = agent.toolRegistry().executeTool("web_search", json{{"query", "amd gaia"}});
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(hits.load(), 1) << "the search must reach the search engine";
+    ASSERT_EQ(r["results"].size(), 1u) << r.dump();
+    EXPECT_EQ(r["results"][0]["url"], "https://github.com/amd/gaia");
+    EXPECT_EQ(r.dump().find("Local only"), std::string::npos) << r.dump();
+
+    // Internet off still refuses it, with Local only on or not.
+    o.internetOff->store(true);
+    const json off = agent.toolRegistry().executeTool("web_search", json{{"query", "amd gaia"}});
+    EXPECT_EQ(off["status"], "error") << off.dump();
+    EXPECT_NE(off.value("error", "").find("internet is off"), std::string::npos) << off.dump();
+    EXPECT_EQ(hits.load(), 1) << "no request with the internet off";
+}
