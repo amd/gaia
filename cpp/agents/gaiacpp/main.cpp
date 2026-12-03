@@ -162,11 +162,13 @@ void printUsage() {
         "                                        --provider, --api-key-env, --config\n\n"
         "Model:\n"
         "  -m, --model ID            Model id (env GAIA_MODEL_ID; default the model GAIA\n"
-        "                            set up: default_model, then last_model, in\n"
-        "                            ~/.gaia/config.json)\n"
+        "                            picked: last_model, then default_model, in\n"
+        "                            ~/.gaia/config.json; a Fireworks pick runs on\n"
+        "                            Fireworks with the key saved in GAIA)\n"
         "  --base-url URL            OpenAI-compatible endpoint (env GAIA_BASE_URL,\n"
         "                            LEMONADE_BASE_URL; default GAIA's own model server)\n"
-        "  --provider NAME           lemonade (default) or fireworks\n"
+        "  --provider NAME           lemonade (default) or fireworks (key from\n"
+        "                            FIREWORKS_API_KEY, else the one saved in GAIA)\n"
         "  --api-key-env VAR         Variable holding the endpoint key (default\n"
         "                            GAIA_API_KEY, then LEMONADE_API_KEY)\n"
         "  --native-tools MODE       auto | always | never (OpenAI tool calls)\n"
@@ -578,6 +580,7 @@ Settings buildSettings(const Cli& cli) {
     // wrong address fails fast. A settings file's "llmRetries" still wins.
     if (cli.mode == Cli::Mode::Print) merged["llmRetries"] = 6;
     std::string mcpConfig;
+    std::string provider;  // "" when nothing names one
     std::string settingsFrom = "The settings";
     bool fileSetsWindow = false;
     bool userTemperature = false;  // a temperature the user chose keeps its place over the card's sampling
@@ -609,7 +612,8 @@ Settings buildSettings(const Cli& cli) {
         }
         fileSetsWindow = j.contains("contextSize") || j.contains("provider");
         if (j.contains("provider")) {
-            applyProvider(merged, j["provider"].get<std::string>(), "Settings file " + file.string());
+            provider = j["provider"].get<std::string>();
+            applyProvider(merged, provider, "Settings file " + file.string());
             if (!j.contains("baseUrl")) server = {gaia::ServerSource::Provider, settingsFrom};
             j.erase("provider");
         }
@@ -642,6 +646,7 @@ Settings buildSettings(const Cli& cli) {
     if (cli.maxHelpers >= 0) merged["maxHelpers"] = cli.maxHelpers;
 
     if (!cli.provider.empty()) {
+        provider = cli.provider;
         applyProvider(merged, cli.provider, "--provider");
         server = {gaia::ServerSource::Provider, "--provider"};
     }
@@ -667,8 +672,30 @@ Settings buildSettings(const Cli& cli) {
 
     // --mcp contacts no model, so it reads nothing of GAIA's.
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
-    if (!merged.contains("modelId")) {
-        merged["modelId"] = reachesModel ? gaia::resolveGaiaModel() : gaia::kGaiaFallbackModel;
+    const bool windowGiven = fileSetsWindow || !gaia::getEnvVar("GAIA_CONTEXT_SIZE").empty() || cli.ctxSize > 0 ||
+                             !cli.provider.empty();
+    if (!merged.contains("modelId") && provider == "fireworks") {
+        // GAIA's local default isn't served by Fireworks.
+        merged["modelId"] = reachesModel ? gaia::resolveFireworksModel() : gaia::kFireworksDefaultModel;
+    } else if (!merged.contains("modelId") && !reachesModel) {
+        merged["modelId"] = gaia::kGaiaFallbackModel;
+    } else if (!merged.contains("modelId")) {
+        const std::string chosen = gaia::resolveGaiaModel();
+        const std::string onFireworks = gaia::fireworksModelId(chosen);
+        // The apps' --stdio child switches models per turn through Lemonade, so it keeps GAIA's server.
+        const bool ownServer = !merged.contains("baseUrl") && !merged.contains("apiKeyEnv") && provider.empty();
+        if (!onFireworks.empty() && ownServer && cli.mode != Cli::Mode::Stdio) {
+            provider = "fireworks";
+            gaia::json fireworks;
+            applyProvider(fireworks, provider, "");
+            for (const auto& [key, value] : fireworks.items()) {
+                if (key == "contextSize" ? !windowGiven : !merged.contains(key)) merged[key] = value;
+            }
+            server = {gaia::ServerSource::Provider, "The Fireworks model picked in GAIA (" + chosen + ")"};
+            merged["modelId"] = onFireworks;
+        } else {
+            merged["modelId"] = chosen;
+        }
     }
     // GAIA's running server is read either way: an explicit URL may still be that server.
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
@@ -680,8 +707,6 @@ Settings buildSettings(const Cli& cli) {
     }
 
     // A hosted model reached through Lemonade has the provider's window, not a local one.
-    const bool windowGiven = fileSetsWindow || !gaia::getEnvVar("GAIA_CONTEXT_SIZE").empty() || cli.ctxSize > 0 ||
-                             !cli.provider.empty();
     const std::string model = merged.value("modelId", "");
     if (!windowGiven && (model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0)) {
         merged["contextSize"] = 131072;
@@ -731,6 +756,20 @@ Settings buildSettings(const Cli& cli) {
         throw std::runtime_error("GAIA is set to use the Lemonade Server at " + s.cfg.baseUrl +
                                  " and keeps its key in GAIA's credential store, which gaiacpp can't read. "
                                  "Export LEMONADE_API_KEY with that key, or pass --base-url for another server.");
+    }
+    // A Fireworks key saved in GAIA's TUI or Agent UI; FIREWORKS_API_KEY still wins.
+    if (provider == "fireworks" && s.cfg.apiKey.empty() && s.cfg.apiKeyEnv == "FIREWORKS_API_KEY" &&
+        gaia::getEnvVar("FIREWORKS_API_KEY").empty()) {
+        try {
+            s.cfg.apiKey = gaia::savedFireworksKey();
+        } catch (const std::exception& e) {
+            if (reachesModel) throw;
+            std::cerr << "gaiacpp: " << e.what() << "\n";
+        }
+        if (s.cfg.apiKey.empty() && reachesModel) {
+            throw std::runtime_error("Fireworks needs your API key, and none is set. Save it in GAIA (the terminal "
+                                     "UI's /provider, or the Agent UI's Settings), or set FIREWORKS_API_KEY to it.");
+        }
     }
     // Without a model, --mcp reports a missing key only from a tool that needs one.
     if (reachesModel) (void)gaia::resolveApiKey(s.cfg);

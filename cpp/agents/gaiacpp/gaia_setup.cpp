@@ -3,6 +3,8 @@
 
 #include "gaia_setup.h"
 
+#include "gaia/keyring.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -11,6 +13,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -363,7 +366,7 @@ GaiaServer resolveGaiaServer() {
 std::string resolveGaiaModel() {
     const fs::path path = gaiaConfigFile();
     const json cfg = readJsonObject(path);
-    for (const char* key : {"default_model", "last_model"}) {
+    for (const char* key : {"last_model", "default_model"}) {
         std::string model = stringSetting(cfg, key, path);
         if (lower(model) == "hybrid") {
             model = stringSetting(cfg, "hybrid_cheap_model", path);
@@ -374,6 +377,32 @@ std::string resolveGaiaModel() {
         return model;
     }
     return kGaiaFallbackModel;
+}
+
+std::string fireworksModelId(const std::string& model) {
+    const std::string native = "accounts/fireworks/models/";
+    if (model.rfind(native, 0) == 0) return model.size() > native.size() ? model : "";
+    const std::string prefix = "fireworks.";
+    if (model.rfind(prefix, 0) != 0 || model.size() == prefix.size()) return "";
+    const std::string name = model.substr(prefix.size());
+    if (name.rfind(native, 0) == 0) return name.size() > native.size() ? name : "";
+    return name.find('/') == std::string::npos ? native + name : "";
+}
+
+std::string resolveFireworksModel() {
+    const std::string own = fireworksModelId(resolveGaiaModel());
+    return own.empty() ? kFireworksDefaultModel : own;
+}
+
+std::string savedFireworksKey() {
+    std::optional<std::string> key;
+    try {
+        key = readGaiaSecret("secret:fireworks_api_key");
+    } catch (const std::exception& e) {
+        throw std::runtime_error(std::string("Couldn't read the Fireworks key saved in GAIA: ") + e.what() +
+                                 " Or set FIREWORKS_API_KEY to your key.");
+    }
+    return key ? trim(*key) : "";
 }
 
 std::string embeddedKeyFor(const GaiaServer& server, const std::string& url) {

@@ -76,9 +76,29 @@ GaiaServer runningGaiaServer();
 GaiaServer resolveGaiaServer();
 
 /// The chat model a run uses when nothing chose one: config.json's
-/// default_model, then last_model, then kGaiaFallbackModel. "hybrid" runs on
-/// hybrid_cheap_model; a Claude id is skipped, as gaiacpp has no Claude provider.
+/// last_model (the model last picked in the TUI or Agent UI), then
+/// default_model, then kGaiaFallbackModel, the order gaia -p and both apps use.
+/// "hybrid" runs on hybrid_cheap_model; a Claude id is skipped, as gaiacpp has
+/// no Claude provider.
 std::string resolveGaiaModel();
+
+/// Fireworks' model when --provider fireworks names none: the first of GAIA's
+/// recommended cloud models (gaia.llm.recommended_models, tui/internal/lemonade/cloud.go).
+inline constexpr const char* kFireworksDefaultModel = "accounts/fireworks/models/deepseek-v4p1-flash";
+
+/// Fireworks' own id for a model GAIA names through Lemonade ("fireworks.x" or
+/// "fireworks.accounts/fireworks/models/x"); an "accounts/fireworks/..." id as
+/// is; "" for any other model.
+std::string fireworksModelId(const std::string& model);
+
+/// The model a Fireworks run uses when nothing named one: GAIA's chosen model
+/// (resolveGaiaModel) when it is a Fireworks one, else kFireworksDefaultModel.
+std::string resolveFireworksModel();
+
+/// The Fireworks key saved in GAIA's TUI or Agent UI, or "" when none is
+/// saved. Throws, naming FIREWORKS_API_KEY as the way around it, when GAIA's
+/// credential store can't be read.
+std::string savedFireworksKey();
 
 /// GAIA's running server's key when `url` is that server (http, loopback, its
 /// port), else "". The key never goes anywhere else.
