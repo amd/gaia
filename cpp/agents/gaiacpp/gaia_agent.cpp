@@ -1142,7 +1142,10 @@ std::string GaiaAgent::systemContext() const {
     out << "- Timezone: " << zone << " (UTC" << offset << ")\n";
     if (!options_.fullAccess) {
         out << "- Folders you may use:";
-        if (options_.workspaceRoots.empty()) out << " " << fs::current_path(ec).u8string();
+        if (options_.workspaceRoots.empty()) {
+            // Empty under GAIA_ALLOWED_PATHS means it left no folder, not the working one.
+            out << (envAllowedPaths() ? " none (GAIA_ALLOWED_PATHS leaves no folder)" : " " + fs::current_path(ec).u8string());
+        }
         for (const auto& r : options_.workspaceRoots) out << " " << r;
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);
