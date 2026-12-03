@@ -225,6 +225,12 @@ on:
         type: choice
         options: [Qwen3.6-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF]
         default: Qwen3.6-35B-A3B-GGUF
+      harness:
+        description: 'Agent harness to score (gaiapy or gaiacpp). Compares only against baselines for the same harness.'
+        required: false
+        type: choice
+        options: [gaiapy, gaiacpp]
+        default: gaiapy
       # Targeted runs. Blank both to run the `tier`. Validated by
       # util/eval_lane_matrix.py before any lane takes a lab machine.
       categories:
@@ -401,6 +407,7 @@ jobs:
       outcomes: ${{ steps.build.outputs.outcomes }}
       selection: ${{ steps.build.outputs.selection }}
       tier: ${{ steps.build.outputs.tier }}
+      harness: ${{ steps.build.outputs.harness }}
       agent_model: ${{ steps.build.outputs.agent_model }}
       baseline_dir: ${{ steps.build.outputs.baseline_dir }}
     steps:
@@ -419,6 +426,7 @@ jobs:
         # inline in the script.
         env:
           EVAL_TIER: ${{ needs.eval-gate.outputs.tier }}
+          EVAL_HARNESS: ${{ github.event_name == 'workflow_dispatch' && inputs.harness || 'gaiapy' }}
           EVAL_AGENT_MODEL: ${{ github.event_name == 'workflow_dispatch' && inputs.model || '' }}
           EVAL_SELECT_CATEGORIES: ${{ github.event_name == 'workflow_dispatch' && inputs.categories || '' }}
           EVAL_SELECT_SCENARIOS: ${{ github.event_name == 'workflow_dispatch' && inputs.scenarios || '' }}
@@ -849,6 +857,7 @@ jobs:
       # The local model under test, pinned in every category's GAIA home and
       # checked per scenario, and the baseline captured on that model. Both
       # from eval/ci_tiers.json via the lanes job, so they cannot disagree.
+      EVAL_HARNESS: ${{ needs.lanes.outputs.harness }}
       AGENT_MODEL: ${{ needs.lanes.outputs.agent_model }}
       BASELINE_DIR: ${{ needs.lanes.outputs.baseline_dir }}
       # Every run, tag runs included, fails on scenarios that errored before
@@ -1037,6 +1046,23 @@ jobs:
             Write-Host "Pulled $env:AGENT_MODEL in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
           }
 
+      - name: Build gaiacpp for dispatched ref
+        if: needs.lanes.outputs.harness == 'gaiacpp'
+        run: |
+          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+          $cmakeArgs = @('-B', 'cpp/build', '-S', 'cpp')
+          if ($vcpkg -and (Test-Path (Join-Path $vcpkg 'scripts/buildsystems/vcpkg.cmake'))) {
+            $cmakeArgs += "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake"
+          }
+          cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed for cpp/" }
+          cmake --build cpp/build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake build failed for cpp/" }
+          $bin = Get-ChildItem -Path 'cpp/build' -Recurse -Filter 'gaiacpp.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $bin) { throw "cmake build produced no gaiacpp.exe under cpp/build" }
+          "GAIA_GAIACPP_PATH=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Built gaiacpp: $bin"
+
       - name: Preflight — judge key, baselines, Lemonade
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ steps.claude_account.outputs.account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -1195,9 +1221,15 @@ jobs:
             # The baseline must have been captured on the model under test.
             # eval/ci_tiers.json maps each model to its directory and a unit test
             # checks the meta, so this only fires if the two drift at runtime.
-            $metaModel = (Get-Content -Raw (Join-Path $env:BASELINE_DIR 'meta.json') | ConvertFrom-Json).model
+            $meta = Get-Content -Raw (Join-Path $env:BASELINE_DIR 'meta.json') | ConvertFrom-Json
+            $metaModel = $meta.model
+            $metaHarness = if ($meta.harness) { $meta.harness } else { 'gaiapy' }
             if ($metaModel -ne $env:AGENT_MODEL) {
               Write-Host "::error::$env:BASELINE_DIR was captured on '$metaModel', but this run scores '$env:AGENT_MODEL'. Comparing them would report the model swap as regressions. Fix the baselines map in eval/ci_tiers.json."
+              exit 1
+            }
+            if ($metaHarness -ne $env:EVAL_HARNESS) {
+              Write-Host "::error::$env:BASELINE_DIR was captured on harness '$metaHarness', but this run scores '$env:EVAL_HARNESS'. Comparing them would mix harnesses. Fix harness_baselines in eval/ci_tiers.json."
               exit 1
             }
             $noScorecards = @(Get-ChildItem $env:BASELINE_DIR -Filter 'scorecard_*.json').Count -eq 0
@@ -1796,6 +1828,13 @@ jobs:
               if ($LASTEXITCODE -ne 0) {
                 Write-Host "::error::Could not pin $env:AGENT_MODEL in $catHome for $category (NOT PINNED lines above). Refusing to score whatever model the home would fall back to."
                 exit 1
+              }
+              if ($env:EVAL_HARNESS -and $env:EVAL_HARNESS -ne 'gaiapy') {
+                & $env:VENV_PY util/eval_gaia_home.py pin-harness --home $catHome --harness $env:EVAL_HARNESS
+                if ($LASTEXITCODE -ne 0) {
+                  Write-Host "::error::Could not pin harness $env:EVAL_HARNESS in $catHome for $category (NOT PINNED lines above). Refusing to score the default harness."
+                  exit 1
+                }
               }
               # A tier machine holding memory beside other categories: the store
               # is live for `memory` alone. Set before this category's backend

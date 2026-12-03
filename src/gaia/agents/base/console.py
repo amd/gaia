@@ -457,6 +457,9 @@ class OutputHandler(ABC):
     _succeeded_since_denial: bool = False
     """A tool call ran and succeeded after :attr:`_last_denial` was recorded."""
 
+    _denied_tools: Optional[List[str]] = None
+    """Tool names denied during this run, in the order first denied."""
+
     # === Core Progress/State Methods (Required) ===
 
     @abstractmethod
@@ -845,6 +848,9 @@ class OutputHandler(ABC):
         """Record and log a denial, then return False for the caller to return."""
         self._last_denial = Denial(tool_name, reason, timed_out, unattended)
         self._succeeded_since_denial = False
+        denied = self._lazy_attribute("_denied_tools", list)
+        if tool_name not in denied:
+            denied.append(tool_name)
         # gaia -p ends the turn on this refusal and prints it; stderr says it once.
         level = (
             logging.INFO
@@ -890,6 +896,10 @@ class OutputHandler(ABC):
     def recovered_from_denial(self) -> bool:
         """True when a tool call succeeded after the most recent denial."""
         return self._last_denial is not None and self._succeeded_since_denial
+
+    def denied_tools(self) -> List[str]:
+        """Tool names denied during this run, in the order first denied."""
+        return list(getattr(self, "_denied_tools", None) or ())
 
     def print_policy_alert(
         self,

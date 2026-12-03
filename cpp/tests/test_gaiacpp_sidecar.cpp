@@ -1754,8 +1754,8 @@ TEST_F(GaiacppSidecar, RunIdEqualToAChatsIdDoesNotTakeOverThatChat) {
     EXPECT_EQ(still->status, 200) << "the chat was dropped with the one-off turn: " << still->body;
 }
 
-// The Memory page works on gaiacpp's own store: list, search, add, edit, forget.
-TEST_F(GaiacppSidecar, TheMemoryRoutesListSearchAddEditAndForgetInGaiacppsOwnStore) {
+// The memory routes list, search, add, edit and forget in the store both agents share.
+TEST_F(GaiacppSidecar, TheMemoryRoutesListSearchAddEditAndForgetInTheSharedStore) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
     auto empty = send("GET", "/v1/gaia/memory", bearer());
@@ -1782,8 +1782,8 @@ TEST_F(GaiacppSidecar, TheMemoryRoutesListSearchAddEditAndForgetInGaiacppsOwnSto
     EXPECT_EQ(lj["available"], true);
     EXPECT_EQ(lj["total"], 2);
     EXPECT_EQ(lj["store"]["agent"], "gaiacpp");
-    EXPECT_NE(fs::path(lj["store"]["path"].get<std::string>()).filename().string().find("memory-cpp"),
-              std::string::npos);
+    EXPECT_EQ(fs::path(lj["store"]["path"].get<std::string>()).filename().string(), "memory.db")
+        << "the Python agent's store: one memory for both agents";
 
     auto found = send("GET", "/v1/gaia/memory?q=Odalys", bearer());
     ASSERT_TRUE(found);
@@ -3384,6 +3384,49 @@ TEST_F(GaiacppSidecar, DetachingADocumentDropsItsDirectReadsFromEarlierTurns) {
     const std::string request = bodies[sent];
     EXPECT_EQ(request.find("HP-2291"), std::string::npos) << "removed plan.txt must not reach the model";
     EXPECT_NE(request.find("No longer attached to this chat: plan.txt"), std::string::npos) << request;
+}
+
+TEST_F(GaiacppSidecar, SearchingAfterTheOnlyDocumentIsDetachedNeverSaysToIndexIt) {
+    const fs::path policy = root_ / "outside" / "policy.txt";
+    std::ofstream(policy) << "Refund contact code RF-5521.\n";
+
+    mock().pushResponse(toolReply("query_documents", {{"query", "contact code"}}));
+    mock().pushResponse(answerReply("RF-5521."));
+    mock().pushResponse(toolReply("query_documents", {{"query", "contact code"}}));
+    mock().pushResponse(answerReply("policy.txt isn't attached anymore; attach it again."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    json firstTurn;
+    {
+        Turn t(port_, queryBody("run-detach-1", "refund contact code?",
+                                {{"session_id", "chat-detach"},
+                                 {"turns", json::array()},
+                                 {"allowed_paths", json::array({work_.string(), policy.string()})},
+                                 {"documents", json::array({policy.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        firstTurn = events.back()["model_messages"];
+    }
+
+    const size_t sent = mock().receivedBodies().size();
+    {
+        Turn t(port_, queryBody("run-detach-2", "what was the refund contact code?",
+                                {{"session_id", "chat-detach"},
+                                 {"turns", json::array({firstTurn})},
+                                 {"allowed_paths", json::array({work_.string()})},
+                                 {"documents", json::array()}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto bodies = mock().receivedBodies();
+    ASSERT_GT(bodies.size(), sent + 1);
+    const std::string afterSearch = bodies.back();
+    EXPECT_EQ(afterSearch.find("Call index_document"), std::string::npos) << afterSearch;
+    EXPECT_NE(afterSearch.find("No documents are attached to this chat"), std::string::npos) << afterSearch;
+    EXPECT_NE(afterSearch.find("don't look for a copy on disk"), std::string::npos) << afterSearch;
+    EXPECT_NE(bodies[sent].find("The user removed these files from this chat: policy.txt"), std::string::npos)
+        << "the prompt names the removed file from the turn's first request";
 }
 
 TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {

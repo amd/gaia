@@ -1,14 +1,15 @@
 ---
 title: "Choose an AI provider"
-description: "Run GAIA locally or connect Fireworks AI and AMD LLM Gateway through Lemonade."
+description: "Run GAIA locally, connect Fireworks AI or the AMD LLM Gateway, or add any OpenAI-compatible provider, all through Lemonade."
 ---
 
 GAIA's terminal UI offers **Local**, **Fireworks AI**, and **AMD LLM Gateway**.
 Lemonade runs local models and routes cloud chat requests. The header names the
 active provider and marks remote inference; document and memory embeddings stay
 on your Lemonade server. With a cloud chat model selected, GAIA does not load a
-local chat model when it starts. [Local only](#keep-every-ai-request-off-the-cloud)
-turns the cloud choices off.
+local chat model when it starts. The Agent UI can also
+[add another provider](#add-another-provider) with an OpenAI-compatible API.
+[Local only](#keep-every-ai-request-off-the-cloud) turns the cloud choices off.
 
 ## Connect from the TUI
 
@@ -295,6 +296,31 @@ published, and an unpublished number is not a citable measurement. Fireworks cha
 still sends conversation history to Fireworks and incurs usage charges — see
 [`/cost`](/guides/tui#what-a-session-costs) for what a session has spent.
 
+## Add another provider
+
+The Agent UI can add any cloud service with an OpenAI-compatible API, such as
+Venice, OpenRouter or Together AI. Open **Settings → Agent & model**, choose
+**Add provider**, and enter:
+
+- **Name** — shown on the provider's tab, for example `Venice`.
+- **API address** — the API's base URL, which must start with `https://`, for
+  example `https://api.venice.ai/api/v1`.
+- **API key** — kept in your OS credential store, like a Fireworks key.
+- **Key header** (optional) — most APIs take `Authorization` with the prefix
+  `Bearer `; change these only if the provider's docs say so.
+
+GAIA registers the provider with Lemonade and connects with the key. It is kept
+only if the key lists the provider's chat models; otherwise nothing is saved and
+the error says what the provider answered. The provider then gets its own tab:
+pick a model there and chat runs on it. The tab names the address chat history
+is sent to, and **Remove provider** forgets the address and key (a chat on one of
+its models goes back to your previous model).
+
+GAIA hasn't tested providers you add, so some of their models may not call tools
+reliably, and their prices show as unknown. Only chat models are listed.
+Providers you add are saved in `~/.gaia/config.json` under `cloud_providers`
+(never the key), and GAIA registers them again on a Lemonade that lost them.
+
 ## Keep every AI request off the cloud
 
 To guarantee that no AI request reaches a cloud model, turn on **Local only**. In the Agent UI,
@@ -304,7 +330,7 @@ use **Settings → Privacy → Local only**. From the terminal:
 gaia config set network_policy local_ai_only
 ```
 
-GAIA then refuses Fireworks AI, the AMD LLM Gateway and Claude models, stops
+GAIA then refuses Fireworks AI, the AMD LLM Gateway, providers you added and Claude models, stops
 handing your saved keys to Lemonade, and says why when you try. `/provider` and
 the Agent UI won't connect a cloud provider or switch to a cloud model. Undo it
 with `gaia config set network_policy cloud_allowed`. Details and limits:
