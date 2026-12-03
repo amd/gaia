@@ -99,7 +99,9 @@ def run_step(job, tmp_path):
     summary = tmp_path / "summary.md"
     output = tmp_path / "output"
 
-    def run(name, content=None, open_pr="", linked="", fail_gh=False, exec_file=""):
+    def run(
+        name, content=None, open_pr="", linked="", fail_gh=False, exec_file="", cwd=ROOT
+    ):
         if content is not None:
             outcome.write_text(content, encoding="utf-8")
         env = {
@@ -111,6 +113,7 @@ def run_step(job, tmp_path):
             "ISSUE_NUMBER": "42",
             "REPO": "amd/gaia",
             "OUTCOME_FILE": str(outcome),
+            "HANDOVER_DIR": str(tmp_path / "handover"),
             "EXEC_FILE": exec_file,
             "GITHUB_STEP_SUMMARY": str(summary),
             "GITHUB_OUTPUT": str(output),
@@ -118,7 +121,7 @@ def run_step(job, tmp_path):
         result = subprocess.run(
             ["bash", "-e", "-c", step(job, name)["run"]],
             env=env,
-            cwd=ROOT,
+            cwd=cwd,
             capture_output=True,
             text=True,
             timeout=30,
@@ -764,3 +767,67 @@ def test_publish_rerun_never_reopens_a_closed_fix(run_publish, tmp_path):
     assert result.returncode == 1
     assert "#88" in result.stdout and "not reopened" in result.stdout
     assert "pr create" not in calls
+
+
+# --- Claude commits a fix but forgets the outcome file ---------------------------
+
+
+@pytest.fixture
+def fix_repo(tmp_path):
+    """A scratch repo; ``branch=True`` adds a committed autofix/issue-42 branch."""
+
+    def make(branch=True, title=True):
+        repo = tmp_path / "scratch"
+        repo.mkdir()
+        run = lambda *a: subprocess.run(  # noqa: E731
+            ["git", *a], cwd=repo, check=True, capture_output=True
+        )
+        run("init", "-q", "-b", "main")
+        run(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@x",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        )
+        if branch:
+            run("branch", "autofix/issue-42")
+        if title:
+            (tmp_path / "handover").mkdir()
+            (tmp_path / "handover" / "pr-title.txt").write_text(
+                "fix(x): y\n", encoding="utf-8"
+            )
+        return repo
+
+    return make
+
+
+@needs_bash
+def test_a_committed_fix_without_an_outcome_file_is_outcome_a(run_step, fix_repo):
+    result, summary, outputs = run_step("Check the auto-fix outcome", cwd=fix_repo())
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "outcome=A" in outputs
+    assert "no outcome file" in summary
+
+
+@needs_bash
+@pytest.mark.parametrize("branch, title", [(False, True), (True, False)])
+def test_half_a_handover_is_not_taken_as_a_fix(run_step, fix_repo, branch, title):
+    repo = fix_repo(branch=branch, title=title)
+    result, _, outputs = run_step("Check the auto-fix outcome", cwd=repo)
+    assert result.returncode == 1
+    assert "without an outcome" in result.stdout
+    assert "outcome=A" not in outputs
+
+
+@needs_bash
+def test_a_stated_outcome_beats_a_leftover_branch(run_step, fix_repo):
+    result, _, outputs = run_step(
+        "Check the auto-fix outcome", "Outcome: C\nDuplicate.\n", cwd=fix_repo()
+    )
+    assert result.returncode == 0
+    assert "outcome=C" in outputs
