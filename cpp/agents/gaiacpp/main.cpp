@@ -732,6 +732,8 @@ Settings buildSettings(const Cli& cli) {
                                  " and keeps its key in GAIA's credential store, which gaiacpp can't read. "
                                  "Export LEMONADE_API_KEY with that key, or pass --base-url for another server.");
     }
+    // Without a model, --mcp reports a missing key only from a tool that needs one.
+    if (reachesModel) (void)gaia::resolveApiKey(s.cfg);
     gaia::noteKeySource(s.server, s.cfg, gaiaKey);
     return s;
 }
