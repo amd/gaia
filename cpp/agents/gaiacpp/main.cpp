@@ -860,7 +860,11 @@ int runMcp(const Cli& cli) {
         }
         return skip ? gaia::ToolConfirmResult::ALLOW_ONCE : gaia::ToolConfirmResult::UNATTENDED;
     });
-    agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
+    // The client starts gaiacpp from a fixed config, so "run it again with a flag" is no remedy here.
+    agent.setUnattendedRemedy(
+        "Use the MCP client's own tools for this instead. If gaiacpp was added to the client's MCP config "
+        "by hand, the user can add --dangerously-skip-permissions to its args (Claude Code: .mcp.json or "
+        "~/.claude.json; Claude Desktop: claude_desktop_config.json) and restart the client.");
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
     server.run();

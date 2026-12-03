@@ -332,6 +332,36 @@ TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
         << replies[3].dump();
 }
 
+TEST_F(GaiacppCli, AnMcpRefusalNamesARemedyTheClientsUserCanTake) {
+    const fs::path script = dir_ / "mcp.jsonl";
+    std::ofstream(script) << json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/call"},
+                                  {"params", {{"name", "file_write"},
+                                              {"arguments", {{"path", "out.txt"}, {"content", "hi"}}}}}}
+                                 .dump()
+                          << "\n";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " --mcp --base-url http://127.0.0.1:9/api/v1 --no-memory --no-skills --no-web "
+                                  "--no-documents --no-vision < \"" +
+                            script.string() + "\"";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    json reply;
+    std::istringstream lines(r.stdout_output);
+    for (std::string line; std::getline(lines, line);) {
+        const json j = json::parse(line, nullptr, false);
+        if (j.is_object() && j.contains("id")) reply = j;
+    }
+    ASSERT_TRUE(reply.is_object()) << r.stdout_output;
+    const std::string text = reply["result"]["content"][0]["text"].get<std::string>();
+    EXPECT_NE(text.find("nobody could give it"), std::string::npos) << text;
+    EXPECT_EQ(text.find("Run gaiacpp again"), std::string::npos) << text;
+    EXPECT_NE(text.find("MCP client's own tools"), std::string::npos) << text;
+    EXPECT_NE(text.find("to its args"), std::string::npos) << text;
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "out.txt"));
+}
+
 TEST_F(GaiacppCli, ATurnThatRanOutOfStepsWithAnAnswerIsIncompleteAndExitsOne) {
     bench::MockLlmServer mock;
     pushReads(mock, dir_ / "work", 3);
