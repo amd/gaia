@@ -421,6 +421,7 @@ protected:
         o.workspaceRoots = {work_.string()};
         o.memory = s.memory;
         o.memoryPath = (work_ / "memory.db").string();
+        o.automationsPath = (work_ / "automations" / "automations.json").string();
         if (s.shell) o.shell = BashTools::newSession(work_.string());
         agent_ = std::make_unique<GaiaAgent>(c, o);
         agent_->setConfig(c);  // the constructor lets GAIA_* variables override
@@ -791,6 +792,32 @@ TEST_F(GaiacppStdio, AnUnparseableJsonLineIsAnErrorNotAPrompt) {
 }
 
 // ---- approvals ----
+
+// #9784: a reminder Discord can't deliver says so on its card, before approval.
+TEST_F(GaiacppStdio, AnAutomationNothingCanDeliverSaysSoBeforeApproval) {
+    const json call = {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}};
+    mock_.pushResponse(toolCall("create_automation", call));
+    mock_.pushResponse(answer("Set."));
+    mock_.pushResponse(toolCall("create_automation", call));
+    mock_.pushResponse(answer("Set again."));
+    start();
+    ask("remind me in 2 minutes to stretch");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    const std::string warning = "reach you only through Discord, which isn't connected";
+    EXPECT_NE(prompt.value("summary", "").find(warning), std::string::npos) << prompt.dump();
+    decide("allow", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    fs::create_directories(work_ / "discord");
+    std::ofstream(work_ / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    ask("and again");
+    const json paired = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(paired.is_object());
+    EXPECT_EQ(paired.value("summary", "").find(warning), std::string::npos) << paired.dump();
+    decide("allow", paired["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+}
 
 TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
     const fs::path out = work_ / "out.txt";
