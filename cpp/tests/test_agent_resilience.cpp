@@ -2095,6 +2095,7 @@ TEST(AgentReasoningBudget, AThinkPastTheBudgetIsStoppedAndTheModelAskedToAct) {
     const std::string nudge = lastUserText(mock.receivedBodies()[1]);
     EXPECT_NE(nudge.find("Your reasoning ran past 1000 tokens"), std::string::npos) << nudge;
     EXPECT_NE(nudge.find("one tool call"), std::string::npos) << nudge;
+    EXPECT_LT(nudge.size(), 250u) << "the ask rides along with every later step: " << nudge;
 }
 
 TEST(AgentReasoningBudget, AThinkUnderTheBudgetOrNoBudgetIsLeftAlone) {
@@ -2156,6 +2157,36 @@ TEST(AgentReasoningBudget, ElevenStopsInARowEndTheTurnNamingTheBudget) {
         << "a budget under the 8192 floor is never raised: " << result;
     EXPECT_NE(result.find("--reasoning-budget"), std::string::npos) << result;
     EXPECT_EQ(mock.requestCount(), 11) << "asked again ten times, then stopped";
+}
+
+// A model that does one small thing between runaway thinks is stopped too: 25 a turn, whatever
+// steps are left (with --max-steps 0 and no time limit nothing else would end it).
+TEST(AgentReasoningBudget, ATurnEndsAfterTwentyFiveStopsEvenWithToolsBetween) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 40; ++i) {
+        // A different call each time, so no loop is seen.
+        const std::string args = json({{"a", i}}).dump();
+        mock.pushSseStream(reasoningThen(20 * 1024, "LEAKED"));
+        mock.pushSseStream("data: " +
+                           delta({{"tool_calls", json::array({{{"index", 0}, {"id", "c" + std::to_string(i)}, {"type", "function"},
+                                                              {"function", {{"name", "add"}, {"arguments", args}}}}})}},
+                                 "tool_calls").dump() +
+                           "\n\ndata: [DONE]\n\n");
+    }
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.maxSteps = 1000;
+    cfg.reasoningBudget = 1000;
+    cfg.stepBudgetNotices = false;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+    const std::string result = r["result"];
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(result.find("26 times this turn"), std::string::npos) << result;
+    EXPECT_EQ(mock.requestCount(), 51) << "26 stops, 25 tool calls between them";
 }
 
 // From the second runaway think in a row the budget drops to a quarter, at least 4096 tokens.
@@ -2251,7 +2282,7 @@ TEST(AgentReasoningBudget, AStoppedThinkIsHandedOnAndOnlyTheLatestIsKept) {
     EXPECT_NE(first[0].find("FIRST_DRAFT"), std::string::npos) << "the latest part of the think, with the draft";
     EXPECT_LE(first[0].size(), 16100u) << "its last part only";
     EXPECT_NE(lastUserText(bodies[1]).find("its last part is above"), std::string::npos) << lastUserText(bodies[1]);
-    EXPECT_NE(lastUserText(bodies[1]).find("write it now"), std::string::npos);
+    EXPECT_NE(lastUserText(bodies[1]).find("a file you were drafting can be written unfinished"), std::string::npos);
     const auto second = handedOnNotes(bodies[2]);
     ASSERT_EQ(second.size(), 1u) << "the earlier note and its ask are replaced, not piled up";
     EXPECT_NE(second[0].find("SECOND_DRAFT"), std::string::npos);

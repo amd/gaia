@@ -2487,6 +2487,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     ToolCallWindow warnedLoop;  // the calls of the loop last warned about
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     int cutOffsInARow = 0;  // replies that thought to a limit with no answer, since the last tool that worked
+    int cutOffsThisTurn = 0;  // the same, in all: one tool call between them doesn't reset it
     // A stopped think handed on to the next ask (unattended only): where it sits and what it says.
     // Once acted on, replaced by a stopped think after it, or the turn closes, it is retired to a
     // line, so its 2-16 KB don't ride along with every later step. Found by its index, which nothing
@@ -2953,11 +2954,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // every tool call working ended after two such replies, with time to spare.
             const bool thoughtToALimit = capped || atLimit;
             cutOffsInARow = thoughtToALimit ? cutOffsInARow + 1 : 0;
+            cutOffsThisTurn += thoughtToALimit ? 1 : 0;
             // Unattended, the run keeps going while steps remain, up to ten in a row (each costs at most
             // the budget); with someone watching, one ask, as before. In Terminal-Bench 2.1, 6 of 10
             // tasks ended after 2-3 cut-offs with most of their time left.
+            // A turn that keeps thinking to a limit between single tool calls ends too: without a step
+            // or time limit nothing else would stop it.
             const int asks = cfg.headless ? 10 : 1;
-            if (thoughtToALimit ? cutOffsInARow > asks : emptyNudged) {
+            constexpr int kCutOffsPerTurn = 25;
+            if (thoughtToALimit ? cutOffsInARow > asks || cutOffsThisTurn > kCutOffsPerTurn : emptyNudged) {
                 endedBy = capped ? "budget" : atLimit ? "limit" : "empty";  // what ended the turn, for its message
                 stopReason = "empty";
                 break;
@@ -2965,8 +2970,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             emptyNudged = true;
             const std::string again =
                 cutOffsInARow >= 2 ? " This is " + std::to_string(cutOffsInARow) +
-                                         " times in a row: reply with exactly one tool call that moves the task on "
-                                         "(write the file you have been drafting, even unfinished, or run it), with "
+                                         " times in a row: write the file you have been drafting, or run it, with "
                                          "almost no reasoning."
                                    : "";
             if (capped) {
@@ -2989,12 +2993,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 Message retry;
                 retry.role = MessageRole::USER;
                 retry.content = "[Your reasoning ran past " + std::to_string(lastBudget) +
-                                " tokens without a tool call or an answer, so it was stopped" +
-                                (handedOn ? std::string("; its last part is above.] Don't start it over: act on it. ")
-                                          : std::string(".] ")) +
-                                "Take the next step now with one tool call. If you were drafting a file, write it "
-                                "now, even unfinished (a minimal first version is fine; improve it in later "
-                                "steps). Don't work out the whole solution in your head. Keep any reasoning short." +
+                                " tokens with no tool call or answer and was stopped" +
+                                (handedOn ? std::string("; its last part is above: act on it.] ") : std::string(".] ")) +
+                                "Take the next step now with one tool call; a file you were drafting can be written "
+                                "unfinished and improved later. Keep reasoning short." +
                                 again;
                 messages.push_back(retry);
                 continue;
@@ -3286,7 +3288,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                               ? (endedBy == "budget"
                                      ? "Task stopped: the model's reasoning ran past its budget of " +
                                            std::to_string(lastBudget) + " tokens with no tool call or answer, " +
-                                           std::to_string(cutOffsInARow) + " times in a row. Raise "
+                                           (cutOffsInARow > 10 ? std::to_string(cutOffsInARow) + " times in a row"
+                                                               : std::to_string(cutOffsThisTurn) + " times this turn") +
+                                           ". Raise "
                                            "--reasoning-budget (0 turns it off), lower --effort, or pick a model "
                                            "that reasons less."
                                  : endedBy == "limit"
