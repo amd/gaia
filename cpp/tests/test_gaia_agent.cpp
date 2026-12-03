@@ -5046,7 +5046,8 @@ fs::path freshRepo(const std::string& name) {
     std::ofstream(repo / "bin" / "pytest") << "#!/bin/sh\necho '1 passed in 0.01s'\n";
     fs::permissions(repo / "bin" / "pytest", fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read);
     const std::string q = "'" + repo.u8string() + "'";
-    EXPECT_EQ(ProcessRunner::run("git -C " + q + " init -q -b base && git -C " + q +
+    // `init -b` needs git 2.28; naming the unborn branch works on older ones too.
+    EXPECT_EQ(ProcessRunner::run("git -C " + q + " init -q && git -C " + q + " symbolic-ref HEAD refs/heads/base && git -C " + q +
                                      " -c user.email=t@t -c user.name=t add -A && git -C " + q +
                                      " -c user.email=t@t -c user.name=t commit -q -m base",
                                  30000)
