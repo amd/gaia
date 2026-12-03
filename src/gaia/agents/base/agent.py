@@ -3843,6 +3843,8 @@ class Agent(metaclass=_AgentMeta):
     no_one_to_ask: bool = False
     # How many replies this turn were cut off that way.
     _thinking_cut_offs: int = 0
+    # Whether this turn's first model call has been made; outside a turn, it has.
+    _first_reply_done: bool = True
 
     # Skills: lazily built manager + the skills loaded into this agent.
     # Instance-level once set, so one agent's skills never leak into a sibling.
@@ -4607,7 +4609,10 @@ Do NOT wrap conversational replies in JSON.
             return False
         from gaia.llm.lemonade_client import find_model_requirement
 
-        mr = find_model_requirement(getattr(self.chat, "effective_model", None))
+        model = getattr(self.chat, "effective_model", None)
+        if not isinstance(model, str):
+            return False
+        mr = find_model_requirement(model)
         return bool(mr and mr.thinking is False and mr.think_first_reply)
 
     def _output_token_cap(self) -> int:
