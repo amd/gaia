@@ -314,6 +314,10 @@ TEST(DocumentIndexTest, ToolsIndexFolderQueryAndRespectPathCheck) {
 
     json none = reg.executeTool("query_documents", json{{"query", "remote work"}});
     EXPECT_EQ(none["status"], "error");
+    EXPECT_EQ(none["error"], "No documents are attached to this chat.") << "the step row shows this";
+    const std::string note = none["note"].get<std::string>();
+    EXPECT_EQ(note.find("Call index_document"), std::string::npos) << "a removed document must not be re-indexed";
+    EXPECT_NE(note.find("isn't attached"), std::string::npos) << note;
 
     json refused = reg.executeTool("index_document", json{{"path", "/etc"}});
     EXPECT_EQ(refused["status"], "error");

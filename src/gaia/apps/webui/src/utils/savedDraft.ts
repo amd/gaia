@@ -20,12 +20,14 @@ export function readSavedDraft(key: string): string {
     }
 }
 
-export function writeSavedDraft(key: string, value: string): void {
+export function writeSavedDraft(key: string, value: string): boolean {
     try {
         if (value) localStorage.setItem(PREFIX + key, value);
         else localStorage.removeItem(PREFIX + key);
+        return true;
     } catch (err) {
         log.ui.warn(`Couldn't save the draft for ${key}`, err);
+        return false;
     }
 }
 

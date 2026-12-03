@@ -78,13 +78,21 @@ double selfPeakRssMb() {
     PROCESS_MEMORY_COUNTERS pmc{};
     if (!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) return -1;
     return static_cast<double>(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
+#elif defined(__linux__)
+    // VmHWM, not ru_maxrss: Linux keeps ru_maxrss across exec, so it holds the launcher's peak.
+    std::ifstream status("/proc/self/status");
+    std::string line;
+    while (std::getline(status, line)) {
+        if (line.rfind("VmHWM:", 0) == 0) return std::strtod(line.c_str() + 6, nullptr) / 1024.0;
+    }
+    return -1;
 #else
     struct rusage ru {};
     if (getrusage(RUSAGE_SELF, &ru) != 0) return -1;
 #ifdef __APPLE__
     return static_cast<double>(ru.ru_maxrss) / (1024.0 * 1024.0);  // bytes on macOS
 #else
-    return static_cast<double>(ru.ru_maxrss) / 1024.0;  // kilobytes on Linux
+    return static_cast<double>(ru.ru_maxrss) / 1024.0;  // kilobytes elsewhere
 #endif
 #endif
 }
@@ -108,6 +116,7 @@ struct Cli {
     std::string visionModel;
     std::string transcribeModel;
     std::string imageModel;
+    std::string effort;
     std::string configFile;
     std::string host = "127.0.0.1";
     std::string serveKeyEnv;
@@ -124,6 +133,7 @@ struct Cli {
     bool skipPermissions = false;
     bool yes = false;
     bool noWeb = false;
+    bool bareWeb = false;  // --bare: no web_search/web_fetch, shell fetches still allowed
     bool noSkills = false;
     bool noMemory = false;
     bool noDocuments = false;
@@ -180,6 +190,10 @@ void printUsage() {
         "  --no-final-check          With -p, take the first answer as given: don't send it\n"
         "                            back once to be checked against the task (env\n"
         "                            GAIA_FINAL_CHECK=0)\n"
+        "  --effort LEVEL            Reasoning effort sent with every agent request as\n"
+        "                            reasoning_effort: low, medium, high, or another\n"
+        "                            word the endpoint takes (env GAIA_REASONING_EFFORT;\n"
+        "                            default: not sent, the server decides)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
@@ -188,7 +202,7 @@ void printUsage() {
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
         "  --cwd DIR                 Work in DIR\n"
-        "  --max-steps N             Step budget (default 1000)\n"
+        "  --max-steps N             Step budget (default 1000; 0 = no limit)\n"
         "  --max-helpers N           Read-only helpers delegate_task runs at once. Default:\n"
         "                            what the model serves (its slot count up to 4 locally,\n"
         "                            8 on a cloud model). 0 turns the tool off\n"
@@ -219,6 +233,16 @@ void printUsage() {
         "                            Run gated tools (shell, writes, web) without asking.\n"
         "                            Without it, headless runs deny them. A shell command\n"
         "                            GAIA can't check still needs --full-access.\n"
+        "  --yolo                    --full-access and --dangerously-skip-permissions:\n"
+        "                            nothing asks and nothing is confined (with --stdio:\n"
+        "                            nothing asks; the tools stay in the folder). Only in a\n"
+        "                            sandbox you can throw away. Settings file \"yolo\": true\n"
+        "                            does the same for -p runs\n"
+        "  --bare                    No web tools, --no-vision, --no-memory, --no-documents,\n"
+        "                            --no-skills: only the model, files and the shell, as an\n"
+        "                            unattended benchmark run wants. Shell commands keep the\n"
+        "                            network; add --no-web to refuse it. Settings file\n"
+        "                            \"bare\": true does the same for -p runs\n"
         "Serve:\n"
         "  --host H                  Bind address (default 127.0.0.1)\n"
         "  --port N                  Port (default 8200; 0 = any free port)\n"
@@ -234,7 +258,8 @@ void printUsage() {
         "Other:\n"
         "  --debug, -v/--version, -h/--help\n\n"
         "Environment: GAIA_BASE_URL, GAIA_MODEL_ID, GAIA_API_KEY, LEMONADE_BASE_URL,\n"
-        "LEMONADE_API_KEY, FIREWORKS_API_KEY (with --provider fireworks).\n";
+        "LEMONADE_API_KEY, FIREWORKS_API_KEY (with --provider fireworks),\n"
+        "GAIA_REASONING_EFFORT.\n";
 }
 
 [[noreturn]] void usageError(const std::string& msg) {
@@ -257,6 +282,14 @@ int toPositiveInt(const std::string& flag, const std::string& v) {
     const int n = toInt(flag, v);
     if (n <= 0) usageError(flag + " needs a whole number above 0, got '" + v + "'");
     return n;
+}
+
+// A step limit: a whole number, 0 meaning no limit (kept as the largest int, so the loop's
+// arithmetic stays as it is).
+int toStepLimit(const std::string& flag, const std::string& v) {
+    const int n = toInt(flag, v);
+    if (n < 0) usageError(flag + " needs a whole number, 0 for no limit, got '" + v + "'");
+    return n == 0 ? (std::numeric_limits<int>::max)() : n;
 }
 
 int toHelperCount(const std::string& flag, const std::string& v) {
@@ -295,6 +328,19 @@ double toTemperature(const std::string& flag, const std::string& v) {
     return t;
 }
 
+std::string trimmed(const std::string& s) {
+    const size_t first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
+}
+
+std::string toEffort(const std::string& flag, const std::string& v) {
+    if (v.empty() || !gaia::validReasoningEffort(v)) {
+        usageError(flag + " needs one word such as low, medium or high, got '" + v + "'");
+    }
+    return v;
+}
+
 // True when a token looks like a CLI option (`-x`, `--flag`, `--flag=value`, or `--`), so `-p`
 // leaves it to the flag parser instead of consuming it as a prompt.
 bool looksLikeOption(const std::string& s) {
@@ -309,6 +355,22 @@ bool looksLikeOption(const std::string& s) {
         return true;
     }
     return false;
+}
+
+// --yolo: every approval answered and the folder confinement lifted.
+void applyYolo(Cli& cli) {
+    cli.fullAccess = true;
+    cli.skipPermissions = true;
+}
+
+// --bare: none of the features that reach past the model, the files and the shell. The shell
+// keeps the network (that is --no-web's job), so a task that downloads still can.
+void applyBare(Cli& cli) {
+    cli.bareWeb = true;
+    cli.noVision = true;
+    cli.noMemory = true;
+    cli.noDocuments = true;
+    cli.noSkills = true;
 }
 
 Cli parseArgs(int argc, char** argv) {
@@ -375,7 +437,8 @@ Cli parseArgs(int argc, char** argv) {
             cli.reasoningBudget = toInt(a, v);
             if (cli.reasoningBudget < 0) usageError(a + " needs a whole number, 0 for no budget, got '" + v + "'");
         }
-        else if (a == "--max-steps") cli.maxSteps = toPositiveInt(a, need(i, a));
+        else if (a == "--effort" || a == "--reasoning-effort") cli.effort = toEffort(a, need(i, a));
+        else if (a == "--max-steps") cli.maxSteps = toStepLimit(a, need(i, a));
         else if (a == "--max-helpers") cli.maxHelpers = toHelperCount(a, need(i, a));
         else if (a == "--cwd") cli.cwd = need(i, a);
         else if (a == "--mcp-config") cli.mcpConfig = need(i, a);
@@ -393,6 +456,8 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
         else if (a == "--full-access") cli.fullAccess = true;
         else if (a == "--dangerously-skip-permissions") cli.skipPermissions = true;
+        else if (a == "--yolo") applyYolo(cli);
+        else if (a == "--bare") applyBare(cli);
         else if (a == "--yes" || a == "-y") cli.yes = true;
         else if (a == "--host") cli.host = need(i, a);
         else if (a == "--port") {
@@ -457,16 +522,21 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     };
     for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "featureTier", "responseMode",
                             "nativeToolCalls", "embeddingModel", "transcribeModel", "audioBaseUrl",
-                            "imageModel", "mcpConfig", "provider"}) {
+                            "imageModel", "mcpConfig", "provider", "reasoningEffort"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
     }
-    for (const char* key : {"contextSize", "maxTokens", "maxSteps"}) {
+    for (const char* key : {"contextSize", "maxTokens"}) {
         if (!j.contains(key)) continue;
         const gaia::json& v = j[key];
         const bool ok = v.is_number_integer() && v >= 1 && v <= (std::numeric_limits<int>::max)();
         if (!ok) fail(key, "a whole number above 0");
     }
-    for (const char* key : {"debug", "showPrompts", "streaming", "silentMode", "structuredEvents"}) {
+    if (j.contains("maxSteps")) {
+        const gaia::json& v = j["maxSteps"];
+        const bool ok = v.is_number_integer() && v >= 0 && v <= (std::numeric_limits<int>::max)();
+        if (!ok) fail("maxSteps", "a whole number, 0 for no limit");
+    }
+    for (const char* key : {"debug", "showPrompts", "streaming", "silentMode", "structuredEvents", "yolo", "bare"}) {
         if (j.contains(key) && !j[key].is_boolean()) fail(key, "true or false");
     }
     if (j.contains("reasoningBudget") &&
@@ -484,9 +554,38 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
         !(j["maxHelpers"].is_number_integer() && j["maxHelpers"] >= 0 && j["maxHelpers"] <= 64)) {
         fail("maxHelpers", "a whole number from 0 to 64");
     }
+    if (j.contains("reasoningEffort") && j["reasoningEffort"].is_string() &&
+        !gaia::validReasoningEffort(j["reasoningEffort"].get<std::string>())) {
+        fail("reasoningEffort", "one word such as low, medium or high");
+    }
     if (j.contains("temperature") &&
         !(j["temperature"].is_number() && validTemperature(j["temperature"].get<double>()))) {
         fail("temperature", "a number from 0 to 2");
+    }
+}
+
+// "yolo": true and "bare": true in the settings file switch on what the flags do (false
+// leaves the flags as given), for a headless -p run only: a default settings file is read by
+// every mode, and approvals must not quietly vanish from the terminal UI, serve or the
+// interactive session. A file that can't be read or parsed is left to buildSettings.
+void applySettingsFileSwitches(Cli& cli) {
+    const fs::path file = cli.configFile.empty() ? defaultConfigPath() : fs::path(cli.configFile);
+    std::error_code ec;
+    if (file.empty() || !fs::is_regular_file(file, ec)) return;
+    std::ifstream in(file);
+    const gaia::json j = gaia::json::parse(in, nullptr, false);
+    if (!j.is_object()) return;
+    for (const char* key : {"yolo", "bare"}) {
+        const auto it = j.find(key);
+        if (it == j.end() || !it->is_boolean() || !it->get<bool>()) continue;
+        if (cli.mode != Cli::Mode::Print) {
+            std::cerr << "gaiacpp: \"" << key << "\": true in " << file.string()
+                      << " applies to headless -p runs only; ignored here. Pass --" << key
+                      << " to use it.\n";
+            continue;
+        }
+        if (std::string(key) == "yolo") applyYolo(cli);
+        else applyBare(cli);
     }
 }
 
@@ -571,7 +670,12 @@ Settings buildSettings(const Cli& cli) {
                                      {"GAIA_CONTEXT_SIZE", "contextSize"},
                                      {"GAIA_MAX_TOKENS", "maxTokens"}}) {
         const std::string v = gaia::getEnvVar(var);
-        if (!v.empty()) merged[field] = toPositiveInt(var, v);
+        if (v.empty()) continue;
+        merged[field] = std::string(field) == "maxSteps" ? toStepLimit(var, v) : toPositiveInt(var, v);
+    }
+
+    if (const std::string v = trimmed(gaia::getEnvVar("GAIA_REASONING_EFFORT")); !v.empty()) {
+        merged["reasoningEffort"] = toEffort("GAIA_REASONING_EFFORT", v);
     }
 
     if (const std::string v = gaia::getEnvVar("GAIA_FINAL_CHECK"); !v.empty()) {
@@ -610,6 +714,7 @@ Settings buildSettings(const Cli& cli) {
     if (cli.timeLimit >= 0) merged["timeLimitSec"] = cli.timeLimit;
     if (cli.noFinalCheck) merged["finalCheck"] = false;
     if (cli.maxSteps > 0) merged["maxSteps"] = cli.maxSteps;
+    if (!cli.effort.empty()) merged["reasoningEffort"] = cli.effort;
     if (cli.temperature) merged["temperature"] = *cli.temperature;
     if (cli.temperature) userTemperature = true;
     merged["cardSampling"] = !userTemperature;
@@ -654,6 +759,8 @@ Settings buildSettings(const Cli& cli) {
             merged.erase(key);
         }
     }
+    // "maxSteps": 0 in the settings file is no limit, as --max-steps 0 is.
+    if (merged.value("maxSteps", 1) == 0) merged["maxSteps"] = (std::numeric_limits<int>::max)();
     try {
         s.cfg = gaia::AgentConfig::fromJson(merged);
     } catch (const gaia::json::exception& e) {
@@ -737,7 +844,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.audioBaseUrl = settings.audioBaseUrl;
     o.imageModel = settings.imageModel;
     o.visionModel = cli.visionModel;
-    o.webTools = !cli.noWeb;
+    o.webTools = !cli.noWeb && !cli.bareWeb;
     o.webOff = cli.noWeb;
     o.skills = !cli.noSkills;
     o.memory = !cli.noMemory;
@@ -993,6 +1100,12 @@ int runPrint(const Cli& cli) {
                       {"cached_tokens", usage.value("cached_tokens", 0)},
                       {"output_tokens", usage.value("completion_tokens", 0)},
                       {"peak_context_tokens", usage.value("peak_context_tokens", 0)}};
+    // The limit the turn ran under (null: none), and whether it is what ended the turn.
+    if (result.contains("steps_limit") && result["steps_limit"].is_number_integer()) {
+        const int stepsLimit = result["steps_limit"].get<int>();
+        out["max_steps"] = stepsLimit == (std::numeric_limits<int>::max)() ? gaia::json(nullptr) : gaia::json(stepsLimit);
+        out["step_limit_reached"] = status != "success" && result.value("steps_taken", 0) >= stepsLimit;
+    }
     if (result.contains("usage")) out["usage"] = usage;
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
     // Why a run ended short of an answer (time, step_limit, loop, empty, error), when it did.
@@ -1254,7 +1367,7 @@ int main(int argc, char** argv) {
     try {
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
-        const Cli cli = parseArgs(argc, argv);
+        Cli cli = parseArgs(argc, argv);
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
         if (cli.mode == Cli::Mode::Interactive &&
             (!gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN_FILE").empty() || !gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN").empty())) {
@@ -1285,6 +1398,7 @@ int main(int argc, char** argv) {
             fs::current_path(cli.cwd, ec);
             if (ec) usageError("--cwd " + cli.cwd + ": " + ec.message());
         }
+        applySettingsFileSwitches(cli);
         std::signal(SIGINT, onSignal);
         std::signal(SIGTERM, onSignal);
 #ifndef _WIN32

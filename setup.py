@@ -24,9 +24,30 @@ AGENT_WHEEL_PACKAGES = [
 setup(
     name="amd-gaia",
     version=gaia_version,
-    description="GAIA is a lightweight agent framework designed for the edge and AI PCs.",
+    description=(
+        "AMD GAIA: open-source agent framework and SDK for building, running "
+        "and embedding local AI agents."
+    ),
     author="AMD",
     url="https://github.com/amd/gaia",
+    project_urls={
+        "Homepage": "https://amd-gaia.ai",
+        "Documentation": "https://amd-gaia.ai/docs",
+        "Release notes": "https://amd-gaia.ai/docs/releases",
+        "Issues": "https://github.com/amd/gaia/issues",
+    },
+    keywords=[
+        "ai-agents",
+        "local-ai",
+        "agent-framework",
+        "agent-harness",
+        "agent-sdk",
+        "local-llm",
+        "mcp",
+        "rag",
+        "amd",
+        "ryzen-ai",
+    ],
     license="MIT",
     license_files=["LICENSE.md", "THIRD_PARTY_NOTICES.md", "licenses/*"],
     package_dir={"": "src"},
@@ -93,6 +114,7 @@ setup(
     ],
     package_data={
         "gaia": ["harness_modes.json"],
+        "gaia.ui": ["release_highlights.json"],
         "gaia.eval.memory": ["scenarios/*.yaml"],
         "gaia.eval.bench": ["swebench_verified_ids.json"],
         # Browser-mode Agent UI bundle. Recursive globs in package_data are

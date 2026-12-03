@@ -42,6 +42,5 @@
       "I couldn't confirm all of this",
       "todo_old.txt"
     ]
-  },
-  "xfail": "amd/gaia#7326, no fix yet"
+  }
 }

@@ -80,7 +80,7 @@ import { useChatDraft } from '../hooks/useSavedDraft';
 import { followSlideEvent, settleSlideDraft, SLIDE_PREVIEW_ENABLED } from '../stores/slideDraftStore';
 import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn } from '../stores/artifactStore';
 import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
-import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
+import { chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
 
@@ -152,6 +152,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const hasOpenPrompt = useNotificationStore((s) => selectSessionPermissionPrompt(sessionId)(s) !== null);
 
     const session = sessions.find((s) => s.id === sessionId);
+    const sessionKnown = session !== undefined;
     const [input, setInput] = useChatDraft(sessionId, session?.private);
     const inputNowRef = useRef(input);
     inputNowRef.current = input;
@@ -214,7 +215,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
         (fn: (items: QueuedMessage[]) => QueuedMessage[]) => useChatStore.getState().updateQueue(sessionId, fn),
         [sessionId],
     );
-    const userStoppedRef = useRef(false);
+    const stoppedHereRef = useRef<string | null>(null);
+    const queueReturningToDraft = useChatStore((s) => s.queuesReturningToDraft.includes(sessionId));
     /** The running reply said up front that it can't take a message mid-turn. */
     const [followupsUnavailable, setFollowupsUnavailable] = useState(false);
     /** This view saw its chat's last turn end, so the queue need not wait for a poll to say so. */
@@ -375,8 +377,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // Focus input
     useEffect(() => { inputRef.current?.focus(); }, [sessionId]);
 
-    useEffect(() => { userStoppedRef.current = false; }, [sessionId]);
-
     const { contextUsage, refreshContext, showContextUsage } = useContextUsage(sessionId, isStale);
     const { comparison, comparing, comparingRef, handleRetryWith, handleKeepAnswer, handleCloseComparison, closeForNewTurn } =
         useAnswerComparison({ sessionId, isStreaming, isStale, setMessages, refreshContext });
@@ -481,7 +481,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const handleStop = useCallback(() => {
         if (stopRequestedRef.current) return;
         stopRequestedRef.current = true;
-        userStoppedRef.current = true;
+        stoppedHereRef.current = sessionId;
+        if (!useChatStore.getState().setQueueReturningToDraft(sessionId, true)) {
+            setActionError(t('queue.stopNotSaved'));
+        }
         setStopping(true);
         useNotificationStore.getState().dismissSessionPrompts(sessionId);
         useChatStore.getState().closeSessionQuestions(sessionId);
@@ -504,7 +507,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             );
             closeStoppedTurnLocallyRef.current?.();
         }, STOP_GRACE_MS);
-    }, [sessionId]);
+    }, [sessionId, t]);
 
     // Escape stops the reply. Ctrl+K is App's.
     useEffect(() => {
@@ -1488,22 +1491,39 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // Between turns: send the next queued message, or after a Stop hand them all back to the composer.
     const busy = isStreaming || comparing;
     useEffect(() => {
-        if (busy) return;
-        if (userStoppedRef.current) {
-            userStoppedRef.current = false;
-            const texts = queue.map((m) => m.text);
-            if (texts.length) {
-                setQueue(() => []);
-                setInput((prev) => [prev.trim(), ...texts].filter(Boolean).join('\n\n'));
+        if (busy || isStale()) return;
+        if (queueReturningToDraft) {
+            // A session opened before its metadata arrives might be private.
+            if (!sessionKnown) return;
+            const ended = observedEndRef.current || idleHere;
+            if (!ended && stoppedHereRef.current !== sessionId) return;
+            if (queue.some((m) => m.state === 'sending' || m.state === 'starting')) return;
+            if (messageQueue.needsOutcome(queue)) {
+                // A cancelled stream may not have reported what it read before the stop.
+                if (ended) void dispatchNext(sessionId, sendQueued, () => false);
+                return;
             }
+            const texts = queue.filter((m) => m.state === 'queued').map((m) => m.text);
+            if (texts.length) {
+                const draft = [inputNowRef.current.trim(), ...texts].filter(Boolean).join('\n\n');
+                // Preserve the queue until the replacement draft is saved.
+                if (!session?.private && !writeSavedDraft(chatDraftKey(sessionId), draft)) {
+                    setActionError(t('queue.restoreDraftFailed'));
+                    return;
+                }
+                setInput(draft);
+                setQueue((items) => items.filter((m) => m.state !== 'queued'));
+            }
+            stoppedHereRef.current = null;
+            useChatStore.getState().setQueueReturningToDraft(sessionId, false);
             return;
         }
         // The opening message goes first.
         if (queue.length === 0 || queueHold || modelSwitching || isLoadingMessages || pendingPrompt || openingRef.current || retiredAgent || initializing) return;
         // Only once this chat's turn is over: seen ending here, or reported idle by a poll since.
-        if (isStale() || (!observedEndRef.current && !idleHere)) return;
+        if (!observedEndRef.current && !idleHere) return;
         void dispatchNext(sessionId, sendQueued, () => mountedRef.current && !isStale() && !useChatStore.getState().isStreaming && !comparingRef.current);
-    }, [busy, queue, queueHold, modelSwitching, idleHere, isLoadingMessages, pendingPrompt, retiredAgent, initializing, sessionId, sendQueued, isStale]);
+    }, [busy, queue, queueReturningToDraft, queueHold, modelSwitching, idleHere, isLoadingMessages, pendingPrompt, retiredAgent, initializing, sessionId, sendQueued, isStale, setQueue, setInput, sessionKnown, session?.private, t]);
 
     // The meter shows what the next message will carry, so re-measure after each reply.
     const wasBusyRef = useRef(false);
@@ -1933,7 +1953,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         items={queue}
                         onRemove={(id) => setQueue((q) => messageQueue.remove(q, id))}
                         onRetry={(id) => setQueue((q) => messageQueue.promote(q, id, 'failed', 'queued'))}
-                        onSteer={isStreaming && !stopping && !followupsUnavailable ? handleSteer : undefined}
+                        onSteer={isStreaming && !queueReturningToDraft && !stopping && !followupsUnavailable ? handleSteer : undefined}
                         replying={isStreaming}
                         busyRetry={!!queueHold}
                     />
