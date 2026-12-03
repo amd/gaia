@@ -342,11 +342,33 @@ def test_a_link_with_nothing_behind_it_names_no_terminal_command(
     # Coded, so the app can say it in the user's language and name the link.
     assert detail["status"] == "link_not_found"
     assert detail["link"] == "https://github.com/acme/none"
+    assert "hint" not in detail
     message = detail["message"]
     assert "gaia skill" not in message
     assert "skills folder inside .gaia" in message
     # The user is already in Settings > Skills, and the list reloads on focus.
     assert "reopen" not in message
+
+
+def test_a_missing_tree_link_names_its_branch_hint(client, monkeypatch):
+    from gaia.skills import link
+
+    pasted = "https://github.com/acme/skills/tree/feature/x/skills"
+
+    def missing(*args, **kwargs):
+        raise link.SkillLinkNotFoundError(
+            f"Nothing found at {pasted}. If the branch name contains a '/', try the repository link.",
+            pasted,
+            hint="slashed_branch",
+        )
+
+    monkeypatch.setattr(link, "preview_link", missing)
+    detail = client.post("/api/skills/link/preview", json={"url": pasted}).json()[
+        "detail"
+    ]
+    assert detail["status"] == "link_not_found"
+    assert detail["link"] == pasted
+    assert detail["hint"] == "slashed_branch"
 
 
 def test_a_missing_link_message_matches_the_apps_english_text(client, monkeypatch):

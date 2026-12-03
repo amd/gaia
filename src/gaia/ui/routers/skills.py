@@ -138,11 +138,14 @@ def _link_error(e: Exception) -> Union[str, Dict[str, str]]:
     from gaia.skills.link import APP_LOCAL_COPY_REMEDY, SkillLinkNotFoundError
 
     if isinstance(e, SkillLinkNotFoundError):
-        return {
+        detail = {
             "status": "link_not_found",
             "link": e.link,
             "message": f"{e} {APP_LOCAL_COPY_REMEDY}",
         }
+        if e.hint:
+            detail["hint"] = e.hint
+        return detail
     return str(e)
 
 
