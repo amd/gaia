@@ -127,7 +127,6 @@ constexpr auto kKeepalive = std::chrono::seconds(10);
 constexpr int kStreamWorkers = 64;
 // Every open turn's stream holds a worker; the rest stay free for approvals and cancels.
 constexpr size_t kMaxOpenTurns = 32;
-constexpr auto kConfirmTimeout = std::chrono::minutes(10);
 constexpr size_t kMaxSessions = 256;      // idle chats beyond this are forgotten, oldest first
 constexpr size_t kMaxEarlyCancels = 256;
 constexpr size_t kMaxBodyBytes = 64u * 1024 * 1024;
@@ -571,6 +570,10 @@ public:
             throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
                                         opts_.featureTier + "\"");
         }
+        if (opts_.confirmTimeout.count() <= 0) {
+            throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
+                                        std::to_string(opts_.confirmTimeout.count()));
+        }
         token_ = loadToken();
         dropKeychainSecret();
         lemonadeKey_ = getEnvVar("LEMONADE_API_KEY");
@@ -962,16 +965,18 @@ private:
         bool answered = false;
         {
             std::unique_lock<std::mutex> lock(run->mu);
-            answered = run->cv.wait_for(lock, kConfirmTimeout,
+            answered = run->cv.wait_for(lock, opts_.confirmTimeout,
                                         [&] { return run->cancelled.load() || !run->decisions[confirmId].empty(); });
             d = run->decisions[confirmId];
             run->decisions.erase(confirmId);
         }
         if (!answered) {
             run->push({{"type", "status"},
-                       {"message", pathAccess ? "No answer to the folder request in 10 minutes, so " +
+                       {"message", pathAccess ? "No answer to the folder request in " +
+                                                    wire::waitWords(opts_.confirmTimeout) + ", so " +
                                                     visible(args.value("path", ""), Shown::Name) + " stays closed."
-                                              : "No answer to the approval request in 10 minutes, so " + tool +
+                                              : "No answer to the approval request in " +
+                                                    wire::waitWords(opts_.confirmTimeout) + ", so " + tool +
                                                     " was not run."}});
         }
         if (s.turnLock) {
@@ -1743,7 +1748,7 @@ private:
                 ensureAgent(*s, server);
                 if (s->temporary) {
                     // A launch flag withholds as much as the run's own.
-                    if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search"});
+                    if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
                     if ((s->noSkills || opts_.noSkills) && !SkillLibrary().skills().empty()) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }

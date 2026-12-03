@@ -313,6 +313,7 @@ protected:
                 {"GAIA_CPP_BASE_URL", std::nullopt},
                 {"GAIA_API_KEY", std::nullopt},
                 {"GAIA_MODEL_ID", std::string("mock-model")},
+                {"GAIA_CONFIRM_TIMEOUT_MS", std::nullopt},
                 // Memory, skills and the default folder all live under a throwaway home.
                 {"GAIA_HOME", home},
                 {"HOME", home},
@@ -2351,6 +2352,76 @@ TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeakin
     }
 }
 
+// An unanswered card refuses the call once its wait runs out, and says so: nobody approved it.
+TEST_F(GaiacppSidecar, AnUnansweredApprovalCardRefusesTheCallWhenItsWaitRunsOut) {
+    const fs::path target = work_ / "unanswered.txt";
+    const fs::path secret = root_ / "outside" / "secret.txt";
+    mock().pushResponse(toolReply("file_write", writeArgs(target, "x")));
+    mock().pushResponse(answerReply("Nothing was written."));
+    mock().pushResponse(toolReply("file_read", {{"path", secret.string()}}));
+    mock().pushResponse(answerReply("I couldn't open it."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONFIRM_TIMEOUT_MS", std::string("200")}}));
+    const json extra = {{"session_id", "chat-unanswered"}, {"allowed_paths", json::array({work_.string()})}};
+
+    std::string confirmId;
+    {
+        const auto sent = std::chrono::steady_clock::now();
+        Turn t(port_, queryBody("run-u1", "write unanswered.txt", extra));
+        auto card = t.waitEvent([&](const json& e) { return isConfirmFor(e, target); });
+        ASSERT_TRUE(card) << t.describe();
+        confirmId = (*card)["confirm_id"].get<std::string>();
+        const std::string said = "No answer to the approval request in 200 ms, so file_write was not run.";
+        auto note = t.waitEvent([&](const json& e) { return e.value("message", "") == said; }, seconds(30));
+        ASSERT_TRUE(note) << "the card never timed out: " << t.describe();
+        EXPECT_GE(std::chrono::steady_clock::now() - sent, milliseconds(200)) << "the wait ended early";
+        ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        EXPECT_EQ(events.back()["answer"], "Nothing was written.");
+        const int result =
+            indexOf(events, "tool_result", 0, [](const json& e) { return e.value("tool", "") == "file_write"; });
+        ASSERT_GE(result, 0) << t.describe();
+        const json& data = events[result]["data"];
+        EXPECT_EQ(data.value("status", ""), "error") << data.dump();
+        EXPECT_EQ(data.value("not_executed", false), true) << data.dump();
+        EXPECT_NE(data.value("error", "").find("nobody could give it"), std::string::npos)
+            << "a timeout is nobody's no, not the user's: " << data.dump();
+        EXPECT_EQ(data.dump().find("denied by user"), std::string::npos) << data.dump();
+    }
+    EXPECT_FALSE(fs::exists(target)) << "an unanswered card must not run the tool";
+    auto late = decide("run-u1", "allow", confirmId);
+    ASSERT_TRUE(late);
+    EXPECT_NE(late->status, 200) << "a yes after the wait ran out must not count: " << late->body;
+
+    // The folder card fails closed the same way.
+    Turn t(port_, queryBody("run-u2", "read the secret", extra));
+    ASSERT_TRUE(t.waitEvent(isFolderCard)) << t.describe();
+    const std::string said = "No answer to the folder request in 200 ms, so " + secret.string() + " stays closed.";
+    ASSERT_TRUE(t.waitEvent([&](const json& e) { return e.value("message", "") == said; }, seconds(30)))
+        << t.describe();
+    ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    EXPECT_EQ(t.raw().find("outside secret 4471"), std::string::npos) << "the file's content must not leak";
+    for (const auto& body : mock().receivedBodies()) {
+        EXPECT_EQ(body.find("outside secret 4471"), std::string::npos) << "the model must not see the closed file";
+    }
+}
+
+TEST_F(GaiacppSidecar, AnApprovalWaitThatIsNotAWholeNumberStopsStartupAndNamesIt) {
+    for (const char* bad : {"soon", "0", "-5"}) {
+        auto env = baseEnv(mock().baseUrl());
+        env["GAIA_CONFIRM_TIMEOUT_MS"] = std::string(bad);
+        ASSERT_NO_THROW(spawn(env));
+        ASSERT_TRUE(child_->waitExit(30000)) << "gaiacpp served with GAIA_CONFIRM_TIMEOUT_MS=" << bad;
+        EXPECT_NE(child_->exitCode(), 0) << bad;
+        const std::string log = readFile(root_ / "sidecar.stderr");
+        EXPECT_NE(log.find("GAIA_CONFIRM_TIMEOUT_MS"), std::string::npos) << log;
+        EXPECT_NE(log.find(std::string("'") + bad + "'"), std::string::npos) << "names the value it refused: " << log;
+        EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
+    }
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
 // The folder card's question names the path as stdio mode does: joiners, direction marks and tabs as codes.
 TEST_F(GaiacppSidecar, HiddenCharactersInAFolderCardPathShowAsCodes) {
     const std::string path = (root_ / "outside" / "").string() + "in\xE2\x80\x8Dvoice\xE2\x80\xAEtxt.exe\tx";
@@ -2858,6 +2929,10 @@ TEST_F(GaiacppSidecar, AModelServerThatDiesMidTurnIsNamedNotTheTransportsAdvice)
     EXPECT_EQ(answer.find("Check that the service is running"), std::string::npos) << answer;
     EXPECT_NE(answer.find("Press Start the model server below"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("gaia daemon start"), std::string::npos) << answer;
+    // The app's card says it plainly; the address and socket error go to the log.
+    EXPECT_NE(answer.find("GAIA's model server stopped, so this message wasn't answered."), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("http://"), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("connect"), std::string::npos) << answer;
 }
 
 // 0.0.0.0 reaches this PC's listeners on Linux and macOS without being a loopback

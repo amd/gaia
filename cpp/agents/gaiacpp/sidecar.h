@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <string>
 
 namespace gaia {
@@ -29,6 +30,8 @@ struct SidecarOptions {
     // Suggest skill corrections from what the user typed, while no chat is running. A person approves each one.
     bool learning = false;
     int learningIdleSeconds = 60;  // how long the sidecar is quiet before a review starts
+    // How long an approval card waits before the call is refused; GAIA_CONFIRM_TIMEOUT_MS sets it.
+    std::chrono::milliseconds confirmTimeout = std::chrono::minutes(10);
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing
