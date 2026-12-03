@@ -208,6 +208,21 @@ public:
     /// Discard any queued mid-turn follow-ups. Safe to call from any thread.
     void clearPendingFollowups();
 
+    /// Drain and return any queued mid-turn follow-ups that were never read.
+    /// Safe to call from any thread.
+    std::vector<std::string> takePendingFollowups();
+
+    /// Called with each follow-up text when the agent drains it into the
+    /// conversation (at a step boundary or before sealing a final answer).
+    void setFollowupTakenCallback(std::function<void(const std::string&)> cb) {
+        followupTakenCallback_ = std::move(cb);
+    }
+
+    /// Called when a turn ends with queued follow-ups that were never read.
+    void setFollowupReturnedCallback(std::function<void(const std::vector<std::string>&)> cb) {
+        followupReturnedCallback_ = std::move(cb);
+    }
+
     /// Number of queued mid-turn follow-ups waiting to be drained.
     size_t pendingFollowupCount() const;
 
@@ -421,6 +436,11 @@ protected:
     /// nullopt to send it as typed. Called once per query, after onTurnStart().
     virtual std::optional<std::string> rewriteUserInput(const std::string& /*typed*/) { return std::nullopt; }
 
+    /// Facts that change every turn (such as the clock), called once after
+    /// onTurnStart(). They go ahead of the user's message, fenced off from it,
+    /// so the system prompt stays the same from turn to turn. Empty adds nothing.
+    virtual std::string turnContext() const { return ""; }
+
     /// Called before userMessages are appended to conversation history and before
     /// onTurnStart(). Override to rewrite slash commands (such as /research) into
     /// their clean user message and per-turn prompt state.
@@ -496,6 +516,9 @@ private:
         std::string reasoning;
         /// The reply carried reasoning text, whether or not it answered.
         bool reasoned = false;
+        /// Set when the server reported a reply cut off at the limit as an error instead of a
+        /// "length" finish: what it said, so the user sees the server's own words.
+        std::string cutOffReport;
     };
 
     /// Send messages to the LLM and get a response with usage stats.
@@ -587,6 +610,8 @@ private:
     mutable std::mutex followupMutex_;
     std::deque<std::string> pendingFollowups_;
     bool acceptingFollowups_ = false;
+    std::function<void(const std::string&)> followupTakenCallback_;
+    std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
 
     AgentState executionState_ = AgentState::PLANNING;
     json currentPlan_;

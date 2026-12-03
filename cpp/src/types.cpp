@@ -268,6 +268,16 @@ int AgentConfig::toolResultCharLimit() const {
     return std::max(1000, std::min(maxToolResultChars, contextSize / 2));
 }
 
+bool validReasoningEffort(const std::string& effort) {
+    if (effort.empty()) return true;
+    if (effort.size() > 32 || !std::islower(static_cast<unsigned char>(effort[0]))) return false;
+    for (const char ch : effort) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (!std::islower(c) && !std::isdigit(c) && c != '-' && c != '_') return false;
+    }
+    return true;
+}
+
 void AgentConfig::validate() const {
     if (featureTier != "auto" && featureTier != "full" && featureTier != "compact")
         throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
@@ -293,6 +303,9 @@ void AgentConfig::validate() const {
     // "none" is deliberately rejected: it would declare tools, forbid their use,
     // AND suppress the prompt-JSON template, leaving the agent no way to call
     // anything. Set nativeToolCalls = "never" to turn native tool calling off.
+    if (!validReasoningEffort(reasoningEffort))
+        throw std::invalid_argument("reasoningEffort must be a word such as low, medium or high, got \"" +
+                                    reasoningEffort + "\"");
     if (llmRetries < 0)
         throw std::invalid_argument("llmRetries must be >= 0");
     if (maxToolResultChars < 1000)
@@ -364,6 +377,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.structuredEvents      = j.value("structuredEvents",      c.structuredEvents);
     c.temperature           = j.value("temperature",           c.temperature);
     c.cardSampling          = j.value("cardSampling",          c.cardSampling);
+    c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
     c.skillSet              = j.value("skillSet",              c.skillSet);
     c.skillManifest         = j.value("skillManifest",         c.skillManifest);
@@ -420,6 +434,7 @@ json AgentConfig::toJson() const {
         {"structuredEvents",      structuredEvents},
         {"temperature",           temperature},
         {"cardSampling",          cardSampling},
+        {"reasoningEffort",       reasoningEffort},
         {"responseMode",          responseModeToString(responseMode)},
         {"nativeToolCalls",       nativeToolCallsToString(nativeToolCalls)},
         {"toolChoice",            toolChoice},

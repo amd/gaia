@@ -46,7 +46,7 @@ session, so the whole run is visible on screen as it happens.
 
 ```bash
 # Terminal 1 — the agent under test
-gaia-drive run gaia --control-port 8817 --use-claude
+gaia-cli run gaia --control-port 8817 --use-claude
 
 # Terminal 2 — the eval
 gaia eval sessions --control ~/.gaia/tui/control.json --limit 10
@@ -368,6 +368,14 @@ To score gaiacpp, run a lane on it; each category's GAIA home then runs it:
 ```bash
 python util/run_eval_lane.py --lane <lane> --harness gaiacpp --harness-binary path/to/gaiacpp
 ```
+
+To A/B a `gaiacpp` PR in CI on the Strix Halo pool, dispatch `eval_flagship.yml` on the PR branch with `harness=gaiacpp` (and optionally `categories` or `tier=smoke`):
+
+```bash
+gh workflow run eval_flagship.yml --ref <branch> -f harness=gaiacpp -f tier=smoke
+```
+
+The workflow builds `gaiacpp` from the dispatched ref, sets `GAIA_GAIACPP_PATH`, pins `flagship_agent` to `gaiacpp` in each category's isolated GAIA home, and compares against the `gaiacpp` baseline directory in `eval/ci_tiers.json` (`harness_baselines`).
 
 | `--compare` exit | Meaning |
 |---|---|
@@ -957,7 +965,7 @@ An abridged, illustrative file:
 
 - A task the judge could not grade fails the quality checks instead of being skipped.
 - **Changes verified by a test run** counts the coding tasks marked verified; questions are left out. A file without `min_verified` shows the count as not gated yet, and that check never fails.
-- A model and suite with no committed expectations are **not gated yet**: the report is printed and the job stays green, even when enforcing. Naming a missing file with `--expect` is an error.
+- A model and suite with no committed expectations are **not gated yet**: the report is printed, the run summary carries a "Not gated yet" warning, and the job stays green, even when enforcing. Naming a missing file with `--expect` is an error.
 - `--propose FILE` writes this file from a run, with headroom for one noisy run: one task may flip, one more change may go unverified, quality may drop 0.5, tokens and steps may grow 35%, and runtime may grow 50%. Runtime includes the model load, so it swings more than tokens do.
 - CI uploads a proposal with every scorecard. To set or move the bar, commit a proposal from a run of `main` on the CI runner. The limits change only through a reviewed commit, never automatically.
 

@@ -72,6 +72,8 @@ class QueryOutcome:
     time_limit_reached: bool = False
     # Tools the run's restrictions withheld (contract >= 2.32).
     withheld_tools: Optional[List[str]] = None
+    # Tools denied by unattended policy when a later tool still answered.
+    skipped_tools: Optional[List[str]] = None
 
 
 #: The flagship contract that applies the one-shot run fields below.
@@ -112,6 +114,7 @@ class ConsoleRenderer:
         self.final_model_messages: Optional[List[Dict[str, Any]]] = None
         self.final_time_limit_reached = False
         self.final_withheld_tools: Optional[List[str]] = None
+        self.final_skipped_tools: Optional[List[str]] = None
         self.error_detail: Optional[str] = None
 
     # -- dispatch ----------------------------------------------------------
@@ -130,6 +133,9 @@ class ConsoleRenderer:
         message = str(event.get("message", "")).strip()
         if message:
             print(f"  … {message}", file=self._err, flush=True)
+
+    def _on_speed(self, event: Dict[str, Any]) -> None:
+        """The Agent UI's live speed meter; a terminal prints the answer, not its pace."""
 
     def _on_token(self, event: Dict[str, Any]) -> None:
         delta = event.get("delta", "")
@@ -170,6 +176,7 @@ class ConsoleRenderer:
         self.final_model_messages = event.get("model_messages")
         self.final_time_limit_reached = bool(event.get("time_limit_reached"))
         self.final_withheld_tools = event.get("withheld_tools")
+        self.final_skipped_tools = event.get("skipped_tools")
         if self._answer_streamed:
             # Tokens already printed the answer live — just end the line cleanly.
             if answer:
@@ -546,6 +553,7 @@ def run_query(
         model_messages=renderer.final_model_messages,
         time_limit_reached=renderer.final_time_limit_reached,
         withheld_tools=renderer.final_withheld_tools,
+        skipped_tools=getattr(renderer, "final_skipped_tools", None),
     )
 
 

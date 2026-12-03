@@ -21,6 +21,14 @@ struct SidecarOptions {
     // real work never reaches it. The Python flagship's FLAGSHIP_MAX_STEPS.
     int maxSteps = 1000;
     bool skillHints = false;  // name the skill that clearly fits a request
+    std::string featureTier;   // "", "auto", "full", or "compact"
+    // Off for every chat; a request can't turn them back on.
+    bool noMemory = false;
+    bool noWeb = false;
+    bool noSkills = false;
+    bool noDocuments = false;  // no document or code search, and no embedding model
+    bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
+    int ctxSize = 0;  // context window; 0 = 32768
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing

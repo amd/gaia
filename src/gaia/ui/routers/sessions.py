@@ -16,12 +16,12 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from gaia.agents.base import file_snapshots
-from gaia.config import GaiaConfigError
+from gaia.config import GaiaConfigError, gaia_agents_dir
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
 
-from .. import answer_retry, followups, native_conversations
+from .. import answer_retry, followups
 from .. import permissions as session_permissions
 from .. import session_environment
 from .._chat_helpers import (
@@ -191,13 +191,13 @@ def _reject_unknown_agent_type(agent_type: str | None) -> None:
     load_error = registry.get_load_error(agent_type)
     reason = f" It failed to load: {load_error}." if load_error else ""
     # The app lists only registered agents, so an unknown non-gaia id comes
-    # from an API caller, who can install it from the Agent Hub on the host.
+    # from an API caller; GAIA publishes no other agent, so it must be custom.
     install = (
         f" To install the GAIA agent: {AGENT_UI_SETUP_HINT}"
         if agent_type == "gaia"
         else (
-            " Or install it from the Agent Hub on the GAIA host with "
-            f"`gaia hub install {agent_type} --trust`, then try again."
+            f" A custom agent loads from {gaia_agents_dir()} on the GAIA host "
+            "when GAIA starts; add it there, restart GAIA, then try again."
         )
     )
     raise HTTPException(
@@ -509,8 +509,6 @@ async def delete_session(
         # First, so a failure leaves the chat in place to delete again.
         try:
             await asyncio.to_thread(get_memory_store().delete_session, session_id)
-            # gaiacpp keeps its own copy of what the chat said.
-            await asyncio.to_thread(native_conversations.forget_session, session_id)
         except (sqlite3.Error, OSError) as e:
             logger.error("Could not delete the memory of %s: %s", session_id, e)
             raise HTTPException(

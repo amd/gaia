@@ -290,6 +290,8 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
 			t.Setenv(name, "")
 			os.Unsetenv(name)
 		}
+		// The whole agent on every runner: automatic features would make a small one run Light.
+		t.Setenv("GAIA_HARNESS_RAM_GB", "64")
 		writeGaiaRecord(t, server)
 
 		cat, _, err := catalog.ForFlagship(catalog.NativeAgentBinary)

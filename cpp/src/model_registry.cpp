@@ -9,14 +9,48 @@
 
 namespace gaia {
 
+namespace {
+
+// Python's _model_ids_match: trimmed, a leading "user." dropped, case ignored.
+std::string normalizedModelId(const std::string& modelId) {
+    const auto first = modelId.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    std::string id = modelId.substr(first, modelId.find_last_not_of(" \t\r\n") - first + 1);
+    std::transform(id.begin(), id.end(), id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (id.rfind("user.", 0) == 0) id.erase(0, 5);
+    return id;
+}
+
+// Python's vision_original: a text-only twin (the same weights registered without
+// the vision projector) reads as the model it shares weights with, so no lookup
+// here can answer differently for the two. Any other id comes back unchanged.
+std::string visionOriginal(const std::string& modelId) {
+    // Mirrors text_twins in src/gaia/harness_modes.json: {twin, original}.
+    static const std::vector<std::pair<std::string, std::string>> kTextTwins = {
+        {"user.Qwen3.5-2B-Text-GGUF", "Qwen3.5-2B-GGUF"},
+        {"user.Qwen3.5-4B-Text-GGUF", "Qwen3.5-4B-GGUF"},
+    };
+    const std::string wanted = normalizedModelId(modelId);
+    for (const auto& [twin, original] : kTextTwins) {
+        if (normalizedModelId(twin) == wanted) return original;
+    }
+    return modelId;
+}
+
+} // namespace
+
 const std::vector<ModelCapability>& knownModels() {
     // Mirrors MODELS in src/gaia/llm/lemonade_client.py (see header note).
-    // The embedders are false because they never chat.
+    // The embedders are false because they never chat. The text-only twins are
+    // rows because MODELS lists them; visionOriginal answers every lookup for them.
     static const std::vector<ModelCapability> kModels = {
         {"kokoro-v1",                  true},
         {"Gemma-4-E4B-it-GGUF",        true},
         {"Qwen3.5-4B-GGUF",            true},
         {"Qwen3.5-2B-GGUF",            true},
+        {"user.Qwen3.5-4B-Text-GGUF",  true},
+        {"user.Qwen3.5-2B-Text-GGUF",  true},
         {"user.Qwen3.8-Flash-Next-GGUF", true},
         {"Qwen3.6-35B-A3B-GGUF",       true},
         {"Muse-Glimmer-30B-GGUF",      true},
@@ -37,8 +71,9 @@ const std::vector<ModelCapability>& knownModels() {
 }
 
 std::optional<bool> knownToolCalling(const std::string& modelId) {
+    const std::string id = visionOriginal(modelId);
     for (const auto& m : knownModels()) {
-        if (m.modelId == modelId) return m.toolCalling;
+        if (m.modelId == id) return m.toolCalling;
     }
     return std::nullopt;
 }
@@ -66,21 +101,6 @@ std::optional<bool> propsToolCalling(const nlohmann::json& props) {
     return false;
 }
 
-namespace {
-
-// Python's _model_ids_match: trimmed, a leading "user." dropped, case ignored.
-std::string normalizedModelId(const std::string& modelId) {
-    const auto first = modelId.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return {};
-    std::string id = modelId.substr(first, modelId.find_last_not_of(" \t\r\n") - first + 1);
-    std::transform(id.begin(), id.end(), id.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (id.rfind("user.", 0) == 0) id.erase(0, 5);
-    return id;
-}
-
-} // namespace
-
 std::optional<nlohmann::json> knownSampling(const std::string& modelId) {
     // Mirrors MODEL_SAMPLING_PROFILES in Python: {id, thinks by default, thinking, non-thinking}.
     // A reasoning model sampled near greedy loops in its reasoning until the reply limit.
@@ -103,7 +123,7 @@ std::optional<nlohmann::json> knownSampling(const std::string& modelId) {
         {"user.Qwen3.8-Flash-Next-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5})"},
         {"Muse-Glimmer-30B-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":64,"min_p":0.0})", nullptr},
     };
-    const std::string wanted = normalizedModelId(modelId);
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
     for (const auto& row : kSampling) {
         if (normalizedModelId(row.id) != wanted) continue;
         const bool thinks = knownThinking(modelId).value_or(row.thinksByDefault);
@@ -120,10 +140,12 @@ std::optional<bool> knownThinking(const std::string& modelId) {
     static const std::vector<std::pair<std::string, bool>> kThinking = {
         {"Qwen3.5-4B-GGUF",              false},
         {"Qwen3.5-2B-GGUF",              false},
+        {"user.Qwen3.5-4B-Text-GGUF",    false},
+        {"user.Qwen3.5-2B-Text-GGUF",    false},
         {"user.Qwen3.8-Flash-Next-GGUF", true},
         {"Qwen3.6-35B-A3B-GGUF",         true},
     };
-    const std::string wanted = normalizedModelId(modelId);
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
     for (const auto& [id, thinking] : kThinking) {
         if (normalizedModelId(id) == wanted) return thinking;
     }
@@ -175,13 +197,13 @@ bool isCompactModel(const std::string& modelId) {
         "LFM2.5-8B-A1B", "user.Nemotron-3-Nano-4B-GGUF", "user.Granite-4.1-3B-GGUF",
         "user.LFM3-1.7B-GGUF",
     };
-    return std::find(kCompact.begin(), kCompact.end(), modelId) != kCompact.end();
+    return std::find(kCompact.begin(), kCompact.end(), visionOriginal(modelId)) != kCompact.end();
 }
 
 const std::vector<std::string>& compactWithheldTools() {
     static const std::vector<std::string> kWithheld = {
         "git_status", "git_diff", "git_log", "git_show",  // bash runs git
-        "index_codebase", "search_code",                  // grep and file_search find code
+        "index_codebase", "search_code", "get_index_status", "clear_code_index",  // grep and file_search find code
         "update_memory", "forget",                        // remember and recall stay
         "env_inspect",                                    // the prompt names the shell and Python
         "search_skill_hub", "install_skill", "remove_skill",  // as the Python agent's compact tier

@@ -26,6 +26,19 @@
 
 namespace gaia {
 
+namespace {
+
+// A missing key fails the first request that needs it, so tools that use no model still run.
+std::string keyIfSet(const AgentConfig& config) {
+    try {
+        return resolveApiKey(config);
+    } catch (const std::invalid_argument&) {
+        return "";
+    }
+}
+
+}  // namespace
+
 std::string textForChecks(const std::string& text, size_t maxBytes, size_t maxRun) {
     const auto continues = [&text](size_t at) {
         return at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80;
@@ -124,6 +137,13 @@ void Agent::clearPendingFollowups() {
     pendingFollowups_.clear();
 }
 
+std::vector<std::string> Agent::takePendingFollowups() {
+    std::lock_guard<std::mutex> lock(followupMutex_);
+    std::vector<std::string> left(pendingFollowups_.begin(), pendingFollowups_.end());
+    pendingFollowups_.clear();
+    return left;
+}
+
 size_t Agent::pendingFollowupCount() const {
     std::lock_guard<std::mutex> lock(followupMutex_);
     return pendingFollowups_.size();
@@ -143,6 +163,7 @@ void Agent::applyFollowups(const std::deque<std::string>& batch, std::vector<Mes
                 "this addition: it replaces your previous draft above, which the user will not see.";
         }
         messages.push_back(std::move(m));
+        if (followupTakenCallback_) followupTakenCallback_(text);
         console_->printInfo("Picked up your follow-up: " + text);
     }
 }
@@ -203,7 +224,8 @@ Agent::Agent(const AgentConfig& config)
         try {
             int val = std::stoi(envMaxSteps);
             if (val > 0) { config_.maxSteps = val; }
-            else { std::cerr << "[GAIA] GAIA_MAX_STEPS must be > 0; ignoring value " << val << "\n"; }
+            else if (val == 0) { config_.maxSteps = (std::numeric_limits<int>::max)(); }  // no limit
+            else { std::cerr << "[GAIA] GAIA_MAX_STEPS must be 0 (no limit) or more; ignoring value " << val << "\n"; }
         } catch (const std::exception&) {
             std::cerr << "[GAIA] GAIA_MAX_STEPS='" << envMaxSteps << "' is not a valid integer; ignoring\n";
         }
@@ -246,7 +268,16 @@ Agent::Agent(const AgentConfig& config)
         }
     }
 
-    config_.apiKey = resolveApiKey(config_);
+    // GAIA_REASONING_EFFORT
+    std::string envEffort = getEnvVar("GAIA_REASONING_EFFORT");
+    envEffort.erase(0, envEffort.find_first_not_of(" \t\r\n"));
+    envEffort.erase(envEffort.find_last_not_of(" \t\r\n") + 1);
+    if (!envEffort.empty()) {
+        if (validReasoningEffort(envEffort)) { config_.reasoningEffort = envEffort; }
+        else { std::cerr << "[GAIA] GAIA_REASONING_EFFORT='" << envEffort << "' is not one word such as low or high; ignoring\n"; }
+    }
+
+    config_.apiKey = keyIfSet(config_);
     lemonade_.setApiKey(config_.apiKey);
     lemonade_.setAbortCheck([this] { return cancelRequested(); });
 
@@ -313,7 +344,7 @@ std::optional<std::string> Agent::reasoningEffortFor(const std::string& modelId)
 
 void Agent::setConfig(const AgentConfig& newConfig) {
     newConfig.validate();
-    const std::string key = resolveApiKey(newConfig);
+    const std::string key = keyIfSet(newConfig);
     {
         std::lock_guard<std::mutex> lock(configMutex_);
         config_ = newConfig;
@@ -881,6 +912,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["model"] = cfg.modelId;
     requestBody["max_tokens"] = cfg.replyTokenLimit();
     requestBody["temperature"] = cfg.temperature;
+    if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
     if (cfg.cardSampling) {
         if (const auto sampling = knownSampling(cfg.modelId)) {
             for (const auto& [key, value] : sampling->items()) requestBody[key] = value;
@@ -1134,6 +1166,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 // ---- Resilient model calls ----
 
 namespace {
+
+// The least time a reply of `limit` tokens can take: no hosted model decodes 2000 tokens a second.
+double minSecondsToFill(int limit) { return limit / 2000.0; }
 
 // Transient: the request may succeed unchanged if sent again.
 bool isTransientLlmFailure(const std::exception& e) {
@@ -1436,9 +1471,11 @@ std::string stripReasoning(const std::string& text) {
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          const std::string& sysPrompt, const AgentConfig& cfg,
                                          bool allowTools) {
+    (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
     int shrinkStage = 0;
     int attempt = 0;
     for (;;) {
+        const auto attemptStarted = std::chrono::steady_clock::now();
         try {
             LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools);
             r.content = stripReasoning(r.content);
@@ -1454,12 +1491,18 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             if (cancelRequested()) throw;
             if (dynamic_cast<const PartialStreamError*>(&e)) throw;
             // Lemonade's cloud relay answers 500 with this text when the provider's reply has no
-            // content, which is a reply cut off at the length limit while still reasoning.
+            // content, which is a reply cut off at the length limit while still reasoning: in
+            // Terminal-Bench traces its time grew with max_tokens (9 s at 2048, 2 min at 32768,
+            // 7 min at 131072). Only a reply that ran long enough to fill the limit is taken as
+            // one; a quick 500 with the same words is the server failing, and is retried below.
             if (const auto* http = dynamic_cast<const HttpError*>(&e);
                 http && http->status() == 500 &&
-                http->body().find("type must be string, but is null") != std::string::npos) {
+                http->body().find("type must be string, but is null") != std::string::npos &&
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - attemptStarted).count() >=
+                    minSecondsToFill(cfg.replyTokenLimit())) {
                 LlmResult cut;
                 cut.finishReason = "length";
+                cut.cutOffReport = "the server reported it as HTTP 500: " + http->body().substr(0, 200);
                 return cut;
             }
             if (isContextOverflow(e)) {
@@ -1482,12 +1525,16 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                     "smaller files at a time, or load the model with a larger context window. "
                     "Server said: " + std::string(e.what()).substr(0, 300));
             }
-            if (attempt >= cfg.llmRetries || !isTransientLlmFailure(e)) throw;
+            // A server that answered (5xx, 429, an unreadable reply) gets every retry; one that
+            // can't be reached at all gets at most three, so a wrong address fails in seconds.
+            const auto* http = dynamic_cast<const HttpError*>(&e);
+            const int retries = http && http->status() == 0 ? std::min(cfg.llmRetries, 3) : cfg.llmRetries;
+            if (attempt >= retries || !isTransientLlmFailure(e)) throw;
             ++attempt;
             const int waitSec = std::min(30, 2 << std::min(attempt - 1, 4));
             console_->printWarning(std::string("Model call failed (") + e.what() +
                                    "); retry " + std::to_string(attempt) + "/" +
-                                   std::to_string(cfg.llmRetries) + " in " +
+                                   std::to_string(retries) + " in " +
                                    std::to_string(waitSec) + "s");
             for (int i = 0; i < waitSec * 10 && !cancelRequested(); ++i) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -2025,6 +2072,29 @@ std::string summarizeUserInput(const std::vector<Message>& userMessages) {
     return "";
 }
 
+// The same fence the Python harness puts around its per-turn context (history.py).
+void frameTurnContext(std::vector<Message>& messages, size_t turnStart, const std::string& context) {
+    if (context.empty()) return;
+    for (size_t i = messages.size(); i > turnStart; --i) {
+        Message& m = messages[i - 1];
+        if (m.role != MessageRole::USER) continue;
+        const std::string fence = "[GAIA Memory Context]\n" + context +
+                                  "\n[End GAIA Memory Context \xE2\x80\x94 the rest of this message is from the user]\n\n";
+        if (!m.parts) {
+            m.content = fence + m.content;
+            return;
+        }
+        for (auto& part : *m.parts) {
+            if (part.kind == ContentPart::Kind::TEXT) {
+                part.text = fence + part.text;
+                return;
+            }
+        }
+        m.parts->insert(m.parts->begin(), ContentPart::makeText(fence));
+        return;
+    }
+}
+
 using ToolCallWindow = std::deque<std::pair<std::string, json>>;
 
 // Longest repeating cycle of calls the loop guard recognises (A, B, A, B, ...).
@@ -2395,18 +2465,28 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::mutex& mu;
         std::deque<std::string>& queue;
         bool& accepting;
-        FollowupScope(std::mutex& m, std::deque<std::string>& q, bool& acc, bool open)
-            : mu(m), queue(q), accepting(acc) {
+        std::function<void(const std::vector<std::string>&)>& onReturned;
+        FollowupScope(std::mutex& m, std::deque<std::string>& q, bool& acc,
+                      std::function<void(const std::vector<std::string>&)>& ret, bool open)
+            : mu(m), queue(q), accepting(acc), onReturned(ret) {
             std::lock_guard<std::mutex> lock(mu);
             queue.clear();
             accepting = open;
         }
         ~FollowupScope() {
-            std::lock_guard<std::mutex> lock(mu);
-            accepting = false;
-            queue.clear();
+            std::vector<std::string> left;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                accepting = false;
+                if (!queue.empty()) {
+                    left.assign(queue.begin(), queue.end());
+                    queue.clear();
+                }
+            }
+            if (!left.empty() && onReturned) onReturned(left);
         }
-    } followupScope{followupMutex_, pendingFollowups_, acceptingFollowups_, stepsLimit > 0 && !cancelRequested()};
+    } followupScope{followupMutex_, pendingFollowups_, acceptingFollowups_, followupReturnedCallback_,
+                    stepsLimit > 0 && !cancelRequested()};
 
     // Reset state
     executionState_ = AgentState::PLANNING;
@@ -2451,6 +2531,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (auto sent = rewriteUserInput(typed.content)) typed.content = *sent;
         }
     }
+    frameTurnContext(messages, turnStart, turnContext());
 
     console_->printProcessingStart(userInput, stepsLimit, cfg.modelId);
     // Judge the limit against the window the model is loaded with, as replyTokenLimit() does.
@@ -2508,6 +2589,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     };
     bool emptyAtLimit = false;  // an empty reply that had used the whole reply limit
+    std::string cutOffReport;   // how the server reported that cut-off, when not as "length"
     bool emptyReasoned = false;  // an empty reply whose text all went to reasoning
     // After a compact model's runaway reply, the next ask is short so another costs a minute,
     // not four. A reasoning model needs its full limit to think, so it keeps it.
@@ -2989,6 +3071,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (response.find_first_not_of(" \t\r\n") == std::string::npos) {
             const bool atLimit = llmResult.finishReason == "length";
             emptyAtLimit = emptyAtLimit || atLimit;
+            if (atLimit && !llmResult.cutOffReport.empty()) cutOffReport = llmResult.cutOffReport;
+            const std::string reported =
+                atLimit && !llmResult.cutOffReport.empty() ? " (" + llmResult.cutOffReport + ")" : "";
             emptyReasoned = emptyReasoned || llmResult.reasoned;
             shortNext = atLimit && cfg.compactFeatures();
             if (emptyNudged) {
@@ -2998,7 +3083,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             emptyNudged = true;
             console_->printWarning(atLimit ? "The model used its whole reply limit of " +
                                                  std::to_string(lastLimit) +
-                                                 " tokens without answering; asking again."
+                                                 " tokens without answering" + reported + "; asking again."
                                            : "The model's reply was empty; asking again.");
             Message retry;
             retry.role = MessageRole::USER;
@@ -3276,9 +3361,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                           : stopReason == "empty"
                               ? (emptyAtLimit
                                      ? "Task stopped: the model used its whole reply limit of " +
-                                           std::to_string(lastLimit) +
-                                           " tokens without giving an answer. " + raiseLimit(cfg) +
-                                           " or pick a model that reasons less."
+                                           std::to_string(lastLimit) + " tokens without giving an answer" +
+                                           (cutOffReport.empty() ? "" : " (" + cutOffReport + ")") + ". " +
+                                           raiseLimit(cfg) + " or pick a model that reasons less."
                                  : emptyReasoned && !cfg.useNativeToolCalls()
                                      ? "Task stopped: " + reasoningOnlyHint(cfg)
                                      : std::string("Task stopped: the model returned empty replies."))

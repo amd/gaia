@@ -7,6 +7,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -1219,11 +1220,32 @@ MCPClient MCPClient::fromCommand(const std::string& name, const std::string& com
     return MCPClient(name, std::move(transport), debug);
 }
 
+// Mirrors MAX_SERVER_TIMEOUT_S in src/gaia/mcp/client/mcp_client.py.
+constexpr double kMaxServerTimeoutS = 600;
+
+// The server's own `timeout` (seconds) from its config, else `fallback`.
+static int serverTimeout(const std::string& name, const json& config, int fallback) {
+    if (!config.contains("timeout") || config["timeout"].is_null()) {
+        return fallback;
+    }
+    const json& value = config["timeout"];
+    // A comparison, not isfinite: it also refuses NaN.
+    if (!value.is_number() || !(value.get<double>() > 0 &&
+                                value.get<double>() <= kMaxServerTimeoutS)) {
+        throw std::invalid_argument(
+            "MCP server '" + name + "' has timeout " + value.dump() + " in its config; it must "
+            "be a positive number of seconds, at most 600. Fix it in mcp_servers.json.");
+    }
+    // Transports wait in whole seconds; round up so 0.5 never becomes 0.
+    return static_cast<int>(std::ceil(value.get<double>()));
+}
+
 MCPClient MCPClient::fromConfig(const std::string& name, const json& config,
                                  int timeout, bool debug) {
     if (!config.is_object()) {
         throw std::invalid_argument("MCP server '" + name + "' config must be a JSON object");
     }
+    timeout = serverTimeout(name, config, timeout);
 
     std::string type;
     if (config.contains("type")) {

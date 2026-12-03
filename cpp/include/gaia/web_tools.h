@@ -66,8 +66,8 @@ public:
     /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1. Bodies past 8 MB are cut. A long page is
     /// returned a part at a time: `offset` reads on, `find` returns the passages
     /// around a word, and a cut part names the offset of the next one.
-    /// Policy: CONFIRM — a request can carry data off the machine. A page already
-    /// in the cache is served without asking, since nothing is sent.
+    /// Policy: ALLOW, as the Python agent's fetch_page: it runs without a card.
+    /// The agent refuses it beforehand when the internet is off.
     static ToolInfo webFetch(std::shared_ptr<WebPageCache> cache = nullptr);
 
     /// web_search: query DuckDuckGo (html endpoint, falling back to lite on

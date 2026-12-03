@@ -13,13 +13,14 @@ import temml from 'temml';
 import 'temml/dist/Temml-Local.css';
 import remarkWindowsPaths from '../utils/remarkWindowsPaths';
 import { remarkDocumentBreaks, remarkSoftBreaks } from '../utils/remarkSoftBreaks';
+import { remarkKeepIndent } from '../utils/remarkKeepIndent';
 import { remarkSkillCommand } from '../utils/remarkSkillCommand';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { namesASkill } from '../utils/skillCommand';
 import { SkillMention } from './SkillMention';
 import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
-import { AgentActivity, timelineShowsFinalGlyph } from './AgentActivity';
+import { AgentActivity, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
@@ -39,7 +40,7 @@ import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from '.
 import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, messageExcerpt, sizeLabel } from './LongContent';
 import { SentElementChips } from './browser-pane/ElementChip';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
-import type { MessageKey } from '../i18n/registry';
+import type { MessageKey, MessageRef } from '../i18n/registry';
 import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
@@ -530,6 +531,18 @@ export function splitCutOff(content: string): CutOff | null {
     return { body: text, notice: hit[1], tools: tools ? tools[1] : null };
 }
 
+/** Map comma-separated internal tool IDs from restart_recovery into localized action labels. */
+function formatCutOffTools(
+    rawTools: string,
+    say: (key: MessageKey, params?: MessageRef['params']) => string,
+): string {
+    const labels = rawTools
+        .split(',')
+        .map((name) => toolActionLabel(name, say))
+        .filter(Boolean);
+    return Array.from(new Set(labels)).join(', ');
+}
+
 /** How an assistant turn ended short of an answer, or undefined when it answered. */
 export function turnEnding(content: string, stopState: Message['stopState'], failed = false): TurnEnding | undefined {
     if (stopState) return 'stopped';
@@ -881,7 +894,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                     id={userBodyId}
                                     className={`msg-collapsible${userExpanded ? '' : ' is-collapsed'}`}
                                 >
-                                    <RenderedContent content={cleanedContent} skills={userSkills} />
+                                    <RenderedContent content={cleanedContent} skills={userSkills} keepIndent={message.role === 'user'} />
                                 </div>
                             )}
                             <ExpandToggle
@@ -902,7 +915,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             </details>
                         </>
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
-                        <RenderedContent content={cleanedContent} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} />
+                        <RenderedContent content={cleanedContent} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
                     )}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
@@ -934,7 +947,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     {cutOff && (
                         <p className="msg-cut-off" role="note">
                             {t.compose((say) => (cutOff.tools
-                                ? `${say('msg.cutOff.toolsRan', { tools: cutOff.tools })} ${say(cutOff.notice)}`
+                                ? `${say('msg.cutOff.toolsRan', { tools: formatCutOffTools(cutOff.tools, say) })} ${say(cutOff.notice)}`
                                 : say(cutOff.notice)))}
                         </p>
                     )}
@@ -1456,7 +1469,7 @@ const NO_WRITTEN_FILES: readonly string[] = [];
 // Single dollars are money ("$5 and $10"); normalizeMathDelimiters turns real maths into `$$`.
 const REMARK_MATH: [typeof remarkMath, { singleDollarTextMath: boolean }] = [remarkMath, { singleDollarTextMath: false }];
 
-export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false }: {
+export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false, keepIndent = false }: {
     content: string;
     showCursor?: boolean;
     isStreaming?: boolean;
@@ -1465,14 +1478,16 @@ export function RenderedContent({ content, showCursor, isStreaming = false, writ
     skills?: ReadonlyMap<string, SkillInfo> | null;
     /** The content is a Markdown file, whose hard-wrapped lines are one paragraph. */
     file?: boolean;
+    /** The user's own text: lines keep the spaces they were typed with. */
+    keepIndent?: boolean;
 }) {
     const documents = useChatStore((s) => s.documents);
     const citations = useMemo(() => buildCitationIndex(documents), [documents]);
     const markdown = useMemo(() => normalizeMathDelimiters(content), [content]);
     const remarkPlugins = useMemo(() => {
-        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, file ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
+        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, ...(keepIndent ? [remarkKeepIndent] : []), file ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
         return skills ? [...base, [remarkSkillCommand, { skills }]] as PluggableList : base;
-    }, [skills, file]);
+    }, [skills, file, keepIndent]);
     if (!content && !showCursor) return null;
     if (!content && showCursor) return <span className="cursor" />;
 

@@ -521,7 +521,7 @@ json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, 
     const std::string& text = page.text;
     const size_t total = text.size();
     const std::string again =
-        kept ? " The page is kept for this turn, so this neither asks again nor downloads it again." : "";
+        kept ? " The page is kept for this turn, so this doesn't download it again." : "";
     if (offset > 0 && offset >= total) {
         return {{"status", "error"}, {"url", page.url}, {"total_chars", total},
                 {"error", "offset " + withCommas(offset) + " is past the end: the page has " + withCommas(total) +
@@ -912,13 +912,8 @@ ToolInfo WebTools::webFetch(std::shared_ptr<WebPageCache> cache) {
          "Return only the passages around this word or phrase (case-insensitive)."},
     };
     info.callback = [cache](const json& args) { return doWebFetch(args, cache); };
-    if (cache) {
-        // Nothing leaves the machine for a page already read: the user approved that fetch.
-        info.needsConfirm = [cache](const json& args) {
-            return !(args.contains("url") && args["url"].is_string() && cache->has(args["url"].get<std::string>()));
-        };
-    }
-    info.policy = ToolPolicy::CONFIRM;
+    // Reading a page asks nothing, as on Full-featured; internet off refuses it before it runs.
+    info.policy = ToolPolicy::ALLOW;
     return info;
 }
 

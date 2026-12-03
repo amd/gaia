@@ -1,15 +1,18 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// MemoryStore: facts, preferences and notes the agent keeps across sessions,
-// in SQLite with FTS5 keyword search — the native counterpart of the Python
-// agent's remember / recall / update_memory / forget tools.
+// MemoryStore: facts, preferences, reminders and past conversations the agent
+// keeps across sessions — the native side of the Python agent's remember /
+// recall / update_memory / forget / search_past_conversations tools.
 //
-// It uses its own database file (default $GAIA_HOME/memory-cpp.db, else
-// ~/.gaia/memory-cpp.db), so the Python store's schema migrations never meet it.
+// It reads and writes the Python agent's own database (memory.db, found as the
+// Python store finds it), so both agents share one memory. The Python store
+// owns the schema version; this one only creates the tables it uses, in the
+// Python store's exact shape, when they are missing.
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -24,55 +27,89 @@ namespace gaia {
 
 struct GAIA_API MemoryEntry {
     std::string id;
-    std::string category;  // fact | preference | error | skill | note | reminder
+    std::string category;  // fact | preference | error | skill | note | reminder | profile | system | permission
     std::string content;
     std::string domain;
     std::string entity;
+    std::string context;   // "global" unless the Python agent scoped it
+    std::string source;    // tool, user, discovery, ...: who saved it
+    std::string dueAt;     // "" when it has no due date
     bool sensitive = false;
     std::string createdAt;
     std::string updatedAt;
 };
 
+/// One stored conversation turn.
+struct GAIA_API ConversationTurn {
+    std::int64_t id = 0;
+    std::string sessionId;
+    std::string role;  // user | assistant
+    std::string content;
+    std::string timestamp;
+};
+
 class GAIA_API MemoryStore {
 public:
-    /// The default database path for this user.
+    /// The shared database path: GAIA_MEMORY_DB, else $GAIA_HOME/memory.db, else ~/.gaia/memory.db.
     static std::string defaultPath();
 
-    /// Opens (creating) the store. ":memory:" gives a throwaway one.
+    /// Opens (creating) the store. ":memory:" gives a throwaway one. Facts a
+    /// gaiacpp before the shared store kept in memory-cpp.db beside it are
+    /// copied in once.
     explicit MemoryStore(const std::string& path = defaultPath());
 
+    /// The categories a chat may write; the profile categories are the user's own, from Memory.
     static const std::vector<std::string>& categories();
 
     /// Why `content` must not be stored (credential-shaped), or "".
     static std::string refusalFor(const std::string& content);
 
     /// Stores a fact and returns its id. Throws std::invalid_argument for an
-    /// unknown category, empty or credential-shaped content.
+    /// unknown category, empty or credential-shaped content, or a due date
+    /// that is not an ISO 8601 date.
     std::string remember(const std::string& content, const std::string& category = "fact",
                          const std::string& domain = "", const std::string& entity = "",
-                         bool sensitive = false);
+                         bool sensitive = false, const std::string& dueAt = "");
 
     /// Keyword search when `query` is set, else the newest entries; filters optional.
     std::vector<MemoryEntry> recall(const std::string& query = "", const std::string& category = "",
                                     int limit = 10, bool includeSensitive = false);
 
+    /// false when there is no such memory. Throws std::invalid_argument for a
+    /// credential, or a memory the user set up under Memory › Profile setup.
     bool update(const std::string& id, const std::string& content);
     bool forget(const std::string& id);
-
-    /// Removes every entry. Returns how many there were.
-    size_t eraseAll();
-
-    /// The entry with this id, or nullopt.
-    std::optional<MemoryEntry> find(const std::string& id);
     size_t count();
 
-    /// A short block of stored preferences for the system prompt ("" when none).
+    /// Keeps one turn of a chat for search_past_conversations. Empty text, and
+    /// a chat the user has deleted, keep nothing.
+    void storeTurn(const std::string& sessionId, const std::string& role, const std::string& content);
+
+    /// Removes a chat's kept turns and refuses later ones for it, as the Python store's
+    /// delete_session does. Returns how many turns were removed.
+    size_t deleteSession(const std::string& sessionId);
+
+    /// Removes every kept turn, as the Python store's clear_conversations does. Returns how many.
+    size_t clearConversations();
+
+    /// Turns matching every word of `query` (else any word), newest-first
+    /// when there is no query; `days` and the ISO bounds narrow by time.
+    std::vector<ConversationTurn> searchConversations(const std::string& query, int days, int limit,
+                                                      const std::string& timeFrom = "",
+                                                      const std::string& timeTo = "");
+
+    /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none).
     std::string promptBlock(int limit = 10);
 
-    /// remember, recall, update_memory, forget.
+    /// remember, recall, update_memory, forget, search_past_conversations.
     void registerTools(ToolRegistry& registry);
 
+    /// `iso` as the Python store writes a due date: with a time and the local
+    /// offset. Throws std::invalid_argument when it is not an ISO 8601 date.
+    static std::string normalizeDueAt(const std::string& iso);
+
 private:
+    void importOldStore(const std::string& path);
     std::unique_ptr<Database> db_;
     std::mutex mutex_;
 };

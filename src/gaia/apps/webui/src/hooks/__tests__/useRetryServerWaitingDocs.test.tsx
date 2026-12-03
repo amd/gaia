@@ -312,6 +312,27 @@ describe('useRetryServerWaitingDocs', () => {
             expect(useChatStore.getState().documents[0]?.error_kind).toBe('corrupt');
         });
 
+        it('stops retrying once the server says Document search is off, until the server next comes back', async () => {
+            mockedApi.reindexDocument.mockRejectedValue(Object.assign(new Error('Server sentence'), {
+                httpStatus: 409, reason: 'features_documents_off',
+            }));
+            drop(base, alsoDown);
+            await advance(0);
+            // The setting covers every document: one refusal is enough.
+            expect(mockedApi.reindexDocument).toHaveBeenCalledTimes(1);
+            expect(statusOf('doc-down')).toBe('failed');
+            expect(statusOf('doc-down-2')).toBe('failed');
+            mockedApi.listDocuments.mockClear();
+            await advance(10 * WAITING_RECHECK_MAX_MS);
+            expect(mockedApi.reindexDocument).toHaveBeenCalledTimes(1);
+            expect(mockedApi.listDocuments).not.toHaveBeenCalled();
+
+            setServer(false);
+            setServer(true);
+            await advance(0);
+            expect(mockedApi.reindexDocument).toHaveBeenCalledTimes(2);
+        });
+
         it('stops when the waiting document is removed', async () => {
             reindexOutcome = async () => 'model_server_down';
             drop(base);

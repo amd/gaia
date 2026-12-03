@@ -59,11 +59,11 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     # Starts the Python agent's live-browser tools for the rest of a gaiacpp chat.
     "use_live_browser": "Starting the browser",
     "list_automations": "Listing automations",
-    "create_automation": "Creating an automation",
-    "edit_automation": "Editing an automation",
-    "pause_automation": "Pausing an automation",
-    "resume_automation": "Resuming an automation",
-    "remove_automation": "Removing an automation",
+    "create_automation": "Creating automation",
+    "edit_automation": "Editing automation",
+    "pause_automation": "Pausing automation",
+    "resume_automation": "Resuming automation",
+    "remove_automation": "Removing automation",
 }
 
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).
@@ -191,6 +191,10 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
         return "Declined by user"
     if tool in ("web_fetch", "web_search") and data.get("error"):
         err = str(data["error"]).strip()
+        # Strip raw internal tool IDs emitted by older gaiacpp offline refusals.
+        err = err.replace("didn't run web_search", "didn't search the web").replace(
+            "didn't run web_fetch", "didn't open that web page"
+        )
         http_status = data.get("http_status")
         if (
             isinstance(http_status, int)

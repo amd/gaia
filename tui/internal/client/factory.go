@@ -3,6 +3,9 @@ package client
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"strings"
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
@@ -181,6 +184,27 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			}
 			args = append(append([]string{}, args...), "--model", model)
 		}
+		if agent.Native {
+			// gaiacpp reads no GAIA config, so the parts /features switched off go on its command line.
+			setup, err := harnessSetup()
+			if err != nil {
+				return nil, fmt.Errorf("cannot start agent %q: the saved features cannot be read: %w", agent.ID, err)
+			}
+			flags, leftOn := catalog.GaiacppFlags(setup), []string(nil)
+			if len(flags) > 0 {
+				// Only now: with every part on there is no flag to check.
+				known, err := gaiacppKnownFlags(bin)
+				if err != nil {
+					return nil, fmt.Errorf("cannot start agent %q: %w", agent.ID, err)
+				}
+				flags, leftOn = catalog.GaiacppFlagsItTakes(setup, known)
+			}
+			args = append(append([]string{}, args...), flags...)
+			if len(leftOn) > 0 && opts.Logf != nil {
+				opts.Logf("this gaiacpp is older than the terminal app and cannot turn off %s: those stay on in the agent until it is updated (run gaia init)",
+					strings.Join(leftOn, ", "))
+			}
+		}
 		// gaiacpp keeps sessions in the same files and takes the same two flags, unless it is
 		// an older copy, which exits on an argument it doesn't know.
 		keepsSessions := !agent.Native || NativeKeepsSessions(bin)
@@ -203,6 +227,25 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			"agent %q declares transport %d, which this build does not know how to reach — "+
 				"upgrade GAIA or fix the catalog entry", agent.ID, int(agent.Transport))
 	}
+}
+
+// harnessSetup is the features config.json asks for; with no saved mode,
+// the automatic one for this PC.
+func harnessSetup() (catalog.HarnessSetup, error) {
+	path := lemonade.ConfigPath()
+	if path == "" {
+		return catalog.HarnessSetupFromConfig(nil, lemonade.IsProviderCloudID)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return catalog.HarnessSetup{}, err
+	}
+	setup, err := catalog.HarnessSetupFromConfig(raw, lemonade.IsProviderCloudID)
+	if err != nil && !errors.Is(err, catalog.ErrHarnessRAMEnv) {
+		return setup, fmt.Errorf("%s: %w. Fix the value, or start over with `gaia config set %s full`",
+			path, err, catalog.HarnessModeKey)
+	}
+	return setup, err
 }
 
 // FullAccessSupported reports whether this agent's transport can carry full access.

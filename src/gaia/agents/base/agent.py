@@ -376,6 +376,8 @@ DEFAULT_MAX_STEPS = 50
 # Per-reply output caps. A local model's 32K ctx must also hold a ~7.7K-token
 # system prompt plus history, so 8K is the most output it can spare.
 LOCAL_MAX_OUTPUT_TOKENS = 8192
+#: Output cap for a first reply that thinks (see ``_first_reply_thinks``).
+FIRST_REPLY_THINKING_TOKENS = 4096
 # A cloud reasoning model spends output tokens on thinking too; its window is
 # the provider's, not local hardware's.
 CLOUD_MAX_OUTPUT_TOKENS = 32768
@@ -2695,7 +2697,7 @@ _FILE_WRITE_VERBS = r"(?:saved|stored|wrote|written|exported|created)"
 # Adverbs the model sprinkles around the verb. They carry no meaning for the
 # guard, but every slot they can occupy has to be spelled out or the claim
 # reads as unmatched ("has been successfully written" vs "has been written").
-_WRITE_ADVERBS = r"(?:(?:just|now|already|successfully)\s+)*"
+_WRITE_ADVERBS = r"(?:(?:just|now|already|successfully|also|then|additionally)\s+)*"
 _FILE_WRITE_CLAIM_PATTERNS = (
     # "I saved …", "I've written …", "I have now created …"
     re.compile(
@@ -2706,7 +2708,7 @@ _FILE_WRITE_CLAIM_PATTERNS = (
     # "are exported from `__init__.py`" names a module's source, not a save.
     re.compile(
         rf"\b(?:has|have|had|was|were|is|are)\s+{_WRITE_ADVERBS}"
-        rf"(?:been\s+)?{_WRITE_ADVERBS}{_FILE_WRITE_VERBS}\b(?!(?<=exported)\s+from\b)",
+        rf"(?:been\s+{_WRITE_ADVERBS})?{_FILE_WRITE_VERBS}\b(?!(?<=exported)\s+from\b)",
         re.IGNORECASE,
     ),
     # A bare "Saved to …" / "Report saved successfully at …" opening a line.
@@ -3646,7 +3648,7 @@ def resolve_agent_provider(
     """
     if provider is None:
         return use_claude, model_id, None
-    from gaia.llm.cloud_keys import PROVIDERS as CLOUD_PROVIDERS
+    from gaia.llm.cloud_keys import known_providers
     from gaia.llm.factory import REMOVED_PROVIDER_MESSAGE
 
     name = str(provider).strip().lower()
@@ -3654,7 +3656,8 @@ def resolve_agent_provider(
         raise ValueError(REMOVED_PROVIDER_MESSAGE)
     if name == "claude":
         return True, model_id, None
-    known = ("lemonade", "claude", *CLOUD_PROVIDERS)
+    cloud = known_providers()
+    known = ("lemonade", "claude", *cloud)
     if name not in known:
         raise ValueError(
             f"Unknown provider {provider!r}. Use one of: {', '.join(known)}. "
@@ -3666,7 +3669,7 @@ def resolve_agent_provider(
             "provider='claude' (or use_claude=True alone) for the Claude API."
         )
     prefix, dot, rest = (model_id or "").partition(".")
-    names_cloud = bool(dot and rest and prefix in CLOUD_PROVIDERS)
+    names_cloud = bool(dot and rest and prefix in cloud)
     if name == "lemonade":
         if names_cloud:
             raise ValueError(
@@ -3840,6 +3843,8 @@ class Agent(metaclass=_AgentMeta):
     no_one_to_ask: bool = False
     # How many replies this turn were cut off that way.
     _thinking_cut_offs: int = 0
+    # Whether this turn's first model call has been made; outside a turn, it has.
+    _first_reply_done: bool = True
 
     # Skills: lazily built manager + the skills loaded into this agent.
     # Instance-level once set, so one agent's skills never leak into a sibling.
@@ -4586,7 +4591,29 @@ Do NOT wrap conversational replies in JSON.
         """Output-token cap for the next LLM call, re-read per call so a model
         switch mid-session takes effect, and lowered to what fits the time
         left under a time limit."""
-        return self._time_capped_output_tokens(self._output_token_cap())
+        cap = self._output_token_cap()
+        if self._first_reply_thinks():
+            cap = min(cap, FIRST_REPLY_THINKING_TOKENS)
+        return self._time_capped_output_tokens(cap)
+
+    def _first_reply_thinks(self) -> bool:
+        """Whether this turn's first model call thinks, for a model run without.
+
+        The 2B skips the call a request needs (remember, above all) with
+        thinking off and makes it with thinking on; thinking on every step
+        loops, so only the first reply of a turn thinks.
+        """
+        if getattr(self, "_first_reply_done", True):
+            return False
+        if self._thinking_cut_off or self._thinking_cut_offs:
+            return False
+        from gaia.llm.lemonade_client import find_model_requirement
+
+        model = getattr(self.chat, "effective_model", None)
+        if not isinstance(model, str):
+            return False
+        mr = find_model_requirement(model)
+        return bool(mr and mr.thinking is False and mr.think_first_reply)
 
     def _output_token_cap(self) -> int:
         if self.max_output_tokens is not None:
@@ -4738,7 +4765,19 @@ Do NOT wrap conversational replies in JSON.
         if tool_filter is not None and tools_block is not None:
             parts.append(tools_block)
 
+        # Changes with the filter, so it follows everything that does not.
+        if tool_filter is not None:
+            parts.append(self._unlisted_tools_menu())
+
         return "\n\n".join(p for p in parts if p)
+
+    def _unlisted_tools_menu(self) -> str:
+        """Text naming tools a filtered list leaves out, for the prompt's end.
+
+        Default: none. It must depend only on the active filter and the
+        registry, so an unchanged list renders the same bytes.
+        """
+        return ""
 
     # ── per-turn performance recording (dev mode, opt-in) ──────────────────
 
@@ -7094,16 +7133,6 @@ Do NOT wrap conversational replies in JSON.
         legacy = type(self).__name__
         return (current,) if legacy == current else (current, legacy)
 
-    def _effective_skill_body(self, skill) -> str:
-        """This agent's view of *skill* with its approved learned changes applied.
-
-        Thin wrapper over :func:`effective_skill_body` so subclasses can
-        override resolution. The render path calls the module-level function
-        directly, so an agent that composes ``get_skills_system_prompt`` without
-        this method still renders its authored skills.
-        """
-        return effective_skill_body(self, skill)
-
     @property
     def overlaid_skills(self) -> Dict[str, List[str]]:
         """Loaded skills currently running with an overlay -> applied delta ids.
@@ -7290,6 +7319,8 @@ Do NOT wrap conversational replies in JSON.
             provider.tool_call_draft = self._report_tool_call_draft
         if provider is not None and hasattr(provider, "reasoning_progress"):
             provider.reasoning_progress = self._report_reasoning_progress
+        if provider is not None and hasattr(provider, "writing_speed"):
+            provider.writing_speed = self._report_writing_speed
         backend = getattr(provider, "_backend", None)
         if backend is not None and hasattr(backend, "model_load_listener"):
             backend.model_load_listener = self._model_load_listener(
@@ -7388,6 +7419,9 @@ Do NOT wrap conversational replies in JSON.
         self.console.report_phase(
             "reasoning", reasoning_progress_message(words), words=words
         )
+
+    def _report_writing_speed(self, tokens: int, seconds: float) -> None:
+        self.console.report_speed(tokens, round(seconds * 1000))
 
     def _tool_call_retry_prompt(self, reason: Exception) -> str:
         """Build the recovery turn sent after a tool-call parse failure.
@@ -12188,7 +12222,13 @@ Do NOT wrap conversational replies in JSON.
             if effort:
                 return {"reasoning_effort": effort}
         chosen = getattr(self, "reasoning_effort_kwargs", None)
-        return chosen() if chosen is not None else {}
+        kwargs = dict(chosen() if chosen is not None else {})
+        if self._first_reply_thinks():
+            template = dict(kwargs.get("chat_template_kwargs") or {})
+            template["enable_thinking"] = True
+            kwargs["chat_template_kwargs"] = template
+        self._first_reply_done = True
+        return kwargs
 
     def _history_for_request(self) -> List[Dict[str, Any]]:
         """``conversation_history``, with earlier requests' reasoning stripped.
@@ -12634,7 +12674,8 @@ Do NOT wrap conversational replies in JSON.
         did not fix. The loop then makes each call itself, through the same
         approval gates as any call, once per turn, and has the model answer from
         the result. A call goes here only when its arguments come straight from
-        the request ("remember X", "add the skill at <path>"). Empty by default.
+        the request ("remember X", "add the skill at <path>") or the model wrote
+        them in a request that offered only that tool. Empty by default.
         """
         return []
 
@@ -14337,6 +14378,7 @@ Do NOT wrap conversational replies in JSON.
         self._step_stats_recorded = False
         self._thinking_cut_off = False
         self._thinking_cut_offs = 0
+        self._first_reply_done = False
 
         # Store query for error context (used in _execute_tool for error formatting)
         self._current_query = user_input

@@ -225,6 +225,7 @@ def test_the_final_release_job_steps(publish):
         "Attach and checksum the gaia core",
         "Download the gaiacpp bundle",
         "Attach and checksum gaiacpp",
+        "Pack gaiacpp as an MCP bundle",
         "Download the combined Windows setup",
         "Check the combined Windows setup is this release's",
         "Download Desktop Installer (Windows NSIS)",

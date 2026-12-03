@@ -20,7 +20,9 @@ name: Website CI
 # language spec (tokens.contrast.test.ts recomputes the ratios it quotes).
 # The installer table and the two release workflows are read by
 # release-assets.test.ts: the download buttons look for the asset names they
-# produce, and a rename there would silently drop a button.
+# produce, and a rename there would silently drop a button. The docs navigation
+# is read by agent-docs.test.ts: /llms.txt links docs pages by path, and a
+# renamed page would leave a dead link in the file AI agents are sent to.
 #
 # Both lists are asserted by cross-surface.test.ts, which scans the suite for
 # reads that leave website/ — so a new one fails here rather than going unrun.
@@ -29,8 +31,10 @@ on:
     paths:
       - 'website/**'
       - 'src/gaia/apps/webui/src/styles/index.css'
+      - 'src/gaia/harness_modes.json'
       - 'tui/internal/ui/theme/theme.go'
       - 'docs/spec/gaia-design-language.mdx'
+      - 'docs/docs.json'
       - 'installer/tui/artifacts.py'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/publish.yml'
@@ -41,8 +45,10 @@ on:
     paths:
       - 'website/**'
       - 'src/gaia/apps/webui/src/styles/index.css'
+      - 'src/gaia/harness_modes.json'
       - 'tui/internal/ui/theme/theme.go'
       - 'docs/spec/gaia-design-language.mdx'
+      - 'docs/docs.json'
       - 'installer/tui/artifacts.py'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/publish.yml'
@@ -123,6 +129,23 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:${PORT}/hub")
           echo "/hub -> ${code}"
           [ "${code}" = 200 ] || { echo "::error::/hub returned ${code} from the production start command"; exit 1; }
+          # The files for AI agents: each must be served as a file of the right
+          # type (a .md served as HTML, or /hub.md caught by the /hub/:page
+          # redirect, would pass every unit test and fail every agent).
+          for pair in "/llms.txt text/plain" "/index.md text/markdown" "/hub.md text/markdown" "/sitemap.xml application/xml" "/robots.txt text/plain"; do
+            route="${pair% *}"; want="${pair#* }"
+            out=$(curl -s -o /dev/null -w '%{http_code} %{content_type}' "http://localhost:${PORT}${route}")
+            echo "${route} -> ${out}"
+            [ "${out%% *}" = 200 ] && [[ "${out#* }" == "${want}"* ]] || { echo "::error::${route} was not served as ${want} (${out})"; exit 1; }
+          done
+          # Header rules in public/serve.json match the served file, not the URL,
+          # so only a real request shows whether they apply.
+          for pair in "/ </llms.txt>; rel=\"describedby\"" "/ </index.md>; rel=\"alternate\"" "/hub </hub.md>; rel=\"alternate\"" "/index.md rel=\"canonical\"" "/hub.md rel=\"canonical\""; do
+            route="${pair%% *}"; want="${pair#* }"
+            link=$(curl -s -D - -o /dev/null "http://localhost:${PORT}${route}" | tr -d '\r' | grep -i '^link:' || true)
+            echo "${route} -> ${link}"
+            [[ "${link}" == *"${want}"* ]] || { echo "::error::${route} is missing the Link header '${want}'"; exit 1; }
+          done
           # Redirects in public/serve.json: retired /hub/<agent> pages and /roadmap.
           for pair in "/hub/email /hub" "/roadmap /docs/roadmap"; do
             route="${pair% *}"; target="${pair#* }"

@@ -88,6 +88,13 @@ public:
         QueuedResponse qr; qr.body = body; qr.status = status; responseQueue_.push_back(std::move(qr));
     }
 
+    /// Overload 3: answer after `delayMs`, as a server does that worked on the reply first.
+    void pushDelayedResponse(const std::string& body, int status, int delayMs) {
+        std::lock_guard<std::mutex> lk(mu_);
+        QueuedResponse qr; qr.body = body; qr.status = status; qr.delayMs = delayMs;
+        responseQueue_.push_back(std::move(qr));
+    }
+
     void pushResponses(const std::string& body, int n) {
         std::lock_guard<std::mutex> lk(mu_);
         for (int i = 0; i < n; ++i) {
@@ -178,6 +185,7 @@ private:
     struct QueuedResponse {
         std::string body;
         int status = 200;
+        int delayMs = 0;  // how long the handler waits before answering
         std::shared_future<void> releaseHold; // when valid(), handler waits
     };
 
@@ -261,6 +269,9 @@ private:
                           }
                           if (qr.releaseHold.valid()) {
                               qr.releaseHold.wait();
+                          }
+                          if (qr.delayMs > 0) {
+                              std::this_thread::sleep_for(std::chrono::milliseconds(qr.delayMs));
                           }
                           res.status = qr.status;
                           res.set_content(qr.body, "application/json");

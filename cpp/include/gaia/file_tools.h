@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <string>
 
@@ -24,6 +25,20 @@ GAIA_API TextKind textKind(const std::string& head);
 
 /// textKind(head) == TextKind::Binary.
 GAIA_API bool looksBinary(const std::string& head);
+
+/// A path as a comparable key: the filesystem's own spelling, case-folded on Windows.
+GAIA_API std::string pathKey(const std::filesystem::path& p);
+
+/// cmd.exe runs a git.bat in the current folder before the real git: true when `target`'s
+/// extension is one of `pathext` (";"-separated) and a program of its name is in a folder
+/// on `pathList` (the PATH format of this platform).
+GAIA_API bool shadowsAProgram(const std::filesystem::path& target, const std::string& pathList,
+                              const std::string& pathext);
+
+/// Writing `resolved` can change what runs with no approval: a .git part, a folder on PATH,
+/// or on Windows a file that shadows a program on PATH. The one rule for "always" folder
+/// grants and for accept-edits.
+GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
 
 /// Tracks the content hash of every file an agent has read, so a later write
 /// can tell "the model is editing what it saw" from "the file moved under it".
@@ -194,6 +209,15 @@ public:
     /// than mysterious.
     /// On error: {"error": string}
     static ToolInfo fileSearch();
+
+    /// The grant family file_write and file_edit share: "always" on one covers the other.
+    static constexpr const char* kFileChangeFamily = "file_change";
+
+    /// What "always" covers for a write or edit of `path`: "<folder>/*" for the
+    /// folder the file sits directly in, or "" when no folder grant is safe (a
+    /// home or root folder, a hidden or .git part, a folder on PATH, a link out
+    /// of the folder, a file with another name). The Python agent's folder grant.
+    static std::string changeScope(const std::string& path);
 
 private:
     // Implementation callbacks

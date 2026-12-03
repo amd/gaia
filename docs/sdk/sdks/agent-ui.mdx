@@ -587,9 +587,9 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="GET /api/system/resources">
-    This PC's CPU, memory, GPU, NPU and network use for the chat's resource strip, with about a minute of history (oldest first, one sample per `interval_ms`). Needs the `X-Gaia-UI: 1` header. Sampling starts on the first request and stops on its own about 15 seconds after the last one. `ready` is `false` until the first sample is in. `503` when CPU or memory can't be read, with the reason in `detail`; a GPU or network failure alone is reported in `devices_error` or `networks_error` instead. On Linux an AMD NPU is read through its `amdxdna` driver, which reports usage on Linux 7.1 and later with the AMD PMF driver loaded; an NPU that can't be read is reported in `npus_error`.
+    This PC's CPU, memory, GPU, NPU and network use for the chat's resource strip, with about a minute of history (oldest first, one sample per `interval_ms`). Needs the `X-Gaia-UI: 1` header. Sampling starts on the first request and stops on its own about 15 seconds after the last one. `ready` is `false` until the first sample is in. `503` when CPU or memory can't be read, with the reason in `detail`; a GPU or network failure alone is reported in `devices_error` or `networks_error` instead. On Linux an AMD NPU is read through its `amdxdna` driver, which reports usage on Linux 7.1 and later with the AMD PMF driver loaded; an NPU that can't be read is reported in `npus_error`. `power` (`watts`, and a `source` of `chip`, `graphics`, `battery` or `system` saying what the figure covers) and `temperature` (`celsius`, or on macOS a `level` of `normal`, `fair`, `serious` or `critical`; `throttled` when the PC is slowing down to cool off, and `speed_percent` where Windows reports it) are `null` where this PC has no reading; neither is ever estimated, and neither needs admin rights. Their `history` arrays hold `null` where a sample had no reading. `on_battery` is `null` on a PC without a battery. A power or temperature sensor that fails several reads in a row stops being read until sampling restarts, with the reason in `power_error` or `temperature_error`.
 
-    On Windows the figures come from the counters Task Manager reads: CPU is `% Processor Utility`, a GPU or NPU (a compute-only adapter) is its busiest engine, and `networks` lists the connected hardware adapters (no Hyper-V, WSL or VPN interfaces). On Linux, AMD GPUs are read from sysfs and networks are interfaces with a `device` link; macOS reports CPU, memory and its `en` interfaces.
+    On Windows the figures come from the counters Task Manager reads: CPU is `% Processor Utility`, a GPU or NPU (a compute-only adapter) is its busiest engine, and `networks` lists the connected hardware adapters (no Hyper-V, WSL or VPN interfaces). On Linux, AMD GPUs are read from sysfs, NVIDIA GPUs from `nvidia-smi` (only while awake, so a sleeping laptop GPU isn't woken; left out when `nvidia-smi` isn't installed), Intel GPUs are not listed (their load needs admin rights), and networks are interfaces with a `device` link; macOS reports CPU, memory, its Apple GPU (from `ioreg`) and its `en` interfaces.
 
     **Response:**
     ```json
@@ -1531,6 +1531,7 @@ Deleting a chat deletes its copies.
     | `path` | string | Absolute path to the file or folder to open. |
     | `reveal` | boolean | If `true` (default), reveal the file selected in its parent folder. If `false`, open the containing folder directly. Ignored when `path` is a directory. |
     | `launch` | boolean | If `true`, open the file itself in its default app instead of the explorer. Only documents, data files and images (for example `.md`, `.pdf`, `.xlsx`, `.png`); anything that could run code, such as `.py`, `.exe` or `.html`, is refused with **400**. |
+    | `session_id` | string | Optional. The chat asking. A path inside a folder or file that chat was granted opens even outside the home directory. |
 
     **Response:**
     ```json
@@ -1545,8 +1546,9 @@ Deleting a chat deletes its copies.
     | Status | Condition |
     |--------|-----------|
     | `400` | Invalid path (empty or contains null bytes), path is a symbolic link, or `launch` was asked for a folder or a file type that could run |
+    | `403` | Path is outside the home directory and outside everything the given chat was granted, or the system denied access to it |
     | `404` | Path does not exist |
-    | `500` | Failed to launch the system file explorer |
+    | `500` | Failed to launch the system file explorer, or `GAIA_ALLOWED_PATHS` holds an invalid value |
   </Accordion>
 
   <Accordion title="POST /api/files/status">
@@ -1832,7 +1834,10 @@ agent at once, so they take effect on its next step.
 
     Refusals carry `detail.status`: `not_in_chat` or `gone` (**404**),
     `symlink` (**400**), `protected` or `outside` (**403**), `too_large`
-    (**413**, over 1 MB) and `not_text` (**415**).
+    (**413**, over 1 MB) and `not_text` (**415**). `outside` means the file is
+    neither under the document roots (home and `GAIA_DOCUMENT_ROOTS`) nor in a
+    folder this chat was given, so a document GAIA wrote on another drive the
+    chat may use still opens.
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">
@@ -2128,46 +2133,28 @@ Used to reach the UI from a phone.
 
 The Memory endpoints expose the agent's persistent knowledge system. See the [Memory SDK Reference](/sdk/sdks/memory) for the underlying `MemoryStore` and `MemoryMixin` APIs.
 
-**These endpoints serve the memory of the agent this PC is set to use** (`flagship_agent`). The Python agent (`gaiapy`) and the native agent (`gaiacpp`) each keep their own store, and neither sees the other's. With `gaiacpp` chosen:
-
-- `stats`, and the `knowledge` list, get, create, edit and delete endpoints read and change `gaiacpp`'s store through its sidecar. Rows keep the same keys; what `gaiacpp` doesn't record is `null`, never made up: `source`, `confidence`, `use_count`, `last_used`, `due_at`, `domain`, `metadata`, `reminded_at`, `superseded_by`. The same goes for the stats `gaiacpp` doesn't track.
-- Every other endpoint that reads or changes memory contents answers `409` with a message that it works on the Python agent's memory and how to switch agent. Nothing from the Python store is shown or changed.
-- `/api/memory/settings` and `/api/memory/embedder` work for both; the memory on/off switch applies to `gaiacpp` too.
-- If `gaiacpp` can't be started, the endpoints answer `503` with the reason. They never fall back to the Python store.
-- A `gaiacpp` too old to be edited from the app still lists its memories; create, edit and delete answer `409` saying to update it under Settings › Agent & model. The backend tells by the `capabilities` list `gaiacpp` returns, not by its contract version (see `docs/spec/agent-ui-query-sse-contract.md` §5.6).
+**Both agents share one memory.** The Python agent (`gaiapy`) and the native agent (`gaiacpp`) read and write the same store (`memory.db`), so what one remembered the other knows, and these endpoints answer the same whichever `flagship_agent` is chosen. They never start or ask `gaiacpp`. Goals belong to the Python agent, which runs them.
 
 <AccordionGroup>
   <Accordion title="GET /api/memory/store">
-    Which agent's memory the other endpoints serve, and what that store can do. Reads the saved choice only; it never starts an agent.
+    Which agent is chosen, and whether it runs goals. Reads the saved choice only; it never starts an agent.
 
     **Response:**
     ```json
     {
       "agent": "gaiacpp",
-      "other_available": true,
-      "supports": {
-        "due_dates": false,
-        "sources": false,
-        "sensitive_toggle": false,
-        "recategorize": false,
-        "goals": false,
-        "profile": false,
-        "advanced": false
-      }
+      "supports": { "goals": true }
     }
     ```
 
     | Field | Description |
     |-------|-------------|
     | `agent` | `gaiapy` or `gaiacpp`. |
-    | `other_available` | Whether the other agent can be chosen on this PC. For `gaiapy` it says whether `gaiacpp` is installed; for `gaiacpp` it is always `true`. |
-    | `supports` | All `true` for `gaiapy`, all `false` for `gaiacpp`: its store has no due dates, no record of where a memory came from, can't change an existing memory's sensitive flag or category, and the goals, profile-discovery and Advanced tools belong to the Python agent's store. |
+    | `supports.goals` | `true` for both agents: goals run on `gaiapy`, and on `gaiacpp` through its `set_loop_state` tool. |
   </Accordion>
 
   <Accordion title="GET /api/memory/stats">
     Aggregate statistics across all memory tables.
-
-    With `gaiacpp`, the reply also carries `"agent": "gaiacpp"` and `truncated`; `knowledge.total` is the whole store, the other `knowledge` counts cover the rows listed (all of them unless `truncated`), and every figure under `conversations`, `tools`, `temporal` and `procedures`, plus `embedding` and `db_size_bytes`, is `null`.
 
     **Response:**
     ```json
@@ -2248,8 +2235,6 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
       "limit": 50
     }
     ```
-
-    With `gaiacpp`, `search` is a keyword search run by `gaiacpp`, and the other filters, the sort and the paging are applied by the backend over the rows it returned; `about_user` leaves out only its `error` rows, the agent's own lessons. Sorting by a column it doesn't have (`confidence`, `use_count`) leaves the newest first. `gaiacpp` returns at most 1000 rows per request, so the reply adds `truncated` (`true` when some rows could not be fetched) and `store_total` (how many memories the store holds).
   </Accordion>
 
   <Accordion title="POST /api/memory/knowledge">
@@ -2274,8 +2259,6 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
     ```
 
     If embedding fails the entry is still saved, and the response carries `"embedded": false` plus an `embed_error` saying what to do (run **Rebuild Embeddings**; keyword recall still finds it).
-
-    With `gaiacpp`, the response is `{ "status": "created", "knowledge_id": "..." }` with no `embedded`, since its store has no embeddings. A `due_at`, a `domain`, or a category it doesn't have (`profile`) is a `422` that says why, as is text `gaiacpp` refuses (empty, or shaped like a credential).
   </Accordion>
 
   <Accordion title="PUT /api/memory/knowledge/{knowledge_id}">
@@ -2288,14 +2271,10 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
       "due_at": "2026-04-20T09:00:00-07:00"
     }
     ```
-
-    With `gaiacpp`, only `content` can change; any other field is a `422`, and an unknown id is a `404`.
   </Accordion>
 
   <Accordion title="DELETE /api/memory/knowledge/{knowledge_id}">
     Delete a knowledge entry. An entry about the user is recorded as forgotten, and current copies of it (the same fact about the same subject, however it was worded or tagged, in any context) are forgotten with it; the response then lists every erased id as `knowledge_ids`.
-
-    With `gaiacpp`, the one entry is deleted; its store keeps no forgotten record and looks for no copies.
   </Accordion>
 
   <Accordion title="GET /api/memory/upcoming">
@@ -3393,6 +3372,25 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     removed; the server keeps its key.
   </Accordion>
 
+  <Accordion title="POST /api/providers">
+    Add an OpenAI-compatible cloud provider. Body: `name`, `base_url` (must be
+    `https://`), `api_key`, and optional `auth_header_name` /
+    `auth_header_prefix` (default `Authorization` / `Bearer `; an empty prefix
+    sends the bare key). GAIA saves the provider in `config.json`'s
+    `cloud_providers`, registers it in Lemonade, and connects with the key; it is
+    kept only if the key lists chat models, otherwise everything is taken back.
+    Returns the provider's view with `custom: true`. **409** under Local only, for
+    a name already in the list, or on the user's own Lemonade; **422** for a bad
+    address or header; **403** over the mobile tunnel.
+  </Accordion>
+
+  <Accordion title="DELETE /api/providers/{provider}">
+    Remove a provider the user added: its Lemonade registration, its stored key
+    and its saved entry. A chat on one of its models goes back to the model picked
+    before. Returns `{"removed": id, "cleared": [config keys]}`; **422** for a
+    built-in provider.
+  </Accordion>
+
   <Accordion title="POST /api/providers/key-store/retry">
     Let the next key read ask the OS to unlock the credential store again. After
     a dismissed or refused unlock prompt GAIA stops reading the store for five
@@ -3552,6 +3550,72 @@ model: every other capability runs on this PC in both.
   </Accordion>
 </AccordionGroup>
 
+### Features
+
+Which parts of the agent run: Automatic (GAIA picks for the PC), `light`,
+`balanced` or `full`, plus parts switched away from the mode. Saved as
+`harness_mode` (unset is Automatic) and `harness_parts` in
+`~/.gaia/config.json`, shared with the terminal UI. See
+[Features](/guides/features).
+
+<AccordionGroup>
+  <Accordion title="GET /api/harness">
+    Returns `mode` (the one in use), `auto` (GAIA chose it), `auto_reason`
+    (`ram`, `model`, `cloud` or `unknown_ram`), `recommended` (what Automatic would
+    pick now) and `recommended_reason` (why, same values), `notice` (true until the user has been told once that GAIA chose less than Full), `ram_gb`, `chat_model`, `image_reading_available` (the chat
+    model has a text-only build), `embedder_mb`, `overrides` (parts switched
+    away from the mode), `parts` (every part, effective), `part_ids` (display
+    order), `modes` (each mode's parts as shipped), `applies_to` (part ->
+    `gaiapy` / `gaiacpp`), `harness` (the agent in use), `saved_mb` (memory
+    saved against `full` on that agent, measured on one setup), `mode_saved_mb`
+    (the same per mode) and `busy` (a chat is answering, so a change would be
+    refused). **500** `features_unreadable` when the saved values or
+    `GAIA_HARNESS_RAM_GB` are invalid.
+  </Accordion>
+
+  <Accordion title="POST /api/harness/notice">
+    Marks the one-time notice as read and returns the same body as
+    `GET /api/harness` with `notice` false. Any `PUT /api/harness` does the same.
+  </Accordion>
+  <Accordion title="PUT /api/harness">
+    Body `{"mode": "light", "overrides": {"memory": true}}`; `mode` is `auto`,
+    `light`, `balanced` or `full`. Saves the setting, drops cached agents and
+    restarts the agent sidecar so the next message in any chat uses it, and
+    unloads the embedding model or the chat model when the change frees them.
+    Turning image reading off or on moves chat between a model and its
+    text-only build once that build is registered. Returns the GET shape plus
+    `not_freed` (sentences on what could not be unloaded, or why chat stayed on
+    the normal build; the setting is saved anyway) and `chat_model_changed`
+    (`{from, to}`, or `null`). **409** `features_chat_busy` while a chat is
+    answering, `features_setup_busy` during setup; **422** `features_invalid`
+    for an unknown mode or part id; **500** `features_restart_failed` when the
+    setting is saved but the agent could not restart (send the same request
+    again to retry the restart).
+  </Accordion>
+</AccordionGroup>
+
+While document search is off, the document upload, reindex and index-folder
+routes answer **409** `features_documents_off`.
+
+### What's new
+
+The list of highlights the app shows once after an update to a final release.
+
+<AccordionGroup>
+  <Accordion title="GET /api/whats-new">
+    `due` (true on the first start after an update to a final release, until the
+    list is shown), `version`, and `highlights` (the list, or `null` when not
+    due). A fresh install, an RC, or a start with no newer version only records
+    the version. **500** `whats_new_failed` when the saved state can't be read
+    or written.
+  </Accordion>
+  <Accordion title="POST /api/whats-new/shown">
+    Records the list as shown before the UI shows it, and returns
+    `{"shown": true}`. **409** `whats_new_settled` when it was already shown,
+    for example by another window; **500** `whats_new_failed`.
+  </Accordion>
+</AccordionGroup>
+
 ### Cloud prices and spending
 
 What cloud models cost before one is picked, what this month's cloud chats
@@ -3606,6 +3670,37 @@ model with no known price reads as unknown, never $0. Cloud models from
 
   <Accordion title="POST /api/spending/allow-month">
     Let cloud chats go on past the limit until the month ends.
+  </Accordion>
+</AccordionGroup>
+
+### Usage
+
+The Usage panel's history: one row per measured answer on this PC or in the
+cloud, kept when its chat is deleted and replaced when the answer is retried or
+edited. Private chats are never logged, and making a chat private drops its
+rows. An answer with no performance record isn't logged, and one missing its
+input or output count is counted in `uncounted` rather than as zero.
+
+<AccordionGroup>
+  <Accordion title="GET /api/usage">
+    Takes `days` (7, 30 or 90; default 30). The last `days` local days ending
+    today: `by_day` (`date`, and `local` and `cloud` token totals: `answers`,
+    `tokens_in`, `tokens_cached`, `tokens_reuse_unknown` (input from answers
+    whose server didn't report reuse), `tokens_out`, `uncounted`), `totals` (the
+    same, with the cloud's `usd` at list price and `unpriced`), `models` (per
+    model: `local`, `place`, tokens, `tokens_per_second` weighted by tokens
+    written, median `first_token_seconds`, `usd` for a cloud model, and `time`,
+    the average seconds per answer spent `loading`, in the `model`, in `tools`
+    and `other`, never time spent waiting for the user's approval), `speed_by_day` (each local model's median writing speed per
+    day within its most common `prompt_band`, with `slower` set on a day more
+    than 15% below the 14 days before it), `rate_cards` (cloud list prices per
+    million tokens, cheapest input first) and `price_source`. Savings aren't
+    returned: the panel prices local tokens at the rate card the viewer picks.
+    **422** for any other `days`.
+  </Accordion>
+
+  <Accordion title="DELETE /api/usage">
+    Forget the usage history: `{"cleared": n}`. Chats and their answers stay.
   </Accordion>
 </AccordionGroup>
 

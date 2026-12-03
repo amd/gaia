@@ -116,6 +116,9 @@ void removeStaleInstallLeftovers(const fs::path& root, const std::string& name) 
     for (const auto& dir : stale) fs::remove_all(dir, ec);
 }
 
+/// .claude/skills of the project or the user: parsed the way Claude Code reads them.
+bool isClaudeRoot(const std::string& label) { return label.rfind("claude-", 0) == 0; }
+
 } // namespace
 
 std::vector<SkillRoot> SkillLibrary::defaultRoots() {
@@ -156,7 +159,9 @@ void SkillLibrary::refresh() {
         std::sort(dirs.begin(), dirs.end());
         for (const auto& dir : dirs) {
             try {
-                Skill s = parseSkillMetadata(dir.string(), root.label, root.readOnly);
+                Skill s = isClaudeRoot(root.label)
+                              ? parseProjectSkillMetadata(dir.string(), root.label, root.readOnly)
+                              : parseSkillMetadata(dir.string(), root.label, root.readOnly);
                 if (excluded_.count(s.name)) continue;
                 auto it = skills_.find(s.name);
                 if (it != skills_.end()) {
@@ -165,7 +170,7 @@ void SkillLibrary::refresh() {
                 }
                 skills_.emplace(s.name, std::move(s));
             } catch (const std::exception& e) {
-                failures_.push_back((dir / "SKILL.md").string() + ": " + e.what());
+                failures_.push_back(dir.string() + ": " + e.what());
             }
         }
     }
@@ -307,7 +312,9 @@ Skill SkillLibrary::loadFull(const std::string& name) const {
         throw SkillError("No installed skill named '" + name + "'. Installed: " +
                          (known.empty() ? "none" : known) + ".");
     }
-    return parseSkillFile(it->second.directory(), it->second.root, it->second.readOnly);
+    const Skill& s = it->second;
+    return isClaudeRoot(s.root) ? parseProjectSkillFile(s.directory(), s.root, s.readOnly)
+                                : parseSkillFile(s.directory(), s.root, s.readOnly);
 }
 
 void SkillLibrary::registerTools(ToolRegistry& registry) {

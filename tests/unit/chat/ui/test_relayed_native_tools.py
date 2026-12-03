@@ -718,3 +718,15 @@ def test_web_search_relays_as_search_web_with_plain_summary_and_errors():
         ),
     }
     assert native_result_summary("web_search", err_data) == err_data["error"]
+
+    offline_data = {
+        "status": "error",
+        "executed": False,
+        "error": (
+            "The internet is off for this chat, so GAIA didn't run web_search. "
+            "Turn the internet on to search the web."
+        ),
+    }
+    offline_summary = native_result_summary("web_search", offline_data)
+    assert "web_search" not in offline_summary
+    assert "didn't search the web" in offline_summary

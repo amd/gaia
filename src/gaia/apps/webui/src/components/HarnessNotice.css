@@ -1,0 +1,24 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+/* The mode GAIA picked for this PC: an .app-notice with a second line. */
+.harness-notice-text > span {
+    display: block;
+    overflow-wrap: anywhere;
+}
+
+.harness-notice-title {
+    font-weight: 500;
+}
+
+.harness-notice-off {
+    color: var(--text-secondary);
+}
+
+.harness-notice-error {
+    color: var(--danger);
+}
+
+.harness-notice .harness-notice-settings {
+    color: var(--text-secondary);
+}

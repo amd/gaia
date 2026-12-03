@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/gaiamodel"
 	"github.com/amd/gaia/tui/internal/lemonade"
@@ -464,6 +465,9 @@ func (m Model) startPull(e lemonade.Entry) (Model, tea.Cmd) {
 func entryName(e lemonade.Entry, provider string) string {
 	if e.Recommended != nil && e.Recommended.Label != "" {
 		return e.Recommended.Label
+	}
+	if _, twin := catalog.VisionOriginal(e.Model.ID); twin && !e.Model.Cloud() {
+		return lemonade.LocalLabel(e.Model.ID)
 	}
 	return strings.TrimPrefix(e.Model.ID, provider+".")
 }

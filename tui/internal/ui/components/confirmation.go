@@ -176,6 +176,7 @@ var actionTitles = map[string]string{
 	"update_gaia_md":       "Update GAIA.md?",
 	"install_skill":        "Install this skill?",
 	"dump_document":        "Save this document's text to a file?",
+	"install_cli":          "Install this command line tool?",
 	"remove_skill":         "Remove this skill?",
 	"forget_everything":    "Erase all of GAIA's memory?",
 	"allow_path_access":    "Allow access to this location?",

@@ -92,7 +92,9 @@
 #   console script is the property this workflow exists to prove. If the policy
 #   ever does block it, the fix is a runner allowlist entry, not a call-shape
 #   change here.
-#   A `.cmd` shim via path_to_claude_code_executable does work on this runner.
+#   A `.cmd` shim via path_to_claude_code_executable worked then; it stopped once
+#   the CLI shipped as a native binary (spawn ... claude.cmd EINVAL, every run since
+#   at least 2026-11-11). The action now gets the native claude.exe.
 # - Runs 37310122629 / 39252387512 (Oct 2026): two runner-side faults. The
 #   xsj-aimlab-stxp images have no Git for Windows at all -- only WSL's bash.exe
 #   launcher, which the action cannot use -- so "Ensure bash" failed every guide
@@ -335,37 +337,33 @@ jobs:
       # `path_to_claude_code_executable`, its documented skip-the-install escape hatch.
       # npm is not on PATH on this runner either (same story as bash and python).
       # eval_flagship.yml sets Node up the same way on the same runner pool
-      # before its own `npm install -g @anthropic-ai/claude-code`.
+      # before installing the CLI.
       - name: Set up Node (provides npm for the Claude Code install below)
         uses: actions/setup-node@v7
         with:
           node-version: '22'
 
       - name: Install Claude Code (npm — the action's own installer refuses Windows)
+        uses: ./.github/actions/install-claude-cli
+
+      # The native claude.exe, not npm's claude.cmd shim: the action's SDK spawns the
+      # path without a shell, and Node refuses to spawn a .cmd that way (EINVAL).
+      - name: Point claude-code-action at the installed CLI
         id: claude_cli
         shell: powershell
         run: |
-          if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-            Write-Host "::error::No npm on PATH -- the Set up Node step above should have provided it. claude-code-action's own installer refuses Windows, so npm is the only install path here."
-            exit 1
-          }
-          # Major-pinned, not exact. The action bundles its own expected CLI version and
-          # bumps it with the SHA, so pinning exactly here would drift against it; ^2
-          # still tracks that while stopping a 3.x breaking release from landing
-          # mid-scheduled-run. Revisit when the action's SHA moves to a 3.x CLI.
-          npm install -g "@anthropic-ai/claude-code@^2"
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::npm install of @anthropic-ai/claude-code failed -- the executor and judge cannot run."
-            exit 1
-          }
           $npmPrefix = (npm prefix -g).Trim()
-          $claude = Join-Path $npmPrefix "claude.cmd"
+          $claude = Join-Path $npmPrefix "node_modules\@anthropic-ai\claude-code\bin\claude.exe"
           if (-not (Test-Path $claude)) {
-            Write-Host "::error::Claude Code installed but no claude.cmd under $npmPrefix -- cannot point the action at it."
+            Write-Host "::error::Claude Code installed but no native claude.exe at $claude -- cannot point the action at it. WHERE TO LOOK: the npm install output above; the package's postinstall places this binary."
             exit 1
           }
           Write-Host "Claude Code CLI at $claude"
           & $claude --version
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::$claude does not run (exit $LASTEXITCODE)."
+            exit 1
+          }
           # Add-Content, not `Out-File -Encoding utf8`: on Windows PowerShell 5.1 that
           # writes a BOM mid-file, and the runner then rejects the NEXT step's append
           # with "Unable to process file command 'output'".

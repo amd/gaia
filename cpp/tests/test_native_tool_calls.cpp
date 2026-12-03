@@ -465,6 +465,43 @@ TEST(ModelRegistryTest, ReasoningEffortMatchesTheSharedProbes) {
     EXPECT_FALSE(isReasoningEffort("extreme"));
 }
 
+// A text-only twin is its original's weights without the vision projector.
+TEST(ModelRegistryTest, ATextOnlyTwinIsTreatedAsTheModelItSharesWeightsWith) {
+    const std::vector<std::pair<std::string, std::vector<std::string>>> twins = {
+        {"Qwen3.5-2B-GGUF",
+         {"user.Qwen3.5-2B-Text-GGUF", "Qwen3.5-2B-Text-GGUF", "USER.QWEN3.5-2B-TEXT-GGUF", "qwen3.5-2b-text-gguf",
+          " user.Qwen3.5-2B-Text-GGUF "}},
+        {"Qwen3.5-4B-GGUF",
+         {"user.Qwen3.5-4B-Text-GGUF", "Qwen3.5-4B-Text-GGUF", "USER.QWEN3.5-4B-TEXT-GGUF", "qwen3.5-4b-text-gguf",
+          " user.Qwen3.5-4B-Text-GGUF "}},
+    };
+    for (const auto& [original, spellings] : twins) {
+        ASSERT_EQ(knownToolCalling(original), std::optional<bool>(true));
+        ASSERT_EQ(knownThinking(original), std::optional<bool>(false));
+        ASSERT_TRUE(knownSampling(original).has_value());
+        ASSERT_TRUE(isCompactModel(original));
+        for (const auto& twin : spellings) {
+            SCOPED_TRACE("twin id: \"" + twin + "\"");
+            EXPECT_EQ(knownToolCalling(twin), knownToolCalling(original));
+            EXPECT_EQ(isToolCallingModel(twin), isToolCallingModel(original));
+            EXPECT_EQ(knownThinking(twin), knownThinking(original));
+            EXPECT_EQ(knownSampling(twin), knownSampling(original));
+            EXPECT_EQ(isCompactModel(twin), isCompactModel(original));
+        }
+    }
+}
+
+TEST(ModelRegistryTest, OnlyTheListedTwinsAreMappedToAnOriginal) {
+    for (const char* id : {"Qwen3.5-2B-Text", "Qwen3.5-2B-Text-GGUF-extra", "amd.Qwen3.5-2B-Text-GGUF",
+                           "Qwen3.6-35B-A3B-Text-GGUF", "Text-GGUF"}) {
+        SCOPED_TRACE(id);
+        EXPECT_EQ(knownToolCalling(id), std::nullopt);
+        EXPECT_EQ(knownThinking(id), std::nullopt);
+        EXPECT_FALSE(knownSampling(id).has_value());
+        EXPECT_FALSE(isCompactModel(id));
+    }
+}
+
 TEST(NativeToolCallsTest, NonToolCallingModelKeepsTheResponseFormatTemplate) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);
