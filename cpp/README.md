@@ -5,6 +5,8 @@
 
 The [GAIA](https://github.com/amd/gaia) C++ agent framework — a native C++17 port of the Python base agent. Part of AMD's open-source AI agent platform for Ryzen AI hardware. See the [Agent UI guide](../docs/guides/agent-ui.mdx) for the consumer desktop experience.
 
+The framework's main product is **`gaiacpp`** ([`agents/gaiacpp/`](agents/gaiacpp/)): the general-purpose GAIA agent as one native binary, and one of the GAIA agent's two harnesses beside the Python `gaiapy`. See the [gaiacpp guide](../docs/cpp/gaia-agent.mdx) and [The two harnesses](../docs/reference/harnesses.mdx).
+
 Included demos:
 
 - **`health_agent`** — Windows System Health Agent that connects to the [Windows MCP server](https://pypi.org/project/windows-mcp/), gathers memory/disk/CPU metrics via PowerShell, and pastes a formatted report into Notepad — demonstrating the full computer-use (CUA) flow over the MCP client-server interface.
@@ -22,18 +24,18 @@ Included demos:
 | C++ Compiler | C++17 support | MSVC 2019+ or GCC 9+ |
 | Git | any | Required by CMake FetchContent |
 
-> **Windows**: Install [Visual Studio 2022](https://visualstudio.microsoft.com/) (Desktop C++ workload) or the standalone [Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022). CMake is bundled with Visual Studio, or install it separately from [cmake.org](https://cmake.org/download/).
+> **Windows**: Install [Visual Studio 2022](https://visualstudio.microsoft.com/) (Desktop C++ workload) or the standalone [Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022). CMake is bundled with Visual Studio, or install it separately from [CMake releases](https://github.com/Kitware/CMake/releases).
 
 ### 2. LLM Server (Lemonade)
 
 The agent connects to an OpenAI-compatible LLM server at `http://localhost:13305/api/v1` by default. The reference backend is [Lemonade Server](https://github.com/lemonade-sdk/lemonade), which runs models locally on AMD hardware.
 
-Install Lemonade Server v2026.44.1:
+Install Lemonade Server v2026.48.3:
 
 **Windows:**
 ```powershell
 # Download and run the MSI installer
-curl -L -o lemonade-server-minimal.msi https://github.com/lemonade-sdk/lemonade/releases/download/v2026.44.1/lemonade-server-minimal.msi
+curl -L -o lemonade-server-minimal.msi https://github.com/lemonade-sdk/lemonade/releases/download/v2026.48.3/lemonade-server-minimal.msi
 msiexec /i lemonade-server-minimal.msi
 ```
 
@@ -44,7 +46,7 @@ sudo add-apt-repository ppa:lemonade-team/stable
 sudo apt install lemonade-server
 ```
 
-Or browse all platform options on the [Lemonade v2026.44.1 release page](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.44.1).
+Or browse all platform options on the [Lemonade v2026.48.3 release page](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.48.3).
 
 How the server starts depends on the install, and there is no cross-platform
 `serve` command — Lemonade removed the `lemonade-server` CLI in 10.7. Windows
@@ -259,12 +261,19 @@ gaia/                           # repo root
     │   ├── console.cpp
     │   ├── clean_console.cpp
     │   └── database.cpp
+    ├── agents/
+    │   ├── gaiacpp/            # gaiacpp — the general-purpose GAIA agent (CLI, headless, server)
+    │   └── <id>/gaia-agent.yaml  # Packaging manifest per agent (see agents/README.md)
+    ├── packaging/
+    │   ├── package_agents.py   # Packages each agent's binary with its manifest and checksum
+    │   └── package_lemonade.py # Packages gaiacpp as a Lemonade release archive
     ├── examples/
     │   ├── health_agent.cpp    # Windows System Health Agent (MCP/CUA demo)
     │   └── wifi_agent.cpp      # Wi-Fi Troubleshooter (registered-tool demo)
     ├── tests/
     │   ├── test_agent.cpp
     │   ├── test_tool_registry.cpp
+    │   ├── test_tool_draft.cpp
     │   ├── test_json_utils.cpp
     │   ├── test_http_client.cpp
     │   ├── test_lemonade_client.cpp
@@ -513,9 +522,8 @@ This C++ library implements the core agent from `src/gaia/agents/base/` of the [
 | MCP client (stdio) | ✓ | ✓ |
 | JSON parsing with fallbacks | ✓ | ✓ |
 | OpenAI-compatible LLM backend | ✓ | ✓ |
-| Multiple LLM providers (Claude, OpenAI) | ✓ | planned |
-| Specialized agents (Code, Docker, Jira…) | ✓ | Python-only |
-| REST API server | ✓ | Python-only |
+| Claude provider | ✓ | Python-only |
+| OpenAI-compatible server | ✓ (`gaia api`) | ✓ (`gaiacpp serve`) |
 | Audio / RAG / Stable Diffusion | ✓ | Python-only |
 
 ---

@@ -23,6 +23,7 @@ from gaia.agents.base.console import AgentConsole
 from gaia.agents.base.tools import _TOOL_REGISTRY, tool
 from gaia.cli import GaiaCliClient
 from gaia.llm.lemonade_client import (
+    CloudProviderDisconnectedError,
     LemonadeClient,
     LemonadeClientError,
     _cloud_request_error,
@@ -78,7 +79,7 @@ def test_auth_rejection_names_each_surfaces_own_fix(status):
     ui = surface_wording(tui, "agent_ui")
     assert ui.startswith(f"Cloud authentication or access was denied (HTTP {status})")
     assert ui.endswith(AGENT_UI_PROVIDER_AUTH_HINT)
-    assert "Settings > Model" in ui
+    assert "Settings > Agent & model" in ui
     assert not _tui_only(ui), ui
     # A hosted-provider 403 is not a Lemonade key problem; the UI doesn't say so.
     assert "LEMONADE_API_KEY" not in ui
@@ -95,7 +96,7 @@ def test_other_cloud_failures_point_at_the_surfaces_settings(status):
     ui = surface_wording(tui, "agent_ui")
     assert AGENT_UI_PROVIDER_SETTINGS in ui and not _tui_only(ui), ui
     cli = surface_wording(tui, "cli")
-    assert TUI_PROVIDER_SETTINGS not in cli and "Settings > Model" in cli
+    assert TUI_PROVIDER_SETTINGS not in cli and "Settings > Agent & model" in cli
 
 
 def test_the_tui_keeps_its_own_wording_and_rewording_is_idempotent():
@@ -118,6 +119,15 @@ def test_text_without_tui_advice_is_untouched(text):
         assert surface_wording(text, surface) == text
 
 
+def test_a_cloud_404_on_the_command_line_names_only_the_model_flag():
+    """gaia -p --model <unknown cloud id>: no TUI or Agent UI screens."""
+    cli = surface_wording(str(_cloud_request_error(404, "fireworks")), "cli")
+    assert "--model" in cli
+    assert "TUI" not in cli and "Agent UI" not in cli, cli
+    ui = surface_wording(str(_cloud_request_error(404, "fireworks")), "agent_ui")
+    assert AGENT_UI_PROVIDER_SETTINGS in ui
+
+
 def test_the_model_switch_hint_has_a_cli_form():
     assert surface_wording(TUI_MODEL_SWITCH_HINT, "cli") == CLI_MODEL_SWITCH_HINT
     assert "TUI" not in CLI_MODEL_SWITCH_HINT
@@ -130,7 +140,7 @@ def test_the_model_switch_hint_has_a_cli_form():
 def test_a_headless_caller_gets_no_front_end_advice(status):
     service = surface_wording(str(_cloud_request_error(status, "amd")), "service")
     assert not _tui_only(service), service
-    assert "Settings > Model" not in service
+    assert "Settings > Agent & model" not in service
     assert surface_wording(TUI_MODEL_SWITCH_HINT, "service") == (
         SERVICE_MODEL_SWITCH_HINT
     )
@@ -151,6 +161,40 @@ def test_an_unexplained_failure_names_the_endpoint_and_provider(status, reason):
     assert "Lemonade" not in text
     if status is not None:
         assert f"HTTP {status}" in text
+
+
+_NO_KEY = (
+    "No API key for cloud provider 'fireworks'. "
+    "Set LEMONADE_FIREWORKS_API_KEY or POST /v1/cloud/auth."
+)
+
+
+@pytest.mark.parametrize(
+    "status,body",
+    [
+        (None, {"error": {"message": _NO_KEY}}),
+        (None, json.dumps({"error": {"message": _NO_KEY}})),
+        (500, {"error": {"message": _NO_KEY, "type": "server_error"}}),
+    ],
+)
+def test_a_server_with_no_provider_key_says_so(status, body):
+    """It read "failed without an error code", which hid the fix."""
+    error = _cloud_request_error(
+        status, "fireworks", None, "fireworks.m", endpoint="h:1", body=body
+    )
+
+    assert isinstance(error, CloudProviderDisconnectedError)
+    assert "holds no key" in str(error)
+    assert "without an error code" not in str(error)
+
+
+def test_another_status_less_failure_still_says_no_error_code():
+    error = _cloud_request_error(
+        None, "fireworks", None, "fireworks.m", body={"error": {"message": "boom"}}
+    )
+
+    assert not isinstance(error, CloudProviderDisconnectedError)
+    assert "without an error code" in str(error)
 
 
 def test_a_502_on_a_headless_caller_reads_as_an_endpoint_problem():
@@ -213,7 +257,7 @@ def test_a_429_is_never_called_an_auth_rejection():
 
 def test_an_agent_ui_reworded_message_is_not_reclassified_as_tui_text():
     """The Agent UI copy drops LEMONADE_API_KEY; it must not fake an auth match
-    for unrelated text that merely mentions Settings > Model."""
+    for unrelated text that merely mentions Settings > Agent & model."""
     assert (
         classify_lemonade_exception(RuntimeError(AGENT_UI_PROVIDER_AUTH_HINT)) is None
     )
@@ -254,6 +298,8 @@ def agent(tmp_path, monkeypatch):
     agent.write_fails = False
     agent.streaming = False
     agent._tool_requires_confirmation = lambda *a, **kw: False
+    # The provider label has its own tests (test_model_service_label.py).
+    agent._model_service_label = lambda: None
     agent.console = MagicMock()
     agent.console.cancelled = None
     yield agent

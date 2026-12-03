@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { X, Smartphone, Copy, Check, ExternalLink, RotateCw } from 'lucide-react';
+import { X, Smartphone, Copy, Check, AlertCircle, ExternalLink, RotateCw } from 'lucide-react';
 import type { TunnelStatus } from '../types';
 import * as api from '../services/api';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useDialogFocus } from '../hooks/useDialogFocus';
+import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { log } from '../utils/logger';
 import { useT } from '../i18n/useT';
+import type { MessageKey } from '../i18n/registry';
 import './MobileAccessModal.css';
 
 // QRCode loaded lazily via dynamic import
@@ -21,7 +23,7 @@ interface MobileAccessModalProps {
     /** Explicitly stop the tunnel (shown only while the tunnel is active). */
     onStop?: () => void;
     error?: string | null;
-    /** Set when ngrok is not installed: this OS's install commands (may be empty). */
+    /** Set when ngrok is not installed; the commands are for the CLI, never shown here. */
     setupCommands?: string[] | null;
     /** Try starting the tunnel again, e.g. after installing ngrok. */
     onRetry?: () => void;
@@ -31,13 +33,12 @@ const NGROK_DOWNLOAD_URL = 'https://ngrok.com/download';
 
 export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommands, onRetry }: MobileAccessModalProps) {
     const [status, setStatus] = useState<TunnelStatus | null>(null);
-    const [copied, setCopied] = useState(false);
-    const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
+    const [copyState, copy] = useCopyFeedback();
     const t = useT();
     const needsSetup = Array.isArray(setupCommands);
     // Nothing to poll for or scan while the tunnel cannot start.
     const halted = !!error || needsSetup;
-    const [qrError, setQrError] = useState<string | null>(null);
+    const [qrError, setQrError] = useState<MessageKey | null>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     useEscapeToClose(isOpen, onClose);
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -79,7 +80,8 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
         if (!status?.active || !status.url || !status.token || !canvasRef.current) return;
 
         const mobileUrl = `${status.url}/?token=${status.token}`;
-        log.system.info(`Generating QR code for: ${mobileUrl}`);
+        // The link carries the access token, so only the host is logged.
+        log.system.info(`Generating QR code for the tunnel at ${status.url}`);
 
         // Load QRCode dynamically if not loaded
         const generateQR = async () => {
@@ -90,7 +92,7 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
                     QRCodeLib = mod.default || mod;
                 } catch {
                     log.system.error('QR code library not available - install with: npm install qrcode');
-                    setQrError('QR code unavailable on this build. Use the link below instead.');
+                    setQrError('mobile.qrUnavailable');
                     return;
                 }
             }
@@ -106,7 +108,7 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
                     'QR code skipped: --text-primary/--bg-primary did not resolve. ' +
                         'styles/index.css must be loaded before this modal renders.',
                 );
-                setQrError('QR code unavailable — the theme did not load. Use the link below instead.');
+                setQrError('mobile.qrNoTheme');
                 return;
             }
 
@@ -119,39 +121,17 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
                 });
             } catch (err) {
                 log.system.error('QR code generation failed', err);
-                setQrError('QR code could not be drawn. Use the link below instead.');
+                setQrError('mobile.qrFailed');
             }
         };
 
         generateQR();
     }, [status?.active, status?.url, status?.token]);
 
-    // Copy URL to clipboard
-    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const copyUrl = useCallback(() => {
         if (!status?.url || !status?.token) return;
-        const mobileUrl = `${status.url}/?token=${status.token}`;
-        navigator.clipboard.writeText(mobileUrl).then(() => {
-            setCopied(true);
-            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-            copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
-        });
-    }, [status]);
-
-    const copyCommand = useCallback((command: string) => {
-        navigator.clipboard.writeText(command).then(() => {
-            setCopiedCommand(command);
-            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-            copyTimerRef.current = setTimeout(() => setCopiedCommand(null), 2000);
-        }).catch((err) => log.system.error('Could not copy the ngrok install command', err));
-    }, []);
-
-    // Clean up copy timer on unmount
-    useEffect(() => {
-        return () => {
-            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        };
-    }, []);
+        copy(`${status.url}/?token=${status.token}`);
+    }, [status, copy]);
 
     if (!isOpen) return null;
 
@@ -160,14 +140,14 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
         : '';
 
     return (
-        <div ref={dialogRef} className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label="Mobile access">
+        <div ref={dialogRef} className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label={t('sidebar.mobileAccess')}>
             <div className="modal-panel mobile-modal" onClick={(e) => e.stopPropagation()}>
                 <div className="modal-header">
                     <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                         <Smartphone size={18} />
-                        Mobile access
+                        {t('sidebar.mobileAccess')}
                     </h3>
-                    <button className="btn-icon" onClick={onClose} aria-label="Close">
+                    <button className="btn-icon" onClick={onClose} aria-label={t('mobile.close')}>
                         <X size={18} />
                     </button>
                 </div>
@@ -176,19 +156,19 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
                     {/* Status indicator */}
                     <div className="tunnel-status">
                         <span className={`status-dot ${
-                            status?.active ? 'active' :
-                            needsSetup ? 'setup' :
-                            error ? 'error' :
-                            'starting'
+                            status?.active ? 'is-active' :
+                            needsSetup ? 'is-setup' :
+                            error ? 'is-error' :
+                            'is-starting'
                         }`} />
                         <span>
                             {status?.active
-                                ? 'Tunnel active'
+                                ? t('mobile.tunnelActive')
                                 : needsSetup
                                     ? t('mobile.ngrokRequired')
                                     : error
-                                        ? "Couldn't start mobile access"
-                                        : 'Starting tunnel...'}
+                                        ? t('mobile.startFailed')
+                                        : t('mobile.starting')}
                         </span>
                         {!status?.active && !halted && <span className="tunnel-spinner" />}
                     </div>
@@ -197,23 +177,7 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
                     {needsSetup && (
                         <div className="tunnel-setup">
                             <div className="tunnel-setup-title">{t('mobile.setupTitle')}</div>
-                            <p>
-                                {t('mobile.setupIntro')}{' '}
-                                {setupCommands.length > 0 ? t('mobile.setupInstall') : t('mobile.setupDownload')}
-                            </p>
-                            {setupCommands.map((command) => (
-                                <div className="tunnel-url-row tunnel-setup-command" key={command}>
-                                    <input type="text" readOnly dir="ltr" value={command} aria-label={t('mobile.installCommand')} />
-                                    <button
-                                        className={`copy-url-btn ${copiedCommand === command ? 'copied' : ''}`}
-                                        onClick={() => copyCommand(command)}
-                                        title={t('mobile.copyCommand')}
-                                    >
-                                        {copiedCommand === command ? <Check size={13} /> : <Copy size={13} />}
-                                        {copiedCommand === command ? t('mobile.copied') : t('mobile.copy')}
-                                    </button>
-                                </div>
-                            ))}
+                            <p>{t('mobile.setupIntro')}</p>
                             <a href={NGROK_DOWNLOAD_URL} target="_blank" rel="noopener noreferrer" className="tunnel-setup-link">
                                 {t('mobile.downloadPage')} <ExternalLink size={11} />
                             </a>
@@ -234,12 +198,12 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
                                 <>
                                     {/* Stays mounted while errored so a later retry still has its ref. */}
                                     <canvas ref={canvasRef} hidden={!!qrError} />
-                                    {qrError && <div className="qr-placeholder error">{qrError}</div>}
+                                    {qrError && <div className="qr-placeholder error">{t(qrError)}</div>}
                                 </>
                             ) : (
                                 <div className="qr-placeholder">
                                     <div className="placeholder-spinner" />
-                                    <span>Connecting...</span>
+                                    <span>{t('mobile.connecting')}</span>
                                 </div>
                             )}
                         </div>
@@ -248,30 +212,18 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
                     {/* URL display */}
                     {status?.active && mobileUrl && (
                         <div className="tunnel-url-area">
-                            <label>Mobile URL</label>
+                            <label>{t('mobile.url')}</label>
                             <div className="tunnel-url-row">
-                                <input type="text" readOnly value={mobileUrl} />
+                                <input type="text" readOnly dir="ltr" value={mobileUrl} />
                                 <button
-                                    className={`copy-url-btn ${copied ? 'copied' : ''}`}
+                                    className={`copy-url-btn ${copyState === 'idle' ? '' : copyState}`}
                                     onClick={copyUrl}
-                                    title="Copy URL"
+                                    title={t('mobile.copyUrl')}
                                 >
-                                    {copied ? <Check size={13} /> : <Copy size={13} />}
-                                    {copied ? 'Copied' : 'Copy'}
+                                    {copyState === 'copied' ? <Check size={13} /> : copyState === 'failed' ? <AlertCircle size={13} /> : <Copy size={13} />}
+                                    {copyState === 'copied' ? t('mobile.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('mobile.copy')}
                                 </button>
                             </div>
-                        </div>
-                    )}
-
-                    {/* Tunnel password hint (for random ngrok URLs with interstitial) */}
-                    {status?.active && status?.publicIp && status?.url &&
-                     !status.url.includes('ngrok-free.app') && (
-                        <div className="tunnel-password-hint">
-                            <label>Tunnel password</label>
-                            <div className="tunnel-password-value">{status.publicIp}</div>
-                            <span className="tunnel-password-note">
-                                Enter this when the tunnel page asks for a password
-                            </span>
                         </div>
                     )}
 
@@ -281,14 +233,11 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
                             <ol>
                                 <li>
                                     {qrError
-                                        ? 'Open the mobile URL above on your phone'
-                                        : "Scan the QR code with your phone's camera"}
+                                        ? t('mobile.stepOpenUrl')
+                                        : t('mobile.stepScan')}
                                 </li>
-                                {status?.url && !status.url.includes('ngrok-free.app') && (
-                                    <li>Enter the tunnel password shown above when prompted</li>
-                                )}
-                                <li>Chat with GAIA from your mobile device</li>
-                                <li>Your data stays secure via encrypted tunnel</li>
+                                <li>{t('mobile.stepChat')}</li>
+                                <li>{t('mobile.thirdParty')}</li>
                             </ol>
                         </div>
                     )}
@@ -307,9 +256,9 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
                             <button
                                 className="btn-danger"
                                 onClick={onStop}
-                                title="Close the tunnel and revoke the mobile URL"
+                                title={t('mobile.stopTitle')}
                             >
-                                Stop tunnel
+                                {t('mobile.stop')}
                             </button>
                         )}
                         {needsSetup && onRetry && (
@@ -317,7 +266,7 @@ export function MobileAccessModal({ isOpen, onClose, onStop, error, setupCommand
                                 <RotateCw size={13} /> {t('mobile.retry')}
                             </button>
                         )}
-                        <button className="btn-secondary" onClick={onClose}>Close</button>
+                        <button className="btn-secondary" onClick={onClose}>{t('mobile.close')}</button>
                     </div>
                 </div>
             </div>

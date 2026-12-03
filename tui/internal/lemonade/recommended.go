@@ -7,6 +7,9 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"strings"
+
+	"github.com/amd/gaia/tui/internal/catalog"
 )
 
 // Recommended is a model GAIA points users at ahead of the rest of Lemonade's
@@ -25,6 +28,9 @@ type Recommended struct {
 	// with the other models, never under "Recommended" (Gemma on the NPU is
 	// slower than on the GPU, so it is only ever the user's pick).
 	Option bool `json:"option"`
+	// Floor marks the smallest default (DEFAULT_MODEL_LADDER[-1]): never shown
+	// as tight, since there is no smaller model to suggest instead.
+	Floor bool `json:"floor"`
 
 	// Registration for a model that is not a Lemonade built-in. Empty for
 	// built-ins, which Lemonade pulls by name.
@@ -73,6 +79,10 @@ type fitConstants struct {
 	// WindowsIGPUSharedRAMFraction is the share of RAM WDDM lets an
 	// integrated GPU use beyond its carve-out.
 	WindowsIGPUSharedRAMFraction float64 `json:"windows_igpu_shared_ram_fraction"`
+	// AppReserveMinGB and AppReserveFraction set the RAM kept for the OS and
+	// other apps where a model shares the PC's RAM: the larger of the two.
+	AppReserveMinGB    float64 `json:"app_reserve_min_gb"`
+	AppReserveFraction float64 `json:"app_reserve_fraction"`
 }
 
 //go:embed recommended_models.json
@@ -97,6 +107,9 @@ func init() {
 	if doc.Fit.WindowsIGPUSharedRAMFraction <= 0 {
 		panic("recommended_models.json: fit.windows_igpu_shared_ram_fraction must be positive")
 	}
+	if doc.Fit.AppReserveMinGB <= 0 || doc.Fit.AppReserveFraction <= 0 {
+		panic("recommended_models.json: fit.app_reserve_min_gb and fit.app_reserve_fraction must be positive")
+	}
 	recommended, fitRule = doc.Models, doc.Fit
 	// The ranked Fireworks list with its Evidence is RecommendedModels in
 	// cloud.go; this JSON's Fireworks entries only label and group those rows in
@@ -113,4 +126,18 @@ func RecommendedFor(provider string) []Recommended {
 		}
 	}
 	return out
+}
+
+// LocalLabel is the name a local model id is shown under: its recommendation's
+// label, a text-only twin's display name, else the id without "user.".
+func LocalLabel(id string) string {
+	if twin, ok := catalog.TextTwinRegistration(id); ok {
+		return twin.DisplayName
+	}
+	for _, r := range RecommendedFor("local") {
+		if r.Label != "" && (SameLocalID(id, r.ID) || SameLocalID(id, r.RegisterAs)) {
+			return r.Label
+		}
+	}
+	return strings.TrimPrefix(id, "user.")
 }

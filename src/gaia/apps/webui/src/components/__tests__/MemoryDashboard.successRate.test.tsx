@@ -5,6 +5,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryDashboard } from '../MemoryDashboard';
 import * as memoryApi from '../../services/memoryApi';
+import { PYTHON_MEMORY_STORE } from '../../test/memoryStore';
 
 vi.mock('../../services/memoryApi');
 
@@ -36,6 +37,7 @@ beforeEach(() => {
     mockedApi.getEntities.mockResolvedValue([]);
     mockedApi.listGoals.mockResolvedValue({ goals: [], total: 0 });
     mockedApi.getGoalStats.mockResolvedValue({ goals: {}, tasks: {} });
+    mockedApi.getMemoryStore.mockResolvedValue(PYTHON_MEMORY_STORE);
     mockedApi.getMemorySettings.mockResolvedValue({
         memory_enabled: true, mcp_memory_enabled: false, system_discovery_consent: false,
     });
@@ -45,7 +47,7 @@ async function successCard() {
     render(<MemoryDashboard />);
     // Stats and the knowledge table live under Advanced.
     fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
-    const label = await screen.findByText('Success Rate');
+    const label = await screen.findByText('Success rate');
     return label.closest('.mem-stat-card') as HTMLElement;
 }
 

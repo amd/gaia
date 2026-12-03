@@ -1067,6 +1067,7 @@ class TestLemonadeClientMock(unittest.TestCase):
             # Reading the saved context size takes the config file lock, whose
             # clock would eat the fake monotonic values below.
             patch("gaia.llm.lemonade_client._chosen_ctx_size", return_value=None),
+            patch("gaia.llm.lemonade_client.full_model_server_on", return_value=True),
             patch(
                 "gaia.llm.lemonade_client.time.monotonic",
                 side_effect=lambda: next(monotonic_values),
@@ -1465,6 +1466,41 @@ class TestLemonadeClientMock(unittest.TestCase):
         self.assertEqual(
             json.loads(responses.calls[0].request.body),
             {"model_name": LARGE_DEFAULT_MODEL_NAME, "stream": True},
+        )
+
+    @responses.activate
+    def test_small_defaults_pull_by_name_only(self):
+        """Qwen3.5 4B and 2B are Lemonade built-ins: a cold pull names the model
+        and nothing else, because a recipe on a built-in pull is a 400 (#1655)."""
+        from gaia.llm.lemonade_client import (
+            SMALL_DEFAULT_MODEL_NAME,
+            TINY_DEFAULT_MODEL_NAME,
+        )
+
+        responses.add(
+            responses.POST,
+            f"{API_BASE}/pull",
+            body='event: complete\ndata: {"percent":100}\n\n',
+            status=200,
+            content_type="text/event-stream",
+        )
+        responses.add(
+            responses.POST, f"{API_BASE}/pull", json={"status": "success"}, status=200
+        )
+        for name in (SMALL_DEFAULT_MODEL_NAME, TINY_DEFAULT_MODEL_NAME):
+            self.assertFalse(name.startswith("user."))
+            list(self.client.pull_model_stream(model_name=name))
+            self.client.pull_model(model_name=name)
+
+        bodies = [json.loads(c.request.body) for c in responses.calls]
+        self.assertEqual(
+            bodies,
+            [
+                {"model_name": SMALL_DEFAULT_MODEL_NAME, "stream": True},
+                {"model_name": SMALL_DEFAULT_MODEL_NAME},
+                {"model_name": TINY_DEFAULT_MODEL_NAME, "stream": True},
+                {"model_name": TINY_DEFAULT_MODEL_NAME},
+            ],
         )
 
     @responses.activate

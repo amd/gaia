@@ -4,6 +4,7 @@
 /** API client for the GAIA memory dashboard endpoints. */
 
 import { getApiBase } from '../utils/apiBase';
+import { noteBackendAnswer } from '../stores/uiAuthStore';
 
 async function memFetch<T>(method: string, path: string, body?: unknown): Promise<T> {
     const url = `${getApiBase()}${path}`;
@@ -18,6 +19,7 @@ async function memFetch<T>(method: string, path: string, body?: unknown): Promis
     const res = await fetch(url, init);
     if (!res.ok) {
         const text = await res.text().catch(() => '');
+        noteBackendAnswer(res.status, text);
         let detail = text;
         try { detail = JSON.parse(text).detail || text; } catch { /* noop */ }
         throw new Error(detail || `Memory API error (HTTP ${res.status})`);
@@ -42,6 +44,51 @@ function toQuery(params: Record<string, unknown>): string {
         }
     }
     return parts.length ? `?${parts.join('&')}` : '';
+}
+
+// ── Which agent's memory ────────────────────────────────────────────────────
+
+export type MemoryAgent = 'gaiapy' | 'gaiacpp';
+
+/** What the store being shown can do; a false flag hides that control. */
+export interface MemoryStoreSupports {
+    due_dates: boolean;
+    sources: boolean;
+    sensitive_toggle: boolean;
+    recategorize: boolean;
+    goals: boolean;
+    profile: boolean;
+    advanced: boolean;
+}
+
+/** Whose memory the endpoints below serve: the selected agent's. */
+export interface MemoryStore {
+    agent: MemoryAgent;
+    /** True when the other agent keeps a memory of its own on this PC. */
+    other_available: boolean;
+    supports: MemoryStoreSupports;
+}
+
+/** The backend answered without naming an agent. */
+export class MemoryStoreUnknownError extends Error {
+    constructor() {
+        super('The memory store answer names no agent');
+        this.name = 'MemoryStoreUnknownError';
+    }
+}
+
+const SUPPORT_FLAGS: (keyof MemoryStoreSupports)[] = [
+    'due_dates', 'sources', 'sensitive_toggle', 'recategorize', 'goals', 'profile', 'advanced',
+];
+
+export async function getMemoryStore(): Promise<MemoryStore> {
+    const store = await memFetch<MemoryStore>('GET', '/memory/store');
+    const known = store && (store.agent === 'gaiapy' || store.agent === 'gaiacpp')
+        && typeof store.other_available === 'boolean' && store.supports
+        && SUPPORT_FLAGS.every((flag) => typeof store.supports[flag] === 'boolean');
+    // An older backend has no such endpoint; guessing an agent would show the wrong memory.
+    if (!known) throw new MemoryStoreUnknownError();
+    return store;
 }
 
 // ── Stats & Activity ────────────────────────────────────────────────────────
@@ -247,6 +294,42 @@ export function updateMemorySettings(settings: Partial<MemorySettings>) {
     return memFetch<MemorySettingsUpdateResponse>('PUT', '/memory/settings', settings);
 }
 
+export type EmbedderDevice = 'npu' | 'gpu';
+
+/** One device the embedder may run on; `available` null while the model server is starting. */
+export interface EmbedderOption {
+    device: EmbedderDevice;
+    model: string;
+    display_name: string;
+    /** False for a device GAIA hasn't proven; it is shown but can't be chosen. */
+    proven: boolean;
+    /** Whether this PC's hardware can run it; null while the model server is starting. */
+    present: boolean | null;
+    available: boolean | null;
+    reason: string | null;
+    downloaded: boolean | null;
+}
+
+/** Where every chat embeds documents and memory. */
+export interface EmbedderView {
+    device: EmbedderDevice;
+    /** True when the user chose the device; false when it is the default. */
+    chosen: boolean;
+    default_device: EmbedderDevice;
+    options: EmbedderOption[];
+    /** Set by a change: false when the embedder stayed the same. */
+    changed?: boolean;
+}
+
+export function getEmbedder() {
+    return memFetch<EmbedderView>('GET', '/memory/embedder');
+}
+
+/** `null` returns to the PC's setup. */
+export function setEmbedder(device: EmbedderDevice | null) {
+    return memFetch<EmbedderView>('PUT', '/memory/embedder', { device });
+}
+
 export function clearAllMemory() {
     return memFetch<{ knowledge: number; tool_history: number; conversations: number }>(
         'DELETE', '/memory/all'
@@ -317,7 +400,12 @@ export interface GoalStats {
 
 /** Why the background loop could not read the goal store; null when it can. */
 export function getGoalStoreHealth() {
-    return memFetch<{ error: string | null }>('GET', '/goals/health');
+    return memFetch<{ error: string | null; damaged: boolean }>('GET', '/goals/health');
+}
+
+/** Move a damaged goal list aside and start an empty one; returns the kept file's name. */
+export function resetGoalStore() {
+    return memFetch<{ kept: string }>('POST', '/goals/store/reset');
 }
 
 export function getGoalStats() {
@@ -353,6 +441,10 @@ export function rejectGoal(goalId: string) {
 
 export function cancelGoal(goalId: string) {
     return memFetch<Goal>('PUT', `/goals/${encodeURIComponent(goalId)}/cancel`);
+}
+
+export function retryGoal(goalId: string) {
+    return memFetch<Goal>('PUT', `/goals/${encodeURIComponent(goalId)}/retry`);
 }
 
 export function deleteGoal(goalId: string) {

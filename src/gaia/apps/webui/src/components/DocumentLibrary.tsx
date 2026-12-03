@@ -1,9 +1,9 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { ensureModel } from '../stores/modelNeededStore';
+import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, Loader, Clock, Link2, RefreshCcw } from 'lucide-react';
+import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, Loader, Clock, Link2, RefreshCcw, Undo2 } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -13,11 +13,18 @@ import { log } from '../utils/logger';
 import { requestErrorParam } from '../utils/requestErrors';
 import { formatSize } from '../utils/format';
 import { examplePath } from '../utils/platform';
+import { cleanPastedPath } from '../utils/pastedPath';
 import { PERMANENT_FAILURE_HINTS, UploadErrorToast, getUnsupportedCategory, isExtensionSupported } from './UnsupportedFeature';
 import type { Document, IndexFolderResponse } from '../types';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
+import { pluralKey, type MessageKey } from '../i18n/registry';
+import { shownTitle } from '../utils/sessionTitle';
 import { IndexingProgress } from './IndexingProgress';
+import { describeSkippedFiles } from './folderIndexResult';
+import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn } from '../utils/documentFailure';
+import { setVisibleInterval } from '../utils/visibleInterval';
 import './DocumentLibrary.css';
+import { visibleName } from './CalendarApproval';
 
 /** Split a stored indexing error into a one-line summary and the rest. */
 function splitFailureReason(lastError: string): { summary: string; more: string } {
@@ -26,28 +33,65 @@ function splitFailureReason(lastError: string): { summary: string; more: string 
     return { summary: first.trim(), more: rest.join('\n').trim() };
 }
 
+/** A folder's first indexing error as one sentence: "empty.txt: File is empty." */
+function folderErrorSentence(error: string): string {
+    let line = error.split('\n')[0].replace(/RAG indexing failed for [^:]+:\s*/, '').trim();
+    const name = line.split(':')[0];
+    // "broken.pdf: Could not read PDF: broken.pdf" names the file once.
+    if (name !== line && line.endsWith(`: ${name}`)) line = line.slice(0, -(name.length + 2));
+    return /[.!?]$/.test(line) ? line : `${line}.`;
+}
+
+/** Folder-summary reasons for the backend's error kinds, so the reason reads in the UI's language. */
+const FOLDER_FAILURE_REASONS: Record<string, MessageKey> = {
+    corrupted: 'docs.folder.reason.corrupted',
+    encrypted: 'docs.folder.reason.encrypted',
+    empty: 'docs.folder.reason.empty',
+    empty_file: 'docs.folder.reason.emptyFile',
+    unsupported_workbook: 'docs.folder.reason.unsupportedWorkbook',
+    model_server_down: 'docs.folder.reason.serverDown',
+    model_server_busy: 'docs.folder.reason.serverBusy',
+};
+
 /** One sentence on what folder indexing added, skipped and couldn't read. */
-function describeFolderResult(folderName: string, result: IndexFolderResponse): string {
+function describeFolderResult(t: Translate, folderName: string, result: IndexFolderResponse): string {
     const skipped = result.skipped ?? 0;
-    const parts: string[] = [];
-    if (result.indexed > 0) {
-        parts.push(`Indexed ${result.indexed} file${result.indexed !== 1 ? 's' : ''} from "${folderName}".`);
-    } else if (result.failed === 0) {
-        parts.push(`"${folderName}" has no documents GAIA can index.`);
-    }
-    if (skipped > 0) {
-        parts.push(`Skipped ${skipped} file${skipped !== 1 ? 's' : ''} of a type GAIA doesn't index.`);
-    }
-    if (result.failed > 0) {
-        const first = result.errors[0] ? ` ${result.errors[0].split('\n')[0]}` : '';
-        parts.push(`${result.failed} file${result.failed !== 1 ? 's' : ''} couldn't be indexed.${first}`);
-    }
-    parts.push('Subfolders aren\'t included.');
-    return parts.join(' ');
+    return t.compose((say) => {
+        const parts: string[] = [];
+        if (result.indexed > 0) {
+            parts.push(say(pluralKey('docs.folder.indexed', result.indexed), { n: result.indexed, name: folderName }));
+        } else if (result.failed === 0) {
+            parts.push(say('docs.folder.none', { name: folderName }));
+        }
+        if (skipped > 0) {
+            parts.push(say(pluralKey('docs.folder.skipped', skipped), { n: skipped }));
+        }
+        parts.push(...describeSkippedFiles(say, result));
+        const images = result.skipped_images ?? 0;
+        if (images > 0) {
+            parts.push(say(pluralKey('docs.folder.images', images), { n: images }));
+        }
+        if (result.failed > 0) {
+            parts.push(say(pluralKey('docs.folder.failed', result.failed), { n: result.failed }));
+            const first = result.failures?.[0];
+            const reasonKey = first?.kind ? FOLDER_FAILURE_REASONS[first.kind] : undefined;
+            if (first && reasonKey) parts.push(say(reasonKey, { name: first.file }));
+            else if (result.errors[0]) parts.push(folderErrorSentence(result.errors[0]));
+        }
+        parts.push(say('docs.folder.noSubfolders'));
+        return parts.join(' ');
+    });
 }
 
 /** How often an indexing document's status (and progress) is asked for. */
 export const INDEX_POLL_MS = 1000;
+
+/** A library longer than this gets a filter box. */
+const FILTER_AFTER = 5;
+/** How long a removed document can be put back before it is deleted. */
+export const REMOVE_UNDO_MS = 6000;
+
+interface PendingRemoval { id: string; name: string }
 
 /** The progress map with `id` set to `progress`, or dropped once there is none. */
 function withProgress(map: Record<string, api.IndexProgress>, id: string, progress: api.IndexProgress | null | undefined) {
@@ -114,22 +158,73 @@ function formatFullTimestamp(isoString: string, t: Translate): string {
     }
 }
 
+/** Characters a long name keeps at its end, so the extension and any version suffix stay in view. */
+export const NAME_TAIL_CHARS = 14;
+
+/** A file name that, when it doesn't fit, is cut in the middle rather than at the end. */
+function DocName({ name }: { name: string }) {
+    // Code points, so an emoji at the cut isn't split into two broken halves.
+    const chars = Array.from(name);
+    if (chars.length <= NAME_TAIL_CHARS * 2) {
+        // Left to right, so the extension stays last whatever the script.
+        return <span className="doc-name" dir="ltr">{name}</span>;
+    }
+    // dir="auto" picks the direction from the first strong letter; the CSS needs to know it too.
+    const firstStrong = name.match(/\p{L}/u)?.[0] ?? '';
+    const rtlText = /[֐-ࣿיִ-﷿ﹰ-﻿]/.test(firstStrong);
+    if (rtlText) {
+        const ext = name.match(/\.[^.\s]{1,10}$/)?.[0] ?? '';
+        // Splitting inside right-to-left words puts "docx." at the front; cut only the base name instead.
+        return (
+            <span className="doc-name doc-name-split is-rtl-text" dir="auto" title={name}>
+                <span className="doc-name-head">{name.slice(0, name.length - ext.length)}</span>
+                {ext && <span className="doc-name-tail" dir="ltr">{ext}</span>}
+            </span>
+        );
+    }
+    return (
+        <span className="doc-name doc-name-split" dir="auto" title={name}>
+            <span className="doc-name-head">{chars.slice(0, -NAME_TAIL_CHARS).join('')}</span>
+            <span className="doc-name-tail">{chars.slice(-NAME_TAIL_CHARS).join('')}</span>
+        </span>
+    );
+}
+
 export function DocumentLibrary() {
     const t = useT();
-    const { documents, setDocuments, setShowDocLibrary, setShowFileBrowser,
+    const { documents, setDocuments, setShowDocLibrary, openFileBrowserFromLibrary, openSettings,
             currentSessionId, sessions, updateSessionInList,
             draftDocumentIds, addDraftDocuments, removeDraftDocument } = useChatStore();
+    // Document search off under Settings › Features: the server refuses adds, so don't offer them.
+    const [docsOff, setDocsOff] = useState(false);
+    useEffect(() => {
+        let live = true;
+        void (async () => {
+            try {
+                const view = await api.getHarness();
+                if (live) setDocsOff(view.parts.document_search === false);
+            } catch (err) {
+                // The server still refuses an add with features_documents_off, which the toast explains.
+                log.doc.warn('Could not read Features for the document library', err);
+            }
+        })();
+        return () => { live = false; };
+    }, []);
     const currentSession = sessions.find(s => s.id === currentSessionId) ?? null;
     // A chat searches only its own attachments, so the user picks where new documents go.
     const [target, setTarget] = useState<'chat' | 'next'>(currentSessionId ? 'chat' : 'next');
     const targetSessionId = target === 'chat' ? currentSessionId : null;
-    const targetChatName = `“${currentSession?.title || t('docs.untitledChat')}”`;
+    const targetChatName = `“${shownTitle(t, currentSession) || t('docs.untitledChat')}”`;
     const [notice, setNotice] = useState('');
+    const [filter, setFilter] = useState('');
+    const filterText = documents.length > FILTER_AFTER ? filter.trim().toLowerCase() : '';
+    const matchesFilter = (doc: Document) => !filterText || doc.filename.toLowerCase().includes(filterText);
     /** The document the notice is about, so removing it takes the notice with it. */
     const noticeDocId = useRef<string | null>(null);
     const closeLibrary = useCallback(() => setShowDocLibrary(false), [setShowDocLibrary]);
     useEscapeToClose(true, closeLibrary);
     const dialogRef = useRef<HTMLDivElement>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
     useFocusTrap(dialogRef, true);
     useDialogFocus(dialogRef, true);
     const [isDragOver, setIsDragOver] = useState(false);
@@ -142,6 +237,10 @@ export function DocumentLibrary() {
     const [folderNotice, setFolderNotice] = useState<string | null>(null);
     // Why the last remove, cancel or open-folder failed
     const [actionError, setActionError] = useState<string | null>(null);
+    // A removed document stays on the server until its Undo runs out
+    const [pendingRemoval, setPendingRemoval] = useState<PendingRemoval | null>(null);
+    const pendingRemovalRef = useRef<PendingRemoval | null>(null);
+    const removalTimer = useRef<number | null>(null);
     // The library couldn't be listed: an empty list would look like the documents are gone
     const [loadError, setLoadError] = useState<{ err: unknown } | null>(null);
     // Documents with a reindex in flight — guards double-click and shows progress
@@ -190,7 +289,7 @@ export function DocumentLibrary() {
         }
 
         let isPolling = false;
-        const interval = setInterval(async () => {
+        const stop = setVisibleInterval(async () => {
             // Tick to update elapsed time display
             setTick((n) => n + 1);
 
@@ -224,7 +323,7 @@ export function DocumentLibrary() {
             }
         }, INDEX_POLL_MS);
 
-        return () => clearInterval(interval);
+        return stop;
     }, [hasIndexingDocs, setDocuments]);
 
     // Clean up start times for docs that are no longer indexing
@@ -244,7 +343,7 @@ export function DocumentLibrary() {
 
     // Periodic refresh to pick up server-side re-indexing and update timestamps
     useEffect(() => {
-        const refreshInterval = setInterval(async () => {
+        return setVisibleInterval(async () => {
             try {
                 const data = await api.listDocuments();
                 const freshDocs = data.documents || [];
@@ -268,18 +367,24 @@ export function DocumentLibrary() {
                 log.doc.warn('Document list refresh failed', err);
             }
         }, 15000); // Refresh every 15 seconds
-
-        return () => clearInterval(refreshInterval);
     }, [setDocuments]);
 
-    const totalSize = documents.reduce((sum, d) => sum + d.file_size, 0);
+    // The row waiting on Undo is already gone from the list, so from the count too.
+    const shownDocs = documents.filter((d) => d.id !== pendingRemoval?.id);
+    const shownCount = shownDocs.length;
+    const totalSize = shownDocs.reduce((sum, d) => sum + d.file_size, 0);
+    const failedDocs = shownDocs.filter((d) => d.indexing_status === 'failed');
+    // A file that failed only because the model server was down isn't unreadable.
+    const serverWaitCount = failedDocs.filter((d) => waitsForServerReturn(d.error_kind)).length;
+    const retryCount = failedDocs.filter((d) => needsRetry(d.error_kind)).length;
+    const unreadableCount = failedDocs.length - serverWaitCount - retryCount;
 
     /** Attach a document where the user chose, and say where it went. */
     const attachToTarget = useCallback(async (docId: string, filename: string) => {
         noticeDocId.current = docId;
         if (!targetSessionId) {
             addDraftDocuments([docId]);
-            setNotice(t('docs.willAttach', { name: filename }));
+            setNotice(t('docs.willAttach', { name: visibleName(filename) }));
             log.doc.info(`"${filename}" will be attached to the next new chat`);
             return;
         }
@@ -290,8 +395,13 @@ export function DocumentLibrary() {
             updateSessionInList(targetSessionId, {
                 document_ids: [...existing, docId],
             });
+            // The listed count predates this attach; without it the row says one chat too few.
+            const store = useChatStore.getState();
+            store.setDocuments(store.documents.map((d) => (
+                d.id === docId ? { ...d, sessions_using: (d.sessions_using ?? 0) + 1 } : d
+            )));
         }
-        setNotice(t('docs.attached', { name: filename, chat: targetChatName }));
+        setNotice(t('docs.attached', { name: visibleName(filename), chat: targetChatName }));
         log.doc.info(`Attached "${filename}" to session ${targetSessionId}`);
     }, [targetSessionId, targetChatName, updateSessionInList, addDraftDocuments, t]);
 
@@ -328,9 +438,9 @@ export function DocumentLibrary() {
     const runUpload = useCallback(async (
         filename: string,
         uploader: () => Promise<Document>,
-        onFolder?: () => Promise<void>,
-    ) => {
-        if (!(await ensureModel('embedding'))) return;
+        onFolder?: () => Promise<boolean>,
+    ): Promise<boolean> => {
+        if (!(await ensureSearchModel())) return false;
         const ext = filename.includes('.') ? '.' + filename.split('.').pop()?.toLowerCase() : '';
         const unsupportedMessage = ext && !isExtensionSupported(ext)
             ? (getUnsupportedCategory(ext)?.message ?? `The file type "${ext}" is not supported for indexing.`)
@@ -339,7 +449,7 @@ export function DocumentLibrary() {
         if (unsupportedMessage && !onFolder) {
             log.doc.warn(`Unsupported file type: ${filename} (${ext})`);
             setUploadError({ filename, error: unsupportedMessage });
-            return;
+            return false;
         }
 
         log.doc.info(`Indexing document: ${filename}`);
@@ -347,14 +457,28 @@ export function DocumentLibrary() {
         setIsUploading(true);
         setUploadStatus(t('docs.indexingFile', { name: filename }));
         setUploadError(null);
+        setActionError(null);
         setFolderNotice(null);
         setNotice('');
         try {
             const doc = await uploader();
             log.doc.timed(`Indexed "${filename}": ${doc?.chunk_count || '?'} chunks`, timer);
-            if (doc?.id) {
+            const failed = doc?.indexing_status === 'failed';
+            if (failed) {
+                // Its row carries the reason and Retry; attaching it would promise a chat a file it can't search.
+                log.doc.warn(`"${filename}" couldn't be added (${doc.error_kind ?? 'unreadable'}); not attaching it`);
+                const name = doc.filename || filename;
+                setActionError(serverNotAddedText(doc.error_kind, name, t) ?? t('docs.notAdded', { name }));
+            } else if (doc?.id) {
+                // The server matches by content, so a renamed copy comes back as the file already there.
+                const picked = visibleName(filename);
+                const existingName = visibleName(doc.filename || filename);
+                const sameAs = picked !== existingName
+                    && useChatStore.getState().documents.some((d) => d.id === doc.id)
+                    ? existingName : null;
                 try {
                     await attachToTarget(doc.id, doc.filename || filename);
+                    if (sameAs) setNotice((prev) => `${t('docs.sameContents', { name: picked, existing: sameAs })} ${prev}`);
                 } catch (attachErr) {
                     log.doc.error(`Could not attach "${filename}" to ${targetChatName}`, attachErr);
                     setUploadError({
@@ -368,40 +492,46 @@ export function DocumentLibrary() {
             const data = await api.listDocuments();
             setDocuments(data.documents || []);
             setUploadStatus('');
+            // A failed add keeps the typed path, so Retry is one click.
+            return !failed;
         } catch (err) {
             // ApiError's fields, read by shape: the class itself is mocked in tests.
-            const { httpStatus, reason } = (err ?? {}) as { httpStatus?: number; reason?: string | null };
+            const { httpStatus, reason, body } = (err ?? {}) as { httpStatus?: number; reason?: string | null; body?: Record<string, unknown> | null };
             if (reason === 'is_folder' && onFolder) {
-                await onFolder();
-                return;
+                return await onFolder();
             }
             log.doc.error(`Failed to index "${filename}"`, err);
-            const errMsg = httpStatus === 400 && unsupportedMessage
-                ? unsupportedMessage
-                : err instanceof Error ? err.message : 'Upload failed';
+            const errMsg = reason === 'too_large'
+                ? t('docs.tooLargeDetail', { max: String(body?.max_mb) })
+                : serverFailureText(reason, t) ?? (httpStatus === 400 && unsupportedMessage
+                    ? unsupportedMessage
+                    : err instanceof Error ? err.message : 'Upload failed');
             setUploadError({ filename, error: errMsg, status: httpStatus, kind: reason });
             setUploadStatus('');
+            return false;
         } finally {
             setIsUploading(false);
         }
     }, [attachToTarget, targetChatName, setDocuments, t]);
 
     /** Index the documents directly inside a folder typed into the path box. */
-    const indexFolderPath = useCallback(async (folder: string, folderName: string) => {
+    const indexFolderPath = useCallback(async (folder: string, folderName: string): Promise<boolean> => {
         log.doc.info(`"${folder}" is a folder; indexing its documents`);
         setUploadStatus(t('docs.indexingFolder', { name: folderName }));
         try {
             // Top level only: a typed path like a home folder would otherwise index everything below it.
             const result = await api.indexFolder(folder, false);
             await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
-            setFolderNotice(describeFolderResult(folderName, result));
+            setFolderNotice(describeFolderResult(t, folderName, result));
             const data = await api.listDocuments();
             setDocuments(data.documents || []);
+            return true;
         } catch (err) {
             log.doc.error(`Failed to index folder "${folder}"`, err);
             const errMsg = err instanceof Error ? err.message : 'Folder indexing failed';
-            const { httpStatus } = (err ?? {}) as { httpStatus?: number };
-            setUploadError({ filename: folderName, error: errMsg, status: httpStatus });
+            const { httpStatus, reason } = (err ?? {}) as { httpStatus?: number; reason?: string | null };
+            setUploadError({ filename: folderName, error: errMsg, status: httpStatus, kind: reason });
+            return false;
         } finally {
             setUploadStatus('');
         }
@@ -409,7 +539,7 @@ export function DocumentLibrary() {
 
     /** Index a document by a server-side filesystem path (used by the file browser and path input). */
     const uploadFile = useCallback(async (filepath: string, filename: string) => {
-        await runUpload(
+        return runUpload(
             filename,
             () => api.uploadDocumentByPath(filepath),
             () => indexFolderPath(filepath, filename),
@@ -431,22 +561,30 @@ export function DocumentLibrary() {
     const handleDrop = useCallback(async (e: React.DragEvent) => {
         e.preventDefault();
         setIsDragOver(false);
+        if (docsOff) return;
         const files = Array.from(e.dataTransfer.files);
         log.doc.info(`Dropped ${files.length} file(s) into Document Library`);
         for (const file of files) {
             await uploadFileBlob(file);
         }
+    }, [uploadFileBlob, docsOff]);
+
+    const handlePickedFiles = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const files = Array.from(e.target.files ?? []);
+        e.target.value = '';
+        for (const file of files) {
+            await uploadFileBlob(file);
+        }
     }, [uploadFileBlob]);
 
-    const handleDeleteDoc = useCallback(async (id: string) => {
-        const name = documents.find((d) => d.id === id)?.filename || id;
+    const commitRemoval = useCallback(async ({ id, name }: PendingRemoval) => {
         log.doc.info(`Deleting document: ${name}`);
-        setActionError(null);
         try {
             await api.deleteDocument(id);
         } catch (err) {
             log.doc.error(`Failed to delete document: ${name}`, err);
-            setActionError(t('docs.deleteFailed', { name, error: requestErrorParam(err) }));
+            setPendingRemoval((p) => (p?.id === id ? null : p));
+            setActionError(t('docs.deleteFailed', { name: visibleName(name), error: requestErrorParam(err) }));
             return;
         }
         indexingStartTimes.current.delete(id);
@@ -454,8 +592,43 @@ export function DocumentLibrary() {
         if (noticeDocId.current === id) setNotice('');
         // The list now, not when the click happened: a poll may have refreshed it meanwhile.
         setDocuments(useChatStore.getState().documents.filter((d) => d.id !== id));
+        setPendingRemoval((p) => (p?.id === id ? null : p));
         log.doc.info(`Deleted document: ${name}`);
-    }, [documents, setDocuments, removeDraftDocument, t]);
+    }, [setDocuments, removeDraftDocument, t]);
+
+    /** Deletes the removal waiting on Undo now, if there is one. */
+    const flushRemoval = useCallback(() => {
+        if (removalTimer.current !== null) clearTimeout(removalTimer.current);
+        removalTimer.current = null;
+        const pending = pendingRemovalRef.current;
+        pendingRemovalRef.current = null;
+        if (pending) void commitRemoval(pending);
+    }, [commitRemoval]);
+
+    const handleDeleteDoc = useCallback((id: string) => {
+        const name = documents.find((d) => d.id === id)?.filename || id;
+        setActionError(null);
+        setUploadError(null);
+        setFolderNotice(null);
+        setNotice('');
+        flushRemoval();
+        const pending = { id, name };
+        pendingRemovalRef.current = pending;
+        setPendingRemoval(pending);
+        removalTimer.current = window.setTimeout(flushRemoval, REMOVE_UNDO_MS);
+    }, [documents, flushRemoval]);
+
+    const undoRemoval = useCallback(() => {
+        if (removalTimer.current !== null) clearTimeout(removalTimer.current);
+        removalTimer.current = null;
+        pendingRemovalRef.current = null;
+        setPendingRemoval(null);
+    }, []);
+
+    // Closing the library doesn't cancel a removal; only Undo does.
+    const flushOnClose = useRef(flushRemoval);
+    flushOnClose.current = flushRemoval;
+    useEffect(() => () => flushOnClose.current(), []);
 
     const handleOpenFolder = useCallback(async (filepath: string, filename: string) => {
         log.doc.info(`Opening folder for: ${filepath}`);
@@ -464,7 +637,7 @@ export function DocumentLibrary() {
             await api.openFileOrFolder(filepath, true);
         } catch (err) {
             log.doc.error(`Failed to open folder for: ${filename}`, err);
-            setActionError(t('docs.openFolderFailed', { name: filename, error: requestErrorParam(err) }));
+            setActionError(t('docs.openFolderFailed', { name: visibleName(filename), error: requestErrorParam(err) }));
         }
     }, [t]);
 
@@ -476,7 +649,7 @@ export function DocumentLibrary() {
             await api.cancelIndexing(id);
         } catch (err) {
             log.doc.error(`Failed to cancel indexing: ${name}`, err);
-            setActionError(t('docs.cancelFailed', { name, error: requestErrorParam(err) }));
+            setActionError(t('docs.cancelFailed', { name: visibleName(name), error: requestErrorParam(err) }));
             return;
         }
         indexingStartTimes.current.delete(id);
@@ -535,11 +708,11 @@ export function DocumentLibrary() {
 
     const handleFolderSubmit = useCallback(async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!folderPath.trim()) return;
-        const typed = folderPath.trim();
+        const typed = cleanPastedPath(folderPath);
+        if (!typed) return;
         log.doc.info(`Indexing from path input: ${typed}`);
-        await uploadFile(typed, typed.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'file');
-        setFolderPath('');
+        const added = await uploadFile(typed, typed.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'file');
+        if (added) setFolderPath('');
     }, [folderPath, uploadFile]);
 
     const renderDocStatus = (doc: Document) => {
@@ -569,7 +742,7 @@ export function DocumentLibrary() {
                             className="btn-cancel"
                             onClick={(e) => { e.stopPropagation(); handleCancelIndexing(doc.id); }}
                             title={t('docs.cancelIndexing')}
-                            aria-label={t('docs.cancelIndexingAria', { name: doc.filename })}
+                            aria-label={t('docs.cancelIndexingAria', { name: visibleName(doc.filename) })}
                         >
                             <StopCircle size={14} />
                             {t('docs.cancel')}
@@ -578,31 +751,42 @@ export function DocumentLibrary() {
                 );
             }
             case 'failed': {
-                const hint = doc.error_kind ? PERMANENT_FAILURE_HINTS[doc.error_kind] : undefined;
-                const reason = doc.last_error ? splitFailureReason(doc.last_error) : null;
+                const hintKey = doc.error_kind ? PERMANENT_FAILURE_HINTS[doc.error_kind] : undefined;
+                const hint = hintKey ? t(hintKey) : undefined;
+                const serverReason = serverFailureText(doc.error_kind, t);
+                const waiting = waitsForServerReturn(doc.error_kind);
+                const lastError = serverReason ?? doc.last_error;
+                const reason = lastError ? splitFailureReason(lastError) : null;
                 return (
                     <div className="doc-failure">
                         <div className="doc-indexing-status">
                             <span
-                                className="doc-status-badge doc-status-failed"
-                                title={doc.last_error || undefined}
-                                aria-label={doc.last_error ? t('docs.failedAria', { error: doc.last_error }) : t('docs.indexingFailed')}
+                                className={waiting ? 'doc-status-badge doc-status-waiting' : 'doc-status-badge doc-status-failed'}
+                                title={lastError || undefined}
+                                aria-label={lastError ? t(waiting ? 'docs.waitingAria' : 'docs.failedAria', { error: lastError }) : t('docs.indexingFailed')}
                             >
-                                <AlertCircle size={12} /> {hint ? t('docs.cantRead') : t('docs.failed')}
+                                <AlertCircle size={12} /> {hint ? t('docs.cantRead') : waiting ? t('docs.waiting') : t('docs.failed')}
                             </span>
                             <button
                                 className={hint ? 'btn-retry btn-retry-quiet' : 'btn-retry'}
                                 onClick={(e) => { e.stopPropagation(); handleReindex(doc.id); }}
                                 title={hint ? t('docs.retryTitleFix') : t('docs.retryTitle')}
-                                aria-label={t('docs.retryAria', { name: doc.filename })}
-                                disabled={reindexingIds.has(doc.id)}
+                                aria-label={t('docs.retryAria', { name: visibleName(doc.filename) })}
+                                disabled={reindexingIds.has(doc.id) || docsOff}
                             >
                                 <RefreshCcw size={hint ? 12 : 14} />
                                 {reindexingIds.has(doc.id) ? t('docs.retrying') : t('docs.retry')}
                             </button>
                         </div>
                         {hint && <p className="doc-failure-hint">{hint}</p>}
-                        {reason && (reason.more ? (
+                        {/* The hint already says what's wrong; the raw reason is for whoever asks. */}
+                        {hint && reason && (
+                            <details className="doc-failure-reason">
+                                <summary>{t('docs.technicalDetails')}</summary>
+                                <p>{[reason.summary, reason.more].filter(Boolean).join('\n')}</p>
+                            </details>
+                        )}
+                        {!hint && reason && (reason.more ? (
                             <details className="doc-failure-reason">
                                 <summary>{reason.summary}</summary>
                                 <p>{reason.more}</p>
@@ -643,6 +827,22 @@ export function DocumentLibrary() {
         }
     };
 
+    /** Which chats a readable document is in, from the open chat and the server's count. */
+    const renderUsage = (doc: Document) => {
+        if (doc.indexing_status && doc.indexing_status !== 'complete') return null;
+        const inThisChat = !!currentSession?.document_ids?.includes(doc.id);
+        const others = Math.max((doc.sessions_using ?? 0) - (inThisChat ? 1 : 0), 0);
+        let label: string;
+        if (inThisChat) {
+            label = others > 0 ? t.plural('docs.usage.hereAndOthers', others) : t('docs.usage.here');
+        } else if (draftDocumentIds.includes(doc.id)) {
+            label = t('docs.usage.next');
+        } else {
+            label = others > 0 ? t.plural('docs.usage.chats', others) : t('docs.usage.none');
+        }
+        return <span className={`doc-usage${inThisChat ? ' is-here' : ''}`}>{label}</span>;
+    };
+
     return (
         <div ref={dialogRef} className="modal-overlay" onClick={() => setShowDocLibrary(false)} role="dialog" aria-modal="true" aria-label={t('docs.title')}>
             <div className="modal-panel doc-modal" onClick={(e) => e.stopPropagation()}>
@@ -654,6 +854,18 @@ export function DocumentLibrary() {
                 </div>
 
                 <div className="modal-body">
+                    {docsOff && (
+                        <div className="doc-features-off" role="status">
+                            <p>{t('docs.offInFeatures')}</p>
+                            <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={() => { setShowDocLibrary(false); openSettings('features'); }}
+                            >
+                                {t('docs.openFeatures')}
+                            </button>
+                        </div>
+                    )}
                     <div className="doc-target">
                         {currentSessionId ? (
                             <label className="doc-target-choice">
@@ -674,11 +886,23 @@ export function DocumentLibrary() {
 
                     {/* Drop zone */}
                     <div
-                        className={`drop-zone ${isDragOver ? 'drag-over' : ''} ${isUploading ? 'uploading' : ''}`}
-                        onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
+                        className={`drop-zone ${isDragOver ? 'drag-over' : ''} ${isUploading ? 'uploading' : ''} ${documents.length > 0 ? 'drop-zone-compact' : ''} ${docsOff ? 'is-off' : ''}`}
+                        onDragOver={(e) => { e.preventDefault(); if (!docsOff) setIsDragOver(true); }}
                         onDragLeave={() => setIsDragOver(false)}
                         onDrop={handleDrop}
+                        role="button"
+                        tabIndex={isUploading || docsOff ? -1 : 0}
+                        aria-disabled={docsOff || undefined}
+                        aria-label={t('docs.drop')}
+                        onClick={() => { if (!isUploading && !docsOff) fileInputRef.current?.click(); }}
+                        onKeyDown={(e) => {
+                            if (!isUploading && !docsOff && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                                e.preventDefault();
+                                fileInputRef.current?.click();
+                            }
+                        }}
                     >
+                        <input ref={fileInputRef} type="file" multiple hidden onClick={(e) => e.stopPropagation()} onChange={handlePickedFiles} />
                         {isUploading ? (
                             <>
                                 <div className="upload-spinner" />
@@ -694,6 +918,7 @@ export function DocumentLibrary() {
                     </div>
 
                     {/* Path input for folder/file */}
+                    <p className="drop-hint path-hint">{t('docs.pathHint')}</p>
                     <form className="path-input-form" onSubmit={handleFolderSubmit}>
                         <FolderOpen size={16} className="path-icon" />
                         <input
@@ -701,23 +926,26 @@ export function DocumentLibrary() {
                             className="path-input"
                             value={folderPath}
                             onChange={(e) => setFolderPath(e.target.value)}
-                            placeholder={t('docs.pathPlaceholder', { example: examplePath() })}
+                            placeholder={examplePath()}
                             aria-label={t('docs.pathAria')}
                             dir="auto"
+                            disabled={docsOff}
                         />
-                        <button type="submit" className="btn-secondary" disabled={!folderPath.trim() || isUploading}>
+                        <button type="submit" className="btn-secondary" disabled={!folderPath.trim() || isUploading || docsOff}>
                             {t('docs.index')}
                         </button>
                         <button
                             type="button"
                             className="btn-secondary"
-                            onClick={() => { setShowDocLibrary(false); setShowFileBrowser(true); }}
+                            disabled={docsOff}
+                            onClick={openFileBrowserFromLibrary}
                             title={t('docs.browseTitle')}
                         >
                             <Search size={14} />
                             {t('docs.browse')}
                         </button>
                     </form>
+                    <p className="doc-path-hint">{t('docs.pathSubfolders')}</p>
 
                     {notice && <p className="doc-target-notice" role="status">{notice}</p>}
 
@@ -752,6 +980,17 @@ export function DocumentLibrary() {
                         </div>
                     )}
 
+                    {pendingRemoval && (
+                        <div key={pendingRemoval.id} className="doc-folder-notice doc-removed-notice" role="status">
+                            <Trash2 size={14} />
+                            <span>{t('docs.removed', { name: pendingRemoval.name })}</span>
+                            {/* The Remove button just left with its row; keep keyboard focus in the dialog. */}
+                            <button type="button" className="doc-undo" onClick={undoRemoval} autoFocus>
+                                <Undo2 size={12} /> {t('docs.undo')}
+                            </button>
+                        </div>
+                    )}
+
                     {folderNotice && (
                         <div className="doc-folder-notice" role="status">
                             <CheckCircle size={14} />
@@ -763,12 +1002,38 @@ export function DocumentLibrary() {
                     )}
 
                     {/* Stats */}
-                    {documents.length > 0 && (
+                    {shownCount > 0 && (
                         <div className="doc-stats">
-                            <span>{t.plural('docs.count', documents.length)}</span>
+                            <span>{t.plural('docs.count', shownCount - failedDocs.length)}</span>
+                            {unreadableCount > 0 && (
+                                <span className="doc-stats-failed">{t.plural('docs.unreadable', unreadableCount)}</span>
+                            )}
+                            {serverWaitCount > 0 && (
+                                <span className="doc-stats-failed doc-stats-server">{t.plural('docs.serverWaiting', serverWaitCount)}</span>
+                            )}
+                            {retryCount > 0 && (
+                                <span className="doc-stats-failed">{t.plural('docs.needsRetry', retryCount)}</span>
+                            )}
                             <span>&middot;</span>
                             <bdi dir="ltr">{formatSize(totalSize)}</bdi>
                         </div>
+                    )}
+
+                    {documents.length > FILTER_AFTER && (
+                        <div className="doc-filter">
+                            <Search size={14} className="doc-filter-icon" aria-hidden="true" />
+                            <input
+                                type="search"
+                                className="doc-filter-input"
+                                value={filter}
+                                onChange={(e) => setFilter(e.target.value)}
+                                placeholder={t('docs.filterPlaceholder')}
+                                aria-label={t('docs.filterAria')}
+                            />
+                        </div>
+                    )}
+                    {filterText && documents.length > 0 && !documents.some(matchesFilter) && (
+                        <p className="doc-filter-empty">{t('docs.filterNone', { text: filter.trim() })}</p>
                     )}
 
                     {/* Document list */}
@@ -789,19 +1054,20 @@ export function DocumentLibrary() {
                                 <span>{t('docs.emptyHint')}</span>
                             </div>
                         )}
-                        {documents.map((doc) => (
-                            <div key={doc.id} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
+                        {documents.filter((d) => d.id !== pendingRemoval?.id).map((doc) => (
+                            <div key={doc.id} hidden={!matchesFilter(doc)} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
                                 <div className="doc-info">
-                                    <span className="doc-name" dir="auto">{doc.filename}</span>
+                                    <DocName name={visibleName(doc.filename)} />
                                     {renderDocStatus(doc)}
+                                    {renderUsage(doc)}
                                 </div>
                                 <div className="doc-row-actions">
                                     {doc.filepath && (
                                         <button
                                             className="btn-icon-sm doc-open-folder"
                                             onClick={() => handleOpenFolder(doc.filepath, doc.filename)}
-                                            title={t('docs.openFolder', { path: doc.filepath })}
-                                            aria-label={t('docs.openFolderAria', { name: doc.filename })}
+                                            title={t('docs.openFolder', { path: visibleName(doc.filepath) })}
+                                            aria-label={t('docs.openFolderAria', { name: visibleName(doc.filename) })}
                                         >
                                             <FolderOpen size={14} />
                                         </button>
@@ -811,14 +1077,16 @@ export function DocumentLibrary() {
                                         ? currentSession?.document_ids?.includes(doc.id)
                                         : draftDocumentIds.includes(doc.id)) && (
                                         <button
-                                            className="btn-icon-sm doc-attach"
+                                            className="doc-attach"
+                                            disabled={docsOff}
                                             onClick={() => handleAttachDoc(doc.id)}
                                             title={targetSessionId ? t('docs.useIn', { chat: targetChatName }) : t('docs.useNext')}
                                             aria-label={targetSessionId
-                                                ? t('docs.attachAria', { name: doc.filename, chat: targetChatName })
-                                                : t('docs.attachNextAria', { name: doc.filename })}
+                                                ? t('docs.attachAria', { name: visibleName(doc.filename), chat: targetChatName })
+                                                : t('docs.attachNextAria', { name: visibleName(doc.filename) })}
                                         >
                                             <Link2 size={14} />
+                                            {targetSessionId ? t('docs.addToThisChat') : t('docs.addToNextChat')}
                                         </button>
                                     )}
                                     {doc.indexing_status !== 'indexing' && doc.indexing_status !== 'pending' && (
@@ -826,7 +1094,7 @@ export function DocumentLibrary() {
                                             className="btn-icon-sm doc-delete"
                                             onClick={() => handleDeleteDoc(doc.id)}
                                             title={t('docs.remove')}
-                                            aria-label={t('docs.removeAria', { name: doc.filename })}
+                                            aria-label={t('docs.removeAria', { name: visibleName(doc.filename) })}
                                         >
                                             <Trash2 size={14} />
                                         </button>

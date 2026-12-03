@@ -45,8 +45,8 @@ MODES = (MODE_GAIA, MODE_EXTERNAL)
 #: Credential-store slot for the user's Lemonade API key.
 API_KEY_SECRET_NAME = "lemonade_api_key"
 
-#: Ports a locally installed Lemonade listens on. Same list the TUI's
-#: preflight probes.
+#: Ports a locally installed Lemonade listens on. Same list as the TUI's
+#: lemonade.LocalPorts, pinned by tests/unit/test_default_model_drift.py.
 DETECT_PORTS = (13305,)
 
 # A busy server accepts the connection at once but can take seconds to answer.
@@ -55,6 +55,23 @@ _PROBE_TIMEOUT = (3.0, 10.0)
 
 #: Where a user who wants GAIA's own server back is pointed, in one line.
 SWITCH_BACK_HINT = "run `gaia config set lemonade_mode gaia` to use GAIA's own instead"
+
+
+def unreachable_server_message(url: str) -> str:
+    """The remedy for a server the user named that does not answer.
+
+    Shared by the error printer and the start path so both say the same thing:
+    a configured endpoint is never reported as something GAIA can start.
+    """
+    switch_back = (
+        "unset LEMONADE_BASE_URL to use GAIA's own server"
+        if _env_url()
+        else SWITCH_BACK_HINT
+    )
+    return (
+        f"Lemonade Server at {url} not reachable. "
+        f"Start Lemonade on that host, or {switch_back}."
+    )
 
 
 class LemonadeChoiceError(ValueError):

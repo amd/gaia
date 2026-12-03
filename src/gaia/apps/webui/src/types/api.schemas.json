@@ -1,4 +1,18 @@
 {
+  "AccountUpdateRequest": {
+    "description": "Body for ``PATCH /api/connectors/{id}/accounts/{account_id}``. Only\n``true`` is accepted: to change the default, make another account it.",
+    "properties": {
+      "is_default": {
+        "title": "Is Default",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "is_default"
+    ],
+    "title": "AccountUpdateRequest",
+    "type": "object"
+  },
   "ActivationRequest": {
     "description": "Body for ``PUT /api/connectors/{id}/activations/{agent_id}``.\n\nValid only for ``mcp_server`` connectors — see ``_require_mcp_server``.\n\n``scopes`` is optional: when present and no grant exists for the pair,\nit is used to auto-create the grant (one-click convenience). When the\npair already has a grant the body is ignored — see issue #1005.",
     "properties": {
@@ -271,6 +285,17 @@
         "title": "Active",
         "type": "boolean"
       },
+      "autoDeclined": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Autodeclined"
+      },
       "commandOutput": {
         "anyOf": [
           {
@@ -348,6 +373,17 @@
         "title": "Id",
         "type": "integer"
       },
+      "kept": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Kept"
+      },
       "label": {
         "title": "Label",
         "type": "string"
@@ -417,6 +453,17 @@
         ],
         "title": "Narration"
       },
+      "needsModel": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Needsmodel"
+      },
       "planNarrations": {
         "anyOf": [
           {
@@ -478,6 +525,17 @@
         ],
         "title": "Receiptid"
       },
+      "refused": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Refused"
+      },
       "render": {
         "anyOf": [
           {
@@ -514,6 +572,17 @@
         ],
         "title": "Ruleids"
       },
+      "skipped": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Skipped"
+      },
       "success": {
         "anyOf": [
           {
@@ -524,6 +593,17 @@
           }
         ],
         "title": "Success"
+      },
+      "timedOut": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Timedout"
       },
       "timestamp": {
         "default": 0,
@@ -554,6 +634,192 @@
     "title": "AgentStepResponse",
     "type": "object"
   },
+  "ArtifactContent": {
+    "properties": {
+      "content": {
+        "title": "Content",
+        "type": "string"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "modified": {
+        "title": "Modified",
+        "type": "number"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "read_only_reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "'encoding' or 'hard_link' when the pane may not save it.",
+        "title": "Read Only Reason"
+      },
+      "size": {
+        "title": "Size",
+        "type": "integer"
+      },
+      "version": {
+        "description": "Names this content; a save sends it back.",
+        "title": "Version",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "name",
+      "kind",
+      "content",
+      "version",
+      "size",
+      "modified"
+    ],
+    "title": "ArtifactContent",
+    "type": "object"
+  },
+  "ArtifactItem": {
+    "properties": {
+      "change": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Change"
+      },
+      "created_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Created At"
+      },
+      "kind": {
+        "description": "'markdown' or 'text'.",
+        "title": "Kind",
+        "type": "string"
+      },
+      "message_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Message Id"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "name",
+      "kind"
+    ],
+    "title": "ArtifactItem",
+    "type": "object"
+  },
+  "ArtifactList": {
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/ArtifactItem"
+        },
+        "title": "Items",
+        "type": "array"
+      },
+      "session_id": {
+        "title": "Session Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "session_id",
+      "items"
+    ],
+    "title": "ArtifactList",
+    "type": "object"
+  },
+  "ArtifactSave": {
+    "properties": {
+      "base_version": {
+        "description": "The version the edit started from; a mismatch is a 409.",
+        "title": "Base Version",
+        "type": "string"
+      },
+      "content": {
+        "title": "Content",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "content",
+      "base_version"
+    ],
+    "title": "ArtifactSave",
+    "type": "object"
+  },
+  "ArtifactSaved": {
+    "properties": {
+      "modified": {
+        "title": "Modified",
+        "type": "number"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "size": {
+        "title": "Size",
+        "type": "integer"
+      },
+      "version": {
+        "title": "Version",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "version",
+      "size",
+      "modified"
+    ],
+    "title": "ArtifactSaved",
+    "type": "object"
+  },
   "AttachDocumentRequest": {
     "description": "Request to attach a document to a session.",
     "properties": {
@@ -570,6 +836,22 @@
   },
   "AuthorizeRequest": {
     "properties": {
+      "account": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Account"
+      },
+      "add_account": {
+        "default": false,
+        "title": "Add Account",
+        "type": "boolean"
+      },
       "grant_agents": {
         "items": {
           "type": "string"
@@ -648,6 +930,27 @@
         },
         "title": "Entries",
         "type": "array"
+      },
+      "folder_refusal": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Folder Refusal"
+      },
+      "folder_refusal_detail": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/FolderRefusal"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "parent_path": {
         "anyOf": [
@@ -759,6 +1062,21 @@
         "title": "Message",
         "type": "string"
       },
+      "page_elements": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/PageElement"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Page Elements"
+      },
       "session_id": {
         "title": "Session Id",
         "type": "string"
@@ -774,6 +1092,54 @@
       "message"
     ],
     "title": "ChatRequest",
+    "type": "object"
+  },
+  "CloudUsageTokens": {
+    "properties": {
+      "answers": {
+        "title": "Answers",
+        "type": "integer"
+      },
+      "tokens_cached": {
+        "title": "Tokens Cached",
+        "type": "integer"
+      },
+      "tokens_in": {
+        "title": "Tokens In",
+        "type": "integer"
+      },
+      "tokens_out": {
+        "title": "Tokens Out",
+        "type": "integer"
+      },
+      "tokens_reuse_unknown": {
+        "title": "Tokens Reuse Unknown",
+        "type": "integer"
+      },
+      "uncounted": {
+        "title": "Uncounted",
+        "type": "integer"
+      },
+      "unpriced": {
+        "title": "Unpriced",
+        "type": "integer"
+      },
+      "usd": {
+        "title": "Usd",
+        "type": "number"
+      }
+    },
+    "required": [
+      "answers",
+      "tokens_in",
+      "tokens_cached",
+      "tokens_reuse_unknown",
+      "tokens_out",
+      "uncounted",
+      "usd",
+      "unpriced"
+    ],
+    "title": "CloudUsageTokens",
     "type": "object"
   },
   "CommandOutputResponse": {
@@ -852,6 +1218,32 @@
       "message"
     ],
     "title": "CommitRequest",
+    "type": "object"
+  },
+  "Component": {
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "source": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SourceLoc"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "title": "Component",
     "type": "object"
   },
   "ConfigureRequest": {
@@ -1191,6 +1583,52 @@
     "title": "DeviceUsage",
     "type": "object"
   },
+  "DiscordConnectRequest": {
+    "properties": {
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      },
+      "token": {
+        "title": "Token",
+        "type": "string"
+      }
+    },
+    "required": [
+      "token"
+    ],
+    "title": "DiscordConnectRequest",
+    "type": "object"
+  },
+  "DiscordStartRequest": {
+    "properties": {
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      },
+      "take_over": {
+        "default": false,
+        "title": "Take Over",
+        "type": "boolean"
+      }
+    },
+    "title": "DiscordStartRequest",
+    "type": "object"
+  },
   "DiscoveryCommit": {
     "properties": {
       "items": {
@@ -1272,6 +1710,19 @@
       "content"
     ],
     "title": "DiscoveryCommitItem",
+    "type": "object"
+  },
+  "DismissDownloadRequest": {
+    "properties": {
+      "model_name": {
+        "title": "Model Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "model_name"
+    ],
+    "title": "DismissDownloadRequest",
     "type": "object"
   },
   "DocumentListResponse": {
@@ -1468,6 +1919,61 @@
     "title": "DownloadProgress",
     "type": "object"
   },
+  "EditScheduleRequest": {
+    "description": "Request to change when a scheduled task runs and what it asks.",
+    "properties": {
+      "interval": {
+        "description": "New schedule, in the words the create form accepts",
+        "title": "Interval",
+        "type": "string"
+      },
+      "prompt": {
+        "description": "New prompt to execute on each run",
+        "title": "Prompt",
+        "type": "string"
+      },
+      "timezone": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "IANA time zone the schedule's times are in. Defaults to the server machine's zone.",
+        "title": "Timezone"
+      }
+    },
+    "required": [
+      "interval",
+      "prompt"
+    ],
+    "title": "EditScheduleRequest",
+    "type": "object"
+  },
+  "EmbedderBody": {
+    "description": "``npu`` or ``gpu``; None is the default (the GPU).",
+    "properties": {
+      "device": {
+        "anyOf": [
+          {
+            "enum": [
+              "npu",
+              "gpu"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Device"
+      }
+    },
+    "title": "EmbedderBody",
+    "type": "object"
+  },
   "EvalMailboxRequest": {
     "properties": {
       "attached": {
@@ -1479,6 +1985,27 @@
       "attached"
     ],
     "title": "EvalMailboxRequest",
+    "type": "object"
+  },
+  "FeaturesUpdate": {
+    "properties": {
+      "mode": {
+        "title": "Mode",
+        "type": "string"
+      },
+      "overrides": {
+        "additionalProperties": {
+          "type": "boolean"
+        },
+        "default": {},
+        "title": "Overrides",
+        "type": "object"
+      }
+    },
+    "required": [
+      "mode"
+    ],
+    "title": "FeaturesUpdate",
     "type": "object"
   },
   "FileEntry": {
@@ -1845,6 +2372,67 @@
     "title": "FileUploadResponse",
     "type": "object"
   },
+  "FolderFailure": {
+    "description": "One file folder indexing couldn't add, with the error kind the UI translates.",
+    "properties": {
+      "file": {
+        "title": "File",
+        "type": "string"
+      },
+      "kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Kind"
+      }
+    },
+    "required": [
+      "file"
+    ],
+    "title": "FolderFailure",
+    "type": "object"
+  },
+  "FolderRefusal": {
+    "description": "Structured reason a chat cannot be given a browsed folder.",
+    "properties": {
+      "code": {
+        "enum": [
+          "filesystem_root",
+          "home_directory",
+          "contains_protected",
+          "inside_protected"
+        ],
+        "title": "Code",
+        "type": "string"
+      },
+      "protected_path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Protected Path"
+      },
+      "target": {
+        "title": "Target",
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "target"
+    ],
+    "title": "FolderRefusal",
+    "type": "object"
+  },
   "FolderRequest": {
     "properties": {
       "path": {
@@ -1879,7 +2467,7 @@
     "type": "object"
   },
   "ForwardConnectionRequest": {
-    "description": "Body for ``POST /v1/connections/{provider}`` (#1292).\n\nA host app forwards the OAuth client it authenticated the user under\n(``client_id`` + ``client_secret``) plus the user's ``refresh_token``.\nGAIA persists both and refreshes AS THE HOST APP'S CLIENT — no second\nOAuth, no consent step.\n\n``refresh_token`` / ``client_secret`` are secret INPUTS — they are never\nechoed back in any response. ``account_email`` is display-only in v1\n(the keyring slot is single-account per provider). ``grant_agents`` is\nthe list of namespaced agent ids (e.g. ``installed:email``) to grant the\nforwarded scopes so they can resolve the connection ambiently.",
+    "description": "Body for ``POST /v1/connections/{provider}`` (#1292).\n\nA host app forwards the OAuth client it authenticated the user under\n(``client_id`` + ``client_secret``) plus the user's ``refresh_token``.\nGAIA persists both and refreshes AS THE HOST APP'S CLIENT — no second\nOAuth, no consent step.\n\n``refresh_token`` / ``client_secret`` are secret INPUTS — they are never\nechoed back in any response. ``account_email`` picks which stored account\nthe forward replaces (the one with that address); with other accounts\nstored and no match, the forward is refused. ``grant_agents`` is\nthe list of namespaced agent ids (e.g. ``installed:email``) to grant the\nforwarded scopes so they can resolve the connection ambiently.",
     "properties": {
       "account_email": {
         "default": "",
@@ -2045,6 +2633,174 @@
     "title": "HTTPValidationError",
     "type": "object"
   },
+  "ImageModel": {
+    "properties": {
+      "default_size": {
+        "title": "Default Size",
+        "type": "string"
+      },
+      "default_steps": {
+        "title": "Default Steps",
+        "type": "integer"
+      },
+      "downloaded": {
+        "title": "Downloaded",
+        "type": "boolean"
+      },
+      "downloads_on_first_use": {
+        "title": "Downloads On First Use",
+        "type": "boolean"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "recipe": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Recipe"
+      },
+      "size_gb": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Size Gb"
+      },
+      "sizes": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Sizes",
+        "type": "array"
+      }
+    },
+    "required": [
+      "id",
+      "downloaded",
+      "downloads_on_first_use",
+      "default_size",
+      "default_steps",
+      "sizes"
+    ],
+    "title": "ImageModel",
+    "type": "object"
+  },
+  "ImageSettings": {
+    "properties": {
+      "chat_model": {
+        "title": "Chat Model",
+        "type": "string"
+      },
+      "chat_model_creates_images": {
+        "title": "Chat Model Creates Images",
+        "type": "boolean"
+      },
+      "max_steps": {
+        "default": 100,
+        "title": "Max Steps",
+        "type": "integer"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "model_available": {
+        "title": "Model Available",
+        "type": "boolean"
+      },
+      "models": {
+        "items": {
+          "$ref": "#/components/schemas/ImageModel"
+        },
+        "title": "Models",
+        "type": "array"
+      },
+      "size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Size"
+      },
+      "steps": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Steps"
+      }
+    },
+    "required": [
+      "model",
+      "size",
+      "steps",
+      "models",
+      "model_available",
+      "chat_model",
+      "chat_model_creates_images"
+    ],
+    "title": "ImageSettings",
+    "type": "object"
+  },
+  "ImageSettingsUpdate": {
+    "description": "Fields left out keep their value; ``null`` size or steps means automatic.",
+    "properties": {
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      },
+      "size": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Size"
+      },
+      "steps": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Steps"
+      }
+    },
+    "title": "ImageSettingsUpdate",
+    "type": "object"
+  },
   "IndexFolderRequest": {
     "description": "Request to index all supported documents in a folder.",
     "properties": {
@@ -2086,6 +2842,13 @@
         "title": "Failed",
         "type": "integer"
       },
+      "failures": {
+        "items": {
+          "$ref": "#/components/schemas/FolderFailure"
+        },
+        "title": "Failures",
+        "type": "array"
+      },
       "indexed": {
         "default": 0,
         "title": "Indexed",
@@ -2094,6 +2857,23 @@
       "skipped": {
         "default": 0,
         "title": "Skipped",
+        "type": "integer"
+      },
+      "skipped_files": {
+        "items": {
+          "$ref": "#/components/schemas/SkippedFile"
+        },
+        "title": "Skipped Files",
+        "type": "array"
+      },
+      "skipped_files_truncated": {
+        "default": false,
+        "title": "Skipped Files Truncated",
+        "type": "boolean"
+      },
+      "skipped_images": {
+        "default": 0,
+        "title": "Skipped Images",
         "type": "integer"
       }
     },
@@ -2231,6 +3011,16 @@
         ],
         "title": "Retried"
       },
+      "route": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/TurnRouteResponse"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "seconds": {
         "anyOf": [
           {
@@ -2262,6 +3052,17 @@
         "default": 0,
         "title": "Tokens Per Second",
         "type": "number"
+      },
+      "waiting_seconds": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Waiting Seconds"
       }
     },
     "title": "InferenceStatsResponse",
@@ -2277,6 +3078,17 @@
       "status": {
         "title": "Status",
         "type": "string"
+      },
+      "step": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Step"
       }
     },
     "required": [
@@ -2961,6 +3773,17 @@
   "MessageResponse": {
     "description": "A single message.",
     "properties": {
+      "agent_program": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Agent Program"
+      },
       "agent_steps": {
         "anyOf": [
           {
@@ -2983,6 +3806,22 @@
         "title": "Created At",
         "type": "string"
       },
+      "failed": {
+        "default": false,
+        "title": "Failed",
+        "type": "boolean"
+      },
+      "failure": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Failure"
+      },
       "id": {
         "title": "Id",
         "type": "integer"
@@ -3000,6 +3839,20 @@
           }
         ],
         "title": "Library Notices"
+      },
+      "page_elements": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/PageElement"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Page Elements"
       },
       "rag_sources": {
         "anyOf": [
@@ -3057,6 +3910,19 @@
       "created_at"
     ],
     "title": "MessageResponse",
+    "type": "object"
+  },
+  "ModeUpdate": {
+    "properties": {
+      "chat": {
+        "title": "Chat",
+        "type": "string"
+      }
+    },
+    "required": [
+      "chat"
+    ],
+    "title": "ModeUpdate",
     "type": "object"
   },
   "ModelServerBackendRequest": {
@@ -3316,12 +4182,139 @@
         "default": true,
         "title": "Reveal",
         "type": "boolean"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Session Id"
       }
     },
     "required": [
       "path"
     ],
     "title": "OpenFileRequest",
+    "type": "object"
+  },
+  "PageElement": {
+    "additionalProperties": false,
+    "description": "One composer chip as the renderer sends it. A toggle that is off sends null.",
+    "properties": {
+      "component": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Component"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "cropUrl": {
+        "anyOf": [
+          {
+            "pattern": "^/api/files/uploads/[^/\\\\\\s)]+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Cropurl"
+      },
+      "label": {
+        "maxLength": 120,
+        "title": "Label",
+        "type": "string"
+      },
+      "name": {
+        "maxLength": 200,
+        "title": "Name",
+        "type": "string"
+      },
+      "outerHTML": {
+        "anyOf": [
+          {
+            "maxLength": 1536,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Outerhtml"
+      },
+      "rect": {
+        "$ref": "#/components/schemas/PickedRect"
+      },
+      "ref": {
+        "pattern": "^p\\d{1,6}$",
+        "title": "Ref",
+        "type": "string"
+      },
+      "role": {
+        "maxLength": 40,
+        "title": "Role",
+        "type": "string"
+      },
+      "selector": {
+        "maxLength": 500,
+        "title": "Selector",
+        "type": "string"
+      },
+      "styles": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Styles"
+      },
+      "tag": {
+        "pattern": "^[a-z][a-z0-9-]{0,39}$",
+        "title": "Tag",
+        "type": "string"
+      },
+      "text": {
+        "maxLength": 300,
+        "title": "Text",
+        "type": "string"
+      },
+      "title": {
+        "maxLength": 300,
+        "title": "Title",
+        "type": "string"
+      },
+      "url": {
+        "maxLength": 2000,
+        "title": "Url",
+        "type": "string"
+      }
+    },
+    "required": [
+      "ref",
+      "url",
+      "title",
+      "tag",
+      "label",
+      "selector",
+      "role",
+      "name",
+      "text",
+      "rect"
+    ],
+    "title": "PageElement",
     "type": "object"
   },
   "ParseScheduleRequest": {
@@ -3468,12 +4461,68 @@
     "title": "PermissionModeRequest",
     "type": "object"
   },
+  "PickedRect": {
+    "additionalProperties": false,
+    "properties": {
+      "height": {
+        "minimum": 0.0,
+        "title": "Height",
+        "type": "number"
+      },
+      "width": {
+        "minimum": 0.0,
+        "title": "Width",
+        "type": "number"
+      },
+      "x": {
+        "title": "X",
+        "type": "number"
+      },
+      "y": {
+        "title": "Y",
+        "type": "number"
+      }
+    },
+    "required": [
+      "x",
+      "y",
+      "width",
+      "height"
+    ],
+    "title": "PickedRect",
+    "type": "object"
+  },
   "PolicyNotice": {
     "description": "Structured Local only notice translated by the Agent UI.",
     "properties": {
+      "cause": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Cause"
+      },
       "code": {
         "title": "Code",
         "type": "string"
+      },
+      "models": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Models"
       },
       "reason": {
         "anyOf": [
@@ -3511,6 +4560,47 @@
       "severity"
     ],
     "title": "PolicyNotice",
+    "type": "object"
+  },
+  "PowerUsage": {
+    "properties": {
+      "history": {
+        "description": "Watts per sample, oldest first; null where there was no reading.",
+        "items": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": "History",
+        "type": "array"
+      },
+      "source": {
+        "description": "What the figure covers: the processor package's own meter, the AMD graphics driver, a discharging battery, or a Mac's whole-system input.",
+        "enum": [
+          "chip",
+          "graphics",
+          "battery",
+          "system"
+        ],
+        "title": "Source",
+        "type": "string"
+      },
+      "watts": {
+        "title": "Watts",
+        "type": "number"
+      }
+    },
+    "required": [
+      "watts",
+      "source",
+      "history"
+    ],
+    "title": "PowerUsage",
     "type": "object"
   },
   "PreflightReport": {
@@ -3710,6 +4800,34 @@
     "title": "QuickLink",
     "type": "object"
   },
+  "RateCard": {
+    "properties": {
+      "cached": {
+        "title": "Cached",
+        "type": "number"
+      },
+      "input": {
+        "title": "Input",
+        "type": "number"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "output": {
+        "title": "Output",
+        "type": "number"
+      }
+    },
+    "required": [
+      "model",
+      "input",
+      "cached",
+      "output"
+    ],
+    "title": "RateCard",
+    "type": "object"
+  },
   "RemoveModelRequest": {
     "properties": {
       "model_id": {
@@ -3799,10 +4917,68 @@
         "description": "Why NPUs can't be read when they're read apart from GPUs (Linux).",
         "title": "Npus Error"
       },
+      "on_battery": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Null on a PC without a battery.",
+        "title": "On Battery"
+      },
+      "power": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/PowerUsage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Null where this PC has no power reading."
+      },
+      "power_error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why power stopped reading after failing several times in a row.",
+        "title": "Power Error"
+      },
       "ready": {
         "description": "False until the first sample is in.",
         "title": "Ready",
         "type": "boolean"
+      },
+      "temperature": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/TemperatureUsage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Null where this PC has no temperature reading."
+      },
+      "temperature_error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Why temperature stopped reading after failing several times.",
+        "title": "Temperature Error"
       }
     },
     "required": [
@@ -4236,6 +5412,30 @@
     "title": "SearchSnippet",
     "type": "object"
   },
+  "SelectModeRequest": {
+    "properties": {
+      "chat": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Chat"
+      },
+      "mode": {
+        "title": "Mode",
+        "type": "string"
+      }
+    },
+    "required": [
+      "mode"
+    ],
+    "title": "SelectModeRequest",
+    "type": "object"
+  },
   "SelectModelRequest": {
     "properties": {
       "model": {
@@ -4521,17 +5721,6 @@
         "title": "Agent Mode",
         "type": "string"
       },
-      "context_size": {
-        "anyOf": [
-          {
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "title": "Context Size"
-      },
       "custom_model": {
         "anyOf": [
           {
@@ -4543,6 +5732,73 @@
         ],
         "title": "Custom Model"
       },
+      "developer_coder": {
+        "default": "gaia",
+        "enum": [
+          "gaia",
+          "claude-code"
+        ],
+        "title": "Developer Coder",
+        "type": "string"
+      },
+      "developer_coder_claude_code_installed": {
+        "default": false,
+        "title": "Developer Coder Claude Code Installed",
+        "type": "boolean"
+      },
+      "developer_coder_model": {
+        "default": "",
+        "title": "Developer Coder Model",
+        "type": "string"
+      },
+      "developer_coder_models": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Developer Coder Models",
+        "type": "array"
+      },
+      "developer_mode": {
+        "default": false,
+        "title": "Developer Mode",
+        "type": "boolean"
+      },
+      "developer_mode_blocked_by": {
+        "default": "",
+        "enum": [
+          "",
+          "model",
+          "harness"
+        ],
+        "title": "Developer Mode Blocked By",
+        "type": "string"
+      },
+      "developer_mode_chat_model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Developer Mode Chat Model"
+      },
+      "developer_mode_locked": {
+        "default": false,
+        "title": "Developer Mode Locked",
+        "type": "boolean"
+      },
+      "developer_mode_recommended_model": {
+        "default": "",
+        "title": "Developer Mode Recommended Model",
+        "type": "string"
+      },
+      "developer_settings_error": {
+        "default": "",
+        "title": "Developer Settings Error",
+        "type": "string"
+      },
       "dynamic_tools": {
         "default": false,
         "title": "Dynamic Tools",
@@ -4551,6 +5807,31 @@
       "dynamic_tools_locked": {
         "default": false,
         "title": "Dynamic Tools Locked",
+        "type": "boolean"
+      },
+      "feature_tier": {
+        "default": "",
+        "enum": [
+          "",
+          "full",
+          "compact"
+        ],
+        "title": "Feature Tier",
+        "type": "string"
+      },
+      "feature_tier_locked": {
+        "default": false,
+        "title": "Feature Tier Locked",
+        "type": "boolean"
+      },
+      "flagship_agent": {
+        "default": "gaiapy",
+        "title": "Flagship Agent",
+        "type": "string"
+      },
+      "gaiacpp_available": {
+        "default": false,
+        "title": "Gaiacpp Available",
         "type": "boolean"
       },
       "model_status": {
@@ -4605,22 +5886,10 @@
         "description": "Agent operating mode. One of: 'manual' (request/response only), 'goal_driven' (execute approved goals). Default: 'goal_driven'. 'autonomous' (observe, infer, and execute own goals) is not implemented yet and is rejected (#2005).",
         "title": "Agent Mode"
       },
-      "context_size": {
-        "anyOf": [
-          {
-            "minimum": 32768.0,
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "Context window size in tokens for model loading. Must be >= 32768 (the minimum required by GAIA Chat). Set to null to reset to the default (32768).",
-        "title": "Context Size"
-      },
       "custom_model": {
         "anyOf": [
           {
+            "maxLength": 256,
             "type": "string"
           },
           {
@@ -4629,6 +5898,46 @@
         ],
         "description": "HuggingFace model ID to use instead of the default model. Example: huihui-ai/Huihui-Qwen3.5-35B-A3B-abliterated. Set to empty string or null to clear the override.",
         "title": "Custom Model"
+      },
+      "developer_coder": {
+        "anyOf": [
+          {
+            "enum": [
+              "gaia",
+              "claude-code"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Who does a developer-mode fix: gaia (GAIA on DeepSeek) or claude-code (the Claude Code CLI, `claude -p`). Choosing claude-code where the CLI is not installed is refused. Applies to the next fix. Omit the field to leave it unchanged.",
+        "title": "Developer Coder"
+      },
+      "developer_coder_model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The model GAIA fixes on when it is the coder. One of developer_coder_models in the settings response; anything else is refused. Applies to the next fix. Omit to leave it unchanged.",
+        "title": "Developer Coder Model"
+      },
+      "developer_mode": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.",
+        "title": "Developer Mode"
       },
       "dynamic_tools": {
         "anyOf": [
@@ -4641,6 +5950,39 @@
         ],
         "description": "Dynamic tool loading: send the tool list in short form and full docs only as needed, to cut first-turn TTFT without breaking the prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides this at runtime when set. Omit the field to leave the persisted value unchanged.",
         "title": "Dynamic Tools"
+      },
+      "feature_tier": {
+        "anyOf": [
+          {
+            "enum": [
+              "",
+              "full",
+              "compact"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Force one feature tier for every chat model: full (every tool) or compact (the small-model set). An empty string follows the model again. A developer setting: small models have not passed the evals for the tools full adds. Applies from the next message. GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged.",
+        "title": "Feature Tier"
+      },
+      "flagship_agent": {
+        "anyOf": [
+          {
+            "enum": [
+              "gaiapy",
+              "gaiacpp"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Which program is the GAIA agent: gaiapy (the Python agent) or gaiacpp (the native C++ agent, beta). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.",
+        "title": "Flagship Agent"
       },
       "network_policy": {
         "anyOf": [
@@ -4707,6 +6049,61 @@
     "title": "SetupRunRequest",
     "type": "object"
   },
+  "SkillLinkAddRequest": {
+    "properties": {
+      "allow_code": {
+        "default": false,
+        "title": "Allow Code",
+        "type": "boolean"
+      },
+      "force": {
+        "default": false,
+        "title": "Force",
+        "type": "boolean"
+      },
+      "names": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Names"
+      },
+      "pin": {
+        "title": "Pin",
+        "type": "string"
+      },
+      "url": {
+        "title": "Url",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url",
+      "pin"
+    ],
+    "title": "SkillLinkAddRequest",
+    "type": "object"
+  },
+  "SkillLinkRequest": {
+    "properties": {
+      "url": {
+        "title": "Url",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url"
+    ],
+    "title": "SkillLinkRequest",
+    "type": "object"
+  },
   "SkipModelRequest": {
     "properties": {
       "model_id": {
@@ -4723,6 +6120,29 @@
       "model_id"
     ],
     "title": "SkipModelRequest",
+    "type": "object"
+  },
+  "SkippedFile": {
+    "description": "One file left out of folder indexing, with the reason it was left out.",
+    "properties": {
+      "file": {
+        "title": "File",
+        "type": "string"
+      },
+      "reason": {
+        "enum": [
+          "unsupported_type",
+          "credential_file"
+        ],
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "file",
+      "reason"
+    ],
+    "title": "SkippedFile",
     "type": "object"
   },
   "SourceInfo": {
@@ -4763,6 +6183,27 @@
       "score"
     ],
     "title": "SourceInfo",
+    "type": "object"
+  },
+  "SourceLoc": {
+    "additionalProperties": false,
+    "properties": {
+      "file": {
+        "maxLength": 300,
+        "title": "File",
+        "type": "string"
+      },
+      "line": {
+        "minimum": 0.0,
+        "title": "Line",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "file",
+      "line"
+    ],
+    "title": "SourceLoc",
     "type": "object"
   },
   "SpeakRequest": {
@@ -4833,6 +6274,11 @@
         "title": "Auto",
         "type": "boolean"
       },
+      "available": {
+        "default": true,
+        "title": "Available",
+        "type": "boolean"
+      },
       "max_speed": {
         "default": 200,
         "title": "Max Speed",
@@ -4846,6 +6292,17 @@
       "speed": {
         "title": "Speed",
         "type": "integer"
+      },
+      "unavailable_reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Unavailable Reason"
       },
       "voice": {
         "title": "Voice",
@@ -5345,6 +6802,99 @@
     "title": "TaskStatusUpdate",
     "type": "object"
   },
+  "TemperatureUsage": {
+    "properties": {
+      "celsius": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Degrees where the OS gives them; null on macOS, which gives a level.",
+        "title": "Celsius"
+      },
+      "history": {
+        "description": "Degrees, or the level's index (0 normal … 3 critical), oldest first.",
+        "items": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": "History",
+        "type": "array"
+      },
+      "level": {
+        "anyOf": [
+          {
+            "enum": [
+              "normal",
+              "fair",
+              "serious",
+              "critical"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "macOS's heat level; null elsewhere.",
+        "title": "Level"
+      },
+      "source": {
+        "description": "A Windows thermal zone, the CPU's own sensor, or macOS's heat level.",
+        "enum": [
+          "board",
+          "cpu",
+          "system"
+        ],
+        "title": "Source",
+        "type": "string"
+      },
+      "speed_percent": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The speed it is held to, in percent of full, where reported.",
+        "title": "Speed Percent"
+      },
+      "throttled": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "True while the PC cuts its speed to cool off; null when it can't tell.",
+        "title": "Throttled"
+      }
+    },
+    "required": [
+      "celsius",
+      "level",
+      "throttled",
+      "speed_percent",
+      "source",
+      "history"
+    ],
+    "title": "TemperatureUsage",
+    "type": "object"
+  },
   "ToolConfirmRequest": {
     "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``). ``confirm_id`` echoes the\nprompt being answered, so a late click cannot approve a newer prompt.",
     "properties": {
@@ -5378,6 +6928,35 @@
       "approved"
     ],
     "title": "ToolConfirmRequest",
+    "type": "object"
+  },
+  "TurnRouteResponse": {
+    "description": "The model a ``hybrid`` turn was routed to, and why.",
+    "properties": {
+      "degraded": {
+        "default": false,
+        "title": "Degraded",
+        "type": "boolean"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "notice": {
+        "default": "",
+        "title": "Notice",
+        "type": "string"
+      },
+      "reason": {
+        "default": "",
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "model"
+    ],
+    "title": "TurnRouteResponse",
     "type": "object"
   },
   "TurnSummaryCost": {
@@ -5852,6 +7431,372 @@
       }
     },
     "title": "UpdateSessionRequest",
+    "type": "object"
+  },
+  "UsageDay": {
+    "properties": {
+      "cloud": {
+        "$ref": "#/components/schemas/UsageTokens"
+      },
+      "date": {
+        "title": "Date",
+        "type": "string"
+      },
+      "local": {
+        "$ref": "#/components/schemas/UsageTokens"
+      }
+    },
+    "required": [
+      "date",
+      "local",
+      "cloud"
+    ],
+    "title": "UsageDay",
+    "type": "object"
+  },
+  "UsageModel": {
+    "properties": {
+      "answers": {
+        "title": "Answers",
+        "type": "integer"
+      },
+      "first_token_seconds": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "First Token Seconds"
+      },
+      "local": {
+        "title": "Local",
+        "type": "boolean"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      },
+      "place": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Place"
+      },
+      "time": {
+        "$ref": "#/components/schemas/UsageTimeSplit"
+      },
+      "tokens_cached": {
+        "title": "Tokens Cached",
+        "type": "integer"
+      },
+      "tokens_in": {
+        "title": "Tokens In",
+        "type": "integer"
+      },
+      "tokens_out": {
+        "title": "Tokens Out",
+        "type": "integer"
+      },
+      "tokens_per_second": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tokens Per Second"
+      },
+      "tokens_reuse_unknown": {
+        "title": "Tokens Reuse Unknown",
+        "type": "integer"
+      },
+      "uncounted": {
+        "title": "Uncounted",
+        "type": "integer"
+      },
+      "unpriced": {
+        "title": "Unpriced",
+        "type": "integer"
+      },
+      "usd": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Usd"
+      }
+    },
+    "required": [
+      "answers",
+      "tokens_in",
+      "tokens_cached",
+      "tokens_reuse_unknown",
+      "tokens_out",
+      "uncounted",
+      "model",
+      "local",
+      "place",
+      "tokens_per_second",
+      "first_token_seconds",
+      "usd",
+      "unpriced",
+      "time"
+    ],
+    "title": "UsageModel",
+    "type": "object"
+  },
+  "UsageReport": {
+    "properties": {
+      "by_day": {
+        "items": {
+          "$ref": "#/components/schemas/UsageDay"
+        },
+        "title": "By Day",
+        "type": "array"
+      },
+      "days": {
+        "title": "Days",
+        "type": "integer"
+      },
+      "models": {
+        "items": {
+          "$ref": "#/components/schemas/UsageModel"
+        },
+        "title": "Models",
+        "type": "array"
+      },
+      "price_source": {
+        "title": "Price Source",
+        "type": "string"
+      },
+      "rate_cards": {
+        "items": {
+          "$ref": "#/components/schemas/RateCard"
+        },
+        "title": "Rate Cards",
+        "type": "array"
+      },
+      "since": {
+        "title": "Since",
+        "type": "string"
+      },
+      "speed_by_day": {
+        "items": {
+          "$ref": "#/components/schemas/UsageSpeedSeries"
+        },
+        "title": "Speed By Day",
+        "type": "array"
+      },
+      "totals": {
+        "$ref": "#/components/schemas/UsageTotals"
+      }
+    },
+    "required": [
+      "days",
+      "since",
+      "by_day",
+      "totals",
+      "models",
+      "speed_by_day",
+      "rate_cards",
+      "price_source"
+    ],
+    "title": "UsageReport",
+    "type": "object"
+  },
+  "UsageSpeedDay": {
+    "properties": {
+      "answers": {
+        "title": "Answers",
+        "type": "integer"
+      },
+      "date": {
+        "title": "Date",
+        "type": "string"
+      },
+      "slower": {
+        "title": "Slower",
+        "type": "boolean"
+      },
+      "tokens_per_second": {
+        "title": "Tokens Per Second",
+        "type": "number"
+      }
+    },
+    "required": [
+      "date",
+      "tokens_per_second",
+      "answers",
+      "slower"
+    ],
+    "title": "UsageSpeedDay",
+    "type": "object"
+  },
+  "UsageSpeedSeries": {
+    "properties": {
+      "days": {
+        "items": {
+          "$ref": "#/components/schemas/UsageSpeedDay"
+        },
+        "title": "Days",
+        "type": "array"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      },
+      "prompt_band": {
+        "enum": [
+          "short",
+          "medium",
+          "long"
+        ],
+        "title": "Prompt Band",
+        "type": "string"
+      }
+    },
+    "required": [
+      "model",
+      "prompt_band",
+      "days"
+    ],
+    "title": "UsageSpeedSeries",
+    "type": "object"
+  },
+  "UsageTimeSplit": {
+    "properties": {
+      "answers": {
+        "title": "Answers",
+        "type": "integer"
+      },
+      "loading": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Loading"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      },
+      "other": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Other"
+      },
+      "tools": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tools"
+      }
+    },
+    "required": [
+      "answers",
+      "loading",
+      "model",
+      "tools",
+      "other"
+    ],
+    "title": "UsageTimeSplit",
+    "type": "object"
+  },
+  "UsageTokens": {
+    "properties": {
+      "answers": {
+        "title": "Answers",
+        "type": "integer"
+      },
+      "tokens_cached": {
+        "title": "Tokens Cached",
+        "type": "integer"
+      },
+      "tokens_in": {
+        "title": "Tokens In",
+        "type": "integer"
+      },
+      "tokens_out": {
+        "title": "Tokens Out",
+        "type": "integer"
+      },
+      "tokens_reuse_unknown": {
+        "title": "Tokens Reuse Unknown",
+        "type": "integer"
+      },
+      "uncounted": {
+        "title": "Uncounted",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "answers",
+      "tokens_in",
+      "tokens_cached",
+      "tokens_reuse_unknown",
+      "tokens_out",
+      "uncounted"
+    ],
+    "title": "UsageTokens",
+    "type": "object"
+  },
+  "UsageTotals": {
+    "properties": {
+      "cloud": {
+        "$ref": "#/components/schemas/CloudUsageTokens"
+      },
+      "local": {
+        "$ref": "#/components/schemas/UsageTokens"
+      }
+    },
+    "required": [
+      "local",
+      "cloud"
+    ],
+    "title": "UsageTotals",
     "type": "object"
   },
   "UserInputRequest": {

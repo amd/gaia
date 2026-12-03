@@ -13,7 +13,7 @@ import { create } from 'zustand';
 import type { GaiaNotification, NotificationType } from '../types/agent';
 import { confirmTool } from '../services/api';
 import { useChatStore } from './chatStore';
-import { ref } from '../i18n/registry';
+import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import { tEn, type Translate } from '../i18n/useT';
 
 // ── Constants ────────────────────────────────────────────────────────────
@@ -89,6 +89,13 @@ export function pathAccessTitle(args: unknown, followUp = false, t: Translate = 
  * A permission prompt's heading and question, worded from the call in the UI
  * language rather than from its stored English title and message.
  */
+/** Calls asked about in the user's words, not as "Allow running python?". */
+const PLAIN_TITLES: Record<string, MessageKey> = {
+  run_python: 'prompt.title.python',
+  execute_python_file: 'prompt.title.pythonFile',
+  run_shell_command: 'prompt.title.command',
+};
+
 export function permissionPromptText(
   n: GaiaNotification,
   t: Translate = tEn,
@@ -104,11 +111,118 @@ export function permissionPromptText(
   if (n.tool === PROJECT_TRUST_TOOL) {
     return { heading: t('prompt.trust.title'), question: t('prompt.trust.ask') };
   }
+  const plain = PLAIN_TITLES[n.tool ?? ''];
+  const actionKey = toolActionKey(n);
+  if (actionKey) {
+    if (actionKey.isAction) {
+      const tool = ref(actionKey.key);
+      return {
+        heading: plain ? t(plain) : t('prompt.title.tool', { tool }),
+        question: t('prompt.needsOk', { tool }),
+      };
+    }
+    const lowerActive = (say: Say) => {
+      const label = say(actionKey.key);
+      return label.charAt(0).toLowerCase() + label.slice(1);
+    };
+    return {
+      heading: plain ? t(plain) : t.compose((say) => say('prompt.title.tool', { tool: lowerActive(say) })),
+      question: t.compose((say) => say('prompt.needsOk', { tool: lowerActive(say) })),
+    };
+  }
   const tool = mark(n.toolLabel ?? n.tool ?? '');
   return {
-    heading: t(n.toolLabel ? 'prompt.title.tool' : 'prompt.title.toolId', { tool }),
+    heading: plain ? t(plain) : t(n.toolLabel ? 'prompt.title.tool' : 'prompt.title.toolId', { tool }),
     question: t('prompt.needsOk', { tool }),
   };
+}
+
+function toolActionKey(n: GaiaNotification): { key: MessageKey; isAction: boolean } | null {
+  if (!n.toolLabel || !n.tool) return null;
+  const actionKey = `tool.${n.tool}.action`;
+  if (isMessageKey(actionKey)) return { key: actionKey, isAction: true };
+  const activeKey = `tool.${n.tool}.active`;
+  if (isMessageKey(activeKey)) return { key: activeKey, isAction: false };
+  return null;
+}
+
+/** The call in the UI language ("writing file"), preferring infinitive `.action` over `.active`. */
+function toolAction(n: GaiaNotification, t: Translate): string | null {
+  const found = toolActionKey(n);
+  if (!found) return null;
+  const label = t.bare(found.key);
+  return found.isAction ? label : label.charAt(0).toLowerCase() + label.slice(1);
+}
+
+/** The scope of a folder grant shared by writes, edits and renames. */
+const FILE_CHANGE_SCOPE = 'changes to files in ';
+const BASH_EXACT_SCOPE = 'bash_execute:exact:';
+const BASH_CMD_SCOPE = 'bash_execute:cmd:';
+
+/**
+ * Localized message ref for a gaiacpp shell grant (`bash_execute:exact:` / `bash_execute:cmd:`),
+ * so both the UI language and any bracketed English gloss translate without raw backticks.
+ */
+export function alwaysCommandScopeRef(
+  alwaysScope: string | undefined,
+  formatCommand: (cmd: string) => string = (s) => s,
+): MessageRef | null {
+  if (alwaysScope?.startsWith(BASH_EXACT_SCOPE)) {
+    const command = alwaysScope.slice(BASH_EXACT_SCOPE.length);
+    if (command) return ref('prompt.always.command', { command: formatCommand(command) });
+  }
+  if (alwaysScope?.startsWith(BASH_CMD_SCOPE)) {
+    const command = alwaysScope.slice(BASH_CMD_SCOPE.length);
+    if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
+  }
+  return null;
+}
+
+/**
+ * Localized message ref for a translated "always allow" scope (`changes to files in ...`,
+ * `<tool> on ...`, `bash_execute:exact:...`, `bash_execute:cmd:...`), so both the UI
+ * language and any bracketed English gloss translate without leaking UI words into English.
+ */
+export function alwaysScopeRef(
+  n: GaiaNotification,
+  formatName: (value: string) => string = (s) => s,
+): MessageRef | null {
+  const bashRef = alwaysCommandScopeRef(n.alwaysScope, formatName);
+  if (bashRef) return bashRef;
+  if (n.alwaysScope?.startsWith(FILE_CHANGE_SCOPE)) {
+    return ref('prompt.always.changes', { folder: formatName(n.alwaysScope.slice(FILE_CHANGE_SCOPE.length)) });
+  }
+  const found = toolActionKey(n);
+  const prefix = `${n.tool} `;
+  if (!found?.isAction || !n.alwaysScope?.startsWith(prefix)) return null;
+  const rest = n.alwaysScope.slice(prefix.length);
+  if (rest.startsWith('on files in ')) {
+    return ref('prompt.always.folder', {
+      action: ref(found.key),
+      folder: formatName(rest.slice('on files in '.length)),
+    });
+  }
+  return ref('prompt.always.file', {
+    action: ref(found.key),
+    name: formatName(rest.startsWith('on ') ? rest.slice(3) : rest),
+  });
+}
+
+/**
+ * What an "always allow" answer covers, in the UI language. The backend words
+ * its scope in English (`write_file on notes.txt`, `changes to files in /x`,
+ * `bash_execute:exact:...`, `bash_execute:cmd:...`); null when the scope isn't
+ * one of those, and the caller keeps the backend's text.
+ */
+export function alwaysScopeText(n: GaiaNotification, t: Translate): string | null {
+  const scopeRef = alwaysScopeRef(n);
+  if (scopeRef) return t.bare(scopeRef.ref, scopeRef.params);
+  const action = toolAction(n, t);
+  const prefix = `${n.tool} `;
+  if (!action || !n.alwaysScope?.startsWith(prefix)) return null;
+  const rest = n.alwaysScope.slice(prefix.length);
+  if (rest.startsWith('on files in ')) return t.bare('prompt.always.folder', { action, folder: rest.slice('on files in '.length) });
+  return t.bare('prompt.always.file', { action, name: rest.startsWith('on ') ? rest.slice(3) : rest });
 }
 
 /** `C:\A\b.txt` and `c:/a/b.txt/` compare equal. Picks card wording only; too loose for an access check. */
@@ -300,6 +414,11 @@ export const selectVisibleNotifications = (state: NotificationState): GaiaNotifi
   }
   return visible;
 };
+
+/** The kinds of notification in the list, for the panel's filter tabs. */
+export const selectPresentTypes = (state: NotificationState): NotificationType[] => [
+  ...new Set(state.notifications.filter((n) => !n.dismissed).map((n) => n.type)),
+];
 
 /** The newest unanswered permission request of chat `sessionId` — the one the agent waits on. */
 export const selectSessionPermissionPrompt = (sessionId: string) =>

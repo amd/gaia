@@ -26,12 +26,24 @@ matter, and the real token to latency link is the TTFT measurement. Char
 counts are always reported (no tokenizer needed) and are the deterministic
 signal the CI test pins.
 
+``--mcp`` (#1971) measures connected MCP servers the same way: mock servers
+from :mod:`gaia.eval.mcp_fixture` go through GAIA's own MCP conversion, and the
+report gives the first-turn tokens they add per render path with the loader
+off and on (on counts the menu of unlisted MCP tools too), plus the loader's
+MCP tool recall (:func:`gaia.eval.tool_recall.measure_mcp_recall`). Since
+#1972 it also measures a profile with an MCP-only loader, which used to send
+every MCP tool.
+
 Coupling note: this harness deliberately drives the real ``Agent`` renderers so
 it measures exactly what ships, not a reimplementation. It depends on these
 ``Agent``/``ChatAgent`` internals: ``_register_tools`` (populate the registry),
 ``_instance_tools`` + ``_tools_registry`` (the per-instance snapshot it swaps to
 render subsets), ``_format_tools_for_prompt`` (text path) and
-``_build_openai_tool_schemas`` (native path). If those move, update this module
+``_build_openai_tool_schemas`` (native path). ``--mcp`` also depends on
+``_select_tools_for_turn``, ``_thin_tool_schemas`` and
+``_unlisted_tools_menu`` (what a turn sends), ``_register_search_tools``,
+``tool_loader.reset_session`` / ``jumped``, and
+``MCPClientMixin._convert_mcp_tools``. If those move, update this module
 in lockstep — the pinned baseline test will flag a drift, but the attribute
 names are not part of a public API.
 """
@@ -50,8 +62,10 @@ import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
+from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from gaia_agent.chat_agent import ChatAgent
+    from gaiapy.chat_agent import ChatAgent
 
 # Tokenizer proxy — see module docstring for why tiktoken (not Gemma's own).
 TOKENIZER_ENCODING = "cl100k_base"
@@ -167,25 +181,35 @@ def _enter_deterministic_env(stack: contextlib.ExitStack) -> None:
     stack.enter_context(patch.dict(os.environ, scrubbed, clear=True))
 
 
-def _build_skeleton_tool_loader(dynamic_tools: bool, profile: str = DEFAULT_PROFILE):
+def _build_skeleton_tool_loader(
+    dynamic_tools: bool, profile: str = DEFAULT_PROFILE, embed_fn=None
+):
     """Return a real ToolLoader over *profile*'s config, or ``None`` when off.
 
-    Registration only consults ``self.tool_loader is not None``; it never embeds
-    or selects, so a trivial zero-vector embedder is enough to attach a loader.
+    A profile with no config gets the MCP-only loader the agent builds for it,
+    and ``chat`` none, as in the agent. Registration never embeds or selects,
+    so a trivial zero-vector embedder is enough to attach a loader.
+    Pass *embed_fn* to measure what the loader selects.
     """
     if not dynamic_tools:
         return None
     import numpy as np
-    from gaia_agent.tool_bundles import PROFILE_TOOL_CONFIGS
+    from gaiapy.profiles import get_profile_spec
+    from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS
 
     from gaia.agents.base.tool_loader import ToolLoader
 
-    cfg = PROFILE_TOOL_CONFIGS[profile]
+    if get_profile_spec(profile).early_return:
+        return None
+    embed_fn = embed_fn or (lambda text: np.zeros(1, dtype=np.float32))
+    cfg = PROFILE_TOOL_CONFIGS.get(profile)
+    if cfg is None:
+        return ToolLoader(core_tools=(), bundles=(), mcp_only=True, embed_fn=embed_fn)
     return ToolLoader(
         core_tools=cfg.core,
         bundles=cfg.bundles,
         optional_tools=cfg.optional,
-        embed_fn=lambda text: np.zeros(1, dtype=np.float32),
+        embed_fn=embed_fn,
     )
 
 
@@ -193,6 +217,9 @@ def build_doc_agent_skeleton(
     profile: str = DEFAULT_PROFILE,
     deterministic: bool = True,
     dynamic_tools: bool = False,
+    embed_fn=None,
+    memory: bool = True,
+    incognito: bool = False,
 ) -> "ChatAgent":
     """Build a ChatAgent skeleton with the *profile* tools registered.
 
@@ -214,6 +241,12 @@ def build_doc_agent_skeleton(
     pinned baseline — is reproducible across machines. A live doc agent may
     additionally carry those tools when their backends are present.
 
+    *embed_fn* is the loader's embedder, as in :func:`build_full_agent_skeleton`.
+    ``memory=False`` builds it as with memory disabled, ``incognito=True`` as
+    a private or memory-off chat in the Agent UI (store kept, embedder deferred).
+    A profile with no loader config (``chat``, ``file``, ``data``, ``web``) gets
+    the MCP-only loader the agent builds for it.
+
     The freshly registered tools are snapshotted into the instance via
     ``_instance_tools``; the global registry is restored on the way out.
 
@@ -226,7 +259,7 @@ def build_doc_agent_skeleton(
     """
     stubbed = _ensure_optional_deps_stubbed()
     try:
-        from gaia_agent.chat_agent import ChatAgent, ChatAgentConfig
+        from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
 
         cfg = ChatAgentConfig(
             rag_documents=[],
@@ -247,8 +280,10 @@ def build_doc_agent_skeleton(
                 agent = ChatAgent.__new__(ChatAgent)
                 agent.config = cfg
                 agent._instance_tools = None
-                agent.model_id = "Gemma-4-E4B-it-GGUF"
-                agent._memory_store = MagicMock()  # non-None -> memory tools register
+                agent.model_id = DEFAULT_MODEL_NAME
+                # non-None -> memory tools register
+                agent._memory_store = MagicMock() if memory else None
+                agent._incognito = incognito
                 agent.rag = MagicMock()
                 agent.console = MagicMock()
                 # Satisfy ChatAgent.__del__ so GC of the skeleton stays quiet.
@@ -256,8 +291,10 @@ def build_doc_agent_skeleton(
                 agent._web_client = None
                 agent._fs_index = None
                 agent._scratchpad = None
+                # As in the flagship skeleton: never the developer's own servers.
+                agent._mcp_manager = None
                 agent.tool_loader = _build_skeleton_tool_loader(
-                    dynamic_tools, profile=profile
+                    dynamic_tools, profile=profile, embed_fn=embed_fn
                 )
                 # Set by ChatAgent.__init__, which is bypassed here; without it
                 # _select_tools_for_turn raises instead of selecting.
@@ -275,7 +312,9 @@ def build_doc_agent_skeleton(
             sys.modules.pop(mod, None)
 
 
-def build_full_agent_skeleton(dynamic_tools: bool = True, deterministic: bool = False):
+def build_full_agent_skeleton(
+    dynamic_tools: bool = True, deterministic: bool = False, embed_fn=None
+):
     """Build a flagship ``GaiaAgent`` skeleton with its ``full`` tools registered.
 
     The ``full``-profile counterpart to :func:`build_doc_agent_skeleton`, and the
@@ -296,12 +335,16 @@ def build_full_agent_skeleton(dynamic_tools: bool = True, deterministic: bool = 
     forced off, exactly as in :func:`build_doc_agent_skeleton`, so a measured
     report is the same on every machine.
 
+    *embed_fn* is the loader's embedder; the default zero vector scores every
+    tool 0, so the session never moves past the list it opens on. Pass a real
+    one to measure what the loader picks.
+
     Returns a skeleton whose ``_tools_registry`` is the flagship's full tool set
     (plus ``load_tools`` when *dynamic_tools*).
     """
     stubbed = _ensure_optional_deps_stubbed()
     try:
-        from gaia_agent.agent import GaiaAgent, GaiaAgentConfig
+        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
 
         cfg = GaiaAgentConfig(
             rag_documents=[], streaming=False, silent_mode=True, debug=False
@@ -317,7 +360,7 @@ def build_full_agent_skeleton(dynamic_tools: bool = True, deterministic: bool = 
                 agent = GaiaAgent.__new__(GaiaAgent)
                 agent.config = cfg
                 agent._instance_tools = None
-                agent.model_id = "Gemma-4-E4B-it-GGUF"
+                agent.model_id = DEFAULT_MODEL_NAME
                 agent._memory_store = MagicMock()
                 agent.rag = MagicMock()
                 agent.console = MagicMock()
@@ -329,7 +372,7 @@ def build_full_agent_skeleton(dynamic_tools: bool = True, deterministic: bool = 
                 # and deliberately outside the measured baseline.
                 agent._mcp_manager = None
                 agent.tool_loader = _build_skeleton_tool_loader(
-                    dynamic_tools, profile="full"
+                    dynamic_tools, profile="full", embed_fn=embed_fn
                 )
                 # Set by ChatAgent.__init__, which is bypassed here; without it
                 # _select_tools_for_turn raises instead of selecting.
@@ -585,6 +628,473 @@ def measure_fixed_subset(
     return rows
 
 
+# ── MCP tool cost ────────────────────────────────────────────────────────
+
+# A first turn that asks for no tool, so the list is the one a session opens on.
+MCP_FIRST_TURN_QUERY = "Hi! What can you help me with today?"
+
+
+@contextlib.contextmanager
+def with_mcp_tools(agent: "ChatAgent", entries: Dict[str, Dict[str, Any]]):
+    """Add MCP registry *entries* to *agent*'s snapshot for the block, then remove them."""
+    prev = agent._instance_tools
+    if prev is None:
+        raise ValueError(
+            "the skeleton must snapshot its tools before MCP tools are added"
+        )
+    agent._instance_tools = {**prev, **entries}
+    try:
+        yield agent
+    finally:
+        agent._instance_tools = prev
+
+
+def _render_offered(agent: "ChatAgent", names: Optional[List[str]]) -> Tuple[str, str]:
+    """Text and native tool prompts as *agent* sends them for *names* (``None``: all).
+
+    Matches ``Agent._openai_tools``: native schemas are thinned whenever the
+    agent has a loader and a local model.
+    """
+    text = agent._format_tools_for_prompt(filter_to=names)
+    schemas = agent._build_openai_tool_schemas(filter_to=names)
+    if agent._thin_tool_schemas():
+        from gaia.agents.base.tool_loader import thin_tool_schema
+
+        schemas = [thin_tool_schema(schema) for schema in schemas]
+    return text, json.dumps(schemas)
+
+
+def first_turn_tools(agent: "ChatAgent", query: str) -> Optional[List[str]]:
+    """The tool list a new session sends for *query*; ``None`` means every tool."""
+    if agent.tool_loader is None:
+        return None
+    agent.tool_loader.reset_session()
+    names: Optional[List[str]] = agent._select_tools_for_turn(query)
+    return names
+
+
+def _sizes(text: str, native: str, tok: Optional[Any]) -> Dict[str, Optional[int]]:
+    return {
+        "text_tokens": _count_tokens(text, tok),
+        "native_tokens": _count_tokens(native, tok),
+        "text_chars": len(text),
+        "native_chars": len(native),
+    }
+
+
+def _minus(
+    a: Dict[str, Optional[int]], b: Dict[str, Optional[int]]
+) -> Dict[str, Optional[int]]:
+    out: Dict[str, Optional[int]] = {}
+    for key, left in a.items():
+        right = b[key]
+        out[key] = None if left is None or right is None else left - right
+    return out
+
+
+def unlisted_tools_menu(agent: "ChatAgent", names: Optional[List[str]]) -> str:
+    """The menu of unlisted MCP tools *agent* adds to its prompt for list *names*."""
+    if names is None:
+        return ""
+    prev = agent._active_tool_filter
+    agent._active_tool_filter = names
+    try:
+        return agent._unlisted_tools_menu()
+    finally:
+        agent._active_tool_filter = prev
+
+
+def _first_turn_sizes(
+    agent: "ChatAgent", query: str, tok: Optional[Any]
+) -> Tuple[Dict[str, Optional[int]], Optional[List[str]], str]:
+    """First-turn tool block plus menu, the list it came from, and the menu."""
+    names = first_turn_tools(agent, query)
+    if names is None and agent.tool_loader is not None:
+        raise RuntimeError(
+            "the tool loader did not select (embedder failed, or the agent is not "
+            "in dynamic-tools mode), so the loader-on row would repeat loader off; "
+            "check the embed_fn and the skeleton's _memory_store and model_id"
+        )
+    menu = unlisted_tools_menu(agent, names)
+    text, native = _render_offered(agent, names)
+    if menu:
+        # The menu is system-prompt text on either path.
+        text, native = f"{text}\n\n{menu}", f"{native}\n\n{menu}"
+    return _sizes(text, native, tok), names, menu
+
+
+def build_mcp_cost_agents(embed_fn=None) -> Tuple["ChatAgent", "ChatAgent"]:
+    """The flagship skeleton with the loader off and on.
+
+    The "on" skeleton selects with *embed_fn*, by default the model-free
+    :func:`gaia.eval.mcp_fixture.lexical_embedder`.
+    """
+    from gaia.eval.mcp_fixture import lexical_embedder
+
+    off = build_full_agent_skeleton(dynamic_tools=False, deterministic=True)
+    on = build_full_agent_skeleton(
+        dynamic_tools=True,
+        deterministic=True,
+        embed_fn=embed_fn or lexical_embedder(),
+    )
+    return off, on
+
+
+def measure_mcp_cost(
+    server_counts: Optional[Tuple[int, ...]] = None,
+    tools_per_server: Optional[Tuple[int, ...]] = None,
+    tok: Optional[Any] = None,
+    query: str = MCP_FIRST_TURN_QUERY,
+    agents: Optional[Tuple["ChatAgent", "ChatAgent"]] = None,
+) -> Dict[str, Any]:
+    """First-turn cost of connected MCP servers, with the loader off and on.
+
+    For each grid point, mock servers are converted by GAIA's own MCP code and
+    added to the flagship skeleton. Each row reports the tokens and chars the
+    MCP tools add to the first turn, per render path: with the loader off
+    (every tool, full schemas) and on (the tools the loader selects for
+    *query*, schemas thinned as a local model gets them, plus the menu that
+    names the MCP tools left off). ``mcp_offered`` counts the MCP tools the
+    loader put on that list; ``menu`` is that menu's own size.
+    """
+    from gaia.eval.mcp_fixture import (
+        DEFAULT_SERVER_COUNTS,
+        DEFAULT_TOOLS_PER_SERVER,
+        build_mock_servers,
+        convert_mock_servers,
+    )
+
+    if tok is None:
+        tok = get_tokenizer()
+    off, on = agents or build_mcp_cost_agents()
+    base_off = _sizes(*_render_offered(off, None), tok)
+    base_on, _, _ = _first_turn_sizes(on, query, tok)
+
+    rows: List[Dict[str, Any]] = []
+    for n in server_counts or DEFAULT_SERVER_COUNTS:
+        for k in tools_per_server or DEFAULT_TOOLS_PER_SERVER:
+            entries = convert_mock_servers(off, build_mock_servers(n, k))
+            with with_mcp_tools(off, entries):
+                off_sizes = _sizes(*_render_offered(off, None), tok)
+            with with_mcp_tools(on, entries):
+                on_sizes, names, menu = _first_turn_sizes(on, query, tok)
+            offered = list(entries) if names is None else names
+            rows.append(
+                {
+                    "servers": n,
+                    "tools_per_server": k,
+                    "mcp_tools": len(entries),
+                    "mcp_offered": sum(1 for name in offered if name in entries),
+                    "menu": {"tokens": _count_tokens(menu, tok), "chars": len(menu)},
+                    "off": _minus(off_sizes, base_off),
+                    "on": _minus(on_sizes, base_on),
+                }
+            )
+    return {
+        "tokenizer": TOKENIZER_ENCODING if tok is not None else None,
+        "query": query,
+        "baseline": {"off": base_off, "on": base_on},
+        "rows": rows,
+    }
+
+
+def mcp_reduction(row: Dict[str, Any], metric: str) -> Optional[float]:
+    """Share of *metric*'s MCP cost the loader removes, 0..1; ``None`` if unmeasured."""
+    off, on = row["off"][metric], row["on"][metric]
+    if off is None or on is None or off == 0:
+        return None
+    return 1 - float(on) / float(off)
+
+
+def _pct(value: Optional[float]) -> str:
+    return "n/a" if value is None else f"{value:.0%}"
+
+
+#: A profile with no loader config, so its loader gates MCP tools only.
+MCP_ONLY_PROFILE = "web"
+
+
+def build_mcp_only_agents(embed_fn=None) -> Tuple["ChatAgent", "ChatAgent"]:
+    """A ChatAgent on :data:`MCP_ONLY_PROFILE` with the toggle off and on.
+
+    With the toggle on it gets the MCP-only loader, and ``search_tools``, which
+    the agent registers once it has MCP tools. Selection uses *embed_fn*, by
+    default :func:`gaia.eval.mcp_fixture.lexical_embedder`.
+    """
+    from gaia.eval.mcp_fixture import lexical_embedder
+
+    off = build_doc_agent_skeleton(MCP_ONLY_PROFILE, dynamic_tools=False)
+    on = build_doc_agent_skeleton(
+        MCP_ONLY_PROFILE, dynamic_tools=True, embed_fn=embed_fn or lexical_embedder()
+    )
+    with _isolated_registry() as tools_mod:
+        on._register_search_tools()
+        on._instance_tools["search_tools"] = tools_mod._TOOL_REGISTRY["search_tools"]
+    return off, on
+
+
+def _own_tools_kept(agent: "ChatAgent", entries, probes) -> bool:
+    """True when every first turn lists every tool that is not an MCP tool."""
+    with with_mcp_tools(agent, entries):
+        own = [n for n in agent._tools_registry if n not in entries]
+        for request, _tool in probes:
+            names = first_turn_tools(agent, request)
+            if names is not None and any(n not in names for n in own):
+                return False
+    return True
+
+
+def measure_mcp_only_profile(
+    server_counts: Tuple[int, ...],
+    tools_per_server: Tuple[int, ...],
+    tok: Optional[Any] = None,
+    query: str = MCP_FIRST_TURN_QUERY,
+) -> Dict[str, Any]:
+    """MCP cost and recall on :data:`MCP_ONLY_PROFILE` with the toggle on.
+
+    Before #1972 the profile had no loader, so every MCP tool went out in full;
+    "before" is the toggle-off render. Each row's "after" is what MCP tools add
+    to the first turn: the MCP tools listed, the menu, and ``search_tools``,
+    which only MCP tools register here. Recall is measured on the largest grid
+    point; ``own_tools_kept`` says whether every first turn still listed all
+    of the agent's own tools.
+    """
+    from gaia.eval.mcp_fixture import (
+        build_mock_servers,
+        convert_mock_servers,
+        recall_probes,
+    )
+    from gaia.eval.tool_recall import measure_mcp_recall
+
+    off, on = build_mcp_only_agents()
+    base_before = _sizes(*_render_offered(off, None), tok)
+    rows: List[Dict[str, Any]] = []
+    for n in server_counts:
+        for k in tools_per_server:
+            entries = convert_mock_servers(off, build_mock_servers(n, k))
+            with with_mcp_tools(off, entries):
+                before = _sizes(*_render_offered(off, None), tok)
+            with with_mcp_tools(on, entries):
+                after, names, menu = _first_turn_sizes(on, query, tok)
+                # Same list minus what MCP tools brought: themselves, the menu
+                # and search_tools.
+                listed = list(on._tools_registry) if names is None else names
+                had = off._tools_registry
+                own = [name for name in listed if name in had and name not in entries]
+                base_after = _sizes(*_render_offered(on, own), tok)
+            rows.append(
+                {
+                    "servers": n,
+                    "tools_per_server": k,
+                    "mcp_tools": len(entries),
+                    "menu": {"tokens": _count_tokens(menu, tok), "chars": len(menu)},
+                    "off": _minus(before, base_before),
+                    "on": _minus(after, base_after),
+                }
+            )
+
+    servers = build_mock_servers(max(server_counts), max(tools_per_server))
+    entries = convert_mock_servers(off, servers)
+    probes = recall_probes(servers)
+    own_before = _sizes(*_render_offered(off, None), tok)
+    with with_mcp_tools(on, entries):
+        own_after = _sizes(
+            *_render_offered(on, [n for n in on._tools_registry if n not in entries]),
+            tok,
+        )
+    return {
+        "rows": rows,
+        "recall": measure_mcp_recall(on, entries, probes),
+        "own_tools_kept": _own_tools_kept(on, entries, probes),
+        # The profile's own tools, without and with MCP tools connected.
+        "own_tools": {"before": own_before, "after": own_after},
+        "recall_servers": len(servers),
+        "recall_tools": len(entries),
+    }
+
+
+def _mcp_only_profile_lines(result: Dict[str, Any], unit: str) -> List[str]:
+    """The report section for :func:`measure_mcp_only_profile`."""
+    lines = [
+        "",
+        f"## The `{MCP_ONLY_PROFILE}` profile with dynamic tools on ({unit})",
+        "",
+        "Before #1972 a profile with no loader config had no loader and sent every "
+        'MCP tool on every turn. "Before" is what it sent, "after" what MCP tools '
+        "add now: the menu and `search_tools`. Memory off is unchanged on every "
+        "profile: every tool, and no embedder.",
+        "",
+        "| Servers x tools | MCP tools | Menu | Native before | Native after "
+        "| Native cut | Text before | Text after | Text cut |",
+        "|---|--:|--:|--:|--:|--:|--:|--:|--:|",
+    ]
+    for row in result["rows"]:
+        lines.append(
+            f"| {row['servers']} x {row['tools_per_server']} | {row['mcp_tools']} "
+            f"| {_fmt(row['menu'][unit])} "
+            f"| {_fmt(row['off']['native_' + unit])} "
+            f"| {_fmt(row['on']['native_' + unit])} "
+            f"| {_pct(mcp_reduction(row, 'native_' + unit))} "
+            f"| {_fmt(row['off']['text_' + unit])} "
+            f"| {_fmt(row['on']['text_' + unit])} "
+            f"| {_pct(mcp_reduction(row, 'text_' + unit))} |"
+        )
+    report, own = result["recall"], result["own_tools"]
+    kept = "yes" if result["own_tools_kept"] else "**NO**"
+    lines += [
+        "",
+        f"Recall ({result['recall_servers']} servers, {result['recall_tools']} MCP "
+        f"tools), measured as above: {report.recall:.0%}, {report.listed} listed, "
+        f"{report.jumps} by moving to every tool. Before, every tool was sent: "
+        "100%.",
+        "",
+        f"Every first turn lists all of the agent's own tools: {kept}. They go out "
+        "unchanged, plus `search_tools`: "
+        f"{_fmt(own['before']['native_' + unit])} native {unit} before, "
+        f"{_fmt(own['after']['native_' + unit])} after.",
+    ]
+    return lines
+
+
+def format_mcp_report(
+    server_counts: Optional[Tuple[int, ...]] = None,
+    tools_per_server: Optional[Tuple[int, ...]] = None,
+    min_recall: Optional[float] = None,
+    max_jump_rate: Optional[float] = None,
+) -> Tuple[str, Optional[str]]:
+    """The MCP cost and recall note as markdown, and why its guard failed (or ``None``).
+
+    Recall is measured on the largest grid point, where the most MCP tools
+    compete with each other and with the flagship's own tools. The guard runs
+    only when *min_recall* or *max_jump_rate* is given.
+    """
+    from gaiapy.chat_agent import TOOL_SEARCH_HITS
+
+    from gaia.eval.mcp_fixture import (
+        DEFAULT_SERVER_COUNTS,
+        DEFAULT_TOOLS_PER_SERVER,
+        build_mock_servers,
+        convert_mock_servers,
+        recall_probes,
+    )
+    from gaia.eval.tool_recall import (
+        check_mcp_recall,
+        measure_mcp_recall,
+        search_reach,
+    )
+
+    server_counts = server_counts or DEFAULT_SERVER_COUNTS
+    tools_per_server = tools_per_server or DEFAULT_TOOLS_PER_SERVER
+    tok = get_tokenizer()
+    off, on = build_mcp_cost_agents()
+    cost = measure_mcp_cost(server_counts, tools_per_server, tok=tok, agents=(off, on))
+
+    servers = build_mock_servers(max(server_counts), max(tools_per_server))
+    entries = convert_mock_servers(off, servers)
+    probes = recall_probes(servers)
+    recall_off = measure_mcp_recall(off, entries, probes)
+    recall_on = measure_mcp_recall(on, entries, probes)
+    with with_mcp_tools(off, entries):
+        every_off = _sizes(*_render_offered(off, None), tok)
+    with with_mcp_tools(on, entries):
+        every_on = _sizes(*_render_offered(on, None), tok)
+    failure = (
+        None
+        if min_recall is None and max_jump_rate is None
+        else check_mcp_recall(recall_on, recall_off, min_recall or 0.0, max_jump_rate)
+    )
+
+    unit = "tokens" if tok is not None else "chars"
+    tokenizer = f"{TOKENIZER_ENCODING} (proxy)" if tok else "unavailable, chars only"
+    lines = [
+        "# MCP tool cost and recall (flagship, mock MCP servers)",
+        "",
+        f"- Tokenizer: {tokenizer}",
+        f'- First turn: "{cost["query"]}"',
+        "- Loader off sends every tool with its full schema; loader on sends the "
+        "tools the loader selects, with schemas thinned as a local model gets them, "
+        "plus a menu naming the MCP tools it left off.",
+        "",
+        f"## First-turn {unit} the MCP tools add",
+        "",
+        "| Servers x tools | MCP tools | Offered (on) | Menu | Native off "
+        "| Native on | Native cut | Text off | Text on | Text cut |",
+        "|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|",
+    ]
+    for row in cost["rows"]:
+        lines.append(
+            f"| {row['servers']} x {row['tools_per_server']} | {row['mcp_tools']} "
+            f"| {row['mcp_offered']} | {_fmt(row['menu'][unit])} "
+            f"| {_fmt(row['off']['native_' + unit])} "
+            f"| {_fmt(row['on']['native_' + unit])} "
+            f"| {_pct(mcp_reduction(row, 'native_' + unit))} "
+            f"| {_fmt(row['off']['text_' + unit])} "
+            f"| {_fmt(row['on']['text_' + unit])} "
+            f"| {_pct(mcp_reduction(row, 'text_' + unit))} |"
+        )
+    lines += [
+        "",
+        '"On" is the tool block plus the menu, which is the loader\'s whole '
+        "first-turn MCP cost. Both columns leave out the MCP TOOL NAMES prompt "
+        "fragment, which a connected agent gets either way once it has 2+ MCP tools.",
+        "",
+        f"## Recall ({len(servers)} servers, {len(entries)} MCP tools, "
+        f"{len(probes)} requests)",
+        "",
+        "Each request needs one MCP tool and does not name it outright. A hit "
+        "means that tool is on the first turn's list: already listed, or reached "
+        "by moving the session to every tool.",
+        "",
+        "| Loader | Recall | Listed | Moved to every tool |",
+        "|---|--:|--:|--:|",
+        f"| Off | {recall_off.recall:.0%} | {recall_off.listed} | n/a |",
+        f"| On | {recall_on.recall:.0%} | {recall_on.listed} "
+        f"| {recall_on.jumps} ({recall_on.jump_rate:.0%}) |",
+        "",
+        "After a move to every tool, the session sends the whole tool block from "
+        f"that turn on: {_fmt(every_on['native_' + unit])} native and "
+        f"{_fmt(every_on['text_' + unit])} text {unit}, against "
+        f"{_fmt(every_off['native_' + unit])} and {_fmt(every_off['text_' + unit])} "
+        "with the loader off (the loader still thins native schemas). The "
+        "first-turn cut above holds only until an MCP tool is needed.",
+        "",
+        "Loader-on selection here uses a word-overlap stand-in for the embedder, "
+        "so it checks that MCP tools take part in selection, not how well a real "
+        "embedder ranks them.",
+    ]
+    if recall_on.misses:
+        reached = search_reach(on, entries, recall_on.misses, TOOL_SEARCH_HITS)
+        lines += [
+            "",
+            f"Of the {len(recall_on.misses)} missed, `search_tools` returns "
+            f"{reached} in its top {TOOL_SEARCH_HITS} for the same request (same "
+            "stand-in embedder). The menu points the model there; whether it "
+            "calls it is for `gaia eval agent`.",
+            "",
+            "Missed with the loader on:",
+            "",
+        ]
+        lines += [f"- `{tool}`: {request}" for tool, request in recall_on.misses]
+    lines += _mcp_only_profile_lines(
+        measure_mcp_only_profile(server_counts, tools_per_server, tok=tok), unit
+    )
+    if failure:
+        lines += ["", f"**FAIL:** {failure}"]
+    return "\n".join(lines), failure
+
+
+def _int_tuple(value: str) -> Tuple[int, ...]:
+    try:
+        counts = tuple(int(part) for part in value.split(",") if part.strip())
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(
+            f"expected comma-separated whole numbers, got {value!r}"
+        ) from e
+    if not counts or min(counts) < 1:
+        raise argparse.ArgumentTypeError(f"counts must be 1 or more, got {value!r}")
+    return counts
+
+
 def parse_ttft_from_scorecard(path: str) -> Dict[str, Any]:
     """Parse first-turn vs later-turn TTFT and needed-sets from a scorecard.
 
@@ -625,7 +1135,7 @@ def parse_ttft_from_scorecard(path: str) -> Dict[str, Any]:
     }
 
 
-DEFAULT_TTFT_MODEL = "Gemma-4-E4B-it-GGUF"
+DEFAULT_TTFT_MODEL = DEFAULT_MODEL_NAME
 DEFAULT_TTFT_QUERY = (
     "What does the employee handbook say about remote work? Find and read it."
 )
@@ -1041,7 +1551,88 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--live-ttft (e.g. the Part-1 loader's selection). Defaults to the "
         "illustrative FIXED_SUBSET_DEFAULT.",
     )
+    parser.add_argument(
+        "--mcp",
+        action="store_true",
+        help="Measure what mock MCP servers add to the flagship's first turn, "
+        "loader off vs on, and the loader's MCP tool recall.",
+    )
+    parser.add_argument(
+        "--servers",
+        type=_int_tuple,
+        default=None,
+        help="With --mcp: comma-separated connected-server counts (default: 1,3,5)",
+    )
+    parser.add_argument(
+        "--tools-per-server",
+        type=_int_tuple,
+        default=None,
+        help="With --mcp: comma-separated tools per server (default: 5)",
+    )
+    parser.add_argument(
+        "--min-mcp-recall",
+        type=float,
+        default=None,
+        help="With --mcp: exit 1 when loader-on MCP recall falls below this "
+        "share (0..1).",
+    )
+    parser.add_argument(
+        "--max-mcp-jump-rate",
+        type=float,
+        default=None,
+        help="With --mcp: exit 1 when more than this share (0..1) of MCP "
+        "requests move the session to every tool.",
+    )
     args = parser.parse_args(argv)
+    if not args.mcp and (
+        args.servers
+        or args.tools_per_server
+        or args.min_mcp_recall is not None
+        or args.max_mcp_jump_rate is not None
+    ):
+        parser.error(
+            "--servers, --tools-per-server, --min-mcp-recall and "
+            "--max-mcp-jump-rate need --mcp"
+        )
+    if args.mcp:
+        ignored = [
+            flag
+            for flag, value in (
+                ("--agent", args.agent != GAIA_AGENT),
+                ("--profile", args.profile),
+                ("--scorecard", args.scorecard),
+                ("--live-ttft", args.live_ttft),
+                ("--base-url", args.base_url),
+                ("--model", args.model != parser.get_default("model")),
+                ("--trials", args.trials != parser.get_default("trials")),
+                ("--filter", args.filter),
+            )
+            if value
+        ]
+        if ignored:
+            parser.error(
+                "--mcp measures the flagship's mock MCP servers only; "
+                f"{', '.join(ignored)} does not apply to it"
+            )
+        from gaia.eval.mcp_fixture import MAX_TOOLS_PER_SERVER
+
+        if args.tools_per_server and max(args.tools_per_server) > MAX_TOOLS_PER_SERVER:
+            parser.error(
+                f"--tools-per-server goes up to {MAX_TOOLS_PER_SERVER}, the tools "
+                "every mock server kind lists"
+            )
+        if args.min_mcp_recall is not None and not 0 <= args.min_mcp_recall <= 1:
+            parser.error("--min-mcp-recall is a share between 0 and 1")
+        if args.max_mcp_jump_rate is not None and not 0 <= args.max_mcp_jump_rate <= 1:
+            parser.error("--max-mcp-jump-rate is a share between 0 and 1")
+        report, failure = format_mcp_report(
+            args.servers,
+            args.tools_per_server,
+            args.min_mcp_recall,
+            args.max_mcp_jump_rate,
+        )
+        print(report)
+        return 1 if failure else 0
     if args.agent == GAIA_AGENT and args.profile not in (None, FLAGSHIP_PROFILE):
         parser.error(
             f"the flagship only ships the {FLAGSHIP_PROFILE!r} profile; pass "

@@ -3,9 +3,12 @@ package preflight
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -21,12 +24,12 @@ import (
 // sit here looking asserted-as-real.
 func TestTheLocalAIRemedyNamesACommandThisMachineHas(t *testing.T) {
 	rows := map[string]*fakeTransport{
-		"not reachable":         newFake().with("GET /v1/email/init", 503, initUnreachable),
-		"model list unreadable": newFake().with("GET /v1/email/init", 503, initModelListUnreadable),
+		"not reachable":         newFake().with("GET /v1/gaia/init", 503, initUnreachable),
+		"model list unreadable": newFake().with("GET /v1/gaia/init", 503, initModelListUnreadable),
 	}
 	for name, f := range rows {
 		t.Run(name, func(t *testing.T) {
-			rep := Check(context.Background(), f, EmailConfig())
+			rep := Check(context.Background(), f, testConfig())
 			row, ok := rep.Find(KeyLemonade)
 			if !ok || row.State != StateFailed {
 				t.Fatalf("expected a failed Local AI row:\n%s", rep)
@@ -47,7 +50,7 @@ func TestTheLocalAIRemedyNamesACommandThisMachineHas(t *testing.T) {
 // The same property through the ladder, which the chat view shares — a mid-run
 // Lemonade outage must not print a command the gate would not.
 func TestTheLadderNamesACommandThisMachineHas(t *testing.T) {
-	l := Ladder{AgentID: "email"}
+	l := Ladder{AgentID: "gaia"}
 	for name, d := range map[string]Diagnosis{
 		"not reachable": l.Text("check the local AI",
 			"Local Lemonade Server is not reachable at http://localhost:13305/api/v1"),
@@ -649,15 +652,29 @@ func TestTheWindowComesFromTheRecordedDeviceProfile(t *testing.T) {
 	}
 }
 
-// These MUST equal lemonade_client.GPU_CTX_SIZE / NPU_CTX_SIZE. Collapsing them
-// to one number would cap GPU doc-Q&A at 32K and re-open the #1030 overflow;
-// swapping them would fail the NPU load outright.
+// These MUST equal lemonade_client.GPU_CTX_SIZE / NPU_CTX_SIZE, read from the
+// Python source. Collapsing them to one number would cap GPU doc-Q&A at 32K and
+// re-open the #1030 overflow; swapping them would fail the NPU load outright.
 func TestTheWindowConstantsMatchTheirPythonSource(t *testing.T) {
-	if gpuCtxSize != 65536 {
-		t.Errorf("gpuCtxSize = %d, want lemonade_client.GPU_CTX_SIZE (65536)", gpuCtxSize)
+	_, self, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate this test's own source file")
 	}
-	if npuCtxSize != 32768 {
-		t.Errorf("npuCtxSize = %d, want lemonade_client.NPU_CTX_SIZE (32768)", npuCtxSize)
+	path := filepath.Join(filepath.Dir(self), "..", "..", "..", "..",
+		"src", "gaia", "llm", "lemonade_client.py")
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("cannot read the Python source these constants mirror: %v", err)
+	}
+	for name, goValue := range map[string]int{"GPU_CTX_SIZE": gpuCtxSize, "NPU_CTX_SIZE": npuCtxSize} {
+		m := regexp.MustCompile(`(?m)^` + name + ` = (\d+)\b`).FindSubmatch(src)
+		if m == nil {
+			t.Fatalf("%s not found in lemonade_client.py — has it been renamed?", name)
+		}
+		pyValue, _ := strconv.Atoi(string(m[1]))
+		if goValue != pyValue {
+			t.Errorf("Go copy of %s = %d, Python has %d; change both together", name, goValue, pyValue)
+		}
 	}
 }
 

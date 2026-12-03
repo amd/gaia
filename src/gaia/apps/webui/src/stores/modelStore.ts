@@ -8,7 +8,9 @@ import { create } from 'zustand';
 import * as api from '../services/api';
 import { useChatStore } from './chatStore';
 import { log } from '../utils/logger';
+import { tEn, useT, type Translate } from '../i18n/useT';
 import type { ActiveModel, Session, WarmUpStatus } from '../types';
+import type { RestoreFailure } from '../utils/restoreNotice';
 
 /** Why a pick's load failed: the backend's own reason, or a translated one when GAIA lost track. */
 export interface PickLoadError {
@@ -27,7 +29,7 @@ interface ModelState {
     active: ActiveModel | null;
     error: string | null;
     /** One-line notice about restoring the last model, shown once per launch. */
-    restoreNotice: { ok: boolean; message: string } | null;
+    restoreNotice: ({ ok: boolean } & RestoreFailure) | null;
     /** A model picked while a reply was running; applied when that reply ends. */
     queued: string | null;
     /** Why applying the queued model failed, shown on the chip. */
@@ -55,6 +57,8 @@ export const MODEL_RETRY_INITIAL_MS = 1_000;
 export const MODEL_RETRY_MAX_MS = 30_000;
 let restoreRetries = 0;
 let restoreTimer: ReturnType<typeof setTimeout> | null = null;
+// The failure the user closed; rechecks that repeat it stay quiet until they pick a model.
+let dismissedRestore: string | null = null;
 let namesRequested = false;
 let failRetryTimer: ReturnType<typeof setTimeout> | null = null;
 let failRetryMs = MODEL_RETRY_INITIAL_MS;
@@ -77,6 +81,7 @@ export function resetModelRetryForTests(): void {
     clearRestoreRetry();
     failRetryMs = MODEL_RETRY_INITIAL_MS;
     restoreRetries = 0;
+    dismissedRestore = null;
     namesRequested = false;
     pickLoadWatch += 1;
 }
@@ -151,11 +156,12 @@ export const useModelStore = create<ModelState>((set, get) => ({
             }
             const recovered = (r?.status === 'restored' || r?.status === 'none') && !r.message
                 && get().restoreNotice?.ok === false;
+            const dismissed = r?.status !== 'restored' && !!r?.message && r.message === dismissedRestore;
             set({
                 active,
                 error: null,
-                ...(r && r.status !== 'none' && r.message
-                    ? { restoreNotice: { ok: r.status === 'restored', message: r.message } }
+                ...(r && r.status !== 'none' && r.message && !dismissed
+                    ? { restoreNotice: { ok: r.status === 'restored', message: r.message, model: r.model, reason: r.reason, reasonCode: r.reason_code } }
                     : recovered ? { restoreNotice: null } : {}),
             });
         } catch (err) {
@@ -178,6 +184,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
         forgetModelChecks();
         clearRestoreRetry();
         const active = await api.selectModel(model);
+        dismissedRestore = null;
         // Sessions name the model they run; refetch so the chip doesn't lag a poll behind.
         let sessions: Session[] | null = null;
         try {
@@ -196,7 +203,11 @@ export const useModelStore = create<ModelState>((set, get) => ({
         // An empty list has no model to report, and must not wipe the sidebar.
         if (sessions?.length) useChatStore.getState().setSessions(sessions);
     },
-    queue: (model) => set({ queued: model, queueError: null }),
+    queue: (model) => {
+        set({ queued: model, queueError: null });
+        // The reply may have ended between the click and its render: apply now.
+        if (model && !useChatStore.getState().isStreaming) void get().applyQueued();
+    },
     applyQueued: async () => {
         const model = get().queued;
         if (!model) return;
@@ -215,7 +226,11 @@ export const useModelStore = create<ModelState>((set, get) => ({
         for (const m of models) if (m.display_name) next[m.id] = m.display_name;
         set({ names: next });
     },
-    dismissRestoreNotice: () => set({ restoreNotice: null }),
+    dismissRestoreNotice: () => {
+        const notice = get().restoreNotice;
+        if (notice && !notice.ok) dismissedRestore = notice.message;
+        set({ restoreNotice: null });
+    },
     retryPickLoad: async () => {
         const model = get().pickLoad?.model;
         if (!model) return;
@@ -233,6 +248,27 @@ export const useModelStore = create<ModelState>((set, get) => ({
         set({ pickLoad: null });
     },
 }));
+
+/**
+ * A setting changed the model outside the picker (a custom model id, Local only):
+ * re-read it everywhere a pick would, and follow the load the backend started.
+ * *before* is the model in use before the change was sent.
+ */
+export async function syncModelAfterSettingChange(before?: string | null): Promise<void> {
+    forgetModelChecks();
+    await useModelStore.getState().refresh();
+    const active = useModelStore.getState().active;
+    // Only a change starts a load; an old warm-up's failure is not this one's.
+    if (active?.model && !active.remote && !sameModelId(active.model, before)) {
+        watchPickLoad(active.model, useModelStore.setState);
+    }
+    try {
+        const sessions = (await api.listSessions()).sessions;
+        if (sessions.length) useChatStore.getState().setSessions(sessions);
+    } catch (err) {
+        log.system.error('Could not refresh chats after a model setting change; the next poll will', err);
+    }
+}
 
 // A pick made during a reply keeps that reply on its model, then applies.
 useChatStore.subscribe((state, prev) => {
@@ -295,7 +331,16 @@ export interface InferencePlace {
 export function inferencePlace(
     active: ActiveModel | null,
     location: InferenceLocation | undefined,
+    t: Translate = tEn,
 ): InferencePlace | null {
+    const local = (backendSentence: string | null | undefined): InferencePlace => {
+        const model = location?.effective_model || active?.model;
+        return {
+            remote: false,
+            label: t.bare('modelStatus.local'),
+            description: backendSentence && model ? t.bare('modelStatus.localNotice', { model: displayModelName(model) }) : null,
+        };
+    };
     // The chat names a model this window's pick doesn't (another window or the TUI
     // changed it): its own location goes with that name, or the chip contradicts itself.
     const pickIsStale =
@@ -315,11 +360,11 @@ export function inferencePlace(
         };
     }
     if (location?.inference_remote === false) {
-        return { remote: false, label: 'Local', description: location.inference_description ?? null };
+        return local(location.inference_description);
     }
     // No chat yet: the backend's answer for where a new chat would run.
     if (location === undefined && active?.inference_remote === false) {
-        return { remote: false, label: 'Local', description: active.inference_description ?? null };
+        return local(active.inference_description);
     }
     return null;
 }
@@ -331,7 +376,8 @@ export const UNKNOWN_PLACE_TITLE =
 export function useInferencePlace(): InferencePlace | null {
     const active = useModelStore((s) => s.active);
     const location = useChatStore((s) => selectInferenceLocation(s.sessions, s.currentSessionId));
-    return inferencePlace(active, location);
+    const t = useT();
+    return inferencePlace(active, location, t);
 }
 
 /**

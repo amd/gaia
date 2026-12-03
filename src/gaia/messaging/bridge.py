@@ -9,7 +9,7 @@ throttle so streamed tokens do not exceed a platform's edit rate, and a terminal
 event for every turn even when the child dies. They live here so a second
 adapter is a renderer and a socket, not a second bridge.
 
-The wire is ``gaia_agent.stdio``'s: newline-delimited JSON, one query per stdin
+The wire is ``gaiapy.stdio``'s: newline-delimited JSON, one query per stdin
 line, canonical ``status`` / ``tool_call`` / ``tool_result`` /
 ``needs_confirmation`` / ``token`` / ``final`` / ``error`` events back, and a
 ``gaia_control`` line carrying an approval decision. The constants below are a
@@ -18,7 +18,7 @@ because core must not depend on a hub wheel; ``tests/unit/messaging/
 test_bridge_contract.py`` pins them against the real definitions.
 
 Security posture: this module exposes no way to turn permission bypass on.
-``gaia_agent.stdio`` accepts a ``bypass`` control verb, and a remote surface must
+``gaiapy.stdio`` accepts a ``bypass`` control verb, and a remote surface must
 never be able to send it — an allowlisted user is trusted to ask for a tool, not
 to silently disarm the gate for every later one. Bypass stays a local decision,
 and ``tests/unit/messaging/test_bridge.py`` pins its absence.
@@ -27,6 +27,7 @@ and ``tests/unit/messaging/test_bridge.py`` pins its absence.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -36,25 +37,56 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Set
 
 from gaia.logger import get_logger
-from gaia.stream_timeout import DEFAULT_STREAM_TIMEOUT_SECONDS, stream_timeout_from_env
+from gaia.stream_timeout import stream_timeout_from_env
 
 log = get_logger(__name__)
 
+#: Tools whose ``tool_call`` args name the file they write. The canonical
+#: ``tool_result`` carries only a summary, so the path is taken from the call.
+WRITE_TOOLS = frozenset(
+    {
+        "write_file",
+        "edit_file",
+        "write_markdown_file",
+        "write_python_file",
+        "edit_python_file",
+    }
+)
+
+
+def written_file_path(tool: str, args: Any) -> Optional[str]:
+    """The path a file-writing tool call names ("" when it names none); None for any other call."""
+    if tool not in WRITE_TOOLS or not isinstance(args, dict):
+        return None
+    raw = args.get("file_path") or args.get("path")
+    return raw if isinstance(raw, str) else ""
+
+
+#: Tells the agent which front-end it serves; without it the agent answers as
+#: the terminal app. Contract with ``gaiapy.stdio.SURFACE_ENV``.
+SURFACE_ENV = "GAIA_AGENT_SURFACE"
+
+#: A chat app on the user's phone: neither the desktop app nor the terminal app.
+MESSAGING_SURFACE = "messaging"
+
 #: Discriminator marking a stdin line as control rather than a query.
-#: Contract with ``gaia_agent.stdio.CONTROL_KEY``.
+#: Contract with ``gaiapy.stdio.CONTROL_KEY``.
 CONTROL_KEY = "gaia_control"
 
 #: Wrapper for a query whose text contains newlines — stdin is read a line at a
 #: time, so an unwrapped multi-line question becomes several unrelated turns.
-#: Contract with ``gaia_agent.stdio.QUERY_KEY``.
+#: Contract with ``gaiapy.stdio.QUERY_KEY``.
 QUERY_KEY = "gaia_query"
 
 #: Control verb answering the confirmation currently pending.
 CONTROL_TOOL_DECISION = "tool_decision"
 
 #: Control verb stopping the running turn while keeping the agent, its history
-#: and its grants. Contract with ``gaia_agent.stdio.CONTROL_CANCEL``.
+#: and its grants. Contract with ``gaiapy.stdio.CONTROL_CANCEL``.
 CONTROL_CANCEL = "cancel"
+#: Starts a fresh conversation. Contract with
+#: ``gaiapy.stdio.CONTROL_CLEAR_HISTORY``.
+CONTROL_CLEAR_HISTORY = "clear_history"
 
 DECISION_ALLOW = "allow"
 DECISION_DENY = "deny"
@@ -71,13 +103,8 @@ TERMINAL_EVENTS = frozenset({"final", "error"})
 NEEDS_CONFIRMATION = "needs_confirmation"
 
 #: Console script installed by the ``gaia-agent-gaia`` wheel
-#: (``[project.scripts] gaia-agent = "gaia_agent.entry:main"``).
+#: (``[project.scripts] gaia-agent = "gaiapy.entry:main"``).
 DEFAULT_AGENT_BINARY = "gaia-agent"
-
-#: How long a turn may go without progress before it is stopped: the Agent
-#: UI's window, set by the same ``GAIA_STREAM_TIMEOUT``. A running tool or a
-#: pending approval is not idle; each has its own deadline.
-DEFAULT_TURN_IDLE_SECONDS = float(DEFAULT_STREAM_TIMEOUT_SECONDS)
 
 #: How many times one channel restarts a wedged agent within
 #: ``RESTART_WINDOW_SECONDS`` before it gives up.
@@ -99,6 +126,29 @@ DEFAULT_CANCEL_GRACE_SECONDS = 30.0
 
 #: How often the writer checks a running turn for progress.
 _IDLE_POLL_SECONDS = 0.5
+
+
+def resolve_agent_argv() -> List[str]:
+    """The flagship agent to drive: the Hub-installed binary, else PATH.
+
+    An app install puts the agent under ``~/.gaia/agents/gaia/`` and never on
+    PATH, so PATH alone would leave every app user with a bridge that cannot
+    answer. A tampered install raises rather than falling through to PATH.
+    """
+    import shutil
+
+    from gaia.daemon.sidecars.errors import PlatformError
+    from gaia.daemon.sidecars.fetch import hub_installed_binary
+
+    try:
+        installed = hub_installed_binary("gaia")
+    except PlatformError as e:
+        log.info("No Hub agent binary for this platform (%s); using PATH", e)
+        installed = None
+    if installed is not None:
+        return [str(installed)]
+    found = shutil.which(DEFAULT_AGENT_BINARY)
+    return [found] if found else [DEFAULT_AGENT_BINARY]
 
 
 def _format_duration(seconds: float) -> str:
@@ -136,6 +186,13 @@ class Turn:
     #: Who asked, for the audit line. Never used for authorization — the
     #: adapter has already decided that before a Turn exists.
     sender: str = ""
+    #: Set under the channel's lock once the turn leaves the queue; after that
+    #: :meth:`AgentChannel.amend` can no longer change it.
+    started: bool = False
+    #: Set by :meth:`AgentChannel.withdraw`; the queue skips it unrun.
+    withdrawn: bool = False
+    #: A control verb sent in this turn's place in the queue, with no question.
+    control: str = ""
 
 
 @dataclass
@@ -168,7 +225,7 @@ class StreamThrottle:
 
     def __init__(
         self,
-        flush: Callable[[str], None],
+        flush: Callable[[str], Optional[bool]],
         interval: float = 1.0,
         now: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -178,6 +235,7 @@ class StreamThrottle:
         self._text = ""
         self._flushed = ""
         self._last = 0.0
+        self._last_flush_ok = True
 
     @property
     def text(self) -> str:
@@ -191,19 +249,30 @@ class StreamThrottle:
         if now - self._last >= self._interval:
             self._emit(now)
 
-    def finish(self) -> None:
-        """Flush any text the interval held back."""
-        self._emit(self._now())
+    def finish(self) -> bool:
+        """Flush whatever the interval held back and report if it failed.
 
-    def _emit(self, now: float) -> None:
+        ``add`` ignores the result: a mid-stream edit failure stays tolerant.
+        A body whose last edit failed gets one more try here, when the turn is
+        finishing and a rate-limit window may have passed. Only callers that
+        need the final result, such as an adapter sending a fallback warning,
+        use the return value.
+        """
+        return self._emit(self._now())
+
+    def _emit(self, now: float) -> bool:
         # An unchanged body is not worth an API call, and on Slack an edit that
-        # changes nothing still counts against the channel's rate limit.
-        if self._text == self._flushed:
+        # changes nothing still counts against the channel's rate limit. An
+        # edit that failed is worth one more try at finalization, when a
+        # rate-limit window may have passed.
+        if self._text == self._flushed and self._last_flush_ok:
             self._last = now
-            return
-        self._flush(self._text)
+            return True
+        ok = self._flush(self._text)
         self._flushed = self._text
         self._last = now
+        self._last_flush_ok = ok is not False
+        return self._last_flush_ok
 
 
 class AgentChannel:
@@ -298,13 +367,18 @@ class AgentChannel:
     # ------------------------------------------------------------------
 
     def _default_spawn(self) -> Any:
+        if self._argv == [DEFAULT_AGENT_BINARY]:
+            self._argv = resolve_agent_argv()
         try:
             return subprocess.Popen(  # noqa: S603 - argv is ours, never user text
                 self._argv,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                env=self._env,
+                env={
+                    **(os.environ if self._env is None else self._env),
+                    SURFACE_ENV: MESSAGING_SURFACE,
+                },
                 text=True,
                 bufsize=1,
                 encoding="utf-8",
@@ -312,9 +386,9 @@ class AgentChannel:
         except FileNotFoundError as e:
             raise AgentChannelError(
                 f"The agent binary '{self._argv[0]}' is not on PATH, so no "
-                f"message can be answered. Install it with "
-                f"`gaia init --profile gaia`, or pass --agent-command with the "
-                f"path to it. Docs: https://amd-gaia.ai/docs/guides/install"
+                f"message can be answered. Open the GAIA app and let setup "
+                f"finish; it installs the agent. "
+                f"Docs: https://amd-gaia.ai/docs/guides/install"
             ) from e
         except OSError as e:
             raise AgentChannelError(
@@ -388,6 +462,32 @@ class AgentChannel:
             self._on_busy(turn, ahead)
         return ahead
 
+    def amend(self, turn: Turn, text: str) -> bool:
+        """Replace the text of *turn* while it still waits in the queue.
+
+        Returns False once it has started, when the caller must submit a new
+        turn instead.
+        """
+        with self._active_lock:
+            if turn.started or turn.withdrawn:
+                return False
+            turn.text = text
+            return True
+
+    def withdraw(self, turn: Turn) -> bool:
+        """Take *turn* out of the queue unrun. False once it has started."""
+        with self._active_lock:
+            if turn.started:
+                return False
+            turn.withdrawn = True
+            return True
+
+    @property
+    def busy(self) -> bool:
+        """A turn is running now."""
+        with self._active_lock:
+            return self._active is not None
+
     def decide(self, decision: str, confirm_id: Optional[str] = None) -> None:
         """Answer the confirmation currently pending.
 
@@ -442,6 +542,22 @@ class AgentChannel:
             turn = self._queue.get()
             if turn is None:
                 return
+            with self._active_lock:
+                skip = turn.withdrawn
+                turn.started = not skip
+            if skip:
+                self._finish_turn()
+                continue
+            if turn.control:
+                # The agent answers a control with nothing, so the turn ends here.
+                try:
+                    self._write_line(json.dumps({CONTROL_KEY: turn.control}))
+                    event: Dict[str, Any] = {"type": "final", "answer": ""}
+                except AgentChannelError as e:
+                    event = {"type": "error", "detail": str(e)}
+                self._on_event(event, turn)
+                self._finish_turn()
+                continue
             self._turn_done.clear()
             state = _TurnState(turn=turn, last_progress=self._clock())
             if self._dead is not None:

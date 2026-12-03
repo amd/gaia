@@ -15,9 +15,10 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from gaia.config import GaiaConfig, gaia_home
+from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.utils.process_owner import current_owner, owner_is_gone
 from gaia.utils.sqlite_wal import enable_wal
 
@@ -33,11 +34,10 @@ def default_db_path() -> Path:
 
 DEFAULT_DB_PATH = default_db_path
 
-# Hard-coded floor for new sessions — kept in sync with the SQL schema DEFAULT
-# and any code that reads session["model"] and falls back when NULL. Not what a
-# new session necessarily gets: resolved_default_model() checks the user's
-# configured default_model first.
-SESSION_DEFAULT_MODEL = "Gemma-4-E4B-it-GGUF"
+# Floor for new sessions, also the SQL schema DEFAULT. Not what a new session
+# necessarily gets: resolved_default_model() checks the user's configured
+# default_model first.
+SESSION_DEFAULT_MODEL = DEFAULT_MODEL_NAME
 
 
 def resolved_default_model() -> str:
@@ -77,6 +77,107 @@ PLACEHOLDER_TITLES = {
 }
 
 
+_USAGE_COLUMNS = (
+    "message_id",
+    "created_at",
+    "session_id",
+    "model",
+    "local",
+    "place",
+    "tokens_in",
+    "tokens_cached",
+    "tokens_out",
+    "prompt_tokens",
+    "first_token_seconds",
+    "prefill_tps",
+    "generation_tps",
+    "wall_seconds",
+    "model_seconds",
+    "tool_seconds",
+    "own_seconds",
+    "load_seconds",
+    "usd",
+    "cost_kind",
+)
+_USAGE_INSERT = (
+    f"INSERT OR REPLACE INTO usage_turns ({', '.join(_USAGE_COLUMNS)}) "
+    f"VALUES ({', '.join('?' * len(_USAGE_COLUMNS))})"
+)
+_USAGE_FILLED_KEY = "usage_log_filled_at"
+_SQLITE_INT_MAX = 2**63 - 1
+
+
+def _measured(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value >= 0 else None
+
+
+def usage_row(
+    message_id: int,
+    session_id: str,
+    created_at: Optional[str],
+    inference_stats: Any,
+) -> Optional[tuple]:
+    """An answer's row for the usage log, or None when it has no usable record."""
+    if not isinstance(inference_stats, dict) or not created_at:
+        return None
+    perf = inference_stats.get("performance")
+    if not isinstance(perf, dict) or non_finite_field(perf):
+        return None
+    cost = perf.get("cost") if isinstance(perf.get("cost"), dict) else {}
+    from gaia.ui.spending import NO_REPLY_COST_KIND
+
+    if cost.get("kind") == NO_REPLY_COST_KIND:
+        # No reply came back, so nothing was billed: the monthly total skips it too.
+        return None
+    time_split = perf.get("time") if isinstance(perf.get("time"), dict) else {}
+    loads = [
+        _measured(entry.get("seconds"))
+        for entry in perf.get("loads") or []
+        if isinstance(entry, dict)
+    ]
+    load_total = sum(v for v in loads if v is not None)
+
+    def whole(key: str) -> Optional[int]:
+        value = _measured(perf.get(key))
+        if value is None:
+            return None
+        if value > _SQLITE_INT_MAX:
+            # Saving the answer matters more; the panel counts it as unreported.
+            logger.warning(
+                "Usage log: message %s reported %s=%s, past what SQLite stores",
+                message_id,
+                key,
+                value,
+            )
+            return None
+        return int(value)
+
+    return (
+        message_id,
+        created_at,
+        session_id,
+        perf.get("model"),
+        1 if cost.get("kind") == "local" else 0,
+        inference_stats.get("place"),
+        whole("tokens_in"),
+        whole("tokens_cached"),
+        whole("tokens_out"),
+        whole("last_prompt_tokens"),
+        _measured(perf.get("first_token_seconds")),
+        _measured(perf.get("prefill_tokens_per_second")),
+        _measured(perf.get("generation_tokens_per_second")),
+        _measured(time_split.get("wall_seconds")),
+        _measured(time_split.get("model_seconds")),
+        _measured(time_split.get("tool_seconds")),
+        _measured(time_split.get("own_seconds")),
+        load_total if loads else None,
+        _measured(cost.get("usd")),
+        cost.get("kind"),
+    )
+
+
 def non_finite_field(value: Any, path: str = "") -> Optional[str]:
     """The dotted path of the first Infinity or NaN inside *value*, else None."""
     if isinstance(value, float) and not math.isfinite(value):
@@ -99,6 +200,11 @@ def is_placeholder_title(title: str | None) -> bool:
     return (title or "").strip().lower() in PLACEHOLDER_TITLES
 
 
+def _path_key(filepath: str) -> str:
+    """A case-insensitive form of *filepath*, for comparing stored paths."""
+    return str(Path(filepath)).replace("\\", "/").casefold()
+
+
 # Sentinel used by update_document_status to distinguish "caller passed None to clear
 # last_error" from "caller did not pass last_error at all" (leaving it unchanged).
 _UNSET = object()
@@ -107,7 +213,7 @@ _UNSET = object()
 # tooltip and a raw traceback/exception string can be very large (#1749 review).
 _MAX_LAST_ERROR_LEN = 500
 
-SCHEMA_SQL = """
+SCHEMA_SQL = f"""
 -- Global document library
 CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY,
@@ -130,7 +236,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     title_is_custom INTEGER NOT NULL DEFAULT 0,
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now')),
-    model TEXT NOT NULL DEFAULT 'Gemma-4-E4B-it-GGUF',
+    model TEXT NOT NULL DEFAULT '{SESSION_DEFAULT_MODEL}',
     system_prompt TEXT,
     device TEXT DEFAULT 'gpu',
     -- Mailbox FILTER (#1596): NULL = every connected mailbox; the legacy
@@ -153,6 +259,15 @@ CREATE TABLE IF NOT EXISTS session_documents (
     document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
     attached_at TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (session_id, document_id)
+);
+
+-- Files attached in a chat's composer that went into the library. The upload
+-- stays readable while a document with its content is attached to the chat.
+CREATE TABLE IF NOT EXISTS session_uploads (
+    session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+    upload_path TEXT NOT NULL,
+    file_hash TEXT NOT NULL,
+    PRIMARY KEY (session_id, upload_path)
 );
 
 -- Messages
@@ -227,8 +342,34 @@ CREATE TABLE IF NOT EXISTS cloud_spend (
     usd           REAL
 );
 
+-- One row per measured answer, for the Usage panel. Keyed by the answer, and
+-- kept when its chat is deleted, so the panel's history doesn't shrink.
+CREATE TABLE IF NOT EXISTS usage_turns (
+    message_id          INTEGER PRIMARY KEY,
+    created_at          TEXT NOT NULL,
+    session_id          TEXT NOT NULL,
+    model               TEXT,
+    local               INTEGER NOT NULL,
+    place               TEXT,
+    tokens_in           INTEGER,
+    tokens_cached       INTEGER,
+    tokens_out          INTEGER,
+    prompt_tokens       INTEGER,
+    first_token_seconds REAL,
+    prefill_tps         REAL,
+    generation_tps      REAL,
+    wall_seconds        REAL,
+    model_seconds       REAL,
+    tool_seconds        REAL,
+    own_seconds         REAL,
+    load_seconds        REAL,
+    usd                 REAL,
+    cost_kind           TEXT
+);
+
 -- Indexes
 CREATE INDEX IF NOT EXISTS idx_cloud_spend_month ON cloud_spend(month);
+CREATE INDEX IF NOT EXISTS idx_usage_turns_created ON usage_turns(created_at);
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_documents_hash ON documents(file_hash);
 CREATE INDEX IF NOT EXISTS idx_session_docs ON session_documents(session_id);
@@ -247,15 +388,18 @@ _CHAT_SCHEMA_OBJECTS = frozenset(
         "idx_schedule_results_task",
         "idx_session_docs",
         "idx_unfinished_turns_owner",
+        "idx_usage_turns_created",
         "messages",
         "messages_search_stale",
         "schedule_results",
         "scheduled_tasks",
         "session_documents",
         "session_environment",
+        "session_uploads",
         "sessions",
         "settings",
         "unfinished_turns",
+        "usage_turns",
     }
 )
 
@@ -268,10 +412,14 @@ _CHAT_SCHEMA_COLUMNS = {
         "last_error",
     },
     "messages": {
+        "agent_program",
         "agent_steps",
+        "failed",
+        "failure",
         "inference_stats",
         "library_notices",
         "model_messages",
+        "page_elements",
         "search_text",
         "stopped",
         "turn_summary",
@@ -355,6 +503,7 @@ class ChatDatabase:
             self._schema_migration_active = True
             self._migrate()
             self._migrate_autonomous_role()
+            self._backfill_usage()
             self._conn.commit()
         except BaseException:
             self._conn.rollback()
@@ -497,9 +646,16 @@ class ChatDatabase:
         self._add_column("messages", "agent_steps", "TEXT")
         self._add_column("messages", "inference_stats", "TEXT")
         self._add_column("messages", "turn_summary", "TEXT")
+        # JSON list of the elements the user picked in the browser pane.
+        self._add_column("messages", "page_elements", "TEXT")
         self._add_column("messages", "library_notices", "TEXT")
         # 1 when the user's Stop ended this reply, so a reload still says so.
         self._add_column("messages", "stopped", "INTEGER NOT NULL DEFAULT 0")
+        self._add_column("messages", "agent_program", "TEXT")
+        # 1 when a model failure ended this reply's turn; old rows read as not failed.
+        self._add_column("messages", "failed", "INTEGER NOT NULL DEFAULT 0")
+        # The named cause of that failure (``model_server_down``), so a reload offers its fix.
+        self._add_column("messages", "failure", "TEXT")
         self._add_column("documents", "indexing_status", "TEXT DEFAULT 'complete'")
         self._add_column("documents", "file_mtime", "REAL")
         self._add_column("documents", "last_error", "TEXT")
@@ -604,6 +760,88 @@ class ChatDatabase:
             except Exception:
                 self._conn.rollback()
                 raise
+
+    # ── Usage log ───────────────────────────────────────────────────────
+
+    def _record_usage(
+        self, message_id: int, session_id: str, inference_stats: Dict | None
+    ) -> None:
+        """Log a measured answer for the Usage panel, inside the write's transaction.
+
+        A private chat keeps no record, so it is left out. An answer with no
+        performance record (a model call that never reported) is left out too:
+        the panel counts what was measured, never a guess.
+        """
+        private = self._conn.execute(
+            "SELECT private FROM sessions WHERE id = ?", (session_id,)
+        ).fetchone()
+        if private is not None and private[0]:
+            return
+        created = self._conn.execute(
+            "SELECT created_at FROM messages WHERE id = ?", (message_id,)
+        ).fetchone()
+        row = usage_row(
+            message_id, session_id, created[0] if created else None, inference_stats
+        )
+        if row is not None:
+            self._conn.execute(_USAGE_INSERT, row)
+
+    def _backfill_usage(self) -> None:
+        """Fill the usage log once from answers saved before it existed."""
+        # Marked once done, so a cleared history stays cleared after a restart.
+        if self._conn.execute(
+            "SELECT 1 FROM settings WHERE key = ?", (_USAGE_FILLED_KEY,)
+        ).fetchone():
+            return
+        self._conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?)",
+            (_USAGE_FILLED_KEY, self._now()),
+        )
+        if self._conn.execute("SELECT 1 FROM usage_turns LIMIT 1").fetchone():
+            return
+        # A cursor of its own, read in batches, so a large history isn't held in memory.
+        cursor = self._conn.cursor()
+        cursor.execute(
+            "SELECT m.id, m.session_id, m.created_at, m.inference_stats "
+            "FROM messages m JOIN sessions s ON s.id = m.session_id "
+            "WHERE m.role = 'assistant' AND m.inference_stats IS NOT NULL "
+            "AND COALESCE(s.private, 0) = 0"
+        )
+        added = 0
+        rows = (
+            row for batch in iter(lambda: cursor.fetchmany(500), []) for row in batch
+        )
+        for msg_id, session_id, created_at, stats_json in rows:
+            try:
+                stats = json.loads(stats_json)
+            except (TypeError, json.JSONDecodeError):
+                logger.warning(
+                    "Usage log: skipping message %s, whose inference_stats is not JSON",
+                    msg_id,
+                )
+                continue
+            row = usage_row(msg_id, session_id, created_at, stats)
+            if row is not None:
+                self._conn.execute(_USAGE_INSERT, row)
+                added += 1
+        if added:
+            logger.info("Usage log: filled %d answers saved before it existed", added)
+
+    def usage_turns_since(self, since: str) -> List[Dict[str, Any]]:
+        """Logged answers at or after *since* (UTC ISO), oldest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM usage_turns WHERE created_at >= ? "
+                "ORDER BY created_at ASC, message_id ASC",
+                (since,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def clear_usage(self) -> int:
+        """Forget the usage log. Chats and their answers are not touched."""
+        with self._transaction():
+            cursor = self._conn.execute("DELETE FROM usage_turns")
+        return cursor.rowcount
 
     def _now(self) -> str:
         """Current UTC timestamp as ISO string."""
@@ -891,15 +1129,35 @@ class ChatDatabase:
             updates.append("mail_provider = ?")
             params.append(mail_provider)
 
-        updates.append("updated_at = ?")
-        params.append(self._now())
+        # A rename or title pin isn't activity: the chat keeps its place in the list.
+        changes_more_than_title = any(
+            v is not None
+            for v in (
+                model,
+                system_prompt,
+                private,
+                agent_type,
+                device,
+                mail_provider,
+                document_ids,
+            )
+        )
+        if changes_more_than_title:
+            updates.append("updated_at = ?")
+            params.append(self._now())
         params.append(session_id)
 
         with self._transaction():
-            self._conn.execute(
-                f"UPDATE sessions SET {', '.join(updates)} WHERE id = ?",
-                params,
-            )
+            if updates:
+                self._conn.execute(
+                    f"UPDATE sessions SET {', '.join(updates)} WHERE id = ?",
+                    params,
+                )
+            if private:
+                # A chat made private keeps no usage record, as one started private.
+                self._conn.execute(
+                    "DELETE FROM usage_turns WHERE session_id = ?", (session_id,)
+                )
             # Update session-document attachments via the join table.
             # Replace the full set: delete all existing links then re-insert
             # so the final state exactly matches the supplied list.
@@ -978,6 +1236,9 @@ class ChatDatabase:
         library_notices: List[str] | None = None,
         ends_turn: bool = False,
         stopped: bool = False,
+        failed: bool = False,
+        agent_program: str | None = None,
+        failure: str | None = None,
     ) -> int:
         """Add a message to a session. Returns message ID.
 
@@ -996,8 +1257,8 @@ class ChatDatabase:
                 """INSERT INTO messages
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
-                    turn_summary, library_notices, stopped)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    turn_summary, library_notices, stopped, failed, agent_program, failure)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1012,6 +1273,9 @@ class ChatDatabase:
                     summary_json,
                     notices_json,
                     int(stopped),
+                    int(failed),
+                    agent_program,
+                    failure if failed else None,
                 ),
             )
 
@@ -1021,6 +1285,7 @@ class ChatDatabase:
                 (self._now(), session_id),
             )
             msg_id = cursor.lastrowid
+            self._record_usage(msg_id, session_id, inference_stats)
             if ends_turn:
                 self._end_own_turn(session_id)
 
@@ -1042,6 +1307,9 @@ class ChatDatabase:
         library_notices: List[str] | None = None,
         ends_turn: bool = False,
         stopped: bool = False,
+        failed: bool = False,
+        agent_program: str | None = None,
+        failure: str | None = None,
     ) -> int:
         """Atomically replace a message with a fresh row. Returns the new ID.
 
@@ -1072,8 +1340,8 @@ class ChatDatabase:
                 """INSERT INTO messages
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
-                    turn_summary, library_notices, stopped)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    turn_summary, library_notices, stopped, failed, agent_program, failure)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1088,6 +1356,9 @@ class ChatDatabase:
                     summary_json,
                     notices_json,
                     int(stopped),
+                    int(failed),
+                    agent_program,
+                    failure if failed else None,
                 ),
             )
 
@@ -1097,6 +1368,11 @@ class ChatDatabase:
                 (self._now(), session_id),
             )
             new_id = cursor.lastrowid
+            if msg_id is not None:
+                self._conn.execute(
+                    "DELETE FROM usage_turns WHERE message_id = ?", (msg_id,)
+                )
+            self._record_usage(new_id, session_id, inference_stats)
             if ends_turn:
                 self._end_own_turn(session_id)
 
@@ -1138,6 +1414,16 @@ class ChatDatabase:
                     msg["inference_stats"] = json.loads(msg["inference_stats"])
                 except (json.JSONDecodeError, TypeError):
                     msg["inference_stats"] = None
+            if msg.get("page_elements"):
+                try:
+                    msg["page_elements"] = json.loads(msg["page_elements"])
+                except (json.JSONDecodeError, TypeError) as exc:
+                    logger.warning(
+                        "Message %s has unreadable picked elements: %s",
+                        msg.get("id"),
+                        exc,
+                    )
+                    msg["page_elements"] = None
             if msg.get("library_notices"):
                 try:
                     msg["library_notices"] = json.loads(msg["library_notices"])
@@ -1357,6 +1643,11 @@ class ChatDatabase:
                 "WHERE session_id = ? AND id = ? AND role = 'assistant'",
                 (content, model_json, stats_json, session_id, message_id),
             )
+            if cursor.rowcount > 0:
+                self._conn.execute(
+                    "DELETE FROM usage_turns WHERE message_id = ?", (message_id,)
+                )
+                self._record_usage(message_id, session_id, inference_stats)
         return cursor.rowcount > 0
 
     def delete_message(self, session_id: str, message_id: int) -> bool:
@@ -1431,19 +1722,26 @@ class ChatDatabase:
 
     # ── Unfinished turns ────────────────────────────────────────────────
 
-    def begin_turn(self, session_id: str, question: str) -> int:
+    def begin_turn(
+        self,
+        session_id: str,
+        question: str,
+        page_elements: List[Dict] | None = None,
+    ) -> int:
         """Save the user's *question* and mark its reply as started, together.
 
         The row is this process's: only this process saves into or closes it,
         and another server closes it only once this process has exited.
+        ``page_elements`` are the elements the user picked in the browser pane.
         Returns the question's message id.
         """
         now = self._now()
+        picked_json = json.dumps(page_elements) if page_elements else None
         with self._transaction():
             cursor = self._conn.execute(
-                "INSERT INTO messages (session_id, role, content, created_at) "
-                "VALUES (?, 'user', ?, ?)",
-                (session_id, question, now),
+                "INSERT INTO messages (session_id, role, content, created_at, page_elements) "
+                "VALUES (?, 'user', ?, ?, ?)",
+                (session_id, question, now, picked_json),
             )
             question_id = cursor.lastrowid
             self._conn.execute(
@@ -1726,6 +2024,19 @@ class ChatDatabase:
 
             return self._enrich_document(dict(row))
 
+    def path_held_by_other_content(self, filepath: str, file_hash: str) -> bool:
+        """Whether a library row for different content still names *filepath*.
+
+        Compared case-insensitively: on Windows and macOS two names that differ
+        only in case are one file.
+        """
+        wanted = _path_key(filepath)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT filepath FROM documents WHERE file_hash != ?", (file_hash,)
+            ).fetchall()
+        return any(_path_key(row["filepath"] or "") == wanted for row in rows)
+
     def _enrich_document(self, doc: Dict[str, Any]) -> Dict[str, Any]:
         """Add sessions_using count to document dict.
 
@@ -1783,6 +2094,44 @@ class ChatDatabase:
             )
             detached = cursor.rowcount > 0
         return detached
+
+    def record_session_upload(
+        self, session_id: str, upload_path: str, file_hash: str
+    ) -> None:
+        """Note that the chat's upload *upload_path* went into the library."""
+        with self._transaction():
+            self._conn.execute(
+                """INSERT OR IGNORE INTO session_uploads
+                   (session_id, upload_path, file_hash) VALUES (?, ?, ?)""",
+                (session_id, upload_path, file_hash),
+            )
+
+    def session_upload_paths(self, session_id: str) -> Set[str]:
+        """The chat's uploads already put in the library, attached or not."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT upload_path FROM session_uploads WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
+        return {row["upload_path"] for row in rows}
+
+    def removed_session_uploads(self, session_id: str) -> Set[str]:
+        """The chat's uploads whose document the user took off the chat.
+
+        Matched by content: the library keeps one row per content, which may be
+        a document added before the upload.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT su.upload_path FROM session_uploads su
+                   WHERE su.session_id = ? AND NOT EXISTS (
+                       SELECT 1 FROM session_documents sd
+                       JOIN documents d ON d.id = sd.document_id
+                       WHERE sd.session_id = su.session_id
+                         AND d.file_hash = su.file_hash)""",
+                (session_id,),
+            ).fetchall()
+        return {row["upload_path"] for row in rows}
 
     def get_session_environment(self, session_id: str) -> Dict[str, Any]:
         """The chat's added and removed folders and its internet switch."""
@@ -1984,6 +2333,23 @@ class ChatDatabase:
             )
             return cursor.rowcount > 0
 
+    def update_document_path(self, doc_id: str, filepath: str) -> bool:
+        """Point a library row at its file's new location.
+
+        Args:
+            doc_id: Document ID.
+            filepath: Where the file now is.
+
+        Returns:
+            True if the document was found and updated.
+        """
+        with self._transaction():
+            cursor = self._conn.execute(
+                "UPDATE documents SET filepath = ? WHERE id = ?",
+                (filepath, doc_id),
+            )
+            return cursor.rowcount > 0
+
     def recent_inference_stats(self, limit: int = 500) -> List[Dict]:
         """Inference stats of the newest assistant messages that recorded any."""
         with self._lock:
@@ -2021,6 +2387,18 @@ class ChatDatabase:
                 "output_tokens, usd) VALUES (?, ?, ?, ?, ?, ?)",
                 (month, model, provider, input_tokens, output_tokens, usd),
             )
+
+    def cloud_spend_since(self, since: datetime) -> List[Dict]:
+        """Every cloud turn recorded at or after the aware instant *since*."""
+        # Rows are SQLite's UTC "YYYY-MM-DD HH:MM:SS", so the bound is written alike.
+        bound = since.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT model, provider, input_tokens, output_tokens, usd "
+                "FROM cloud_spend WHERE created_at >= ? ORDER BY id",
+                (bound,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def cloud_spend_for_month(self, month: str) -> List[Dict]:
         """Every cloud turn recorded in *month* (``YYYY-MM``)."""
@@ -2113,6 +2491,31 @@ class ChatDatabase:
                 ),
             )
 
+    def edit_scheduled_task(
+        self,
+        task_id: str,
+        *,
+        prompt: str,
+        interval_seconds: int,
+        schedule_config: str,
+        next_run_at: str | None,
+    ) -> None:
+        """Change what a scheduled task asks and when it runs.
+
+        Raises:
+            KeyError: if no task has *task_id*.
+        """
+        with self._transaction():
+            cursor = self._conn.execute(
+                """UPDATE scheduled_tasks
+                   SET prompt = ?, interval_seconds = ?, schedule_config = ?,
+                       next_run_at = ?
+                   WHERE id = ?""",
+                (prompt, interval_seconds, schedule_config, next_run_at, task_id),
+            )
+            if cursor.rowcount == 0:
+                raise KeyError(f"Scheduled task '{task_id}' not found")
+
     def claim_scheduled_run(
         self, task_id: str, expected_next_run_at: str | None, next_run_at: str
     ) -> bool:
@@ -2128,12 +2531,14 @@ class ChatDatabase:
             )
             return cursor.rowcount == 1
 
-    def scheduled_task_timing(self, task_id: str) -> Dict[str, Any]:
-        """The task's stored ``status`` and ``next_run_at``, as another server
-        may have set them."""
+    def scheduled_task_state(self, task_id: str) -> Dict[str, Any]:
+        """The task's stored ``status``, ``next_run_at``, ``prompt``,
+        ``interval_seconds`` and ``schedule_config``, as another server may
+        have set them."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT status, next_run_at FROM scheduled_tasks WHERE id = ?",
+                "SELECT status, next_run_at, prompt, interval_seconds, "
+                "schedule_config FROM scheduled_tasks WHERE id = ?",
                 (task_id,),
             ).fetchone()
         if row is None:

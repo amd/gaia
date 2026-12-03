@@ -6,13 +6,16 @@ import { createPortal } from 'react-dom';
 import { Archive, Check, Copy, FileDown, Loader2, RotateCw, X } from 'lucide-react';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useT } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
 import * as api from '../services/api';
 import { LOG_SOURCES, useLogsStore, type LogSource } from '../stores/logsStore';
 import type { LogFileInfo, LogLineInfo, LogReadResponse } from '../types/api.gen';
 import { formatBytes } from './setup/format';
+import { useSaveReport } from './TroubleshootingReport';
 import { formatSize } from '../utils/format';
+import { setVisibleInterval } from '../utils/visibleInterval';
 import './LogsDialog.css';
 
 const POLL_MS = 2000;
@@ -111,8 +114,7 @@ export function LogView({ source, file }: { source: LogSource; file: string | nu
     }, [load]);
     useEffect(() => {
         if (!follow) return;
-        const id = setInterval(() => { void load(false); }, POLL_MS);
-        return () => clearInterval(id);
+        return setVisibleInterval(() => { void load(false); }, POLL_MS);
     }, [follow, load]);
 
     const shown = problemsOnly ? lines.filter(isProblem) : lines;
@@ -254,31 +256,7 @@ export function LogView({ source, file }: { source: LogSource; file: string | nu
 /** "Save all logs": every GAIA log, redacted, with this PC's details, as one file to attach. */
 export function SaveAllLogs() {
     const t = useT();
-    const [saving, setSaving] = useState(false);
-    const [saved, setSaved] = useState<api.SetupReport | null>(null);
-    const [error, setError] = useState<string | null>(null);
-
-    const save = useCallback(async () => {
-        setSaving(true);
-        setError(null);
-        setSaved(null);
-        try {
-            const report = await api.createSetupReport();
-            const blob = await api.fetchSetupReport(report.name);
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = report.name;
-            a.click();
-            // Later, not now: the desktop app's save dialog reads the URL after the click.
-            setTimeout(() => URL.revokeObjectURL(url), 60_000);
-            setSaved(report);
-        } catch (err) {
-            setError(t('logs.saveAllFailed', { error: errorText(err) }));
-        } finally {
-            setSaving(false);
-        }
-    }, [t]);
+    const { saving, saved, error, save } = useSaveReport('logs.saveAllFailed');
 
     return (
         <div className="log-viewer-save-all">
@@ -310,10 +288,11 @@ export function LogsDialog() {
     const [file, setFile] = useState<string | null>(null);
     useEscapeToClose(open, hide);
     useFocusTrap(panel, open);
+    // Closing hands focus back to the opener (e.g. Settings' "View logs"), not the page body.
+    useDialogFocus(panel, open, () => closeButton.current);
 
     useEffect(() => {
         if (!open) return;
-        closeButton.current?.focus();
         api.getLogSources()
             .then((res) => setFiles(Object.fromEntries(res.sources.map((s) => [s.id, s.files ?? []]))))
             .catch((err) => console.warn('[LogsDialog] could not list log files', err));

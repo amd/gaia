@@ -29,8 +29,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from gaia.ui import session_environment
 from gaia.ui.server import create_app
 from gaia.ui.utils import uploads_dir
+from tests.fixtures.legacy_text import LEGACY_SAMPLES, UNDECODABLE
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +51,7 @@ def app(isolated_gaia_home):
 @pytest.fixture
 def client(app):
     """Create test client for the app."""
-    return TestClient(app)
+    return TestClient(app, client=("127.0.0.1", 50000))
 
 
 @pytest.fixture
@@ -178,8 +180,8 @@ class TestFileUpload:
         assert data["content_type"] == "text/plain"
         assert data["is_image"] is False
         assert data["url"].startswith("/api/files/uploads/")
-        # A random ID, then the name the user knows the file by.
-        assert re.fullmatch(r"[0-9a-f]{12}_test\.txt", data["filename"])
+        # The name the user knows the file by, with an id only on a clash.
+        assert re.fullmatch(r"(?:[0-9a-f]{12}_)?test\.txt", data["filename"])
         logger.info("Upload text file response: %s", data)
 
     def test_upload_image_file(self, client, sample_png_bytes):
@@ -240,7 +242,7 @@ class TestFileUpload:
             files={"file": ("empty.txt", io.BytesIO(b""), "text/plain")},
         )
         assert resp.status_code == 400
-        assert "empty" in resp.json()["detail"].lower()
+        assert resp.json()["detail"]["status"] == "empty_file"
 
     def test_upload_disallowed_extension(self, client):
         """Upload a .exe file should return 400."""
@@ -255,7 +257,7 @@ class TestFileUpload:
             },
         )
         assert resp.status_code == 400
-        assert "not allowed" in resp.json()["detail"].lower()
+        assert resp.json()["detail"]["status"] == "unsupported_type"
 
     def test_upload_disallowed_extension_bat_not_doc(self, client):
         """Upload a .dll file should return 400, .bat is allowed."""
@@ -279,6 +281,22 @@ class TestFileUpload:
         )
         assert resp_bat.status_code == 200
 
+    def test_upload_tsv_file_allowed(self, client):
+        """Upload a .tsv tab-separated file succeeds and preserves the extension."""
+        resp = client.post(
+            "/api/files/upload",
+            files={
+                "file": (
+                    "prices.tsv",
+                    io.BytesIO(b"item\tprice\napple\t2.50\n"),
+                    "text/tab-separated-values",
+                )
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["filename"].endswith(".tsv")
+
     def test_upload_oversized_file(self, client):
         """Upload a file >20MB should return 413."""
         # Create content just over the 20MB limit
@@ -288,7 +306,7 @@ class TestFileUpload:
             files={"file": ("big.txt", io.BytesIO(b"x" * size), "text/plain")},
         )
         assert resp.status_code == 413
-        assert "too large" in resp.json()["detail"].lower()
+        assert resp.json()["detail"]["status"] == "too_large"
 
     def test_upload_preserves_extension(self, client):
         """Verify uploaded filename is <id>_<name>.ext pattern."""
@@ -308,9 +326,9 @@ class TestFileUpload:
             assert data["filename"].endswith(
                 ext
             ), f"Extension not preserved: expected {ext}, got {data['filename']}"
-            # Verify the ID prefix and the kept name
+            # The kept name, with an id only when that name is already taken
             assert re.fullmatch(
-                rf"[0-9a-f]{{12}}_myfile{re.escape(ext)}", data["filename"]
+                rf"(?:[0-9a-f]{{12}}_)?myfile{re.escape(ext)}", data["filename"]
             )
 
     def test_upload_is_stored_under_gaia_home(self, client):
@@ -376,6 +394,43 @@ class TestFileBrowse:
             len(data["quick_links"]),
         )
 
+    def test_browse_says_the_home_folder_cannot_be_given_to_a_chat(
+        self, client, home_tmp_dir
+    ):
+        """The picker learns at browse time what the chat would refuse after Send."""
+        home = client.get("/api/files/browse").json()
+        assert "your home directory" in home["folder_refusal"]
+        assert home["folder_refusal_detail"] == {
+            "code": "home_directory",
+            "target": str(Path.home().resolve()),
+            "protected_path": None,
+        }
+
+        sub = client.get("/api/files/browse", params={"path": str(home_tmp_dir)})
+        assert sub.json()["folder_refusal"] is None
+        assert sub.json()["folder_refusal_detail"] is None
+
+    def test_browse_reports_inside_protected_refusal_detail(
+        self, client, home_tmp_dir, monkeypatch
+    ):
+        """Protected directory refusals return structured code and path for localization."""
+        protected = home_tmp_dir / "protected_root"
+        child = protected / "docs"
+        child.mkdir(parents=True)
+        monkeypatch.setattr(
+            "gaia.ui._chat_helpers.BLOCKED_DIRECTORIES", [str(protected)]
+        )
+
+        resp = client.get("/api/files/browse", params={"path": str(child)})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "protected directory" in data["folder_refusal"]
+        assert data["folder_refusal_detail"] == {
+            "code": "inside_protected",
+            "target": str(child.resolve()),
+            "protected_path": str(protected),
+        }
+
     def test_browse_specific_directory(self, client, home_tmp_dir, sample_text_file):
         """Browse a known temp directory and verify the file appears."""
         resp = client.get("/api/files/browse", params={"path": str(home_tmp_dir)})
@@ -436,7 +491,10 @@ class TestFileBrowse:
         home = str(Path.home())
         resp = client.get("/api/files/browse", params={"path": home + "\x00evil"})
         assert resp.status_code == 400
-        assert "Invalid path" in resp.json()["detail"]
+        assert resp.json()["detail"] == {
+            "status": "invalid_path",
+            "message": "Invalid path",
+        }
 
     @pytest.mark.skipif(
         platform.system() == "Windows",
@@ -451,14 +509,20 @@ class TestFileBrowse:
 
         resp = client.get("/api/files/browse", params={"path": str(link)})
         assert resp.status_code == 400
-        assert "Symbolic links" in resp.json()["detail"]
+        assert resp.json()["detail"] == {
+            "status": "symlink_not_supported",
+            "message": "Symbolic links are not supported",
+        }
 
     def test_browse_nonexistent_directory(self, client, home_tmp_dir):
         """Browsing a nonexistent directory should return 404."""
         nonexistent = home_tmp_dir / "does_not_exist_xyz"
         resp = client.get("/api/files/browse", params={"path": str(nonexistent)})
         assert resp.status_code == 404
-        assert "not found" in resp.json()["detail"].lower()
+        assert resp.json()["detail"] == {
+            "status": "directory_not_found",
+            "message": "Directory not found",
+        }
 
     def test_browse_outside_home(self, client):
         """Browsing outside home directory should return 403."""
@@ -814,6 +878,39 @@ class TestFilePreview:
         assert len(data["preview_lines"]) == 200  # Clamped to max
         assert data["total_lines"] == 300
 
+    @pytest.mark.parametrize(
+        "name,content",
+        [
+            ("report.pdf", b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"),
+            ("budget.docx", b"PK\x03\x04\x00\x00\x08\x00[Content_Types].xml"),
+            ("logo.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"),
+        ],
+    )
+    def test_preview_binary_file_is_not_shown_as_text(
+        self, client, home_tmp_dir, name, content
+    ):
+        """PDF, DOCX and PNG files give no preview text instead of raw bytes."""
+        f = home_tmp_dir / name
+        f.write_bytes(content)
+
+        resp = client.get("/api/files/preview", params={"path": str(f)})
+        assert resp.status_code == 200
+
+        data = resp.json()
+        assert data["is_text"] is False
+        assert data["preview_lines"] == []
+
+    def test_preview_text_without_known_extension(self, client, home_tmp_dir):
+        """A small text file with an unlisted extension still previews."""
+        f = home_tmp_dir / "notes.dat"
+        f.write_text("first line\nsecond line\n", encoding="utf-8")
+
+        resp = client.get("/api/files/preview", params={"path": str(f)})
+
+        data = resp.json()
+        assert data["is_text"] is True
+        assert data["preview_lines"] == ["first line", "second line"]
+
     def test_preview_nonexistent_file(self, client, home_tmp_dir):
         """Preview of nonexistent file should return 404."""
         fake_path = home_tmp_dir / "nonexistent.txt"
@@ -882,10 +979,9 @@ class TestFilePreview:
         assert data["is_text"] is True
         assert data["encoding"] == "utf-8"
 
-    def test_preview_latin1_fallback(self, client, home_tmp_dir):
-        """Verify latin-1 fallback for non-UTF-8 encoded files."""
+    def test_preview_windows_western_text(self, client, home_tmp_dir):
+        """Western text that is not UTF-8 reads as Windows-1252."""
         latin1_file = home_tmp_dir / "latin1.txt"
-        # Write bytes that are valid latin-1 but not valid utf-8
         latin1_file.write_bytes(b"caf\xe9\nni\xf1o\n")
 
         resp = client.get(
@@ -896,7 +992,31 @@ class TestFilePreview:
 
         data = resp.json()
         assert data["is_text"] is True
-        assert data["encoding"] == "latin-1"
+        assert data["encoding"] == "cp1252"
+        assert data["preview_lines"] == ["café", "niño"]
+
+    @pytest.mark.parametrize(**LEGACY_SAMPLES)
+    def test_preview_legacy_encoding(self, client, home_tmp_dir, text, encoding):
+        """Arabic, Japanese, Chinese and Cyrillic files preview as their text (#8040)."""
+        f = home_tmp_dir / "legacy.csv"
+        f.write_bytes(text.encode(encoding))
+
+        data = client.get("/api/files/preview", params={"path": str(f)}).json()
+
+        assert data["is_text"] is True
+        assert data["preview_lines"] == text.splitlines()
+        assert data["columns"] == text.splitlines()[0].split(",")
+        assert data["row_count"] == len(text.splitlines()) - 1
+
+    def test_preview_undecodable_text_file_is_not_shown(self, client, home_tmp_dir):
+        """Bytes no encoding fits give no preview rather than mojibake."""
+        f = home_tmp_dir / "scrambled.txt"
+        f.write_bytes(UNDECODABLE)
+
+        data = client.get("/api/files/preview", params={"path": str(f)}).json()
+
+        assert data["is_text"] is False
+        assert data["preview_lines"] == []
 
     def test_preview_python_file(self, client, sample_py_file):
         """Preview a .py file to confirm code files work."""
@@ -985,6 +1105,70 @@ class TestFilePreview:
         ), f"Expected line truncated to 500 chars, got {len(data['preview_lines'][0])}"
         assert data["preview_lines"][1] == "short line"
 
+    @pytest.mark.parametrize("name", [".env", "id_rsa", "agent-ui-token", "hmac.key"])
+    def test_preview_refuses_credential_files(self, client, home_tmp_dir, name):
+        secret = home_tmp_dir / name
+        secret.write_text("SECRET_VALUE=abc123\n", encoding="utf-8")
+
+        resp = client.get("/api/files/preview", params={"path": str(secret)})
+
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == (
+            "This file holds credentials, so GAIA won't preview it."
+        )
+        assert "abc123" not in resp.text
+
+    def test_preview_refuses_files_in_credential_folders(
+        self, client, home_tmp_dir, monkeypatch
+    ):
+        import gaia.security as security_mod
+
+        folder = home_tmp_dir / ".aws"
+        folder.mkdir()
+        (folder / "notes.txt").write_text("aws_secret=abc123\n", encoding="utf-8")
+        monkeypatch.setattr(security_mod, "SECRET_DIRECTORIES", {str(folder)})
+
+        resp = client.get(
+            "/api/files/preview", params={"path": str(folder / "notes.txt")}
+        )
+
+        assert resp.status_code == 403
+        assert "abc123" not in resp.text
+
+
+# ── TestLocalImage ───────────────────────────────────────────────────────────
+
+
+class TestLocalImage:
+    """GET /api/files/image."""
+
+    def test_svg_is_served_sandboxed(self, client, home_tmp_dir):
+        svg = home_tmp_dir / "drawing.svg"
+        svg.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>',
+            encoding="utf-8",
+        )
+
+        resp = client.get("/api/files/image", params={"path": str(svg)})
+
+        assert resp.status_code == 200
+        assert resp.headers["content-security-policy"] == "sandbox"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+
+    def test_image_in_a_credential_folder_is_refused(
+        self, client, home_tmp_dir, monkeypatch, sample_png_bytes
+    ):
+        import gaia.security as security_mod
+
+        folder = home_tmp_dir / ".gnupg"
+        folder.mkdir()
+        (folder / "shot.png").write_bytes(sample_png_bytes)
+        monkeypatch.setattr(security_mod, "SECRET_DIRECTORIES", {str(folder)})
+
+        resp = client.get("/api/files/image", params={"path": str(folder / "shot.png")})
+
+        assert resp.status_code == 403
+
 
 # ── TestFileOpen ─────────────────────────────────────────────────────────────
 
@@ -1053,6 +1237,94 @@ class TestFileOpen:
         )
         assert resp.status_code == 404
         assert "not found" in resp.json()["detail"].lower()
+
+    @patch("subprocess.Popen")
+    def test_open_in_granted_folder_outside_home(
+        self, mock_popen, client, tmp_path_factory
+    ):
+        """A file in a folder the chat was granted opens, even outside home."""
+        mock_popen.return_value = MagicMock()
+        granted = tmp_path_factory.mktemp("granted")
+        other = tmp_path_factory.mktemp("not_granted")
+        (granted / "groceries.md").write_text("milk", encoding="utf-8")
+        (other / "secret.md").write_text("no", encoding="utf-8")
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        session_environment.grant_folder(client.app.state.db, sid, str(granted))
+
+        ok = client.post(
+            "/api/files/open",
+            json={"path": str(granted / "groceries.md"), "session_id": sid},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["path"] == str((granted / "groceries.md").resolve())
+
+        # Without the chat, or for a folder it was never given, nothing changes.
+        for body in (
+            {"path": str(granted / "groceries.md")},
+            {"path": str(other / "secret.md"), "session_id": sid},
+            {"path": str(granted / "groceries.md"), "session_id": "no-such-chat"},
+        ):
+            denied = client.post("/api/files/open", json=body)
+            assert denied.status_code == 403
+            assert "home directory" in denied.json()["detail"].lower()
+
+    @patch("subprocess.Popen")
+    @patch("os.startfile", create=True)
+    def test_launch_opens_a_document_in_a_granted_folder_outside_home(
+        self, mock_startfile, mock_popen, client, tmp_path_factory
+    ):
+        """Opening in the default app reaches granted folders, with the same file types."""
+        granted = tmp_path_factory.mktemp("granted")
+        (granted / "notes.pdf").write_bytes(b"%PDF-1.4")
+        (granted / "build.py").write_text("x", encoding="utf-8")
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        session_environment.grant_folder(client.app.state.db, sid, str(granted))
+
+        script = client.post(
+            "/api/files/open",
+            json={"path": str(granted / "build.py"), "session_id": sid, "launch": True},
+        )
+        assert script.status_code == 400
+        mock_startfile.assert_not_called()
+        mock_popen.assert_not_called()
+
+        ok = client.post(
+            "/api/files/open",
+            json={
+                "path": str(granted / "notes.pdf"),
+                "session_id": sid,
+                "launch": True,
+            },
+        )
+        assert ok.status_code == 200
+        target = str((granted / "notes.pdf").resolve())
+        if platform.system() == "Windows":
+            mock_startfile.assert_called_once_with(target)
+        else:
+            assert mock_popen.call_args[0][0][-1] == target
+
+    @pytest.mark.skipif(
+        platform.system() == "Windows", reason="symlinks need privileges on Windows"
+    )
+    @patch("subprocess.Popen")
+    def test_symlink_out_of_granted_folder_is_refused(
+        self, mock_popen, client, tmp_path_factory
+    ):
+        """A link inside a granted folder can't reach a file outside it."""
+        granted = tmp_path_factory.mktemp("granted")
+        outside = tmp_path_factory.mktemp("outside")
+        (outside / "secret.md").write_text("no", encoding="utf-8")
+        (granted / "link.md").symlink_to(outside / "secret.md")
+        (granted / "linkdir").symlink_to(outside, target_is_directory=True)
+        sid = client.post("/api/sessions", json={}).json()["id"]
+        session_environment.grant_folder(client.app.state.db, sid, str(granted))
+
+        for link in (granted / "link.md", granted / "linkdir" / "secret.md"):
+            resp = client.post(
+                "/api/files/open", json={"path": str(link), "session_id": sid}
+            )
+            assert resp.status_code == 403
+        mock_popen.assert_not_called()
 
     def test_open_outside_home(self, client):
         """Opening a path outside home directory should return 403."""
@@ -1311,8 +1583,10 @@ class TestSecurityEdgeCases:
         assert resp.status_code == 200
         data = resp.json()
         assert data["original_name"] == "my file (copy) [2].txt"
-        # No special characters leak into the stored name
-        assert re.fullmatch(r"[0-9a-f]{12}_my_file_copy_2\.txt", data["filename"])
+        # The stored name and its URL keep the user's spelling.
+        assert data["filename"] == "my file (copy) [2].txt"
+        assert data["url"] == "/api/files/uploads/my%20file%20%28copy%29%20%5B2%5D.txt"
+        assert client.get(data["url"]).content == b"data"
 
 
 # ── TestBrowseEdgeCases ──────────────────────────────────────────────────────
@@ -1438,3 +1712,27 @@ class TestPreviewEdgeCases:
         # min(max(0, 1), 200) = 1
         data = resp.json()
         assert len(data["preview_lines"]) == 1
+
+
+class TestFileBrowseDenialReason:
+    """A 403 caused by the operating system says so; the home-folder limit does not."""
+
+    def test_unreadable_folder_is_marked_os_denied(self, client, home_tmp_dir):
+        with patch("pathlib.Path.iterdir", side_effect=PermissionError("denied")):
+            resp = client.get("/api/files/browse", params={"path": str(home_tmp_dir)})
+        assert resp.status_code == 403
+        assert resp.json()["detail"]["status"] == "os_denied"
+
+    def test_outside_home_is_not_marked_os_denied(self, client):
+        outside = "C:\\\\Windows" if platform.system() == "Windows" else "/etc"
+        resp = client.get("/api/files/browse", params={"path": outside})
+        assert resp.status_code == 403
+        assert isinstance(resp.json()["detail"], str)
+
+
+def test_ui_token_file_name_is_read_blocked():
+    """Renaming the Agent UI token file must not drop it out of the read guard."""
+    from gaia.security import SENSITIVE_FILE_NAMES
+    from gaia.ui.api_token import TOKEN_FILE_NAME
+
+    assert TOKEN_FILE_NAME in SENSITIVE_FILE_NAMES

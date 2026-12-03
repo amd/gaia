@@ -138,6 +138,11 @@ installs on first call, never at import time — the `sherpa-onnx` wheel
 `ensure_ready` and `diarize` raise `DiarizationError` with the command that
 fixes it. `transcribe_media` catches that error and falls back to text-only
 speaker inference rather than failing the transcription.
+
+The frozen Linux agent binary doesn't bundle ALSA; its `sherpa-onnx` loads the
+system `libasound.so.2`. Without it, `diarize` raises `DiarizationError` naming
+the package to install (`libasound2`, `libasound2t64` on Ubuntu 24.04+, or
+`alsa-lib`). The pip wheel brings its own copy, so source installs are unaffected.
 </Note>
 
 ```python
@@ -175,6 +180,8 @@ built on top; see [Transcription & Meeting Notes](/guides/transcription#how-spea
 ## Kokoro TTS (Text-to-Speech)
 
 **Import:** `from gaia.audio.kokoro_tts import KokoroTTS`
+
+On macOS, where GAIA hasn't verified its local voice yet, `KokoroTTS()` raises `SpeechUnavailableError`. On every platform, speech that comes back far shorter than its text needs raises `LemonadeTTSError` instead of being returned. Both are in `gaia.audio.lemonade_tts`, and `SpeechUnavailableError` is a subclass of `LemonadeTTSError`.
 
 ```python
 import queue

@@ -116,6 +116,10 @@ flowchart TB
     catalog by editing `mcp_servers.json` as shown; catalog servers use
     `gaia connectors configure <id> --set KEY=VALUE`.
     </Note>
+    GAIA can use a server you add this way straight away. To turn it off for
+    GAIA without deleting it, use its switch in Settings → Connectors or
+    `gaia connectors activations deactivate time installed:gaia`. See
+    [Servers you added yourself](/sdk/infrastructure/connectors#servers-you-added-yourself).
   </Step>
 
   <Step title="Use in your agent">
@@ -291,7 +295,7 @@ When `config_file` is provided, only that file is loaded — global and local st
 </Tabs>
 
 <Tip>
-**Finding servers:** Browse the [MCP Server Hub on glama.ai](https://glama.ai/mcp/servers) or the [official MCP servers list](https://github.com/modelcontextprotocol/servers).
+**Finding servers:** Search the [official MCP Registry](https://registry.modelcontextprotocol.io/) or browse the [official MCP servers list](https://github.com/modelcontextprotocol/servers).
 </Tip>
 
 ---

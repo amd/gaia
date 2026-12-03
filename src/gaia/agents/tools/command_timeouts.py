@@ -25,7 +25,8 @@ class default. Five classes, no hidden heuristics, table below.
 +----------------+---------+------------------------------------------------+
 | ``script``     |   600 s | a script run by an interpreter — ``python      |
 |                |         | x.py``, ``python -m pkg``, ``python -c``,      |
-|                |         | node, Rscript, bash/pwsh scripts, ``./x.sh``   |
+|                |         | node, Rscript, bash/pwsh scripts, ``./x.sh``,  |
+|                |         | ``gaia discord``                               |
 +----------------+---------+------------------------------------------------+
 | ``default``    |    30 s | everything else — the read-only allowlist      |
 |                |         | (ls, cat, grep, stat, git status …)            |
@@ -269,7 +270,9 @@ _SUBCOMMAND_CLASS: Dict[str, Dict[str, TimeoutClass]] = {
     "choco": {"install": BUILD, "upgrade": BUILD},
     "winget": {"install": BUILD, "upgrade": BUILD},
     "scoop": {"install": BUILD, "update": BUILD},
-    "gaia": {"eval": TEST, "test": TEST, "init": BUILD},
+    # ``gaia discord`` imports GAIA (10-15 s on a busy PC) and asks gh for its
+    # token, so the 30 s default kills it before it writes anything.
+    "gaia": {"eval": TEST, "test": TEST, "init": BUILD, "discord": SCRIPT},
 }
 
 # ``npm run <script>`` / ``pnpm run`` / ``yarn run`` — the script name decides.
@@ -680,7 +683,9 @@ _KILL_GRACE_SECONDS = 5.0
 _TREE_KILL_SECONDS = 15.0
 
 
-def terminate_process_tree(process: "subprocess.Popen") -> Tuple[str, str]:
+def terminate_process_tree(
+    process: "subprocess.Popen", read_output: bool = True
+) -> Tuple[str, str]:
     """Kill *process* and every descendant, then collect what it printed.
 
     A timeout that does not reach the grandchildren is not a timeout: the child
@@ -688,9 +693,13 @@ def terminate_process_tree(process: "subprocess.Popen") -> Tuple[str, str]:
     as it lives — a 5s deadline measured at over two minutes on Windows before
     this existed.
 
+    *read_output* False only waits for the exit, for a process whose stdout
+    another process consumes (a pipeline's upstream stage).
+
     Returns:
         ``(stdout, stderr)`` buffered before the kill; empty strings if even the
-        post-kill read will not complete, which is logged rather than hidden.
+        post-kill read will not complete, which is logged rather than hidden,
+        or when *read_output* is False.
     """
     try:
         if os.name == "nt":
@@ -711,6 +720,9 @@ def terminate_process_tree(process: "subprocess.Popen") -> Tuple[str, str]:
 
     process.kill()
     try:
+        if not read_output:
+            process.wait(timeout=_KILL_GRACE_SECONDS)
+            return "", ""
         return process.communicate(timeout=_KILL_GRACE_SECONDS)
     except subprocess.TimeoutExpired:
         logger.warning(

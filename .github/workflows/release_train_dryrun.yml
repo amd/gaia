@@ -60,6 +60,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
   PYTHONUTF8: '1'
 
 jobs:
@@ -68,7 +74,8 @@ jobs:
     # Forks keep the schedule off; a fork's maintainer can still dispatch it.
     if: github.event_name != 'schedule' || github.repository == 'amd/gaia'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # verified-run may wait up to an hour for the shared API budget to reset.
+    timeout-minutes: 75
     permissions:
       contents: read
       actions: read   # gh run list, to find a passing run of this commit
@@ -152,7 +159,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - uses: actions/setup-node@v7
         with:
@@ -166,7 +173,14 @@ jobs:
         working-directory: src/gaia/apps/webui
         run: |
           set -euo pipefail
-          npm ci
+          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
           npm run build
           test -f dist/index.html || { echo "::error::dist/index.html was not built"; exit 1; }
           node --check bin/gaia-ui.cjs
@@ -224,7 +238,7 @@ jobs:
     steps:
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - uses: actions/setup-node@v7
         with:
@@ -274,7 +288,7 @@ jobs:
       !cancelled() &&
       needs.plan.result == 'success' &&
       needs.plan.outputs.build == 'true'
-    uses: ./.github/workflows/build_flagship_sidecar.yml
+    uses: ./.github/workflows/build_gaiapy.yml
 
   flagship-npm-tests:
     name: Flagship npm tests
@@ -347,6 +361,8 @@ jobs:
       version: ${{ needs.plan.outputs.rc_npm }}
       artifact_prefix: rc-
       installers: false
+      # The dry run builds no gaiacpp; publish.yml's real tag run does.
+      gaiacpp: stub
 
   tui-final-binaries:
     name: Terminal binaries (final)
@@ -360,6 +376,8 @@ jobs:
       version: ${{ needs.plan.outputs.base_version }}
       artifact_prefix: final-
       installers: false
+      # The dry run builds no gaiacpp; publish.yml's real tag run does.
+      gaiacpp: stub
 
   tui-rc:
     name: Terminal (rc)
@@ -373,6 +391,8 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.rc_npm }}
       sidecar: artifact
+      # The dry run builds no gaiacpp; publish.yml's real tag run does.
+      gaiacpp: stub
       artifact_prefix: rc-
       build_binaries: false
 
@@ -388,6 +408,7 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.base_version }}
       sidecar: artifact
+      gaiacpp: stub
       artifact_prefix: final-
       build_binaries: false
 
@@ -455,6 +476,7 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.rc_npm }}
       sidecar: artifact
+      gaiacpp: stub
       agent_ui_artifact: rc-windows-installer
       artifact_prefix: rc-
 
@@ -473,6 +495,7 @@ jobs:
     with:
       version: ${{ needs.plan.outputs.base_version }}
       sidecar: artifact
+      gaiacpp: stub
       agent_ui_artifact: final-windows-installer
       artifact_prefix: final-
 
@@ -519,7 +542,7 @@ jobs:
       - name: Assemble the candidate's flagship manifest
         run: |
           set -euo pipefail
-          python3 util/flagship_rc_assets.py release --artifacts "${RUNNER_TEMP}/art" \
+          python3 util/gaiapy_rc_assets.py release --artifacts "${RUNNER_TEMP}/art" \
             --tag "${{ needs.plan.outputs.rc_tag }}" --commit "${GITHUB_SHA}" \
             --out "${RUNNER_TEMP}/rc-assets-full"
           mkdir -p "${RUNNER_TEMP}/flagship/rc-assets"
@@ -531,7 +554,14 @@ jobs:
         run: |
           set -euo pipefail
           cp "${RUNNER_TEMP}/flagship/binaries.lock.json" binaries.lock.json
-          npm ci
+          # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
           npm run build
           npm pack --ignore-scripts --pack-destination "${RUNNER_TEMP}/flagship"
 

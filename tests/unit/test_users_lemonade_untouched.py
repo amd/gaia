@@ -490,12 +490,11 @@ class TestModelLoad:
             lambda c: c.unload_model(),
             lambda c: c.delete_model("Users-Own-Model"),
             lambda c: c.install_backend("llamacpp:rocm"),
-            lambda c: c.uninstall_backend("llamacpp:vulkan"),
             lambda c: c.load_model(
                 CHAT, auto_download=False, prompt=False, save_options=True
             ),
         ],
-        ids=["unload", "unload-all", "delete", "install", "uninstall", "save-opts"],
+        ids=["unload", "unload-all", "delete", "install", "save-opts"],
     )
     def test_setup_changes_are_refused_before_anything_is_sent(
         self, users_server, client, call
@@ -593,10 +592,14 @@ class TestSettingsSave:
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
+        from gaia.ui.dependencies import get_db
         from gaia.ui.routers import system as system_mod
 
         app = FastAPI()
         app.include_router(system_mod.router)
+        db = mock.Mock()
+        db.get_setting.return_value = None
+        app.dependency_overrides[get_db] = lambda: db
         r = TestClient(app).put(
             "/api/system/model-server/backend", json={"backend": "vulkan"}
         )

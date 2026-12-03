@@ -14,8 +14,9 @@ export interface AboutYouItem {
     category: string;
     content: string;
     domain: string | null;
-    source: string;
-    context: string;
+    /** Null from a store that doesn't record it. */
+    source: string | null;
+    context: string | null;
     entity: string | null;
     sensitive: boolean;
     created_at: string;
@@ -34,18 +35,19 @@ const GROUPS: { title: MessageKey; categories: string[] }[] = [
     { title: 'mem.about.group.notes', categories: ['note'] },
 ];
 
-const SOURCES: Record<string, MessageKey> = {
+export const MEMORY_SOURCE_KEYS: Record<string, MessageKey> = {
     user: 'mem.source.user',
     tool: 'mem.source.tool',
     llm_extract: 'mem.source.llm_extract',
     consolidation: 'mem.source.consolidation',
     inferred: 'mem.source.inferred',
     discovery: 'mem.source.discovery',
+    error_auto: 'mem.source.error_auto',
 };
 
 /** Where a memory came from, in the user's words; an unknown source reads "Saved". */
 export function sourceKey(source: string): MessageKey {
-    return SOURCES[source] ?? 'mem.source.other';
+    return MEMORY_SOURCE_KEYS[source] ?? 'mem.source.other';
 }
 
 function relativeDay(iso: string, t: Translate): MessageRef | string | null {
@@ -58,11 +60,25 @@ function relativeDay(iso: string, t: Translate): MessageRef | string | null {
     return then.toLocaleDateString(dateLocale(t), { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-/** "Due Fri, Oct 30", or "Was due …" once past; a midnight due date counts as the whole day. */
-export function dueLabel(iso: string, now: Date = new Date(), t: Translate = tEn): { text: string; past: boolean } | null {
+/** A stored due date; a bare "YYYY-MM-DD" is local midnight, not UTC. */
+function parseDue(iso: string): Date | null {
     const bare = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
     const due = bare ? new Date(+bare[1], +bare[2] - 1, +bare[3]) : new Date(iso);
-    if (Number.isNaN(due.getTime())) return null;
+    return Number.isNaN(due.getTime()) ? null : due;
+}
+
+/** A stored due date as a date-and-time field shows it, in local time. */
+export function dueInputValue(iso: string | null | undefined): string {
+    const due = iso ? parseDue(iso) : null;
+    if (!due) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${due.getFullYear()}-${pad(due.getMonth() + 1)}-${pad(due.getDate())}T${pad(due.getHours())}:${pad(due.getMinutes())}`;
+}
+
+/** "Due Fri, Oct 30", or "Was due …" once past; a midnight due date counts as the whole day. */
+export function dueLabel(iso: string, now: Date = new Date(), t: Translate = tEn): { text: string; past: boolean } | null {
+    const due = parseDue(iso);
+    if (!due) return null;
     const allDay = due.getHours() === 0 && due.getMinutes() === 0 && due.getSeconds() === 0;
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     const past = allDay ? due.getTime() < startOfToday : due.getTime() < now.getTime();
@@ -75,6 +91,9 @@ export function dueLabel(iso: string, now: Date = new Date(), t: Translate = tEn
 }
 
 interface Props {
+    /** Whose memory this is; the limits below name it. */
+    agent: memoryApi.MemoryAgent;
+    supports: memoryApi.MemoryStoreSupports;
     memoryEnabled: boolean;
     /** Bumped by the parent whenever another tab changes memory. */
     reloadKey: number;
@@ -83,16 +102,19 @@ interface Props {
     showToast: (text: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, onOpenAdvanced, showToast }: Props) {
+export function MemoryDashboardAboutYou({ agent, supports, memoryEnabled, reloadKey, onChanged, onOpenAdvanced, showToast }: Props) {
     const t = useT();
+    const agentName = ref(agent === 'gaiacpp' ? 'setup.agent.gaiacpp' : 'setup.agent.gaiapy');
     const [items, setItems] = useState<AboutYouItem[] | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [editingId, setEditingId] = useState<string | null>(null);
     const [draft, setDraft] = useState('');
+    const [draftDue, setDraftDue] = useState('');
     const [forgotten, setForgotten] = useState<AboutYouItem[]>([]);
     const [revealed, setRevealed] = useState<Set<string>>(new Set());
     const [newText, setNewText] = useState('');
     const [newCategory, setNewCategory] = useState('fact');
+    const [newDue, setNewDue] = useState('');
     const [busyId, setBusyId] = useState<string | null>(null);
     const [total, setTotal] = useState(0);
     const [loadingMore, setLoadingMore] = useState(false);
@@ -160,10 +182,14 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
 
     const saveEdit = useCallback(async (item: AboutYouItem) => {
         const content = draft.trim();
-        if (!content || content === item.content) { setEditingId(null); return; }
+        const dueChanged = supports.due_dates && item.category === 'reminder' && !!draftDue && draftDue !== dueInputValue(item.due_at);
+        if (!content || (content === item.content && !dueChanged)) { setEditingId(null); return; }
         setBusyId(item.id);
         try {
-            await memoryApi.editKnowledge(item.id, { content });
+            await memoryApi.editKnowledge(item.id, {
+                ...(content !== item.content ? { content } : {}),
+                ...(dueChanged ? { due_at: draftDue } : {}),
+            });
             setEditingId(null);
             showToast(t('mem.about.updated'), 'success');
             await load();
@@ -174,7 +200,7 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
         } finally {
             setBusyId(null);
         }
-    }, [draft, load, onChanged, showToast, t]);
+    }, [draft, draftDue, load, onChanged, showToast, supports.due_dates, t]);
 
     const forget = useCallback(async (item: AboutYouItem) => {
         setBusyId(item.id);
@@ -200,10 +226,11 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                 content: item.content,
                 category: item.category,
                 domain: item.domain ?? undefined,
-                context: item.context,
+                context: item.context ?? undefined,
                 entity: item.entity ?? undefined,
                 sensitive: item.sensitive,
-                due_at: item.due_at ?? undefined,
+                // A store without due dates refuses one, even an empty one.
+                ...(supports.due_dates && item.due_at ? { due_at: item.due_at } : {}),
             });
             setForgotten(prev => prev.filter(f => f.id !== item.id));
             await load();
@@ -214,15 +241,17 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
         } finally {
             setBusyId(null);
         }
-    }, [load, onChanged, showToast, t]);
+    }, [load, onChanged, showToast, supports.due_dates, t]);
 
     const add = useCallback(async () => {
         const content = newText.trim();
-        if (!content) return;
+        const reminder = newCategory === 'reminder';
+        if (!content || (reminder && !newDue)) return;
         setBusyId('new');
         try {
-            await memoryApi.createKnowledge({ content, category: newCategory });
+            await memoryApi.createKnowledge({ content, category: newCategory, ...(reminder ? { due_at: newDue } : {}) });
             setNewText('');
+            setNewDue('');
             showToast(t('mem.about.saved'), 'success');
             await load();
             onChanged();
@@ -232,7 +261,7 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
         } finally {
             setBusyId(null);
         }
-    }, [newText, newCategory, load, onChanged, showToast, t]);
+    }, [newText, newCategory, newDue, load, onChanged, showToast, t]);
 
     if (!memoryEnabled) {
         return (
@@ -254,6 +283,13 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
         <div className="mem-about">
             <h2 className="mem-about-title">{t('mem.about.title')}</h2>
             <p className="mem-about-intro">{t('mem.about.intro')}</p>
+            {(!supports.due_dates || !supports.sources) && (
+                <p className="mem-about-limits" role="note">
+                    {!supports.due_dates && <span>{t('mem.about.limit.dueDates', { name: agentName })}</span>}
+                    {!supports.due_dates && !supports.sources && ' '}
+                    {!supports.sources && <span>{t('mem.about.limit.sources', { name: agentName })}</span>}
+                </p>
+            )}
 
             <form
                 className="mem-about-add"
@@ -261,7 +297,7 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
             >
                 <input
                     className="mem-input"
-                    placeholder={t('mem.about.addPlaceholder')}
+                    placeholder={t.bare('mem.about.addPlaceholder')}
                     aria-label={t('mem.about.addLabel')}
                     value={newText}
                     onChange={e => setNewText(e.target.value)}
@@ -274,18 +310,31 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                 >
                     <option value="fact">{t.bare('mem.about.group.about')}</option>
                     <option value="preference">{t.bare('mem.about.kind.preference')}</option>
-                    <option value="reminder">{t.bare('mem.about.kind.reminder')}</option>
+                    {supports.due_dates && <option value="reminder">{t.bare('mem.about.kind.reminder')}</option>}
                     <option value="note">{t.bare('mem.about.kind.note')}</option>
                 </select>
-                <button className="btn-primary" type="submit" disabled={!newText.trim() || busyId === 'new'}>
+                {newCategory === 'reminder' && (
+                    <input
+                        type="datetime-local"
+                        className="mem-input mem-about-when"
+                        aria-label={t('mem.about.when')}
+                        value={newDue}
+                        onChange={e => setNewDue(e.target.value)}
+                    />
+                )}
+                <button
+                    className="btn-primary"
+                    type="submit"
+                    disabled={!newText.trim() || (newCategory === 'reminder' && !newDue) || busyId === 'new'}
+                >
                     <Plus size={14} /> {t('mem.about.add')}
                 </button>
             </form>
 
             {forgotten.map(item => (
                 <div key={item.id} className="mem-about-forgotten" role="status">
-                    <span>
-                        {item.sensitive ? t('mem.about.forgottenSensitive') : t('mem.about.forgotten', { content: item.content })}
+                    <span title={item.sensitive ? undefined : item.content}>
+                        {item.sensitive ? t('mem.about.forgottenSensitive') : t('mem.about.forgotten', { content: oneLineQuote(item.content) })}
                     </span>
                     <button className="mem-about-link" disabled={busyId === item.id} onClick={() => undoForget(item)}>
                         <Undo2 size={12} /> {t('mem.about.undo')}
@@ -312,7 +361,8 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                         <ul className="mem-about-list">
                             {group.rows.map(item => {
                                 const hidden = item.sensitive && !revealed.has(item.id);
-                                const due = item.due_at ? dueLabel(item.due_at, new Date(), t) : null;
+                                const due = supports.due_dates && item.due_at ? dueLabel(item.due_at, new Date(), t) : null;
+                                const source = supports.sources && item.source ? sourceKey(item.source) : null;
                                 const when = relativeDay(item.updated_at, t);
                                 const name = hidden ? ref('mem.about.sensitiveMemory') : item.content;
                                 return (
@@ -331,9 +381,18 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                                                     onChange={e => setDraft(e.target.value)}
                                                     onKeyDown={e => {
                                                         if (e.key === 'Escape') { e.stopPropagation(); setEditingId(null); }
-                                                        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveEdit(item); }
+                                                        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); saveEdit(item); }
                                                     }}
                                                 />
+                                                {supports.due_dates && item.category === 'reminder' && (
+                                                    <input
+                                                        type="datetime-local"
+                                                        className="mem-input mem-about-when"
+                                                        aria-label={t('mem.about.when')}
+                                                        value={draftDue}
+                                                        onChange={e => setDraftDue(e.target.value)}
+                                                    />
+                                                )}
                                                 <div className="mem-about-edit-actions">
                                                     <button className="btn-primary" type="submit" disabled={busyId === item.id}>{t('mem.about.save')}</button>
                                                     <button className="btn-secondary" type="button" onClick={() => setEditingId(null)}>{t('mem.about.cancel')}</button>
@@ -355,18 +414,23 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                                                             {due.text}
                                                         </span>
                                                     )}
-                                                    <span className="mem-about-meta">
-                                                        {when === null
-                                                            ? t(sourceKey(item.source))
-                                                            : t('mem.about.meta', { source: ref(sourceKey(item.source)), when })}
-                                                    </span>
+                                                    {(source || when !== null) && (
+                                                        <span className="mem-about-meta">
+                                                            {source === null
+                                                                ? (typeof when === 'string' ? when : t(when!.ref, when!.params))
+                                                                : when === null
+                                                                    ? t(source)
+                                                                    : t('mem.about.meta', { source: ref(source), when })}
+                                                        </span>
+                                                    )}
                                                 </div>
                                                 <div className="mem-about-actions">
                                                     <button
                                                         className="mem-about-btn"
                                                         aria-label={t('mem.about.editAria', { name })}
-                                                        title={t('mem.about.edit')}
-                                                        onClick={() => { setEditingId(item.id); setDraft(item.content); }}
+                                                        title={t(hidden ? 'mem.about.editHidden' : 'mem.about.edit')}
+                                                        disabled={hidden}
+                                                        onClick={() => { setEditingId(item.id); setDraft(item.content); setDraftDue(dueInputValue(item.due_at)); }}
                                                     >
                                                         <Pencil size={14} />
                                                     </button>
@@ -403,4 +467,14 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
 
 function errorText(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
+}
+
+/** How many characters of a forgotten memory the Undo bar quotes. */
+export const FORGOTTEN_QUOTE_CHARS = 80;
+
+/** A memory quoted on one line: its start, then an ellipsis when it is long. */
+export function oneLineQuote(text: string): string {
+    const flat = text.replace(/\s+/g, ' ').trim();
+    if (flat.length <= FORGOTTEN_QUOTE_CHARS) return flat;
+    return `${flat.slice(0, FORGOTTEN_QUOTE_CHARS - 1).trimEnd()}…`;
 }
