@@ -9,16 +9,19 @@ icon: "diagram-project"
 ## The parts
 
 ```
- interactive   -p   --stdio   daemon sidecar   serve   --mcp      (cpp/agents/gaiacpp/main.cpp)
-      \         |       |           |            |       /
-       GaiaAgent: system prompt, tools, feature tier, folders, answer checks   (cpp/agents/gaiacpp)
-                                  | extends
-       gaia::Agent (gaia_core, cpp/src): loop, prompt assembly, model client, tool registry,
-       output handlers, event inbox, run budget, security, MCP client, stores
-                 |                     |                       |
-          model server           MCP servers             ~/.gaia on disk
-     (Lemonade or any         (stdio or HTTP)      (sessions, memory.db, skills,
-      OpenAI-style server)                           automations)
+  interactive · -p · --stdio · daemon sidecar · serve · --mcp
+                     (cpp/agents/gaiacpp/main.cpp)
+                                 |
+  GaiaAgent (cpp/agents/gaiacpp): system prompt, tools,
+  feature tier, folders, answer checks
+                                 | extends
+  gaia::Agent (gaia_core, cpp/src): loop, prompt assembly,
+  model client, tool registry, output handlers, event inbox,
+  run budget, security, MCP client, stores
+         |                   |                    |
+    model server        MCP servers         ~/.gaia on disk
+  (Lemonade or any     (stdio or HTTP)    (sessions, memory,
+  OpenAI-style server)                    skills, automations)
 ```
 
 | Part | What it does | Where |
@@ -111,7 +114,7 @@ gaiacpp's own text (`GaiaAgent::getSystemPrompt`) is these parts, in order:
 | Automations and reminders | When the automation tools are on |
 | The environment: working folder and a two-level listing of it (60 names at most; none for the home folder or a drive root), how much text it holds, the date and time zone, the allowed folders, indexed documents (20 at most), what is switched off, the OS, shell and Python command | Always; each line when it applies |
 | The research brief | On a `/research` turn |
-| Installed skills (descriptions cut to 240 characters) and the full text of each loaded skill | With skills on |
+| Installed skills (descriptions cut to 240 characters) and the full text of each loaded skill, including a [configured skill set](/cpp/gaiacpp-reference#giving-the-agent-a-role) | The catalog with skills on; a configured set always |
 | Up to 10 profile facts and 10 preferences, or a pointer to `recall` | With memory on |
 
 **What is kept out of it.** A local model server skips re-reading the part of a request that matches the last one, so anything that changes every turn stays out of the system prompt: the current time is put in front of the user's message, and follow-ups and host events are added as new messages, never by rewriting earlier ones. The prompt still changes when the folder listing, the indexed documents, the skills or the remembered facts change.
