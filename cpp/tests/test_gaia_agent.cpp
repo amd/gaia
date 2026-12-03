@@ -531,9 +531,7 @@ GaiaAgent::CallSeen shellRun(const std::string& command, int exitCode, const std
 GaiaAgent::CallSeen edit(const std::string& path) {
     return {"file_edit", {{"path", path}}, R"({"replacements":1,"success":true})", true};
 }
-std::string why(const std::optional<std::pair<std::string, std::string>>& gap) {
-    return gap ? gap->second : "";
-}
+std::string why(const std::optional<GaiaAgent::TestClaimGap>& gap) { return gap ? gap->reason : ""; }
 }  // namespace
 
 TEST(GaiaAgentTest, AFailedTurnListsTheFilesItChangedAndTheCommandsItRan) {
@@ -652,7 +650,8 @@ TEST(GaiaAgentTest, ATestsPassClaimNeedsATestRunThatPassedAfterTheLastChange) {
               failed);
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("The tests pass.",
                                                   {shellRun("python -m pytest", 5, "no tests ran in 0.01s\n")})),
-              failed);
+              none)
+        << "a selection that matched nothing ran no test";
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
                   "The tests pass.", {shellRun("python -m unittest", 0, "", "\nRan 0 tests in 0.000s\n\nOK\n")})),
               failed);
@@ -3812,9 +3811,30 @@ TEST(GaiaAgentTest, AnUnattendedRunIsToldToWorkInSmallStepsAndFromWhatIsHere) {
         agent.processQuery("hi");
         const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
         EXPECT_EQ(system.find("Work in small steps") != std::string::npos, headless) << headless;
-        EXPECT_EQ(system.find("Don't download the project's own source") != std::string::npos, headless) << headless;
+        EXPECT_EQ(system.find("work on that copy: don't replace it with, or copy the fix from, an upstream version") !=
+                      std::string::npos,
+                  headless)
+            << headless;
+        // The check before finishing asks for the checks itself; the prompt says it only when that is off.
+        EXPECT_EQ(system.find("Before your final answer, check the result"), std::string::npos) << headless;
         EXPECT_NE(system.find("## Safety and honesty"), std::string::npos) << "the rest of the prompt follows";
     }
+}
+
+// Without the check before finishing, the prompt asks for the checks itself.
+TEST(GaiaAgentTest, WithTheCheckOffThePromptAsksForTheChecks) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("ok"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.finalCheck = false;
+    cfg.timeLimitSec = 600;
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.processQuery("hi");
+    const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+    EXPECT_NE(system.find("9. Before your final answer, check the result"), std::string::npos);
+    EXPECT_NE(system.find("10. This task has a time limit of 600 seconds"), std::string::npos);
 }
 
 // A Docker Desktop container runs on WSL2's kernel; telling the model it is on WSL with Windows
@@ -4129,6 +4149,94 @@ TEST(GaiaAgentTest, ASeparateVisionModelKeepsTheSmallerReplyLimit) {
 // Terminal-Bench compile-compcert (holdout): `echo "=== make up-to-date check ==="; make -j2` timed
 // out, and the echoed words were read as `make check`, a failed test run; the passing task ended
 // "the tests run this turn didn't pass". Text that echo or printf only prints names no runner.
+// The review's table of ordinary commands: a runner counts only where it starts a command, after
+// any settings and wrappers; never in quoted text, a comment, a heredoc, or inside another word.
+TEST(GaiaAgentTest, ARunnerCountsOnlyWhereItStartsACommand) {
+    const std::string answer = "All tests pass.";
+    for (const char* notRun : {"git commit -qm \"make tests pass\"", "make all && ls tests",
+                               "python -c \"import pytest; print(pytest.__version__)\"", "brew install pytest",
+                               "./contest", "./latest --check", "rg \"go test\" .",
+                               "cat > README.md <<'EOF'\nRun pytest to check.\nEOF",
+                               "# make check later\nmake all", "FOO=\"make check\"; echo $FOO",
+                               "git commit -m \"run pytest\" | cat"}) {
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun(notRun, 0, "")})), "no tests were run this turn")
+            << notRun;
+    }
+    for (const char* run : {"pytest -q", "cd build && ctest", ".venv/bin/pytest -q", "timeout 600 pytest -x",
+                            "FOO=1 uv run pytest", "sh -c \"pytest -q\"", "if true; then pytest; fi",
+                            "sudo -E make -j4 check", "./build/tests_mock", "pip install -e . -q && pytest -q",
+                            "npm install && npm test", "git commit -qm \"fix type errors\" && pytest -q",
+                            "df -h && pytest", "bash <<'EOF'\ncd /app\npytest -q\nEOF",
+                            "python3 -c \"import pytest; pytest.main(['-q'])\" ; pytest -q"}) {
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun(run, 0, "ok\n")})), "") << run;
+    }
+}
+
+// A usage error or a selection that matched nothing is no test result at all, so a pass after it
+// stands; a real failure still stands against a narrower pass.
+TEST(GaiaAgentTest, ALaterPassAnswersAFailureOfAnotherCommand) {
+    const std::string answer = "All tests pass.";
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {edit("a.py"), shellRun("make test", 2, "make: *** No rule to make target 'test'.  Stop.\n"),
+                           shellRun("ctest", 0, "100% tests passed, 0 tests failed out of 3\n")})),
+              "");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  answer, {edit("a.py"), shellRun("pytest -k new_featur -q", 5, "no tests ran in 0.01s\n"),
+                           shellRun("pytest -q", 0, "== 3 passed in 0.1s ==\n")})),
+              "");
+    const auto wider = GaiaAgent::unsupportedTestClaim(
+        answer, {edit("a.py"), shellRun("pytest -q", 1, "== 1 failed, 9 passed in 0.3s ==\n"),
+                 shellRun("pytest tests/test_new.py -q", 0, "== 2 passed in 0.1s ==\n")});
+    ASSERT_TRUE(wider);
+    EXPECT_EQ(wider->reason, "`pytest -q` didn't pass when it last ran");
+    EXPECT_EQ(wider->kind, ClaimGap::Kind::Contradicted);
+}
+
+// `cargo test 2>&1 | tail -3` on a crate with no doctests shows only `0 passed`: no result, not a failure.
+TEST(GaiaAgentTest, AMaskedRunThatShowsNoTestRanIsUnconfirmedNotFailed) {
+    const auto gap = GaiaAgent::unsupportedTestClaim(
+        "All tests pass.", {edit("src/lib.rs"), shellRun("cargo test 2>&1 | tail -3", 0,
+                                                          "   Doc-tests demo\n\ntest result: ok. 0 passed; 0 failed; 0 ignored\n")});
+    ASSERT_TRUE(gap);
+    EXPECT_EQ(gap->kind, ClaimGap::Kind::Unconfirmed) << gap->reason;
+    EXPECT_EQ(gap->reason.find("didn't pass"), std::string::npos) << gap->reason;
+}
+
+// Out-of-source builds and test packages beside the source are in the same repository: a run there
+// covers the change.
+TEST(GaiaAgentTest, ARunAnywhereInTheRepositoryCoversTheChange) {
+    const fs::path repo = fs::temp_directory_path() / testsupport::perProcess("gaia_covers_repo");
+    fs::create_directories(repo / ".git");
+    fs::create_directories(repo / "build");
+    const std::string src = (repo / "src" / "foo.cpp").u8string();
+    const json result = {{"cwd", (repo / "build").u8string()}, {"exit_code", 0},
+                         {"stdout", "100% tests passed, 0 tests failed out of 4\n"}, {"stderr", ""}, {"timed_out", false}};
+    const GaiaAgent::CallSeen ctest{"bash_execute", {{"command", "ctest"}}, result.dump(), true};
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass.", {edit(src), ctest})), "");
+    // In another folder outside the repository it still doesn't.
+    fs::create_directories(repo / ".." / testsupport::perProcess("gaia_covers_other"));
+    const json elsewhere = {{"cwd", (repo / ".." / testsupport::perProcess("gaia_covers_other")).lexically_normal().u8string()},
+                            {"exit_code", 0},
+                            {"stdout", "100% tests passed, 0 tests failed out of 4\n"}, {"stderr", ""}, {"timed_out", false}};
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  "All tests pass.", {edit(src), {"bash_execute", {{"command", "ctest"}}, elsewhere.dump(), true}})),
+              "the tests that passed ran in a different folder from the last change");
+    std::error_code ec;
+    fs::remove_all(repo, ec);
+    fs::remove_all(repo / ".." / testsupport::perProcess("gaia_covers_other"), ec);
+}
+
+// "No test passes yet" and its kind say the opposite of a pass.
+TEST(GaiaAgentTest, AQuantifiedNegativeIsNoPassClaim) {
+    const std::vector<GaiaAgent::CallSeen> failed = {edit("a.py"), shellRun("pytest -q", 1, "== 3 failed in 0.1s ==\n")};
+    for (const char* honest : {"No test passes yet.", "None of the tests pass.", "Zero tests pass.", "Few tests pass.",
+                               "Only 3 of 10 tests pass.", "Half the tests pass.",
+                               "It's unclear whether the tests pass.", "Do the tests pass? I have no way to tell."}) {
+        EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(honest, failed)) << honest;
+    }
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All 12 tests pass.", failed));
+}
+
 TEST(GaiaAgentTest, WordsAnEchoPrintsAreNotATestRun) {
     std::ifstream in(fs::path(GAIA_TEST_FIXTURES_DIR) / "compcert_calls.json");
     const json fx = json::parse(in);
@@ -4138,6 +4246,8 @@ TEST(GaiaAgentTest, WordsAnEchoPrintsAreNotATestRun) {
     EXPECT_EQ(verdict.find("didn't pass"), std::string::npos) << verdict;
     EXPECT_NE(verdict.find("hid the runner's exit status"), std::string::npos)
         << "its later runs were piped through grep, so that caveat is the right one: " << verdict;
+    // A caveat, not a failure: the build finished, and only its result can't be read.
+    EXPECT_EQ(GaiaAgent::unsupportedTestClaim(fx["answer"], calls)->kind, ClaimGap::Kind::Unconfirmed);
     // Printed text is no runner; a runner after the echo, or inside bash -c, still is.
     const std::string answer = "All tests pass.";
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, {shellRun("echo \"make check now\"; make -j2", 0, "built\n")})),

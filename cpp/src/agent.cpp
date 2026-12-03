@@ -26,6 +26,17 @@
 
 namespace gaia {
 
+namespace {
+// How much of each tool result the turn's record keeps for the checks that read it.
+constexpr size_t kRecordedOutputChars = 20000;
+
+// The time kept back for the closing answer under a time limit: 8% of it, at least 30 s, but never
+// more than a quarter, so a 30 s task still gets most of its time to work.
+double closingReserveSec(int limitSec) {
+    return (std::min)((std::max)(30.0, 0.08 * limitSec), limitSec / 4.0);
+}
+}  // namespace
+
 std::string textForChecks(const std::string& text, size_t maxBytes, size_t maxRun) {
     const auto continues = [&text](size_t at) {
         return at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80;
@@ -936,8 +947,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                   << std::endl;
     }
 
-    const int timeoutSec =
+    int timeoutSec =
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
+    // Under a time limit a model call ends with it: the run is stopped when the time is up.
+    if (turnDeadline_) {
+        const auto left = std::chrono::duration_cast<std::chrono::seconds>(*turnDeadline_ - turnClock()).count();
+        timeoutSec = std::clamp(static_cast<int>(left) + 1, 1, timeoutSec);
+    }
 
     // ---- Streaming path ----
     if (cfg.streaming) {
@@ -1729,7 +1745,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs) {
     const int limitSec = turnDeadline_ ? config().timeLimitSec : 0;
     const std::string named = tools_.resolveName(toolName);
     const json toolArgs = withinTimeLimit(named.empty() ? toolName : named, rawToolArgs, turnDeadline_,
-                                          (std::max)(30.0, 0.08 * limitSec) + 5.0, turnClock());
+                                          closingReserveSec(limitSec) + 5.0, turnClock());
     const auto started = std::chrono::steady_clock::now();
     const auto startedOnDisk = std::filesystem::file_time_type::clock::now();
     toolApprovalWait_ = 0.0;
@@ -1748,7 +1764,13 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs) {
     result = redactToolResult(resolved.empty() ? toolName : resolved, std::move(result));
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
-    if (output.size() > 20000) output.resize(utf8Boundary(output, 20000));
+    // A long result keeps its head and its tail: a test runner's summary is at the end.
+    if (output.size() > kRecordedOutputChars) {
+        const size_t head = utf8Boundary(output, kRecordedOutputChars / 4);
+        size_t tail = output.size() - (kRecordedOutputChars - kRecordedOutputChars / 4);
+        while (tail < output.size() && (static_cast<unsigned char>(output[tail]) & 0xC0) == 0x80) ++tail;
+        output = output.substr(0, head) + "\n[...]\n" + output.substr(tail);
+    }
     turnToolCalls_.push_back({resolved.empty() ? toolName : resolved, toolArgs,
                               !toolFailure(result).has_value(), turnStep_, wall, startedOnDisk,
                               std::move(output), std::min(toolApprovalWait_, wall)});
@@ -2800,19 +2822,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 unresolvedNoted = true;  // claims work that isn't there: never a caveat only
             }
         }
-        const std::optional<std::string> unconfirmed = unconfirmedClaims(answer);
-        if (unconfirmed && !unconfirmed->empty()) {
-            notes += (notes.empty() ? "" : "\n\n") + *unconfirmed;
+        const std::optional<ClaimGap> unconfirmed = unconfirmedClaims(answer);
+        if (unconfirmed && !unconfirmed->text.empty()) {
+            notes += (notes.empty() ? "" : "\n\n") + unconfirmed->text;
             // A result the turn never showed is not a finished task.
             incomplete = true;
-            // A caveat only when the one thing unconfirmed is that no tests ran (a task with no
-            // suite). Tests that ran and failed, a hidden exit status or a stale run is a failure.
-            const size_t bullets = static_cast<size_t>(std::count(unconfirmed->begin(), unconfirmed->end(), '\n'));
-            if (unconfirmed->find("- No tests were run this turn.") != std::string::npos && bullets <= 2) {
-                caveated = true;
-            } else {
+            // A failure only on a fact: a test run after the last change that failed. What is only
+            // inferred (no run seen, a result that can't be read, a run elsewhere or before the last
+            // change) is a caveat on a finished turn: a nonzero exit reads as a harness failure.
+            if (unconfirmed->kind == ClaimGap::Kind::Contradicted) {
                 caveated = false;
                 unresolvedNoted = true;
+            } else {
+                caveated = true;
             }
         }
         if (notes.empty()) return answer;
@@ -2905,8 +2927,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const double limit = cfg.timeLimitSec;
             const double used = std::chrono::duration<double>(turnClock() - turnStarted).count();
             const double left = limit - used;
-            // Room for the closing answer: 8% of the limit, at least 30 s.
-            if (left <= (std::max)(30.0, 0.08 * limit)) {
+            if (left <= closingReserveSec(cfg.timeLimitSec)) {
                 stopReason = "time";
                 break;
             }

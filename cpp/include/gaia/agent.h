@@ -54,6 +54,17 @@ GAIA_API std::string stripReasoning(const std::string& text);
 /// never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
 
+/// A result the final answer reports that the turn's record doesn't show.
+struct ClaimGap {
+    enum class Kind {
+        NoTestRun,     // no test run on record: a task with no suite, or none run
+        Unconfirmed,   // a run whose result can't be read, ran elsewhere, or ran before the last change
+        Contradicted,  // a test run after the last change failed, and no later run passed
+    };
+    std::string text;  // for the user: "I couldn't confirm all of this: ..."
+    Kind kind = Kind::Unconfirmed;
+};
+
 class GAIA_API Agent {
 public:
     explicit Agent(const AgentConfig& config = {});
@@ -347,6 +358,12 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// The time left before this turn's time limit, if it has one.
+    std::optional<std::chrono::steady_clock::duration> turnTimeLeft() const {
+        if (!turnDeadline_) return std::nullopt;
+        return *turnDeadline_ - turnClock();
+    }
+
     /// Tests only: move the clock the time limit is measured on forward, as a long command would.
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
 
@@ -406,7 +423,7 @@ protected:
     /// What the final answer reports that no tool this turn shows, in words for the user,
     /// whether or not the answer was sent back. It is added under the answer and the turn
     /// ends incomplete; nullopt adds nothing.
-    virtual std::optional<std::string> unconfirmedClaims(const std::string& /*answer*/) {
+    virtual std::optional<ClaimGap> unconfirmedClaims(const std::string& /*answer*/) {
         return std::nullopt;
     }
 
