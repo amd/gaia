@@ -271,7 +271,7 @@ public:
     /// Seconds one model request may take, asked before each request; unset = the client's own limit.
     void setRequestTimeout(std::function<int()> seconds) { requestTimeout_ = std::move(seconds); }
 
-    /// Check whether a cancel has been requested.
+    /// Check whether a cancel has been requested, or the running turn's run budget is spent.
     bool isCancelled() const { return cancelRequested(); }
 
     /// Get a mutable reference to the tool registry (for subclass tool registration).
@@ -605,7 +605,14 @@ private:
     std::function<bool()> cancelCheck_;
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
-    bool cancelRequested() const { return cancelled_.load() || (cancelCheck_ && cancelCheck_()); }
+    // The running turn's run budget (AgentConfig::maxTurnTokens / maxTurnSeconds).
+    enum BudgetStop : int { kNoBudgetStop = 0, kTokenBudgetStop = 1, kTimeBudgetStop = 2 };
+    mutable std::atomic<int> budgetStop_{kNoBudgetStop};  // latched when first seen
+    std::atomic<long long> turnDeadlineNs_{0};            // steady_clock ns; 0 = no limit
+    bool userCancelRequested() const { return cancelled_.load() || (cancelCheck_ && cancelCheck_()); }
+    bool budgetStopped() const;
+    // A user's stop is checked first, so one seen at the same moment as the budget wins.
+    bool cancelRequested() const { return userCancelRequested() || budgetStopped(); }
 
     // Mid-turn follow-up queue guarded by followupMutex_.
     mutable std::mutex followupMutex_;
@@ -626,6 +633,7 @@ private:
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
     std::map<std::string, bool> serverToolCalling_;  // base URL + model id -> label seen
+    std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said
     int turnStep_ = 0;
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.

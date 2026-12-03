@@ -41,6 +41,15 @@ A run also returns `llm_calls` and `tool_calls` (counts), `usage` when the serve
 
 Your application should check the `status` field (`success`, `incomplete` when the turn stopped short but `result` holds a closing answer, `error` or `cancelled`) — there is no exception to catch. HTTP timeouts: 30s connection, 120s read.
 
+### Run budget
+
+`maxTurnTokens` and `maxTurnSeconds` cap one `processQuery()` turn; 0 (the default) is no limit, and each turn starts with the whole budget.
+
+- **Tokens** are input plus output, summed over the turn's model calls (helpers included), and checked before each model call. The reply that crosses the limit still has its tool calls run; the next call is the one not made. A server that reports no token counts can't be held to it, and the agent warns once.
+- **Seconds** count from the start of the turn, and also end a model call or shell command in flight.
+
+A trip ends the turn like a cancel, with no closing call: `status` is `incomplete`, `stop_reason` is `token_limit_reached` or `time_limit_reached`, and `result` says where it stopped, for example `[Stopped at the turn's token limit of 5000 after 3 step(s)]`. An answer that reaches the agent is never relabelled: it stands, as `success`. If a user's cancel and a budget trip both land, the one the agent sees first wins, and a cancel seen at the same check wins; a cancel is always `status: "cancelled"` with no budget reason.
+
 ## Tool Calling Protocols
 
 The agent drives tools two ways. Which one it uses is decided per model.
@@ -89,7 +98,9 @@ cfg.toolChoice = "auto";  // or "required"
 A model that is in neither, or a server with no catalog, keeps the prompt-JSON
 path: an unknown id on an arbitrary OpenAI-compatible server says nothing about
 tool-calling support, and that path works everywhere. Running such a model that
-does take tool calls? Set `NativeToolCalls::Always`.
+does take tool calls? Set `NativeToolCalls::Always`. When the server answers none of
+its probes (model details, catalog, a llama.cpp server's `/props`), the agent says so
+once on stderr for that server and model, and asks again next turn.
 
 On the prompt-JSON path a reply may say what it is about to do and then end with
 the call (`I'll read the file. {"tool": ...}`); the call runs. An object in the
@@ -335,6 +346,7 @@ Three fields cover keys, retries and large tool output:
 | `apiKeyEnv` | empty | Name of the environment variable that holds the endpoint's key, so a config file never carries the secret. A named variable that is unset stops the agent at startup |
 | `llmRetries` | `3` | Extra attempts for a model call that failed transiently. See [LLM Connection Failures](#llm-connection-failures) |
 | `maxToolResultChars` | `16000` | Tool output longer than this is clipped in the conversation. The model reads the full text with the `read_tool_output` tool |
+| `maxTurnTokens`, `maxTurnSeconds` | `0` | A turn's token and wall-clock budget; 0 = no limit. See [Run budget](#run-budget) |
 
 The key is resolved when the agent is constructed (`resolveApiKey()`): `apiKey`, else the variable `apiKeyEnv` names, else `GAIA_API_KEY`, else `LEMONADE_API_KEY` when `baseUrl` is a loopback address. `toJson()` never writes `apiKey`.
 

@@ -1768,6 +1768,8 @@ private:
                 // Cloud models behind Lemonade speak native tool calls.
                 cfg.nativeToolCalls =
                     cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
+                // gaia -p --time-limit: the agent's run budget, which also ends a model call or command in flight.
+                cfg.maxTurnSeconds = run->timeLimit;
                 s->agent->setConfig(cfg);
                 // A file inside a folder still attached, or let in at a card, stays readable.
                 auto under = [](const std::string& p, const std::set<std::string>& roots) {
@@ -1785,35 +1787,6 @@ private:
                 s->agent->setHistory(history);
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
-                // gaia -p --time-limit: a stop at the limit, which also ends a model call or command in flight.
-                std::mutex limitMu;
-                std::condition_variable limitCv;
-                bool turnOver = false;
-                std::thread limiter;
-                if (run->timeLimit > 0) {
-                    limiter = std::thread([&] {
-                        std::unique_lock<std::mutex> lock(limitMu);
-                        if (!limitCv.wait_for(lock, std::chrono::seconds(run->timeLimit), [&] { return turnOver; })) {
-                            run->timedOut = true;
-                            run->cancel();
-                        }
-                    });
-                }
-                struct StopLimiter {
-                    std::mutex& mu;
-                    std::condition_variable& cv;
-                    bool& over;
-                    std::thread& t;
-                    void stop() {
-                        {
-                            std::lock_guard<std::mutex> lock(mu);
-                            over = true;
-                        }
-                        cv.notify_all();
-                        if (t.joinable()) t.join();
-                    }
-                    ~StopLimiter() { stop(); }
-                } stopLimiter{limitMu, limitCv, turnOver, limiter};
                 GaiaAgent* liveAgent = s->agent.get();
                 liveAgent->setFollowupTakenCallback([run](const std::string& msg) {
                     run->push({{"type", "followup_taken"}, {"text", msg}});
@@ -1847,7 +1820,8 @@ private:
                     }
                 } clearFollowupHook{*run, liveAgent};
                 json r = s->agent->processQuery(text, maxSteps);
-                stopLimiter.stop();  // a finished answer is never relabelled as stopped at the limit
+                // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
+                if (r.value("stop_reason", "") == "time_limit_reached") run->timedOut = true;
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 json usage = {{"steps", r.value("steps_taken", 0)}, {"tools_used", s->console->toolsUsed()},
                               {"elapsed", elapsed}};

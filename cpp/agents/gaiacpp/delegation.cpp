@@ -249,6 +249,9 @@ json GaiaAgent::delegateTasks(const json& args) {
     cfg.showPrompts = false;
     cfg.structuredEvents = false;
     cfg.maxSteps = options_.helperMaxSteps;
+    // The run budget is this turn's: its clock reaches helpers through isCancelled(), its tokens count theirs.
+    cfg.maxTurnTokens = 0;
+    cfg.maxTurnSeconds = 0;
     // A helper's whole job is reading, so one file may take more of its window than the agent's own cap.
     cfg.maxToolResultChars = (std::max)(cfg.maxToolResultChars, 60000);
 
