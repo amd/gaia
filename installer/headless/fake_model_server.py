@@ -106,10 +106,10 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "labels": ["chat", "tool-calling", "vision", "llamacpp"],
         "checkpoint": "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M",
     },
-    "Qwen3.6-35B-A3B-GGUF": {
-        "size": 21.7,
+    "Qwen4-35B-A3B-GGUF": {
+        "size": 37.1,
         "labels": ["chat", "vision", "tool-calling"],
-        "checkpoint": "unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "checkpoint": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
     },
     "Qwen3.5-4B-GGUF": {
         "size": 3.58,

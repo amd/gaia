@@ -357,7 +357,8 @@ def test_a_running_model_is_never_hidden_by_the_estimate():
     "model_id,name",
     [
         (DEFAULT_MODEL_NAME, "Gemma 4 E4B"),
-        (LARGE_DEFAULT_MODEL_NAME, "Qwen3.6 35B A3B"),
+        (LARGE_DEFAULT_MODEL_NAME, "Qwen4 35B A3B"),
+        ("Qwen3.6-35B-A3B-GGUF", "Qwen3.6 35B A3B"),
         ("gemma4-it-e2b-FLM", "Gemma 4 E2B"),
         ("Qwen3-30B-A3B-Instruct-2507-GGUF", "Qwen3 30B A3B 2507"),
         ("user.Phi-4-mini-instruct-GGUF", "Phi 4 mini"),

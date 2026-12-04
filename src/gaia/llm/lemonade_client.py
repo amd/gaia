@@ -466,13 +466,20 @@ def lemonade_auth_headers(api_key: Optional[str]) -> Dict[str, str]:
 # ui/routers/system.py.
 DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 
-# The default on any PC whose GPU holds it — 23.3 GB of weights and vision
-# projector plus a ~1.3 GB KV cache at its 64K floor (~27 GB), so a 64 GB+
-# Strix Halo or a 32 GB GPU. Its window then grows with memory, to 256K. A CPU-only PC keeps Gemma: it could fit in RAM but decodes too
-# slowly to be the default. A Lemonade built-in MoE (3B active), so it decodes
-# far faster than Flash on Strix Halo. ``gaia init`` picks it only when
+# The default on a 64 GB+ Strix Halo, or any GPU that holds it — 37.1 GB of
+# weights and vision projector plus a ~1.7 GB KV cache at its 64K floor
+# (~42 GB), so a 48 GB GPU but not a 32 GB one, which gets Gemma. Its window then grows with memory, to 256K. A
+# CPU-only PC keeps Gemma: it could fit in RAM but decodes too slowly to be the
+# default. A Lemonade built-in MoE (3B active) since Lemonade 2026.50.3, whose
+# llama.cpp (b12969+) is the first to load it. ``gaia init`` picks it only when
 # gaia.llm.model_fit says it fits, and records the pick as ``default_model``.
-LARGE_DEFAULT_MODEL_NAME = "Qwen3.6-35B-A3B-GGUF"
+LARGE_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-GGUF"
+
+# The large default before Qwen4. Out of the ladder; still registered so a PC
+# that runs it keeps its window, sampling and tool calls. `gaia init` moves a
+# saved ``default_model`` of it to Qwen4 where Qwen4 is the pick
+# (``gaia.installer.init_command._retired_default_upgrade``).
+RETIRED_LARGE_DEFAULT_MODEL_NAME = "Qwen3.6-35B-A3B-GGUF"
 
 # The default where Gemma does not fit the memory left once other apps get
 # theirs (``model_fit.with_app_headroom``), such as a GPU with 8 GB of its own:
@@ -503,8 +510,8 @@ FLASH_OPTION_MODEL_NAME = "user.Qwen3.8-Flash-Next-GGUF"
 # agent turn to ship.
 NPU_DEFAULT_MODEL_NAME = "gemma4-it-e4b-FLM"
 
-# Meta's agent-tuned 30B: dense, so it decodes slower than Qwen3.6's 3B-active
-# MoE on Strix Halo, but needs ~24 GB where Qwen needs ~27. A Lemonade built-in
+# Meta's agent-tuned 30B: dense, so it decodes slower than a 3B-active MoE such
+# as Qwen4 on Strix Halo, but needs ~24 GB where Qwen4 needs ~42. A Lemonade built-in
 # (pulled by name). Opt-in only — choose it with `gaia config set default_model`.
 MUSE_GLIMMER_MODEL_NAME = "Muse-Glimmer-30B-GGUF"
 
@@ -561,6 +568,7 @@ VISION_CHAT_MODELS = frozenset(
     {
         DEFAULT_MODEL_NAME,
         LARGE_DEFAULT_MODEL_NAME,
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
         FLASH_OPTION_MODEL_NAME,
         MUSE_GLIMMER_MODEL_NAME,
         SMALL_DEFAULT_MODEL_NAME,
@@ -695,6 +703,7 @@ def downloaded_vision_model(
         for name in (
             DEFAULT_MODEL_NAME,
             LARGE_DEFAULT_MODEL_NAME,
+            RETIRED_LARGE_DEFAULT_MODEL_NAME,
             FLASH_OPTION_MODEL_NAME,
             MUSE_GLIMMER_MODEL_NAME,
             SMALL_DEFAULT_MODEL_NAME,
@@ -2321,13 +2330,39 @@ MODELS = {
         # 1.6 GB at 64K. No max_ctx_size, so the window stays at the floor.
         kv_bytes_per_token=24576,
     ),
-    # --- Qwen3.6 35B A3B: the default wherever a GPU holds it ---
+    # --- Qwen4 35B A3B: the default on a 64 GB+ Strix Halo ---
+    # 35B MoE (3B active), a Lemonade built-in on llama.cpp's qwen4exp
+    # (UD-Q4_K_XL in two shards + F16 vision projector), so it is pulled by
+    # name. Its built-in MTP head is not used: speculative decoding is
+    # unmeasured on Lemonade's Vulkan build.
+    "qwen4-35b-a3b": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=LARGE_DEFAULT_MODEL_NAME,
+        display_name="Qwen4 35B A3B (Multimodal)",
+        min_ctx_size=GPU_CTX_SIZE,
+        tool_calling=True,
+        # Sends enable_thinking only, never reasoning_effort: its template
+        # raises on "medium" and on an effort that contradicts the switch.
+        # On is the template's "high"; off is its "off".
+        thinking=True,
+        # As Lemonade lists it: 24.72 + 11.52 GB of shards + 0.9 GB projector.
+        size_gb=37.1,
+        # Native window is 1M; held at Qwen3.6's 256K until a longer one is measured.
+        max_ctx_size=262144,
+        # 10 of its 40 layers are sparse attention; the 30 Gated DeltaNet layers
+        # keep a fixed-size state. Per token, llama.cpp caches on each sparse
+        # layer 2 KV heads x 256 dims x K+V x f16 (2 KiB) plus one 128-dim
+        # indexer key stored raw and pooled at f16 (0.5 KiB): 25 KiB/token,
+        # 1.7 GB at 64K, 6.7 GB at 256K.
+        kv_bytes_per_token=25600,
+    ),
+    # --- Qwen3.6 35B A3B: the retired large default, never picked now ---
     # 35B MoE (3B active), a Lemonade built-in on llama.cpp (UD-Q4_K_XL +
     # vision projector), so it is pulled by name. The "-MTP" variant is left
     # out until its speculative decoding is measured on Lemonade's Vulkan build.
     "qwen3.6-35b-a3b": ModelRequirement(
         model_type=ModelType.LLM,
-        model_id=LARGE_DEFAULT_MODEL_NAME,
+        model_id=RETIRED_LARGE_DEFAULT_MODEL_NAME,
         display_name="Qwen3.6 35B A3B (Multimodal)",
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
@@ -2614,6 +2649,29 @@ _QWEN3_6_35B_A3B = CardSampling(
     },
 )
 
+# https://huggingface.co/Qwen/Qwen4-35B-A3B "Best Practices". Thinking is on
+# unless the request sends chat_template_kwargs {"enable_thinking": false},
+# which its template reads as reasoning_effort "off".
+_QWEN4_35B_A3B = CardSampling(
+    thinks_by_default=True,
+    thinking={
+        "temperature": 1.0,
+        "top_p": 0.95,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 0.0,
+        "repeat_penalty": 1.0,
+    },
+    non_thinking={
+        "temperature": 0.7,
+        "top_p": 0.8,
+        "top_k": 20,
+        "min_p": 0.0,
+        "presence_penalty": 1.5,
+        "repeat_penalty": 1.0,
+    },
+)
+
 # A model's own published sampling, keyed by Lemonade model id. A profile here
 # REPLACES ``LOCAL_SAMPLING_DEFAULTS``: penalties the card does not name are not
 # sent. Kept apart from ``MODELS`` because an entry there also pins ctx size.
@@ -2691,6 +2749,7 @@ MODEL_SAMPLING_PROFILES: Dict[str, CardSampling] = {
             "repeat_penalty": 1.0,
         },
     ),
+    LARGE_DEFAULT_MODEL_NAME: _QWEN4_35B_A3B,
     # The MTP build is the same weights plus a speculative-decoding head.
     "Qwen3.6-35B-A3B-GGUF": _QWEN3_6_35B_A3B,
     "Qwen3.6-35B-A3B-MTP-GGUF": _QWEN3_6_35B_A3B,
@@ -2744,15 +2803,23 @@ def requested_thinking(
 ) -> Optional[bool]:
     """The thinking mode a request to a local *model_id* runs in.
 
-    The caller's ``enable_thinking`` when it set one, else GAIA's choice for the
-    model (``ModelRequirement.thinking``), else None: the template's default.
-    Sampling and the request both read this, so they cannot disagree.
+    The caller's ``enable_thinking`` when it set one; else, for a model with that
+    switch, the caller's ``reasoning_effort`` ("off" is off, any other level on);
+    else GAIA's choice for the model (``ModelRequirement.thinking``); else None:
+    the template's default. Sampling and the request both read this, so they
+    cannot disagree.
     """
     explicit = (chat_template_kwargs or {}).get("enable_thinking")
     if isinstance(explicit, bool):
         return explicit
     mr = find_model_requirement(model_id)
-    return mr.thinking if mr else None
+    if mr is None or mr.thinking is None:
+        return None
+    effort = (chat_template_kwargs or {}).get("reasoning_effort")
+    if isinstance(effort, str) and effort.strip():
+        # Qwen4's template raises when the switch contradicts the effort.
+        return effort.strip().lower() != "off"
+    return mr.thinking
 
 
 def no_thinking_kwargs(model_id: Optional[str]) -> Dict[str, Any]:
@@ -3203,7 +3270,7 @@ def ladder_verdict(
     if not size:
         # A size of 0 would fit every PC; never guess a larger model in.
         return False, "GAIA does not know its download size"
-    if model_id == LARGE_DEFAULT_MODEL_NAME and not capacity.on_gpu:
+    if above_gemma(model_id) and not capacity.on_gpu:
         # A product rule, not a fit rule: a CPU-only PC could hold it in RAM
         # but runs it too slowly to be the default.
         return False, (

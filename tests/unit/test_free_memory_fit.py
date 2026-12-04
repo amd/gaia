@@ -371,9 +371,10 @@ class TestStrixHaloUnchanged:
         assert model_id == QWEN
 
 
-MAC_48 = {
+# 48 GB of the 64 GB unified memory for the GPU: room for Qwen4's ~42 GB.
+MAC_64 = {
     "devices": {
-        "metal": {"available": True, "name": "Apple M4 Pro", "vram_gb": 36.0},
+        "metal": {"available": True, "name": "Apple M4 Max", "vram_gb": 48.0},
     },
     "model_storage": {"free_bytes": 900e9},
 }
@@ -422,17 +423,17 @@ class TestDefaultPickedByFreeMemory:
         assert model_id == GEMMA
 
     def test_a_mac_that_holds_qwen_but_has_little_free_gets_gemma(self, recommend):
-        model_id, skipped = recommend(MAC_48, _ram(48, 20.4))
+        model_id, skipped = recommend(MAC_64, _ram(64, 30))
         assert model_id == GEMMA
-        assert "free memory" in skipped[QWEN] and "20.4 GB" in skipped[QWEN]
+        assert "free memory" in skipped[QWEN] and "30.0 GB" in skipped[QWEN]
         assert "model settings" in skipped[QWEN]
 
     def test_the_same_mac_with_room_free_gets_qwen(self, recommend):
-        assert recommend(MAC_48, _ram(48, 40))[0] == QWEN
+        assert recommend(MAC_64, _ram(64, 60))[0] == QWEN
 
     def test_the_pick_agrees_with_the_load_guard(self, recommend, client):
         """Whatever is skipped for free memory, the load refuses too."""
-        recommend(MAC_48, _ram(48, 20.4))
+        recommend(MAC_64, _ram(64, 30))
         with pytest.raises(lc.InsufficientMemoryError):
             client.load_model(QWEN, ctx_size=model_fit.MIN_CONTEXT_TOKENS)
 
@@ -443,14 +444,14 @@ class TestDefaultPickedByFreeMemory:
             raise model_fit.ModelFitError("no memory reported")
 
         monkeypatch.setattr(lc, "_free_memory_snapshot", unreadable)
-        model_id, skipped = recommend(MAC_48, _ram(48, 40))
+        model_id, skipped = recommend(MAC_64, _ram(64, 60))
         assert model_id == GEMMA
         assert "no memory reported" in skipped[QWEN]
 
 
 class TestFinishedSetupKeepsItsPick:
     """A pick forced by free memory must outlive that moment, or the next launch
-    expects the larger model and sends a working user back to a 23 GB download."""
+    expects the larger model and sends a working user back to a 37 GB download."""
 
     @pytest.fixture
     def on(self, machine, monkeypatch, tmp_path):
@@ -485,10 +486,10 @@ class TestFinishedSetupKeepsItsPick:
         from gaia.config import GaiaConfig
         from gaia.installer.init_command import resolve_init_chat_model
 
-        assert self._finish_setup(on(MAC_48, _ram(48, 20.4))) == GEMMA
+        assert self._finish_setup(on(MAC_64, _ram(64, 30))) == GEMMA
         assert GaiaConfig.load().default_model == GEMMA
 
-        later = on(MAC_48, _ram(48, 40))
+        later = on(MAC_64, _ram(64, 60))
         chosen = resolve_init_chat_model(later, reset_corrupt=False, enforce_fit=False)
         assert chosen.model_id == GEMMA
 
@@ -524,7 +525,7 @@ class TestFinishedSetupKeepsItsPick:
         from gaia.installer.init_command import InitCommand
 
         cmd = InitCommand(profile="gaia", yes=True)
-        cmd._chat_model(on(MAC_48, _ram(48, 20.4)))
+        cmd._chat_model(on(MAC_64, _ram(64, 30)))
         cmd._chat_model_ready, cmd._setup_verified = True, False
         GaiaConfig.update(cmd._record_chat_choice)
         assert not GaiaConfig.load().default_model
@@ -532,7 +533,7 @@ class TestFinishedSetupKeepsItsPick:
     def test_a_pick_that_was_not_forced_is_not_pinned(self, on):
         from gaia.config import GaiaConfig
 
-        assert self._finish_setup(on(MAC_48, _ram(48, 40))) == QWEN
+        assert self._finish_setup(on(MAC_64, _ram(64, 60))) == QWEN
         assert GaiaConfig.load().default_model == QWEN
 
 

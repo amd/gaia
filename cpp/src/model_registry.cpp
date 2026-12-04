@@ -52,6 +52,7 @@ const std::vector<ModelCapability>& knownModels() {
         {"user.Qwen3.5-4B-Text-GGUF",  true},
         {"user.Qwen3.5-2B-Text-GGUF",  true},
         {"user.Qwen3.8-Flash-Next-GGUF", true},
+        {"Qwen4-35B-A3B-GGUF",         true},
         {"Qwen3.6-35B-A3B-GGUF",       true},
         {"Muse-Glimmer-30B-GGUF",      true},
         {"user.ggml-gpt-oss-20b-MXFP4-GGUF", true},
@@ -118,6 +119,7 @@ std::optional<nlohmann::json> knownSampling(const std::string& modelId) {
         {"gpt-oss-120b-GGUF", true, R"({"temperature":1.0,"top_p":1.0,"min_p":0.0})", nullptr},
         {"Qwen3.5-4B-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
         {"Qwen3.5-2B-GGUF", false, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
+        {"Qwen4-35B-A3B-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
         {"Qwen3.6-35B-A3B-GGUF", true, R"({"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
         {"Qwen3.6-35B-A3B-MTP-GGUF", true, R"({"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
         {"user.Qwen3.8-Flash-Next-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5})"},
@@ -143,6 +145,7 @@ std::optional<bool> knownThinking(const std::string& modelId) {
         {"user.Qwen3.5-4B-Text-GGUF",    false},
         {"user.Qwen3.5-2B-Text-GGUF",    false},
         {"user.Qwen3.8-Flash-Next-GGUF", true},
+        {"Qwen4-35B-A3B-GGUF",           true},
         {"Qwen3.6-35B-A3B-GGUF",         true},
     };
     const std::string wanted = normalizedModelId(visionOriginal(modelId));

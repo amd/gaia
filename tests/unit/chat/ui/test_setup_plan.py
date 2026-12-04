@@ -301,9 +301,9 @@ def test_options_say_which_models_fit(running):
 
 
 def test_options_show_the_size_settings_shows(running, monkeypatch):
-    """A server that lists GiB (5.56, 21.7) still reads 5.97 and 23.3 GB here."""
+    """A server that lists GiB (5.56, 34.59) still reads 5.97 and 37.1 GB here."""
     fake = running(BIG_GPU)
-    gib = {LARGE_DEFAULT_MODEL_NAME: 21.7, DEFAULT_MODEL_NAME: 5.56}
+    gib = {LARGE_DEFAULT_MODEL_NAME: 34.59, DEFAULT_MODEL_NAME: 5.56}
     listed = fake.list_models
     monkeypatch.setattr(
         fake,
@@ -316,7 +316,7 @@ def test_options_show_the_size_settings_shows(running, monkeypatch):
     )
     options = {o["id"]: o for o in sp.build_plan()["options"]}
     assert options[DEFAULT_MODEL_NAME]["size_gb"] == 5.97
-    assert options[LARGE_DEFAULT_MODEL_NAME]["size_gb"] == 23.3
+    assert options[LARGE_DEFAULT_MODEL_NAME]["size_gb"] == 37.1
 
 
 def test_picking_the_smaller_model_saves_it_and_drops_the_large_download(

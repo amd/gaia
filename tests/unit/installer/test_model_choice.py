@@ -19,7 +19,7 @@ from gaia.llm.lemonade_client import (
 )
 from gaia.llm.model_fit import MachineCapacity
 
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 FLM = "gemma4-it-e2b-FLM"
 
 

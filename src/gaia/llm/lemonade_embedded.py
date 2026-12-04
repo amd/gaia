@@ -517,14 +517,14 @@ def vulkan_workarounds() -> Dict[str, str]:
         if version is None:
             log.info(
                 "%s reports no readable driver version (%r); leaving Vulkan coopmat "
-                "on. If Qwen3.6 crashes on its first token, update the AMD driver "
+                "on. If the chat model crashes on its first token, update the AMD driver "
                 "or set GGML_VK_DISABLE_COOPMAT=1.",
                 name,
                 version_text,
             )
         elif version <= _COOPMAT_BROKEN_THROUGH:
             log.info(
-                "%s driver %s is old enough to crash Qwen3.6 under Vulkan coopmat; "
+                "%s driver %s is old enough to crash a Qwen model under Vulkan coopmat; "
                 "turning coopmat off. Updating the AMD driver keeps it on and faster.",
                 name,
                 version_text,

@@ -74,7 +74,7 @@ class Lemonade:
                 "id": LARGE_DEFAULT_MODEL_NAME,
                 "recipe": "llamacpp",
                 "downloaded": False,
-                "size": 21.7,
+                "size": 34.59,
                 "labels": ["chat"],
             },
             {
@@ -215,7 +215,7 @@ def test_local_list_reports_state_device_fit_and_speed(client, lemonade, db):
 
 
 def test_a_model_shows_the_size_setup_shows(client, lemonade):
-    """Lemonade lists Qwen3.6 at 21.7 (GiB); setup says 23.3 GB, and so must the picker."""
+    """Lemonade lists Qwen4 at 34.59 (GiB); setup says 37.1 GB, and so must the picker."""
     lemonade.models[1]["downloaded"] = True
     lemonade.models.append(
         {
@@ -227,11 +227,11 @@ def test_a_model_shows_the_size_setup_shows(client, lemonade):
         }
     )
     by_id = {m["id"]: m for m in providers._list_models(providers.LOCAL)}
-    assert by_id[LARGE_DEFAULT_MODEL_NAME]["size_gb"] == 23.3
+    assert by_id[LARGE_DEFAULT_MODEL_NAME]["size_gb"] == 37.1
     assert by_id["Unknown-To-Gaia-GGUF"]["size_gb"] == 4.2
     body = client.get("/api/providers/local/models").json()
     shown = {m["id"]: m["size_gb"] for m in body["models"]}
-    assert shown[LARGE_DEFAULT_MODEL_NAME] == 23.3
+    assert shown[LARGE_DEFAULT_MODEL_NAME] == 37.1
     assert shown["Unknown-To-Gaia-GGUF"] == 4.2
 
 

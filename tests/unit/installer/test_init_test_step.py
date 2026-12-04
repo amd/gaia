@@ -134,7 +134,7 @@ def test_a_stuck_test_stops_at_its_limit():
 
 def test_a_bigger_model_gets_longer():
     assert _test_limit_s("no-such-model") == 300
-    assert _test_limit_s("Qwen3.6-35B-A3B-GGUF") >= 300
+    assert _test_limit_s("Qwen4-35B-A3B-GGUF") >= 300
     assert _test_limit_s("user.Qwen3.8-Flash-Next-GGUF") > 1000
 
 
@@ -382,7 +382,9 @@ def test_an_agent_turn_that_fails_says_so(outcome):
     "model, label",
     [
         ("Gemma-4-E4B-it-GGUF", "verified"),
-        ("Qwen3.6-35B-A3B-GGUF", "verified"),
+        ("Qwen4-35B-A3B-GGUF", "verified"),
+        # The retired large default: still runs, no longer one GAIA verifies.
+        ("Qwen3.6-35B-A3B-GGUF", "untested"),
         ("gemma4-it-e4b-FLM", "verified"),
         ("user.embeddinggemma-300m-GGUF", "verified"),
         ("user.Qwen3.8-Flash-Next-GGUF", "untested"),
@@ -409,7 +411,7 @@ def test_optional_models_match_the_defaults_they_stand_for():
 def test_gemma_has_no_image_creation_and_qwen_does():
     assert model_choice.feature_tier("Gemma-4-E4B-it-GGUF") == "compact"
     assert model_choice.feature_tier("gemma4-it-e4b-FLM") == "compact"
-    assert model_choice.feature_tier("Qwen3.6-35B-A3B-GGUF") == "full"
+    assert model_choice.feature_tier("Qwen4-35B-A3B-GGUF") == "full"
 
 
 def test_the_saved_vision_model_is_the_one_scans_use(tmp_path, monkeypatch):
