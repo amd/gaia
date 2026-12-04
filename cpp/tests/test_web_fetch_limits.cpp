@@ -199,7 +199,7 @@ TEST(WebFetchTimeLimit, APageThatRunsJustPastTheLimitIsGivenUpOn) {
 
 TEST(WebFetchTimeLimit, ALargePageArrivingSteadilyInsideTheLimitIsRead) {
     LocalServer page;
-    constexpr size_t kChunk = 64 * 1024, kChunks = 64;  // 4 MB
+    static constexpr size_t kChunk = 64 * 1024, kChunks = 64;  // 4 MB
     page.srv.Get("/big", [](const httplib::Request&, httplib::Response& res) {
         auto sent = std::make_shared<size_t>(0);
         res.set_chunked_content_provider("text/plain", [sent](size_t, httplib::DataSink& sink) {
