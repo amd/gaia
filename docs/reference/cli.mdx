@@ -2884,7 +2884,7 @@ gaia perf-vis ./logs/run1.log ./logs/run2.log --show
   Persistent second brain — remembers facts, preferences, and workflows across sessions
 </Card>
 
-Manage agent memory: run day-zero onboarding and view memory statistics.
+Manage agent memory: run day-zero onboarding, view memory statistics, and erase what GAIA learned about skills.
 
 ### Commands
 
@@ -2953,6 +2953,25 @@ Manage agent memory: run day-zero onboarding and view memory statistics.
     gaia memory bootstrap --reset-system
     gaia memory bootstrap --infer
     ```
+  </Tab>
+
+  <Tab title="forget">
+    Permanently erase the skill corrections and procedures GAIA learned, with their search vectors. The rows are deleted and `memory.db` is scrubbed so the text can't be read back; this can't be undone. `gaia skill deltas <skill> --revert` or `--reset` only archive.
+
+    ```bash
+    gaia memory forget --learned [OPTIONS]
+    ```
+
+    **Options:**
+
+    | Option | Description |
+    |--------|-------------|
+    | `--learned` | Required. Erase learned skill corrections and procedures |
+    | `--agent AGENT` | Only that agent's skill corrections; procedures are kept |
+    | `--skill SKILL` | Only corrections to that skill, and procedures with that name |
+    | `--yes`, `-y` | Skip the confirmation an unscoped erase asks for |
+
+    With neither `--agent` nor `--skill`, it shows how much will be erased and asks first. An agent already running in the daemon or Agent UI keeps its in-memory procedure index until it restarts.
   </Tab>
 </Tabs>
 
