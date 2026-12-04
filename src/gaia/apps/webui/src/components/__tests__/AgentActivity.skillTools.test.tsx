@@ -31,6 +31,30 @@ describe('skill card tools', () => {
             .toBe('Showing a workout');
     });
 
+    it("uses the card's own label over the server's name-only guess, in each language", () => {
+        const step = { ...tool(1, 'calculators/show_tip_calculator'), narration: 'Running calculators/show tip calculator' };
+        expect(toolRowText(step)).toBe('Showed a tip calculator');
+        const live = { ...step, active: true, success: undefined, result: undefined };
+        expect(toolRowText(live)).toBe('Showing a tip calculator');
+        expect(stripIsolates(toolRowText(live, ar))).not.toContain('Running');
+    });
+
+    it('keeps the detail when the name-only guess carries one', () => {
+        const step = { ...tool(1, 'weather/compare_cities'), narration: 'Running weather/compare cities: Paris' };
+        expect(toolRowText(step)).toBe('Used compare cities: Paris');
+    });
+
+    it('shortens a long path in that detail, as every other row does', () => {
+        const path = 'C:\\Users\\someone\\Documents\\Reports\\Quarterly\\2026\\q3-summary.pdf';
+        const step = { ...tool(1, 'reports/summarize_pdf'), narration: `Running reports/summarize pdf: ${path}` };
+        expect(toolRowText(step)).toBe('Used summarize pdf: …\\2026\\q3-summary.pdf');
+    });
+
+    it('leaves a narration the server wrote for the tool alone', () => {
+        const step = { ...tool(1, 'calculators/show_tip_calculator'), narration: 'Writing file: notes.txt' };
+        expect(toolRowText(step)).toBe('Writing file: notes.txt');
+    });
+
     it('drops the skill name from a tool that has no label', () => {
         expect(stepsSummary([tool(1, 'weather/compare_cities')])).toBe('Used compare cities');
     });

@@ -12,6 +12,7 @@ import codecs
 import csv
 import fnmatch
 import heapq
+import itertools
 import mimetypes
 import os
 import platform
@@ -77,6 +78,66 @@ from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.user_folders import documents_dir
 
 logger = get_logger(__name__)
+
+
+def _read_delimited_rows(content: str, delimiter: str) -> tuple:
+    """Rows, column names and a note on the header.
+
+    A first row that holds a number where the rows below do, and that the
+    sniffer doesn't take for a header, is data: every row is read and the
+    columns are numbered 1, 2, …, because local models trust the totals they
+    are given. Numbers that look like years (``Region,2024,2025``)
+    keep the header, with a note that it may be data.
+    """
+    lines = content.splitlines()
+    first_rows = list(itertools.islice(csv.reader(lines, delimiter=delimiter), 2))
+    if not first_rows:
+        return [], [], None
+
+    header_note = None
+    fieldnames = None
+    if len(first_rows) > 1:
+        try:
+            sniffer_says_header = csv.Sniffer().has_header(content[:4096])
+        except (csv.Error, ValueError):
+            sniffer_says_header = True
+
+        def numeric(value: str) -> bool:
+            try:
+                float(value.strip())
+                return True
+            except ValueError:
+                return False
+
+        def year_like(value: str) -> bool:
+            value = value.strip()
+            return value.isdigit() and 1900 <= int(value) <= 2100
+
+        repeated_numeric = [
+            first
+            for i, first in enumerate(first_rows[0])
+            if numeric(first) and i < len(first_rows[1]) and numeric(first_rows[1][i])
+        ]
+        if not sniffer_says_header and repeated_numeric:
+            if not all(year_like(v) for v in repeated_numeric):
+                fieldnames = [str(i + 1) for i in range(len(first_rows[0]))]
+                header_note = (
+                    "This file has no header row, so every row was read as data "
+                    "and the columns are numbered 1, 2, … in file order."
+                )
+            else:
+                first_row_preview = repr(first_rows[0][:10])
+                if len(first_rows[0]) > 10 or len(first_row_preview) > 200:
+                    first_row_preview = first_row_preview[:200] + "..."
+                header_note = (
+                    "The first row was read as column names. If it is actually data, "
+                    "row counts and totals exclude it; check the file to confirm. "
+                    f"First row: {first_row_preview}."
+                )
+
+    reader = csv.DictReader(lines, fieldnames=fieldnames, delimiter=delimiter)
+    rows = [dict(row) for row in reader]
+    return rows, reader.fieldnames or [], header_note
 
 
 def _canonical_tool_already_registered(tool_name: str, module_name: str) -> bool:
@@ -1817,7 +1878,8 @@ class FileSearchToolsMixin:
 
             Returns:
                 Tuple of (rows: List[Dict], columns: List[str], error: str or None,
-                sheets: workbook sheet names and the one read, or None for CSV/TSV)
+                sheets: workbook sheet names and the one read, or for CSV/TSV
+                an optional header_note when the first row may be data).
             """
             ext = Path(file_path).suffix.lower()
             rows: List[Dict[str, Any]] = []
@@ -1898,10 +1960,10 @@ class FileSearchToolsMixin:
                     except csv.Error:
                         pass  # Use default delimiter
 
-                    reader = csv.DictReader(content.splitlines(), delimiter=delimiter)
-                    columns = reader.fieldnames or []
-                    for row in reader:
-                        rows.append(dict(row))
+                    rows, columns, header_note = _read_delimited_rows(
+                        content, delimiter
+                    )
+                    sheets = {"header_note": header_note} if header_note else None
                 except Exception as e:
                     error = f"Error parsing CSV/TSV file: {e}"
 
@@ -2477,12 +2539,13 @@ class FileSearchToolsMixin:
                                     delimiter = dialect.delimiter
                                 except csv.Error:
                                     pass
-                                reader = csv.DictReader(
-                                    file_content.splitlines(), delimiter=delimiter
+                                csv_rows, csv_columns, header_note = (
+                                    _read_delimited_rows(file_content, delimiter)
                                 )
-                                result["csv_columns"] = reader.fieldnames or []
-                                # Count rows (subtract header)
-                                result["csv_row_count"] = max(0, len(lines) - 1)
+                                result["csv_columns"] = csv_columns
+                                result["csv_row_count"] = len(csv_rows)
+                                if header_note:
+                                    result["header_note"] = header_note
                             except Exception as e:
                                 logger.debug(f"Could not parse CSV structure: {e}")
                 else:
@@ -2637,6 +2700,8 @@ class FileSearchToolsMixin:
                     str(fp), sheet
                 )
                 sheet_fields = {}
+                if sheet_info and "header_note" in sheet_info:
+                    sheet_fields["header_note"] = sheet_info["header_note"]
                 if sheet_info and "sheet" in sheet_info:
                     read, names = sheet_info["sheet"], sheet_info["sheets"]
                     sheet_fields = {"sheet": read, "sheets": names}

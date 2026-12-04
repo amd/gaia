@@ -22,7 +22,7 @@ from gaia.agents.tools.session_tools import (
     checked_text,
     checked_title,
 )
-from gaia.config import GaiaConfigError
+from gaia.config import GaiaConfigError, gaia_agents_dir
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
@@ -205,13 +205,13 @@ def _reject_unknown_agent_type(agent_type: str | None) -> None:
     load_error = registry.get_load_error(agent_type)
     reason = f" It failed to load: {load_error}." if load_error else ""
     # The app lists only registered agents, so an unknown non-gaia id comes
-    # from an API caller, who can install it from the Agent Hub on the host.
+    # from an API caller; GAIA publishes no other agent, so it must be custom.
     install = (
         f" To install the GAIA agent: {AGENT_UI_SETUP_HINT}"
         if agent_type == "gaia"
         else (
-            " Or install it from the Agent Hub on the GAIA host with "
-            f"`gaia hub install {agent_type} --trust`, then try again."
+            f" A custom agent loads from {gaia_agents_dir()} on the GAIA host "
+            "when GAIA starts; add it there, restart GAIA, then try again."
         )
     )
     raise HTTPException(

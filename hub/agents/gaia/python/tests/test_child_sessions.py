@@ -212,7 +212,9 @@ def test_a_working_folder_outside_the_parents_is_refused(host, tmp_path):
     outside = tmp_path / "elsewhere"
     outside.mkdir()
 
-    with pytest.raises(SessionHostError, match="outside the folder this chat works in"):
+    with pytest.raises(
+        SessionHostError, match="outside the folder this session works in"
+    ):
         host.start("Kid", "b", str(outside))
     with pytest.raises(SessionHostError, match="is not a folder"):
         host.start("Kid", "b", str(tmp_path / "missing"))

@@ -318,6 +318,13 @@ def _translated_events():
             "options": [{"value": "a", "label": "A"}],
             "timeout_seconds": 30,
         },
+        {
+            "type": "draft",
+            "tool": "write_file",
+            "text": "# Notes",
+            "target": "notes.md",
+        },
+        {"type": "speed", "tokens": 120, "ms": 3000},
     ]
     events = []
     for event in source:

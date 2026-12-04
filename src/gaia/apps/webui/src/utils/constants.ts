@@ -18,6 +18,9 @@ export const MAX_SESSION_TITLE_CHARS = 200;
  *  `gaia.agents.tools.session_tools`. */
 export const MAX_GROUP_NAME_CHARS = 40;
 
+/** Widest window (px) laid out as a phone. The CSS media queries write the same 768px. */
+export const MOBILE_MAX_PX = 768;
+
 /** Max spinner duration (ms) for model load operations (5 min safety reset). */
 export const LOAD_SPINNER_TIMEOUT_MS = 300_000;
 

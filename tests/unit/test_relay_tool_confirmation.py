@@ -496,3 +496,54 @@ def test_a_decision_without_a_confirm_id_is_never_sent():
         SidecarProxy("http://127.0.0.1:9", agent_id="gaia").tool_decision(
             "r1", "allow", ""
         )
+
+
+def test_confirm_tool_clears_buffered_permission_request_from_run_replay(client):
+    """Answering /api/chat/confirm-tool clears permission_request from Run replay immediately."""
+    import json
+
+    from gaia.ui.run_manager import Run, run_manager
+    from gaia.ui.sse_translation import CanonicalTranslator
+
+    proxy = _RecordingProxy()
+    handler = _relaying_handler(proxy)
+    handler.set_relay_confirmation("c-live")
+    sid = f"sess-{uuid.uuid4().hex[:8]}"
+
+    run = Run(sid)
+    run.emit(
+        f'data: {json.dumps({"type": "tool_start", "tool": "run_shell_command"})}\n\n'
+    )
+    run.emit(
+        f'data: {json.dumps({"type": "permission_request", "tool": "run_shell_command", "confirm_id": "c-live"})}\n\n'
+    )
+    helpers._active_sse_handlers[sid] = handler
+    run_manager._runs[sid] = run
+    try:
+        resp = client.post(
+            "/api/chat/confirm-tool",
+            json={"session_id": sid, "approved": True, "confirm_id": "c-live"},
+        )
+        assert resp.status_code == 200
+        # Buffered replay must no longer contain permission_request.
+        replayed = [
+            json.loads(frame.split("\n", 1)[0][6:]) for frame in run._replay_frames()
+        ]
+        assert [ev["type"] for ev in replayed] == ["tool_start"]
+        # Handler also emits permission_resolved and CanonicalTranslator ignores it cleanly.
+        emitted = _drain(handler)
+        assert {
+            "type": "permission_resolved",
+            "confirm_id": "c-live",
+            "approved": True,
+        } in emitted
+        translator = CanonicalTranslator(run_id="r1", agent_id="gaia")
+        assert (
+            translator.translate(
+                {"type": "permission_resolved", "confirm_id": "c-live"}
+            )
+            == []
+        )
+    finally:
+        helpers._active_sse_handlers.pop(sid, None)
+        run_manager._runs.pop(sid, None)

@@ -209,8 +209,8 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                         {"text", r.value("text", "")}};
             } catch (const HttpError& e) {
                 return {{"status", "error"},
-                        {"error", "Transcription with " + opts->transcribeModel + " at " + ep.baseUrl +
-                                  " failed: " + serverMessage(e)}};
+                        {"error", "Transcription with " + opts->transcribeModel + " at " +
+                                      redactUrlCredentials(ep.baseUrl) + " failed: " + serverMessage(e)}};
             } catch (const std::exception& e) {
                 return {{"status", "error"}, {"error", std::string("Transcription failed: ") + e.what()}};
             }

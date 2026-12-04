@@ -1000,7 +1000,8 @@ describe('Chat App Integration', () => {
     });
 
     it('should auto-close sidebar on mobile after selection', () => {
-      expect(sidebarContent).toContain('window.innerWidth <= 768');
+      expect(sidebarContent).toContain('window.innerWidth <= MOBILE_MAX_PX');
+      expect(fs.readFileSync(path.join(CHAT_APP_PATH, 'src/utils/constants.ts'), 'utf8')).toContain('export const MOBILE_MAX_PX = 768;');
       expect(sidebarContent).toContain('setSidebarOpen(false)');
     });
 
@@ -1061,7 +1062,8 @@ describe('Chat App Integration', () => {
     });
 
     it('should auto-restore sidebar on resize to desktop', () => {
-      expect(appContent).toContain("window.matchMedia?.('(max-width: 768px)')");
+      expect(appContent).toContain('window.matchMedia?.(`(max-width: ${MOBILE_MAX_PX}px)`)');
+      expect(fs.readFileSync(path.join(CHAT_APP_PATH, 'src/utils/constants.ts'), 'utf8')).toContain('export const MOBILE_MAX_PX = 768;');
       expect(appContent).toContain('setSidebarOpen(!mq.matches)');
       expect(appContent).toContain("mq.addEventListener('change', sync)");
     });
@@ -1102,9 +1104,10 @@ describe('Chat App Integration', () => {
     });
 
     it('should default sidebarOpen based on window width', () => {
-      // sidebarOpen uses responsive default: window.innerWidth > 768
+      // sidebarOpen uses responsive default: window.innerWidth > MOBILE_MAX_PX (768)
       expect(storeContent).toContain('sidebarOpen:');
-      expect(storeContent).toMatch(/sidebarOpen.*window\.innerWidth.*768|sidebarOpen:\s*true/);
+      expect(storeContent).toMatch(/sidebarOpen.*window\.innerWidth\s*>\s*MOBILE_MAX_PX|sidebarOpen:\s*true/);
+      expect(fs.readFileSync(path.join(CHAT_APP_PATH, 'src/utils/constants.ts'), 'utf8')).toContain('export const MOBILE_MAX_PX = 768;');
     });
 
     it('should default isLoadingMessages to false', () => {
@@ -1361,11 +1364,20 @@ describe('Chat App Integration', () => {
       expect(dialogContent).toContain('<Suspense');
     });
 
-    it('should keep model-server status, custom model, dynamic tools and MCP in Advanced', () => {
+    it('should keep model-server status and the custom model in Advanced', () => {
       expect(advancedContent).toContain('className="status-grid"');
       expect(advancedContent).toContain('className="model-override-desc"');
-      expect(advancedContent).toContain('settings.advanced.dynamicTitle');
-      expect(advancedContent).toContain('mcp-status-connected');
+      expect(advancedContent).not.toContain('settings.advanced.dynamicTitle');
+    });
+
+    it('should keep developer mode, dynamic tools and MCP status in Developer', () => {
+      const developerContent = fs.readFileSync(path.join(settingsDir, 'DeveloperSettings.tsx'), 'utf8');
+      expect(developerContent).toContain("t('settings.developer.modeTitle')");
+      expect(developerContent).toContain('settings.advanced.dynamicTitle');
+      expect(developerContent).toContain('mcp-status-connected');
+      expect(developerContent).toContain("t('settings.developer.coderTitle')");
+      expect(developerContent).toContain("t('settings.developer.tierTitle')");
+      expect(dialogContent).toContain("lazy(() => import('./DeveloperSettings')");
     });
 
     it('should choose the context size in Model, sized to what fits, not in Advanced', () => {

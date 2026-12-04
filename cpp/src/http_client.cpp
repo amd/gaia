@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/http_client.h"
+#include "gaia/types.h"
 
 #include <algorithm>
 #include <cctype>
@@ -42,6 +43,26 @@ std::size_t utf8SafeCut(const std::string& s, std::size_t limit) {
 std::string truncateForError(const std::string& body) {
     if (body.size() <= kMaxErrorBodyChars) return body;
     return body.substr(0, utf8SafeCut(body, kMaxErrorBodyChars)) + "… (truncated)";
+}
+
+int hexValue(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+std::string percentDecode(const std::string& s) {
+    std::string out;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size() && hexValue(s[i + 1]) >= 0 && hexValue(s[i + 2]) >= 0) {
+            out += static_cast<char>(hexValue(s[i + 1]) * 16 + hexValue(s[i + 2]));
+            i += 2;
+        } else {
+            out += s[i];
+        }
+    }
+    return out;
 }
 
 /// Reject header fields that would let a caller inject extra request lines.
@@ -152,6 +173,15 @@ std::string HttpResponse::header(const std::string& name, const std::string& fal
     return fallback;
 }
 
+std::string redactUrlCredentials(const std::string& url) {
+    const auto scheme = url.find("://");
+    const std::size_t start = scheme == std::string::npos ? 0 : scheme + 3;
+    const auto end = std::min(url.find_first_of("/?#", start), url.size());
+    const auto at = url.substr(start, end - start).rfind('@');
+    if (at == std::string::npos) return url;
+    return url.substr(0, start) + "***" + url.substr(start + at);
+}
+
 HttpError::HttpError(const std::string& message, std::string url, int status, std::string body)
     : std::runtime_error(message),
       url_(std::move(url)),
@@ -186,7 +216,8 @@ struct HttpClient::Impl {
         int         port = 80;
         bool        useSSL = false;
         std::string path;   // path sent on the wire
-        std::string url;    // full URL, for error messages and logging
+        std::string url;    // full URL without its sign-in part, for error messages and logging
+        std::string basicAuth;  // "Basic ..." from the URL's user:password@, or empty
     };
 
     explicit Impl(HttpClientConfig cfg) : config(std::move(cfg)) {}
@@ -284,10 +315,11 @@ struct HttpClient::Impl {
     Target resolve(const std::string& path) const {
         const bool absolute = path.compare(0, 7, "http://") == 0 ||
                               path.compare(0, 8, "https://") == 0;
-        const std::string source = absolute ? path : config.baseUrl;
+        const std::string& full = absolute ? path : config.baseUrl;
+        const std::string source = redactUrlCredentials(full);
 
         Target t;
-        std::string rest = source;
+        std::string rest = full;
         std::string scheme = "http://";
         if (rest.compare(0, 8, "https://") == 0) {
             t.useSSL = true;
@@ -306,6 +338,12 @@ struct HttpClient::Impl {
             basePath  = rest.substr(slashPos);
         } else {
             authority = rest;
+        }
+        if (const auto at = authority.rfind('@'); at != std::string::npos) {
+            const std::string userinfo = percentDecode(authority.substr(0, at));
+            t.basicAuth = "Basic " + base64Encode(reinterpret_cast<const std::uint8_t*>(userinfo.data()),
+                                                  userinfo.size());
+            authority = authority.substr(at + 1);
         }
 
         // An IPv6 literal is bracketed, so only a colon after ']' is the port.
@@ -360,8 +398,9 @@ struct HttpClient::Impl {
 
     /// Merge default headers with per-request headers (request wins) and pull
     /// out Content-Type, which httplib takes as a separate argument.
-    httplib::Headers mergeHeaders(const HttpHeaders& requestHeaders, const std::string& url,
+    httplib::Headers mergeHeaders(const HttpHeaders& requestHeaders, const Target& t,
                                   std::string* contentTypeOut) const {
+        const std::string& url = t.url;
         // Header names are case-insensitive, so a request "Authorization" must
         // replace a default "authorization" instead of joining it on the wire.
         HttpHeaders merged = config.defaultHeaders;
@@ -369,6 +408,10 @@ struct HttpClient::Impl {
             auto existing = findHeader(merged, kv.first);
             if (existing != merged.end()) merged.erase(existing);
             merged.emplace(kv.first, kv.second);
+        }
+        // An explicit Authorization header (an API key) wins over the URL's sign-in part.
+        if (!t.basicAuth.empty() && findHeader(merged, "authorization") == merged.end()) {
+            merged.emplace("Authorization", t.basicAuth);
         }
 
         if (contentTypeOut != nullptr) {
@@ -524,7 +567,7 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
     const Target t = resolve(path);
     const int readSec    = readTimeout(timeoutSec);
     const int connectSec = connectTimeout(connectTimeoutSec);
-    const httplib::Headers hdrs = mergeHeaders(headers, t.url, nullptr);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, nullptr);
     logRequest("GET", t);
 
     Lease lease(*this, t);
@@ -573,7 +616,7 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
     const int readSec    = readTimeout(timeoutSec);
     const int connectSec = connectTimeout(connectTimeoutSec);
     std::string contentType = "application/json";
-    const httplib::Headers hdrs = mergeHeaders(headers, t.url, &contentType);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, &contentType);
     logRequest("POST", t);
 
     Lease lease(*this, t);
@@ -592,7 +635,7 @@ HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
     const int readSec    = readTimeout(timeoutSec);
     const int connectSec = connectTimeout(connectTimeoutSec);
     std::string ignoredType;
-    const httplib::Headers hdrs = mergeHeaders(headers, t.url, &ignoredType);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, &ignoredType);
     logRequest("POST", t);
     httplib::MultipartFormDataItems items;
     for (const auto& p : parts) items.push_back({p.name, p.content, p.filename, p.contentType});
@@ -619,7 +662,7 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
     const int readSec    = readTimeout(timeoutSec);
     const int connectSec = connectTimeout(connectTimeoutSec);
     std::string contentType = "application/json";
-    const httplib::Headers hdrs = mergeHeaders(headers, t.url, &contentType);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, &contentType);
     logRequest("POST (stream)", t);
 
     int         status       = 0;

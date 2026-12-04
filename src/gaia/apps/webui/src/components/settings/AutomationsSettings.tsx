@@ -13,9 +13,9 @@ import {
     type Automation,
     type AutomationList,
 } from '../../services/automationsApi';
-import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
+import { automationRepeatPhrase } from '../../utils/automationSchedule';
 
 function errorText(err: unknown): string {
     if (err instanceof ApiError) return err.detail || err.message;
@@ -66,7 +66,8 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
 }) {
     const t = useT();
     const when = <bdi>{formatWhen(item.next_at, t)}</bdi>;
-    const repeat = item.every_seconds > 0 ? everyPhrase(item.every_seconds, t) : null;
+    const withDays = item.every_seconds > 0 && item.days ? automationRepeatPhrase(item, t) : null;
+    const repeat = withDays ?? (item.every_seconds > 0 ? everyPhrase(item.every_seconds, t) : null);
     const detail = item.say || item.prompt;
     return (
         <li className={`settings-card automation-card${item.paused ? ' is-paused' : ''}`} data-automation={item.id}>
@@ -85,7 +86,7 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
                     <span>{t('settings.automations.once')} {when}</span>
                 )}
                 {item.quiet && <span>{t('settings.automations.quiet')} <bdi dir="ltr">{item.quiet}</bdi></span>}
-                {item.days && <span>{t('settings.automations.days')} {daysPhrase(item.days, t)}</span>}
+                {item.days && !withDays && <span>{t('settings.automations.days')} {daysPhrase(item.days, t)}</span>}
             </p>
             {detail && <p className="automation-detail" dir="auto"><bdi>{detail}</bdi></p>}
             {item.check && (
@@ -114,7 +115,6 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
 /** Settings > Automations: see, pause, resume and remove what GAIA runs on its own. */
 export function AutomationsSettings() {
     const t = useT();
-    const isNative = useActiveAgentStore((s) => s.current === 'gaiacpp');
     const openSettings = useChatStore((s) => s.openSettings);
     const [list, setList] = useState<AutomationList | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -154,17 +154,7 @@ export function AutomationsSettings() {
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.automations')}</h2>
-            <p className="settings-pane-lede">
-                {t(isNative ? 'settings.automations.ledeNative' : 'settings.automations.lede')}
-            </p>
-            {isNative && (
-                <p className="automation-native-notice" role="note">
-                    <span>{t('settings.automations.nativeNotice')}</span>{' '}
-                    <button type="button" className="link-btn" onClick={() => openSettings('model')}>
-                        {t.compose((say) => say('mem.store.change', { tab: say('settings.section.model') }))}
-                    </button>
-                </p>
-            )}
+            <p className="settings-pane-lede">{t('settings.automations.lede')}</p>
             {loadError && (
                 <>
                     <p className="settings-error" role="alert">{t('settings.automations.loadFailed', { error: loadError })}</p>
@@ -187,9 +177,7 @@ export function AutomationsSettings() {
             )}
             {actionError && <p className="settings-error" role="alert">{actionError}</p>}
             {list && list.automations.length === 0 && (
-                <p className="settings-hint automation-empty">
-                    {t(isNative ? 'settings.automations.emptyNative' : 'settings.automations.empty')}
-                </p>
+                <p className="settings-hint automation-empty">{t('settings.automations.empty')}</p>
             )}
             {list && list.automations.length > 0 && (
                 <ul className="automation-list">
@@ -213,7 +201,7 @@ export function AutomationsSettings() {
                     onConfirm={() => remove(confirm)}
                     onCancel={() => setConfirm(null)}
                 >
-                    <p>{t(isNative ? 'settings.automations.removeBodyNative' : 'settings.automations.removeBody')}</p>
+                    <p>{t('settings.automations.removeBody')}</p>
                 </ConfirmSheet>
             )}
         </div>

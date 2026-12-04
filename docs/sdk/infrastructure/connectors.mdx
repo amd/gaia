@@ -400,8 +400,6 @@ class GmailAgent(Agent):
         def list_recent_messages(limit: int = 5) -> str:
             """List the ids of the newest Gmail messages."""
             return json.dumps(recent_message_ids(max(1, min(limit, 25))))
-
-        self._snapshot_tools()
 ```
 
 `format_connector_error` turns the two states a user can fix — `AGENT_NOT_GRANTED`
@@ -487,8 +485,10 @@ the entry.
 An MCP server you wrote into `mcp_servers.json` yourself, whose name is not a
 catalog connector id, is **on for the flagship (`installed:gaia`) until you
 turn it off**. Writing the entry was your opt-in, so a server set up before
-an upgrade keeps working, and a project-local `./mcp_servers.json` works
-without a second step. Other agents still need an explicit activation.
+an upgrade keeps working. A project-local `./mcp_servers.json` works the same
+way once you trust its folder (`gaia project trust add`); in a folder you have
+not trusted it is skipped with a warning, because its entries start programs.
+Other agents still need an explicit activation.
 
 | | Catalog connector (`mcp-github`, …) | Server you added |
 |---|---|---|

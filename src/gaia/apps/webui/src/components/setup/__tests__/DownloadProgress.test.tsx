@@ -403,6 +403,34 @@ describe('a model that failed its test with nothing wrong with the file', () => 
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
 
+    it('shows the blocking chat and model in the row headline for memory_in_use even when a download log exists', () => {
+        const onRetry = vi.fn();
+        render(<DownloadProgress
+            status={runStatus([progress({
+                id: GEMMA.id,
+                roles: ['vision'],
+                state: 'failed',
+                bytes_done: 5.97e9,
+                bytes_total: 5.97e9,
+                error_kind: 'memory_in_use',
+                in_use_models: ['Qwen3.6-35B-A3B'],
+                in_use_chats: ['Quarterly Plan'],
+                error: "Could not free enough memory to test Gemma",
+                log: ['Downloaded'],
+                can_retry: true,
+            })], { state: 'ready' })}
+            names={NAMES}
+            onRetry={onRetry}
+        />);
+        const row = rowOf('Gemma-4-E4B-it');
+        const headline = row.querySelector('.dl-error')!;
+        expect(headline).toHaveTextContent("Quarterly Plan");
+        expect(headline).toHaveTextContent("Qwen3.6-35B-A3B");
+        expect(headline).not.toHaveTextContent("Close some apps");
+        fireEvent.click(within(row).getByRole('button', { name: 'Retry' }));
+        expect(onRetry).toHaveBeenCalledExactlyOnceWith(GEMMA.id, 'memory_in_use');
+    });
+
     it('counts a row being tested again as still moving', () => {
         const retesting = runStatus([progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 })], { state: 'ready' });
         expect(downloadsActive(retesting)).toBe(true);
@@ -430,5 +458,22 @@ describe('speed after a resume', () => {
         const detail = within(rowOf('Qwen3.6-35B-A3B')).getByText(/MB\/s/);
         expect(detail).toHaveTextContent('150 MB/s');
         expect(detail.textContent).not.toMatch(/\d{4} MB\/s/);
+    });
+
+    it('does not call setup 100% done while the GAIA assistant is still downloading', () => {
+        render(<DownloadProgress status={runStatus([
+            progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 }),
+        ], { components: { backend: 'done', agent: 'active' } })} names={NAMES} />);
+        const line = screen.getByText(/Overall/);
+        expect(line).toHaveTextContent('Waiting for GAIA assistant');
+        expect(line).not.toHaveTextContent(/100%|Estimating/);
+        expect(screen.getByRole('progressbar', { name: /overall/i })).toHaveAttribute('aria-valuenow', '99');
+    });
+
+    it('says 100% once the GAIA assistant is in too', () => {
+        render(<DownloadProgress status={runStatus([
+            progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 }),
+        ], { components: { backend: 'done', agent: 'done' } })} names={NAMES} />);
+        expect(screen.getByText(/Overall/)).toHaveTextContent('100%');
     });
 });

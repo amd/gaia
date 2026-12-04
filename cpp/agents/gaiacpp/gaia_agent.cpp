@@ -4,10 +4,12 @@
 #include "gaia_agent.h"
 
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <algorithm>
 #include <iterator>
 #include <regex>
@@ -15,6 +17,7 @@
 #include <sstream>
 
 #include <gaia/file_tools.h>
+#include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
@@ -25,6 +28,10 @@
 #include <gaia/workspace.h>
 
 #include "bash_tools.h"
+#include "cli_setup.h"
+#include "delegation.h"
+#include "tool_search.h"
+#include "wait_condition.h"
 
 namespace gaia {
 
@@ -49,6 +56,12 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                                      "with --no-memory to work without one.");
         }
     }
+    if (skills_ && memory_) {
+        skills_->setBodyResolver([this](const Skill& authored) { return learnedSkillBody(authored); });
+    }
+    if (options_.automations) {
+        automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
+    }
     if (options_.documents) {
         EmbedFunction embed;
         if (!options_.embeddingModel.empty()) {
@@ -58,7 +71,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
             embed = [this](const std::vector<std::string>& texts) {
                 const AgentConfig c = this->config();
                 embedClient_->setBaseUrl(c.baseUrl);
-                embedClient_->setApiKey(c.apiKey);
+                embedClient_->setApiKey(resolveApiKey(c));
                 return embedClient_->embeddings(options_.embeddingModel, texts);
             };
         }
@@ -69,20 +82,98 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     init();
 }
 
-GaiaAgent::~GaiaAgent() = default;
+GaiaAgent::~GaiaAgent() {
+    // The resolver reads memory_, which is destroyed before skills_.
+    if (skills_) skills_->setBodyResolver({});
+}
+
+void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
+    if (!memory_ || memoryOff() || memoryPrivate()) return;
+    memory_->storeTurn(sessionId, "user", request);
+    memory_->storeTurn(sessionId, "assistant", answer);
+}
+
+const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
+    static const std::vector<std::string> scopes = {"installed:gaia", "GaiaAgent"};
+    return scopes;
+}
+
+bool GaiaAgent::learnedSkillsApply() const {
+    if (!options_.learnedSkills || !memory_ || memoryOff() || memoryPrivate()) return false;
+    std::string off = getEnvVar("GAIA_NO_LEARNED_SKILLS");
+    std::transform(off.begin(), off.end(), off.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const size_t a = off.find_first_not_of(" \t\r\n"), b = off.find_last_not_of(" \t\r\n");
+    off = a == std::string::npos ? "" : off.substr(a, b - a + 1);
+    return !(off == "1" || off == "true" || off == "yes" || off == "on");
+}
+
+ResolvedSkill GaiaAgent::learnedSkillBody(const Skill& authored) const {
+    ResolvedSkill plain;
+    plain.body = authored.body;
+    if (authored.body.empty() || !learnedSkillsApply()) return plain;
+    try {
+        ResolvedSkill resolved = resolveSkillBody(
+            authored.body, memory_->searchDeltas(authored.name, learnedSkillScopes(), SkillDelta::kActive));
+        std::lock_guard<std::mutex> lock(learnedNotesMu_);
+        for (const auto& note : resolved.notes) {
+            // Once per change: a skill held in the prompt is resolved on every prompt build.
+            if (note.outcome == "applied" || !learnedNotesSaid_.insert(note.deltaId + note.outcome).second) continue;
+            std::cerr << "gaiacpp: learned change " << note.deltaId << " on skill " << authored.name << "/"
+                      << note.section << " not applied (" << note.outcome << "): " << note.detail << std::endl;
+        }
+        return resolved;
+    } catch (const std::exception& e) {
+        // The skill still loads as written: losing its instructions would be worse than losing a correction.
+        std::lock_guard<std::mutex> lock(learnedNotesMu_);
+        if (learnedNotesSaid_.insert("unreadable:" + authored.name).second) {
+            std::cerr << "gaiacpp: learned changes to skill " << authored.name
+                      << " could not be read, so it runs as written: " << e.what() << std::endl;
+        }
+        return plain;
+    }
+}
+
+const char* GaiaAgent::documentsOffNotice() {
+    return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
+           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+}
+
+const char* GaiaAgent::visionOffNotice() {
+    return "Image reading is turned off (--no-vision), so GAIA can't look at images. "
+           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+}
+
+std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& paths) {
+    static const std::set<std::string> kImage = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"};
+    std::vector<std::string> out;
+    for (const auto& p : paths) {
+        std::string ext = fs::u8path(p).extension().u8string();
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (kImage.count(ext)) out.push_back(p);
+    }
+    return out;
+}
 
 void GaiaAgent::registerTools() {
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
     std::function<std::string()> shellFolder;
+    ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
     if (options_.fullAccess) {
         FileIOTools::registerAll(toolRegistry());
         GitTools::registerAll(toolRegistry());
-        toolRegistry().registerTool(BashTools::bashExecute(options_.shell));
+        shellTool = BashTools::bashExecute(options_.shell);
+        toolRegistry().registerTool(shellTool);
         toolRegistry().registerTool(BashTools::envInspect());
+        toolRegistry().registerTool(BashTools::getShellState(options_.shell));
+        toolRegistry().registerTool(BashTools::resetShellSession(options_.shell));
     } else {
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
+        // The prompt lists the folders the tools really accept.
+        if (envAllowedPaths()) options_.workspaceRoots = ws->roots();
         auto& reg = toolRegistry();
         reg.registerTool(Workspace::confine(FileIOTools::fileRead(), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
@@ -138,9 +229,14 @@ void GaiaAgent::registerTools() {
             return result;
         };
         sh.needsConfirm = [proven](const json& args) { return !proven(args); };
+        shellTool = sh;
         reg.registerTool(std::move(sh));
         reg.registerTool(BashTools::envInspect());
+        reg.registerTool(BashTools::getShellState(options_.shell));
+        reg.registerTool(BashTools::resetShellSession(options_.shell));
     }
+    toolRegistry().registerTool(BashTools::systemInfo());
+    toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_);
@@ -154,9 +250,40 @@ void GaiaAgent::registerTools() {
         skillToolsRegistered_ = true;
     }
     if (memory_) memory_->registerTools(toolRegistry());
+    toolRegistry().registerTool(checkCliSetupTool());
+    {
+        CliSetupHost host = realCliSetupHost();
+        host.request = [this] { return turnRequest(); };
+        toolRegistry().registerTool(installCliTool(std::move(host)));
+    }
+    registerLoopControlTools();
+    if (options_.documentsOff) {
+        for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
+                                 "search_code"}) {
+            toolRegistry().setOffNotice(name, documentsOffNotice());
+        }
+    }
+    if (options_.visionOff) toolRegistry().setOffNotice("analyze_image", visionOffNotice());
+    if (automations_) automations_->registerTools(toolRegistry());
+    toolRegistry().registerTool(searchToolsTool(
+        toolRegistry(),
+        [this] {
+            std::map<std::string, std::string> unloaded;
+            if (skills_) {
+                for (const auto& [name, skill] : skills_->skills()) {
+                    if (!skills_->isLoaded(name)) unloaded[name] = skill.description;
+                }
+            }
+            return unloaded;
+        },
+        [this] {
+            int n = 0;
+            for (const auto& c : turnToolCalls()) n += c.name == "search_tools";
+            return n;
+        }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
-        if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
+        if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
             !args["command"].is_string()) {
             return;
         }
@@ -175,6 +302,18 @@ void GaiaAgent::registerTools() {
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder](const ToolInfo& tool,
                                                                          const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        // Installing software is a person's call: a switch that answers every prompt does not stand in for one.
+        if (options_.unattended && needsPersonToApprove(tool.name)) {
+            const std::string binary = args.value("binary", "");
+            const std::string command = cliInstallCommand(binary, realCliSetupHost().platform);
+            return json{{"status", "error"},
+                        {"error", "Not run: installing '" + binary + "' needs a person's approval, and nobody can be "
+                                  "asked in this run." + (command.empty() ? "" : " To do it yourself, run: " + command)},
+                        {"has_errors", true},
+                        {"executed", false},
+                        {"hint", "Tell the user what is missing and give them that command. Do not reach the same "
+                                 "result another way."}};
+        }
         if (!ws) return std::nullopt;
         // Asks the user about each outside place the call names; "" once it may run.
         const auto openOutside = [this, &ws](const std::function<Workspace::Outside()>& judge) -> std::string {
@@ -197,25 +336,28 @@ void GaiaAgent::registerTools() {
         };
         // Refused here, the user is never asked to approve a location the tool would turn down.
         std::string why;
-        if (tool.name == "bash_execute") {
-            if (args.contains("command") && args["command"].is_string() &&
-                !(readStaysInside && readStaysInside(args["command"].get<std::string>()))) {
-                // A shell left in an attached file's folder opens nothing else there.
-                const std::string beside = ws->attachedFileFolder(shellFolder ? shellFolder() : "");
-                if (!beside.empty()) why = openOutside([&] { return ws->judgePath(beside); });
-                if (why.empty()) {
-                    why = openOutside([&] {
-                        return ws->judgeCommand(args["command"].get<std::string>(), !BashTools::detectShell().empty(),
-                                                shellFolder ? shellFolder() : "");
-                    });
-                }
+        bool redirected = false;  // GAIA pointed the model to a better tool: a skipped step, not a failure
+        if (isShellTool(tool.name)) {
+            if (tool.name == "wait_for_condition" && args.contains("working_directory") &&
+                args["working_directory"].is_string() && !args["working_directory"].get<std::string>().empty()) {
+                why = openOutside([&] { return ws->judgePath(args["working_directory"].get<std::string>()); });
+            }
+            // A wait's probe runs from its working_directory, so that is where its paths are judged from.
+            const bool hasCommand = args.contains("command") && args["command"].is_string();
+            const std::string asRun = !hasCommand                          ? ""
+                                      : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
+                                                                          : args["command"].get<std::string>();
+            if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
+                why = openOutside([&] {
+                    return ws->judgeCommand(asRun, !BashTools::detectShell().empty(), shellFolder ? shellFolder() : "");
+                });
                 // What the command reaches once the shell has expanded and resolved its words.
                 if (why.empty()) {
                     ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
                     returnShellInside(*ws, session);
                     ShellJudgement judged;
                     why = openOutside([&] {
-                        judged = judgeShell(args["command"].get<std::string>());
+                        judged = judgeShell(asRun);
                         if (judged.outsideWord.empty()) return Workspace::Outside{};
                         if (!judged.refusal.empty()) return Workspace::Outside{judged.refusal, ""};
                         return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
@@ -258,6 +400,7 @@ void GaiaAgent::registerTools() {
                     const std::string table = unreadTable(advised, seen, places);
                     std::lock_guard<std::mutex> lock(turnListingMu_);
                     if (!table.empty() && turnTablesPointedAt_.insert(table).second) {
+                        redirected = true;
                         why = "Not run yet. " + table + " is a small table: read it with file_read first. That "
                               "returns its rows that are not data and totals computed from every row, which is "
                               "often all the request needs. Run a script after that only for what it doesn't give.";
@@ -288,6 +431,7 @@ void GaiaAgent::registerTools() {
                         if (name.empty() || !mentionsFilename(advised, name)) continue;
                         std::lock_guard<std::mutex> lock(turnListingMu_);
                         if (turnIndexedDocsPointedAt_.insert(name).second) {
+                            redirected = true;
                             why = "Not run yet. " + name +
                                   " is already indexed: use query_documents to read it and answer directly from its "
                                   "passages. If the user asked to copy, move, rename, convert or edit the file, or "
@@ -336,6 +480,9 @@ void GaiaAgent::registerTools() {
             }
         }
         if (why.empty()) return std::nullopt;
+        if (redirected) {
+            return json{{"status", "denied"}, {"declined_by", "agent"}, {"error", why}, {"executed", false}};
+        }
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
     });
     if (code_) registerCodeTools(ws);
@@ -347,11 +494,11 @@ void GaiaAgent::registerTools() {
         m.chatEndpoint = [this] {
             const AgentConfig c = this->config();
             LemonadeClient normalize(LemonadeClientConfig{c.baseUrl});
-            return MediaEndpoint{normalize.baseUrl(), c.apiKey};
+            return MediaEndpoint{normalize.baseUrl(), resolveApiKey(c)};
         };
         if (!options_.audioBaseUrl.empty()) {
             const std::string url = options_.audioBaseUrl;
-            m.audioEndpoint = [this, url] { return MediaEndpoint{url, this->config().apiKey}; };
+            m.audioEndpoint = [this, url] { return MediaEndpoint{url, resolveApiKey(this->config())}; };
         }
         if (ws) m.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
         MediaTools::registerAll(toolRegistry(), std::move(m));
@@ -362,6 +509,83 @@ void GaiaAgent::registerTools() {
                    : std::function<std::string(const std::string&)>()));
         }
     }
+}
+
+void GaiaAgent::registerLoopControlTools() {
+    ToolInfo info;
+    info.name = "set_loop_state";
+    info.description =
+        "Report to GAIA's background goal loop on the goal it is running now: finished, check back later, "
+        "or pause. Use it only in a background goal run. It does not create, save or schedule a goal, and "
+        "in a chat it is refused; the user adds goals in the Agent UI under Memory > Goals.";
+    info.policy = ToolPolicy::ALLOW;
+    info.parameters = {
+        {"state",
+         ToolParamType::STRING,
+         true,
+         "\"idle\" (nothing more to do right now), \"scheduled\" (wake up in wake_in_seconds seconds), "
+         "or \"paused\" (stop the autonomous loop until the user restarts it).",
+         json{{"type", "string"}, {"enum", json::array({"idle", "scheduled", "paused"})}}},
+        {"reason",
+         ToolParamType::STRING,
+         false,
+         "Human-readable explanation shown in the activity log and goal progress notes."},
+        {"wake_in_seconds",
+         ToolParamType::INTEGER,
+         false,
+         "Seconds until next wakeup when state is \"scheduled\" (clamped to 30..86400)."},
+        {"goal_outcome",
+         ToolParamType::STRING,
+         false,
+         "\"done\" if the goal is achieved, \"failed\" if it cannot be done (explain why in reason), "
+         "or \"\" if unfinished.",
+         json{{"type", "string"}, {"enum", json::array({"", "done", "failed"})}}},
+    };
+    info.callback = [this](const json& args) -> json {
+        if (!goalRunCheck_ || !goalRunCheck_()) {
+            return json{{"status", "error"},
+                        {"error", "No background goal is running, so nothing was set or marked. set_loop_state "
+                                  "only reports on a goal GAIA's background loop is already running; it does not "
+                                  "create one."},
+                        {"executed", false},
+                        {"hint", "Do not say a goal was set, scheduled or completed. The user adds goals in "
+                                 "the Agent UI under Memory > Goals; if you did the work now, say that instead."}};
+        }
+        const std::string state = args.value("state", "");
+        if (state != "idle" && state != "scheduled" && state != "paused") {
+            return json{{"status", "error"},
+                        {"error", "Invalid state '" + state +
+                                      "'. Must be one of: ['idle', 'paused', 'scheduled']"}};
+        }
+        const std::string goalOutcome = args.value("goal_outcome", "");
+        if (goalOutcome != "" && goalOutcome != "done" && goalOutcome != "failed") {
+            return json{{"status", "error"},
+                        {"error", "Invalid goal_outcome '" + goalOutcome +
+                                      "'. Must be one of: ['', 'done', 'failed']"}};
+        }
+        const std::string reason = args.value("reason", "");
+        int64_t wakeInSeconds = 0;
+        if (state == "scheduled") {
+            const int64_t rawWake =
+                args.contains("wake_in_seconds") ? args["wake_in_seconds"].get<int64_t>() : 0;
+            wakeInSeconds = std::clamp<int64_t>(rawWake, 30, 86400);
+        }
+
+        std::string msg = "Loop state set to '" + state + "'.";
+        if (!goalOutcome.empty()) msg += " Goal marked " + goalOutcome + ".";
+        if (!reason.empty()) msg += " Reason: " + reason;
+        if (state == "scheduled") msg += " Next wakeup in " + std::to_string(wakeInSeconds) + "s.";
+
+        return json{
+            {"status", "ok"},
+            {"state", state},
+            {"reason", reason},
+            {"wake_in_seconds", wakeInSeconds},
+            {"goal_outcome", goalOutcome},
+            {"message", msg},
+        };
+    };
+    toolRegistry().registerTool(std::move(info));
 }
 
 std::string GaiaAgent::returnShellInside(const Workspace& ws, ShellSession& session) {
@@ -399,21 +623,64 @@ std::vector<std::string> GaiaAgent::foldersInUse() const {
     return folders;
 }
 
+void GaiaAgent::setRemovedDocuments(std::vector<std::string> paths) {
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    removedDocuments_ = std::move(paths);
+}
+
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
+    if (ask) {
+        ask = [this, ask = std::move(ask)](const std::string& path) {
+            const auto asked = std::chrono::steady_clock::now();
+            const bool granted = ask(path);
+            addApprovalWait(std::chrono::duration<double>(std::chrono::steady_clock::now() - asked).count());
+            return granted;
+        };
+    }
     askPathAccess_ = std::move(ask);
     if (workspace_ && askPathAccess_) {
         workspace_->setRemedy("That location can't be opened from this chat: if the user needs it, tell them so.");
     }
 }
 
+std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::string& baseUrl) {
+    if (!isHostedModel(modelId, baseUrl)) {
+        // GAIA's own routing only: Lemonade could still send a plainly named model upstream.
+        return "Chat inference runs through Lemonade on this machine, model `" + modelId +
+               "`. GAIA is not sending this conversation to any cloud provider.";
+    }
+    std::string provider = "Fireworks AI";
+    if (modelId.rfind("amd.", 0) == 0) provider = "the AMD LLM Gateway";
+    const bool viaLemonade = modelId.rfind("fireworks.", 0) == 0 || modelId.rfind("amd.", 0) == 0;
+    return "Chat inference runs on " + provider + (viaLemonade ? " via Lemonade" : "") +
+           " — a cloud provider — using model `" + modelId +
+           "`. Everything in this conversation is sent there to be answered, including whatever you read out "
+           "of files, documents or memory. Those are stored and searched on this machine.";
+}
+
 std::string GaiaAgent::getSystemPrompt() const {
-    return R"(You are GAIA, an AI agent running locally on the user's PC. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
+    // Step 3 names the document tools only while they exist.
+    const std::string documentStep = options_.documentsOff
+        ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+)"
+        : R"(3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
+)";
+    const AgentConfig cfg = config();
+    const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl);
+    return std::string("You are GAIA, an AI agent ") +
+           (hosted ? "on the user's PC, thinking on a cloud model this session"
+                   : "running locally on the user's PC") +
+           R"(. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
+
+## Where this session is processed
+)" + inferenceLocation(cfg.modelId, cfg.baseUrl) +
+           R"( Your tools (files, shell, documents) run on this machine either way.
+Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
 
 ## How to work
 1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
-3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
-4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum the user states outright, with no file or data behind it (17 times 23), is not data work: answer it yourself, with no tool.
+)" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum the user states outright, with no file or data behind it (17 times 23), is not data work: answer it yourself, with no tool.
 5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
 6. Keep going until the task is finished or you are truly blocked, then answer.
 
@@ -426,6 +693,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 - Do not destroy work: no deleting, overwriting or resetting files, uncommitted changes or git history unless the user asked for exactly that. Change a copy when the user asks you to keep the original.
 - A file guarded by a lock or a notice (a `.lock` beside it, a header saying another program owns it or that edits are discarded): do not edit around it, even when the lock looks stale. Tell the user what holds it, quote its documented release step, and ask before editing.
 - Remove personal data completely when asked to redact; check the result.
+- Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. set_loop_state creates nothing; the user adds goals in the Agent UI under Memory > Goals.
 
 ## Final answer
 Lead with the result. Name the files you created or changed. Cite where facts came from (file and page, sheet or line) when the user asked about documents. State plainly anything you could not do or verify. Keep it concise. A summary the user calls brief or short is two to four sentences on what was decided and what happens next, never a list that walks through each section.)" +
@@ -445,7 +713,17 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
                       "the user it is missing.")
                 : std::string()) +
+           (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
+                ? std::string(
+                      "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
+                      "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
+                      "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
+                      "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
+                      "at, and say. If create_automation notes that Discord is not connected yet, mention that "
+                      "automations deliver through Discord under Settings > Messaging.")
+                : std::string()) +
            systemContext() +
+           turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
 }
@@ -471,7 +749,7 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
         const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir);
         if (!why.empty()) return refuse(why);
     }
-    static const std::set<std::string> reads = {"recall"};
+    static const std::set<std::string> reads = {"recall", "search_past_conversations"};
     static const std::set<std::string> writes = {"remember", "update_memory", "forget"};
     if (memoryOff() && (reads.count(tool.name) || writes.count(tool.name))) {
         return refuse("Memory is off for this chat: nothing is read from or saved to it.");
@@ -480,6 +758,16 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
         return refuse("This chat is private: nothing from it is saved to memory.");
     }
     return std::nullopt;
+}
+
+std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const json& args) const {
+    return automations_ ? automations_->confirmSummaryNamed(tool, args) : AutomationStore::confirmSummary(tool, args);
+}
+
+std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
+    if (tool != "create_automation" || !automations_) return "";
+    if (automations_->delivers()) return "";
+    return kUndeliveredNote;
 }
 
 namespace {
@@ -662,6 +950,124 @@ std::string GaiaAgent::textSizeOf(const fs::path& dir) {
     return "about " + digits + " tokens of text in " + std::to_string(files) + " files";
 }
 
+std::optional<std::pair<std::string, std::string>> GaiaAgent::splitResearchCommand(const std::string& text) {
+    auto trim = [](std::string s) {
+        const size_t first = s.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::string();
+        const size_t last = s.find_last_not_of(" \t\r\n");
+        return s.substr(first, last - first + 1);
+    };
+    size_t pos = 0;
+    size_t notesEnd = 0;
+    while (pos < text.size()) {
+        size_t p = pos;
+        while (p < text.size() && (text[p] == ' ' || text[p] == '\t' || text[p] == '\r' || text[p] == '\n')) ++p;
+        if (p >= text.size() || text[p] != '[') break;
+        const size_t nl = text.find('\n', p);
+        if (nl == std::string::npos) break;
+        size_t r = nl;
+        while (r > p && (text[r - 1] == ' ' || text[r - 1] == '\t' || text[r - 1] == '\r')) --r;
+        if (r == p || text[r - 1] != ']') break;
+        pos = nl + 1;
+        notesEnd = pos;
+    }
+    const std::string notes = trim(text.substr(0, notesEnd));
+    size_t restStart = notesEnd;
+    while (restStart < text.size() && std::isspace(static_cast<unsigned char>(text[restStart]))) ++restStart;
+    const std::string rest = text.substr(restStart);
+    std::string lowerRest = rest;
+    std::transform(lowerRest.begin(), lowerRest.end(), lowerRest.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (const char* cmd : {"/research-report", "/research"}) {
+        const size_t len = std::strlen(cmd);
+        if (lowerRest.rfind(cmd, 0) != 0) continue;
+        if (rest.size() == len || std::isspace(static_cast<unsigned char>(rest[len]))) {
+            return std::make_pair(notes, trim(rest.substr(len)));
+        }
+    }
+    return std::nullopt;
+}
+
+std::string GaiaAgent::researchMessage(const std::string& notes, const std::string& topic) {
+    const std::string body = topic.empty() ? std::string("/research") : topic;
+    return notes.empty() ? body : notes + "\n\n" + body;
+}
+
+void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
+    turnResearchBrief_.clear();
+    Message* target = nullptr;
+    for (auto it = userMessages.rbegin(); it != userMessages.rend(); ++it) {
+        if (it->role == MessageRole::USER) {
+            target = &(*it);
+            break;
+        }
+    }
+    if (!target) return;
+
+    std::string* textField = &target->content;
+    if (target->parts.has_value()) {
+        textField = nullptr;
+        for (auto& part : *target->parts) {
+            if (part.kind == ContentPart::Kind::TEXT) {
+                textField = &part.text;
+                break;
+            }
+        }
+        if (!textField) return;
+    }
+
+    auto split = splitResearchCommand(*textField);
+    if (!split) return;
+    const auto& [notes, topic] = *split;
+    if (!topic.empty()) {
+        std::vector<std::string> missing;
+        for (const char* name : {"web_search", "web_fetch"}) {
+            if (!toolRegistry().hasTool(name) || !toolRegistry().isEnabled(name)) missing.push_back(name);
+        }
+        if (!missing.empty()) {
+            std::string list;
+            for (const auto& m : missing) list += (list.empty() ? "" : ", ") + m;
+            throw std::runtime_error(
+                "Research needs web search and page reading, and this agent has no " + list +
+                " tool. Start a regular GAIA chat to research a topic.");
+        }
+        if (!skills_) {
+            throw std::runtime_error(
+                "Research needs the research-report skill, and skills are off for this run (--no-skills).");
+        }
+        skills_->refresh();
+        if (!skills_->isLoaded("research-report") && !skills_->loadSkill("research-report")) {
+            throw std::runtime_error(
+                "Research needs the research-report skill, and it could not be loaded. "
+                "Install it with `gaia skill install research-report`.");
+        }
+        turnResearchBrief_ =
+            "\n\n## Research mode\n"
+            "Research request: the user's message is the topic. Follow the research-report skill: "
+            "break the topic into the questions it really asks, search the web for each with "
+            "web_search, read the most authoritative sources with web_fetch (use web_search and "
+            "web_fetch wherever skill instructions name search_web or fetch_page), check for "
+            "developments newer than your sources, and write the report in your reply: the answer "
+            "first, a section per question, every factual claim cited inline with a Markdown link "
+            "to a page you fetched in this conversation, a brief note on what you could not "
+            "confirm, and a Sources list at the end.";
+    } else {
+        turnResearchBrief_ =
+            "\n\n## Research mode\n"
+            "The user switched on research mode without naming a topic. Ask them, in one short "
+            "sentence, what they would like researched. Do not search yet.";
+    }
+    *textField = researchMessage(notes, topic);
+    rebuildSystemPrompt();
+}
+
+void GaiaAgent::onTurnEnd() {
+    if (!turnResearchBrief_.empty()) {
+        turnResearchBrief_.clear();
+        rebuildSystemPrompt();
+    }
+}
+
 void GaiaAgent::onTurnStart() {
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
@@ -687,10 +1093,10 @@ void GaiaAgent::onTurnStart() {
     const bool memPrivate = memoryPrivate();
     const auto& withheld = compactWithheldTools();
     std::set<std::string> gated(withheld.begin(), withheld.end());
-    gated.insert({"recall", "remember", "update_memory", "forget"});
+    gated.insert({"recall", "search_past_conversations", "remember", "update_memory", "forget"});
     for (const auto& name : gated) {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
-        if (name == "recall") on = on && !memOff;
+        if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
         if (name == "remember" || name == "update_memory" || name == "forget") on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) toolRegistry().setEnabled(name, on);
@@ -714,9 +1120,34 @@ void GaiaAgent::onTurnStart() {
     std::lock_guard<std::mutex> lock(turnListingMu_);
     turnListing_ = std::move(listing);
     turnTextSize_ = std::move(size);
+    turnStartedAt_ = std::time(nullptr);
     turnHostileNames_ = std::move(hostile);
     turnTablesPointedAt_.clear();
     turnIndexedDocsPointedAt_.clear();
+}
+
+std::tm GaiaAgent::turnLocalTime() const {
+    std::time_t now = 0;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        now = turnStartedAt_;
+    }
+    if (now == 0) now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    return local;
+}
+
+std::string GaiaAgent::turnContext() const {
+    // Worded as the Python harness words it (memory.py), fixed for the turn's steps.
+    const std::tm local = turnLocalTime();
+    char current[64];
+    std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
+    return std::string("Current time: ") + current;
 }
 
 std::string GaiaAgent::systemContext() const {
@@ -747,13 +1178,22 @@ std::string GaiaAgent::systemContext() const {
         out << "- How much there is to read: " << textSize << ". Your context window holds "
             << config().contextSize << " tokens.\n";
     }
-    const std::time_t now = std::time(nullptr);
+    // Only what holds all day: the time of day goes with each turn (turnContext), so this prompt stays cacheable.
+    const std::tm local = turnLocalTime();
     char date[32];
-    std::strftime(date, sizeof date, "%Y-%m-%d (%A)", std::localtime(&now));
+    char zone[64];
+    char offset[16];
+    std::strftime(date, sizeof date, "%Y-%m-%d (%A)", &local);
+    std::strftime(zone, sizeof zone, "%Z", &local);
+    std::strftime(offset, sizeof offset, "%z", &local);
     out << "- Today: " << date << "\n";
+    out << "- Timezone: " << zone << " (UTC" << offset << ")\n";
     if (!options_.fullAccess) {
         out << "- Folders you may use:";
-        if (options_.workspaceRoots.empty()) out << " " << fs::current_path(ec).u8string();
+        if (options_.workspaceRoots.empty()) {
+            // Empty under GAIA_ALLOWED_PATHS means it left no folder, not the working one.
+            out << (envAllowedPaths() ? " none (GAIA_ALLOWED_PATHS leaves no folder)" : " " + fs::current_path(ec).u8string());
+        }
         for (const auto& r : options_.workspaceRoots) out << " " << r;
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -780,6 +1220,25 @@ std::string GaiaAgent::systemContext() const {
             out << ".\n";
         }
     }
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (!removedDocuments_.empty()) {
+            out << "- The user removed these files from this chat:";
+            for (const auto& p : removedDocuments_) out << " " << fs::u8path(p).filename().u8string();
+            out << ". Don't index, search or read them again. If the user asks about one, say it was removed from "
+                   "the chat and that they can attach it again.\n";
+        }
+    }
+    if (options_.documentsOff) {
+        out << "- Document search is off for this run: nothing is indexed. If the user asks to index or search "
+               "their documents, tell them document search is turned off, and that Settings > Features in the "
+               "app or /features in the terminal UI turns it back on.\n";
+    }
+    if (options_.visionOff) {
+        out << "- Image reading is off for this run: you cannot look at images, photos, screenshots or scans. If "
+               "the user asks about one, do not guess at what it shows: tell them image reading is turned off, "
+               "and that Settings > Features in the app or /features in the terminal UI turns it back on.\n";
+    }
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
                "answers through the shell or a script either. Installing a package the task needs is fine.\n";
@@ -789,7 +1248,9 @@ std::string GaiaAgent::systemContext() const {
                "local files to substitute for memory; tell the user memory is off.\n";
     } else if (memoryPrivate()) {
         out << "- This chat is private: you may recall earlier memories, but nothing from this chat is "
-               "saved to memory.\n";
+               "saved to memory. When the user asks you to remember, change or forget something, tell "
+               "them this chat is private, so nothing from it is saved. Do not look for tools, skills or "
+               "files to save it another way.\n";
     }
     if (pythonCommand().empty()) {
         out << "- Python: none found on PATH. Don't plan around it; say so if a task needs it.\n";
@@ -873,6 +1334,46 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         return {{"status", "success"}, {"results", results}};
     };
     toolRegistry().registerTool(std::move(search));
+
+    ToolInfo status;
+    status.name = "get_index_status";
+    status.description =
+        "Return the current status of the code index: whether the codebase is indexed, "
+        "total chunks, files tracked, and retrieval mode.";
+    status.parameters = {};
+    status.policy = ToolPolicy::ALLOW;
+    status.callback = [this](const json& /*a*/) -> json {
+        const auto files = code_->files();
+        size_t totalChunks = 0;
+        for (const auto& [_, count] : files) totalChunks += count;
+        json out = {
+            {"status", "success"},
+            {"indexed", !files.empty()},
+            {"files_tracked", files.size()},
+            {"total_chunks", totalChunks},
+            {"mode", code_->usesEmbeddings() ? "hybrid" : "keyword"},
+        };
+        if (!code_->embeddingModel().empty()) out["embedding_model"] = code_->embeddingModel();
+        return out;
+    };
+    toolRegistry().registerTool(std::move(status));
+
+    ToolInfo clear;
+    clear.name = "clear_code_index";
+    clear.description =
+        "Remove the in-memory code index so the next index_codebase call builds a fresh index.";
+    clear.parameters = {};
+    clear.policy = ToolPolicy::ALLOW;
+    clear.callback = [this](const json& /*a*/) -> json {
+        const size_t clearedFiles = code_->files().size();
+        code_->clear();
+        return {
+            {"status", "success"},
+            {"message", clearedFiles ? "Code index cleared." : "Code index was already empty."},
+            {"files_cleared", clearedFiles},
+        };
+    };
+    toolRegistry().registerTool(std::move(clear));
 }
 
 void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
@@ -899,31 +1400,151 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         }
         const AgentConfig c = this->config();
         const std::string model = options_.visionModel.empty() ? c.modelId : options_.visionModel;
+        {
+            std::lock_guard<std::mutex> lock(visionOffMu_);
+            if (visionStateModel_ != model) {
+                visionStateModel_ = model;
+                visionOffWhy_.clear();
+                visionFailures_ = 0;
+                visionSuccesses_ = 0;
+            }
+            if (!visionOffWhy_.empty()) {
+                return {{"status", "error"},
+                        {"error", visionOffWhy_ + " analyze_image is off for the rest of this run: don't call it "
+                                  "again. Work from the image's file name, its metadata or other files, or say what "
+                                  "you could not see."}};
+            }
+        }
         visionClient_->setBaseUrl(c.baseUrl);
-        visionClient_->setApiKey(c.apiKey);
+        visionClient_->setApiKey(resolveApiKey(c));
         Message m = Message::fromUser(args.value("question", ""), {*img});
+        // A reasoning model thinks before it describes: 2048 tokens were all spent thinking about a
+        // chess board in Terminal-Bench. Room up to the agent's own reply limit, capped so one
+        // look at an image can't take minutes.
+        // The agent's own limit fits only the agent's own model: a separate --vision-model keeps 2048.
+        const int limit = model == c.modelId ? (std::max)(2048, (std::min)(c.replyTokenLimit(), 8192)) : 2048;
         json body = {{"model", model},
-                     {"max_tokens", 2048},
+                     {"max_tokens", limit},
                      {"temperature", 0.1},
                      {"messages", json::array({m.toJson()})}};
         // Same per-model choice as the main request and Python's vision path.
         if (const auto thinking = knownThinking(model)) {
             body["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
         }
-        try {
-            const json resp = json::parse(visionClient_->chatCompletions(body));
-            const json& msg = resp.at("choices").at(0).at("message");
-            const std::string text = msg.value("content", "");
-            if (text.empty()) {
+        // A failure, with the run's tally: two with none that worked, or a model that can't take
+        // images at all, turn the tool off so no more time goes into it.
+        // `modelsFault`: the model gave no description. A server that is down, busy or still loading
+        // the model is not the model's failure and never turns the tool off.
+        const auto failed = [&](const std::string& why, bool cannotSeeImages, bool modelsFault = true) -> json {
+            std::lock_guard<std::mutex> lock(visionOffMu_);
+            if (visionStateModel_ != model) return {{"status", "error"}, {"error", why}};  // the model changed meanwhile
+            const int failures = modelsFault ? ++visionFailures_ : visionFailures_;
+            if (cannotSeeImages || (modelsFault && failures >= 2 && visionSuccesses_ == 0)) {
+                if (visionOffWhy_.empty()) visionOffWhy_ = why;
                 return {{"status", "error"},
-                        {"error", "The model " + model + " returned no description; it may not accept "
-                                  "images. Set --vision-model to a model that does."}};
+                        {"error", why + " analyze_image is now off for the rest of this run: don't call it again. "
+                                  "Work from the image's file name, its metadata or other files, or say what you "
+                                  "could not see."}};
             }
-            return {{"status", "success"}, {"model", model}, {"answer", stripReasoning(text)}};
+            return {{"status", "error"}, {"error", why}};
+        };
+        // Why a call failed, from the server's status (-1: an error body sent with HTTP 200, which
+        // Lemonade does) and its words. One reading for every path, so a 500, a 200 and a 400 that
+        // say the same thing are judged the same.
+        const auto classify = [&](int status, const std::string& raw, const std::string& what) -> json {
+            // The server's own message, when the body is JSON: {"error":{"message":..}}, {"error":".."}
+            // or {"message":..}. Else the text as given.
+            std::string said = raw;
+            try {
+                const json j = json::parse(raw);
+                const json* m = nullptr;
+                if (j.is_object() && j.contains("error")) {
+                    const json& err = j["error"];
+                    m = err.is_object() && err.contains("message") ? &err["message"] : &err;
+                } else if (j.is_object() && j.contains("message")) {
+                    m = &j["message"];
+                }
+                if (m && m->is_string()) said = m->get<std::string>();
+            } catch (const std::exception&) {
+            }
+            std::string lower;
+            for (const char ch : said) lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+            const std::string clipped = lower.substr(0, 2000);
+            // Lemonade answers 500 (or 200 with an error) with this when a reply had no content: most
+            // likely cut off while reasoning.
+            if (clipped.find("type must be string, but is null") != std::string::npos) {
+                return failed("The model " + model + " gave no description: it probably spent its whole " +
+                                  std::to_string(limit) + "-token reply reasoning about the image (the server "
+                                  "reported a reply with no content).",
+                              false);
+            }
+            // Only wording that says the model takes no images: "image input is not supported",
+            // "does not support images", "text-only model", "modality", "image_url is only supported
+            // by certain models", "missing data required for image input", "At most 0 image(s)". Not a
+            // bad or oversized image ("Supported formats are png...", "exceeds the maximum supported
+            // size"), and not an unknown model name ("model Llama-Vision-X is not supported").
+            static const std::regex noImages(
+                R"((?:image|vision|multimodal|multi-modal)[^.]{0,40}\b(?:is|are)\s+(?:not\s+(?:supported|accepted|allowed)|only\s+supported\s+by))"
+                R"(|(?:does\s+not|doesn't|cannot|can't|do\s+not|don't)\s+(?:support|accept|process|handle|take)\s+(?:\w+\s+){0,2}(?:image|vision|multimodal))"
+                R"(|\btext[- ]only\b|\bonly\s+supports?\s+text\b|\bmodalit(?:y|ies)\b|\bnot\s+a\s+(?:vision|multimodal)\b)"
+                R"(|missing\s+data\s+required\s+for\s+image|\bat\s+most\s+0\s+images?\b)",
+                std::regex::icase);
+            static const std::regex notTheModel(
+                R"(\b(?:formats?|size|exceeds?|too\s+large|resolution|dimensions?|pixels?|corrupt(?:ed)?|decode|decoding|invalid\s+image|bad\s+image)\b)"
+                R"(|\bmodel\s+[`'"]?[\w./:@-]+[`'"]?\s+(?:is\s+not\s+supported|not\s+found|does\s+not\s+exist|is\s+unknown|is\s+invalid))"
+                R"(|\b(?:unknown|invalid|unsupported)\s+model\b)",
+                std::regex::icase);
+            if (std::regex_search(clipped, noImages) && !std::regex_search(clipped, notTheModel)) {
+                return failed("The model " + model + " can't read images: the server said " + said.substr(0, 200) + ".",
+                              true);
+            }
+            if (status == 501) {
+                return failed("The server can't run image input for " + model + " (HTTP 501: " + said.substr(0, 200) +
+                                  ").",
+                              true);
+            }
+            // A reply that never came within the read timeout is the model's: one that thinks that long
+            // about every image would take that long each time.
+            const bool timedOut = status == 0 && (what.find("read timeout") != std::string::npos ||
+                                                  what.find("no data for") != std::string::npos);
+            // A 5xx, 429, no connection, or a server still loading or busy is the server's state, not
+            // the model's, and never turns the tool off.
+            static const std::regex busy(R"(\b(?:loading|busy|overloaded|unavailable|try\s+again|rate\s+limit)\w*)",
+                                         std::regex::icase);
+            const bool serversState = !timedOut && (status == 0 || status == 429 || status >= 500 ||
+                                                    std::regex_search(clipped, busy));
+            const std::string advice = serversState ? " The server may be busy: try again later, or describe what you "
+                                                      "need from the image another way."
+                                                    : " Describe what you need from the image another way.";
+            std::string shown = what.substr(0, 300);
+            while (!shown.empty() && (shown.back() == '.' || shown.back() == ' ')) shown.pop_back();
+            return failed("Image analysis with " + model + " failed: " + shown + "." + advice, false, !serversState);
+        };
+        try {
+            const json resp = json::parse(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
+            const json& choice = resp.at("choices").at(0);
+            const json& msg = choice.at("message");
+            const std::string text = msg.contains("content") && msg["content"].is_string()
+                                         ? stripReasoning(msg["content"].get<std::string>())
+                                         : std::string();
+            if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+                const bool cutOff = choice.contains("finish_reason") && choice["finish_reason"].is_string() &&
+                                    choice["finish_reason"].get<std::string>() == "length";
+                return failed(cutOff ? "The model " + model + " spent its whole " + std::to_string(limit) +
+                                           "-token reply reasoning about the image and gave no description."
+                                     : "The model " + model + " returned no description; it may not accept images.",
+                              false);
+            }
+            {
+                std::lock_guard<std::mutex> lock(visionOffMu_);
+                if (visionStateModel_ == model) ++visionSuccesses_;
+            }
+            return {{"status", "success"}, {"model", model}, {"answer", text}};
+        } catch (const HttpError& e) {
+            return classify(e.status(), e.body(), e.what());
         } catch (const std::exception& e) {
-            return {{"status", "error"},
-                    {"error", "Image analysis with " + model + " failed: " + e.what() +
-                              ". If the model doesn't accept images, set --vision-model."}};
+            // An error body with HTTP 200 (Lemonade) arrives here, as the client's description of it.
+            return classify(-1, e.what(), e.what());
         }
     };
     toolRegistry().registerTool(std::move(info));
@@ -1643,7 +2264,7 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
     if (asksForNoAction(request)) return std::nullopt;
     static const std::set<std::string> lookupTools = {
         "file_search", "file_read", "bash_execute", "list_skills", "query_documents",
-        "index_document", "read_mcp_resource", "list_mcp_resources", "web_fetch", "recall",
+        "index_document", "read_mcp_resource", "list_mcp_resources", "web_fetch", "web_search", "recall",
     };
     if (std::any_of(calls.begin(), calls.end(),
                     [](const CallSeen& c) { return lookupTools.count(c.name) > 0; })) {

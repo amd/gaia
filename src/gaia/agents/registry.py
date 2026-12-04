@@ -38,7 +38,6 @@ logger = get_logger(__name__)
 # format (docs/spec/agent-hub-restructure.mdx) declares agents under
 # ``gaia.agent`` (singular); the original group was ``gaia.agents`` (plural).
 # Both are scanned so packages using either form are discovered.
-AGENT_ENTRY_POINT_GROUP = "gaia.agents"
 AGENT_ENTRY_POINT_GROUPS = ("gaia.agents", "gaia.agent")
 
 # KNOWN_TOOLS maps tool name -> (module_path, class_name) for lazy import.
@@ -75,6 +74,7 @@ KNOWN_TOOLS: Dict[str, tuple] = {
         "AudioGenerationToolsMixin",
     ),
     "wait": ("gaia.agents.tools.wait_tools", "WaitToolsMixin"),
+    "app_help": ("gaia.agents.tools.app_help_tools", "AppHelpToolsMixin"),
     "user_input": ("gaia.agents.tools.user_input_tools", "UserInputToolsMixin"),
     "dictation": ("gaia.agents.tools.dictation_tools", "DictationToolsMixin"),
     "reasoning_effort": (

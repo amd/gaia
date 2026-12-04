@@ -1615,12 +1615,27 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertFalse(status.agent_missing)
         self.assertNotIn(self.AGENT_MISSING, status.reasons)
 
-    def _write_agent(self, directory, mode=0o755):
+    def _write_agent(self, directory, mode=0o755, record=True):
+        """A packaged gaia-agent and, as every package now ships, its install record."""
+        import hashlib
+        import json
+
         name = "gaia-agent.exe" if sys.platform == "win32" else "gaia-agent"
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / name
         path.write_bytes(b"\x7fELF")
         path.chmod(mode)
+        if record:
+            (directory / "gaia-agent.install.json").write_text(
+                json.dumps(
+                    {
+                        "id": "gaia",
+                        "version": "0.3.9",
+                        "sha256": hashlib.sha256(b"\x7fELF").hexdigest(),
+                    }
+                ),
+                encoding="utf-8",
+            )
         return path
 
     def _frozen_at(self, directory):
@@ -1649,6 +1664,34 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertTrue(status.ready, status.reasons)
         self.assertFalse(status.agent_missing)
         self.assertEqual(self.hub_fetches, [])
+
+    def test_agent_beside_the_frozen_gaia_without_a_record_is_not_ready(self):
+        """#7849: the daemon refuses a packaged agent with no install record."""
+        import tempfile
+
+        self._remove_flagship()
+        install = tempfile.TemporaryDirectory()
+        self.addCleanup(install.cleanup)
+        self._write_agent(Path(install.name), record=False)
+        self._frozen_at(Path(install.name))
+
+        status, _ = self._check_with_models()
+
+        self.assertEqual(status.reasons, [self.AGENT_MISSING])
+        self.assertTrue(status.agent_missing)
+
+    def test_agent_on_path_without_a_record_is_not_ready(self):
+        import tempfile
+
+        self._remove_flagship()
+        self._write_agent(self.path_dir, record=False)
+        core = tempfile.TemporaryDirectory()
+        self.addCleanup(core.cleanup)
+        self._frozen_at(Path(core.name))
+
+        status, _ = self._check_with_models()
+
+        self.assertEqual(status.reasons, [self.AGENT_MISSING])
 
     def test_agent_on_path_is_ready(self):
         """The .deb, .rpm and .pkg put gaia-agent in /usr/bin or /usr/local/bin
@@ -2336,6 +2379,72 @@ class TestDiagnoseLaunchpadOutage(unittest.TestCase):
         )
         self.assertIsNone(diagnose_launchpad_outage(unrelated))
         self.assertIsNone(diagnose_launchpad_outage("Reading package lists... Done\n"))
+
+    # Trimmed from CI run 47173978950: apt-get install hit a 503 on a .deb.
+    APT_INSTALL_DEB_503 = (
+        "Err:5 https://ppa.launchpadcontent.net/lemonade-team/stable/ubuntu "
+        "noble/main amd64 libcpp-httplib0.26 amd64 0.26.0+ds-2ubuntu3~noble2\n"
+        "  Service Unavailable [IP: 185.125.189.188 443]\n"
+        "E: Failed to fetch https://ppa.launchpadcontent.net/lemonade-team/stable/"
+        "ubuntu/pool/main/c/cpp-httplib/"
+        "libcpp-httplib0.26_0.26.0%2bds-2ubuntu3%7enoble2_amd64.deb  "
+        "503  Service Unavailable [IP: 185.125.189.188 443]\n"
+        "E: Unable to fetch some archives, maybe run apt-get update or try with "
+        "--fix-missing?\n"
+    )
+
+    def test_package_download_outage_names_the_package_not_the_index(self):
+        from gaia.installer.lemonade_installer import diagnose_launchpad_outage
+
+        message = diagnose_launchpad_outage(self.APT_INSTALL_DEB_503)
+        self.assertIn("could not download a", message)
+        self.assertIn("503", message)
+        self.assertNotIn("package index", message)
+        self.assertIn("package index", diagnose_launchpad_outage(self.APT_UPDATE_503))
+
+
+class TestIsLaunchpadServerError(unittest.TestCase):
+    """is_launchpad_server_error picks out the PPA failures worth retrying."""
+
+    def test_5xx_on_index_or_package_is_retryable(self):
+        from gaia.installer.lemonade_installer import is_launchpad_server_error
+
+        self.assertTrue(
+            is_launchpad_server_error(TestDiagnoseLaunchpadOutage.APT_UPDATE_503)
+        )
+        self.assertTrue(
+            is_launchpad_server_error(TestDiagnoseLaunchpadOutage.APT_INSTALL_DEB_503)
+        )
+        self.assertTrue(
+            is_launchpad_server_error(
+                "E: Failed to fetch https://ppa.launchpadcontent.net/lemonade-team/"
+                "stable/ubuntu/pool/main/l/lemonade/x.deb  502  Bad Gateway\n"
+            )
+        )
+
+    def test_non_5xx_failures_are_not_retried(self):
+        from gaia.installer.lemonade_installer import is_launchpad_server_error
+
+        not_retryable = [
+            # 404: the pinned build is gone, asking again won't bring it back.
+            "E: Failed to fetch https://ppa.launchpadcontent.net/lemonade-team/"
+            "stable/ubuntu/pool/main/l/lemonade/x.deb  404  Not Found\n",
+            # 5xx from some other PPA is not ours to wait on.
+            "W: Failed to fetch https://ppa.launchpadcontent.net/deadsnakes/ppa/"
+            "ubuntu/dists/noble/InRelease  503  Service Unavailable\n",
+            # Local network failure, no HTTP status.
+            "W: Failed to fetch https://ppa.launchpadcontent.net/lemonade-team/"
+            "stable/ubuntu/dists/noble/InRelease  Temporary failure resolving "
+            "'ppa.launchpadcontent.net'\n",
+            # A 5xx-looking size in an unrelated line.
+            "Get:7 https://ppa.launchpadcontent.net/lemonade-team/stable/ubuntu "
+            "noble InRelease [503 B]\n",
+            TestDiagnoseLaunchpadOutage.ADD_APT_GPG_500,
+            "",
+        ]
+        for output in not_retryable:
+            with self.subTest(output=output[:60]):
+                self.assertFalse(is_launchpad_server_error(output))
 
 
 class TestWaitForMsiMutex(unittest.TestCase):

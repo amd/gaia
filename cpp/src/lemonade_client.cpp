@@ -285,6 +285,13 @@ int LemonadeClient::slotsInFlags(const std::vector<std::string>& flags) {
     return 0;
 }
 
+json LemonadeClient::serverProps() {
+    if (baseUrl_.size() >= 7 && baseUrl_.substr(baseUrl_.size() - 7) == "/api/v1") return json();
+    std::string root = baseUrl_;
+    if (root.size() >= 3 && root.substr(root.size() - 3) == "/v1") root.resize(root.size() - 3);
+    return json::parse(http_.get(root + "/props", {}, 10, 10).body);
+}
+
 ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
     ModelCapacity cap;
     const bool lemonade = baseUrl_.size() >= 7 && baseUrl_.substr(baseUrl_.size() - 7) == "/api/v1";
@@ -295,13 +302,13 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
             if (root.size() >= 3 && root.substr(root.size() - 3) == "/v1") root.resize(root.size() - 3);
             const json props = json::parse(http_.get(root + "/props", {}, 10, 10).body);
             cap.slots = props.value("total_slots", 0);
-            if (cap.slots <= 0) cap.unknown = root + "/props names no total_slots";
+            if (cap.slots <= 0) cap.unknown = redactUrlCredentials(root) + "/props names no total_slots";
             return cap;
         }
         const json health = json::parse(httpGet("/health", 10));
         const json* entry = loadedModel(health, modelId);
         if (!entry) {
-            cap.unknown = modelId + " is not among the models " + baseUrl_ + "/health reports loaded";
+            cap.unknown = modelId + " is not among the models " + displayUrl() + "/health reports loaded";
             return cap;
         }
         cap.recipe = entry->value("recipe", "");
@@ -330,7 +337,7 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
 
 LemonadeStatus LemonadeClient::getStatus() {
     LemonadeStatus status;
-    status.url = baseUrl_;
+    status.url = displayUrl();
 
     try {
         LemonadeHealth health = healthCheck();
@@ -451,7 +458,7 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
         const json resp = json::parse(raw);
         if (!resp.contains("data") || !resp["data"].is_array() ||
             resp["data"].size() != end - start) {
-            throw std::runtime_error("Embeddings from " + baseUrl_ + " with model " + model +
+            throw std::runtime_error("Embeddings from " + displayUrl() + " with model " + model +
                                      " returned " +
                                      (resp.contains("data") ? std::to_string(resp["data"].size())
                                                             : std::string("no")) +
@@ -468,7 +475,7 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
             const bool inRange = idx >= 0 && static_cast<size_t>(idx) < batch.size();
             if (!inRange || filled[static_cast<size_t>(idx)]) {
                 throw std::runtime_error(
-                    "Embeddings from " + baseUrl_ + " with model " + model + " returned index " +
+                    "Embeddings from " + displayUrl() + " with model " + model + " returned index " +
                     std::to_string(idx) + (inRange ? " twice" : ", outside the batch") + " for " +
                     std::to_string(batch.size()) + " inputs, so the vectors cannot be matched to their "
                     "inputs. Check that the server follows the OpenAI embeddings format.");
@@ -524,8 +531,8 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
     for (int attempt = 1; attempt < 3 && !h.error.empty(); ++attempt) h = healthCheck();
     // A load request waits minutes for a model; a server that cannot answer /health gets none.
     if (!h.error.empty()) {
-        throw std::runtime_error("Could not load model " + effectiveModel + ": the model server at " + baseUrl_ +
-                                 " did not answer its health check: " + h.error);
+        throw std::runtime_error("Could not load model " + effectiveModel + ": the model server at " +
+                                 displayUrl() + " did not answer its health check: " + h.error);
     }
 
     if (const json* entry = h.running ? loadedModel(h.raw, effectiveModel) : nullptr) {
@@ -613,6 +620,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
 
     SseParser parser(onToken);
     if (reasoningCallback_) parser.setReasoningCallback(reasoningCallback_);
+    if (toolCallCallback_) parser.setToolCallCallback(toolCallCallback_);
     std::string rawBytes;
 
     httpPostStreaming(
@@ -637,7 +645,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     if (parser.malformedEventCount() > 0) {
         throw std::runtime_error(
             std::to_string(parser.malformedEventCount()) +
-            " streamed event(s) from " + baseUrl_ +
+            " streamed event(s) from " + displayUrl() +
             "/chat/completions were not valid chat-completion JSON, so part of the "
             "response was lost. First bad event: " + parser.firstMalformedEvent() +
             "\n  Check that the server speaks the OpenAI streaming format, or "

@@ -15,6 +15,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -51,7 +52,21 @@ struct StdioOptions {
     // Leave the process the moment the host is known to be gone, without
     // waiting for a model call or a tool that cannot be interrupted.
     bool exitWhenHostGone = false;
+    // The terminal UI answers within its own 10 minutes; this only fires when nobody can.
+    std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
 };
+
+/// How visible() writes a field. Prose keeps its line breaks; Line codes them.
+/// Name (a path, URL, id, program or "always allow" label) codes every character
+/// kept in prose and every variation selector too, CR included, as Python's
+/// visible_strict does; Command does the same to a command's words but keeps
+/// its tabs and line breaks.
+enum class Shown { Prose, Line, Name, Command };
+
+/// Characters that hide or reorder text written as [U+XXXX], as the Python agent's
+/// approval cards show them, so the card reads as the call. Bytes that aren't
+/// UTF-8 pass through unchanged. Both transports' approval prompts go through it.
+std::string visible(const std::string& raw, Shown how = Shown::Prose);
 
 /// "fireworks" or "amd" for a cloud model Lemonade routes to, "" for a local one.
 std::string cloudProviderOf(const std::string& modelId);

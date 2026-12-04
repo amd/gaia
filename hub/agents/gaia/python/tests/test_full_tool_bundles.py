@@ -128,6 +128,7 @@ def test_core_is_the_list_every_session_starts_on():
     """A change here moves the first-turn cost of every session."""
     assert FULL_CORE_TOOLS == {
         "analyze_data_file",
+        "app_help",
         "browse_directory",
         "edit_file",
         "fetch_page",

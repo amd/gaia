@@ -24,7 +24,12 @@ from pathlib import Path
 from typing import Any, ClassVar, Dict, Iterator, List, Optional
 
 from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, call_risk
-from gaia.agents.base.console import Denial, OutputHandler, timeout_denial_message
+from gaia.agents.base.console import (
+    Denial,
+    OutputHandler,
+    timeout_denial_message,
+    unattended_denial_message,
+)
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
 from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
@@ -36,6 +41,11 @@ from gaia.agents.base.tools import (
 )
 from gaia.agents.base.turn_metrics import turn_log_path
 from gaia.agents.base.verification import EXECUTED_KEY, split_verification_scope
+from gaia.agents.tools.app_help import (
+    APP_HELP_CARD_KIND,
+    APP_HELP_TOOL,
+    app_card_in,
+)
 from gaia.agents.tools.connect_card import (
     CONNECT_CARD_KIND,
     CONNECT_CARD_SUMMARY,
@@ -1241,6 +1251,17 @@ class SSEOutputHandler(OutputHandler):
             event["result_data"] = connect
             event["render"] = CONNECT_CARD_KIND
             event["data"] = connect
+        # Only GAIA's own help tool may put app controls in the chat.
+        elif self._last_tool_name == APP_HELP_TOOL and (app_card := app_card_in(data)):
+            app_card = {
+                **app_card,
+                "success": success,
+                "status": "ok" if success else "error",
+                "display_message": event.get("summary") or "",
+            }
+            event["result_data"] = app_card
+            event["render"] = APP_HELP_CARD_KIND
+            event["data"] = app_card
         # The render-map card (if any) is authoritative for a registered tool —
         # set last so it always wins over the generic result_data shapes above.
         elif render_card is not None:
@@ -1360,8 +1381,14 @@ class SSEOutputHandler(OutputHandler):
             }
         )
 
-    def report_draft(self, tool: str, text: str):
-        self._emit({"type": "draft", "tool": tool, "text": text})
+    def report_draft(self, tool: str, text: str, target: str = ""):
+        event = {"type": "draft", "tool": tool, "text": text}
+        if target:
+            event["target"] = target
+        self._emit(event)
+
+    def report_speed(self, tokens: int, ms: int):
+        self._emit({"type": "speed", "tokens": tokens, "ms": ms})
 
     # === Structured-render map (#2109) ===
 
@@ -2392,6 +2419,19 @@ class SSEOutputHandler(OutputHandler):
             )
             return True
 
+        # gaia -p: deny and let the agent go on, as the in-process console does.
+        if self.nobody_answers and self.approval_surface == "cli":
+            reason = unattended_denial_message(tool_name, "cli")
+            self._emit(
+                {
+                    "type": "tool_confirm_denied",
+                    "tool": tool_name,
+                    "reason": "unattended",
+                    "message": reason,
+                }
+            )
+            return self.deny_tool_execution(tool_name, reason, unattended=True)
+
         # Background mode: immediately deny — no semaphore hold, no waiting.
         if self.background_mode:
             unattended_message = (
@@ -2478,6 +2518,14 @@ class SSEOutputHandler(OutputHandler):
             return False
 
         if not answered:
+            self._emit(
+                {
+                    "type": "permission_resolved",
+                    "confirm_id": confirm_id,
+                    "approved": False,
+                    "timed_out": True,
+                }
+            )
             self._emit(
                 {
                     "type": "status",
@@ -2676,9 +2724,19 @@ class SSEOutputHandler(OutputHandler):
                 return False
             if always and self._confirm_tool:
                 self.grant_call_for_session(self._confirm_tool, self._confirm_args)
-            self._confirm_result = (approved or always) and not timed_out
+            resolved_id = self._confirm_id
+            approved_result = (approved or always) and not timed_out
+            self._confirm_result = approved_result
             self._confirm_timed_out = timed_out
             self._confirm_event.set()
+        if resolved_id is not None:
+            self._emit(
+                {
+                    "type": "permission_resolved",
+                    "confirm_id": resolved_id,
+                    "approved": approved_result,
+                }
+            )
         return True
 
     def close_active_relay_response(self) -> None:
@@ -2990,6 +3048,13 @@ class SSEOutputHandler(OutputHandler):
         else:
             decision = "allow" if approved else "deny"
         proxy.tool_decision(run_id, decision, confirm_id)
+        self._emit(
+            {
+                "type": "permission_resolved",
+                "confirm_id": confirm_id,
+                "approved": bool(approved or always) and not timed_out,
+            }
+        )
         return True
 
     def signal_done(self):
@@ -3037,12 +3102,12 @@ def _format_tool_args(  # pylint: disable=unused-argument
         elif isinstance(value, (list, tuple)):
             parts.append(f"{key}: {', '.join(str(v) for v in value)}")
         elif isinstance(value, str) and len(value) > 150:
-            parts.append(f"{key}: {value[:150]}...")
+            parts.append(f"{key}: {value[:150]}...".replace("\n", "\n  "))
         else:
-            parts.append(f"{key}: {value}")
+            parts.append(f"{key}: {value}".replace("\n", "\n  "))
 
     # A value that itself holds ", " would be split into fake rows by the UI.
-    one_line = len(parts) <= 2 and not any(", " in p for p in parts)
+    one_line = len(parts) <= 2 and not any(", " in p or "\n" in p for p in parts)
     return ", ".join(parts) if one_line else "\n".join(parts)
 
 
@@ -3174,6 +3239,15 @@ def _truncate_summary(text: str, limit: int = 200) -> str:
     return f"{cut}…"
 
 
+def _seen_text_summary(data: Dict[str, Any]) -> Optional[str]:
+    """What an image tool read: ``answer`` (gaiacpp) or ``description`` (gaiapy)."""
+    for key in ("answer", "description"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return _truncate_summary(" ".join(value.split()), _SUMMARY_CHAR_CAP)
+    return None
+
+
 def _summarize_tool_result(data: Dict[str, Any]) -> str:
     """Create a detailed human-readable summary of a tool result."""
     if not isinstance(data, dict):
@@ -3283,7 +3357,7 @@ def _summarize_tool_result(data: Dict[str, Any]) -> str:
             return f"{status}: {_truncate_summary(str(msg))}"
         # A bare "success" tells the user nothing. Report what came back
         # instead, when the payload carries a countable collection (#2804).
-        return _count_summary(data) or str(status)
+        return _count_summary(data) or _seen_text_summary(data) or str(status)
 
     # Generic fallback - show more useful info
     keys = list(data.keys())[:6]
@@ -3358,10 +3432,14 @@ def _fix_double_escaped(text: str) -> str:
     return text
 
 
+_CODE_FENCE_RE = re.compile(r"^[ \t]*`{3,}", re.MULTILINE)
+
+
 def clean_reply_text(text: str) -> str:
     """Strip the LLM output artifacts a reply must not be stored with."""
     if not text:
         return text
+    original = text
     text = _strip_native_envelope(text)
     text = _TOOL_CALL_JSON_SUB_RE.sub("", text)
     # _clean_answer_json MUST run before _THOUGHT_JSON_SUB_RE, or a leaked
@@ -3374,6 +3452,7 @@ def clean_reply_text(text: str) -> str:
     text = _fix_double_escaped(text)
     # 3+ closing braces at the end are a leaked nested tool result.
     text = re.sub(r"\}{3,}\s*$", "", text).strip()
-    # A code fence left after JSON extraction, e.g. "}\n```".
-    text = re.sub(r"[\n\s]*`{3,}\s*$", "", text).strip()
+    # A fence left by a removed JSON envelope, e.g. "}\n```"; a balanced one is the reply's own.
+    if text != original.strip() and len(_CODE_FENCE_RE.findall(text)) % 2:
+        text = re.sub(r"[\n\s]*`{3,}\s*$", "", text).strip()
     return text

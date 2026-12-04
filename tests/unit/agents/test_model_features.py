@@ -175,3 +175,41 @@ def test_a_withheld_feature_that_does_not_exist_fails_loudly(monkeypatch):
     )
     with pytest.raises(ValueError, match="unknown features \\['side_chats'\\]"):
         features_for_model(TINY_DEFAULT_MODEL_NAME)
+
+
+def test_a_saved_tier_is_used_when_the_environment_names_none(monkeypatch, tmp_path):
+    from gaia.agents.base import model_features
+    from gaia.config import GaiaConfig
+
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.delenv(model_features.TIER_ENV, raising=False)
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    assert model_features.tier_override() == ("", False)
+    GaiaConfig.save_key(model_features.TIER_CONFIG_KEY, "full")
+    # A saved tier is a developer-mode setting: off, it changes nothing.
+    assert model_features.tier_override() == ("", False)
+    GaiaConfig.save_key("developer_mode", True)
+    assert model_features.tier_override() == ("full", False)
+    assert (
+        model_features.features_for_model("Gemma-4-E4B-it-GGUF") is model_features.FULL
+    )
+    monkeypatch.setenv(model_features.TIER_ENV, "compact")
+    assert model_features.tier_override() == ("compact", True)
+
+
+def test_a_saved_tier_gaia_does_not_have_is_named_not_ignored(monkeypatch, tmp_path):
+    import pytest
+
+    from gaia.agents.base import model_features
+    from gaia.config import GaiaConfig
+
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.delenv(model_features.TIER_ENV, raising=False)
+    with pytest.raises(Exception, match="feature_tier must be one of"):
+        GaiaConfig.save_key(model_features.TIER_CONFIG_KEY, "huge")
+    (tmp_path / "config.json").write_text(
+        '{"feature_tier": "huge", "developer_mode": true}'
+    )
+    monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
+    with pytest.raises(ValueError, match="feature_tier in ~/.gaia/config.json"):
+        model_features.features_for_model("Gemma-4-E4B-it-GGUF")

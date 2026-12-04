@@ -972,8 +972,19 @@ def _enable_backend_fault_log(log):
     )
 
 
+_WORKING_DIR_HELP = (
+    "Folder a new Agent UI chat works in (sets GAIA_WORKING_DIR; default: the "
+    "folder GAIA is started in). Each chat can still pick its own."
+)
+
+
 def _launch_agent_ui(
-    port=AGENT_UI_PORT, base_url=None, log=None, debug=False, webui_dist=None
+    port=AGENT_UI_PORT,
+    base_url=None,
+    log=None,
+    debug=False,
+    webui_dist=None,
+    working_dir=None,
 ):
     """Launch the Agent UI server (FastAPI + uvicorn).
 
@@ -994,6 +1005,8 @@ def _launch_agent_ui(
             start_model_server_owner,
         )
 
+        if working_dir:
+            os.environ["GAIA_WORKING_DIR"] = working_dir
         # Forward --base-url to the UI server via environment variable
         if base_url:
             os.environ["LEMONADE_BASE_URL"] = base_url
@@ -1261,6 +1274,7 @@ def build_parser():
         default=None,
         help="Path to pre-built Agent UI frontend dist directory (used with --ui)",
     )
+    parser.add_argument("--working-dir", default=None, help=_WORKING_DIR_HELP)
     parser.add_argument(
         "--cli",
         action="store_true",
@@ -1623,6 +1637,7 @@ def build_parser():
         default=None,
         help="Path to pre-built Agent UI frontend dist directory (used with --ui)",
     )
+    chat_parser.add_argument("--working-dir", default=None, help=_WORKING_DIR_HELP)
     talk_parser = subparsers.add_parser(
         "talk",
         help="Start voice conversation with Gaia",
@@ -2369,8 +2384,11 @@ Examples:
   # Save this run as the new baseline
   gaia eval agent --save-baseline
 
-  # Compare current run against saved baseline (auto-detects eval/results/baseline.json)
+  # Compare a run against the baseline you saved (eval/results/baseline.json, local only)
   gaia eval agent --compare eval/results/eval-20261021-141300/scorecard.json
+
+  # Compare a run against the flagship's committed baseline for its category
+  gaia eval agent --compare tests/fixtures/eval_baselines/gaia-flagship/scorecard_rag_quality.json eval/results/eval-20261021-141300/scorecard.json
 
   # Convert a real Agent UI conversation into a scenario YAML
   gaia eval agent --capture-session 29c211c7-31b5-4084-bb3f-1825c0210942
@@ -2489,7 +2507,7 @@ Examples:
         nargs="+",
         metavar="PATH",
         help="Compare two scorecard.json files (BASELINE CURRENT) or compare a run against "
-        "saved baseline (CURRENT only). Exits 0 with no regression, 2 on a regression, "
+        "the baseline you saved with --save-baseline (CURRENT only). Exits 0 with no regression, 2 on a regression, "
         "and 3 when the two were measured with a different agent model or eval model "
         "(read from the baseline directory's meta.json when it has one)",
     )
@@ -2568,14 +2586,6 @@ Examples:
         default=None,
         help="Output format for results (default: json+markdown as today). "
         "'junit' writes a JUnit XML file for CI integration.",
-    )
-    agent_eval_parser.add_argument(
-        "--device",
-        choices=["cpu", "gpu", "npu"],
-        default=None,
-        help="Inference device for eval scenarios: cpu, gpu (default), or npu. "
-        "Selects the model and backend from the agent's device_configs. "
-        "Results are tagged with the device for cross-device comparison.",
     )
 
     # Replay real Claude Code sessions against the live agent: gaia eval sessions
@@ -2949,9 +2959,11 @@ afterwards (or `swebench <run_dir>` does, later).
     )
     tasks_run_parser.add_argument(
         "--harness",
-        choices=["gaia", "claude-code"],
+        choices=["gaia", "claude-code", "gaiacpp"],
         default="gaia",
-        help="Agent harness: the flagship GaiaAgent (default) or Claude Code (`claude -p`)",
+        help="Agent harness: the flagship GaiaAgent (default), Claude Code "
+        "(`claude -p`), or gaiacpp, the native agent (the binary on PATH, or the "
+        "one $GAIA_BENCH_GAIACPP names)",
     )
     tasks_run_parser.add_argument(
         "--repeats",
@@ -2983,6 +2995,12 @@ afterwards (or `swebench <run_dir>` does, later).
         default=None,
         help="TheRock git URL (default: $GAIA_BENCH_THEROCK_URL or "
         "https://github.com/ROCm/TheRock)",
+    )
+    tasks_run_parser.add_argument(
+        "--gaia-url",
+        default=None,
+        help="GAIA git URL the gaia-fixes suite fetches commits from (default: "
+        "$GAIA_BENCH_GAIA_URL or https://github.com/amd/gaia)",
     )
     tasks_run_parser.add_argument(
         "--fence",
@@ -3026,6 +3044,15 @@ afterwards (or `swebench <run_dir>` does, later).
     tasks_judge_parser.add_argument(
         "run_dir",
         help="Directory `run` wrote (with --repeats: its r1, r2, ... are judged)",
+    )
+    tasks_judge_parser.add_argument(
+        "--blind-with",
+        action="append",
+        default=[],
+        metavar="RUN_DIR",
+        help="Judge this run together with another one, blind: the attempts of "
+        "every run are shuffled under random ids, and the judge is never told "
+        "which agent or model wrote which (repeat for more runs)",
     )
     for judging in (tasks_run_parser, tasks_judge_parser):
         judging.add_argument(
@@ -3608,6 +3635,33 @@ afterwards (or `swebench <run_dir>` does, later).
 
     # Memory status command
     _ = memory_subparsers.add_parser("status", help="Show memory statistics")
+
+    # Memory forget command
+    memory_forget_parser = memory_subparsers.add_parser(
+        "forget",
+        help="Permanently erase learned skill deltas and procedures",
+    )
+    memory_forget_parser.add_argument(
+        "--learned",
+        action="store_true",
+        help="Hard-delete learned records, embeddings, and FAISS vector entries",
+    )
+    memory_forget_parser.add_argument(
+        "--agent",
+        default=None,
+        help="Limit erasure to learned skill deltas for this agent scope",
+    )
+    memory_forget_parser.add_argument(
+        "--skill",
+        default=None,
+        help="Limit erasure to learned records for this skill or procedure name",
+    )
+    memory_forget_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Skip confirmation prompt for unscoped erasure",
+    )
 
     # Memory bootstrap command
     memory_bootstrap_parser = memory_subparsers.add_parser(
@@ -4471,6 +4525,7 @@ def _handle_eval_tasks(args):
                 work_root=args.work_root,
                 gateway_url=args.gateway_url,
                 therock_url=args.therock_url,
+                gaia_url=args.gaia_url,
                 fence=args.fence,
                 full_access=args.full_access,
                 research_command=args.research_command,
@@ -4582,6 +4637,29 @@ def _handle_eval_tasks(args):
         return
 
     run_dir = Path(args.run_dir)
+    if args.tasks_action == "judge" and getattr(args, "blind_with", None):
+        dirs = [
+            each
+            for given in (run_dir, *args.blind_with)
+            for each in ft.run_dirs(Path(given))
+        ]
+        print(f"[JUDGE] {judge_model}, blind across {len(dirs)} runs")
+        cards = ft.judge_runs_blind(
+            dirs, judge_model, dict(os.environ), args.judge_attempts
+        )
+        for each, card in zip(dirs, cards):
+            print(f"\n{each}")
+            print(ft.render_report(card, None))
+            failed = [
+                t["id"] for t in card["tasks"] if "error" in (t.get("judge") or {})
+            ]
+            if failed:
+                prefix = "::warning::" if in_actions else "⚠️  "
+                print(
+                    f"{prefix}No usable grade for {', '.join(failed)}. Until a "
+                    "re-run grades them, they fail the quality and misreport checks."
+                )
+        return
     if args.tasks_action == "judge":
         for each in ft.run_dirs(run_dir):
             card = _judge(each, dict(os.environ))
@@ -4624,11 +4702,16 @@ def _handle_eval_tasks(args):
             fh.write(report + "\n")
     if checks is None:
         # Not gated yet is a state of the repo, not a miss: it never fails.
-        print(
-            f"{'::warning::' if in_actions else '⚠️  '}Not gated yet: no expectations "
-            f"committed at {expect_path}. Commit the result of `gaia eval tasks gate "
-            f"<run_dir> --propose {expect_path}` from a run of main to gate this model."
+        not_gated = (
+            f"Not gated yet: no expectations committed at {expect_path}. Commit the "
+            f"result of `gaia eval tasks gate <run_dir> --propose {expect_path}` from "
+            "a run of main to gate this model."
         )
+        print(f"{'::warning::' if in_actions else '⚠️  '}{not_gated}")
+        if step_summary:
+            # A green job must not read as a passed gate on the summary page.
+            with open(step_summary, "a", encoding="utf-8") as fh:
+                fh.write(f"> [!WARNING]\n> {not_gated}\n\n")
         return
     summary = ft.summarize(card)
     unmeasured, contaminated = summary["unmeasured"], summary["contaminated"]
@@ -5085,6 +5168,7 @@ def main():
                 log=log,
                 debug=getattr(args, "debug", False),
                 webui_dist=getattr(args, "ui_dist", None),
+                working_dir=getattr(args, "working_dir", None),
             )
             return
 
@@ -5100,6 +5184,7 @@ def main():
             log=log,
             debug=getattr(args, "debug", False),
             webui_dist=getattr(args, "ui_dist", None),
+            working_dir=getattr(args, "working_dir", None),
         )
         return
 
@@ -5178,6 +5263,7 @@ def main():
             log=log,
             debug=getattr(args, "debug", False),
             webui_dist=getattr(args, "ui_dist", None),
+            working_dir=getattr(args, "working_dir", None),
         )
         return
 
@@ -5891,12 +5977,18 @@ Let me know your answer!
                 same_setup = getattr(args, "require_same_fixtures", False)
                 try:
                     if len(compare_paths) == 1:
-                        # Single path: compare against saved baseline
+                        # Single path: the baseline this machine saved itself.
                         baseline_path = RESULTS_DIR / "baseline.json"
                         if not baseline_path.exists():
-                            print(f"[ERROR] No saved baseline found at {baseline_path}")
                             print(
-                                "  Run `gaia eval agent --save-baseline` first to save a baseline."
+                                f"[ERROR] No saved baseline at {baseline_path}.\n"
+                                "  Save one from a run you've checked with "
+                                "`gaia eval agent --save-baseline`, or pass both paths: "
+                                "`gaia eval agent --compare BASELINE CURRENT`.\n"
+                                "  The flagship's committed baselines are "
+                                "tests/fixtures/eval_baselines/gaia-flagship/"
+                                "scorecard_<category>.json.",
+                                file=sys.stderr,
                             )
                             sys.exit(1)
                         current_path = Path(compare_paths[0])
@@ -6012,25 +6104,9 @@ Let me know your answer!
 
             from gaia.eval.runner import AgentEvalRunner
 
-            # Resolve --device to model when --model not explicit
-            eval_model = args.model
-            eval_device = getattr(args, "device", None)
-            if eval_device and not eval_model:
-                from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS
-
-                for dc in DEFAULT_DEVICE_CONFIGS:
-                    if dc.device == eval_device:
-                        eval_model = dc.model
-                        break
-                device_labels = {"cpu": "CPU", "gpu": "GPU", "npu": "NPU"}
-                print(
-                    f"🖥️  Eval device: {device_labels.get(eval_device, eval_device)}  |  "
-                    f"Model: {eval_model}"
-                )
-
             runner = AgentEvalRunner(
                 backend_url=args.backend,
-                model=eval_model,
+                model=args.model,
                 budget_per_scenario=args.budget,
                 timeout_per_scenario=args.timeout,
                 agent_type=getattr(args, "agent_type", DEFAULT_AGENT_TYPE),
@@ -6061,7 +6137,7 @@ Let me know your answer!
                 keep_sessions=getattr(args, "keep_sessions", False),
                 resume_dir=resume_dir,
                 # Only a value the user chose is checked against the run's own.
-                resume_model=(eval_model if eval_model != DEFAULT_EVAL_MODEL else None),
+                resume_model=(args.model if args.model != DEFAULT_EVAL_MODEL else None),
                 resume_agent_type=(
                     args.agent_type if args.agent_type != DEFAULT_AGENT_TYPE else None
                 ),
@@ -6093,7 +6169,7 @@ Let me know your answer!
             if not Path(control).is_file():
                 raise FileNotFoundError(
                     f"No running TUI found at {control}. Start one with "
-                    "`gaia-drive run gaia --control-port 8817`, or pass --control."
+                    "`gaia-cli run gaia --control-port 8817`, or pass --control."
                 )
 
             out_dir = Path(
@@ -6174,7 +6250,7 @@ Let me know your answer!
             if not Path(control).is_file():
                 raise FileNotFoundError(
                     f"No running TUI found at {control}. Start one with "
-                    "`gaia-drive run gaia --control-port 8817`, or pass "
+                    "`gaia-cli run gaia --control-port 8817`, or pass "
                     "--control <path to its control.json>."
                 )
 
@@ -6672,6 +6748,7 @@ def _gaia_chat_relay(kwargs: dict) -> int:
             ("--watch", "watch"),
             ("--use-claude", "use_claude"),
             ("--list-tools", "list_tools"),
+            ("--device", "device"),
         )
         if kwargs.get(key)
     ]
@@ -6870,6 +6947,11 @@ def handle_config_command(args):
         )
         sys.exit(1)
 
+    # Before the load: this is how an unreadable saved value gets fixed.
+    if action == "set" and args.key in ("harness_mode", "harness_parts"):
+        _set_features(args.key, args.value, path, config_file)
+        return
+
     try:
         cfg = GaiaConfig.load(path)
     except GaiaConfigError as e:
@@ -6906,6 +6988,18 @@ def handle_config_command(args):
         print(value if value is not None else "")
         return
 
+    if action == "set" and args.key == "run_mode":
+        _set_run_mode(args.value, config_file)
+        return
+
+    if action == "set" and args.key == "run_profiles":
+        print(
+            "❌ run_profiles holds each run mode's chat model. Change it in the "
+            "Agent UI under Settings › Run mode, or edit config.json by hand.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     if action == "set" and args.key in _LEMONADE_CHOICE_KEYS:
         _set_lemonade_config(args.key, args.value, config_file, path)
         return
@@ -6923,6 +7017,61 @@ def handle_config_command(args):
         print(f"✅ Set {args.key} = {cfg.get(args.key)}")
         print(f"   Saved to {config_file}")
         return
+
+
+def _set_features(key, value, path, config_file) -> None:
+    """``gaia config set harness_mode|harness_parts``, even over an unreadable saved value."""
+    from gaia import harness_modes
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    other = "harness_parts" if key == "harness_mode" else "harness_mode"
+    check = {
+        "harness_mode": harness_modes.validate_mode,
+        "harness_parts": harness_modes.validate_parts,
+    }
+    dropped = []
+    try:
+        fresh = GaiaConfig()
+        fresh.set(key, value)
+        stored = getattr(fresh, key)
+
+        def mutate(doc: dict) -> None:
+            doc[key] = stored
+            if other in doc:
+                try:
+                    check[other](doc[other])
+                except ValueError:
+                    dropped.append(doc.pop(other))
+
+        GaiaConfig.edit_doc(mutate, path)
+    except GaiaConfigError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+    print(
+        f"✅ Set {key} = {stored if stored not in (None, {}) else 'automatic' if key == 'harness_mode' else stored}"
+    )
+    if dropped:
+        print(f"   Removed {other}, which could not be read: {dropped[0]!r}")
+    print(f"   Saved to {config_file}")
+
+
+def _set_run_mode(value, config_file) -> None:
+    """``gaia config set run_mode local|cloud``: switch where chat runs."""
+    from gaia import run_modes
+    from gaia.config import GaiaConfigError
+    from gaia.llm.hybrid import HybridConfigError
+
+    try:
+        model, changed = run_modes.apply_from_cli(value)
+    except (run_modes.RunModeError, GaiaConfigError, HybridConfigError) as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+    if not changed:
+        print(f"✅ Already in {value}: chat runs {model}. Nothing changed.")
+        return
+    print(f"✅ Set run_mode = {value}")
+    print(f"   Chat now runs {model}. Saved to {config_file}")
+    print("   An Agent UI that is open now picks this up the next time it starts.")
 
 
 def _handle_network_policy(action, value) -> None:
@@ -7637,7 +7786,7 @@ def handle_memory_command(args):
     """
     if not hasattr(args, "memory_action") or args.memory_action is None:
         print("❌ Error: No memory action specified")
-        print("Available actions: status, bootstrap")
+        print("Available actions: status, bootstrap, forget")
         print("Run 'gaia memory --help' for more information")
         return
 
@@ -7645,6 +7794,60 @@ def handle_memory_command(args):
         _handle_memory_status()
     elif args.memory_action == "bootstrap":
         _handle_memory_bootstrap(args)
+    elif args.memory_action == "forget":
+        _handle_memory_forget(args)
+
+
+def _handle_memory_forget(args):
+    """Permanently delete learned records, embeddings, and FAISS index state."""
+    from gaia.agents.base.memory_store import MemoryScrubError, MemoryStore
+
+    if not getattr(args, "learned", False):
+        print(
+            "❌ Error: Specify --learned to erase learned skill deltas and procedures"
+        )
+        print("Usage: gaia memory forget --learned [--agent AGENT] [--skill SKILL]")
+        sys.exit(1)
+
+    try:
+        store = MemoryStore()
+    except Exception as e:
+        print(f"❌ Error opening memory database: {e}")
+        sys.exit(1)
+
+    agent = getattr(args, "agent", None)
+    skill = getattr(args, "skill", None)
+
+    try:
+        if not agent and not skill:
+            pending = store.count_learned()
+            print(
+                f"About to permanently erase {pending['skill_deltas']} learned "
+                f"skill delta(s) and {pending['procedures']} learned procedure(s)."
+            )
+            if not getattr(args, "yes", False):
+                try:
+                    answer = input("Proceed? [y/N]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    answer = ""
+                if answer not in ("y", "yes"):
+                    print("Aborted; no learned records were deleted.")
+                    sys.exit(1)
+
+        counts = store.forget_learned(
+            agent=agent,
+            skill=skill,
+        )
+    except MemoryScrubError as e:
+        print(f"❌ {e}")
+        sys.exit(1)
+    finally:
+        store.close()
+
+    print(
+        f"Deleted {counts['skill_deltas']} learned skill delta(s) and "
+        f"{counts['procedures']} learned procedure(s) along with their embeddings."
+    )
 
 
 def _handle_memory_status():
@@ -9838,8 +10041,20 @@ def _handle_hub_list(args):
 
 
 def _handle_hub_install(args):
-    inst = _hub_daemon()
+    from gaia.skills.human_only import (
+        AGENT_INSTALL_MESSAGE,
+        SkillHumanOnlyError,
+        require_user_terminal,
+    )
+
     agent_id = args.agent_id
+    # The daemon installs in its own, unmarked process: check the caller here.
+    try:
+        require_user_terminal("gaia hub install", AGENT_INSTALL_MESSAGE)
+    except SkillHumanOnlyError as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        sys.exit(1)
+    inst = _hub_daemon()
     r = _hub_request(
         inst,
         "POST",
@@ -10053,7 +10268,12 @@ def handle_lemonade_choice_command(args):
     action = args.lemonade_action
     try:
         if action == "status":
+            from gaia.credential_shapes import redact_url_userinfo
+
             info = choice.describe()
+            for field in ("base_url", "saved_base_url", "env_url_ignored"):
+                if isinstance(info.get(field), str):
+                    info[field] = redact_url_userinfo(info[field])
             if getattr(args, "json", False):
                 print(json.dumps(info))
                 return
@@ -10236,6 +10456,8 @@ def _print_embedded_status(manager):
 # tests/unit/test_mcp_bridge_auth.py — duplicated here so the client-side
 # `mcp status` / `mcp test` paths don't have to import the heavy bridge module.
 MCP_AUTH_TOKEN_ENV = "GAIA_MCP_AUTH_TOKEN"
+#: How long `mcp start --background` watches the child for an immediate crash.
+MCP_STARTUP_CHECK_SECONDS = 3.0
 
 
 def _mcp_auth_headers(args):
@@ -10249,17 +10471,6 @@ def handle_mcp_start(args):
     log = get_logger(__name__)
 
     try:
-        # Check if MCP dependencies are available (HTTP-native, no websockets needed)
-        try:
-            import aiohttp  # noqa: F401  # pylint: disable=unused-import
-        except ImportError as e:
-            log.error(f"MCP dependencies not installed: {e}")
-            print("❌ Error: MCP dependencies not installed.")
-            print("")
-            print("To fix this, install the MCP dependencies:")
-            print('  uv pip install -e ".[mcp]"')
-            sys.exit(1)
-
         # Import and start the HTTP-native MCP bridge
         from gaia.mcp.mcp_bridge import start_server as start_mcp_http
 
@@ -10378,6 +10589,16 @@ def handle_mcp_start(args):
             except Exception:
                 log_handle.close()
                 raise
+
+            try:
+                exit_code = process.wait(timeout=MCP_STARTUP_CHECK_SECONDS)
+            except subprocess.TimeoutExpired:
+                exit_code = None
+            if exit_code is not None:
+                log_handle.close()
+                print(f"❌ MCP bridge exited during startup (exit code {exit_code})")
+                print(f"📄 See {log_file_path} for the error")
+                sys.exit(1)
 
             # Write PID to dedicated PID file
             pid_file_path = os.path.abspath("gaia.mcp.pid")

@@ -392,12 +392,11 @@ async def confirm_tool(request: ToolConfirmRequest):
     if handler.relay_confirmation_pending():
         return await _confirm_relayed_tool(handler, request, stale)
     always = request.always and request.approved
-    pending_tool, pending_args = None, {}
+    with handler._confirm_lock:
+        live_id = handler._confirm_id
+        pending_tool = handler._confirm_tool if always else None
+        pending_args = (handler._confirm_args or {}) if always else {}
     if always:
-        with handler._confirm_lock:
-            live_id = handler._confirm_id
-            pending_tool = handler._confirm_tool
-            pending_args = handler._confirm_args or {}
         # A late click must not grant whatever prompt replaced the one it answered.
         if request.confirm_id is not None and request.confirm_id != live_id:
             raise stale
@@ -414,6 +413,9 @@ async def confirm_tool(request: ToolConfirmRequest):
     )
     if not delivered:
         raise stale
+    run = run_manager.get(request.session_id)
+    if run is not None:
+        run.resolve_permission(request.confirm_id or live_id, approved=request.approved)
     granted = None
     if always:
         # Only now: a prompt that expired meanwhile must not leave a grant behind.
@@ -464,6 +466,9 @@ async def _confirm_relayed_tool(
         ) from exc
     if not delivered:
         raise stale
+    run = run_manager.get(request.session_id)
+    if run is not None:
+        run.resolve_permission(request.confirm_id, approved=request.approved)
     if request.approved and path_access:
         session_environment.note_approved_path(request.session_id, path_access)
     if always:

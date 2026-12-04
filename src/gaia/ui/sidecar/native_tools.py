@@ -29,6 +29,8 @@ _TWINS: Dict[str, Tuple[str, Dict[str, str]]] = {
         },
     ),
     "web_fetch": ("fetch_page", {}),
+    # Fallback rename in case a model emits max_results instead of num_results.
+    "web_search": ("search_web", {"max_results": "num_results"}),
     "transcribe_audio": ("transcribe_media", {"path": "file_path"}),
     "search_code": ("search_code_index", {}),
 }
@@ -46,7 +48,24 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "get_mcp_prompt": "Reading a connector's prompt",
     "list_mcp_resources": "Listing a connector's resources",
     "read_mcp_resource": "Reading a connector's resource",
+    "list_automations": "Listing automations",
+    "create_automation": "Creating automation",
+    "edit_automation": "Editing automation",
+    "pause_automation": "Pausing automation",
+    "resume_automation": "Resuming automation",
+    "remove_automation": "Removing automation",
 }
+
+#: gaiacpp-only tools that write or modify durable state (no Python @tool twin).
+NATIVE_MUTATING_TOOLS = frozenset(
+    {
+        "create_automation",
+        "edit_automation",
+        "pause_automation",
+        "resume_automation",
+        "remove_automation",
+    }
+)
 
 #: Tools both agents name the same way, whose gaiacpp argument names differ.
 _SAME_NAME_ARG_RENAMES: Dict[str, Dict[str, str]] = {
@@ -134,8 +153,12 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
         if data.get("already_declined") is True:
             return "Not run (declined earlier)"
         return "Declined by user"
-    if tool == "web_fetch" and data.get("error"):
+    if tool in ("web_fetch", "web_search") and data.get("error"):
         err = str(data["error"]).strip()
+        # Strip raw internal tool IDs emitted by older gaiacpp offline refusals.
+        err = err.replace("didn't run web_search", "didn't search the web").replace(
+            "didn't run web_fetch", "didn't open that web page"
+        )
         http_status = data.get("http_status")
         if (
             isinstance(http_status, int)
@@ -166,6 +189,17 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
         cut = ", shortened" if data.get("truncated") else ""
         read = _count(data["total_chars"], "character", "characters")
         return f"Read {read} from the page{cut}"
+    if tool == "web_search" and isinstance(data.get("results"), list):
+        found = len(data["results"])
+        if found == 0:
+            return "No results found"
+        return f"Found {_count(found, 'result', 'results')}"
+    if tool == "list_automations" and isinstance(data.get("count"), int):
+        return _count(data["count"], "automation", "automations")
+    if tool in NATIVE_MUTATING_TOOLS and isinstance(data.get("message"), str):
+        msg = data["message"].strip()
+        if msg:
+            return msg
     return None
 
 

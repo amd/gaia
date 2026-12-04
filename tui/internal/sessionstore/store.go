@@ -138,11 +138,6 @@ func HistoryPath(dir, id string) string {
 	return filepath.Join(dir, id+".sqlite3")
 }
 
-// LockPath is the file the agent holding session id keeps locked.
-func LockPath(dir, id string) string {
-	return filepath.Join(dir, id+".lock")
-}
-
 // Held reports whether another process holds a lock file. filelock.Held is
 // the real one; tests pass a fake.
 type Held func(lockPath string) (bool, error)

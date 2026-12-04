@@ -15,8 +15,10 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional, Union
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
+
+from ..security import require_local_pc
 
 logger = logging.getLogger(__name__)
 
@@ -106,14 +108,18 @@ def preview_skill_link(body: SkillLinkRequest) -> Dict[str, Any]:
 
 
 @router.post("/api/skills/link/add")
-def add_skill_link(body: SkillLinkAddRequest) -> Dict[str, Any]:
+def add_skill_link(request: Request, body: SkillLinkAddRequest) -> Dict[str, Any]:
     """Add the chosen skills behind a pasted link to ``~/.gaia/skills``.
 
-    409 when the link no longer serves the version the preview pinned.
+    409 when the link no longer serves the version the preview pinned; 403
+    for skills that ship code unless the request comes from this PC.
     """
     from gaia.skills.errors import SkillError
     from gaia.skills.link import SkillLinkChangedError, SkillLinkError, add_from_link
 
+    if body.allow_code:
+        # Their code runs with this user's permissions.
+        require_local_pc(request)
     try:
         return add_from_link(
             body.url,
@@ -146,7 +152,7 @@ def _link_error(e: Exception) -> Union[str, Dict[str, str]]:
     return str(e)
 
 
-@router.delete("/api/skills/{name}")
+@router.delete("/api/skills/{name}", dependencies=[Depends(require_local_pc)])
 def remove_skill(name: str) -> Dict[str, Any]:
     """Remove a skill from ``~/.gaia/skills``; bundled skills are refused."""
     from gaia.skills.errors import SkillError, SkillNotFoundError

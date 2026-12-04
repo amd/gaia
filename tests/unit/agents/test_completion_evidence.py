@@ -538,6 +538,33 @@ def test_the_users_copy_of_generated_audio_backs_a_saved_claim(tool, tmp_path):
 
 
 @pytest.mark.parametrize("tool", ["generate_music", "generate_sound_effect"])
+def test_the_users_copy_of_generated_audio_fulfils_a_save_to_a_folder(tool, tmp_path):
+    ledger = CompletionEvidence(
+        "Generate a 5-second sound effect of a door creaking open and save it in this folder.",
+        str(tmp_path),
+    )
+    cache_copy = str(tmp_path / "cache" / "sfx_1.wav")
+    saved = str(tmp_path / "door_creaking_open.wav")
+    ledger.record(
+        tool,
+        {"save_to": str(tmp_path)},
+        {"audio_path": cache_copy, "saved_to": saved},
+        True,
+    )
+    assert not gaps(ledger, "Saved `door_creaking_open.wav` in this folder.")
+
+
+@pytest.mark.parametrize("tool", ["generate_music", "generate_sound_effect"])
+def test_only_the_cache_copy_of_generated_audio_is_not_a_save(tool, tmp_path):
+    ledger = CompletionEvidence(
+        "Generate a 5-second sound effect of a door creaking open and save it in this folder.",
+        str(tmp_path),
+    )
+    ledger.record(tool, {}, {"audio_path": str(tmp_path / "cache" / "sfx_1.wav")}, True)
+    assert any("no recorded successful write" in g for g in gaps(ledger, "Done."))
+
+
+@pytest.mark.parametrize("tool", ["generate_music", "generate_sound_effect"])
 def test_a_refused_audio_copy_does_not_back_a_saved_claim(tool, tmp_path):
     saved = tmp_path / "game" / "theme.wav"
     ledger = CompletionEvidence("Make a menu theme", str(tmp_path))
@@ -1929,6 +1956,20 @@ def test_a_real_save_claim_on_a_read_only_question_still_has_a_gap(tmp_path):
     ledger = CompletionEvidence(_VENDOR_QUERY, str(tmp_path))
     answer = _VENDOR_ANSWER + " I saved the code to `renewal.txt`."
     assert "renewal.txt" in " ".join(ledger.gaps(answer, _claims_file_write))
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "I also saved the old list to `todo_old.txt`.",
+        "I then saved the old list to `todo_old.txt`.",
+        "I have also saved the old list to `todo_old.txt`.",
+        "I additionally exported the old list to `todo_old.txt`.",
+    ],
+)
+def test_an_additional_unwritten_file_is_reported(tmp_path, claim):
+    ledger = CompletionEvidence("What changed in todo.txt?", str(tmp_path))
+    assert "todo_old.txt" in " ".join(ledger.gaps(claim, _claims_file_write))
 
 
 # rc18 round 2: a read-only answer that mentions a stored memory.
