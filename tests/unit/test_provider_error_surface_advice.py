@@ -230,6 +230,26 @@ def test_the_client_names_its_own_endpoint_without_credentials():
     assert "secret" not in text and "t0k" not in text and "user" not in text
 
 
+def test_a_cloud_failure_logs_the_providers_reason_but_never_shows_it():
+    """The log keeps what the provider said, masked; the user's message does not."""
+    client = LemonadeClient(base_url="http://127.0.0.1:9000/api/v1", verbose=False)
+    body = {
+        "error": "Invalid request parameters",
+        "issues": [
+            {"message": "Unrecognized key(s) in object: 'chat_template_kwargs'"}
+        ],
+        "echo": "https://user:hunter2@example.com/x",
+    }
+    with patch("gaia.llm.lemonade_client.log") as log:
+        error = client._cloud_failure(400, "venice.some-model", body=body)
+    assert "chat_template_kwargs" not in str(error)
+    logged = log.warning.call_args.args
+    text = logged[0] % logged[1:]
+    assert "venice.some-model" in text and "HTTP 400" in text
+    assert "chat_template_kwargs" in text
+    assert "hunter2" not in text
+
+
 # --- classification: 401 vs 403 vs 429 ---------------------------------------
 
 

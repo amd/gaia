@@ -1569,12 +1569,15 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
                               std::move(output), std::min(toolApprovalWait_, wall)});
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
-        stepLogger_({{"kind", "tool"},
+        json line = {{"kind", "tool"},
                      {"step", call.step},
                      {"name", call.name},
                      {"args", clippedArgs(call.args)},
                      {"wall_s", std::round(wall * 1000) / 1000},
-                     {"ok", call.succeeded}});
+                     {"ok", call.succeeded},
+                     {"result_chars", call.output.size()}};
+        if (!call.succeeded) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
+        stepLogger_(line);
     }
     return result;
 }
@@ -2382,7 +2385,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     int errorCount = 0;
     json llmCallLog = json::array();
     auto logLlmCall = [&llmCallLog, this](int step, std::chrono::steady_clock::time_point started,
-                                          const UsageStats& u) {
+                                          const LlmResult& reply) {
+        const UsageStats& u = reply.usage;
         // A streamed call is timed from its last attempt, as ttft_s is, so retries and backoff
         // don't count as decode time.
         const auto from = requestSentAt_ && firstPieceAt_ && *firstPieceAt_ >= *requestSentAt_ ? *requestSentAt_ : started;
@@ -2400,6 +2404,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (stepLogger_) {
             json line = llmCallLog.back();
             line["kind"] = "llm";
+            // A tool line after a reply with no native calls means the model wrote the call as text.
+            line["finish_reason"] = reply.finishReason;
+            line["native_tool_calls"] = reply.toolCalls.size();
+            line["reply_chars"] = reply.content.size();
             stepLogger_(line);
         }
     };
@@ -2622,7 +2630,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
-        logLlmCall(stepsTaken, llmStarted, llmResult.usage);
+        logLlmCall(stepsTaken, llmStarted, llmResult);
 
         // Debug: show response
         if (cfg.showPrompts) {
@@ -3100,7 +3108,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 if (atReplyLimit) closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
                 LlmResult closingResult = callLlmResilient(messages, composeSystemPromptFor(cfg), closingCfg, false);
                 totalUsage += closingResult.usage;
-                logLlmCall(stepsTaken, closingStarted, closingResult.usage);
+                logLlmCall(stepsTaken, closingStarted, closingResult);
                 std::string text = closingResult.content;
                 const ParsedResponse p = parseLlmResponse(text);
                 if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
