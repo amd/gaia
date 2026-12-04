@@ -1040,6 +1040,7 @@ def match_launch_lemonade() -> Optional[str]:
         DaemonError: It differs and is busy, could not be read, or did not
             restart onto this process's server.
     """
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_choice import describe
 
     inst = attach()
@@ -1056,7 +1057,10 @@ def match_launch_lemonade() -> Optional[str]:
         if theirs is None
         else theirs.get("base_url") or own
     )
-    why = f"it uses Lemonade at {used}, and this launch uses {mine['base_url'] or own}"
+    why = (
+        f"it uses Lemonade at {redact_url_userinfo(used)}, and this launch uses "
+        f"{redact_url_userinfo(mine['base_url']) or own}"
+    )
     busy = outdated_daemon_busy(inst)
     if busy is not None:
         raise DaemonError(

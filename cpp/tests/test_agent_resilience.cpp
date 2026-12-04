@@ -2088,3 +2088,15 @@ TEST(AgentHistoryWindow, AMessageCapStillAppliesAndIsSaidToo) {
     EXPECT_EQ(agent.history().size(), 4u);
     EXPECT_EQ(warnings.size(), 1u);
 }
+
+TEST(WebToolsTest, RefusesAnAddressWithASignInPart) {
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    for (const char* url : {"http://example.com:80@10.1.2.3/", "http://user:pw-example@example.com/",
+                            "https://localhost@example.com/page"}) {
+        json r = reg.executeTool("web_fetch", json{{"url", url}});
+        EXPECT_EQ(r["status"], "error") << url;
+        EXPECT_NE(r["error"].get<std::string>().find("user:password@"), std::string::npos) << url << r.dump();
+    }
+}

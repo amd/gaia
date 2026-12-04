@@ -52,6 +52,10 @@ struct GAIA_API HttpResponse {
     std::string header(const std::string& name, const std::string& fallback = "") const;
 };
 
+/// `url` with its `user:password@` sign-in part shown as `***@`, for messages and logs.
+/// Requests keep the full address: HttpClient sends that part as Basic authorization.
+GAIA_API std::string redactUrlCredentials(const std::string& url);
+
 // ---- Error ----
 
 /// Thrown for every HTTP failure: connection refused, timeout, TLS

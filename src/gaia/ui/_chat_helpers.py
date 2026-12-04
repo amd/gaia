@@ -34,6 +34,7 @@ from typing import Any, Callable, ContextManager, Optional, Tuple
 from fastapi import HTTPException
 
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
@@ -4368,7 +4369,7 @@ def _restart_stopped_gaia_lemonade(model_id: str, sse_handler) -> bool:
         "Pre-flight for %s: GAIA's Lemonade Server at %s has stopped; asking "
         "the daemon to start it",
         model_id,
-        client.base_url,
+        redact_url_userinfo(client.base_url),
     )
 
     def on_status(message: str) -> None:
@@ -6270,7 +6271,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "Lemonade /stats returned %d at %s — perf telemetry "
                             "missing for this turn",
                             stats_resp.status_code,
-                            base_url,
+                            redact_url_userinfo(base_url),
                         )
                     if not turn_location.remote:
                         turn_place = await _local_place(

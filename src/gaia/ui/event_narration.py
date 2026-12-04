@@ -230,6 +230,9 @@ _NARRATION_OVERRIDES = {
     "install_cli": "Installing tool",
     "search_tools": "Looking up tools",
     "wait_for_condition": "Waiting for condition",
+    "read_terminal": "Watching the terminal",
+    "send_terminal_input": "Typing in the terminal",
+    "stop_terminal_command": "Stopping the command",
 }
 
 #: Substrings marking a tool that shells out. The narration for these MUST
