@@ -526,7 +526,7 @@ TEST(WorkspaceTest, CmdDriveRootAndDriveRelativePathsAreJudgedWhereCmdFindsThem)
     _wputenv_s(L"GAIA_TEST_CMD_OTHER", L"");
     _wputenv_s(L"GAIA_TEST_CMD_WORK", L"");
 
-    // Network paths stay outside, and bash reads \x as an escape, not a place.
+    // Network paths stay outside, and under bash a backslash is not a drive root.
     EXPECT_NE(ws.judgeCommand("type \\\\gaia-no-such-host.invalid\\share\\notes.txt", false, cwd).refusal, "");
     EXPECT_NE(ws.judgeCommand("type \\\\?\\" + d.other.string() + "\\notes.txt", false, cwd).refusal, "");
     EXPECT_EQ(ws.judgeCommand("grep -n '\\bword' notes.txt", true, cwd).refusal, "");
