@@ -408,3 +408,21 @@ TEST(CredentialReadGuards, GrepSpellingsAreJudgedByWhatGrepWouldDo) {
     }
     fs::remove_all(dir);
 }
+
+// A -d/-D value glued on (-drecurse, -dread) holds an e, which is not -e: the first operand is still
+// grep's pattern, so a recursive search with -v and an existing file as pattern reads the folder.
+TEST(CredentialReadGuards, AGluedDirectoriesValueIsNotAPatternOption) {
+    const fs::path dir = freshDir("glued");
+    put(dir / ".env", "DB_PASSWORD=hunter2\n");
+    put(dir / "notes.txt", "hello\n");
+    put(dir / "src" / "main.cpp", "int main\n");
+    const Workspace ws(std::vector<std::string>{dir.u8string()});
+    const std::string cwd = dir.u8string();
+
+    for (const char* cmd : {"grep -drecurse -v notes.txt", "grep -drecurse -v src", "grep -dread -r -v notes.txt",
+                            "grep -dread -r -v src", "grep -Dread -r -v notes.txt", "grep -Dread -r -v src",
+                            "grep -dread -R -v notes.txt", "grep -dread -R -v src"}) {
+        EXPECT_FALSE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
+    }
+    fs::remove_all(dir);
+}

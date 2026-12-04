@@ -1217,8 +1217,13 @@ size_t grepSearchTextIndex(const std::vector<std::string>& words) {
         if (w.size() < 2 || w[0] != '-') return i;
         if (w == "--") return i + 1 < words.size() ? i + 1 : 0;
         if (w[1] != '-') {
-            if (w.find_first_of("ef") != std::string::npos) return 0;
-            if (std::string("ABCmdD").find(w.back()) != std::string::npos) ++i;  // its value is the next word
+            // As getopt reads it: a letter that takes a value takes the rest of the word, else the next word.
+            for (size_t k = 1; k < w.size(); ++k) {
+                if (std::string("ABCDXdefm").find(w[k]) == std::string::npos) continue;
+                if (w[k] == 'e' || w[k] == 'f') return 0;
+                if (k + 1 == w.size()) ++i;
+                break;
+            }
             continue;
         }
         const std::string name = w.substr(0, w.find('='));
