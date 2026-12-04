@@ -47,10 +47,38 @@ def stopped(monkeypatch):
     return calls
 
 
+#: The desktop app's own peer, so the local-PC guard on PUT lets it through.
+LOCAL_PEER = ("127.0.0.1", 50000)
+
+
 @pytest.fixture
 def client(stopped):
     app = create_app(db_path=":memory:")
-    return TestClient(app, headers={"X-Gaia-UI": "1"})
+    return TestClient(app, client=LOCAL_PEER, headers={"X-Gaia-UI": "1"})
+
+
+@pytest.mark.parametrize(
+    "peer,extra",
+    [
+        (LOCAL_PEER, {"X-Forwarded-For": "203.0.113.7"}),
+        (LOCAL_PEER, {"X-Forwarded-Host": "abc.ngrok-free.app"}),
+        (LOCAL_PEER, {"X-Forwarded-Proto": "https"}),
+        (LOCAL_PEER, {"X-Forwarded-For": "127.0.0.1"}),
+        (("192.168.1.20", 50000), {}),
+    ],
+)
+def test_features_change_only_from_this_pc(stopped, peer, extra):
+    app = create_app(db_path=":memory:")
+    before = hm.current()
+    c = TestClient(app, client=peer, headers={"X-Gaia-UI": "1", **extra})
+    r = c.put("/api/harness", json={"mode": "full", "overrides": {"web": True}})
+    assert r.status_code == 403
+    assert "PC running GAIA" in r.json()["detail"]
+    after = hm.current()
+    assert (after.mode, after.overrides) == (before.mode, before.overrides)
+    assert stopped == {"stopped": [], "freed": []}
+    # Reading what is on stays open, so a phone can still see it.
+    assert c.get("/api/harness").status_code == 200
 
 
 def _mode(client, mode, overrides=None):
