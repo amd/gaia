@@ -199,8 +199,6 @@ GAIA loads configs in order of increasing priority:
 
 Both files are merged at startup. Servers defined in the local file override same-named entries from the global file. Servers defined only in one file are always included.
 
-The flagship GAIA agent reads the local file only from a folder you trust (`gaia trust add`); elsewhere it loads the global file alone and names the local file it skipped, so a cloned repository can't start commands on its own. `MCPClientMixin` in your own agent stacks both files as described here.
-
 ### Config file format
 
 ```json
