@@ -158,7 +158,7 @@ These keys are gaiacpp's own:
 | `skillManifest`, `skillSet`, `disallowedTools` | string, string, array of strings | The agent's [role](#giving-the-agent-a-role). Experimental |
 | `yolo`, `bare` | `true` or `false` | As `--yolo` and `--bare`, for `-p` runs only. Any other mode ignores them and says so on stderr, so a default settings file never takes approvals away from an interactive session or an app |
 
-Every [`AgentConfig`](/cpp/api-reference) field is accepted too. The gaiacpp default is shown where it differs from the library's:
+Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is type-checked by name: `AgentConfig::fromJson()` refuses `2.5` for a whole number or `"yes"` for `true` the same way in an agent you build. The gaiacpp default is shown where it differs from the library's:
 
 | Key | Type | Default (library default) | What it does |
 |---|---|---|---|
@@ -225,7 +225,7 @@ A role's skills come only from the folders beside the binary and under `~/.gaia/
 | `GAIA_REASONING_EFFORT` | As `--effort` |
 | `GAIA_STREAMING` | `1` streams replies |
 | `GAIACPP_CONFIG` | Settings file path |
-| `GAIA_ALLOWED_PATHS` | Narrows every folder the tools may use to these absolute paths (`;`-separated on Windows, `:` elsewhere), as the Python agent does. A path outside is refused without an approval card. Set but empty, or an entry that is relative or missing, stops gaiacpp at start |
+| `GAIA_ALLOWED_PATHS` | Narrows every folder the tools may use to these absolute paths (`;`-separated on Windows, `:` elsewhere), as the Python agent does. A path outside is refused without an approval card. Set but empty, or an entry that is relative or missing, stops gaiacpp at start, and so does full access beside it (`--full-access`, `--yolo` or `"yolo": true`) (a one-shot sidecar run asking for `full_access` gets a 422); `--stdio`'s full access, which keeps the folders, is allowed |
 | `GAIA_HOME` | Moves `~/.gaia` (memory, sessions, skills, automations) |
 | `GAIA_CONFIG_FILE`, `GAIA_CONFIG_DIR` | Move GAIA's `config.json` alone (read for the model picked in GAIA) |
 | `GAIA_MEMORY_DB` | Memory database path |
