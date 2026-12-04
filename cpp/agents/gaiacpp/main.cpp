@@ -21,6 +21,7 @@
 #include <limits>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -30,6 +31,7 @@
 #include <gaia/console.h>
 #include <gaia/mcp_stdio_server.h>
 #include <gaia/repl.h>
+#include <gaia/security.h>
 #include <gaia/session.h>
 
 #include "gaia_agent.h"
@@ -873,6 +875,11 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     for (const auto& d : cli.allowDirs) {
         if (!fs::is_directory(d, ec)) usageError("--allow-dir " + d + " is not a folder");
         o.workspaceRoots.push_back(fs::absolute(d).u8string());  // argv is in the code page
+    }
+    try {
+        gaia::envAllowedPaths();  // a malformed scope stops the run before any tool can use it
+    } catch (const std::invalid_argument& e) {
+        usageError(e.what());
     }
     return o;
 }

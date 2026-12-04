@@ -389,6 +389,21 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
     }
 }
 
+TEST(ReadOnlyShellCommandTest, FindAsksWhenBashWouldExpandAGlob) {
+    // A file named -delete or -exec in the folder becomes a find action once
+    // bash expands the glob, so an unquoted glob in a find line always asks.
+    for (const char* no : {"find *", "find * -name x", "find . *", "find ./* -type f", "find . -name *.md",
+                           "find ?elete", "find [-]delete", "find . -name x | find *", "ls | find *",
+                           "find \"a\"* -name x", "find 'a'?", "find . -name '*.md' *"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, true)) << no;
+    }
+    // Quoted globs reach find as patterns; other readers have no action flag a name could turn on.
+    for (const char* ok : {"find . -name '*.md'", "find . -name \"*.py\" -type f", "find . -path '[a]?'",
+                           "ls *.md", "cat *.txt", "grep -n foo *.py", "wc -l src/*"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok, true)) << ok;
+    }
+}
+
 TEST(ReadOnlyShellCommandTest, CmdExeTrustsOnlyBuiltins) {
     // cmd.exe runs find.bat from the current folder before the real find.
     for (const char* ok : {"dir", "DIR", "dir /s /b C:\\x", "dir /s /b C:\\Users\\x\\*.md", "type notes.txt",
