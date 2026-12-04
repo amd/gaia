@@ -392,6 +392,10 @@ $env:GAIA_ALLOWED_PATHS = "C:\evals\task-17"; gaia-cli
   under the GAIA background service, so the variable must be set when
   `gaia daemon start` runs; restart the daemon to change it. The Agent UI
   server reads it when it starts.
+- **The Fast and light agent (`gaiacpp`) refuses full access while it is set.**
+  Its full access has no folder scope to narrow, so `gaiacpp --full-access`
+  stops with a usage error and a one-shot run asking for `full_access` is
+  refused. An entry outside its normal scope is dropped without a warning.
 
 An empty value, an empty entry, a relative path (`~/x` included) or a folder that
 does not exist stops the agent at startup with an error naming the bad entry;
