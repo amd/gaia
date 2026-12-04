@@ -4,6 +4,7 @@
 #include "gaia/file_tools.h"
 
 #include "sha256.h"
+#include "windows_name.h"
 
 #include <algorithm>
 #include <array>
@@ -133,8 +134,8 @@ std::string notAFileReason(const std::string& path) {
                             (path[1] == '\\' || path[1] == '/') && path[2] == '.' &&
                             (path[3] == '\\' || path[3] == '/');
     // Windows ignores an extension, a stream name and trailing spaces on a device name.
-    std::string stem = path.substr(path.find_last_of("/\\") + 1);
-    stem = stem.substr(0, stem.find_first_of(".:"));
+    std::string stem = detail::windowsOpenedName(path);
+    stem = stem.substr(0, stem.find('.'));
     while (!stem.empty() && stem.back() == ' ') stem.pop_back();
     std::transform(stem.begin(), stem.end(), stem.begin(),
                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
