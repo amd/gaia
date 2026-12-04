@@ -259,6 +259,7 @@ add_library(gaia_core
     src/tool_draft.cpp
     src/console.cpp
     src/clean_console.cpp
+    src/json_bounds.cpp
     src/json_utils.cpp
     src/http_client.cpp
     src/lemonade_client.cpp
