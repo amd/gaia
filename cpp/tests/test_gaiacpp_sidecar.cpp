@@ -4348,3 +4348,47 @@ TEST_F(GaiacppSidecar, ShellsTheAgentStartsNeverSeeTheSidecarsSecrets) {
 }
 
 }  // namespace
+
+// ---- A user:password@ part in the model-server address ----
+
+TEST_F(GaiacppSidecar, InitShowsTheModelServerWithoutItsSignInPartAndTurnsStillSignIn) {
+    mock().pushResponse(answerReply("signed in"));
+    const std::string port = std::to_string(mock().port());
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "http://user:pw-example@127.0.0.1:" + port));
+
+    auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 200) << "init failed";
+    EXPECT_EQ(json::parse(init->body)["lemonade"]["base_url"], "http://***@127.0.0.1:" + port + "/api/v1");
+    EXPECT_EQ(init->body.find("pw-example"), std::string::npos) << "init shows the sign-in part";
+
+    Turn t(port_, queryBody("run-signin", "hello"));
+    ASSERT_TRUE(t.waitDone()) << "the turn did not finish";
+    EXPECT_EQ(t.events().back()["answer"], "signed in");
+    ASSERT_EQ(mock().requestCount(), 1);
+    EXPECT_EQ(mock().receivedAuthorization()[0], "Basic dXNlcjpwdy1leGFtcGxl");
+    EXPECT_EQ(readFile(root_ / "sidecar.stderr").find("pw-example"), std::string::npos) << "the log shows it";
+}
+
+TEST_F(GaiacppSidecar, AnUnreachableModelServerIsNamedWithoutItsSignInPart) {
+    int closedPort = 0;
+    {
+        bench::MockLlmServer gone;  // bound, then closed: nothing listens there now
+        closedPort = gone.port();
+    }
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar({}, "http://user:pw-example@127.0.0.1:" + std::to_string(closedPort)));
+
+    auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 503) << "init should report the server down";
+    EXPECT_NE(init->body.find(std::to_string(closedPort)), std::string::npos) << "names where it looked";
+    EXPECT_EQ(init->body.find("pw-example"), std::string::npos) << "init shows the sign-in part";
+
+    Turn t(port_, queryBody("run-signin-down", "hello?"));
+    ASSERT_TRUE(t.waitDone()) << "the turn hung on a dead model server";
+    for (const auto& e : t.events()) {
+        EXPECT_EQ(e.dump().find("pw-example"), std::string::npos) << "a turn event shows the sign-in part";
+    }
+    EXPECT_EQ(readFile(root_ / "sidecar.stderr").find("pw-example"), std::string::npos) << "the log shows it";
+}

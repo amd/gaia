@@ -855,3 +855,111 @@ TEST(HttpClientTest, AHostNameCanBePinnedToAnAddress) {
     HttpClient http(cfg);
     EXPECT_TRUE(http.get("/api/v1/health").ok());
 }
+
+// ---------------------------------------------------------------------------
+// A user:password@ part in the address: sent as Basic authorization, never shown
+// ---------------------------------------------------------------------------
+
+namespace {
+// "user:pw-example" in Base64.
+constexpr const char* kExampleBasic = "Basic dXNlcjpwdy1leGFtcGxl";
+
+std::string withSignIn(const std::string& url, const std::string& userinfo = "user:pw-example") {
+    return "http://" + userinfo + "@" + url.substr(std::string("http://").size());
+}
+} // namespace
+
+TEST(RedactUrlCredentialsTest, HidesTheSignInPartAndKeepsTheRest) {
+    EXPECT_EQ(redactUrlCredentials("http://user:pw-example@host:8000/api/v1"), "http://***@host:8000/api/v1");
+    EXPECT_EQ(redactUrlCredentials("https://user@host/v1?q=1"), "https://***@host/v1?q=1");
+    EXPECT_EQ(redactUrlCredentials("http://a:b@c@host"), "http://***@host");
+    EXPECT_EQ(redactUrlCredentials("user:pw-example@host:1"), "***@host:1");
+    EXPECT_EQ(redactUrlCredentials("http://[::1]:8000/api/v1"), "http://[::1]:8000/api/v1");
+}
+
+TEST(RedactUrlCredentialsTest, LeavesAnAtSignOutsideTheHostAlone) {
+    EXPECT_EQ(redactUrlCredentials("http://localhost:13305/api/v1"), "http://localhost:13305/api/v1");
+    EXPECT_EQ(redactUrlCredentials("http://host/models/name@1.0"), "http://host/models/name@1.0");
+    EXPECT_EQ(redactUrlCredentials("http://host?who=a@b"), "http://host?who=a@b");
+    EXPECT_EQ(redactUrlCredentials(""), "");
+}
+
+TEST(HttpClientTest, AnAddressSignInPartIsSentAsBasicAuthorization) {
+    bench::MockLlmServer server;
+    server.pushResponse(R"({"choices":[{"message":{"content":"ok"}}]})");
+    HttpClient http(withSignIn(server.baseUrl()));
+
+    EXPECT_TRUE(http.post("/api/v1/chat/completions", "{}").ok());
+    ASSERT_EQ(server.receivedAuthorization().size(), 1u);
+    EXPECT_EQ(server.receivedAuthorization()[0], kExampleBasic);
+}
+
+TEST(HttpClientTest, APercentEncodedSignInPartIsDecodedBeforeSending) {
+    bench::MockLlmServer server;
+    server.pushResponse(R"({"choices":[{"message":{"content":"ok"}}]})");
+    HttpClient http(withSignIn(server.baseUrl(), "user:pw%2Dexample"));
+
+    http.post("/api/v1/chat/completions", "{}");
+    ASSERT_EQ(server.receivedAuthorization().size(), 1u);
+    EXPECT_EQ(server.receivedAuthorization()[0], kExampleBasic);
+}
+
+TEST(HttpClientTest, AnExplicitAuthorizationHeaderWinsOverTheAddressSignInPart) {
+    bench::MockLlmServer server;
+    server.pushResponse(R"({"choices":[{"message":{"content":"ok"}}]})");
+    HttpClient http(withSignIn(server.baseUrl()));
+    http.setDefaultHeader("Authorization", "Bearer example-key");
+
+    http.post("/api/v1/chat/completions", "{}");
+    ASSERT_EQ(server.receivedAuthorization().size(), 1u);
+    EXPECT_EQ(server.receivedAuthorization()[0], "Bearer example-key");
+}
+
+TEST(HttpClientTest, AnAddressWithoutASignInPartSendsNoAuthorization) {
+    bench::MockLlmServer server;
+    server.pushResponse(R"({"choices":[{"message":{"content":"ok"}}]})");
+    HttpClient http(server.baseUrl());
+
+    http.post("/api/v1/chat/completions", "{}");
+    ASSERT_EQ(server.receivedAuthorization().size(), 1u);
+    EXPECT_EQ(server.receivedAuthorization()[0], "");
+}
+
+TEST(HttpClientTest, FailuresNeverRepeatTheAddressSignInPart) {
+    const std::vector<std::string> urls = {withSignIn(kUnreachableUrl), "http://user:pw-example@127.0.0.1:0",
+                                           "http://user:pw-example@/api/v1"};
+    for (const auto& url : urls) {
+        try {
+            HttpClient(url).get("/api/v1/health");
+            FAIL() << "expected HttpError for " << redactUrlCredentials(url);
+        } catch (const HttpError& e) {
+            EXPECT_EQ(std::string(e.what()).find("pw-example"), std::string::npos) << "message shows the sign-in part";
+            EXPECT_EQ(e.url().find("pw-example"), std::string::npos) << "url() shows the sign-in part";
+        }
+    }
+}
+
+TEST(HttpClientTest, AnErrorStatusNeverRepeatsTheAddressSignInPart) {
+    bench::MockLlmServer server;
+    HttpClient http(withSignIn(server.baseUrl()));
+    try {
+        http.get("/no/such/path");
+        FAIL() << "expected HttpError";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 404);
+        EXPECT_EQ(std::string(e.what()).find("pw-example"), std::string::npos) << "message shows the sign-in part";
+        EXPECT_EQ(e.url().find("pw-example"), std::string::npos) << "url() shows the sign-in part";
+    }
+}
+
+TEST(LemonadeOverHttpClientTest, DisplayUrlHidesTheSignInPartAndRequestsStillCarryIt) {
+    bench::MockLlmServer server;
+    server.pushResponse(R"({"choices":[{"message":{"content":"ok"}}]})");
+    LemonadeClient client(LemonadeClientConfig{withSignIn(server.baseUrl())});
+
+    EXPECT_EQ(client.displayUrl(), "http://***@127.0.0.1:" + std::to_string(server.port()) + "/api/v1");
+    EXPECT_EQ(client.getStatus().url.find("pw-example"), std::string::npos);
+    client.chatCompletions(json{{"model", "m"}, {"messages", json::array()}});
+    ASSERT_EQ(server.receivedAuthorization().size(), 1u);
+    EXPECT_EQ(server.receivedAuthorization()[0], kExampleBasic);
+}

@@ -29,6 +29,7 @@
 #include <gaia/api_server.h>
 #include <gaia/clean_console.h>
 #include <gaia/console.h>
+#include <gaia/http_client.h>
 #include <gaia/mcp_stdio_server.h>
 #include <gaia/repl.h>
 #include <gaia/security.h>
@@ -767,7 +768,8 @@ Settings buildSettings(const Cli& cli) {
     }
     if (server.source == gaia::ServerSource::SavedExternal && gaiaServer.savedKeyElsewhere &&
         gaia::resolveApiKey(s.cfg).empty()) {
-        throw std::runtime_error("GAIA is set to use the Lemonade Server at " + s.cfg.baseUrl +
+        throw std::runtime_error("GAIA is set to use the Lemonade Server at " +
+                                 gaia::redactUrlCredentials(s.cfg.baseUrl) +
                                  " and keeps its key in GAIA's credential store, which gaiacpp can't read. "
                                  "Export LEMONADE_API_KEY with that key, or pass --base-url for another server.");
     }
@@ -779,7 +781,7 @@ Settings buildSettings(const Cli& cli) {
         const bool toFireworks = (s.cfg.baseUrl + "/").rfind(fireworksHost, 0) == 0;
         if (!toFireworks && reachesModel) {
             throw std::runtime_error("The Fireworks key saved in GAIA is sent only to " + fireworksHost +
-                                     ", and this run's server is " + s.cfg.baseUrl +
+                                     ", and this run's server is " + gaia::redactUrlCredentials(s.cfg.baseUrl) +
                                      ". Set FIREWORKS_API_KEY to the key for that server, or drop the other address.");
         }
         try {
@@ -1358,7 +1360,7 @@ int runModels(int argc, char** argv) {
         return 0;
     }
     const std::string& name = words[1];
-    std::cerr << "Downloading " << name << " through " << client.baseUrl() << " ...\n";
+    std::cerr << "Downloading " << name << " through " << client.displayUrl() << " ...\n";
     client.pullModel(name, checkpoint, recipe);
     std::cout << "Downloaded " << name << "\n";
     return 0;
