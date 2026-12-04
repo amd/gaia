@@ -4464,16 +4464,18 @@ TEST_F(GaiacppSidecar, AnUnreachableModelServerIsNamedWithoutItsSignInPart) {
     EXPECT_EQ(readFile(root_ / "sidecar.stderr").find("pw-example"), std::string::npos) << "the log shows it";
 }
 
-// ---- request size limit ----
+// ---- request size limit, and the token before the body ----
 
-TEST_F(GaiacppSidecar, ABodySentInChunksPastTheSizeLimitIsNotReadWhole) {
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
-    auto cli = client();
+namespace {
+
+constexpr size_t kSidecarBodyLimit = 64u * 1024 * 1024;
+
+/// `total` bytes of body sent with Transfer-Encoding: chunked, so no length is declared.
+httplib::Result postChunkedBody(httplib::Client cli, size_t total, const httplib::Headers& headers) {
     cli.set_write_timeout(30);
-    const std::string piece(64 * 1024, ' ');
-    const size_t total = 72u * 1024 * 1024;  // past the 64 MB limit, with no length declared
-    const auto r = cli.Post(
-        "/v1/gaia/query",
+    const std::string piece(256 * 1024, ' ');
+    return cli.Post(
+        "/v1/gaia/query", headers,
         [&piece, total](size_t offset, httplib::DataSink& sink) {
             if (offset >= total) {
                 sink.done();
@@ -4482,19 +4484,36 @@ TEST_F(GaiacppSidecar, ABodySentInChunksPastTheSizeLimitIsNotReadWhole) {
             return sink.write(piece.data(), std::min(piece.size(), total - offset));
         },
         "application/json");
-    // Refused for its size, or the connection dropped; never the 401 a request read whole gets.
-    if (r) EXPECT_EQ(r->status, 413) << r->body.substr(0, 300);
+}
+
+}  // namespace
+
+TEST_F(GaiacppSidecar, ABodySentInChunksPastTheSizeLimitIsNotReadWhole) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const size_t total = kSidecarBodyLimit + 8u * 1024 * 1024;
+    // The server may hang up on a body it stopped reading, so a lost connection is accepted too.
+    const auto noToken = postChunkedBody(client(), total, {});
+    if (noToken) EXPECT_EQ(noToken->status, 401) << noToken->body.substr(0, 300);
+    const auto withToken = postChunkedBody(client(), total, bearer());
+    if (withToken) EXPECT_EQ(withToken->status, 413) << withToken->body.substr(0, 300);
+    EXPECT_TRUE(child_->running());
     auto health = client().Get("/health");
     ASSERT_TRUE(health);
     EXPECT_EQ(health->status, 200);
+    EXPECT_EQ(mock().requestCount(), 0);
 }
 
 TEST_F(GaiacppSidecar, ABodyThatDeclaresALengthPastTheSizeLimitIsRefused) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string body(kSidecarBodyLimit + 8u * 1024 * 1024, ' ');
     auto cli = client();
     cli.set_write_timeout(30);
-    const auto r = cli.Post("/v1/gaia/query", std::string(72u * 1024 * 1024, ' '), "application/json");
-    if (r) EXPECT_EQ(r->status, 413) << r->body.substr(0, 300);
+    const auto noToken = cli.Post("/v1/gaia/query", body, "application/json");
+    if (noToken) EXPECT_TRUE(noToken->status == 413 || noToken->status == 401) << noToken->status << " " << noToken->body.substr(0, 300);
+    auto second = client();
+    second.set_write_timeout(30);
+    const auto withToken = second.Post("/v1/gaia/query", bearer(), body, "application/json");
+    if (withToken) EXPECT_EQ(withToken->status, 413) << withToken->body.substr(0, 300);
     auto health = client().Get("/health");
     ASSERT_TRUE(health);
     EXPECT_EQ(health->status, 200);
@@ -4502,30 +4521,79 @@ TEST_F(GaiacppSidecar, ABodyThatDeclaresALengthPastTheSizeLimitIsRefused) {
 
 TEST_F(GaiacppSidecar, AChunkedBodyAtTheSizeLimitIsReadAndOnePastItIsNot) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
-    const size_t limit = 64u * 1024 * 1024;
-    const std::string piece(256 * 1024, ' ');
-    const auto post = [&](size_t total) {
-        auto cli = client();
-        cli.set_write_timeout(30);
-        return cli.Post(
-            "/v1/gaia/query",
-            [&piece, total](size_t offset, httplib::DataSink& sink) {
-                if (offset >= total) {
-                    sink.done();
-                    return true;
-                }
-                return sink.write(piece.data(), std::min(piece.size(), total - offset));
-            },
-            "application/json");
-    };
-    // No token: a body within the limit is read, then refused for the missing token.
-    const auto atLimit = post(limit);
+    // Within the limit the body is read, and refused for what it holds: spaces are not a query.
+    const auto atLimit = postChunkedBody(client(), kSidecarBodyLimit, bearer());
     ASSERT_TRUE(atLimit);
-    EXPECT_EQ(atLimit->status, 401) << atLimit->body.substr(0, 300);
-    const auto over = post(limit + 1);
+    EXPECT_EQ(atLimit->status, 422) << atLimit->body.substr(0, 300);
+    const auto over = postChunkedBody(client(), kSidecarBodyLimit + 1, bearer());
     if (over) EXPECT_EQ(over->status, 413) << over->body.substr(0, 300);
     EXPECT_TRUE(child_->running());
     auto health = client().Get("/health");
     ASSERT_TRUE(health);
     EXPECT_EQ(health->status, 200);
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppSidecar, ARequestWithoutTheTokenIsRefusedBeforeItsBodyArrives) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    struct Call {
+        std::string method, path;
+    };
+    const std::vector<Call> calls = {{"POST", "/v1/gaia/query"},
+                                     {"PUT", "/v1/gaia/memory/some-id"},
+                                     {"POST", "/v1/gaia/sessions/s1/bypass"},
+                                     {"GET", "/v1/gaia/skills"}};
+    std::vector<long long> spentMs(calls.size(), 0);
+    std::vector<int> statuses(calls.size(), 0);
+    std::vector<std::thread> callers;
+    for (size_t i = 0; i < calls.size(); ++i) {
+        callers.emplace_back([&, i] {
+            const auto start = std::chrono::steady_clock::now();
+            const auto spent = [&] {
+                return std::chrono::duration_cast<milliseconds>(std::chrono::steady_clock::now() - start);
+            };
+            // A megabyte declared, sent a byte every 200 ms: the body would take days to arrive.
+            httplib::Request req;
+            req.method = calls[i].method;
+            req.path = calls[i].path;
+            req.set_header("Content-Type", "application/json");
+            req.set_header("Content-Length", "1000000");
+            req.content_length_ = 1000000;
+            req.content_provider_ = [&](size_t, size_t, httplib::DataSink& sink) {
+                if (spent() > seconds(14)) return false;
+                std::this_thread::sleep_for(milliseconds(200));
+                return sink.write(" ", 1);
+            };
+            auto cli = client();
+            cli.set_write_timeout(30);
+            const auto r = cli.send(req);
+            spentMs[i] = spent().count();
+            if (r) statuses[i] = r->status;
+        });
+    }
+    for (auto& t : callers) t.join();
+    for (size_t i = 0; i < calls.size(); ++i) {
+        SCOPED_TRACE(calls[i].method + " " + calls[i].path);
+        EXPECT_LT(spentMs[i], 10000) << "the sidecar kept reading a body that came with no token";
+        // 0: the connection was closed before the client read the answer.
+        EXPECT_TRUE(statuses[i] == 401 || statuses[i] == 0) << statuses[i];
+    }
+    EXPECT_TRUE(child_->running());
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppSidecar, ARequestWithTheTokenStillHasItsBodyRead) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    mock().pushResponse(answerReply("Read."));
+    Turn t(port_, queryBody("r-body", "is the body read?"));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    EXPECT_EQ(t.events().back()["answer"], "Read.");
+    // A wrong token is refused the same way with a body as without one.
+    const auto wrong = send("POST", "/v1/gaia/query", bearer("not-the-token"), queryBody("r-wrong", "hello").dump());
+    ASSERT_TRUE(wrong);
+    EXPECT_EQ(wrong->status, 401) << wrong->body;
+    const json detail = json::parse(wrong->body, nullptr, false);
+    EXPECT_TRUE(detail.is_object() && detail["detail"].is_string()) << wrong->body;
+    EXPECT_EQ(mock().requestCount(), 1);
 }

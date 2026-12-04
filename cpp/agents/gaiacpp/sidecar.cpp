@@ -586,6 +586,13 @@ public:
         // Each open answer stream holds a worker for the whole turn.
         server_.new_task_queue = [] { return new httplib::ThreadPool(kStreamWorkers); };
         server_.set_payload_max_length(kMaxBodyBytes);
+        // Every request shows its token before its body is read; only the version and health GETs are public.
+        server_.set_pre_request_handler([this](const httplib::Request& req, httplib::Response& res) {
+            const bool open = req.method == "GET" &&
+                              (req.path == "/health" || req.path == "/version" || req.path == "/v1/gaia/version");
+            return admit(req, res, !open) ? httplib::Server::HandlerResponse::Unhandled
+                                          : httplib::Server::HandlerResponse::Handled;
+        });
         // A field of the wrong type in a request body is the caller's mistake, not a crash.
         server_.set_exception_handler([](const httplib::Request&, httplib::Response& res, std::exception_ptr ep) {
             try {
