@@ -1,6 +1,7 @@
 """Shapes the read-only shell checks must never wave through unasked.
 
-Classification only: nothing here launches PowerShell, cmd.exe, wmic or git.
+Classification only: nothing here launches PowerShell, cmd.exe or wmic, and git
+runs only to list a test repo's settings.
 """
 
 import os
@@ -15,6 +16,7 @@ from gaia.agents.tools.shell_tools import (
     ShellToolsMixin,
     _outside_double_quotes,
 )
+from gaia.automations import checks
 from gaia.security import PathValidator
 
 
@@ -431,5 +433,44 @@ def test_a_config_git_cannot_read_asks(tmp_path, config):
 
 def test_without_git_on_path_a_repo_with_config_asks(tmp_path, monkeypatch):
     repo = _repo(tmp_path, _PLAIN)
-    monkeypatch.setattr(st, "_program_on_path", lambda name, cwd: None)
+    monkeypatch.setattr(checks, "program_on_path", lambda name: None)
+    assert not st._git_repo_config_is_plain(str(repo))
+
+
+class _PosixOs:
+    """``os`` as the PATH lookup sees it on Linux and macOS."""
+
+    name = "posix"
+
+    def __getattr__(self, attr):
+        return getattr(os, attr)
+
+
+def test_git_with_no_extension_is_found_on_a_posix_path(tmp_path, monkeypatch):
+    """Linux and macOS name it plain ``git``; missing it would make every repo ask."""
+    repo = _repo(tmp_path / "repo", _PLAIN)
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    git = bin_ / "git"
+    git.write_text("#!/bin/sh\n")
+    git.chmod(0o755)
+    monkeypatch.setattr(checks, "os", _PosixOs())
+    monkeypatch.setenv("PATH", str(bin_))
+    seen = []
+
+    def _entries(path, found):
+        seen.append(found)
+        return []
+
+    monkeypatch.setattr(st, "_git_config_entries", _entries)
+    assert st._git_repo_config_is_plain(str(repo))
+    assert seen == [str(git)]
+
+
+def test_a_git_planted_in_the_working_folder_is_not_the_one_run(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, _PLAIN)
+    (repo / "git.exe").write_text("")
+    (repo / "git").write_text("")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", str(repo) + os.pathsep + "." + os.pathsep + "bin")
     assert not st._git_repo_config_is_plain(str(repo))

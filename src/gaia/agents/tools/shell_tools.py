@@ -6074,7 +6074,9 @@ def _git_repo_config_is_plain(start: str) -> bool:
     ]
     if not files:
         return True
-    git = _program_on_path("git", start)
+    from gaia.automations.checks import program_on_path
+
+    git = program_on_path("git")
     if git is None:
         return False
     for path in files:
