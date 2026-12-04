@@ -760,7 +760,7 @@ same value a reply ends within twice that. `LemonadeClient::chatCompletions`
 uses it with its `timeoutSec` and `maxReplyBytes()` (64 MB unless
 `setMaxReplyBytes` changes it). `chatCompletionsStreaming` applies the same size
 limit, and takes its `timeoutSec` as the longest wait for new output: answer or
-reasoning text, a piece of a tool call, or token counts. Keep-alive comments and
+reasoning text, a piece of a tool call, or token counts that changed. Keep-alive comments and
 empty events don't count, and a stream that keeps producing is never cut off.
 
 ### VectorIndex

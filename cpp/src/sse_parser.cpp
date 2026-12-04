@@ -89,7 +89,11 @@ void SseParser::processData(const std::string& payload) {
             return;
         }
 
-        if (j.contains("usage") && j["usage"].is_object()) progress.made = true;
+        // Only new counts are progress; the same counts resent are not.
+        if (j.contains("usage") && j["usage"].is_object() && j["usage"] != lastUsage_) {
+            lastUsage_ = j["usage"];
+            progress.made = true;
+        }
 
         if (!j.contains("choices") || !j["choices"].is_array() || j["choices"].empty()) {
             return;

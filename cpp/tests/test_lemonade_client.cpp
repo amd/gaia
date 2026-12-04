@@ -609,6 +609,36 @@ TEST(LemonadeClientReplyLimits, ASlowFirstTokenInsideTheLimitIsWaitedFor) {
     EXPECT_EQ(answer, "ready");
 }
 
+TEST(LemonadeClientReplyLimits, TheSameTokenCountsOverAndOverEndAtTheTimeLimit) {
+    // Counts that never change are no new output, however often they are sent.
+    const std::string usage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":0}}\n\n";
+    PiecewiseServer server("text/event-stream", [&](int) { return Piece{50, usage}; });
+    LemonadeClient client(server.baseUrl());
+    const Outcome out = runFor(server, 15000, [&] {
+        client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 2);
+    });
+
+    EXPECT_TRUE(out.ended) << "repeated token counts alone kept a 2 s stream open past 15 s";
+    EXPECT_NE(out.error.find("no new output for 2s"), std::string::npos) << out.error;
+}
+
+TEST(LemonadeClientReplyLimits, ChangingTokenCountsKeepAStreamAlive) {
+    PiecewiseServer server("text/event-stream", [](int step) -> std::optional<Piece> {
+        if (step == 100) return Piece{0, "data: [DONE]\n\n"};
+        if (step > 100) return std::nullopt;
+        return Piece{30, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":" +
+                             std::to_string(step) + "}}\n\n"};
+    });
+    LemonadeClient client(server.baseUrl());
+    const Outcome out = runFor(server, 120000, [&] {
+        client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 2);
+    });
+
+    EXPECT_TRUE(out.ended);
+    EXPECT_EQ(out.error, "");
+    EXPECT_GE(out.tookMs, 2900) << "the reply must run past its 2 s limit for this to prove anything";
+}
+
 TEST(LemonadeClientReplyLimits, KeepAlivesAfterTheLastTokenEndTheStreamAtTheLimit) {
     PiecewiseServer server("text/event-stream", [](int step) -> std::optional<Piece> {
         if (step < 3) return Piece{20, tokenEvent("t")};
