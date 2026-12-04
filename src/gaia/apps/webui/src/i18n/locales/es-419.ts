@@ -2256,6 +2256,7 @@ const messages: Messages = {
     'setup.contents.ready': 'Listo',
     'setup.contents.failed': 'Falló',
     'setup.contents.alreadyHere': 'Ya está aquí',
+    'setup.contents.waitingOnModels': 'Espera los modelos de arriba; reintenta u omítelos primero',
     'setup.contents.waiting': 'En espera',
     'setup.contents.failedNetwork': '{name}: se agotó el tiempo de la descarga o se cortó la conexión. Revisa tu internet y vuelve a intentarlo.',
     'setup.contents.failedOther': '{name} no se pudo configurar. En Detalles está lo que pasó; Reintentar vuelve a ejecutar la configuración.',

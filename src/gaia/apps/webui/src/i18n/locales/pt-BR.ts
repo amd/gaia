@@ -2256,6 +2256,7 @@ const messages: Messages = {
     'setup.contents.ready': 'Pronto',
     'setup.contents.failed': 'Falhou',
     'setup.contents.alreadyHere': 'Já está aqui',
+    'setup.contents.waitingOnModels': 'Aguarda os modelos acima; tente de novo ou pule-os primeiro',
     'setup.contents.waiting': 'Aguardando',
     'setup.contents.failedNetwork': '{name}: o download expirou ou a conexão caiu. Verifique sua internet e tente novamente.',
     'setup.contents.failedOther': '{name} não pôde ser configurado. Detalhes mostra o que aconteceu; Tentar novamente roda a configuração de novo.',

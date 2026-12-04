@@ -2303,6 +2303,7 @@ export const enMessages = {
     'setup.contents.ready': 'Ready',
     'setup.contents.failed': 'Failed',
     'setup.contents.alreadyHere': 'Already here',
+    'setup.contents.waitingOnModels': 'Waits for the models above; retry or skip them first',
     'setup.contents.waiting': 'Waiting',
     'setup.contents.failedNetwork': '{name}: the download timed out or the connection dropped. Check your internet, then retry.',
     'setup.contents.failedOther': '{name} could not be set up. Details say what happened; Retry runs setup again.',
