@@ -503,6 +503,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_overlay.cpp
         tests/test_learned_skills.cpp
         tests/test_workspace.cpp
+        tests/test_credential_read_guards.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
         tests/test_delegation.cpp

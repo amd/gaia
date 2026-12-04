@@ -2824,6 +2824,39 @@ TEST_F(GaiacppStdioBinary, AShellCommandThatReadsStdinCannotEatTheNextQuery) {
     expectCanonical(parseEvents(child->out.lines()));
 }
 
+// A credential file read through the shell by a pattern asks first. .netrc's "password VALUE"
+// has no separator, so once printed no text pattern would hide it.
+TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternAsks) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell on this machine";
+    const std::string secret = "Zq7vXk2Lmw9PbR";
+    for (const std::string command :
+         {"cat .n*", "cat .netr?", "head -5 .[n]etrc", "grep -rh machine .", "grep -h machine .n*",
+          "grep -r --no-filename machine ."}) {
+        SCOPED_TRACE(command);
+        std::ofstream(dir_ / "work" / ".netrc", std::ios::binary)
+            << "machine example.com login bob password " << secret << "\n";
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCall("bash_execute", {{"command", command}}));
+        mock.pushResponse(answer("done"));
+        auto child = spawn(mock.baseUrl());
+        child->send(json{{"gaia_query", "look"}}.dump());
+        const json gate = waitEvent(child->out, [](const json& e) {
+            return e.is_object() && (e.value("type", "") == "needs_confirmation" || e.value("type", "") == "tool_result");
+        });
+        ASSERT_TRUE(gate.is_object()) << seen(*child);
+        EXPECT_EQ(gate["type"], "needs_confirmation") << seen(*child);
+        if (gate["type"] == "needs_confirmation") {
+            child->send(
+                json{{"gaia_control", "tool_decision"}, {"decision", "deny"}, {"confirm_id", gate["confirm_id"]}}.dump());
+        }
+        ASSERT_TRUE(waitEvent(child->out, isTerminal).is_object()) << seen(*child);
+        child->closeStdin();
+        ASSERT_TRUE(child->waitExit(kWait)) << seen(*child);
+        for (const auto& line : child->out.lines()) EXPECT_EQ(line.find(secret), std::string::npos) << line;
+        for (const auto& body : mock.receivedBodies()) EXPECT_EQ(body.find(secret), std::string::npos);
+    }
+}
+
 TEST_F(GaiacppStdioBinary, AClosedStdoutPipeEndsTheProcessCleanly) {
     bench::MockLlmServer mock;
     auto child = spawn(mock.baseUrl());
