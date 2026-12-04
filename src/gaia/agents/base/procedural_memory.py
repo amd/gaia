@@ -172,6 +172,21 @@ class ProceduralMemoryMixin:
             "[MemoryMixin] procedures FAISS index rebuilt: %d vectors", index.ntotal
         )
 
+    def forget_learned(
+        self,
+        *,
+        agent: Optional[str] = None,
+        skill: Optional[str] = None,
+    ) -> Dict[str, int]:
+        """Hard-delete learned records and purge the procedures FAISS index."""
+        counts = self._memory_store.forget_learned(agent=agent, skill=skill)
+        with _PROC_INDEX_LOCK:
+            self._proc_faiss_index = None
+            self._proc_faiss_id_map = []
+        self._recalled_skill_prompt = ""
+        self._rebuild_proc_faiss_index()
+        return counts
+
     def _proc_faiss_add(self, procedure_id: str, vec: np.ndarray) -> None:
         """Add a single procedure vector to the procedures FAISS index.
 

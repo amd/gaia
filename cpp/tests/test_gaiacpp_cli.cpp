@@ -553,6 +553,18 @@ TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
     EXPECT_EQ(mock.requestCount(), 0);
 }
 
+TEST_F(GaiacppCli, FullAccessWithAllowedPathsIsAUsageError) {
+    bench::MockLlmServer mock;
+    const std::map<std::string, std::string> env = {{"GAIA_ALLOWED_PATHS", (dir_ / "work").string()}};
+    const gaia::ProcessResult r = run(mock, "", " --full-access", env);
+    EXPECT_EQ(r.exitCode, 2) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("GAIA_ALLOWED_PATHS"), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0);
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult scoped = run(mock, "", "", env);
+    EXPECT_EQ(scoped.exitCode, 0) << scoped.stderr_output;
+}
+
 TEST_F(GaiacppCli, AWronglyTypedSettingNamesTheFileAndTheKey) {
     bench::MockLlmServer mock;
     const auto refused = [&](const std::string& name, const json& settings, const std::string& key,

@@ -3161,6 +3161,17 @@ TEST_F(GaiacppSidecar, OneShotFieldsBesideASessionOrOfTheWrongTypeAre422) {
     EXPECT_EQ(mock().requestCount(), 0) << "a refused request never reaches the model";
 }
 
+TEST_F(GaiacppSidecar, FullAccessIsRefusedWhileAllowedPathsNarrowsTheScope) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_ALLOWED_PATHS", work_.string()}}));
+    auto r = send("POST", "/v1/gaia/query", bearer(),
+                  queryBody("r-full", "hi", {{"full_access", true}}).dump());
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r->status, 422) << r->body;
+    const std::string detail = json::parse(r->body).value("detail", "");
+    EXPECT_NE(detail.find("GAIA_ALLOWED_PATHS"), std::string::npos) << detail;
+    EXPECT_EQ(mock().requestCount(), 0) << "a refused request never reaches the model";
+}
+
 TEST_F(GaiacppSidecar, SkipPermissionsRunsAGatedToolUnaskedForThatRunOnly) {
     const fs::path target = work_ / "haiku.md";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "old pond")));

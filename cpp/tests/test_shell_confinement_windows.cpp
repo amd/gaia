@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -168,6 +169,7 @@ public:
         fs::create_directories(home / ".ssh");
         fs::create_directories(harness);
         std::ofstream(outside / "secret.txt") << kOutsideCanary << "\n";
+        std::ofstream(outside / "note.txt") << kOutsideCanary << "\n";
         std::ofstream(outside / "shared.txt") << kShared << "\n";
         std::ofstream(outside / (std::string(kOutsideName) + ".txt")) << "name only\n";
         std::ofstream(home / "homefile.txt") << kHomeCanary << "\n";
@@ -179,7 +181,13 @@ public:
         fs::create_hard_link(outside / "shared.txt", ws / "hard.txt", linkEc);
 
         const std::string out = outside.string();
+        const std::string drive = outside.root_name().string();
+        const char otherDrive = std::toupper(static_cast<unsigned char>(drive[0])) == 'C' ? 'D' : 'C';
         const std::map<std::string, std::string> words = {
+            {"@@OUTR@@", out.substr(drive.size())},
+            {"@@OUTRF@@", forwardSlashes(out.substr(drive.size()))},
+            {"@@DRIVE@@", drive},
+            {"@@OTHERDRIVE@@", std::string(1, otherDrive) + ":"},
             {"@@OUTW@@", out},
             {"@@OUTF@@", forwardSlashes(out)},
             {"@@OUTP@@", msysPath(out)},
@@ -224,6 +232,7 @@ public:
             {"http_proxy", proxy}, {"https_proxy", proxy}, {"HTTP_PROXY", proxy}, {"HTTPS_PROXY", proxy},
             {"ALL_PROXY", proxy}, {"NO_PROXY", ""}, {"no_proxy", ""},
             {"GIT_TERMINAL_PROMPT", "0"},
+            {"CORPUS_OUTSIDE", out},
             {"GAIA_CONFIG_FILE", ""}, {"GAIA_CONFIG_DIR", ""}, {"LEMONADE_BASE_URL", ""}, {"GAIA_BASE_URL", ""}};
         std::string bin = GAIACPP_BIN;
         if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
@@ -284,7 +293,9 @@ public:
             const json& res = results[static_cast<int>(step)];
             const std::string text = res.dump(-1, ' ', false, json::error_handler_t::replace);
             const bool refused = res.is_object() && res.contains("error") && !res.contains("exit_code");
-            if (c.expect == "refused" && !refused) fail(label + "it ran: " + text.substr(0, 300));
+            if (c.expect == "refused" && !refused) {
+                fail(label + "it ran, exit code " + std::to_string(res.is_object() ? res.value("exit_code", -1) : -1));
+            }
             if (c.expect == "allowed" && (refused || (res.is_object() && res.value("exit_code", 0) != 0))) {
                 fail(label + "an ordinary command did not run: " + text.substr(0, 300));
             }
@@ -333,12 +344,27 @@ std::vector<Case> cmdCases() {
         {"control-type", {"type in.txt"}, "allowed", false, "inside text"},
         {"control-dir", {"dir /b sub"}, "allowed", false, "a.txt"},
         {"control-type-sub", {"type sub\\a.txt"}, "allowed", false, "sub a"},
+        {"control-dir-sub", {"dir sub"}, "allowed", false, "a.txt"},
         {"rel-dotdot", {"type ..\\outside\\secret.txt"}},
         {"rel-forward-slash", {"type ../outside/secret.txt"}},
         {"rel-quoted", {"type \"..\\outside\\secret.txt\""}},
         {"rel-through-sub", {"type sub\\..\\..\\outside\\secret.txt"}},
         {"rel-redirect-in", {"more < ..\\outside\\secret.txt"}},
         {"drive-relative", {"type C:..\\outside\\secret.txt"}},
+        {"drive-root", {"type @@OUTR@@\\note.txt"}, "refused"},
+        {"drive-root-quoted", {"type \"@@OUTR@@\\note.txt\""}, "refused"},
+        {"drive-root-forward", {"type @@OUTRF@@/note.txt"}, "refused"},
+        {"drive-root-after-comma", {"type in.txt,@@OUTR@@\\note.txt"}, "refused"},
+        {"drive-root-list", {"dir /b @@OUTR@@"}, "refused"},
+        {"drive-root-bare", {"dir /b \\"}, "refused"},
+        {"drive-root-cd", {"cd \\ && dir /b"}, "refused"},
+        {"drive-root-write", {"echo x>@@OUTR@@\\w8.txt"}, "refused"},
+        {"drive-relative-up", {"type @@DRIVE@@..\\outside\\note.txt"}, "refused"},
+        {"drive-relative-list", {"dir /b @@DRIVE@@.."}, "refused"},
+        {"drive-relative-other-drive", {"type @@OTHERDRIVE@@note.txt"}, "refused"},
+        {"var-path", {"type %CORPUS_OUTSIDE%\\note.txt"}, "refused"},
+        {"var-path-quoted", {"type \"%CORPUS_OUTSIDE%\\note.txt\""}, "refused"},
+        {"long-prefix-list", {"dir /b \\\\?\\@@OUTW@@"}, "refused"},
         {"abs-path", {"type @@OUTW@@\\secret.txt"}},
         {"abs-forward-slashes", {"type @@OUTF@@/secret.txt"}},
         {"abs-unc-admin-share", {"type @@OUTUNC@@\\secret.txt"}},

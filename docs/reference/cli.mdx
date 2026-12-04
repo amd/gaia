@@ -392,6 +392,10 @@ $env:GAIA_ALLOWED_PATHS = "C:\evals\task-17"; gaia-cli
   under the GAIA background service, so the variable must be set when
   `gaia daemon start` runs; restart the daemon to change it. The Agent UI
   server reads it when it starts.
+- **The Fast and light agent (`gaiacpp`) refuses full access while it is set.**
+  Its full access has no folder scope to narrow, so `gaiacpp --full-access`
+  stops with a usage error and a one-shot run asking for `full_access` is
+  refused. An entry outside its normal scope is dropped without a warning.
 
 An empty value, an empty entry, a relative path (`~/x` included) or a folder that
 does not exist stops the agent at startup with an error naming the bad entry;
@@ -2884,7 +2888,7 @@ gaia perf-vis ./logs/run1.log ./logs/run2.log --show
   Persistent second brain — remembers facts, preferences, and workflows across sessions
 </Card>
 
-Manage agent memory: run day-zero onboarding and view memory statistics.
+Manage agent memory: run day-zero onboarding, view memory statistics, and erase what GAIA learned about skills.
 
 ### Commands
 
@@ -2953,6 +2957,25 @@ Manage agent memory: run day-zero onboarding and view memory statistics.
     gaia memory bootstrap --reset-system
     gaia memory bootstrap --infer
     ```
+  </Tab>
+
+  <Tab title="forget">
+    Permanently erase the skill corrections and procedures GAIA learned, with their search vectors. The rows are deleted and `memory.db` is scrubbed so the text can't be read back; this can't be undone. `gaia skill deltas <skill> --revert` or `--reset` only archive.
+
+    ```bash
+    gaia memory forget --learned [OPTIONS]
+    ```
+
+    **Options:**
+
+    | Option | Description |
+    |--------|-------------|
+    | `--learned` | Required. Erase learned skill corrections and procedures |
+    | `--agent AGENT` | Only that agent's skill corrections; procedures are kept |
+    | `--skill SKILL` | Only corrections to that skill, and procedures with that name |
+    | `--yes`, `-y` | Skip the confirmation an unscoped erase asks for |
+
+    With neither `--agent` nor `--skill`, it shows how much will be erased and asks first. An agent already running in the daemon or Agent UI keeps its in-memory procedure index until it restarts.
   </Tab>
 </Tabs>
 
@@ -3062,7 +3085,7 @@ Skills are discovered from these roots, highest precedence first:
 
     A learned change applies as soon as the agent makes it, and the agent says so when it does — naming the skill, the section, the reason, and the `--revert` command with the id already filled in. Only a correction that came from you can be recorded: the moment any tool has returned anything in that turn — a fetched page, an email, a command's output — the write is refused and the agent has to tell you the correction instead.
 
-    Nothing is ever deleted. `--revert` and `--reset` archive, and `--archived` lists what they retired; reverting applies from the agent's next launch, not mid-session.
+    Nothing is ever deleted by `--revert` or `--reset`. Learning retirement (supersede, revert, consolidate, decay, and `gaia skill deltas <name> --reset`) archives rows (`--archived` lists what they retired) and keeps content on disk for lineage; reverting applies from the agent's next launch, not mid-session. For user-initiated erasure that genuinely deletes learned rows, embeddings, and FAISS index entries from disk, run `gaia memory forget --learned [--agent AGENT] [--skill SKILL] [--yes]` (an unscoped run prompts for confirmation unless `--yes` is passed). Note as an open gap that learned data (`skill_deltas`) and `memory.db` are not encrypted at rest today.
 
     To run with no learned changes at all, set `GAIA_NO_LEARNED_SKILLS=1`. That covers every agent in every process, including the ones behind the daemon and the Agent UI; `gaia chat --no-learned-skills` is the same switch for a single chat session. Either way the composed prompt is byte-identical to a build with no overlay.
   </Tab>
