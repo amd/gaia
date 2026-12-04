@@ -155,9 +155,12 @@ _ALWAYS_RECALC_PROFILE = """<?xml version="1.0" encoding="UTF-8"?>
 _OUTSIDE_PARTS = re.compile(
     r"^xl/(?:externalLinks/|connections\.xml$|queryTables/)", re.IGNORECASE
 )
-#: Formula text that fetches a URL or reads another workbook or file.
+#: Formula text that fetches a URL or reads another workbook or file. An
+#: external reference is ``[N]`` then a sheet name and ``!``, which a table's
+#: ``[2024]`` column (``Table1[[#This Row],[2024]]``) never has.
 _OUTSIDE_FORMULA = re.compile(
-    r"\bWEBSERVICE\s*\(|(?<![\w\]])\[\d+\]|\bfile:", re.IGNORECASE
+    r"\bWEBSERVICE\s*\(|(?<![\w\]])\[\d+\](?:[\w.]*|(?:[^']|'')*')!|\bfile:",
+    re.IGNORECASE,
 )
 #: A DDE link (``app|topic!item``): a ``|`` outside text and sheet names.
 _DDE = re.compile(r"\|")

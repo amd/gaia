@@ -1109,6 +1109,9 @@ def _recalc_spy():
         "=[1]Sheet1!A1",
         "='[1]Sheet1'!A1",
         "=SUM([2]Data!A:A)",
+        "='[1]Q1 (draft), v2'!A1",
+        "='[1]It''s'!A1",
+        "=[1]!Rate",
         "=cmd|' /c calc'!A0",
         "='file:///C:/x.ods'#$Sheet1.A1",
         "='FILE:///tmp/x.ods'#$Sheet1.A1",
@@ -1153,6 +1156,8 @@ def test_a_workbook_with_a_link_part_is_never_recalculated(data_book, tmp_path, 
         "=SUM(Data!C2:C4)",
         '=CONCATENATE("a|b", "[1]", "file:x", "webservice(")',
         '=Data!C2&"|"',
+        "=Table1[[#This Row],[2024]]",
+        "=SUM(Table1[[2024]:[2025]])+'Q1 (draft)'!A1",
     ],
 )
 def test_ordinary_formulas_are_still_recalculated(data_book, tmp_path, formula):
