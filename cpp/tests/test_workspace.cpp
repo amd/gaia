@@ -9,10 +9,14 @@
 #include <gaia/workspace.h>
 
 #include <cstdlib>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <random>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -744,4 +748,163 @@ TEST(WorkspaceTest, AVeryLongWordInACommandIsCheckedWithoutACrash) {
     EXPECT_NE(ws.checkCommand("type C:\\Windows\\win.ini,D:\\x"), "");
     EXPECT_EQ(ws.checkCommand("awk '{gsub(/ /, \"\"); print}' notes.txt"), "");
     EXPECT_EQ(ws.checkCommand("curl https://example.com/a/b"), "") << "the tail of a URL is not a path";
+}
+
+// ---- GAIA_ALLOWED_PATHS narrows every root, and approvals can't widen it ----
+
+namespace {
+
+// Sets GAIA_ALLOWED_PATHS for one test and restores the earlier value.
+struct AllowedPathsEnv {
+    bool had = false;
+#ifdef _WIN32
+    std::wstring before;
+    explicit AllowedPathsEnv(const std::wstring& value) {
+        if (const wchar_t* v = _wgetenv(L"GAIA_ALLOWED_PATHS")) { had = true; before = v; }
+        _wputenv_s(L"GAIA_ALLOWED_PATHS", value.c_str());
+    }
+    ~AllowedPathsEnv() { _wputenv_s(L"GAIA_ALLOWED_PATHS", had ? before.c_str() : L""); }
+#else
+    std::string before;
+    explicit AllowedPathsEnv(const std::string& value) {
+        if (const char* v = std::getenv("GAIA_ALLOWED_PATHS")) { had = true; before = v; }
+        setenv("GAIA_ALLOWED_PATHS", value.c_str(), 1);
+    }
+    ~AllowedPathsEnv() {
+        if (had) setenv("GAIA_ALLOWED_PATHS", before.c_str(), 1);
+        else unsetenv("GAIA_ALLOWED_PATHS");
+    }
+#endif
+};
+
+#ifdef _WIN32
+// _wputenv_s with "" removes the variable, so an empty value can't be tested there.
+constexpr bool kCanSetEmpty = false;
+std::wstring envValue(std::initializer_list<fs::path> paths) {
+    std::wstring out;
+    for (const auto& p : paths) out += (out.empty() ? L"" : L";") + p.wstring();
+    return out;
+}
+std::wstring raw(const std::string& s) { return fs::u8path(s).wstring(); }
+#else
+constexpr bool kCanSetEmpty = true;
+std::string envValue(std::initializer_list<fs::path> paths) {
+    std::string out;
+    for (const auto& p : paths) out += (out.empty() ? "" : ":") + p.string();
+    return out;
+}
+std::string raw(const std::string& s) { return s; }
+#endif
+
+std::string u8(const fs::path& p) { return p.u8string(); }
+
+}  // namespace
+
+TEST(AllowedPathsTest, UnsetLeavesTheRootsAlone) {
+    Dirs d;
+    ASSERT_FALSE(envAllowedPaths().has_value());
+    Workspace ws({u8(d.work)});
+    EXPECT_TRUE(ws.contains(u8(d.work / "a.txt")));
+}
+
+TEST(AllowedPathsTest, KeepsOnlyThePartOfARootInsideTheSetting) {
+    Dirs d;
+    AllowedPathsEnv env(envValue({d.work / "sub"}));
+    Workspace ws({u8(d.work)});
+    EXPECT_TRUE(ws.contains(u8(d.work / "sub" / "a.txt")));
+    EXPECT_FALSE(ws.contains(u8(d.work / "a.txt")));
+    EXPECT_FALSE(ws.contains(u8(d.other / "a.txt")));
+    EXPECT_NE(ws.checkPath(u8(d.work / "a.txt")).find("GAIA_ALLOWED_PATHS"), std::string::npos);
+}
+
+TEST(AllowedPathsTest, AWiderSettingNarrowsNothingAndGrantsNothing) {
+    Dirs d;
+    AllowedPathsEnv env(envValue({d.base}));
+    Workspace ws({u8(d.work)});
+    EXPECT_TRUE(ws.contains(u8(d.work / "a.txt")));
+    EXPECT_FALSE(ws.contains(u8(d.other / "a.txt")));
+    // Inside the setting but outside the roots: the user may still be asked.
+    EXPECT_FALSE(ws.judgePath(u8(d.other / "a.txt")).askPath.empty());
+}
+
+TEST(AllowedPathsTest, ADisjointSettingLeavesNoFolderAndAsksAboutNone) {
+    Dirs d;
+    AllowedPathsEnv env(envValue({d.other}));
+    Workspace ws({u8(d.work)});
+    EXPECT_FALSE(ws.contains(u8(d.work / "a.txt")));
+    EXPECT_FALSE(ws.contains(u8(d.other / "a.txt"))) << "the setting must not grant what the roots did not";
+    EXPECT_TRUE(ws.judgePath(u8(d.work / "a.txt")).askPath.empty()) << "no approval could let it through";
+}
+
+TEST(AllowedPathsTest, TheDefaultWorkingFolderIsNarrowedToo) {
+    Dirs d;
+    InFolder in(d.work);
+    AllowedPathsEnv env(envValue({d.work / "sub"}));
+    Workspace ws(std::vector<std::string>{});
+    EXPECT_TRUE(ws.contains("sub/a.txt"));
+    EXPECT_FALSE(ws.contains("a.txt"));
+}
+
+TEST(AllowedPathsTest, AnApprovedFolderIsCutToTheSetting) {
+    Dirs d;
+    AllowedPathsEnv env(envValue({d.work / "sub"}));
+    Workspace ws({u8(d.work / "sub")});
+    ws.addRoot(u8(d.other));
+    EXPECT_FALSE(ws.contains(u8(d.other / "a.txt")));
+    ws.addRoot(u8(d.base));  // wider than the setting: only the setting's part is added
+    EXPECT_FALSE(ws.contains(u8(d.work / "a.txt")));
+    EXPECT_FALSE(ws.contains(u8(d.other / "a.txt")));
+    EXPECT_TRUE(ws.contains(u8(d.work / "sub" / "a.txt")));
+}
+
+TEST(AllowedPathsTest, ASiblingThatSharesAPrefixIsOutside) {
+    Dirs d;
+    fs::create_directories(d.base / "workx");
+    AllowedPathsEnv env(envValue({d.work}));
+    Workspace ws({u8(d.base)});
+    EXPECT_TRUE(ws.contains(u8(d.work / "a.txt")));
+    EXPECT_FALSE(ws.contains(u8(d.base / "workx" / "a.txt")));
+    EXPECT_FALSE(ws.contains(u8(d.base / "a.txt")));
+}
+
+TEST(AllowedPathsTest, DotDotAndTrailingSlashesInAnEntryResolve) {
+    Dirs d;
+    AllowedPathsEnv env(envValue({d.work / ".." / "other" / ""}));
+    Workspace ws({u8(d.base)});
+    EXPECT_TRUE(ws.contains(u8(d.other / "a.txt")));
+    EXPECT_FALSE(ws.contains(u8(d.work / "a.txt")));
+}
+
+#ifdef _WIN32
+TEST(AllowedPathsTest, CaseAndSeparatorsDoNotMatterOnWindows) {
+    Dirs d;
+    std::wstring upper = (d.work / "sub").wstring();
+    for (auto& c : upper) c = static_cast<wchar_t>(towupper(c));
+    for (auto& c : upper) if (c == L'\') c = L'/';
+    AllowedPathsEnv env(upper);
+    Workspace ws({u8(d.work)});
+    EXPECT_TRUE(ws.contains(u8(d.work / "sub" / "a.txt")));
+    EXPECT_FALSE(ws.contains(u8(d.work / "a.txt")));
+}
+#endif
+
+TEST(AllowedPathsTest, AMalformedSettingStopsTheWorkspace) {
+    Dirs d;
+    const std::string sep =
+#ifdef _WIN32
+        ";";
+#else
+        ":";
+#endif
+    const std::string w = u8(d.work);
+    std::vector<std::string> bad = {
+        "relative/folder", w + sep + "relative", w + sep + sep + w, w + sep, sep + w, "   ",
+        u8(d.base / "missing"), w + sep + u8(d.base / "missing"),
+    };
+    if (kCanSetEmpty) bad.push_back("");
+    for (const auto& value : bad) {
+        AllowedPathsEnv env(raw(value));
+        EXPECT_THROW(envAllowedPaths(), std::invalid_argument) << "'" << value << "'";
+        EXPECT_THROW((void)Workspace(std::vector<std::string>{w}), std::invalid_argument) << "'" << value << "'";
+    }
 }

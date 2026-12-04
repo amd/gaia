@@ -569,6 +569,7 @@ public:
             throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
                                         std::to_string(opts_.confirmTimeout.count()));
         }
+        envAllowedPaths();  // throws on a malformed GAIA_ALLOWED_PATHS before any chat can start
         token_ = loadToken();
         dropKeychainSecret();
         lemonadeKey_ = getEnvVar("LEMONADE_API_KEY");

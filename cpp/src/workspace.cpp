@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/workspace.h"
+#include "gaia/security.h"
 #include "lower_ascii.h"
 
 #include <algorithm>
@@ -248,7 +249,25 @@ Workspace::Workspace(std::vector<std::string> roots) {
         std::error_code ec;
         roots.push_back(fs::current_path(ec).u8string());
     }
-    for (const auto& r : roots) roots_.push_back(normalized(fs::u8path(expandHome(r))));
+    if (const auto env = envAllowedPaths()) {
+        ceiling_.emplace();
+        for (const auto& e : *env) ceiling_->push_back(normalized(fs::u8path(e)));
+    }
+    for (const auto& r : roots) {
+        for (auto& kept : withinCeiling(normalized(fs::u8path(expandHome(r))))) {
+            if (std::find(roots_.begin(), roots_.end(), kept) == roots_.end()) roots_.push_back(std::move(kept));
+        }
+    }
+}
+
+std::vector<std::string> Workspace::withinCeiling(const std::string& root) const {
+    if (!ceiling_) return {root};
+    std::vector<std::string> kept;
+    for (const auto& limit : *ceiling_) {
+        if (under(root, limit)) kept.push_back(root);
+        else if (under(limit, root)) kept.push_back(limit);
+    }
+    return kept;
 }
 
 std::vector<std::string> Workspace::roots() const {
@@ -257,9 +276,11 @@ std::vector<std::string> Workspace::roots() const {
 }
 
 void Workspace::addRoot(const std::string& path) {
-    const std::string root = normalized(fs::u8path(expandHome(path)));
+    const std::vector<std::string> kept = withinCeiling(normalized(fs::u8path(expandHome(path))));
     std::lock_guard<std::mutex> lock(mu_);
-    if (std::find(roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back(root);
+    for (const auto& root : kept) {
+        if (std::find(roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back(root);
+    }
 }
 
 void Workspace::setRemedy(std::string remedy) {
@@ -288,6 +309,11 @@ std::string Workspace::refusal(const std::string& path) const {
     }
     if (remedy.empty()) {
         remedy = "If the user needs another folder, say so: they can start the agent with --allow-dir <folder>.";
+    }
+    if (ceiling_) {
+        std::string limits;
+        for (const auto& c : *ceiling_) limits += (limits.empty() ? "" : ", ") + c;
+        remedy = "GAIA_ALLOWED_PATHS limits this run to " + limits + ", and no approval can widen that. " + remedy;
     }
     return "Refused: " + path + " is outside the folders this agent may use (" + list +
            "). Work inside them. " + remedy;
@@ -335,6 +361,8 @@ Workspace::Outside Workspace::judgePath(const std::string& path) const {
     const std::string expanded = expandHome(path);
     if (outsideNetworkPath(expanded, roots())) return out;
     const std::string target = resolveWriteTarget(expanded);
+    // Approving a place outside GAIA_ALLOWED_PATHS could not let it through, so don't ask.
+    if (!target.empty() && withinCeiling(spelled(fs::u8path(target))).empty()) return out;
     out.askPath = target;  // as the system spells it: the user reads this on the card
     return out;
 }
