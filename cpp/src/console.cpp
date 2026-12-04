@@ -144,8 +144,12 @@ void TerminalConsole::prettyPrintJson(const json& data, const std::string& title
 
     // Truncate if very long
     if (formatted.size() > 2000) {
-        formatted = formatted.substr(0, 1000) + "\n...[truncated]...\n" +
-                    formatted.substr(formatted.size() - 500);
+        std::string head = formatted.substr(0, 1000);
+        head.resize(head.size() - unfinishedUtf8Tail(head));
+        size_t tailStart = formatted.size() - 500;
+        while (tailStart < formatted.size() && decodeUtf8At(formatted, tailStart).second == 0)
+            ++tailStart;
+        formatted = head + "\n...[truncated]...\n" + formatted.substr(tailStart);
     }
 
     std::cout << formatted << "\n";

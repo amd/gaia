@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/clean_console.h"
+#include "gaia/visible_text.h"
 
 #include <limits>
 #include <iostream>
@@ -419,7 +420,11 @@ void CleanConsole::printOutputPreview(const std::string& rawOutput) {
         // Trim trailing \r
         if (!line.empty() && line.back() == '\r') line.pop_back();
         // Truncate long lines
-        if (line.size() > 82) line = line.substr(0, 79) + "...";
+        if (line.size() > 82) {
+            line.resize(79);
+            line.resize(line.size() - unfinishedUtf8Tail(line));
+            line += "...";
+        }
         std::cout << color::GRAY << "      | " << line << color::RESET
                   << std::endl;
         ++lineCount;

@@ -700,3 +700,150 @@ TEST(ConsoleText, RandomBytesSplitAnywhereNeverPrintAC1Control) {
         }
     }
 }
+
+namespace {
+
+// The first problem in printed text: a byte outside valid UTF-8, or a code point a
+// terminal acts on or hides. "" when the text is clean.
+std::string utf8Hazard(const std::string& s, bool allowEsc = false) {
+    for (size_t i = 0; i < s.size();) {
+        const auto [cp, len] = decodeUtf8At(s, i);
+        char buf[64];
+        if (len == 0) {
+            std::snprintf(buf, sizeof buf, "invalid byte 0x%02X at %zu", static_cast<unsigned char>(s[i]), i);
+            return buf;
+        }
+        const bool c0 = cp < 0x20 && cp != '\n' && cp != '\t' && !(allowEsc && cp == 0x1B);
+        const bool c1 = cp >= 0x7F && cp <= 0x9F;
+        const bool hidden = cp == 0x200B || (cp >= 0x2028 && cp <= 0x202E) ||
+                            (cp >= 0x2060 && cp <= 0x206F) || cp == 0xFEFF || cp == 0x061C;
+        if (c0 || c1 || hidden) {
+            std::snprintf(buf, sizeof buf, "U+%04X at %zu", static_cast<unsigned>(cp), i);
+            return buf;
+        }
+        i += len;
+    }
+    return "";
+}
+
+std::string hexBytes(const std::string& s) {
+    std::string out;
+    char b[4];
+    for (unsigned char c : s) {
+        std::snprintf(b, sizeof b, "%02X ", c);
+        out += b;
+    }
+    return out;
+}
+
+std::string cleanPreview(const std::string& output) {
+    CleanConsole console;
+    CoutCapture cap;
+    console.prettyPrintJson(json{{"output", output}}, "Tool Result");
+    return cap.str();
+}
+
+std::string terminalJson(const std::string& output) {
+    TerminalConsole console;
+    CoutCapture cap;
+    console.prettyPrintJson(json{{"output", output}}, "Tool Result");
+    return cap.str();
+}
+
+}  // namespace
+
+// Dropping a C1 control joins the bytes on either side. Whatever that join makes must
+// still come out coded or replaced, whole and streamed at every split.
+TEST(ConsoleTextCuts, DroppedC1ControlNeverJoinsIntoARawHazard) {
+    std::vector<std::string> befores, afters;
+    befores.push_back("");
+    afters.push_back("");
+    for (int a = 0; a < 256; ++a) befores.push_back(std::string(1, static_cast<char>(a)));
+    for (int a = 0; a < 256; ++a) afters.push_back(std::string(1, static_cast<char>(a)));
+    for (int lead : {0xE0, 0xE2, 0xED, 0xEF, 0xF0, 0xF3, 0xF4})
+        for (int c = 0x80; c <= 0xBF; ++c) befores.push_back({static_cast<char>(lead), static_cast<char>(c)});
+    for (int c = 0x80; c <= 0xBF; ++c)
+        for (int d = 0x80; d <= 0xBF; d += 7) afters.push_back({static_cast<char>(c), static_cast<char>(d)});
+    afters.push_back("\x80\xAE");
+    size_t checked = 0;
+    for (int c1 : {0x80, 0x85, 0x8F, 0x9B, 0x9D, 0x9F}) {
+        const std::string drop = std::string("\xC2") + static_cast<char>(c1);
+        for (const auto& b : befores) {
+            for (const auto& a : afters) {
+                const std::string in = b + drop + a;
+                const std::string whole = sanitizeTerminalText(in);
+                ASSERT_EQ(utf8Hazard(whole), "") << "input " << hexBytes(in) << " -> " << hexBytes(whole);
+                ++checked;
+                if ((checked & 15) != 0) continue;
+                for (size_t cut = 1; cut < in.size(); ++cut) {
+                    StreamText st;
+                    const std::string out = st.push(in.substr(0, cut)) + st.push(in.substr(cut)) + st.finish();
+                    ASSERT_EQ(utf8Hazard(out), "") << "streamed " << hexBytes(in) << " cut " << cut;
+                }
+            }
+        }
+    }
+    EXPECT_GT(checked, 100000u);
+}
+
+TEST(ConsoleTextCuts, CleanConsolePreviewCutKeepsUtf8Valid) {
+    std::string line;
+    for (int i = 0; i < 40; ++i) line += "\xE2\x82\xAC";  // byte 79 is mid-character
+    const std::string out = cleanPreview(line + "\n");
+    EXPECT_EQ(utf8Hazard(out, true), "") << hexBytes(out.substr(0, 200));
+}
+
+// A line at the preview's limit prints whole; one past it and far past it are cut on a
+// character, whatever the character widths.
+TEST(ConsoleTextCuts, CleanConsolePreviewCutAtEveryOffsetAndWidth) {
+    const std::vector<std::string> chars = {"a", "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80"};
+    for (const auto& ch : chars) {
+        for (size_t lead = 0; lead < 4; ++lead) {
+            for (size_t total : {82u, 83u, 85u, 400u}) {
+                std::string line(lead, 'x');
+                while (line.size() + ch.size() <= total) line += ch;
+                const std::string out = cleanPreview(line + "\n");
+                ASSERT_EQ(utf8Hazard(out, true), "") << hexBytes(line);
+                if (line.size() <= 82) EXPECT_TRUE(has(out, line));
+            }
+        }
+    }
+}
+
+TEST(ConsoleTextCuts, TerminalConsoleLongJsonCutKeepsUtf8Valid) {
+    std::string text;
+    for (int i = 0; i < 1000; ++i) text += "\xE2\x82\xAC";  // the 1000-byte cut lands mid-character
+    const std::string out = terminalJson(text);
+    EXPECT_EQ(utf8Hazard(out, true), "");
+    EXPECT_TRUE(has(out, "...[truncated]..."));
+}
+
+// Both cut points of the long-JSON shortening, at every alignment and character width.
+TEST(ConsoleTextCuts, TerminalConsoleLongJsonCutAtEveryAlignment) {
+    const std::vector<std::string> chars = {"\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80"};
+    for (const auto& ch : chars) {
+        for (size_t lead = 0; lead < 4; ++lead) {
+            for (size_t tail = 0; tail < 4; ++tail) {
+                std::string text(lead, 'x');
+                while (text.size() < 2100) text += ch;
+                text += std::string(tail, 'y');
+                const std::string out = terminalJson(text);
+                ASSERT_EQ(utf8Hazard(out, true), "") << "lead " << lead << " tail " << tail;
+                EXPECT_TRUE(has(out, "...[truncated]..."));
+            }
+        }
+    }
+}
+
+TEST(ConsoleTextCuts, FuzzEveryCutKeepsPrintedTextValid) {
+    std::mt19937 rng(9873);
+    const std::vector<std::string> pieces = {"a", " ", "\n", "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80",
+                                             "\xE2\x80\xAE", "\x1B[31m", "\xC2\x9B", "\xFF", "\xE2\x82"};
+    for (int iter = 0; iter < 400; ++iter) {
+        std::string text;
+        const size_t want = 60 + rng() % 2600;
+        while (text.size() < want) text += pieces[rng() % pieces.size()];
+        ASSERT_EQ(utf8Hazard(cleanPreview(text), true), "") << "iter " << iter;
+        ASSERT_EQ(utf8Hazard(terminalJson(text), true), "") << "iter " << iter;
+    }
+}
