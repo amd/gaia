@@ -705,6 +705,8 @@ CommandCancelScope::CommandCancelScope(std::function<bool()> cancelled)
 
 CommandCancelScope::~CommandCancelScope() { t_cancelled = previous_; }
 
+bool CommandCancelScope::requested() { return cancelRequestedHere(); }
+
 // ---------------------------------------------------------------------------
 // ProcessRunner public API
 // ---------------------------------------------------------------------------
