@@ -2,12 +2,16 @@
   "version": "0.27.2",
   "url": "https://amd-gaia.ai/docs/releases/v0.27.2",
   "new": [
-    "Scripts can see which tools a gaia -p run skipped"
+    "Use GAIA's native agent from Claude Code",
+    "A terminal in the desktop app",
+    "Add any OpenAI-compatible cloud provider",
+    "Fast and light and Full-featured share one memory",
+    "Choose the folder a chat works in"
   ],
   "fixed": [
-    "gaia init --lemonade-url leaves your own Lemonade alone on an NPU PC",
-    "gaia init reports the context window a model actually loaded at",
-    "First-run setup no longer reads 100% while the GAIA assistant is still downloading"
+    "Stricter folder and approval checks",
+    "Secrets stay out of view",
+    "Fast and light handles more setups"
   ],
-  "more": 3
+  "more": 13
 }
