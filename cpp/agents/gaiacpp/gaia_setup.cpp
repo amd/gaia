@@ -3,6 +3,7 @@
 
 #include "gaia_setup.h"
 
+#include "gaia/json_utils.h"
 #include "gaia/keyring.h"
 #include "path_utils.h"
 
@@ -85,7 +86,7 @@ json readJsonObject(const fs::path& path) {
     if (!in) throw std::runtime_error("Cannot read GAIA's settings at " + path.u8string() + ".");
     json j;
     try {
-        in >> j;
+        j = parseBoundedJson(in);
     } catch (const std::exception& e) {
         throw std::runtime_error("GAIA's settings at " + path.u8string() + " are not valid JSON (" + e.what() +
                                  "). Fix or remove the file, or pass --model and --base-url.");
@@ -289,7 +290,7 @@ GaiaServer runningGaiaServer() {
     std::error_code ec;
     if (!s.lemonadeDir.empty() && fs::is_regular_file(s.lemonadeDir / "state.json", ec)) {
         std::ifstream in(s.lemonadeDir / "state.json", std::ios::binary);
-        const json state = json::parse(in, nullptr, false);
+        const json state = parseBoundedJsonOrDiscarded(in);
         const int port = portSetting(state);
         // A server killed without `stop` leaves its record behind; that record is no server.
         const bool alive = !state.contains("pid") || !state["pid"].is_number_integer() ||
@@ -345,7 +346,7 @@ GaiaServer resolveGaiaServer() {
     // Stopped, GAIA's server comes back on its last port; another Lemonade may own the standard one.
     if (!s.lemonadeDir.empty() && gaiaServerInstalled(s.lemonadeDir)) {
         std::ifstream in(s.lemonadeDir / "last_port.json", std::ios::binary);
-        const int port = in ? portSetting(json::parse(in, nullptr, false)) : 0;
+        const int port = in ? portSetting(parseBoundedJsonOrDiscarded(in)) : 0;
         if (port) {
             s.baseUrl = portUrl(port);
             s.origin = {ServerSource::GaiaStopped, s.lemonadeDir.u8string()};

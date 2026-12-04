@@ -9,12 +9,13 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <random>
 #include <sstream>
 #include <vector>
 
 #include "gaia/http_client.h"
+#include "gaia/json_utils.h"
 #include "gaia/process.h"
+#include "gaia/secure_random.h"
 #include "gaia/skill_signing.h"
 #include "gaia/types.h"
 #include "path_utils.h"
@@ -75,10 +76,7 @@ std::string catalogDescription(const std::string& d) {
 // Unique per call, so concurrent installs never share a staging folder.
 std::string installSuffix() {
     static std::atomic<unsigned> counter{0};
-    std::random_device rd;
-    std::ostringstream out;
-    out << std::hex << rd() << rd() << "-" << counter.fetch_add(1);
-    return out.str();
+    return secureRandomHex(16) + "-" + std::to_string(counter.fetch_add(1));
 }
 
 bool isInstallLeftover(const std::string& leaf) {
@@ -372,7 +370,7 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
     HttpClient http(hc);
     json manifest;
     try {
-        manifest = json::parse(http.get("/skills/" + name + "/manifest.json").body);
+        manifest = parseBoundedJson(http.get("/skills/" + name + "/manifest.json").body);
     } catch (const HttpError& e) {
         if (e.status() == 404) throw SkillError("The skill hub has no skill named '" + name + "'.");
         throw SkillError("Couldn't reach the skill hub at " + hubUrl() + ": " + e.what() +
@@ -412,9 +410,8 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
     std::error_code ec;
     // Its own folder: two installs of one skill would delete each other's files, and a name
     // another user can predict could be filled in ahead of the signature check.
-    std::random_device entropy;
-    const fs::path work = fs::temp_directory_path() / ("gaia-skill-" + name + "-" + actual.substr(0, 12) + "-" +
-                                                       std::to_string(entropy()) + std::to_string(entropy()));
+    const fs::path work = fs::temp_directory_path() /
+                          ("gaia-skill-" + name + "-" + actual.substr(0, 12) + "-" + secureRandomHex(32));
     fs::remove_all(work, ec);
     fs::create_directories(work / "x");
     const fs::path zip = work / filename;
@@ -460,7 +457,17 @@ bool SkillLibrary::removeInstalled(const std::string& name, const std::string& r
 }
 
 bool SkillLibrary::loadSkill(const std::string& name) {
-    if (skills_.find(name) == skills_.end()) return false;
+    const auto found = skills_.find(name);
+    // A role's skills come from what was installed, never from a folder that was only opened.
+    if (found == skills_.end() || isClaudeRoot(found->second.root)) return false;
+    std::error_code ec;
+    const fs::path file = fs::path(found->second.directory()) / "SKILL.md";
+    const auto bytes = fs::file_size(file, ec);
+    if (!ec && bytes > kMaxLoadedSkillBytes) {
+        throw SkillError("Skill '" + name + "' is " + std::to_string(bytes) + " bytes (" + file.string() +
+                         "); a skill loaded into every request is at most " + std::to_string(kMaxLoadedSkillBytes) +
+                         ". Shorten its SKILL.md and keep reference material in files beside it.");
+    }
     Skill s = loadFull(name);
     std::lock_guard<std::mutex> lock(loadedMutex_);
     loaded_[name] = std::move(s);

@@ -702,6 +702,30 @@ A `GET /memory` reply with no `store.capabilities` comes from a peer that can
 only list (an older `gaiacpp`, or the Python flagship's plain memory list): it
 ignores `q`, `category` and `limit`, and a host must not send it a write.
 
+### 5.7 Events from the host (`gaiacpp` only, experimental)
+
+The Python flagship has no such route. On `gaiacpp` a host
+hands a session's agent an event, something that happened outside the
+conversation, which the model reads as a notice from `source` and not as user
+input.
+
+**`POST /v1/gaia/events`** `{session_id, source, payload}` →
+`{session_id, queued: true, delivery}`. `delivery` is `"running"` while a turn
+of that session is in progress (it takes the event at its next step; if it ends
+first, the event waits) and `"next_turn"` when the session is idle (its next
+`/query` carries the event in its first model request). The route never starts
+a turn and adds nothing to any SSE stream.
+
+| Status | When |
+|---|---|
+| `400` | The body is not a JSON object; a field is missing or not a string; `session_id` is not a session id; `source` is not 1-64 of `A-Z a-z 0-9 . _ : / -` |
+| `401` | Missing or wrong bearer token |
+| `404` | No such session, or its first turn has not built its agent yet. A request sent without a `session_id` has no session to post to |
+| `409` | 64 events already wait for that session |
+
+A `payload` over 4 KiB is cut and ends `[truncated: N more bytes]`. Events are
+held in memory only. The route may change or go without a contract bump.
+
 ---
 
 ## 6. Translation map — in-process handler → canonical contract
@@ -884,6 +908,13 @@ sides in the same change.
 A line is a control message only if it parses as a JSON object carrying
 `gaia_control`. The agent reads these on its own thread, so they land while a
 turn is running. A control message never writes to stdout.
+
+`gaiacpp --stdio` reads two more verbs, `post_event` and `process_events`
+(experimental; they answer with a `status` carrying `event_inbox`). They are not
+part of this contract: the TUI never sends them, the Python agent logs them as
+unknown, and the shared fixture lists only the `event_inbox` field, so that
+`gaiacpp`'s output stays checkable against it. See
+`docs/cpp/gaia-agent.mdx`.
 
 | `gaia_control` | Fields | Effect |
 |---|---|---|

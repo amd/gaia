@@ -33,6 +33,15 @@ using ToolArgRewrite = std::function<void(const ToolInfo& tool, json& args)>;
 /// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
 
+/// The key an MCP tool's standing grant is stored under in AllowedToolsStore:
+/// "mcp:<length of server>:<server>:<tool>", which no other server and tool can spell. The
+/// registered name mcp_<server>_<tool> is not used: two servers can spell one.
+GAIA_API std::string mcpGrantKey(const std::string& server, const std::string& tool);
+
+/// The grant an "always" answer records for a tool with no scope rule: its name, or mcpGrantKey()
+/// for an MCP tool.
+GAIA_API std::string wholeToolGrantKey(const ToolInfo& tool);
+
 class GAIA_API ToolRegistry {
 public:
     /// Install (or clear, with {}) the argument correction.
@@ -43,7 +52,9 @@ public:
 
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
-    /// @throws std::runtime_error if a tool with the same name is already registered.
+    /// A name withholdTools() matched is dropped without registering.
+    /// @throws std::runtime_error if a tool with the same name is already registered,
+    ///         or the name is longer than 256 characters.
     void registerTool(ToolInfo info);
 
     /// Register a tool with individual parameters (convenience overload).
@@ -71,6 +82,35 @@ public:
     /// Remove a tool from the registry.
     bool removeTool(const std::string& name);
 
+    /// Remove every tool whose name matches one of `patterns` (bare-name globs of at
+    /// most 256 characters: `*`, `?`, `[a-z]`, `\x`), and drop any tool registered
+    /// later under a matching name, so an MCP server connected or reconnected
+    /// afterwards can't bring one back. Mirrors the Python agent's deny_tools().
+    /// @param requireMatch false skips the check that every pattern matches a tool
+    ///        here: for an agent this one starts (a helper), whose tools a parent's
+    ///        globs must also cover.
+    /// @return The names removed now, sorted.
+    /// @throws std::invalid_argument naming every pattern that is empty, too long or
+    ///         (with requireMatch) matches no registered tool (a glob already
+    ///         withheld, or one matching a tool an earlier call removed, counts
+    ///         as matched), and the tools there are. Nothing is withheld then.
+    std::vector<std::string> withholdTools(const std::vector<std::string>& patterns, bool requireMatch = true);
+
+    /// The globs withholdTools() keeps.
+    const std::vector<std::string>& withheldPatterns() const { return withheldPatterns_; }
+
+    /// Whether withholdTools() keeps a tool of this name out.
+    bool isWithheld(const std::string& name) const;
+
+    /// Run this CONFIRM tool without asking, as a standing "always allow" grant
+    /// would. A DENY policy and a disabled tool still refuse. Forgotten when the
+    /// tool is removed, so a tool registered later under the same name doesn't
+    /// inherit it.
+    /// @return false when no such tool is registered or it refuses standing grants.
+    /// @throws std::invalid_argument for a tool granted per scope (a command, a
+    ///         folder), which this would approve for every scope.
+    bool preApprove(const std::string& name);
+
     /// Name a tool the user switched off: a call to it gets `why` instead of "not found".
     void setOffNotice(const std::string& name, std::string why) { offNotices_[name] = std::move(why); }
 
@@ -83,7 +123,7 @@ public:
     /// Get the number of registered tools.
     size_t size() const;
 
-    /// Clear all registered tools.
+    /// Clear all registered tools. Withheld names stay withheld.
     void clear();
 
     /// Format tools as a string for LLM system prompt.
@@ -179,6 +219,9 @@ private:
     ToolConfirmCallback confirmCallback_;
     ToolPolicy defaultPolicy_ = ToolPolicy::ALLOW;
     std::shared_ptr<AllowedToolsStore> allowedStore_;
+    std::vector<std::string> withheldPatterns_;  // kept so a tool registered later is dropped too
+    std::set<std::string> withheldNames_;        // tools withholdTools() removed
+    std::set<std::string> preApproved_;
 
     /// Convert string to lowercase for case-insensitive matching.
     static std::string toLower(const std::string& s);

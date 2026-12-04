@@ -88,6 +88,23 @@ The classifier's verdict is a floor. `setDefaultPolicy(ToolPolicy::CONFIRM)` or 
 - A read-only tool can still be an exfiltration channel. A gated-out `web_search` or `fetch_url` reads your context and puts it in a query string; the classifier does not consult `openWorldHint`.
 - For a server you have not vetted, call `setDefaultPolicy(ToolPolicy::CONFIRM)` before `connectMcpServer()` so nothing from it is exempt.
 
+### Pre-approving tools with `alwaysAllow`
+
+To run a trusted server's tools without asking, list them in its config entry:
+
+```json
+{"mcpServers": {"github": {"command": "github-mcp", "alwaysAllow": ["get_*", "list_issues"]}}}
+```
+
+- Entries are names or globs (`*`, `?`, `[a-z]`) over **that server's own tool names**: `get_issue`, not `mcp_github_get_issue`. Another server can't gain the approval, even one whose prefixed name collides.
+- A matching tool runs as if the user had answered "always", for this session only; nothing is written to `AllowedToolsStore`. A `DENY` policy and a disabled tool still refuse, and a tool [`--disallowed-tools`](/cpp/gaia-agent#choosing-the-model-endpoint) withholds is never registered at all.
+- A value that isn't an array of non-empty strings, or a glob longer than 256 characters, makes `connectMcpServer()` throw `std::invalid_argument` naming the server, before it connects. So does a name that is still connected: the old connection would otherwise keep the name and be sent the new server's tools. A glob that matches none of the server's tools is a warning, not an error: a server can rename its tools between versions, and an unmatched glob approves nothing.
+- C++ only. The Python agent ignores `alwaysAllow` and keeps asking, so a shared `mcp_servers.json` never approves more there.
+
+This is a convenience, not a security boundary: it trusts the server to name its tools honestly, and a hostile server can put a destructive action behind an approved name. Only pre-approve servers you control or have vetted.
+
+`ToolRegistry::preApprove(name)` does the same for one registered tool from code (not for a tool approved per command or folder, such as `bash_execute`, which it refuses), and `ToolRegistry::withholdTools(globs)` takes tools away, now and when registered later.
+
 ### Changing the Default Policy
 
 The framework default is `ToolPolicy::ALLOW`. For a high-security agent — one where every side-effecting local tool should prompt — you can change the blanket default:
@@ -235,7 +252,7 @@ If your headless agent needs to approve specific tools automatically, pre-popula
 ```cpp
 auto store = std::make_shared<gaia::AllowedToolsStore>();
 store->addAlwaysAllowed("read_config");            // pre-approved for this agent
-store->addAlwaysAllowed("mcp_windows_Shell");      // MCP names are prefixed
+store->addAlwaysAllowed(gaia::mcpGrantKey("windows", "Shell"));  // an MCP tool: its server, then its own name
 agent.toolRegistry().setAllowedToolsStore(store);
 ```
 
@@ -291,6 +308,8 @@ The file format is:
   "allowed_tools": ["read_file", "check_adapter"]
 }
 ```
+
+An MCP tool's grant is stored as `mcp:<length of the server name>:<server>:<tool>` (`gaia::mcpGrantKey(server, tool)` in `<gaia/tool_registry.h>` builds it), not under its registered name `mcp_<server>_<tool>`: two servers can spell one registered name (`fs_backup` with `read`, `fs` with `backup_read`), and the second must not run on the first one's "always". Two connected servers never hold one registered name either; the second tool is not registered, and the console says which. A grant an earlier version saved, or your code added, under the registered name no longer approves an MCP tool: the user is asked once more, and a headless agent is refused until the grant is added under the new key.
 
 The `Agent` constructor creates an `AllowedToolsStore` automatically. You can also manage it directly:
 
