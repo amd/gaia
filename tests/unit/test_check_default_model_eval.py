@@ -273,3 +273,15 @@ def test_main_reports_a_gate_error_as_an_annotation(monkeypatch, capsys):
     assert (
         "::error title=Default model eval gate::no history" in capsys.readouterr().out
     )
+
+
+def test_a_hung_call_fails_with_an_actionable_error(monkeypatch):
+    import subprocess
+
+    def hang(*args, **kwargs):
+        assert kwargs["timeout"] == gate.CALL_TIMEOUT_S
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(gate.subprocess, "run", hang)
+    with pytest.raises(gate.GateError, match="did not finish"):
+        gate.gh_api("repos/amd/gaia/pulls/1/commits")

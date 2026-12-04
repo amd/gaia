@@ -230,15 +230,29 @@ def evaluate(
 
 # --- plumbing -----------------------------------------------------------------
 
+#: Seconds any one git or gh call may take before the check fails.
+CALL_TIMEOUT_S = 120
+
+
+def _run(argv: list, **kwargs) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=CALL_TIMEOUT_S,
+            **kwargs,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GateError(
+            f"`{' '.join(argv)}` did not finish in {CALL_TIMEOUT_S}s. Re-run the "
+            "check; if it keeps hanging, the runner's git or GitHub API is stuck."
+        ) from exc
+
 
 def git_read(sha: str, path: str) -> Optional[str]:
-    result = subprocess.run(
-        ["git", "show", f"{sha}:{path}"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
+    result = _run(["git", "show", f"{sha}:{path}"], encoding="utf-8")
     if result.returncode != 0:
         if "does not exist" in result.stderr or "exists on disk, but not in" in (
             result.stderr
@@ -252,9 +266,7 @@ def git_read(sha: str, path: str) -> Optional[str]:
 
 
 def merge_base(base: str, head: str) -> str:
-    result = subprocess.run(
-        ["git", "merge-base", base, head], capture_output=True, text=True, check=False
-    )
+    result = _run(["git", "merge-base", base, head])
     if result.returncode != 0:
         raise GateError(
             f"`git merge-base {base} {head}` failed: {result.stderr.strip()}. "
@@ -264,12 +276,7 @@ def merge_base(base: str, head: str) -> str:
 
 
 def gh_api(path: str) -> object:
-    result = subprocess.run(
-        ["gh", "api", "-H", "Accept: application/vnd.github+json", path],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run(["gh", "api", "-H", "Accept: application/vnd.github+json", path])
     if result.returncode != 0:
         raise GateError(
             f"`gh api {path}` failed (exit {result.returncode}): "
