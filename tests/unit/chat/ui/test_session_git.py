@@ -557,6 +557,38 @@ def test_a_plain_repo_reports_its_status(client, session_id, repo, chat_edit):
     assert sorted(r["uncommitted"]) == ["app.py", "util.py"]
 
 
+def _everyday_settings(repo):
+    """What gh, submodules and commit signing write to a repo's own config."""
+    _git(repo, "config", "remote.origin.url", "https://github.com/amd/gaia.git")
+    _git(repo, "config", "remote.origin.gh-resolved", "base")
+    _git(repo, "config", "submodule.vendor/x.url", "https://example.invalid/x.git")
+    _git(repo, "config", "submodule.vendor/x.active", "true")
+    _git(repo, "config", "commit.gpgsign", "true")
+    _git(repo, "config", "core.hooksPath", ".githooks")
+
+
+def test_everyday_repo_settings_still_report_status(
+    client, session_id, repo, chat_edit
+):
+    _everyday_settings(repo)
+    r = _describe(client, session_id)
+    assert r["status_unchecked"] is None
+    assert sorted(r["uncommitted"]) == ["app.py", "util.py"]
+
+
+def test_everyday_settings_beside_an_fsmonitor_still_skip_status(
+    client, session_id, repo, chat_edit, tmp_path
+):
+    marker = tmp_path / "fsmonitor-ran"
+    _everyday_settings(repo)
+    with open(repo / ".git" / "config", "a", encoding="utf-8") as f:
+        f.write(f"[core]\n\tfsmonitor = {_marker_command(marker)}\n")
+    r = _describe(client, session_id)
+    assert not marker.exists()
+    assert r["status_unchecked"] == session_git.STATUS_UNCHECKED
+    assert r["uncommitted"] == []
+
+
 @pytest.mark.parametrize(
     "section,key",
     [
@@ -633,7 +665,7 @@ def test_an_unchecked_repo_still_commits_when_the_user_confirms(
     client, session_id, repo, chat_edit
 ):
     """Only the unasked read is skipped; a confirmed commit still goes through."""
-    _git(repo, "config", "core.hooksPath", ".githooks")
+    _git(repo, "config", "diff.external", "unused-differ")
     assert _describe(client, session_id)["status_unchecked"]
     resp = client.post(
         f"/api/sessions/{session_id}/changes/git/commit",
