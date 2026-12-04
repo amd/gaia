@@ -44,6 +44,7 @@
   },
   "devDependencies": {
     "@jest/globals": "^29.7.0",
+    "@xterm/headless": "6.0.0",
     "jest": "^29.7.0"
   },
   "author": "AMD AI Group",

@@ -25,6 +25,7 @@
 #include <gaia/automation_store.h>
 #include <gaia/console.h>
 #include <gaia/document_index.h>
+#include <gaia/file_tools.h>
 #include <gaia/ignore.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
@@ -33,6 +34,7 @@
 #include <gaia/skill_library.h>
 
 #include "bash_tools.h"
+#include "cli_setup.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "stdio_server.h"
@@ -66,7 +68,7 @@ constexpr const char* kNoContextMeasure = "Not available yet: gaiacpp doesn't re
 // so its answer time leaves out the time spent waiting on the user, as Full-featured's does.
 json turnRecord(const json& telemetry) {
     std::map<int, json> steps;
-    auto stepStats = [&steps](int step) -> json& {
+    auto stepStatsOf = [&steps](int step) -> json& {
         json& s = steps[step];
         if (s.is_null()) s = {{"type", "stats"}, {"tools", json::array()}};
         return s;
@@ -74,23 +76,42 @@ json turnRecord(const json& telemetry) {
     double llmSeconds = 0.0;
     double toolSeconds = 0.0;
     size_t llmCalls = 0;
+    std::map<int, double> decodeTokens, decodeSeconds;  // per step, for its output rate
     for (const auto& call : telemetry.value("llm_calls", json::array())) {
-        llmSeconds += call.value("wall_s", 0.0);
+        const int step = call.value("step", 0);
+        const double wall = call.value("wall_s", 0.0);
+        llmSeconds += wall;
         ++llmCalls;
         const long in = call.value("input_tokens", 0L), out = call.value("output_tokens", 0L);
         if (in <= 0 && out <= 0) continue;  // a call that reported no usage stays unmeasured
-        json& stats = stepStats(call.value("step", 0))["performance_stats"];
+        json& stepStats = stepStatsOf(step);
+        stepStats["llm_calls"] = stepStats.value("llm_calls", 0) + 1;
+        json& stats = stepStats["performance_stats"];
         if (stats.is_null()) stats = json::object();
         stats["prompt_tokens"] = stats.value("prompt_tokens", 0L) + in;
         stats["completion_tokens"] = stats.value("completion_tokens", 0L) + out;
         stats["cached_tokens"] = stats.value("cached_tokens", 0L) + call.value("cached_tokens", 0L);
+        // As Full-featured does: the step's first-word time is its first call's, and the output
+        // rate counts the tokens after the first over the time after it (a call with no first-word
+        // mark counts all its tokens over its whole wall time).
+        const bool timed = call.contains("ttft_s");
+        if (timed && !stepStats.contains("ttft_seconds")) stepStats["ttft_seconds"] = call["ttft_s"];
+        const double decode = timed ? wall - call["ttft_s"].get<double>() : wall;
+        const double tokens = timed ? static_cast<double>(out) - 1 : static_cast<double>(out);
+        if (decode > 0 && tokens > 0) {
+            decodeTokens[step] += tokens;
+            decodeSeconds[step] += decode;
+        }
+    }
+    for (const auto& [step, seconds] : decodeSeconds) {
+        stepStatsOf(step)["output_tok_per_s"] = std::round(decodeTokens[step] / seconds * 100) / 100;
     }
     for (const auto& call : telemetry.value("tool_calls", json::array())) {
         const double seconds = call.value("wall_s", 0.0);
         toolSeconds += seconds;
         json tool = {{"name", call.value("name", "")}, {"seconds", seconds}};
         if (call.value("wait_s", 0.0) > 0) tool["approval_wait_seconds"] = call["wait_s"];
-        stepStats(call.value("step", 0))["tools"].push_back(std::move(tool));
+        stepStatsOf(call.value("step", 0))["tools"].push_back(std::move(tool));
     }
     json conversation = json::array();
     for (auto& [step, stats] : steps) conversation.push_back({{"role", "system"}, {"content", std::move(stats)}});
@@ -102,10 +123,10 @@ constexpr auto kKeepalive = std::chrono::seconds(10);
 constexpr int kStreamWorkers = 64;
 // Every open turn's stream holds a worker; the rest stay free for approvals and cancels.
 constexpr size_t kMaxOpenTurns = 32;
-constexpr auto kConfirmTimeout = std::chrono::minutes(10);
 constexpr size_t kMaxSessions = 256;      // idle chats beyond this are forgotten, oldest first
 constexpr size_t kMaxEarlyCancels = 256;
 constexpr size_t kMaxBodyBytes = 64u * 1024 * 1024;
+constexpr int kDefaultContextSize = 32768;
 
 std::string frame(const json& ev) { return "data: " + dumps(ev) + "\n\n"; }
 
@@ -127,18 +148,23 @@ struct Run {
     bool unattended = false;     // nobody can answer an approval on this turn
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
+    std::string refusedBinary;   // the program, when that tool was an install
     bool skipPermissions = false;  // gated tools run unasked; a path outside still isn't granted
     int timeLimit = 0;             // seconds, 0 = none
     std::atomic<bool> timedOut{false};
-    std::function<bool(const std::string&)> enqueueFollowup;  // guarded by mu; live only during processQuery
-    std::function<void()> clearFollowups;                     // guarded by mu; clears pending follow-ups on cancel
+    std::function<bool(const std::string&)> enqueueFollowup;    // guarded by mu; live only during processQuery
+    std::function<std::vector<std::string>()> takeFollowups;    // guarded by mu; drains untaken follow-ups on cancel
+    std::vector<std::string> returnedFollowups;                 // guarded by mu; untaken follow-ups from cancel
 
     // Under the lock, so a waiter between its check and its sleep can't miss it.
     void cancel() {
         {
             std::lock_guard<std::mutex> lock(mu);
             cancelled = true;
-            if (clearFollowups) clearFollowups();
+            if (takeFollowups) {
+                auto left = takeFollowups();
+                returnedFollowups.insert(returnedFollowups.end(), left.begin(), left.end());
+            }
         }
         cv.notify_all();
     }
@@ -279,6 +305,7 @@ struct Session {
     std::set<std::string> folderRoots;  // allowed folders (grow-only per chat)
     std::set<std::string> docRoots;     // currently attached files (synced each turn)
     std::set<std::string> fileRoots;    // allowed files, e.g. images and recordings (synced each turn)
+    std::set<std::string> detached;     // files once attached to this chat and since removed
     std::set<std::string> builtWith;    // combined roots the agent was built with
     std::set<std::string> approved;     // outside paths the user let in at a card, or full access opened
     std::set<std::string> declined;     // paths the user said no to in declinedRun
@@ -303,13 +330,23 @@ struct Session {
     std::chrono::steady_clock::time_point lastUsed = std::chrono::steady_clock::now();
 };
 
+// The folder a file-change grant covers, as the user's system writes it; "" for any other grant.
+std::string changedFolder(const std::string& key) {
+    const std::string family = std::string(FileIOTools::kFileChangeFamily) + ":";
+    if (key.rfind(family, 0) != 0 || key.size() < family.size() + 2) return "";
+    return fs::u8path(key.substr(family.size(), key.size() - family.size() - 2)).make_preferred().u8string();
+}
+
 std::string grantLabel(const std::string& key) {
-    const std::string shell = "bash_execute:";
-    if (key.rfind(shell, 0) == 0) {
+    for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
+        const std::string shell = tool;
+        if (key.rfind(shell, 0) != 0) continue;
         const std::string scope = key.substr(shell.size());
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
     }
+    const std::string folder = changedFolder(key);
+    if (!folder.empty()) return "changes to files in " + visible(folder, Shown::Name);
     return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
 }
 
@@ -318,9 +355,11 @@ std::string toolCategory(const ToolInfo& t) {
     if (t.name.find('/') != std::string::npos) return "skill";
     static const std::map<std::string, std::string> known = {
         {"file_read", "file_io"}, {"file_write", "file_io"}, {"file_edit", "file_io"},
-        {"file_search", "file_search"}, {"bash_execute", "shell"}, {"env_inspect", "shell"},
+        {"file_search", "file_search"}, {"bash_execute", "shell"}, {"wait_for_condition", "shell"}, {"env_inspect", "shell"},
+        {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
         {"web_fetch", "browser"}, {"web_search", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
+        {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
         {"list_automations", "automations"}, {"create_automation", "automations"}, {"edit_automation", "automations"},
@@ -347,7 +386,7 @@ bool sameOrInside(const std::string& path, const std::string& folder) {
 }
 
 std::string toolRisk(const std::string& tool) {
-    if (tool == "bash_execute") return "execute";
+    if (isShellTool(tool)) return "execute";
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
@@ -367,6 +406,96 @@ Message messageFromJson(const json& m) {
         for (const auto& tc : m["tool_calls"]) msg.toolCalls.push_back(ToolCall::fromJson(tc));
     }
     return msg;
+}
+
+// Earlier search results keep a removed document's passages; the model must not answer from them.
+void dropRemovedPassages(std::vector<Message>& history, const std::map<std::string, size_t>& indexed) {
+    static const std::regex fileField(R"re("file":"((?:[^"\\]|\\.)*)")re");
+    // A tool call the model wrote as text comes back as a user message with this prefix (Message::toJson).
+    static const std::string textResult = "[Result from query_documents]: ";
+    for (auto& m : history) {
+        std::string prefix;
+        if (m.role == MessageRole::USER && m.content.rfind(textResult, 0) == 0) {
+            prefix = textResult;
+        } else if (m.role != MessageRole::TOOL || m.name.value_or("") != "query_documents") {
+            continue;
+        }
+        const std::string content = m.content.substr(prefix.size());
+        std::set<std::string> removed;
+        for (std::sregex_iterator it(content.begin(), content.end(), fileField), end; it != end; ++it) {
+            const std::string file = json::parse("\"" + (*it)[1].str() + "\"").get<std::string>();
+            if (!indexed.count(file)) removed.insert(file);
+        }
+        if (removed.empty()) continue;
+        std::string names;
+        for (const auto& f : removed) names += (names.empty() ? "" : ", ") + fs::path(f).filename().string();
+        const std::string note = "No longer attached to this chat: " + names +
+                                 ". Its passages were taken out. If the user asks about it, say it isn't attached "
+                                 "anymore and they can attach it again.";
+        json result = json::parse(content, nullptr, false);
+        if (result.is_object() && result.contains("results") && result["results"].is_array()) {
+            json kept = json::array();
+            for (const auto& r : result["results"]) {
+                if (!r.is_object() || !removed.count(r.value("file", ""))) kept.push_back(r);
+            }
+            result["results"] = std::move(kept);
+        } else {
+            result = {{"status", "success"}, {"results", json::array()}};  // clipped: nothing in it can be kept
+        }
+        result["note"] = note;
+        m.content = prefix + result.dump(-1, ' ', false, json::error_handler_t::replace);
+    }
+}
+
+// Earlier direct reads keep a detached file's text; the model must not answer from it.
+void dropDetachedReads(std::vector<Message>& history, const std::set<std::string>& detached) {
+    if (detached.empty()) return;
+    static const std::regex pathField(R"re("path"\s*:\s*"((?:[^"\\]|\\.)*)")re");
+    static const std::string textResult = "[Result from file_read]: ";
+    auto key = [](const std::string& p) {
+        std::error_code ec;
+        const fs::path abs = fs::absolute(fs::u8path(p), ec);
+        return (ec ? fs::u8path(p) : abs).lexically_normal().u8string();
+    };
+    std::set<std::string> gone;
+    for (const auto& p : detached) gone.insert(key(p));
+    auto firstPath = [](const std::string& text) -> std::string {
+        std::smatch m;
+        if (!std::regex_search(text, m, pathField)) return "";
+        const json v = json::parse("\"" + m[1].str() + "\"", nullptr, false);
+        return v.is_string() ? v.get<std::string>() : "";
+    };
+    std::map<std::string, std::string> callPath;  // tool_call_id -> file_read path
+    std::string lastAssistantText;
+    for (auto& m : history) {
+        if (m.role == MessageRole::ASSISTANT) {
+            lastAssistantText = m.content;
+            for (const auto& tc : m.toolCalls) {
+                if (tc.name != "file_read") continue;
+                const json args = json::parse(tc.arguments, nullptr, false);
+                if (args.is_object() && args.contains("path") && args["path"].is_string()) {
+                    callPath[tc.id] = args["path"].get<std::string>();
+                }
+            }
+            continue;
+        }
+        std::string prefix, path;
+        if (m.role == MessageRole::USER && m.content.rfind(textResult, 0) == 0) {
+            prefix = textResult;
+            path = firstPath(m.content.substr(prefix.size()));
+            if (path.empty()) path = firstPath(lastAssistantText);
+        } else if (m.role == MessageRole::TOOL) {
+            auto it = m.toolCallId ? callPath.find(*m.toolCallId) : callPath.end();
+            if (it != callPath.end()) path = it->second;
+            else if (m.name.value_or("") == "file_read") path = firstPath(m.content);
+        }
+        if (path.empty() || !gone.count(key(path))) continue;
+        const json result = {{"path", path},
+                             {"note", "No longer attached to this chat: " + fs::u8path(path).filename().u8string() +
+                                          ". Its text was taken out. If the user asks about it, say it isn't "
+                                          "attached anymore and they can attach it again."}};
+        m.content = prefix + result.dump(-1, ' ', false, json::error_handler_t::replace);
+    }
 }
 
 // The model server a turn or a readiness check uses, and the key sent to it.
@@ -431,6 +560,16 @@ public:
             throw std::runtime_error("gaiacpp sidecar only listens on this PC: --host must be 127.0.0.1, localhost "
                                      "or ::1, not " + opts_.host + ".");
         }
+        if (!opts_.featureTier.empty() && opts_.featureTier != "auto" && opts_.featureTier != "full" &&
+            opts_.featureTier != "compact") {
+            throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
+                                        opts_.featureTier + "\"");
+        }
+        if (opts_.confirmTimeout.count() <= 0) {
+            throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
+                                        std::to_string(opts_.confirmTimeout.count()));
+        }
+        envAllowedPaths();  // throws on a malformed GAIA_ALLOWED_PATHS before any chat can start
         token_ = loadToken();
         dropKeychainSecret();
         lemonadeKey_ = getEnvVar("LEMONADE_API_KEY");
@@ -606,7 +745,9 @@ private:
         return m;
     }
 
-    std::string defaultModel() const { return opts_.defaultModel.empty() ? resolveGaiaModel() : opts_.defaultModel; }
+    std::string defaultModel() const {
+        return opts_.defaultModel.empty() ? resolveGaiaModel(ModelOrder::SavedDefaultFirst) : opts_.defaultModel;
+    }
 
     // Build (or rebuild, when the chat's folders or attached documents changed) the session's agent.
     // Only called while the session holds its busy flag.
@@ -622,7 +763,7 @@ private:
         AgentConfig cfg;
         cfg.baseUrl = server.baseUrl;
         cfg.modelId = defaultModel();
-        cfg.contextSize = 32768;
+        cfg.contextSize = opts_.ctxSize > 0 ? opts_.ctxSize : kDefaultContextSize;
         cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
         cfg.maxTokensFromWindow = true;  // GAIA_MAX_TOKENS still sets it
         cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
@@ -634,6 +775,7 @@ private:
         cfg.maxHistoryMessages = 0;  // the UI fits history to the window
         cfg.responseMode = ResponseMode::Conversational;
         cfg.apiKey = server.apiKey;
+        if (!opts_.featureTier.empty()) cfg.featureTier = opts_.featureTier;
         GaiaAgent::Options o;
         o.maxHelpers = opts_.maxHelpers;
         if (roots.empty() && s.scoped) {
@@ -654,9 +796,15 @@ private:
         }
         o.workspaceRoots.insert(o.workspaceRoots.end(), s.approved.begin(), s.approved.end());
         // As gaiacpp -p applies the same flags.
-        o.webTools = !s.noWeb;
-        o.webOff = s.noWeb;
-        o.skills = !s.noSkills;
+        o.webTools = !(s.noWeb || opts_.noWeb);
+        o.webOff = s.noWeb || opts_.noWeb;
+        o.skills = !(s.noSkills || opts_.noSkills);
+        o.learnedSkills = !opts_.noLearnedSkills;
+        o.memory = !opts_.noMemory;
+        o.documents = !opts_.noDocuments;
+        o.documentsOff = opts_.noDocuments;
+        o.vision = !opts_.noVision;
+        o.visionOff = opts_.noVision;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;
@@ -665,6 +813,13 @@ private:
         o.shell = s.shell;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
+        // The constructor applies GAIA_CONTEXT_SIZE; the launch flag beats it.
+        if (opts_.ctxSize > 0 && agent->config().contextSize != opts_.ctxSize) {
+            AgentConfig pinned = agent->config();
+            pinned.contextSize = opts_.ctxSize;
+            if (pinned.maxTokensFromWindow) pinned.maxTokens = localMaxOutputTokens(pinned.contextSize);
+            agent->setConfig(pinned);
+        }
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
@@ -676,6 +831,11 @@ private:
         agent->setCancelCheck([raw] {
             std::lock_guard<std::mutex> lock(raw->currentMu);
             return raw->current && raw->current->cancelled.load();
+        });
+        // The goal loop sends its ticks unattended; a chat with a person in it is never one.
+        agent->setGoalRunCheck([raw] {
+            std::lock_guard<std::mutex> lock(raw->currentMu);
+            return raw->current && raw->current->unattended;
         });
         std::lock_guard<std::mutex> lock(s.agentMu);
         s.agent = std::move(agent);
@@ -706,6 +866,11 @@ private:
             std::error_code ec;
             if (fs::is_directory(fs::u8path(path), ec)) args["kind"] = "folder";
             else if (fs::is_regular_file(fs::u8path(path), ec)) args["kind"] = "file";
+            // The card says so when the user took this file off the chat themselves.
+            if (std::any_of(s.detached.begin(), s.detached.end(),
+                            [&](const std::string& d) { return sameOrInside(path, d); })) {
+                args["removed"] = true;
+            }
             granted = confirm(s, kPathAccessPrompt, args) == ToolConfirmResult::ALLOW_ONCE;
             if (!granted) s.declined.insert(path);
         }
@@ -715,17 +880,35 @@ private:
 
     // Park the agent thread until the UI decides.
     ToolConfirmResult confirm(Session& s, const std::string& tool, const json& args) {
-        if (s.bypass.load()) return ToolConfirmResult::ALLOW_ONCE;
         std::shared_ptr<Run> run;
         {
             std::lock_guard<std::mutex> lock(s.currentMu);
             run = s.current;
         }
+        if (s.bypass.load() && !needsPersonToApprove(tool)) {
+            // As on the Python agent, the step says no one was asked; the UI words the action.
+            if (run) {
+                run->push({{"type", "status"},
+                           {"level", "warning"},
+                           {"message", "Full access is on, so GAIA didn't ask first."},
+                           {"auto_approved", {{"action", tool}, {"args", args}}}});
+            }
+            return ToolConfirmResult::ALLOW_ONCE;
+        }
         if (!run) return ToolConfirmResult::UNATTENDED;
-        if (run->skipPermissions && tool != kPathAccessPrompt) return ToolConfirmResult::ALLOW_ONCE;
+        const bool shell = isShellTool(tool);
+        // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
+        const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
+        // Skipping approvals keeps the folders; a command GAIA can't check could leave them, so it still asks.
+        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool) && unchecked.empty()) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        }
         if (run->unattended) {
             // Parking here would wait on a card nobody will ever see: end the turn instead.
-            if (run->refusedAction.empty()) run->refusedAction = tool;
+            if (run->refusedAction.empty()) {
+                run->refusedAction = tool;
+                if (needsPersonToApprove(tool) && args.is_object()) run->refusedBinary = args.value("binary", "");
+            }
             run->cancel();
             return ToolConfirmResult::UNATTENDED;
         }
@@ -734,18 +917,17 @@ private:
             std::lock_guard<std::mutex> lock(run->mu);
             run->decisions[confirmId] = "";
         }
-        const bool shell = tool == "bash_execute";
         const bool pathAccess = tool == kPathAccessPrompt;
-        // "Always" only where the grant is narrower than the tool: one file write must not approve every later one.
+        // "Always" only where the grant is narrower than the tool: a write's grant covers the one folder it lands in.
         const ToolInfo* info = s.agent ? s.agent->tools().findTool(tool) : nullptr;
-        // A line of several commands gets no "always": a label for it reads as covering less than it does.
-        // One program's grant (`cmd:`) is the exception: `cd folder && one command`, where cd never asks.
+        // A line of several commands gets "always" only as the programs it names (`cmd:mkdir, cp`):
+        // the line as written would read as covering less than it does. `chained` is a line kept exact.
         const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
         const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound;
-        const std::string key =
-            info && info->allowAlways && info->grantScope && !chained ? tool + ":" + scope : "";
-        const std::string autoSummary = AutomationStore::confirmSummary(tool, args);
+        const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
+        const std::string autoSummary =
+            s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                           : pathAccess ? pathAccessQuestion(args)
                                                        : !autoSummary.empty() ? autoSummary : "Use " + tool;
@@ -760,13 +942,15 @@ private:
             ev["tool_label"] = tool;
         }
         if (!key.empty()) {
-            ev["always_scope"] = key;
-            ev["always_label"] = grantLabel(key);
+            const std::string folder = changedFolder(key);
+            // The desktop app words a folder grant from the Python agent's phrase.
+            ev["always_scope"] = folder.empty() ? key : grantLabel(key);
+            ev["always_label"] = folder.empty() ? grantLabel(key) : "changing files in " + folder;
         }
         if (!s.workingDirectory.empty()) ev["prompt_context"] = {{"working_directory", s.workingDirectory}};
-        // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
-        const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
+        const std::string undelivered = s.agent ? s.agent->automationDeliveryWarning(tool) : "";
+        if (!undelivered.empty()) ev["prompt_context"]["risk_note"] = undelivered;
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();
@@ -775,16 +959,18 @@ private:
         bool answered = false;
         {
             std::unique_lock<std::mutex> lock(run->mu);
-            answered = run->cv.wait_for(lock, kConfirmTimeout,
+            answered = run->cv.wait_for(lock, opts_.confirmTimeout,
                                         [&] { return run->cancelled.load() || !run->decisions[confirmId].empty(); });
             d = run->decisions[confirmId];
             run->decisions.erase(confirmId);
         }
         if (!answered) {
             run->push({{"type", "status"},
-                       {"message", pathAccess ? "No answer to the folder request in 10 minutes, so " +
+                       {"message", pathAccess ? "No answer to the folder request in " +
+                                                    wire::waitWords(opts_.confirmTimeout) + ", so " +
                                                     visible(args.value("path", ""), Shown::Name) + " stays closed."
-                                              : "No answer to the approval request in 10 minutes, so " + tool +
+                                              : "No answer to the approval request in " +
+                                                    wire::waitWords(opts_.confirmTimeout) + ", so " + tool +
                                                     " was not run."}});
         }
         if (s.turnLock) {
@@ -853,12 +1039,12 @@ private:
         server_.Get("/version", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, false)) return;
             sendJson(res, 200, {{"apiVersion", kApiVersion}, {"agentVersion", GAIACPP_VERSION},
-                                {"capabilities", capabilities()}});
+                                {"capabilities", capabilities()}, {"harness_settings", harnessSettings()}});
         });
         server_.Get("/v1/gaia/version", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, false)) return;
             sendJson(res, 200, {{"apiVersion", kApiVersion}, {"version", GAIACPP_VERSION}, {"agent", "gaia"},
-                                {"capabilities", capabilities()}});
+                                {"capabilities", capabilities()}, {"harness_settings", harnessSettings()}});
         });
         server_.Get("/v1/gaia/init", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
@@ -867,7 +1053,7 @@ private:
                 const ModelServer server = modelServer();
                 LemonadeClient lc(server.baseUrl);
                 lc.setApiKey(server.apiKey);
-                baseUrl = lc.baseUrl();
+                baseUrl = lc.displayUrl();
                 model = defaultModel();
                 down = serverDownReason(lc, server.origin);
             } catch (const std::exception& e) {
@@ -886,15 +1072,15 @@ private:
             if (!admit(req, res, true)) return;
             memoryDump(req, res);
         });
-        // The Memory page's edits to gaiacpp's own store; a caller finds them by `store.capabilities`.
+        // Edits to the memory store; a caller finds them by `store.capabilities`.
         server_.Post("/v1/gaia/memory", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             memoryWrite(res, [&](MemoryStore& store) -> json {
                 const json body = memoryBody(req);
                 const std::string id =
-                    store.remember(stringField(body, "content"), body.value("category", "fact"),
-                                   body.value("context", "global") == "global" ? "" : body.value("context", ""),
-                                   stringField(body, "entity"), body.value("sensitive", false));
+                    store.remember(stringField(body, "content"), body.value("category", "fact"), "",
+                                   stringField(body, "entity"), body.value("sensitive", false),
+                                   stringField(body, "due_at"));
                 return {{"status", "created"}, {"id", id}};
             });
         });
@@ -1016,7 +1202,7 @@ private:
                     res, 409,
                     "Run " + id + " cannot take a follow-up right now; send it as a new query instead.");
             }
-            sendJson(res, 200, {{"run_id", id}, {"delivered", true}});
+            sendJson(res, 200, {{"run_id", id}, {"delivered", true}, {"tracks_taken", true}});
         });
         server_.Post(R"(/v1/gaia/sessions/([^/]+)/bypass)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
@@ -1088,6 +1274,7 @@ private:
         if (action == "file_write") return "Writing file";
         if (action == "file_edit") return "Editing file";
         if (action == "bash_execute") return "Running a shell command";
+        if (action == "wait_for_condition") return "Waiting for a condition";
         if (action == "web_fetch") return "Reading web page";
         if (action == "web_search") return "Searching the web";
         if (action == "take_screenshot") return "Taking screenshot";
@@ -1102,13 +1289,24 @@ private:
     static json unattendedRefusal(const Run& run) {
         const bool path = run.refusedAction == kPathAccessPrompt;
         std::string answer;
-        if (run.surface == "cli") {
+        if (needsPersonToApprove(run.refusedAction)) {
+            // No flag stands in for a person on an install, so none is offered; worded as the -p pre-check.
+            const std::string program = run.refusedBinary.empty() ? "it" : "'" + run.refusedBinary + "'";
+            const std::string command = cliInstallCommand(run.refusedBinary, realCliSetupHost().platform);
+            answer = "I stopped before installing " + program +
+                     ": installing software needs a person's approval, and nobody can be asked in this run. "
+                     "Ask for it in a chat where you can approve it" +
+                     (command.empty() ? ", or install it yourself." : ", or install it yourself: " + command);
+        } else if (run.surface == "cli") {
             // Worded as the Python agent words it: gaia -p passes these flags to either.
             const std::string remedy =
                 path ? "Re-run with --full-access to grant paths outside the current folder for this run (it "
                        "also turns the shell guardrails off)."
-                     : "Re-run with --dangerously-skip-permissions to let this run use gated tools without "
-                       "asking, or --full-access to also turn the shell guardrails off.";
+                : run.skipPermissions
+                    ? "GAIA can't check where that command reads or writes, so skipping approvals does not cover "
+                      "it. Re-run with --full-access to turn the shell guardrails off."
+                    : "Re-run with --dangerously-skip-permissions to let this run use gated tools without "
+                      "asking, or --full-access to also turn the shell guardrails off.";
             answer = "I stopped before running '" + run.refusedAction +
                      "' because it needs your approval, and gaia -p has nobody to ask. " + remedy;
         } else if (run.surface == "agent_ui") {
@@ -1137,6 +1335,17 @@ private:
     }
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}}; }
+
+    // What every chat's agent is built with, so a launcher can check its flags took.
+    json harnessSettings() const {
+        return {{"memory", !opts_.noMemory},
+                {"web", !opts_.noWeb},
+                {"skills", !opts_.noSkills},
+                {"documents", !opts_.noDocuments},
+                {"vision", !opts_.noVision},
+                {"max_helpers", opts_.maxHelpers >= 0 ? json(opts_.maxHelpers) : json(nullptr)},
+                {"ctx_size", opts_.ctxSize > 0 ? opts_.ctxSize : kDefaultContextSize}};
+    }
 
     // A one-shot field: absent or null reads as false; anything but a boolean is the caller's mistake.
     static bool flagField(const json& body, const char* key) {
@@ -1169,7 +1378,7 @@ private:
         return withheld;
     }
 
-    // What a caller may do with this store, and whose it is: the Python agent keeps another.
+    // What a caller may do with the store, which the Python agent shares.
     static json memoryStoreInfo() {
         return {{"agent", "gaiacpp"},
                 {"path", MemoryStore::defaultPath()},
@@ -1228,11 +1437,11 @@ private:
             for (const auto& e : entries) {
                 items.push_back({{"id", e.id}, {"category", e.category}, {"content", e.content},
                                  {"entity", e.entity.empty() ? json(nullptr) : json(e.entity)},
-                                 {"context", e.domain.empty() ? "global" : e.domain}, {"confidence", nullptr},
+                                 {"context", e.context}, {"confidence", nullptr},
                                  {"sensitive", e.sensitive}, {"created_at", e.createdAt},
                                  {"updated_at", e.updatedAt}, {"last_used", nullptr}});
                 byCategory[e.category] = byCategory.value(e.category, 0) + 1;
-                const std::string ctx = e.domain.empty() ? "global" : e.domain;
+                const std::string& ctx = e.context;
                 byContext[ctx] = byContext.value(ctx, 0) + 1;
                 if (e.sensitive) ++sensitive;
             }
@@ -1384,6 +1593,11 @@ private:
                                              "session_id. A chat's full access is /sessions/{id}/bypass.");
             }
         }
+        // Full access builds no folder scope, so it could not apply GAIA_ALLOWED_PATHS.
+        if (fullAccess && envAllowedPaths()) {
+            throw BadRequest(422, "full_access can't be used while GAIA_ALLOWED_PATHS is set: full access lifts "
+                                  "the folder scope that setting narrows. Drop full_access or unset it.");
+        }
 
         // The UI sends the conversation every turn.
         std::vector<Message> history;
@@ -1450,6 +1664,8 @@ private:
         }
         // Folders only grow within a chat; files follow the current lists so detaching one revokes access.
         const std::set<std::string> currentDocs(documents.begin(), documents.end());
+        std::set<std::string> wasAttached = s->docRoots;
+        wasAttached.insert(s->fileRoots.begin(), s->fileRoots.end());
         if (hasDocuments) s->docRoots = currentDocs;
         if (hasAllowed) {
             std::set<std::string> currentFiles;
@@ -1462,6 +1678,10 @@ private:
                 }
             }
             s->fileRoots = std::move(currentFiles);
+        }
+        for (const auto& p : wasAttached) s->detached.insert(p);
+        for (auto it = s->detached.begin(); it != s->detached.end();) {
+            it = s->docRoots.count(*it) || s->fileRoots.count(*it) ? s->detached.erase(it) : std::next(it);
         }
         if (!s->folderRoots.empty() || !s->docRoots.empty() || !s->fileRoots.empty()) s->scoped = true;
         if (!memory.empty()) {
@@ -1481,7 +1701,10 @@ private:
         }
 
         try {
+        std::vector<std::string> attachedFiles = documents;
+        attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, maxSteps, documents, hasDocuments,
+                     attachedFiles,
                      reasoning, undoRequested, hasTurns, workdir]() mutable {
             // One chat works at a time: the working folder is process-wide. A
             // chat waiting on its user lets go of it (see confirm()).
@@ -1520,10 +1743,17 @@ private:
                 }
                 ensureAgent(*s, server);
                 if (s->temporary) {
-                    if (s->noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search"});
-                    if (s->noSkills && !SkillLibrary().skills().empty()) {
+                    // A launch flag withholds as much as the run's own.
+                    if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
+                    if ((s->noSkills || opts_.noSkills) && !SkillLibrary().skills().empty()) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }
+                    if (opts_.noMemory) withheld.insert(withheld.end(), {"forget", "recall", "remember", "update_memory"});
+                    if (opts_.noDocuments) {
+                        withheld.insert(withheld.end(), {"index_codebase", "index_document", "list_indexed_documents",
+                                                         "query_documents", "search_code"});
+                    }
+                    if (opts_.noVision) withheld.push_back("analyze_image");
                     if (!s->disallowedTools.empty()) {
                         for (const auto& n : withholdTools(*s->agent, s->disallowedTools)) {
                             if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
@@ -1542,6 +1772,20 @@ private:
                     s->console->emit({{"type", "status"},
                                       {"message", "Undo may not work for this turn: gaiacpp doesn't record file changes yet."}});
                 }
+                if (opts_.noVision) {
+                    // The UI links a turn's attachments in its text; the chat model here can't take an image.
+                    std::string names;
+                    int count = 0;
+                    for (const auto& image : GaiaAgent::imageFiles(attachedFiles)) {
+                        if (text.find(image) == std::string::npos) continue;
+                        names += (names.empty() ? "" : ", ") + fs::u8path(image).filename().u8string();
+                        ++count;
+                    }
+                    if (count > 0) {
+                        throw UnreadableAttachment(names + (count == 1 ? " was" : " were") + " not read. " +
+                                                   GaiaAgent::visionOffNotice());
+                    }
+                }
                 const std::string unreadable = indexDocuments(*s, documents, hasDocuments);
                 if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
                 AgentConfig cfg = s->agent->config();
@@ -1550,7 +1794,19 @@ private:
                 cfg.nativeToolCalls =
                     cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
                 s->agent->setConfig(cfg);
+                // A file inside a folder still attached, or let in at a card, stays readable.
+                auto under = [](const std::string& p, const std::set<std::string>& roots) {
+                    return std::any_of(roots.begin(), roots.end(),
+                                       [&](const std::string& f) { return sameOrInside(p, f); });
+                };
+                std::set<std::string> gone;
+                for (const auto& p : s->detached) {
+                    if (!under(p, s->folderRoots) && !under(p, s->approved)) gone.insert(p);
+                }
+                s->agent->setRemovedDocuments({gone.begin(), gone.end()});
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
+                if (DocumentIndex* docs = s->agent->documents()) dropRemovedPassages(history, docs->files());
+                dropDetachedReads(history, gone);
                 s->agent->setHistory(history);
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
@@ -1584,21 +1840,37 @@ private:
                     ~StopLimiter() { stop(); }
                 } stopLimiter{limitMu, limitCv, turnOver, limiter};
                 GaiaAgent* liveAgent = s->agent.get();
+                liveAgent->setFollowupTakenCallback([run](const std::string& msg) {
+                    run->push({{"type", "followup_taken"}, {"text", msg}});
+                });
+                liveAgent->setFollowupReturnedCallback([run](const std::vector<std::string>& left) {
+                    if (!left.empty()) run->push({{"type", "followup_returned"}, {"texts", left}});
+                });
                 {
                     std::lock_guard<std::mutex> lock(run->mu);
                     run->enqueueFollowup = [liveAgent](const std::string& msg) {
                         return liveAgent->queueFollowup(msg);
                     };
-                    run->clearFollowups = [liveAgent]() { liveAgent->clearPendingFollowups(); };
+                    run->takeFollowups = [liveAgent]() { return liveAgent->takePendingFollowups(); };
                 }
                 struct ClearFollowupHook {
                     Run& r;
+                    GaiaAgent* agent;
                     ~ClearFollowupHook() {
-                        std::lock_guard<std::mutex> lock(r.mu);
-                        r.enqueueFollowup = nullptr;
-                        r.clearFollowups = nullptr;
+                        agent->setFollowupTakenCallback(nullptr);
+                        agent->setFollowupReturnedCallback(nullptr);
+                        std::vector<std::string> returned;
+                        {
+                            std::lock_guard<std::mutex> lock(r.mu);
+                            r.enqueueFollowup = nullptr;
+                            r.takeFollowups = nullptr;
+                            returned.swap(r.returnedFollowups);
+                        }
+                        if (!returned.empty()) {
+                            r.push({{"type", "followup_returned"}, {"texts", returned}});
+                        }
                     }
-                } clearFollowupHook{*run};
+                } clearFollowupHook{*run, liveAgent};
                 json r = s->agent->processQuery(text, maxSteps);
                 stopLimiter.stop();  // a finished answer is never relabelled as stopped at the limit
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -1633,6 +1905,15 @@ private:
                         if (!down.empty()) {
                             terminal["answer"] = down;
                             terminal["failure"] = nothing ? std::string(kModelServerDown) : down;
+                        }
+                    }
+                    if (!s->temporary && !terminal.value("failed", false)) {
+                        try {
+                            s->agent->rememberTurn(s->id, text, terminal.value("answer", ""));
+                        } catch (const std::exception& e) {
+                            // The answer stands; only the past-chat search misses this turn.
+                            std::cerr << "turn " << run->id << ": could not keep it for past-chat search: " << e.what()
+                                      << std::endl;
                         }
                     }
                     if (hasTurns) {
@@ -1788,6 +2069,14 @@ private:
             if (!s.indexed.count(d)) pending.push_back(d);
         }
         if (pending.empty()) return "";
+        if (opts_.noDocuments) {
+            // Still readable as files; said once per document, so it isn't taken for indexed.
+            s.indexed.insert(pending.begin(), pending.end());
+            s.console->emit({{"type", "status"},
+                             {"message", std::string("The attached documents were not indexed. ") +
+                                             GaiaAgent::documentsOffNotice()}});
+            return "";
+        }
         std::string unreadable;
         json names = json::array();
         for (const auto& d : pending) names.push_back(fs::path(d).filename().string());

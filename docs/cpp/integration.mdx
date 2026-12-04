@@ -64,6 +64,10 @@ That gives you `#include <gaia/agent.h>`, the full agent loop, tool registry, MC
     ```
 
     <Note>
+    `GIT_TAG main` follows the development branch, which changes many times a day. For anything you ship, pin a [release tag](https://github.com/amd/gaia/releases) such as `GIT_TAG v0.27.1`. See [Releases and stability](/reference/stability).
+    </Note>
+
+    <Note>
     `SOURCE_SUBDIR cpp` tells CMake to use only the `cpp/` subdirectory of the GAIA repository. Your build tree contains only the C++ library and its dependencies.
     </Note>
 
@@ -281,7 +285,7 @@ target_link_libraries(time_agent PRIVATE gaia::gaia_core)
 
 ## Using Alternative LLM Backends
 
-The GAIA C++ agent framework is **not tied to [Lemonade](https://lemonade-server.ai) or any specific LLM provider**. It talks to a standard HTTP endpoint that implements the OpenAI chat completions API and accepts requests without additional authentication. Switch backends by changing two fields:
+The GAIA C++ agent framework is **not tied to [Lemonade](https://lemonade-server.ai) or any specific LLM provider**. It talks to a standard HTTP endpoint that implements the OpenAI chat completions API. Endpoints that require a bearer token are supported through `AgentConfig::apiKey`, `AgentConfig::apiKeyEnv`, or `GAIA_API_KEY`. Switch backends by changing two fields:
 
 ```cpp
 gaia::AgentConfig cfg;
@@ -309,7 +313,7 @@ The agent uses a single HTTP endpoint: `POST {baseUrl}/chat/completions`. It sen
 }
 ```
 
-That is the entire API surface. No embeddings endpoint, no streaming (unless `cfg.streaming = true`), no fine-tuning API. Any server that handles this request/response format and accepts unauthenticated requests works — local or remote, open-source or commercial.
+That is the entire API surface. No embeddings endpoint, no streaming (unless `cfg.streaming = true`), no fine-tuning API. Any server that handles this request/response format works — local or remote, open-source or commercial. For an authenticated endpoint, set `cfg.apiKeyEnv` to the name of an environment variable containing its key; GAIA sends the value as a bearer token and fails at startup if that variable is missing.
 
 ### Local Inference Servers
 

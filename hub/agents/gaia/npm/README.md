@@ -43,8 +43,10 @@ however you arrive at the terminal UI, it behaves identically.
   it hosts the model the agent thinks with. GAIA tells you if it isn't up.
 - **On Linux x64, glibc 2.34 or newer** for the agent sidecar (Ubuntu 22.04,
   Debian 12 and RHEL 9 or later). An older distro cannot start the agent. Check
-  with `ldd --version`.
-- The `gaia` Python CLI **0.27.1 or newer** on `PATH` for the daemon the terminal
+  with `ldd --version`. Speaker labelling in transcripts also needs the system
+  ALSA library (`libasound2`, `libasound2t64` on Ubuntu 24.04+, or `alsa-lib`);
+  without it the agent still runs and the error names the package.
+- The `gaia` Python CLI **0.27.2 or newer** on `PATH` for the daemon the terminal
   UI starts. An earlier core cannot run this agent, so the UI comes up with
   nothing behind it. Install it with
   `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows:
@@ -260,7 +262,8 @@ and `full_access`, on a request with no `session_id`. They apply to that run
 only and are a `422` beside a `session_id`, so no chat inherits them; the two
 permission fields need a caller token. `final` says when the time limit stopped
 the turn (`time_limit_reached`) and which tools were withheld
-(`withheld_tools`). The native `gaiacpp` takes them too, though it reports an
+(`withheld_tools`). A `surface: "cli"` run that had a gated step denied but
+still reached an answer lists the denied tools in `final.skipped_tools`. The native `gaiacpp` takes them too, though it reports an
 older contract: it lists them on `/version` as
 `capabilities.one_shot_fields`. See [`SPEC.md` §5.1](./SPEC.md#51-endpoints).
 

@@ -21,6 +21,8 @@ from gaia.llm.lemonade_client import (
     LemonadeClient,
     LemonadeClientError,
     manages_embedder_backend,
+    with_gpu_token_embd,
+    without_gpu_token_embd,
 )
 
 _STARTUP_FAILURE = "model_load_error: llama-server failed to start"
@@ -39,7 +41,12 @@ def fresh_state(monkeypatch):
     monkeypatch.setattr(lemonade_client, "preferred_llamacpp_backend", lambda: None)
 
 
-def _recording_client(calls, default_backend="vulkan", failing_backends=()):
+GPU = {"amd_igpu": {"name": "AMD Radeon(TM) 8060S Graphics", "available": True}}
+
+
+def _recording_client(
+    calls, default_backend="vulkan", failing_backends=(), devices=GPU
+):
     """A client whose HTTP layer records calls and fails the named backends."""
     client = LemonadeClient(verbose=False)
 
@@ -47,7 +54,10 @@ def _recording_client(calls, default_backend="vulkan", failing_backends=()):
         endpoint = url.rsplit("/", 1)[-1]
         calls.append((endpoint, dict(data or {})))
         if endpoint == "system-info":
-            return {"recipes": {"llamacpp": {"default_backend": default_backend}}}
+            return {
+                "recipes": {"llamacpp": {"default_backend": default_backend}},
+                "devices": devices,
+            }
         if endpoint == "load" and (data or {}).get("llamacpp_backend") in (
             failing_backends
         ):
@@ -81,7 +91,7 @@ def test_every_platform_saves_the_embedder_ubatch(monkeypatch, system):
     client.load_model(DEFAULT_EMBEDDING_MODEL, prompt=False)
 
     (load,) = _loads(calls)
-    assert load["llamacpp_args"] == EMBEDDER_LLAMACPP_ARGS
+    assert without_gpu_token_embd(load["llamacpp_args"]) == EMBEDDER_LLAMACPP_ARGS
     assert load["save_options"] is True
     # macOS leaves the backend to Lemonade, which runs everything on Metal.
     assert ("llamacpp_backend" in load) is (system != "Darwin")
@@ -115,10 +125,34 @@ def test_the_embedder_loads_on_lemonades_gpu_backend_and_saves_it(not_macos):
         {
             "model_name": DEFAULT_EMBEDDING_MODEL,
             "llamacpp_backend": "vulkan",
-            "llamacpp_args": EMBEDDER_LLAMACPP_ARGS,
+            "llamacpp_args": with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS),
             "save_options": True,
         }
     ]
+
+
+def test_the_cpu_fallback_drops_the_gpu_table_placement(not_macos):
+    # The CPU backend has no Vulkan0 buffer; llama-server would refuse to start.
+    calls = []
+    client = _recording_client(calls, failing_backends=("vulkan",))
+
+    client.load_model(DEFAULT_EMBEDDING_MODEL, prompt=False)
+
+    loads = _loads(calls)
+    assert loads[0]["llamacpp_args"] == with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS)
+    assert loads[-1]["llamacpp_backend"] == "cpu"
+    assert loads[-1]["llamacpp_args"] == EMBEDDER_LLAMACPP_ARGS
+
+
+@pytest.mark.parametrize("devices", [{}, {"amd_igpu": {"available": False}}])
+def test_without_a_gpu_the_embedder_keeps_its_tables_in_ram(not_macos, devices):
+    # Lemonade's Vulkan build runs on the CPU there; naming Vulkan0 stops it.
+    calls = []
+    client = _recording_client(calls, devices=devices)
+
+    client.load_model(DEFAULT_EMBEDDING_MODEL, prompt=False)
+
+    assert _loads(calls)[0]["llamacpp_args"] == EMBEDDER_LLAMACPP_ARGS
 
 
 def test_a_gpu_startup_failure_falls_back_to_cpu_with_a_warning(not_macos, caplog):
@@ -219,8 +253,9 @@ def test_the_first_embedding_loads_the_embedder_once(not_macos):
     client.embeddings("one", model=DEFAULT_EMBEDDING_MODEL)
     client.embeddings("two", model=DEFAULT_EMBEDDING_MODEL)
 
-    assert [endpoint for endpoint, _ in calls] == [
-        "system-info",
+    endpoints = [endpoint for endpoint, _ in calls]
+    assert endpoints[0] == "system-info"
+    assert [e for e in endpoints if e != "system-info"] == [
         "load",
         "embeddings",
         "embeddings",
@@ -320,7 +355,11 @@ def test_without_rocm_the_embedder_request_is_unchanged(
         {
             "model_name": DEFAULT_EMBEDDING_MODEL,
             "llamacpp_backend": default_backend,
-            "llamacpp_args": EMBEDDER_LLAMACPP_ARGS,
+            "llamacpp_args": (
+                with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS)
+                if default_backend == "vulkan"
+                else EMBEDDER_LLAMACPP_ARGS
+            ),
             "save_options": True,
         }
     ]

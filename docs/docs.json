@@ -5,7 +5,7 @@
   "metadata": {
     "og:site_name": "GAIA SDK",
     "og:title": "Build AI PC agents",
-    "og:description": "Open-source Python & C++ SDK. Build free, private, AMD-accelerated AI PC agents.",
+    "og:description": "AMD GAIA: open-source agent framework with Python and C++ SDKs. Build, run and embed private AI agents that run locally.",
     "og:image": "https://amd-gaia.ai/docs/assets/logo/dark.png",
     "twitter:card": "summary_large_image",
     "twitter:title": "Build AI PC agents",
@@ -92,6 +92,7 @@
                     "pages": [
                       "guides/hardware-advisor",
                       "guides/npu",
+                      "guides/features",
                       "guides/llm-gateway"
                     ]
                   },
@@ -133,7 +134,8 @@
                       "guides/starter-skills",
                       "guides/building-skills",
                       "guides/custom-agent",
-                      "guides/composing-skills"
+                      "guides/composing-skills",
+                      "guides/embed"
                     ]
                   },
                   {
@@ -256,6 +258,7 @@
                       "sdk/packaging",
                       "sdk/configuration",
                       "sdk/testing",
+                      "sdk/embedding",
                       "sdk/performance-analysis-plotter",
                       "sdk/security",
                       "sdk/best-practices"
@@ -367,8 +370,7 @@
                 "group": "Evaluation Framework",
                 "pages": [
                   "reference/eval",
-                  "reference/eval-scorecard",
-                  "eval"
+                  "reference/eval-scorecard"
                 ]
               },
               "reference/session-analytics",
@@ -381,6 +383,7 @@
             "group": "Help",
             "pages": [
               "glossary",
+              "reference/compare",
               "reference/faq",
               "reference/install-troubleshooting",
               "reference/troubleshooting"
@@ -394,6 +397,7 @@
           {
             "group": "Integrations",
             "pages": [
+              "integrations/claude-code",
               "integrations/vscode",
               "integrations/mcp",
               "integrations/n8n",
@@ -426,6 +430,7 @@
               "plans/gaia-ui-redesign",
               "plans/session-panel-context",
               "plans/app-help-in-chat",
+              "plans/desktop-terminal",
               "plans/voice",
               "plans/phone-calls",
               "plans/security-model",
@@ -484,6 +489,7 @@
             "group": "Release Notes",
             "pages": [
               "releases/index",
+              "releases/v0.27.2",
               "releases/v0.27.1",
               "releases/v0.27.0",
               "releases/v0.26.1",
@@ -522,6 +528,12 @@
               "releases/v0.15.1",
               "releases/v0.15.0"
             ]
+          },
+          {
+            "group": "How GAIA ships",
+            "pages": [
+              "reference/stability"
+            ]
           }
         ]
       }
@@ -554,7 +566,7 @@
   "navbar": {
     "links": [
       {
-        "label": "v0.27.1 \u00b7 Lemonade 2026.48.3",
+        "label": "v0.27.2 \u00b7 Lemonade 2026.48.3",
         "href": "https://github.com/amd/gaia/releases"
       },
       {
@@ -651,6 +663,10 @@
     {
       "source": "/guides/mcp/client",
       "destination": "/sdk/sdks/mcp"
+    },
+    {
+      "source": "/eval",
+      "destination": "/reference/eval"
     }
   ]
 }

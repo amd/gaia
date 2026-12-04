@@ -408,6 +408,8 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 		return 1, fmt.Errorf("no agent %q in the catalog. %s", agentID, knownIDs(cat))
 	}
 
+	model = explicitModel(model, useClaude)
+
 	if err := client.CheckFullAccessSupported(*agent, fullAccess); err != nil {
 		return 1, err
 	}
@@ -434,6 +436,9 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 	if query != "" {
 		if agentNotice != "" {
 			fmt.Fprintln(os.Stderr, agentNotice)
+		}
+		if notice := syncChatModel(); notice != "" {
+			fmt.Fprintln(os.Stderr, notice)
 		}
 		var notice string
 		model, notice = oneShotModel(agent.ID, model, useClaude, preflight.ReadLastModel)
@@ -637,12 +642,49 @@ func withLastModel(m root.FlagshipModel) root.FlagshipModel {
 		_, err := preflight.WriteLastModel(provider, model)
 		return err
 	})
+	// Before the saved model is read: with image reading off, the launch
+	// starts on the model's text-only build.
+	if notice := syncChatModel(); notice != "" {
+		m = m.WithLaunchNotice(notice)
+	}
 	saved, err := preflight.ReadLastModel()
 	if err != nil {
 		return m.WithLaunchNotice("[!] Your last model was not restored: " + err.Error() +
 			". Pick one with /provider.")
 	}
 	return m.WithSavedModel(saved)
+}
+
+// featureTwinTimeout bounds asking Lemonade for a text-only build at startup.
+const featureTwinTimeout = 5 * time.Second
+
+// syncChatModel points the saved chat model at the build the saved features
+// run (preflight.SyncChatModel) and returns what to tell the user if it could
+// not. A model kept on its vision build is logged there, not an error here.
+func syncChatModel() string {
+	ctx, cancel := context.WithTimeout(context.Background(), featureTwinTimeout)
+	defer cancel()
+	if _, err := preflight.SyncChatModel(ctx); err != nil {
+		return "[!] The chat model was not matched to your features: " + err.Error() + "."
+	}
+	return ""
+}
+
+// explicitModel is a --model as the saved features run it: its text-only twin
+// while image reading is off. Claude and cloud models are left as named.
+func explicitModel(model string, useClaude bool) string {
+	if model == "" || useClaude {
+		return model
+	}
+	return featureChatModel(model)
+}
+
+// featureChatModel is model as the saved features run it (preflight.FeatureChatModel).
+// A var so tests need no server.
+var featureChatModel = func(model string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), featureTwinTimeout)
+	defer cancel()
+	return preflight.FeatureChatModel(ctx, "", model)
 }
 
 // sessionHeld tells whether another window has a session open; tests fake it.

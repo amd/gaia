@@ -21,7 +21,9 @@ import ctypes
 import errno
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -29,6 +31,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
+    Any,
     Callable,
     Deque,
     Dict,
@@ -61,6 +64,14 @@ class SampleMissed(ResourceProbeError):
     """A counter had no data for one reading; a busy PC does this now and then."""
 
 
+class PdhStatusError(ResourceProbeError):
+    """A Windows performance-counter call failed with this status."""
+
+    def __init__(self, what: str, status: int):
+        self.status = status & 0xFFFFFFFF
+        super().__init__(f"{what} failed (0x{self.status:08x})")
+
+
 @dataclass
 class Adapter:
     """One GPU or NPU as the OS reports it."""
@@ -90,6 +101,33 @@ class NetworkSample:
 
 
 @dataclass
+class PowerReading:
+    watts: float
+    # What the figure covers: "chip" (the processor package's own meter),
+    # "graphics" (the AMD graphics driver), "battery" (discharge) or "system"
+    # (a Mac's whole-system input). Never compared across sources.
+    source: str
+
+
+#: macOS reports heat as one of these levels rather than degrees.
+HEAT_LEVELS = ("normal", "fair", "serious", "critical")
+
+
+@dataclass
+class HeatReading:
+    # Degrees where the OS gives them; None on macOS, which gives a level.
+    celsius: Optional[float]
+    level: Optional[str]
+    # True when the PC is cutting its speed to cool off; None when it can't tell.
+    throttled: Optional[bool]
+    # The speed it is held to, in percent of full, where the OS reports it.
+    speed_percent: Optional[float]
+    # "board" (a Windows thermal zone), "cpu" (the processor's own sensor),
+    # or "system" (macOS's heat level).
+    source: str
+
+
+@dataclass
 class Sample:
     cpu_percent: float
     cpu_ghz: Optional[float]
@@ -102,6 +140,13 @@ class Sample:
     networks_error: Optional[str] = None
     # Linux reads NPUs on their own, so they can fail apart from the GPUs.
     npus_error: Optional[str] = None
+    # None where this PC has no reading for it; never estimated.
+    power: Optional[PowerReading] = None
+    heat: Optional[HeatReading] = None
+    on_battery: Optional[bool] = None
+    # Why power or temperature stopped reading, after repeated failures.
+    power_error: Optional[str] = None
+    heat_error: Optional[str] = None
 
 
 T = TypeVar("T")
@@ -127,12 +172,14 @@ class OptionalPart(Generic[T]):
         what: str,
         start: Callable[[], T],
         close: Callable[[T], None] = lambda _: None,
+        skip_reopened_read: bool = False,
     ) -> None:
         self.what = what
         self.error: Optional[str] = None
         self._state: Optional[T] = None
         self._start = start
         self._close = close
+        self._skip_reopened_read = skip_reopened_read
         self._failures = 0
         self._open()
 
@@ -148,6 +195,9 @@ class OptionalPart(Generic[T]):
                 return []
             self._open()
             if self._state is None:
+                return []
+            # Rate counters need a full poll interval after their first collect.
+            if self._skip_reopened_read:
                 return []
         try:
             out = fn(self._state)
@@ -479,7 +529,7 @@ class _PdhQuery:
     @staticmethod
     def _check(status: int, what: str) -> None:
         if status != 0:
-            raise ResourceProbeError(f"{what} failed (0x{status & 0xFFFFFFFF:08x})")
+            raise PdhStatusError(what, status)
 
     def collect(self) -> None:
         self._check(self._pdh.PdhCollectQueryData(self._query), "PdhCollectQueryData")
@@ -575,6 +625,7 @@ class WindowsProbe:
         self,
         open_gpus: Callable[[], Tuple[List[Adapter], _PdhQuery]] = _open_windows_gpus,
         read_networks: Callable[[], NetCounters] = windows_networks,
+        sensors: Optional[Callable[[], "Sensors"]] = None,
     ) -> None:
         self._query = _collected(
             {
@@ -584,11 +635,15 @@ class WindowsProbe:
             }
         )
         self._gpus: OptionalPart = OptionalPart(
-            "GPU and NPU", open_gpus, close=lambda state: state[1].close()
+            "GPU and NPU",
+            open_gpus,
+            close=lambda state: state[1].close(),
+            skip_reopened_read=True,
         )
         self._net: OptionalPart = OptionalPart(
             "network", lambda: NetworkRates(read_networks)
         )
+        self._sensors = (sensors or windows_sensors)()
 
     def sample(self) -> Sample:
         self._query.collect()
@@ -600,6 +655,7 @@ class WindowsProbe:
         ghz = perf * freq_mhz / 100 / 1000 if perf is not None and freq_mhz else None
         devices = self._gpus.read(_read_windows_gpus)
         networks = self._net.read(lambda rates: rates.sample())
+        power, heat, on_battery = self._sensors.read()
         vm = psutil.virtual_memory()
         return Sample(
             cpu_percent=min(100.0, cpu),
@@ -610,14 +666,24 @@ class WindowsProbe:
             networks=networks,
             devices_error=self._gpus.error,
             networks_error=self._net.error,
+            power=power,
+            heat=heat,
+            on_battery=on_battery,
+            power_error=self._sensors.power_error,
+            heat_error=self._sensors.heat_error,
         )
 
     def close(self) -> None:
         self._gpus.close()
+        self._sensors.close()
         self._query.close()
 
 
 # ── Linux / macOS: psutil, plus AMD GPUs through sysfs ───────────────────────
+#
+# Intel GPUs aren't shown: their load is only open to programs with admin
+# rights (the i915/xe perf counters), and the time they spend asleep, which
+# anyone can read, is not their load.
 
 _DRM = Path("/sys/class/drm")
 
@@ -686,6 +752,141 @@ def posix_networks(sys_net: Path = _SYS_NET) -> NetCounters:
             continue
         out[f"net_{name}"] = (name, name, kind, io.bytes_sent, io.bytes_recv)
     return out
+
+
+_NVIDIA_VENDOR = "0x10de"
+_NVIDIA_QUERY = (
+    "nvidia-smi",
+    "--query-gpu=pci.bus_id,name,utilization.gpu,memory.used",
+    "--format=csv,noheader,nounits",
+)
+
+
+def _pci_slot(dev: Path) -> Optional[str]:
+    """``0000:01:00.0`` for a PCI device dir, from its ``uevent``."""
+    try:
+        for line in (dev / "uevent").read_text().splitlines():
+            if line.startswith("PCI_SLOT_NAME="):
+                return line.split("=", 1)[1].strip().lower()
+    except OSError:
+        return None
+    return None
+
+
+def nvidia_gpus(root: Path = _DRM) -> List[Tuple[Path, str]]:
+    """``(device dir, PCI slot)`` for each NVIDIA GPU, whose load sysfs doesn't carry."""
+    found = []
+    for card in sorted(root.glob("card[0-9]*")):
+        if "-" in card.name:
+            continue
+        dev = card / "device"
+        try:
+            vendor = (dev / "vendor").read_text().strip().lower()
+        except OSError:
+            continue
+        slot = _pci_slot(dev) if vendor == _NVIDIA_VENDOR else None
+        if slot:
+            found.append((dev, slot))
+    return found
+
+
+def _nvidia_number(field: str) -> Optional[float]:
+    """A number from ``nvidia-smi``'s CSV, or None for ``[N/A]``-style fields."""
+    try:
+        return float(field)
+    except ValueError:
+        return None
+
+
+def read_nvidia_gpus(
+    gpus: List[Tuple[Path, str]],
+    run: Optional[Callable] = None,
+    names: Optional[Dict[str, str]] = None,
+) -> List[DeviceSample]:
+    """Each NVIDIA GPU's load and memory, from ``nvidia-smi``.
+
+    A suspended GPU reads as idle without asking: ``nvidia-smi`` would wake it,
+    which on a laptop's hybrid graphics costs battery for as long as it is shown.
+    """
+    if not gpus:
+        return []
+    asleep = {dev for dev, _slot in gpus if _runtime_suspended(dev)}
+    awake = [(dev, slot) for dev, slot in gpus if dev not in asleep]
+    readings: Dict[str, Tuple[str, Optional[float], Optional[float]]] = {}
+    if awake:
+        run = run or subprocess.run
+        try:
+            done = run(
+                list(_NVIDIA_QUERY),
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+        except FileNotFoundError as e:
+            raise ResourceProbeError(
+                "nvidia-smi went missing; it comes with NVIDIA's driver"
+            ) from e
+        except subprocess.TimeoutExpired as e:
+            raise ResourceProbeError("nvidia-smi didn't answer within 3 s") from e
+        if done.returncode != 0:
+            raise ResourceProbeError(
+                f"nvidia-smi failed ({done.returncode}): "
+                f"{(done.stderr or done.stdout).strip()[:200]}"
+            )
+        for line in done.stdout.splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) != 4:
+                continue
+            # nvidia-smi pads the PCI domain to 8 digits: 00000000:01:00.0.
+            slot = parts[0].lower()[-12:]
+            readings[slot] = (
+                parts[1],
+                _nvidia_number(parts[2]),
+                _nvidia_number(parts[3]),
+            )
+    # A sleeping GPU keeps the name it was last read with.
+    names = names if names is not None else {}
+    devices = []
+    for dev, slot in gpus:
+        name, busy, mib = readings.get(slot[-12:], (None, None, None))
+        if name:
+            names[slot] = name
+        name = names.get(slot, "NVIDIA GPU")
+        if dev in asleep:
+            devices.append(DeviceSample(str(dev), name, "gpu", 0.0))
+            continue
+        if busy is None:
+            raise ResourceProbeError(f"nvidia-smi gave no load for the GPU at {slot}")
+        used = None if mib is None else int(mib * 2**20)
+        devices.append(
+            DeviceSample(str(dev), name, "gpu", busy, memory_used_bytes=used)
+        )
+    return devices
+
+
+class NvidiaGpus:
+    """NVIDIA GPUs through ``nvidia-smi``, read apart from AMD's sysfs GPUs."""
+
+    def __init__(
+        self,
+        nvidia: List[Tuple[Path, str]],
+        run: Optional[Callable] = None,
+    ) -> None:
+        if nvidia and run is None and shutil.which("nvidia-smi") is None:
+            # e.g. the nouveau driver: nothing reports its load, so it isn't shown.
+            logger.info(
+                "Resource monitor: %d NVIDIA GPU(s) not shown: nvidia-smi, which "
+                "comes with NVIDIA's driver, isn't installed",
+                len(nvidia),
+            )
+            nvidia = []
+        self.nvidia = nvidia
+        self._run = run
+        self._names: Dict[str, str] = {}
+
+    def sample(self) -> List[DeviceSample]:
+        return read_nvidia_gpus(self.nvidia, self._run, self._names)
 
 
 def _read_sysfs_gpus(gpus: List[Tuple[Path, str]]) -> List[DeviceSample]:
@@ -877,8 +1078,26 @@ class PosixProbe:
         drm_root: Path = _DRM,
         sys_net: Path = _SYS_NET,
         npus: Optional[Callable[[], AmdxdnaNpus]] = None,
+        sensors: Optional[Callable[[], "Sensors"]] = None,
+        mac_gpus: Optional[Callable[[], Callable[[], List[DeviceSample]]]] = None,
+        run: Optional[Callable] = None,
     ) -> None:
-        self._gpus: OptionalPart = OptionalPart("GPU", lambda: sysfs_gpus(drm_root))
+        if mac_gpus is None and sys.platform == "darwin":
+            mac_gpus = macos_gpus
+        self._gpus: OptionalPart = (
+            OptionalPart("GPU", mac_gpus)
+            if mac_gpus is not None
+            else OptionalPart("GPU", lambda: sysfs_gpus(drm_root))
+        )
+        # Apart from AMD's part, so a broken nvidia-smi can't hide an AMD GPU.
+        self._nvidia: Optional[OptionalPart] = (
+            None
+            if mac_gpus is not None
+            else OptionalPart(
+                "NVIDIA GPU", lambda: NvidiaGpus(nvidia_gpus(drm_root), run)
+            )
+        )
+        self._mac_gpus = mac_gpus is not None
         if npus is None:
             npus = (
                 (lambda: AmdxdnaNpus(linux_npus()))
@@ -889,6 +1108,7 @@ class PosixProbe:
         self._net: OptionalPart = OptionalPart(
             "network", lambda: NetworkRates(lambda: posix_networks(sys_net))
         )
+        self._sensors = (sensors or posix_sensors)()
         self._freq_logged = False
         psutil.cpu_percent(interval=None)
 
@@ -905,8 +1125,13 @@ class PosixProbe:
                     self._freq_logged = True
                     logger.info("CPU clock speed unavailable: %s", e)
         vm = psutil.virtual_memory()
-        devices = self._gpus.read(_read_sysfs_gpus)
+        devices = self._gpus.read(
+            (lambda read: read()) if self._mac_gpus else _read_sysfs_gpus
+        )
+        if self._nvidia is not None:
+            devices += self._nvidia.read(lambda gpus: gpus.sample())
         devices += self._npus.read(lambda npus: npus.sample())
+        power, heat, on_battery = self._sensors.read()
         networks = self._net.read(lambda rates: rates.sample())
         return Sample(
             cpu_percent=psutil.cpu_percent(interval=None),
@@ -915,17 +1140,529 @@ class PosixProbe:
             memory_total_bytes=vm.total,
             devices=devices,
             networks=networks,
-            devices_error=self._gpus.error,
+            devices_error=self._gpu_error(),
             networks_error=self._net.error,
             npus_error=self._npus.error,
+            power=power,
+            heat=heat,
+            on_battery=on_battery,
+            power_error=self._sensors.power_error,
+            heat_error=self._sensors.heat_error,
         )
+
+    def _gpu_error(self) -> Optional[str]:
+        parts = [self._gpus] + ([self._nvidia] if self._nvidia is not None else [])
+        errors = [p.error for p in parts if p.error is not None]
+        return "; ".join(errors) or None
 
     def close(self) -> None:
         self._npus.close()
+        self._sensors.close()
 
 
 def default_probe():
     return WindowsProbe() if sys.platform == "win32" else PosixProbe()
+
+
+# ── Power, temperature and battery ───────────────────────────────────────────
+#
+# Each is a real reading or nothing: a PC without a sensor gets no tile, and no
+# figure is ever estimated from CPU or GPU load. Nothing here needs admin rights.
+
+
+class _Absent:
+    """A sensor this PC doesn't have: reads as nothing and is never reopened."""
+
+    def read(self) -> None:
+        return None
+
+    def close(self) -> None:
+        pass
+
+
+ABSENT = _Absent()
+
+# PDH_CSTATUS_NO_OBJECT / NO_COUNTER: this Windows has no such counter.
+_PDH_ABSENT = (0xC0000BB8, 0xC0000BB9)
+# PDH_CSTATUS_INVALID_DATA: a rate counter's first reading, before it has two.
+_PDH_INVALID_DATA = 0xC0000BBA
+
+
+def _windows_counters(paths: Dict[str, str], what: str) -> Optional[_PdhQuery]:
+    """An open counter query, or None when this Windows has no such counter."""
+    try:
+        return _collected(paths)
+    except PdhStatusError as e:
+        if e.status in _PDH_ABSENT:
+            logger.info("Resource monitor: this PC reports no %s (%s)", what, e)
+            return None
+        raise
+
+
+class WindowsPower:
+    """The processor package's own energy meter. Its ``_Total`` instance reads 0 W."""
+
+    def __init__(self, query: _PdhQuery) -> None:
+        self._query = query
+
+    def read(self) -> Optional[PowerReading]:
+        self._query.collect()
+        try:
+            meters = self._query.array("power")
+        except PdhStatusError as e:
+            if e.status == _PDH_INVALID_DATA:
+                return None  # a rate needs two readings; the next one has it
+            raise
+        package_mw = [mw for name, mw in meters if name.upper().endswith("_PKG")]
+        if not package_mw:
+            return None
+        return PowerReading(watts=sum(package_mw) / 1000.0, source="chip")
+
+    def close(self) -> None:
+        self._query.close()
+
+
+def open_windows_power():
+    query = _windows_counters({"power": r"\Energy Meter(*)\Power"}, "chip power meter")
+    return ABSENT if query is None else WindowsPower(query)
+
+
+class WindowsHeat:
+    """The hottest ACPI thermal zone, and whether any zone is holding the CPU back.
+
+    A thermal zone is a board sensor, so it reads below the processor's own
+    core temperature; the UI says so rather than calling it the CPU's.
+    """
+
+    def __init__(self, query: _PdhQuery) -> None:
+        self._query = query
+
+    def read(self) -> Optional[HeatReading]:
+        self._query.collect()
+        # High Precision Temperature is in tenths of a kelvin.
+        zones = {name: dk / 10 - 273.15 for name, dk in self._query.array("temp")}
+        # A zone outside this range is firmware reporting nothing real, and its
+        # throttle figures are no more real than its temperature.
+        real = {name: c for name, c in zones.items() if 0 < c < 150}
+        if not real:
+            return None
+        temps = list(real.values())
+        limits = [v for name, v in self._query.array("limit") if name in real]
+        reasons = [v for name, v in self._query.array("reasons") if name in real]
+        throttled: Optional[bool] = None
+        if limits or reasons:
+            throttled = any(v < 100 for v in limits) or any(int(v) for v in reasons)
+        return HeatReading(
+            celsius=max(temps),
+            level=None,
+            throttled=throttled,
+            speed_percent=min(limits) if limits else None,
+            source="board",
+        )
+
+    def close(self) -> None:
+        self._query.close()
+
+
+def open_windows_heat():
+    query = _windows_counters(
+        {
+            "temp": r"\Thermal Zone Information(*)\High Precision Temperature",
+            "limit": r"\Thermal Zone Information(*)\% Passive Limit",
+            "reasons": r"\Thermal Zone Information(*)\Throttle Reasons",
+        },
+        "thermal zone",
+    )
+    return ABSENT if query is None else WindowsHeat(query)
+
+
+_HWMON = Path("/sys/class/hwmon")
+_POWER_SUPPLY = Path("/sys/class/power_supply")
+_CPUS = Path("/sys/devices/system/cpu")
+# CPU temperature drivers, best first, and the source each one is.
+_LINUX_TEMP_DRIVERS = (
+    ("k10temp", "cpu"),
+    ("zenpower", "cpu"),
+    ("coretemp", "cpu"),
+    ("cpu_thermal", "cpu"),
+    ("acpitz", "board"),
+)
+# The sensor that is the whole processor, where a driver labels several.
+# Tdie is the die itself; on some Zen parts Tctl adds a fan-control offset.
+_CPU_TEMP_LABELS = ("Tdie", "Tctl", "Package id 0")
+
+
+def _hwmons(root: Path) -> List[Tuple[str, Path]]:
+    out = []
+    for dev in sorted(root.glob("hwmon*")):
+        try:
+            out.append(((dev / "name").read_text().strip(), dev))
+        except OSError:
+            continue
+    return out
+
+
+def _cpu_temp_input(dev: Path) -> Optional[Path]:
+    inputs = sorted(dev.glob("temp*_input"))
+    for want in _CPU_TEMP_LABELS:
+        for path in inputs:
+            label = path.with_name(path.name.replace("_input", "_label"))
+            try:
+                if label.read_text().strip() == want:
+                    return path
+            except OSError:
+                continue
+    return inputs[0] if inputs else None
+
+
+class LinuxHeat:
+    """The CPU driver's temperature; Intel's throttle counter says when it slows."""
+
+    def __init__(self, temp_input: Path, source: str, throttle_counts: List[Path]):
+        self._input = temp_input
+        self._source = source
+        self._throttle = throttle_counts
+        self._last_count: Optional[int] = None
+
+    def read(self) -> Optional[HeatReading]:
+        milli = _read_int(self._input)
+        if milli is None:
+            raise ResourceProbeError(f"could not read {self._input}")
+        throttled: Optional[bool] = None
+        if self._throttle:
+            counts = [_read_int(p) for p in self._throttle]
+            total = sum(c for c in counts if c is not None)
+            # The first reading is only a baseline: whether it slowed is unknown.
+            if self._last_count is not None:
+                throttled = total > self._last_count
+            self._last_count = total
+        return HeatReading(
+            celsius=milli / 1000,
+            level=None,
+            throttled=throttled,
+            speed_percent=None,
+            source=self._source,
+        )
+
+    def close(self) -> None:
+        pass
+
+
+def open_linux_heat(hwmon: Path = _HWMON, cpus: Path = _CPUS):
+    found = _hwmons(hwmon)
+    for driver, source in _LINUX_TEMP_DRIVERS:
+        for name, dev in found:
+            temp_input = _cpu_temp_input(dev) if name == driver else None
+            if temp_input is not None:
+                throttle = sorted(
+                    cpus.glob("cpu[0-9]*/thermal_throttle/package_throttle_count")
+                )
+                return LinuxHeat(temp_input, source, throttle)
+    logger.info("Resource monitor: no CPU temperature sensor under %s", hwmon)
+    return ABSENT
+
+
+class LinuxPower:
+    """The AMD graphics driver's power sensor, else a discharging battery's draw."""
+
+    def __init__(self, gpu_inputs: List[Path], batteries: List[Path]) -> None:
+        self._gpus = gpu_inputs
+        self._batteries = batteries
+
+    def read(self) -> Optional[PowerReading]:
+        # A suspended GPU is not read (that would wake it), so it has no figure;
+        # with every GPU asleep the battery, if any, is the reading.
+        awake = [p for p in self._gpus if not _runtime_suspended(p.parent / "device")]
+        if awake:
+            values = [_read_int(p) for p in awake]
+            if all(v is None for v in values):
+                raise ResourceProbeError(f"could not read {', '.join(map(str, awake))}")
+            return PowerReading(
+                watts=sum(v for v in values if v is not None) / 1e6, source="graphics"
+            )
+        for bat in self._batteries:
+            try:
+                status = (bat / "status").read_text().strip()
+            except OSError as e:
+                raise ResourceProbeError(f"could not read {bat / 'status'}: {e}") from e
+            if status != "Discharging":
+                continue
+            micro_watts = _read_int(bat / "power_now")
+            if micro_watts is None:
+                amps = _read_int(bat / "current_now")
+                volts = _read_int(bat / "voltage_now")
+                if amps is None or volts is None:
+                    continue
+                micro_watts = amps * volts / 1e6
+            return PowerReading(watts=abs(micro_watts) / 1e6, source="battery")
+        return None
+
+    def close(self) -> None:
+        pass
+
+
+def open_linux_power(hwmon: Path = _HWMON, supply: Path = _POWER_SUPPLY):
+    gpus = []
+    for name, dev in _hwmons(hwmon):
+        if name != "amdgpu":
+            continue
+        for leaf in ("power1_average", "power1_input"):
+            if (dev / leaf).exists():
+                gpus.append(dev / leaf)
+                break
+    batteries = [b for b in sorted(supply.glob("BAT*")) if (b / "status").exists()]
+    if not gpus and not batteries:
+        logger.info("Resource monitor: no power sensor under %s or %s", hwmon, supply)
+        return ABSENT
+    return LinuxPower(gpus, batteries)
+
+
+def _ioreg(*args: str, run: Optional[Callable] = None, timeout: float = 3) -> list:
+    """``ioreg -a`` output as a list of property dicts."""
+    import plistlib
+    from xml.parsers.expat import ExpatError
+
+    run = run or subprocess.run
+    try:
+        done = run(
+            ["ioreg", "-a", "-r", *args],
+            capture_output=True,
+            timeout=timeout,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ResourceProbeError(f"ioreg {' '.join(args)} failed: {e}") from e
+    if not done.stdout.strip():
+        return []
+    try:
+        parsed = plistlib.loads(done.stdout)
+    except (plistlib.InvalidFileException, ValueError, ExpatError) as e:
+        raise ResourceProbeError(
+            f"ioreg {' '.join(args)} returned unreadable output: {e}"
+        ) from e
+    return parsed if isinstance(parsed, list) else [parsed]
+
+
+def _signed64(value: int) -> int:
+    """ioreg prints a negative current as its unsigned 64-bit pattern."""
+    return value - 2**64 if value >= 2**63 else value
+
+
+class MacPower:
+    """A MacBook's power from its battery controller: whole-system input when the
+    controller reports it, else the battery's own draw while unplugged."""
+
+    BATTERY = ("-n", "AppleSmartBattery")
+    # Asking ioreg every second costs more than a power figure is worth.
+    EVERY = 5
+
+    def __init__(self, read: Callable[[], list]) -> None:
+        self._read = read
+        self._calls = 0
+        self._last: Optional[PowerReading] = None
+
+    def read(self) -> Optional[PowerReading]:
+        self._calls += 1
+        if self._calls % self.EVERY != 1:
+            return self._last
+        entries = self._read()
+        self._last = mac_power_reading(entries[0]) if entries else None
+        return self._last
+
+    def close(self) -> None:
+        pass
+
+
+def mac_power_reading(battery: dict) -> Optional[PowerReading]:
+    telemetry = battery.get("PowerTelemetryData") or {}
+    system_mw = telemetry.get("SystemPowerIn")
+    if isinstance(system_mw, (int, float)) and system_mw > 0:
+        return PowerReading(watts=system_mw / 1000.0, source="system")
+    if battery.get("ExternalConnected"):
+        return None
+    amps = battery.get("InstantAmperage", battery.get("Amperage"))
+    volts = battery.get("Voltage")
+    if not isinstance(amps, int) or not isinstance(volts, int):
+        return None
+    milliamps = _signed64(amps)
+    if milliamps >= 0:
+        return None  # charging or idle: not a draw
+    return PowerReading(watts=-milliamps * volts / 1e6, source="battery")
+
+
+def open_macos_power(read: Optional[Callable[[], list]] = None):
+    read = read or (lambda: _ioreg(*MacPower.BATTERY))
+    if not read():
+        logger.info("Resource monitor: no battery controller, so no power reading")
+        return ABSENT
+    return MacPower(read)
+
+
+def _macos_thermal_state() -> Callable[[], int]:
+    """``NSProcessInfo.thermalState`` (0 nominal … 3 critical), a public API."""
+    from ctypes import util as ctypes_util
+
+    try:
+        ctypes.cdll.LoadLibrary(
+            "/System/Library/Frameworks/Foundation.framework/Foundation"
+        )
+        objc = ctypes.cdll.LoadLibrary(ctypes_util.find_library("objc"))
+    except OSError as e:
+        raise ResourceProbeError(f"could not load Foundation: {e}") from e
+    objc.objc_getClass.restype = ctypes.c_void_p
+    objc.objc_getClass.argtypes = [ctypes.c_char_p]
+    objc.sel_registerName.restype = ctypes.c_void_p
+    objc.sel_registerName.argtypes = [ctypes.c_char_p]
+    send_obj = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
+        ("objc_msgSend", objc)
+    )
+    send_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(
+        ("objc_msgSend", objc)
+    )
+    info = send_obj(
+        objc.objc_getClass(b"NSProcessInfo"), objc.sel_registerName(b"processInfo")
+    )
+    if not info:
+        raise ResourceProbeError("NSProcessInfo.processInfo returned nothing")
+    selector = objc.sel_registerName(b"thermalState")
+    return lambda: send_long(info, selector)
+
+
+class MacHeat:
+    """macOS gives a heat level, not degrees; Serious and up means it is slowing."""
+
+    def __init__(self, state: Callable[[], int]) -> None:
+        self._state = state
+
+    def read(self) -> Optional[HeatReading]:
+        state = self._state()
+        if not 0 <= state < len(HEAT_LEVELS):
+            raise ResourceProbeError(f"unknown macOS thermal state {state}")
+        return HeatReading(
+            celsius=None,
+            level=HEAT_LEVELS[state],
+            throttled=state >= 2,
+            speed_percent=None,
+            source="system",
+        )
+
+    def close(self) -> None:
+        pass
+
+
+def open_macos_heat(state: Optional[Callable[[], int]] = None):
+    return MacHeat(state or _macos_thermal_state())
+
+
+def mac_gpu_samples(entries: list) -> List[DeviceSample]:
+    out = []
+    for i, entry in enumerate(entries):
+        stats = entry.get("PerformanceStatistics") or {}
+        load = stats.get("Device Utilization %")
+        if not isinstance(load, (int, float)):
+            continue
+        used = stats.get("In use system memory")
+        out.append(
+            DeviceSample(
+                key=f"ioaccel{i}",
+                name=str(entry.get("model") or "Apple GPU"),
+                kind="gpu",
+                percent=min(100.0, float(load)),
+                memory_used_bytes=int(used) if isinstance(used, int) else None,
+            )
+        )
+    return out
+
+
+class MacGpus:
+    """GPU load as Activity Monitor reads it, from the accelerator's own statistics.
+
+    Read every other sample: ``ioreg`` runs on the sampling thread, so a slow one
+    must not hold up CPU and memory every second.
+    """
+
+    EVERY = 2
+
+    def __init__(self, read: Callable[[], list]) -> None:
+        self._read = read
+        self._calls = 0
+        self._last: List[DeviceSample] = []
+
+    def __call__(self) -> List[DeviceSample]:
+        self._calls += 1
+        if self._calls % self.EVERY == 1:
+            self._last = mac_gpu_samples(self._read())
+        return self._last
+
+
+def macos_gpus(read: Optional[Callable[[], list]] = None):
+    return MacGpus(
+        read or (lambda: _ioreg("-d", "1", "-c", "IOAccelerator", timeout=1))
+    )
+
+
+def read_on_battery() -> Optional[bool]:
+    """True while unplugged, False while plugged in, None with no battery."""
+    battery = psutil.sensors_battery()
+    if battery is None or battery.power_plugged is None:
+        return None
+    return not battery.power_plugged
+
+
+class Sensors:
+    """Power, temperature and battery: each can fail or be missing on its own."""
+
+    def __init__(
+        self,
+        open_power: Callable[[], object] = lambda: ABSENT,
+        open_heat: Callable[[], object] = lambda: ABSENT,
+        on_battery: Callable[[], Optional[bool]] = read_on_battery,
+    ) -> None:
+        self._power: OptionalPart = OptionalPart(
+            "power", open_power, close=lambda r: r.close()
+        )
+        self._heat: OptionalPart = OptionalPart(
+            "temperature", open_heat, close=lambda r: r.close()
+        )
+        self._battery: OptionalPart = OptionalPart("battery", lambda: on_battery)
+
+    @staticmethod
+    def _one(part: OptionalPart, read: Callable) -> Any:
+        got = part.read(lambda state: [read(state)])
+        return got[0] if got else None
+
+    def read(
+        self,
+    ) -> Tuple[Optional[PowerReading], Optional[HeatReading], Optional[bool]]:
+        return (
+            self._one(self._power, lambda r: r.read()),
+            self._one(self._heat, lambda r: r.read()),
+            self._one(self._battery, lambda fn: fn()),
+        )
+
+    @property
+    def power_error(self) -> Optional[str]:
+        return self._power.error
+
+    @property
+    def heat_error(self) -> Optional[str]:
+        return self._heat.error
+
+    def close(self) -> None:
+        self._power.close()
+        self._heat.close()
+
+
+def windows_sensors() -> Sensors:
+    return Sensors(open_windows_power, open_windows_heat)
+
+
+def posix_sensors() -> Sensors:
+    if sys.platform.startswith("linux"):
+        return Sensors(open_linux_power, open_linux_heat)
+    if sys.platform == "darwin":
+        return Sensors(open_macos_power, open_macos_heat)
+    return Sensors()
 
 
 # ── Sampler ──────────────────────────────────────────────────────────────────
@@ -1100,9 +1837,58 @@ def to_payload(history: List[Sample], interval_s: float) -> dict:
         },
         "devices": devices,
         "networks": networks,
+        "power": _power_payload(history),
+        "temperature": _heat_payload(history),
+        "on_battery": latest.on_battery,
+        "power_error": latest.power_error,
+        "temperature_error": latest.heat_error,
         "devices_error": latest.devices_error,
         "networks_error": latest.networks_error,
         "npus_error": latest.npus_error,
+    }
+
+
+def _power_payload(history: List[Sample]) -> Optional[dict]:
+    latest = history[-1].power
+    if latest is None:
+        return None
+    return {
+        "watts": round(latest.watts, 1),
+        "source": latest.source,
+        # A sample with no reading (or another source's) is a gap, not a zero.
+        "history": [
+            (
+                round(s.power.watts, 1)
+                if s.power and s.power.source == latest.source
+                else None
+            )
+            for s in history
+        ],
+    }
+
+
+def _heat_payload(history: List[Sample]) -> Optional[dict]:
+    latest = history[-1].heat
+    if latest is None:
+        return None
+
+    def point(h: Optional[HeatReading]) -> Optional[float]:
+        if h is None or h.source != latest.source:
+            return None
+        if h.celsius is not None:
+            return round(h.celsius, 1)
+        return float(HEAT_LEVELS.index(h.level)) if h.level in HEAT_LEVELS else None
+
+    return {
+        "celsius": round(latest.celsius, 1) if latest.celsius is not None else None,
+        "level": latest.level,
+        "throttled": latest.throttled,
+        "speed_percent": (
+            round(latest.speed_percent) if latest.speed_percent is not None else None
+        ),
+        "source": latest.source,
+        # Degrees, or a level's index (0 normal … 3 critical) where there are none.
+        "history": [point(s.heat) for s in history],
     }
 
 

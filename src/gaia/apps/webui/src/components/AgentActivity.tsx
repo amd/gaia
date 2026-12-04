@@ -32,7 +32,9 @@ import {
     Captions,
     Image as ImageIcon,
     Ban,
+    Bell,
     Calculator,
+    Clock,
     type LucideIcon,
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -79,6 +81,9 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     analyze_data_file: BarChart3,
     // Shell & code
     run_shell_command: Terminal,
+    read_terminal: Terminal,
+    send_terminal_input: Terminal,
+    stop_terminal_command: Terminal,
     run_python: Terminal,
     execute_python_file: Terminal,
     // Images
@@ -137,6 +142,13 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     show_itinerary: BookOpen,
     show_tip_calculator: Calculator,
     show_loan_calculator: Calculator,
+    // Automations
+    list_automations: Clock,
+    create_automation: Bell,
+    edit_automation: Clock,
+    pause_automation: Clock,
+    resume_automation: Clock,
+    remove_automation: Clock,
 };
 
 // A tool added here without its labels would show a raw key; say so at load instead.
@@ -191,8 +203,33 @@ function getToolMeta(toolName?: string, mcp?: McpIdentity): ToolMeta {
     return words ? named(words, Wrench) : DEFAULT_TOOL_META;
 }
 
+/** Native gaiacpp tool names mapped to their flagship locale-key counterparts. */
+const NATIVE_TOOL_ALIASES: Record<string, string> = {
+    bash_execute: 'run_shell_command',
+    file_read: 'read_file',
+    file_write: 'write_file',
+    file_edit: 'edit_file',
+    file_search: 'glob_files',
+};
+
+/** Plain-language, localized action phrase for a tool ID (e.g. "run_shell_command" -> "running command"). */
+export function toolActionLabel(
+    toolName: string,
+    sayFn: (key: MessageKey, params?: MessageRef['params']) => string,
+): string {
+    const trimmed = toolName.trim();
+    if (!trimmed) return trimmed;
+    const canonical = NATIVE_TOOL_ALIASES[trimmed] ?? trimmed;
+    const meta = getToolMeta(canonical);
+    const label = sayFn(meta.activeLabel.ref, meta.activeLabel.params);
+    return /^[A-Z][a-z]/.test(label) ? label[0].toLowerCase() + label.slice(1) : label;
+}
+
 /** Steps GAIA takes itself, not the model: their own label is in the UI's language, unlike a narration. */
 const GAIA_WRITTEN_TOOLS = new Set(['index_documents']);
+
+/** Tools that run a command or script; their rows read "Running command: <it>", then "Ran command: <it>". */
+const COMMAND_TOOLS = new Set(['run_shell_command', 'run_python', 'execute_python_file', 'wait_for_condition']);
 
 /** The fallback line for a tool row that arrived without a narration (older saved turns). */
 function toolFallbackLabel(step: AgentStep, t: Translate): string {
@@ -201,6 +238,7 @@ function toolFallbackLabel(step: AgentStep, t: Translate): string {
     const unfinished = step.success == null && !step.result;
     return step.active
         ? say(t, meta.activeLabel)
+        : step.skipped ? t('tool.notSaved')
         : step.timedOut ? t('tool.timedOut', { label: meta.activeLabel })
         : step.autoDeclined ? t('tool.autoDeclined', { label: meta.activeLabel })
         : step.declined ? t('tool.declined', { label: meta.activeLabel })
@@ -218,6 +256,18 @@ function nameOnlyNarration(step: AgentStep): { detail?: string } | null {
     return step.narration.startsWith(`${guess}: `) ? { detail: step.narration.slice(guess.length + 2) } : null;
 }
 
+const MEMORY_WRITE_ROWS = new Set(['remember', 'update_memory', 'forget']);
+
+/** "Saving to memory: <fact>" once the save succeeded: "Saved to memory: <fact>". Null for any other row. */
+function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Translate): string | null {
+    if (step.active || step.success !== true || !step.narration || !bare || !MEMORY_WRITE_ROWS.has(bare)) return null;
+    const activeKey = `tool.${bare}.active` as MessageKey;
+    const doneKey = `tool.${bare}.done` as MessageKey;
+    const prefix = `${tEn(activeKey)}: `;
+    if (!step.narration.startsWith(prefix)) return null;
+    return t.bare('live.toolAction', { action: t(doneKey), detail: step.narration.slice(prefix.length) });
+}
+
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     // The server only knew the tool's id; GAIA's own label says it in the chosen language.
@@ -232,7 +282,20 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     if (step.tool === 'use_skill' && step.detail) return t('activity.usingSkill', { name: visibleName(step.detail) });
     if (GAIA_WRITTEN_TOOLS.has(step.tool ?? '')) return toolFallbackLabel(step, t);
     // A present-tense narration would read as if a call that never ran had run.
-    if ((step.declined || step.timedOut || step.refused || step.autoDeclined) && !step.active) return toolFallbackLabel(step, t);
+    if ((step.declined || step.timedOut || step.refused || step.autoDeclined || step.skipped) && !step.active) return toolFallbackLabel(step, t);
+    // A bare present-tense label from tool_start ("Listing automations") switches to past tense once finished.
+    const bare = step.tool?.slice(step.tool.lastIndexOf('/') + 1);
+    if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
+        const present = tEn(`tool.${bare}.active` as MessageKey);
+        if (step.narration === present) return toolFallbackLabel(step, t);
+        // A command row names what it ran, and says "Ran" once it has.
+        if (COMMAND_TOOLS.has(bare) && step.narration?.startsWith(`${present}: `)) {
+            const detail = markStrayDirection(step.narration.slice(present.length + 2));
+            return t.bare('live.toolAction', { action: toolFallbackLabel(step, t), detail: compactDetail(detail) });
+        }
+    }
+    const saved = finishedMemoryRow(step, bare, t);
+    if (saved) return saved;
     return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
 }
 
@@ -249,6 +312,9 @@ const FETCH_HTTP_STATUS = /(?:^Error fetching page:\s*|\bHTTP\s+)(\d{3})\b/;
 /** What a failed page fetch shows on its row; the tool's own error stays in the opened step. */
 export function failureText(step: AgentStep, t: Translate): string {
     const result = step.result ?? '';
+    if (step.tool === 'search_web') {
+        return t('tool.failed', { label: ref('tool.search_web.active') });
+    }
     if (step.tool !== 'fetch_page') return result;
     const code = FETCH_HTTP_STATUS.exec(result)?.[1];
     if (code && ['401', '403', '429'].includes(code)) return t('activity.fetchBlocked', { code });
@@ -502,6 +568,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         let failedLabel: MessageRef | undefined;
         if (row.type === 'tool' && row.timedOut) label = ref('activity.timedOut');
         else if (row.type === 'tool' && row.autoDeclined) label = ref('activity.autoDeclined');
+        else if (row.type === 'tool' && row.skipped) label = ref('tool.notSaved');
         else if (row.type === 'tool' && row.declined) label = ref('activity.youDeclined');
         else if (row.type === 'tool' && row.refused) label = ref('activity.gaiaRefused');
         else if (row.type === 'tool') {
@@ -565,7 +632,7 @@ export function finalGlyphSpot(rows: ActivityRow[], timeline: TimelineItem[], ru
     const end = visible[visible.length - 1];
     if (!end || end.type !== 'thinking') return {};
     if (visible.length === 1) return { rowId: end.id };
-    const quiet = !visible.some(isTurnError) && !visible.some((r) => r.type === 'tool' && (r.declined || r.refused || r.autoDeclined));
+    const quiet = !visible.some(isTurnError) && !visible.some((r) => r.type === 'tool' && (r.declined || r.refused || r.autoDeclined || r.skipped));
     return quiet ? { summary: true } : {};
 }
 
@@ -574,6 +641,12 @@ export function timelineShowsFinalGlyph(steps: AgentStep[], answer = ''): boolea
     const rows = consolidateSteps(steps, false);
     const spot = finalGlyphSpot(rows, toTimeline(rows, answer), false);
     return spot.rowId !== undefined || !!spot.summary;
+}
+
+/** Every call in the group failed, so its summary must not wear a done check. */
+function allCallsFailed(rows: ActivityRow[]): boolean {
+    const calls = rows.filter((r) => r.type === 'tool');
+    return calls.length > 0 && calls.every((r) => r.type === 'tool' && r.success === false);
 }
 
 function isTurnError(row: ActivityRow): boolean {
@@ -782,7 +855,9 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                                 >
                                     {failed
                                         ? <AlertCircle size={13} className="agent-icon-error" />
-                                        : visible.some((r) => r.type === 'tool' && (r.declined || r.refused || r.autoDeclined))
+                                        : allCallsFailed(visible)
+                                            ? <AlertCircle size={13} className="flow-tool-icon is-error" />
+                                        : visible.some((r) => r.type === 'tool' && (r.declined || r.refused || r.autoDeclined || r.skipped))
                                             ? <Ban size={13} className="flow-steps-done" />
                                             : hostsMood || typeof done === 'string'
                                                 ? <StepGlyph live={false} phase="think" settled={done} host={hostsMood} />
@@ -1049,7 +1124,7 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
     const line = waiting ? t('activity.waiting') : live || toolRowText(step, t);
     const count = step.count ?? 1;
     // A failed call's reason belongs on its row; a success's output stays one click deeper.
-    const notRun = (!!step.declined || !!step.timedOut || !!step.refused || !!step.autoDeclined) && !step.active;
+    const notRun = (!!step.declined || !!step.timedOut || !!step.refused || !!step.autoDeclined || !!step.skipped) && !step.active;
     // A missing vision model is said by the offer under the row, not by the tool's raw error.
     const failure = step.success === false && step.result && !notRun && !step.needsModel ? failureText(step, t) : '';
     const timing = waiting
@@ -1370,12 +1445,13 @@ function CommandOutputView({ output }: { output: CommandOutput }) {
                     )}
                 </div>
             </div>
-            <div className="cmd-line">
+            {/* A terminal reads left to right even inside an Arabic answer. */}
+            <div className="cmd-line" dir="ltr">
                 <span className="cmd-prompt">$</span>
                 <span className="cmd-text">{markStrayDirection(output.command)}</span>
             </div>
-            {output.stdout && <pre className="cmd-stdout">{markStrayDirection(output.stdout)}</pre>}
-            {output.stderr && <pre className="cmd-stderr">{markStrayDirection(output.stderr)}</pre>}
+            {output.stdout && <pre className="cmd-stdout" dir="ltr">{markStrayDirection(output.stdout)}</pre>}
+            {output.stderr && <pre className="cmd-stderr" dir="ltr">{markStrayDirection(output.stderr)}</pre>}
             {output.truncated && (
                 <div className="cmd-truncated">{t('activity.truncated')}</div>
             )}
@@ -1404,31 +1480,44 @@ export function readableListValue(value: string): string {
 /** `key: value`, where the colon is followed by a space — so `C:\x` is never read as key `C`. */
 const ARG_ROW_RE = /^([A-Za-z_][\w.-]{0,29}):(?:\s+([\s\S]*))?$/;
 
+/** Newline-joined `key: value` lines as rows; a line that starts no new key continues the value above, indentation kept. */
+function argRows(detail: string): { key?: string; value: string }[] {
+    const rows: { key?: string; lines: string[] }[] = [];
+    for (const line of detail.split('\n')) {
+        const row = ARG_ROW_RE.exec(line);
+        const last = rows[rows.length - 1];
+        if (row) rows.push({ key: row[1], lines: [row[2] ?? ''] });
+        else if (last?.key) last.lines.push(line.replace(/^ {2}/, '').trimEnd());
+        else if (line.trim()) rows.push({ lines: [line.trim()] });
+    }
+    return rows.map((r) => ({ key: r.key, value: r.lines.join('\n').trim() }));
+}
+
 export function formatArgsDisplay(detail: string): React.ReactNode {
     // Split on ", " only where a new `key: ` starts, so a list value stays on one row.
     const parts = detail.includes('\n')
-        ? detail.split('\n').filter(Boolean)
-        : detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean);
+        ? argRows(detail)
+        : detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean).map((part) => {
+            const row = ARG_ROW_RE.exec(part.trim());
+            return row ? { key: row[1], value: (row[2] ?? '').trim() } : { value: part };
+        });
 
-    if (parts.length <= 1) {
+    if (parts.length <= 1 && !(detail.includes('\n') && parts[0]?.key)) {
         return <span className="arg-value">{markStrayDirection(detail)}</span>;
     }
 
     return (
         <div className="args-grid">
             {parts.map((part, i) => {
-                const row = ARG_ROW_RE.exec(part.trim());
-                if (row) {
-                    const key = row[1];
-                    const val = readableListValue((row[2] ?? '').trim());
+                if (part.key) {
                     return (
                         <div key={i} className="arg-row">
-                            <span className="arg-key">{key}</span>
-                            <span className="arg-value">{markStrayDirection(val)}</span>
+                            <span className="arg-key">{part.key}</span>
+                            <span className="arg-value">{markStrayDirection(readableListValue(part.value))}</span>
                         </div>
                     );
                 }
-                return <div key={i} className="arg-row"><span className="arg-value">{markStrayDirection(part)}</span></div>;
+                return <div key={i} className="arg-row"><span className="arg-value">{markStrayDirection(part.value)}</span></div>;
             })}
         </div>
     );

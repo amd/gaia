@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/workspace.h"
+#include "gaia/security.h"
 #include "lower_ascii.h"
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -247,7 +249,25 @@ Workspace::Workspace(std::vector<std::string> roots) {
         std::error_code ec;
         roots.push_back(fs::current_path(ec).u8string());
     }
-    for (const auto& r : roots) roots_.push_back(normalized(fs::u8path(expandHome(r))));
+    if (const auto env = envAllowedPaths()) {
+        ceiling_.emplace();
+        for (const auto& e : *env) ceiling_->push_back(normalized(fs::u8path(e)));
+    }
+    for (const auto& r : roots) {
+        for (auto& kept : withinCeiling(normalized(fs::u8path(expandHome(r))))) {
+            if (std::find(roots_.begin(), roots_.end(), kept) == roots_.end()) roots_.push_back(std::move(kept));
+        }
+    }
+}
+
+std::vector<std::string> Workspace::withinCeiling(const std::string& root) const {
+    if (!ceiling_) return {root};
+    std::vector<std::string> kept;
+    for (const auto& limit : *ceiling_) {
+        if (under(root, limit)) kept.push_back(root);
+        else if (under(limit, root)) kept.push_back(limit);
+    }
+    return kept;
 }
 
 std::vector<std::string> Workspace::roots() const {
@@ -256,9 +276,11 @@ std::vector<std::string> Workspace::roots() const {
 }
 
 void Workspace::addRoot(const std::string& path) {
-    const std::string root = normalized(fs::u8path(expandHome(path)));
+    const std::vector<std::string> kept = withinCeiling(normalized(fs::u8path(expandHome(path))));
     std::lock_guard<std::mutex> lock(mu_);
-    if (std::find(roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back(root);
+    for (const auto& root : kept) {
+        if (std::find(roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back(root);
+    }
 }
 
 void Workspace::setRemedy(std::string remedy) {
@@ -287,6 +309,11 @@ std::string Workspace::refusal(const std::string& path) const {
     }
     if (remedy.empty()) {
         remedy = "If the user needs another folder, say so: they can start the agent with --allow-dir <folder>.";
+    }
+    if (ceiling_) {
+        std::string limits;
+        for (const auto& c : *ceiling_) limits += (limits.empty() ? "" : ", ") + c;
+        remedy = "GAIA_ALLOWED_PATHS limits this run to " + limits + ", and no approval can widen that. " + remedy;
     }
     return "Refused: " + path + " is outside the folders this agent may use (" + list +
            "). Work inside them. " + remedy;
@@ -334,6 +361,8 @@ Workspace::Outside Workspace::judgePath(const std::string& path) const {
     const std::string expanded = expandHome(path);
     if (outsideNetworkPath(expanded, roots())) return out;
     const std::string target = resolveWriteTarget(expanded);
+    // Approving a place outside GAIA_ALLOWED_PATHS could not let it through, so don't ask.
+    if (!target.empty() && withinCeiling(spelled(fs::u8path(target))).empty()) return out;
     out.askPath = target;  // as the system spells it: the user reads this on the card
     return out;
 }
@@ -354,6 +383,32 @@ bool Workspace::isGitBashDevicePath(const std::string& path) {
         if (name == harmless) return false;
     }
     return name.rfind("fd/", 0) != 0;
+}
+
+bool Workspace::reportsOnlySizes(const std::string& program, const std::vector<std::string>& args) {
+    if (program == "df") return true;
+    if (program != "du") return false;
+    // Exact words only: GNU du also takes abbreviations, so --al is --all.
+    static const std::set<std::string> plainLong = {
+        "--", "--null", "--apparent-size", "--bytes", "--total", "--dereference-args", "--human-readable", "--si",
+        "--inodes", "--dereference", "--count-links", "--no-dereference", "--separate-dirs", "--summarize",
+        "--one-file-system"};
+    static const std::string plainShort = "0bcDHhkLlmPSsxAgr";
+    bool summarizes = false;
+    for (const std::string& word : args) {
+        if (word.find_first_of("$`") != std::string::npos) return false;
+        std::string a;  // as the shell passes it: '-a' and \-a are -a
+        std::copy_if(word.begin(), word.end(), std::back_inserter(a), [](char c) { return c != '\'' && c != '"' && c != '\\'; });
+        if (a.size() < 2 || a[0] != '-') continue;
+        if (a[1] == '-') {
+            if (!plainLong.count(a)) return false;
+            summarizes = summarizes || a == "--summarize";
+        } else {
+            if (a.find_first_not_of(plainShort, 1) != std::string::npos) return false;
+            summarizes = summarizes || a.find('s') != std::string::npos;
+        }
+    }
+    return summarizes;
 }
 
 std::string Workspace::checkCommand(const std::string& command, bool posixShell) const {
@@ -399,6 +454,21 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
         }
         return fs::u8path(program).filename().u8string();
     };
+    // The words after the program in the command segment a word at `at` belongs to.
+    const auto argsAround = [&command](size_t at) {
+        const size_t segStart = command.find_last_of(";|&\n(", at);
+        const size_t from = segStart == std::string::npos ? 0 : segStart + 1;
+        const size_t segEnd = command.find_first_of(";|&\n)", at);
+        std::istringstream seg(command.substr(from, segEnd == std::string::npos ? std::string::npos : segEnd - from));
+        std::vector<std::string> args;
+        std::string w;
+        bool sawProgram = false;
+        while (seg >> w) {
+            if (sawProgram) args.push_back(w);
+            else sawProgram = w.find('=') == std::string::npos && w != "sudo";
+        }
+        return args;
+    };
     // The word at `at` is what grep or rg searches for, not where: their first plain argument,
     // unless an option before it (-e, -f) already gave the pattern.
     const auto isSearchPattern = [&](size_t at) {
@@ -424,6 +494,8 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
     for (const auto& [tokenAt, tokenText] : pathWords) {
         std::string token = tokenText;
         if (!posixShell && looksLikeCmdSwitch(token)) continue;
+        // A size is not the files' contents: a folder df or du -s names gets a run card, never a grant of it.
+        if (reportsOnlySizes(programBefore(tokenAt), argsAround(tokenAt))) continue;
         if (token.rfind("//", 0) == 0) {
             // After a colon it is the tail of a URL (https://…).
             const size_t at = tokenAt;
@@ -471,6 +543,11 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
 #endif
         const std::string expanded = expandHome(fromShellPath(token));
         if (contains(expanded)) continue;
+        // As with a relative cd below: the shell may step beside an attached file, and what runs there is judged then.
+        const std::string program = programBefore(tokenAt);
+        if ((program == "cd" || program == "chdir" || program == "pushd") && !attachedFileFolder(expanded).empty()) {
+            continue;
+        }
         // A virtual environment's python inside an allowed environment runs like a program on PATH.
         const std::string venv = venvRootOf(expanded);
         if (!venv.empty() && contains(venv)) continue;

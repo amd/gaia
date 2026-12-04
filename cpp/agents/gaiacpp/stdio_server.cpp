@@ -17,12 +17,14 @@
 #include <vector>
 
 #include <gaia/console.h>
+#include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
 
+#include "cli_setup.h"
 #include "gaia_agent.h"
 #include "wire_util.h"
 
@@ -41,16 +43,9 @@ const std::string kClearQuery("\0gaia:clear_conversation\0", 25);
 const std::string kMemoryDumpQuery("\0gaia:memory_dump\0", 18);
 const std::string kWarmUpQuery("\0gaia:warm_up\0", 14);
 const char* const kLlmFailure = "Unable to complete task due to LLM error: ";
-// The TUI answers within its own 10 minutes; this only fires when nobody can.
-constexpr auto kOrphanedConfirmTimeout = std::chrono::minutes(15);
 constexpr int kStatusProbeSeconds = 3;
 constexpr auto kTokenBatch = std::chrono::milliseconds(30);
 constexpr size_t kMaxEventData = 20000;
-
-std::string lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
 
 std::string clip(const std::string& s, size_t n) {
     if (s.size() <= n) return s;
@@ -71,6 +66,9 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "file_edit") return "Editing " + argOf(args, "path");
     if (tool == "file_search") return "Searching files";
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
+    if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
+    if (tool == "get_shell_state") return "Checking the shell session";
+    if (tool == "reset_shell_session") return "Resetting the shell session";
     if (tool == "web_fetch") return "Reading " + argOf(args, "url");
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";
@@ -79,6 +77,8 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "query_documents") return "Searching the documents";
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
+    if (tool == "get_index_status") return "Checking code index status";
+    if (tool == "clear_code_index") return "Clearing code index";
     if (tool == "delegate_task") {
         const size_t n = args.is_object() && args.contains("tasks") && args["tasks"].is_array() ? args["tasks"].size() : 0;
         return n > 0 ? "Handing " + std::to_string(n) + (n == 1 ? " task" : " tasks") + " to helpers"
@@ -377,7 +377,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
     }
-    if (tool == "bash_execute") return visible(argOf(args, "command"), Shown::Command);
+    if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
     if (tool == "file_write") {
         return one("path") + "\n\nWhat will be saved:\n" + shownBlock(argOf(args, "content"));
     }
@@ -387,7 +387,6 @@ std::string promptSummary(const std::string& tool, const json& args) {
     }
     if (tool == "web_fetch") return one("url");
     if (tool == "web_search") return one("query");
-    if (tool == "forget") return "Memory " + one("id");
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
@@ -413,17 +412,23 @@ std::string promptSummary(const std::string& tool, const json& args) {
 
 // Same as sidecar.cpp's toolRisk and grantLabel; this label's text goes through visible().
 std::string toolRisk(const std::string& tool) {
-    if (tool == "bash_execute") return "execute";
+    if (isShellTool(tool)) return "execute";
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
 
 std::string grantLabel(const std::string& key) {
-    const std::string shell = "bash_execute:";
-    if (key.rfind(shell, 0) == 0) {
+    for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
+        const std::string shell = tool;
+        if (key.rfind(shell, 0) != 0) continue;
         const std::string scope = key.substr(shell.size());
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
+    }
+    const std::string family = std::string(FileIOTools::kFileChangeFamily) + ":";
+    if (key.rfind(family, 0) == 0 && key.size() >= family.size() + 2) {
+        const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);
+        return "changes to files in " + visible(fs::u8path(folder).make_preferred().u8string(), Shown::Name);
     }
     return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
 }
@@ -457,25 +462,6 @@ std::vector<std::string> splitList(const std::string& s, char sep) {
     return out;
 }
 
-#ifdef _WIN32
-constexpr char kPathListSep = ';';
-#else
-constexpr char kPathListSep = ':';
-#endif
-
-// Path as a comparable key: the filesystem's own spelling, case-folded on Windows.
-std::string pathKey(const fs::path& p) {
-    std::error_code ec;
-    fs::path real = fs::weakly_canonical(p, ec);
-    if (ec) real = p.lexically_normal();
-    std::string key = real.generic_u8string();
-    while (key.size() > 1 && key.back() == '/' && key[key.size() - 2] != ':') key.pop_back();
-#ifdef _WIN32
-    key = lower(key);
-#endif
-    return key;
-}
-
 bool isHidden(const std::string& part) { return part.size() > 1 && part[0] == '.' && part != ".."; }
 
 // A home folder or a drive root holds everything the user owns.
@@ -486,33 +472,6 @@ bool tooBroad(const fs::path& root) {
     if (!real.has_relative_path()) return true;
     const std::string home = getEnvVar("USERPROFILE", getEnvVar("HOME"));
     return !home.empty() && pathKey(real) == pathKey(fs::u8path(home));
-}
-
-// Writing here can change what runs with no approval.
-bool landsWhereCodeRuns(const fs::path& resolved) {
-    for (const auto& part : resolved) {
-        if (lower(part.u8string()) == ".git") return true;
-    }
-    const std::string parent = pathKey(resolved.parent_path());
-    const std::vector<std::string> pathDirs = splitList(getEnvVar("PATH"), kPathListSep);
-    for (const auto& dir : pathDirs) {
-        if (pathKey(fs::u8path(dir)) == parent) return true;
-    }
-#ifdef _WIN32
-    // cmd.exe runs a git.bat in the current folder before the real git.
-    const std::string ext = lower(resolved.extension().u8string());
-    const std::vector<std::string> exts = splitList(lower(getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD")), ';');
-    if (!ext.empty() && std::find(exts.begin(), exts.end(), ext) != exts.end()) {
-        const std::string stem = resolved.stem().u8string();
-        for (const auto& dir : pathDirs) {
-            for (const auto& e : exts) {
-                std::error_code ec;
-                if (fs::exists(fs::u8path(dir) / fs::u8path(stem + e), ec)) return true;
-            }
-        }
-    }
-#endif
-    return false;
 }
 
 // Agent activity -> canonical events. Tool args and results arrive through
@@ -705,6 +664,10 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       fullAccess_(options_.fullAccess),
       acceptEdits_(options_.acceptEdits) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
+    if (options_.confirmTimeout.count() <= 0) {
+        throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
+                                    std::to_string(options_.confirmTimeout.count()));
+    }
     // The terminal UI starts this program itself, so its user has no --max-tokens to pass.
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
@@ -774,7 +737,8 @@ void StdioServer::watchHost() {
 json StdioServer::statusEvent() {
     const AgentConfig cfg = agent_.config();
     const std::string provider = cloudProviderOf(cfg.modelId);
-    const std::string base = LemonadeClient(LemonadeClientConfig{cfg.baseUrl}).baseUrl();
+    const LemonadeClient lc(LemonadeClientConfig{cfg.baseUrl});
+    const std::string base = lc.displayUrl();
     json event = {{"type", "status"},
                   {"message", ""},
                   {"model_id", cfg.modelId},
@@ -791,7 +755,7 @@ json StdioServer::statusEvent() {
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
-        hc.baseUrl = base;
+        hc.baseUrl = lc.baseUrl();
         hc.timeoutSec = kStatusProbeSeconds;
         hc.connectTimeoutSec = kStatusProbeSeconds;
         if (!cfg.apiKey.empty()) hc.defaultHeaders["Authorization"] = "Bearer " + cfg.apiKey;
@@ -954,15 +918,15 @@ bool StdioServer::askForPath(const std::string& path) {
 ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args) {
     const bool pathAccess = tool == kPathAccessPrompt;
     // "Always" is only offered where the grant is narrower than the tool: a
-    // write to one file must not approve every later write.
+    // write's grant covers the one folder it lands in, never every later write.
     const ToolInfo* info = agent_.tools().findTool(tool);
-    const bool shell = tool == "bash_execute";
-    // A line of several commands gets no "always": a label for it reads as covering less than it does.
-    // One program's grant (`cmd:`) is the exception: `cd folder && one command`, where cd never asks.
+    const bool shell = isShellTool(tool);
+    // A line of several commands gets "always" only as the programs it names (`cmd:mkdir, cp`):
+    // the line as written would read as covering less than it does. `chained` is a line kept exact.
     const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
     const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                          judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-    const std::string key = info && info->allowAlways && info->grantScope && !chained ? tool + ":" + scope : "";
+    const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
     // Read off the lock: it looks at the files the command names.
     const std::string unchecked = shell ? agent_.shellApprovalNote(argOf(args, "command")) : "";
     const bool edit = tool == "file_write" || tool == "file_edit";
@@ -973,8 +937,11 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
         log() << "[gaiacpp] " << line << std::endl;
     };
     std::unique_lock<std::mutex> lock(mutex_);
-    // Full access here turns tool prompts off; it never opens another folder unasked.
-    if (fullAccess_ && !pathAccess) return ToolConfirmResult::ALLOW_ONCE;
+    // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
+    // can't check could reach one, so its card still shows.
+    if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    }
     if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
     if (cancelled_ || inputClosed_ || hostGone_) {
         note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
@@ -982,8 +949,10 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     }
     const std::string confirmId = randomHex(16);
     // The terminal UI shows the summary as the card's body, so the warning goes under the command.
-    const std::string summary =
-        promptSummary(tool, args) + (unchecked.empty() ? "" : "\n\n" + visible(unchecked, Shown::Line));
+    const std::string undelivered = agent_.automationDeliveryWarning(tool);
+    const std::string summary = promptSummary(tool, args) +
+                                (unchecked.empty() ? "" : "\n\n" + visible(unchecked, Shown::Line)) +
+                                (undelivered.empty() ? "" : "\n\n" + undelivered);
     json event = {{"type", "needs_confirmation"},
                   {"run_id", runId_},
                   {"action", tool},
@@ -998,7 +967,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     agent_.releaseNpu();
     write(event);
     lock.lock();
-    const bool answered = decisionCv_.wait_for(lock, kOrphanedConfirmTimeout, [this] {
+    const bool answered = decisionCv_.wait_for(lock, options_.confirmTimeout, [this] {
         return !decision_.empty() || cancelled_ || inputClosed_ || hostGone_;
     });
     const std::string decision = decision_;
@@ -1012,7 +981,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     }
     if (decision.empty()) {
         note("denied " + tool + ": " +
-             (!answered ? "no answer to the approval request in 15 minutes"
+             (!answered ? "no answer to the approval request in " + wire::waitWords(options_.confirmTimeout)
                         : cancelled_ ? "the turn was cancelled" : "the host left before answering"));
     } else if (decision == "timeout") {
         note("denied " + tool + ": the host's approval prompt timed out");
@@ -1057,7 +1026,8 @@ json StdioServer::runModelCommand(const std::string& arg) {
     try {
         models = switchableModels();
     } catch (const std::exception& e) {
-        listError = "The model server at " + current.baseUrl + " did not list its models (" + e.what() + ").";
+        listError = "The model server at " + redactUrlCredentials(current.baseUrl) + " did not list its models (" +
+                    e.what() + ").";
     }
     if (arg.empty()) {
         std::string text;
@@ -1131,7 +1101,7 @@ json StdioServer::memoryDump() {
     int sensitive = 0;
     std::set<std::string> entities;
     for (const auto& e : entries) {
-        const std::string ctx = e.domain.empty() ? "global" : e.domain;
+        const std::string& ctx = e.context;
         json item = {{"id", e.id}, {"category", e.category}, {"content", e.content}, {"context", ctx},
                      {"sensitive", e.sensitive}, {"created_at", e.createdAt}, {"updated_at", e.updatedAt}};
         if (!e.entity.empty()) {
@@ -1163,8 +1133,8 @@ json StdioServer::runTurn(const std::string& query) {
     if (status == "cancelled") return {{"type", "final"}, {"answer", ""}};
     if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
         return {{"type", "error"},
-                {"detail", "The model server at " + agent_.config().baseUrl + " did not answer: " +
-                               answer.substr(std::string(kLlmFailure).size())}};
+                {"detail", "The model server at " + redactUrlCredentials(agent_.config().baseUrl) +
+                               " did not answer: " + answer.substr(std::string(kLlmFailure).size())}};
     }
     json terminal = {{"type", "final"}, {"answer", answer}};
     json usage = json::object();

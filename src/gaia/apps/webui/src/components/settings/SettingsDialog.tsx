@@ -11,6 +11,7 @@ import { GeneralSettings } from './GeneralSettings';
 import { ModelSettings } from './ModelSettings';
 import { ImageSettings } from './ImageSettings';
 import { RunModeSettings } from './RunModeSettings';
+import { FeatureSettings } from './FeatureSettings';
 import { PermissionsSettings } from './PermissionsSettings';
 import { SkillsSettings } from './SkillsSettings';
 import { MemorySettings } from './MemorySettings';
@@ -32,7 +33,7 @@ const AdvancedPane = lazy(() => import('./AdvancedSettings').then((m) => ({ defa
 const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
 const SECTIONS: SettingsSection[] = [
-    'general', 'setup', 'mode', 'model', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
+    'general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
 ];
 
 /** One settings window with a section list on the left. */
@@ -125,6 +126,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'setup': return <SetupSettings />;
             case 'model': return <ModelSettings />;
             case 'mode': return <RunModeSettings />;
+            case 'features': return <FeatureSettings />;
             case 'images': return <ImageSettings />;
             case 'permissions': return <PermissionsSettings />;
             case 'skills': return <SkillsSettings onUseSkill={(name) => { close(); onUseSkill(name); }} />;

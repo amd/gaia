@@ -27,7 +27,6 @@ using json = nlohmann::json;
 // ---- Constants (mirrors Python LemonadeClient defaults) ----
 
 inline constexpr const char* LEMONADE_DEFAULT_URL        = "http://localhost:13305/api/v1";
-inline constexpr const char* LEMONADE_DEFAULT_MODEL      = "Qwen3-0.6B-GGUF";
 inline constexpr int         LEMONADE_REQUEST_TIMEOUT    = 900;   // 15 min  (matches Python)
 inline constexpr int         LEMONADE_MODEL_LOAD_TIMEOUT = 12000; // ~200 min (matches Python)
 
@@ -258,6 +257,8 @@ public:
     // ---- Configuration ----
 
     const std::string& baseUrl() const { return baseUrl_; }
+    /// baseUrl() without its `user:password@` part, for anything shown or logged.
+    std::string displayUrl() const { return redactUrlCredentials(baseUrl_); }
     /// Normalize and store the URL (preserves /v1 or /api/v1, otherwise appends /api/v1).
     void setBaseUrl(const std::string& url);
 

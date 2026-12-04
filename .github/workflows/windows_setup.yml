@@ -107,10 +107,11 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
+      # Release builds restore no cache: any job that writes main's cache could poison them.
       - uses: actions/cache@v6
-        if: inputs.agent_ui_release != ''
+        if: inputs.agent_ui_release != '' && !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
         with:
           path: agent-ui
           key: agent-ui-setup-${{ inputs.agent_ui_release }}
@@ -170,7 +171,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # One bounded retry: a stalled download once cancelled a whole release.
       - uses: actions/download-artifact@v8
@@ -434,7 +435,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # One bounded retry: a stalled download once cancelled a whole release.
       - uses: actions/download-artifact@v8

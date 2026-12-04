@@ -165,9 +165,9 @@ new size, GAIA changes nothing. **Agent** picks the program that runs GAIA,
 each shown with its download size: **Full-featured** (`gaiapy`, recommended and
 the default) has every tool and feature and is the most tested, but uses more
 memory and starts more slowly; **Fast and light** (`gaiacpp`, beta) starts in a
-fraction of a second and uses a few megabytes of memory, but is less tested.
+fraction of a second and typically uses under 30 MB of memory, but is less tested.
 **Compare the two** under the choice lists what changes on Fast and light: its
-memory is separate from Full-featured's, file changes can't be undone from the
+file changes can't be undone from the
 chat, document search matches words and not meaning, it can't create images,
 transcribe audio or turn a document into speech, and the context meter doesn't
 show how full the conversation is. Your pick is saved when you press **Continue**, before
@@ -219,7 +219,9 @@ embedding, each extra does its job, and GAIA answers one real message,
 on the cloud model when you chose one.
 Setup says it's ready only when the required tests pass. A failed test
 shows the error with **Test again**, **Choose another model** and, for a
-broken model, an option to download it again. A model that failed for
+broken model, an option to download it again. **Choose another model**
+goes back to **Your setup**, where you can switch to a cloud model or
+**Customize** the local ones. A model that failed for
 any other reason, such as too little free memory or an empty answer,
 keeps its file: its **Retry** tests it again without downloading it. A
 test that doesn't finish in time stops with an error instead of hanging. Running `gaia init`

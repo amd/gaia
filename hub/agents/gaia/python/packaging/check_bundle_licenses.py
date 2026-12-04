@@ -62,23 +62,23 @@ FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
             re.IGNORECASE,
         ),
     ),
+    (
+        "libasound / ALSA (LGPL-2.1-or-later): speaker labelling loads the "
+        "host's copy; freeze.py's system_alsa_only() keeps it out of the binary",
+        re.compile(r"(?:^|[/\\])libasound[^/\\]*$"),
+    ),
+    (
+        "libkeyutils (LGPL-2.1-or-later), reached through the stdlib nis module's "
+        "libtirpc/Kerberos chain",
+        re.compile(r"(?:^|[/\\])libkeyutils[^/\\]*$"),
+    ),
 )
 
 
 #: LGPL shared libraries that still ship, each dynamically linked and replaceable
 #: (LGPL's terms), pending a maintainer decision to remove them. Reported on every
 #: run so they stay visible. Add an entry only with the decision recorded in REVIEW.md.
-REVIEWED_LGPL: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "libasound / ALSA (LGPL-2.1-or-later): vendored by the sherpa-onnx Linux wheel",
-        re.compile(r"(?:^|[/\\])libasound[^/\\]*$"),
-    ),
-    (
-        "libkeyutils (LGPL-2.1-or-later): pulled in by the build container's system "
-        "OpenSSL/Kerberos",
-        re.compile(r"(?:^|[/\\])libkeyutils[^/\\]*$"),
-    ),
-)
+REVIEWED_LGPL: tuple[tuple[str, re.Pattern[str]], ...] = ()
 
 
 #: Licence notices every binary must carry (bundled by freeze.py from the repo root).

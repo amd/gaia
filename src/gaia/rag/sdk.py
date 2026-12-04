@@ -54,6 +54,7 @@ from gaia.llm.lemonade_client import (
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
+from gaia.rag.docx_utils import WordReadError
 from gaia.rag.html_utils import HTML_EXTENSIONS, extract_html_text
 from gaia.rag.normalize import search_form
 from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
@@ -157,9 +158,9 @@ CODE_EXTENSIONS = frozenset(
     }
 )
 
-#: Formats with a dedicated extractor (PDF, Office, CSV, JSON, EPUB).
+#: Formats with a dedicated extractor (PDF, Office, CSV/TSV, JSON, EPUB).
 STRUCTURED_DOCUMENT_EXTENSIONS = frozenset(
-    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".json", ".epub"}
+    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".tsv", ".json", ".epub"}
 )
 
 #: What a folder walk indexes. Images need the vision model, and *.env files
@@ -2734,8 +2735,9 @@ These positions indicate where to split the text."""
             )
             raise
 
-    def _extract_text_from_csv(self, csv_path: str) -> str:
-        """Extract text from CSV file."""
+    def _extract_text_from_csv(self, csv_path: str, delimiter: str = ",") -> str:
+        """Extract text from a CSV or TSV file."""
+        fmt = "TSV" if delimiter == "\t" else "CSV"
         try:
             import csv
 
@@ -2750,19 +2752,19 @@ These positions indicate where to split the text."""
                 decoded = decode_text(data)[0]
             except UnicodeDecodeError as exc:
                 raise ValueError(
-                    f"Failed to decode CSV file: {csv_path}\n"
+                    f"Failed to decode {fmt} file: {csv_path}\n"
                     f"Tried encodings: {TRIED_ENCODINGS}\n"
                     "Suggestions:\n"
-                    "  1. Save the CSV file with UTF-8 encoding in Excel/LibreOffice\n"
-                    "  2. Check if the file is a valid CSV (not corrupted)\n"
+                    f"  1. Save the {fmt} file with UTF-8 encoding in Excel/LibreOffice\n"
+                    f"  2. Check if the file is a valid {fmt} (not corrupted)\n"
                     "  3. Try opening and re-saving in a text editor"
                 ) from exc
 
-            reader = csv.reader(StringIO(decoded))
+            reader = csv.reader(StringIO(decoded), delimiter=delimiter)
             rows = list(reader)
 
             if not rows:
-                raise ValueError("CSV file is empty")
+                raise ValueError(f"{fmt} file is empty")
 
             # Include header as context
             header = rows[0]
@@ -3258,9 +3260,14 @@ These positions indicate where to split the text."""
         elif file_type in TEXT_DOCUMENT_EXTENSIONS:
             return self._extract_text_from_text_file(file_path), metadata
 
-        # CSV files
-        elif file_type == ".csv":
-            return self._extract_text_from_csv(file_path), metadata
+        # CSV and TSV files
+        elif file_type in (".csv", ".tsv"):
+            return (
+                self._extract_text_from_csv(
+                    file_path, delimiter="\t" if file_type == ".tsv" else ","
+                ),
+                metadata,
+            )
 
         # JSON files
         elif file_type == ".json":
@@ -4795,6 +4802,13 @@ These positions indicate where to split the text."""
             self.log.error(f"PDF extraction failed for {file_path}: {e.status}")
             stats["error"] = str(e)
             stats["pdf_status"] = e.status
+            return stats
+        except WordReadError as e:
+            if self.config.show_stats:
+                print(f"❌ Failed to index {Path(file_path).name}: {e}")
+            self.log.error(f"Word extraction failed for {file_path}: {e.status}")
+            stats["error"] = str(e)
+            stats["docx_status"] = e.status
             return stats
         except SpreadsheetReadError as e:
             if self.config.show_stats:

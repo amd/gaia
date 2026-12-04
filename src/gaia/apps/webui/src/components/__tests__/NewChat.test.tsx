@@ -853,13 +853,13 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
     it('says in plain words that gaiacpp is not on this PC, with the detail behind Details', async () => {
         render(<NewChat onSend={vi.fn()} />);
 
-        expect(await screen.findByText("gaiacpp, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
+        expect(await screen.findByText("Fast and light, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
         expect(screen.queryByText(/assistant didn.t start yet/)).not.toBeInTheDocument();
         expect(screen.queryByText(MISSING.agent_problem.detail)).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: /Details/ }));
         expect(screen.getByText(MISSING.agent_problem.detail)).toBeInTheDocument();
 
-        expect(await screen.findByRole('button', { name: 'Download gaiacpp again' })).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
         // Nothing is switched until the user picks it.
         expect(api.updateSettings).not.toHaveBeenCalled();
@@ -871,7 +871,7 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
         });
         render(<NewChat onSend={vi.fn()} />);
 
-        expect(await screen.findByText(/gaiacpp, the agent you chose, failed its check/)).toBeInTheDocument();
+        expect(await screen.findByText(/Fast and light, the agent you chose, failed its check/)).toBeInTheDocument();
     });
 
     it('downloads gaiacpp again, then asks for the agent again', async () => {
@@ -880,7 +880,7 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
         await screen.findByText(/isn't on this PC/);
         vi.mocked(api.getStartScreen).mockResolvedValue(START);
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Download gaiacpp again' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Download Fast and light again' }));
 
         await waitFor(() => expect(api.startAgentDownload).toHaveBeenCalledTimes(1));
         await waitFor(() => expect(api.getStartScreen).toHaveBeenCalledTimes(2));
@@ -892,8 +892,8 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
         vi.mocked(api.getAgentPrograms).mockResolvedValue(programs({ can_download: false, unavailable_reason: 'gaiacpp is not built for this kind of PC' }));
         render(<NewChat onSend={vi.fn()} />);
 
-        expect(await screen.findByText("gaiacpp can't be downloaded here: gaiacpp is not built for this kind of PC")).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /Download gaiacpp/ })).not.toBeInTheDocument();
+        expect(await screen.findByText("Fast and light can't be downloaded here: gaiacpp is not built for this kind of PC")).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Download Fast and light/ })).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
     });
 
@@ -905,7 +905,7 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
         }));
         render(<NewChat onSend={vi.fn()} />);
 
-        expect(await screen.findByText(/no gaiacpp to download\. Use Full-featured, or update GAIA\./)).toBeInTheDocument();
+        expect(await screen.findByText("Fast and light can't be downloaded here: this GAIA release doesn't include it. Use Full-featured, or update GAIA.")).toBeInTheDocument();
         expect(screen.queryByText(/Python agent/)).not.toBeInTheDocument();
     });
 
@@ -934,7 +934,7 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Use Full-featured' }));
 
-        expect(await screen.findByText(/Couldn't switch to Full-featured: it isn’t installed on this PC, so gaiacpp stays your agent/)).toBeInTheDocument();
+        expect(await screen.findByText(/Couldn't switch to Full-featured: it isn’t installed on this PC, so Fast and light stays your agent/)).toBeInTheDocument();
         expect(api.updateSettings).not.toHaveBeenCalled();
         expect(screen.getByText(/isn't on this PC/)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeEnabled();

@@ -24,9 +24,30 @@ AGENT_WHEEL_PACKAGES = [
 setup(
     name="amd-gaia",
     version=gaia_version,
-    description="GAIA is a lightweight agent framework designed for the edge and AI PCs.",
+    description=(
+        "AMD GAIA: open-source agent framework and SDK for building, running "
+        "and embedding local AI agents."
+    ),
     author="AMD",
     url="https://github.com/amd/gaia",
+    project_urls={
+        "Homepage": "https://amd-gaia.ai",
+        "Documentation": "https://amd-gaia.ai/docs",
+        "Release notes": "https://amd-gaia.ai/docs/releases",
+        "Issues": "https://github.com/amd/gaia/issues",
+    },
+    keywords=[
+        "ai-agents",
+        "local-ai",
+        "agent-framework",
+        "agent-harness",
+        "agent-sdk",
+        "local-llm",
+        "mcp",
+        "rag",
+        "amd",
+        "ryzen-ai",
+    ],
     license="MIT",
     license_files=["LICENSE.md", "THIRD_PARTY_NOTICES.md", "licenses/*"],
     package_dir={"": "src"},
@@ -92,6 +113,8 @@ setup(
         "gaia.skills.audit",
     ],
     package_data={
+        "gaia": ["harness_modes.json"],
+        "gaia.ui": ["release_highlights.json"],
         "gaia.eval.memory": ["scenarios/*.yaml"],
         "gaia.eval.bench": ["swebench_verified_ids.json"],
         # Browser-mode Agent UI bundle. Recursive globs in package_data are
@@ -172,8 +195,8 @@ setup(
         # build that cannot verify one would have to either refuse every signed
         # skill or skip the check — neither is acceptable for a base install.
         # Intel Macs stay <49: 49+ has no x86_64 macOS wheel and its sdist needs
-        # Rust. Elsewhere it is uncapped, so they keep 49/50's security fixes.
-        "cryptography>=42.0.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+        # Rust. Elsewhere 49 is the floor: older releases carry known advisories.
+        "cryptography>=49.0.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
         "cryptography>=42.0.0,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
         # gaia.daemon locks the sidecar launch-secret file down with an
         # owner-only NTFS DACL (#2250) — chmod 0600 is inert on Windows. Core,
@@ -272,7 +295,6 @@ setup(
             "pylint",
             "isort",
             "flake8",
-            "autoflake",
             "mypy",
             "bandit",
             # CVSS 4.0 scoring for the security-audit workflow (util/cvss4.py,
@@ -292,7 +314,6 @@ setup(
             "tiktoken>=0.7.0,<1.0.0",
         ],
         "eval": [
-            "bs4",
             "numpy>=2.0,<2.3.0",
             "pypdf>=6.21.0",
             "reportlab",
@@ -345,7 +366,6 @@ setup(
             "pylint",
             "isort",
             "flake8",
-            "autoflake",
             "mypy",
             "bandit",
         ],

@@ -452,6 +452,7 @@
     color: var(--accent);
 }
 
+.composer-chip:disabled,
 .composer-chip.is-unavailable {
     opacity: 0.5;
     cursor: default;

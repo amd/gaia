@@ -9,8 +9,8 @@ guarantee is what lets the daemon relay and the Go TUI treat every agent
 identically.
 
 The event translation itself is NOT reimplemented here — it lives in
-``gaia.ui.sse_translation.CanonicalTranslator``, shared with the email sidecar,
-so the two agents cannot drift into private dialects of the same contract.
+``gaia.ui.sse_translation.CanonicalTranslator``, so this sidecar cannot drift
+into a private dialect of the contract.
 
 Scope note: the surfaces here are ``/init`` (readiness preflight), ``/query``,
 ``/query/{run_id}/cancel``, ``/query/{run_id}/respond``,
@@ -25,7 +25,7 @@ the same way over ``/tool_decision`` — but only when there is a session to
 hold the grant AND the caller declared it can answer (``can_confirm`` in
 ``query()``). A one-shot request (no ``session_id``, or
 ``can_answer_questions: false``) still ends such a run with a refusal (the
-stateless D1 stub, same as email) rather than parking a run nobody can
+stateless D1 stub) rather than parking a run nobody can
 answer. A ``surface: "cli"`` one-shot (``gaia -p``) instead denies the call and
 goes on, and its ``final`` is judged as an in-process ``gaia -p`` judges it.
 
@@ -124,7 +124,8 @@ AGENT_ID = "gaia"
 #: 2.32 added ``/query``'s one-shot ``time_limit``, ``disallowed_tools``,
 #: ``no_web``, ``no_skills``, ``skip_permissions`` and ``full_access`` (the
 #: ``gaia -p`` flags), and ``final.time_limit_reached`` / ``withheld_tools``.
-API_VERSION = "2.32"
+#: 2.33 added the non-terminal ``speed`` event: how fast a local model writes.
+API_VERSION = "2.33"
 
 #: ``/query`` fields that apply to one run only, so a request with a
 #: ``session_id`` may not carry them: they must never outlive that run.
@@ -532,7 +533,7 @@ class QueryRespondRequest(_Strict):
         description=(
             "The answer: an option's 'value' (or its 'label'), or free text "
             "when the question set allow_free_text. The spec §5.1 name, shared "
-            "with the email agent, the Agent UI and the TUI."
+            "with the Agent UI and the TUI."
         ),
     )
     response: Optional[str] = Field(
@@ -1421,7 +1422,10 @@ def _cli_denial_verdict(final: Dict[str, Any], handler: Any) -> Dict[str, Any]:
         {"status": status, "result": final.get("answer", "")}, handler
     )
     if judged["status"] == status:
-        return {**final, "answer": judged["result"]}
+        updated = {**final, "answer": judged["result"]}
+        if judged.get("skipped_tools"):
+            updated["skipped_tools"] = list(judged["skipped_tools"])
+        return updated
     return {**final, "failed": True, "answer": judged["result"]}
 
 
@@ -1614,8 +1618,7 @@ async def init() -> Dict[str, Any]:
         },
         "hint": hint,
     }
-    # 503 when not ready, mirroring the email sidecar so one client code path
-    # handles both agents.
+    # 503 when not ready, so clients can poll for readiness.
     return JSONResponse(body, status_code=200 if ready else 503)
 
 
@@ -1977,14 +1980,14 @@ _QUERY_SSE_RESPONSES = {
             "level?, phase?, queue?, retracts_answer?} | token {delta} | "
             "reasoning {delta, retracts_answer?} | "
             "tool_call {tool, args} | tool_result {tool, data, render?} | "
-            "context_usage {window, used, ...} | "
+            "context_usage {window, used, ...} | speed {tokens, ms} | "
             "needs_confirmation {run_id, action, summary, confirm_id?, "
             "always_scope?, risk?, tool_label?, args?, args_truncated?, "
             "prompt_context?} | needs_input {run_id, request_id, question, "
             "options, allow_free_text, sensitive, respond_url, "
             "timeout_seconds?} | final {answer, usage?, failed?, failure?, "
             "performance?, context?, context_error?, model_messages?, route?, "
-            "time_limit_reached?, withheld_tools?} | "
+            "time_limit_reached?, withheld_tools?, skipped_tools?} | "
             "error {detail, status}. A needs_confirmation's `args` are exactly "
             "the arguments the model sent for the gated call, each value capped "
             "at 64,000 characters (`args_truncated: true` when one was cut); "
@@ -2638,7 +2641,7 @@ async def cancel_query(run_id: str) -> QueryCancelResponse:
 
 
 DEFAULT_HOST = "127.0.0.1"
-DEFAULT_PORT = 8141  # 8131 is the email sidecar; never 4001.
+DEFAULT_PORT = 8141  # Never 4001.
 
 
 @router.post("/query/{run_id}/respond", response_model=QueryRespondResponse)

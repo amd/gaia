@@ -4,6 +4,7 @@
 #include "gaia/security.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -183,6 +184,55 @@ std::string gaiaHome() {
     return home.empty() ? "" : home + sep + ".gaia";
 }
 
+std::optional<std::vector<std::string>> envAllowedPaths() {
+    namespace fs = std::filesystem;
+#ifdef _WIN32
+    const wchar_t* raw = _wgetenv(L"GAIA_ALLOWED_PATHS");
+    if (!raw) return std::nullopt;
+    const std::wstring value = raw;
+    const wchar_t sepChar = L';';
+    const char* sepName = ";";
+#else
+    const char* raw = std::getenv("GAIA_ALLOWED_PATHS");
+    if (!raw) return std::nullopt;
+    const std::string value = raw;
+    const char sepChar = ':';
+    const char* sepName = ":";
+#endif
+    std::vector<std::string> roots, problems;
+    size_t start = 0;
+    for (int position = 1;; ++position) {
+        const size_t end = value.find(sepChar, start);
+        auto entry = value.substr(start, end == value.npos ? value.npos : end - start);
+        while (!entry.empty() && (entry.back() == ' ' || entry.back() == '\t')) entry.pop_back();
+        while (!entry.empty() && (entry.front() == ' ' || entry.front() == '\t')) entry.erase(0, 1);
+        const fs::path p(entry);
+        std::error_code ec;
+        if (entry.empty()) {
+            problems.push_back("entry " + std::to_string(position) + " is empty");
+        } else if (!p.is_absolute()) {
+            problems.push_back("'" + p.u8string() + "' is not an absolute path");
+        } else if (!fs::exists(p, ec) || ec) {
+            problems.push_back("'" + p.u8string() + "' does not exist");
+        } else {
+            const fs::path real = fs::weakly_canonical(p, ec);
+            if (ec) problems.push_back("'" + p.u8string() + "' cannot be resolved: " + ec.message());
+            else roots.push_back(real.u8string());
+        }
+        if (end == value.npos) break;
+        start = end + 1;
+    }
+    if (!problems.empty()) {
+        std::string why;
+        for (const auto& p : problems) why += (why.empty() ? "" : "; ") + p;
+        throw std::invalid_argument("GAIA_ALLOWED_PATHS cannot be used: " + why +
+                                    ". Set it to existing absolute folders separated by '" + sepName +
+                                    "', or unset it to use the agent's default scope. See "
+                                    "https://amd-gaia.ai/docs/reference/cli#narrowing-file-access");
+    }
+    return roots;
+}
+
 std::string AllowedToolsStore::defaultConfigDir() {
 #ifdef _WIN32
     const char* name = "USERPROFILE";
@@ -355,6 +405,22 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
     }
     std::vector<std::vector<std::string>> segments;
     if (!splitShellCommand(cmd, posixShell, segments)) return false;
+    // bash expands an unquoted * ? or [ into folder entries, so a file named
+    // -delete becomes a find action after this check has run.
+    bool unquotedGlob = false;
+    if (posixShell) {
+        char q = 0;
+        for (const char c : cmd) {
+            if (q) {
+                if (c == q) q = 0;
+            } else if (c == '"' || c == '\'') {
+                q = c;
+            } else if (c == '*' || c == '?' || c == '[') {
+                unquotedGlob = true;
+                break;
+            }
+        }
+    }
     // Only programs with no flag that writes, deletes or runs code. Under
     // cmd.exe only built-ins: cmd runs a find.bat in the current folder before
     // the real find.
@@ -384,6 +450,7 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             // hostname with a name sets it.
             if (program == "hostname" && a[0] != '-') return false;
             if (program != "find") continue;
+            if (unquotedGlob) return false;
             for (const char* bad : {"-exec", "-ok", "-delete", "-fprint", "-fls"}) {
                 if (a.rfind(bad, 0) == 0) return false;
             }
@@ -403,9 +470,11 @@ std::string trimmed(const std::string& s) {
 }
 }  // namespace
 
-std::string shellCommandScope(const std::string& command) {
+std::string shellCommandScope(const std::string& command, bool posixShell) {
     const std::string cmd = trimmed(command);
     if (cmd.empty()) return "exact:";
+    // A second line is a second command; checked before the words below are rejoined with spaces.
+    if (cmd.find_first_of("\r\n") != std::string::npos) return "exact:" + cmd;
     // `2>&1` as a word of its own only joins the two outputs; it writes nothing.
     std::string plain;
     {
@@ -417,18 +486,42 @@ std::string shellCommandScope(const std::string& command) {
         }
         if (!merged) plain = cmd;  // spacing as written
     }
-    // `cd folder && one command`: cd alone needs no approval, so the grant is the command's.
-    std::string scope;
-    const size_t join = plain.find("&&");
-    if (plain.rfind("cd ", 0) == 0 && join != std::string::npos) {
-        if (oneCommandScope(trimmed(plain.substr(0, join))) == "cmd:cd") {
-            scope = oneCommandScope(trimmed(plain.substr(join + 2)));
-        }
-    } else {
-        scope = oneCommandScope(plain);
-    }
     // Approved only as written: as the user saw it, `2>&1` and all.
-    return scope.rfind("cmd:", 0) == 0 ? scope : "exact:" + cmd;
+    const std::string exact = "exact:" + cmd;
+    // Split at && || ; |. A quote, & or anything else oneCommandScope refuses leaves a part it rejects.
+    std::vector<std::string> parts(1);
+    for (size_t i = 0; i < plain.size(); ++i) {
+        const char c = plain[i];
+        const bool dbl = i + 1 < plain.size() && plain[i + 1] == c;
+        if (c == ';' || c == '|' || (c == '&' && dbl)) {
+            parts.emplace_back();
+            if (dbl && c != ';') ++i;
+        } else {
+            parts.back() += c;
+        }
+    }
+    // A line grants every program in it, like Full-featured, and a delete in a line is never granted.
+    // cd and a read filter (| head) are left out only where that part would run without asking on its own.
+    static const std::set<std::string> filters = {"cd", "head", "tail", "grep", "wc", "cat", "echo"};
+    static const std::set<std::string> deletes = {"rm",          "del",           "rmdir",     "git clean",
+                                                  "git reset",   "git restore",   "git push",  "git branch",
+                                                  "git stash",   "git checkout"};
+    std::vector<std::string> families, readers;
+    for (const std::string& part : parts) {
+        const std::string scope = oneCommandScope(trimmed(part));
+        if (scope.rfind("cmd:", 0) != 0) return exact;
+        const std::string family = scope.substr(4);
+        if (parts.size() > 1 && deletes.count(family)) return exact;
+        const bool quiet = filters.count(family) && isReadOnlyShellCommand(part, posixShell);
+        if (quiet && family == "cd") continue;
+        auto& list = quiet ? readers : families;
+        if (std::find(list.begin(), list.end(), family) == list.end()) list.push_back(family);
+    }
+    // A line that only reads (`cat a | head`) is granted as its first program.
+    if (families.empty()) families.push_back(readers.empty() ? "cd" : readers.front());
+    std::string joined;
+    for (const auto& family : families) joined += (joined.empty() ? "" : ", ") + family;
+    return "cmd:" + joined;
 }
 
 namespace {

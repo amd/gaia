@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { RadioGroup } from './RadioGroup';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Check, ChevronLeft, ChevronRight, Cloud, Eye, EyeOff, Info, Loader2 } from 'lucide-react';
 import * as api from '../services/api';
 import { displayModelName, shortModelName, useModelStore } from '../stores/modelStore';
@@ -26,7 +26,7 @@ import { StageLogs } from './setup/StageLogs';
 import { SetupFooter, SetupFooterSlot } from './setup/SetupFooter';
 import { LanguagePicker } from './setup/LanguagePicker';
 import { AgentChoice, type AgentPick } from './setup/AgentChoice';
-import { AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
+import { agentName, AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
 import { BackendChoice, applyTestedBackend } from './setup/BackendChoice';
 import { DetectedSummary } from './setup/DetectedSummary';
 import { GoBackOffer } from './setup/GoBackOffer';
@@ -339,8 +339,8 @@ interface SetupScreenProps {
 }
 
 /** Where the user is. Download and Test are one run; the run's rows say which. */
-type Phase = 'check' | 'plan' | 'gpu' | 'models' | 'key' | 'download';
-const SCREEN_ORDER: Stage[] = ['check', 'plan', 'key', 'models', 'gpu', 'download', 'test', 'ready'];
+type Phase = 'check' | 'plan' | 'gpu' | 'models' | 'agent' | 'key' | 'download';
+const SCREEN_ORDER: Stage[] = ['check', 'plan', 'agent', 'key', 'models', 'gpu', 'download', 'test', 'ready'];
 type Stage = Phase | 'test' | 'ready';
 
 /** What a confirmation sheet is asking. */
@@ -775,8 +775,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         setHeldRun(null);
         setAgentError(null);
         setViewing(null);
-        setPhase('models');
-    }, [setHeldRun]);
+        setPhase(cloud ? 'agent' : 'models');
+    }, [cloud, setHeldRun]);
 
     /** Leave the pick and start the run on the agent in use now. */
     const carryOn = useCallback(() => {
@@ -885,18 +885,29 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         stepTo('models');
     }, [stepTo, running, viewing]);
 
-    // Customize, opened at its agent picker rather than its title.
-    const toAgent = useRef(false);
-    const customizeAgent = useCallback(() => {
-        toAgent.current = true;
-        customize();
-    }, [customize]);
-
     // The plan screen's two ways to run GAIA; this PC is the one recommended.
     const [where, setWhere] = useState<'local' | 'cloud'>('local');
 
+    // Customize, opened at its agent picker rather than its title, or agent-only when Cloud is active.
+    const toAgent = useRef(false);
+    const customizeAgent = useCallback((e: MouseEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
+        if (running && viewing != null) return;
+        if (where === 'cloud') {
+            setCustomizing(false);
+            stepTo('agent');
+            return;
+        }
+        toAgent.current = true;
+        customize();
+    }, [customize, running, stepTo, viewing, where]);
+
     // Chat already runs in the cloud: carry on there rather than recommend a local download.
-    const inUseCloud = useModelStore((s) => (s.active?.remote && s.active.provider !== 'local' ? s.active.provider : null));
+    // Setup's key step knows only the built-in providers; an added one is managed in Settings.
+    const inUseCloud = useModelStore((s) => {
+        const p = s.active?.remote ? s.active.provider : null;
+        return p === 'fireworks' ? 'fireworks' : p === 'amd' ? 'amd' : null;
+    });
     const inUseModel = useModelStore((s) => (s.active?.remote ? s.active.model : null));
 
     const toCloud = useCallback((provider: 'fireworks' | 'amd') => {
@@ -1027,11 +1038,13 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             setCloudModel(pick.id);
             setKey('');
             setKeyState({ busy: false, error: null, done: true });
-            void download(false);
+            saveChoice(choice);
+            if (pickRef.current) void proceedWithAgent({ acknowledgeLowDisk: false });
+            else void download(false);
         } catch (err) {
             setKeyState({ busy: false, error: errorText(err), done: false });
         }
-    }, [choice, key, cloudPick, cloudDefault, selectModel, usersServer, download, t, running]);
+    }, [choice, key, cloudPick, cloudDefault, selectModel, usersServer, download, proceedWithAgent, t, running]);
 
     const switchCloud = useCallback((id: ProviderId) => {
         saveChoice(id);
@@ -1178,7 +1191,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         { id: 'test', label: t('setup.test.step'), key: 'setup.test.step' },
         { id: 'ready', label: t('setup.ready.step'), key: 'setup.ready.step' },
     ];
-    const railOf = (s: Stage): Stage => (s === 'models' || s === 'key' ? 'plan' : s === 'gpu' ? (gpuFrom === 'check' ? 'check' : 'plan') : s);
+    const railOf = (s: Stage): Stage => (s === 'models' || s === 'key' || s === 'agent' ? 'plan' : s === 'gpu' ? (gpuFrom === 'check' ? 'check' : 'plan') : s);
     // Your setup reopens on the screen the user chose there.
     const setupScreen: Stage = cloud ? 'key' : customizing ? 'models' : 'plan';
     const at = trail.findIndex((s) => s.id === railOf(liveStage));
@@ -1192,7 +1205,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             hardware.ram_gb != null ? `${hardware.ram_gb} GB the OS can use` : null,
         ].filter(Boolean).join(', ');
         const disk = hardware.disk_free_gb != null ? `${Math.round(hardware.disk_free_gb)} GB free on disk` : null;
-        checkNotes.push(`This PC: ${[hardware.gpu_name, hardware.npu_detected ? 'NPU' : null].filter(Boolean).join(', ') || 'no GPU reported'}`
+        // The GPU and NPU come from the model server; without one they weren't read.
+        const devices = !hardware.lemonade_running
+            ? `GPU and NPU not read (${hardware.lemonade_error ?? 'no model server answered'})`
+            : [hardware.gpu_name, hardware.npu_detected ? 'NPU' : null].filter(Boolean).join(', ') || 'no GPU reported';
+        checkNotes.push(`This PC: ${devices}`
             + [memory, disk].filter(Boolean).map((part) => `; ${part}`).join(''));
     } else if (hardwareError) {
         checkNotes.push(`Couldn't read this PC: ${hardwareError}`);
@@ -1234,7 +1251,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         lastShownPos.current = shownPos;
     }
     const prevStep: Stage | null = stage === 'gpu' ? gpuFrom
-        : stage === 'models' || stage === 'key' ? 'plan'
+        : stage === 'models' || stage === 'key' || stage === 'agent' ? 'plan'
             : shownAt > 0 ? (trail[shownAt - 1].id === 'plan' ? setupScreen : trail[shownAt - 1].id) : null;
     const reachedNext = stage !== 'gpu' && shownAt >= 0 && shownAt < trail.length - 1 && reachable(trail[shownAt + 1].id, shownAt + 1) ? trail[shownAt + 1].id : null;
     // Where the screen's own Continue goes when it only moves on (never one that starts a download).
@@ -1243,9 +1260,18 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             : stage === 'gpu' ? gpuFrom : null;
     const nextStep = reachedNext ?? plainNext;
     navRef.current = { prev: prevStep, next: nextStep };
-    const choiceStep = stage === 'gpu' || stage === 'models' || stage === 'key';
+    const choiceStep = stage === 'gpu' || stage === 'models' || stage === 'key' || stage === 'agent';
     // Opened from further on while a run is going: the choices there wait for it.
     const runGoing = viewing != null && running;
+    const agentLine = agentLabel ? (
+        <p className="setup-agent-line">
+            {t.compose((say) => say('setup.plan.agent', { name: say(agentLabel) }))}
+            <span aria-hidden="true"> · </span>
+            <button type="button" className="link-btn" onClick={customizeAgent} disabled={busy || runGoing} aria-label={t('setup.plan.agentChangeAria')}>
+                {t('setup.plan.agentChange')}
+            </button>
+        </p>
+    ) : null;
 
     const expectedTests: SetupTest['job'][] = ['server'];
     if (!cloud) expectedTests.push('chat');
@@ -1268,7 +1294,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                         job={agentJob}
                         name={agentPick?.id ?? 'gaiacpp'}
                         onRetry={() => void startAgentDownload()}
-                        failedNote={t('setup.agent.carryOnNote', { name: agentPick?.current ?? 'gaiapy' })}
+                        failedNote={t('setup.agent.carryOnNote', { name: agentName(agentPick?.current ?? 'gaiapy') })}
                         interrupted={agentDownload.interrupted}
                     />
                 </section>
@@ -1277,11 +1303,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             {(agentSaving || (!agentJob && !agentError)) && (
                 <p className="setup-hint" role="status"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('setup.download.starting')}</p>
             )}
-            {plan && <section className="setup-card" aria-label={t('setup.contents.title')}><DownloadContents plan={plan} models={pending} /></section>}
+            {plan && <section className="setup-card" aria-label={t('setup.contents.title')}><DownloadContents plan={plan} models={cloud ? [] : pending} /></section>}
             <SetupFooter>
                 {(agentFailed || agentError) && (
                     <button type="button" className="btn-secondary" onClick={carryOn} disabled={agentSaving}>
-                        {t('setup.agent.carryOn', { name: agentPick?.current ?? 'gaiapy' })}
+                        {t('setup.agent.carryOn', { name: agentName(agentPick?.current ?? 'gaiapy') })}
                     </button>
                 )}
                 {agentError && heldRun && (
@@ -1439,15 +1465,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                             <li>{t('setup.plan.why.bigger', { name: biggerOption.name, need: formatFitGb(biggerOption.need_gb), have: formatFitGb(biggerOption.capacity_gb) })}</li>
                                         )}
                                     </ul>
-                                    {agentLabel && (
-                                        <p className="setup-agent-line">
-                                            {t.compose((say) => say('setup.plan.agent', { name: say(agentLabel) }))}
-                                            <span aria-hidden="true"> · </span>
-                                            <button type="button" className="link-btn" onClick={customizeAgent} disabled={busy || runGoing} aria-label={t('setup.plan.agentChangeAria')}>
-                                                {t('setup.plan.agentChange')}
-                                            </button>
-                                        </p>
-                                    )}
+                                    {where === 'local' && agentLine}
                                     {pending.length > 0 && <p className="setup-hint">{t('setup.plan.cancelAnytime')}</p>}
                                 </section>
                                 <section className={`setup-hero setup-where-card${where === 'cloud' ? ' is-active' : ''}${cloudBlocked ? ' is-disabled' : ''}`} aria-label={t('setup.plan.cloudLabel')} onClick={() => !runGoing && !cloudBlocked && setWhere('cloud')}>
@@ -1464,6 +1482,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                                 <li>{t('setup.plan.cloudWhy.sent')}</li>
                                             </ul>
                                         )}
+                                    {where === 'cloud' && !cloudBlocked && agentLine}
                                 </section>
                             </div>
                             <SetupFooter>
@@ -1546,6 +1565,17 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 busy={busy || runGoing}
                                 error={actionError ?? startError}
                             />
+                        </>
+                    )}
+
+                    {stage === 'agent' && (
+                        <>
+                            <h1 id="setup-title" className="setup-title" tabIndex={-1}>{t('setup.agent.chooseTitle')}</h1>
+                            <AgentChoice disabled={busy || runGoing} pending={agentPick?.id ?? null} onPending={setAgentPick} />
+                            <SetupFooter>
+                                <button type="button" className="btn-secondary" onClick={backToPlan} disabled={busy}>{t('setup.back')}</button>
+                                <button type="button" className="btn-primary" onClick={useCloud} disabled={runGoing}>{t('setup.continue')}</button>
+                            </SetupFooter>
                         </>
                     )}
 
@@ -1759,7 +1789,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 names={names}
                                 catalog={catalog}
                                 onRetry={retryRun}
-                                onChooseAnother={cloud ? undefined : customize}
+                                // Your setup, not Customize: only Your setup also offers the cloud model.
+                                onChooseAnother={cloud ? undefined : backToPlan}
                                 onCancel={() => void cancel()}
                                 // GAIA never deletes a model on the user's own server.
                                 onDownloadAgain={plan?.lemonade.mode === 'external' ? undefined : (id) => void retryModel(id, 'verify')}

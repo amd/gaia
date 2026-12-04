@@ -168,6 +168,12 @@ permissions:
   contents: read
 
 env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
   PKG_DIR: hub/agents/gaia/npm
   PY_DIR: hub/agents/gaia/python
   PACKAGING: hub/agents/gaia/python/packaging
@@ -479,7 +485,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-          cache: pip
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'pip' || '' }}
           cache-dependency-path: setup.py
 
       # compare_scorecards lives in gaia.eval.runner.
@@ -747,7 +754,10 @@ jobs:
           node-version: '22'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        with:
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
 
       - name: Install core + gaia (editable)
         shell: bash
@@ -767,7 +777,13 @@ jobs:
         working-directory: ${{ env.PKG_DIR }}
         run: |
           # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
-          npx -y npm@11 ci
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
           npm run build
           npm test
 
@@ -1242,7 +1258,13 @@ jobs:
         working-directory: ${{ env.PKG_DIR }}
         run: |
           # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
-          npx -y npm@11 ci
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
           npm run build
 
       - name: Upgrade npm (trusted publishing support)

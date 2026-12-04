@@ -551,6 +551,21 @@ func TestCanonicalDraftsAreNotLinesInTheChat(t *testing.T) {
 	}
 }
 
+// A speed meter is the Agent UI's; the TUI neither shows it nor ends the run on it.
+func TestCanonicalSpeedIsNotAMessage(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.streaming = true
+
+	m = feed(t, m, event.ParseCanonicalEvent([]byte(`{"type":"speed","tokens":120,"ms":3000}`)))
+
+	if !m.streaming {
+		t.Error("a speed reading does not end the run")
+	}
+	if len(m.messages) != 0 {
+		t.Fatalf("a speed reading is not a message, got %+v", m.messages)
+	}
+}
+
 // The legacy in-process vocabulary must keep working for the subprocess transport.
 func TestLegacyEventsStillHandled(t *testing.T) {
 	m, _ := newTestModel(t)

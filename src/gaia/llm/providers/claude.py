@@ -17,6 +17,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
+from gaia.credential_shapes import redact_url_userinfo
+
 from ..base_client import LLMClient
 from ..claude_defaults import DEFAULT_CLAUDE_MODEL
 from ..lemonade_client import is_provider_context_overflow
@@ -1461,7 +1463,7 @@ class GatewayClaudeProvider(ClaudeProvider):
 
     def _raise_actionable(self, exc: Exception) -> None:
         sdk = self._anthropic
-        where = f"the AMD LLM gateway at {self._base_url}"
+        where = f"the AMD LLM gateway at {redact_url_userinfo(self._base_url)}"
         # APITimeoutError subclasses APIConnectionError; a slow gateway isn't off-VPN.
         if isinstance(exc, sdk.APITimeoutError):
             raise RuntimeError(

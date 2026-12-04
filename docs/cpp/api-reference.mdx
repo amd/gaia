@@ -215,26 +215,22 @@ Only tools registered via `registerTool()` or discovered from a connected MCP se
 
 ### Tool Callback Responsibility
 
-The framework **does not validate tool arguments** before passing them to your callback. Each tool is responsible for:
+For tools with declared parameters, `ToolRegistry::executeTool()` converts unambiguous string values to the declared types and checks required fields and types before calling the tool. Invalid arguments return an `Invalid arguments for '<tool>': …` error to the model; the callback does not run. Without declared parameters, the registry performs no schema check. A custom `validateArgs` callback replaces the built-in conversion and validation entirely; it must check the fields it needs, and a rejected call returns `Argument validation failed: …`. See [Argument Validation](/cpp/security#argument-validation).
 
-- Validating its input parameters (types, ranges, formats)
-- Sanitizing paths and shell arguments
-- Rejecting unexpected or dangerous inputs
+The tool callback remains responsible for semantic checks the schema cannot express, including ranges, formats, path containment, shell argument safety, and consistency between fields. Reject unexpected or dangerous inputs before using them.
 
 Example — a safe file-reading tool:
 
 ```cpp
+#include <gaia/security.h>
+
 toolRegistry().registerTool("read_file", "Read a text file",
     [](const gaia::json& args) -> gaia::json {
-        std::string path = args.value("path", "");
+        // The declared parameter guarantees a string path reaches this callback.
+        std::string path = args.at("path").get<std::string>();
 
-        // Validate: reject path traversal
-        if (path.find("..") != std::string::npos) {
-            return {{"status", "error"}, {"error", "Path traversal not allowed"}};
-        }
-
-        // Validate: restrict to allowed directory
-        if (path.find("/allowed/dir/") != 0) {
+        // Canonicalize and check containment, including symlinks and "..".
+        if (!gaia::validatePath("/allowed/dir", path)) {
             return {{"status", "error"}, {"error", "Access denied"}};
         }
 
@@ -592,6 +588,8 @@ public:
     json callTool(const std::string& toolName, const json& arguments);
 };
 ```
+
+A server's `"timeout"` in its config (seconds, at most 600) overrides the `timeout` argument, as it does in the Python client; a value that is not a positive number up to 600 throws `std::invalid_argument`. Reconnects re-read it.
 
 ### McpStdioServer
 

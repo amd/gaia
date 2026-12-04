@@ -66,12 +66,8 @@ MAX_DISPLAY_LINE_LENGTH = 120
 ANSI_RESET = "\033[0m"
 ANSI_BOLD = "\033[1m"
 ANSI_DIM = "\033[90m"  # Dark Gray
-ANSI_RED = "\033[91m"
 ANSI_GREEN = "\033[92m"
-ANSI_YELLOW = "\033[93m"
 ANSI_BLUE = "\033[94m"
-ANSI_MAGENTA = "\033[95m"
-ANSI_CYAN = "\033[96m"
 
 
 # === Confirmation-gated tools ===
@@ -461,6 +457,9 @@ class OutputHandler(ABC):
     _succeeded_since_denial: bool = False
     """A tool call ran and succeeded after :attr:`_last_denial` was recorded."""
 
+    _denied_tools: Optional[List[str]] = None
+    """Tool names denied during this run, in the order first denied."""
+
     # === Core Progress/State Methods (Required) ===
 
     @abstractmethod
@@ -564,6 +563,9 @@ class OutputHandler(ABC):
 
         ``target`` is the file the text is for, when the tool names one.
         """
+
+    def report_speed(self, tokens: int, ms: int) -> None:
+        """How fast the model is writing: *tokens* after its first, *ms* since it. Optional."""
 
     def restart_answer(self, message: str) -> None:
         """The reply streamed so far was cut off and the step starts over.
@@ -846,6 +848,9 @@ class OutputHandler(ABC):
         """Record and log a denial, then return False for the caller to return."""
         self._last_denial = Denial(tool_name, reason, timed_out, unattended)
         self._succeeded_since_denial = False
+        denied = self._lazy_attribute("_denied_tools", list)
+        if tool_name not in denied:
+            denied.append(tool_name)
         # gaia -p ends the turn on this refusal and prints it; stderr says it once.
         level = (
             logging.INFO
@@ -891,6 +896,10 @@ class OutputHandler(ABC):
     def recovered_from_denial(self) -> bool:
         """True when a tool call succeeded after the most recent denial."""
         return self._last_denial is not None and self._succeeded_since_denial
+
+    def denied_tools(self) -> List[str]:
+        """Tool names denied during this run, in the order first denied."""
+        return list(getattr(self, "_denied_tools", None) or ())
 
     def print_policy_alert(
         self,
@@ -1521,39 +1530,6 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
                     print(f"  {i+1}. ► {step_text} ◄ (current step)")
                 else:
                     print(f"  {i+1}. {step_text}")
-
-    def print_plan_progress(
-        self, current_step: int, total_steps: int, completed_steps: int = None
-    ):
-        """
-        Print progress in plan execution
-
-        Args:
-            current_step: Current step being executed (1-based)
-            total_steps: Total number of steps in the plan
-            completed_steps: Optional number of already completed steps
-        """
-        if completed_steps is None:
-            completed_steps = current_step - 1
-
-        progress_str = f"[Step {current_step}/{total_steps}]"
-        progress_bar = ""
-
-        # Create a simple progress bar
-        if total_steps > 0:
-            bar_width = 20
-            completed_chars = int((completed_steps / total_steps) * bar_width)
-            current_char = 1 if current_step <= total_steps else 0
-            remaining_chars = bar_width - completed_chars - current_char
-
-            progress_bar = (
-                "█" * completed_chars + "▶" * current_char + "░" * remaining_chars
-            )
-
-        if self.rich_available:
-            self.rprint(f"[cyan]{progress_str}[/cyan] {progress_bar}")
-        else:
-            print(f"{progress_str} {progress_bar}")
 
     def print_checklist(self, items: List[Any], current_idx: int) -> None:
         """Print the checklist with current item highlighted.

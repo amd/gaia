@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -38,8 +39,11 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// run another program or write a file (rg --pre, sort -o), program + subcommand
 /// for tools whose subcommands differ in risk ("git status", "npm test"), and
 /// the exact command for everything else: interpreters, wrappers, unknown
-/// programs, and anything that chains, pipes, quotes, substitutes or redirects.
-GAIA_API std::string shellCommandScope(const std::string& command);
+/// programs, and anything that quotes, substitutes or redirects. A line joined
+/// by && || ; | covers every program in it ("cmd:mkdir, cp"), leaving out a cd
+/// or read filter (| head) only where isReadOnlyShellCommand() would run that
+/// part unasked under `posixShell`; it is exact when any part is, or when it deletes.
+GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true);
 
 /// Split a command line into segments at ; | && || and each segment into words
 /// with quotes removed, the way `posixShell` (bash) or cmd.exe would. False
@@ -92,6 +96,14 @@ GAIA_API std::string webFetchRefusal(const ToolInfo& tool, const json& args,
 /// .gaia under the home folder (USERPROFILE on Windows, HOME elsewhere).
 /// Empty when neither is set. Every per-user default path starts here.
 GAIA_API std::string gaiaHome();
+
+/// The folders GAIA_ALLOWED_PATHS narrows every agent's file scope to, as
+/// absolute UTF-8 paths with links followed; nullopt when it is unset. Entries
+/// are separated by ';' on Windows and ':' elsewhere. The setting only narrows:
+/// a Workspace keeps the part of each root that lies inside one of these.
+/// Throws std::invalid_argument when it is set but empty, or an entry is empty,
+/// relative or missing.
+GAIA_API std::optional<std::vector<std::string>> envAllowedPaths();
 
 /// Prompt on stderr / read stdin to confirm one tool call.
 /// When allowAlways is false, the "Always allow" option is omitted and never returned.

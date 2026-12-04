@@ -1,6 +1,6 @@
 # `@amd-gaia/gaia` — technical reference
 
-Version **0.3.6**. Companion to [`README.md`](./README.md), which is the
+Version **0.3.8**. Companion to [`README.md`](./README.md), which is the
 user-facing doc. This file specifies the wire and file formats the package
 depends on and the guarantees it makes.
 
@@ -32,11 +32,11 @@ of truth for what is downloaded and what it must hash to.
 ```jsonc
 {
   "schemaVersion": "3.0",
-  "agentVersion": "0.3.6",
+  "agentVersion": "0.3.8",
   "components": {
     "sidecar": {
-      "componentVersion": "0.3.6",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.6",
+      "componentVersion": "0.3.8",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.8",
       "platforms": { "<platformKey>": { /* entry */ } }
     },
     "tui": {
@@ -137,7 +137,11 @@ failure anywhere: it is a 404 on a user's first run.
 
 The `linux-x64` sidecar is built on a glibc 2.34 floor (#5545), so it needs
 glibc 2.34 or newer at run time (Ubuntu 22.04, Debian 12, RHEL 9 or later).
-On an older distro it fails at launch.
+On an older distro it fails at launch. It does not bundle ALSA (LGPL): speaker
+labelling loads the host's `libasound.so.2`, and on a host without it raises a
+`DiarizationError` naming the package to install (`libasound2`, `libasound2t64`
+on Ubuntu 24.04+, or `alsa-lib`). The transcript is still produced, and nothing
+else needs the library.
 
 `terminal-hub` publishes all six. The sidecar is a PyInstaller freeze, produced on
 the platform it targets, and there is no arm64 Linux or arm64 Windows freeze.
@@ -261,7 +265,7 @@ the header.
 | ------------------ | --------------------------------------- |
 | Default port       | `8141` (`DEFAULT_PORT` in `server.py`)  |
 | Reserved port      | `4001` — refused with a `RangeError`    |
-| Contract version   | `API_VERSION = "2.32"`                  |
+| Contract version   | `API_VERSION = "2.33"`                  |
 | Agent id / prefix  | `gaia` → `/v1/gaia/...`                 |
 
 ### 5.1 Endpoints
@@ -427,7 +431,9 @@ the turn as untracked. Omit the field to record nothing. Pre-2.19 binaries
 
 `surface` (contract ≥ 2.20) is the front-end the turn comes from: `"agent_ui"`,
 `"tui"` or `"cli"`. With `"agent_ui"` the agent points recurring requests at the
-Agent UI's **Scheduled tasks** page instead of saying it cannot schedule. It is
+Agent UI's **Scheduled tasks** page instead of saying it cannot schedule; that
+instruction travels with the session's first user message, so every `surface`
+shares one system prompt and one cached read of it. It is
 read when a session is built and kept for that session. It also picks where a
 model-provider error tells the user to fix it: each front-end gets its own
 settings screen, and a headless caller, which omits it, is pointed at the model
@@ -488,6 +494,13 @@ It is the same event an in-process turn streams at turn start, so a composer's
 context meter fills during a long turn instead of staying blank until `final`.
 The counts are the shared estimate; the `final.context` copy that follows is
 measured with the loaded model's own tokenizer when it can be.
+
+While a local model writes, the stream also carries `speed` events, at most
+twice a second (contract ≥ 2.33): `{ "type": "speed", "tokens", "ms" }`, the
+tokens written after the first over the milliseconds since it. They come only
+from a model that streams one token per delta (llama.cpp's GGUF builds), never
+from a cloud model, and stop while a tool call's arguments stream. They are not
+terminal; the measured speed comes with `final.performance`.
 
 `reasoning` (contract ≥ 2.22), when `true`, streams the model's reasoning as
 `reasoning` events, `{ "type": "reasoning", "delta": "…" }`, so a client can
@@ -556,7 +569,8 @@ model is loaded — `/v1/gaia/init` answers that.
 `GET /v1/gaia/memory` returns the read-only snapshot behind the TUI's
 `/memory` view: `{ "available", "reason", "stats", "contexts", "shown",
 "total", "items" }`. `available: false` means the session has no live memory
-store (Lemonade down, embedding model not pulled, disabled via env) — `reason`
+store (Lemonade down, embedding model not pulled, disabled via env, or turned
+off under Settings › Features) — `reason`
 names why, so an outage never renders as "you have no memories". This is the
 daemon-transport counterpart of the stdio `MEMORY_DUMP_QUERY` sentinel; both
 paths call the same `build_memory_dump()` and return the identical shape.
@@ -647,6 +661,13 @@ A one-shot run's `final` carries `time_limit_reached: true` when its
 `time_limit` stopped the turn (treat the answer as incomplete), and
 `withheld_tools` when `disallowed_tools`, `no_web` or `no_skills` withheld any
 (contract ≥ 2.32).
+
+A `surface: "cli"` run nobody can answer denies a gated tool call and goes on.
+When a later tool call succeeds, `final` keeps the answer, with a note naming
+the skipped step, and `skipped_tools` lists the gated tools that were denied;
+show the answer as a result that left those steps undone. When none succeeds,
+`final` is `failed: true` with the refusal and has no `skipped_tools`. Older
+binaries never send it, so read it only when present.
 
 #### The "not confirmed" note on `final.answer`
 

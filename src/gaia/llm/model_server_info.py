@@ -15,6 +15,8 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
+from gaia.credential_shapes import redact_url_userinfo
+
 #: llama.cpp backends Lemonade's ``/load`` accepts as ``llamacpp_backend``.
 LLAMACPP_BACKENDS = ("vulkan", "rocm", "metal", "cpu")
 
@@ -260,7 +262,7 @@ def describe_model_server(
     return {
         "reachable": True,
         "error": None,
-        "base_url": base_url,
+        "base_url": redact_url_userinfo(base_url),
         "port": parsed.port,
         "owner": owner,
         "version": version if isinstance(version, str) and version else None,

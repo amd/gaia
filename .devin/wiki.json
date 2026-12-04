@@ -1,40 +1,65 @@
 {
   "repo_notes": [
     {
-      "content": "GAIA is AMD's open-source framework for building AI agents in Python and C++ that run entirely on local hardware. No cloud dependency — all processing stays on-device with AMD NPU and GPU acceleration on Ryzen AI processors. The repository has two frameworks: a Python SDK (src/gaia/) and a C++ SDK (cpp/). Documentation lives in docs/ using .mdx format (Mintlify), published at https://amd-gaia.ai. Python agents inherit from the base Agent class in src/gaia/agents/base/agent.py and register tools via the @tool decorator. LLM inference runs locally via Lemonade Server. Default models: Gemma-4-E4B-it-GGUF (chat and vision), Qwen3.6-35B-A3B-GGUF (chat on PCs with enough GPU memory). CLI entry point: src/gaia/cli.py. Development setup: uv pip install -e '.[dev]'."
+      "content": "GAIA is AMD's open-source framework for running generative AI agents locally on AMD hardware, with NPU and GPU acceleration on Ryzen AI processors. GAIA ships one agent, the flagship GAIA agent, reached through two apps: the Agent UI (React/Electron) and the Go terminal UI (tui/). The flagship has two interchangeable harnesses: gaiapy (Python, hub/agents/gaia/python/, the default) and gaiacpp (native C++, cpp/agents/gaiacpp/). src/gaia/ holds the Python framework; src/gaia/agents/ holds only the framework (base Agent class, tool mixins, registry), not agents. Per-task capabilities are skills (hub/skills/<name>/SKILL.md), not separate agents. LLM inference runs locally via Lemonade Server; the default chat model follows the hardware (Qwen3.6-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF, Qwen3.5-4B-GGUF or Qwen3.5-2B-GGUF), with gemma4-it-e4b-FLM on the NPU. Documentation lives in docs/ as .mdx (Mintlify), published at https://amd-gaia.ai/docs. CLI entry point: src/gaia/cli.py. Development setup: uv venv && uv pip install -e '.[dev]'."
     }
   ],
   "pages": [
     {
       "title": "Architecture Overview",
-      "purpose": "High-level architecture of both Python and C++ frameworks: agent system, LLM backends (Lemonade Server), MCP integration, and how components connect"
+      "purpose": "How the pieces connect: the flagship agent and its two harnesses, the Agent UI and TUI that drive it over one sidecar/stdio contract, the headless daemon (src/gaia/daemon/) that supervises Lemonade and sidecars, and Lemonade Server as the local LLM backend"
     },
     {
       "title": "Python Agent Framework",
-      "purpose": "Base Agent class (src/gaia/agents/base/), tool registration with @tool decorator, mixins (MCPAgent, ApiAgent), and how to create new agents",
+      "purpose": "Base Agent class (src/gaia/agents/base/agent.py), the @tool decorator and registry (tools.py), MCPAgent and ApiAgent mixins, and the reusable tool mixins in src/gaia/agents/tools/ indexed by KNOWN_TOOLS in src/gaia/agents/registry.py",
+      "parent": "Architecture Overview"
+    },
+    {
+      "title": "Flagship Agent",
+      "purpose": "GaiaAgent and its ChatAgent base class in hub/agents/gaia/python/gaiapy/ (binary gaia-agent): conversation, documents, data, web, memory and skills",
       "parent": "Architecture Overview"
     },
     {
       "title": "C++ Agent Framework",
-      "purpose": "C++ SDK for building native agents (cpp/), gaia::Agent base class, tool registration, health/wifi/process agent examples",
+      "purpose": "C++17 framework in cpp/ (CMake project gaia-cpp): the gaiacpp native harness in cpp/agents/gaiacpp/ and single-file demo agents in cpp/examples/",
       "parent": "Architecture Overview"
     },
     {
+      "title": "Skills",
+      "purpose": "SKILL.md capabilities in hub/skills/ (for example coding, file-ops, summarize, image-gen, inbox-triage), the skill backend in src/gaia/skills/ (loader, install, audit, signing), and the gaia skill command"
+    },
+    {
       "title": "Agent UI",
-      "purpose": "Privacy-first desktop chat with drag-and-drop document Q&A. FastAPI backend (src/gaia/ui/), React/Electron frontend (src/gaia/apps/webui/), launched via gaia --ui"
+      "purpose": "Desktop chat app: FastAPI backend in src/gaia/ui/ (routers, SSE streaming, database) and React/Vite/Electron frontend in src/gaia/apps/webui/, launched with gaia chat --ui"
+    },
+    {
+      "title": "Terminal UI",
+      "purpose": "Go terminal UI in tui/ (module github.com/amd/gaia/tui) that drives the flagship agent, with a loopback control API for scripted testing"
     },
     {
       "title": "Core Capabilities",
-      "purpose": "Document Q&A with RAG (src/gaia/rag/), speech-to-speech (Whisper ASR + Kokoro TTS in src/gaia/audio/), image generation (Stable Diffusion in src/gaia/sd/), and MCP integration"
+      "purpose": "Document Q&A with RAG (src/gaia/rag/), audio with Lemonade ASR, diarization and TTS (src/gaia/audio/), voice interaction (src/gaia/talk/), vision (src/gaia/vlm/), image generation (src/gaia/sd/), memory, connectors (src/gaia/connectors/) and MCP (src/gaia/mcp/)"
     },
     {
       "title": "Code Index",
-      "purpose": "Semantic code search over repository files using exact vector search + Lemonade embeddings. SDK at src/gaia/code_index/, agent integration via CodeIndexToolsMixin at src/gaia/agents/tools/code_index_tools.py (composed into CodeAgent), CLI via gaia-code index (build/search/status/clear/chat).",
+      "purpose": "Semantic code search over repository files using exact numpy vector search and Lemonade embeddings: backend in src/gaia/code_index/, agent integration via CodeIndexToolsMixin (src/gaia/agents/tools/code_index_tools.py, KNOWN_TOOLS name code_index), and an MCP server started with gaia mcp code-index",
       "parent": "Core Capabilities"
     },
     {
+      "title": "Messaging and Automation",
+      "purpose": "Messaging adapters in src/gaia/messaging/ (gaia telegram, gaia slack, gaia discord), cron scheduling (src/gaia/schedule/, gaia schedule) and automations (src/gaia/automations/, gaia automation)"
+    },
+    {
+      "title": "Evaluation",
+      "purpose": "Evaluation framework in src/gaia/eval/ with scenarios, corpus and CI lanes in eval/: gaia eval agent (scenario benchmark over the live Agent UI) plus the sessions, tasks, code, retrieval and memory benchmarks"
+    },
+    {
       "title": "CLI and Configuration",
-      "purpose": "CLI entry point (gaia command) with subcommands: chat, talk, llm, api, mcp, eval. Also gaia --ui for Agent UI"
+      "purpose": "The gaia command (src/gaia/cli.py): init, chat, chat --ui, -p, daemon, llm, talk, api, mcp, connectors, skill, schedule, eval and more; persistent settings in ~/.gaia/config.json via gaia config"
+    },
+    {
+      "title": "Installers and Distribution",
+      "purpose": "Installers in installer/ (NSIS, macOS pkg, Linux packages, install.ps1 and install.sh), the download server and other Cloudflare Workers in workers/, and the amd-gaia.ai website in website/"
     }
   ]
 }
