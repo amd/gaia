@@ -1120,14 +1120,14 @@ TEST(ApiServerTest, AToolRouteAppliesTheSizeLimitToAChunkedBody) {
     opts.exposeToolRoutes = true;
     Harness h(opts);
     auto cli = h.client();
-    const std::string small = R"({"message":"m"})";
-    const auto ok = postInChunks(cli, "/v1/tools/echo", small, kWithKey);
+    const std::string fitting = R"({"message":"m"})";
+    const auto ok = postInChunks(cli, "/v1/tools/echo", fitting, kWithKey);
     ASSERT_TRUE(ok);
     EXPECT_EQ(ok->status, 200) << ok->body;
     EXPECT_EQ(h.agent->echoCalls.load(), 1);
 
     auto second = h.client();
-    const auto over = postInChunks(second, "/v1/tools/echo", small + std::string(8192, ' '), kWithKey);
+    const auto over = postInChunks(second, "/v1/tools/echo", fitting + std::string(8192, ' '), kWithKey);
     if (over) EXPECT_EQ(over->status, 413) << over->body.substr(0, 300);
     EXPECT_EQ(h.agent->echoCalls.load(), 1) << "a tool ran on a body past the limit";
 }
