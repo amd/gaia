@@ -8,6 +8,8 @@
 #include <gaia/tool_registry.h>
 #include <gaia/workspace.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cwctype>
 #include <filesystem>
@@ -459,6 +461,75 @@ TEST(WorkspaceTest, NetworkAndDevicePathsAreRefusedByTheirSpelling) {
         EXPECT_FALSE(ws.contains(path)) << path;
         EXPECT_NE(ws.checkPath(path), "") << path;
     }
+}
+
+// cmd.exe reads \x from the current drive's root and D:x from drive D's current folder. Each is
+// judged where cmd.exe finds it, and an outside one asks about that place.
+TEST(WorkspaceTest, CmdDriveRootAndDriveRelativePathsAreJudgedWhereCmdFindsThem) {
+    Dirs d;
+    std::ofstream(d.work / "notes.txt") << "inside\n";
+    std::ofstream(d.work / "sub" / "a.txt") << "inside\n";
+    std::ofstream(d.other / "notes.txt") << "hello\n";
+    Workspace ws({d.work.string()});
+    const std::string cwd = d.work.string();
+    const std::string drive = d.work.root_name().string();  // "C:"
+    ASSERT_EQ(drive.size(), 2u);
+    const std::string workNoDrive = d.work.string().substr(2), otherNoDrive = d.other.string().substr(2);
+    std::string otherForward = otherNoDrive;
+    std::replace(otherForward.begin(), otherForward.end(), '\\', '/');
+    const auto spelledAs = [](const fs::path& p) {
+        std::error_code ec;
+        std::wstring s = fs::weakly_canonical(p, ec).wstring();
+        std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+        while (s.size() > 3 && s.back() == L'\\') s.pop_back();
+        return s;
+    };
+    const auto asks = [&](const std::string& command, const fs::path& place) {
+        const Workspace::Outside out = ws.judgeCommand(command, false, cwd);
+        EXPECT_NE(out.refusal, "") << command;
+        EXPECT_EQ(spelledAs(fs::u8path(out.askPath)), spelledAs(place)) << command << " asks about " << out.askPath;
+    };
+
+    for (const std::string& ok :
+         std::vector<std::string>{"type notes.txt", "dir sub", "type sub\\a.txt", "type " + workNoDrive + "\\notes.txt",
+                                  "type \"" + workNoDrive + "\\sub\\a.txt\"", "type " + drive + "notes.txt",
+                                  "dir " + drive + "sub", "dir " + drive, "echo a \\ b"}) {
+        EXPECT_EQ(ws.judgeCommand(ok, false, cwd).refusal, "") << ok;
+    }
+
+    asks("type " + otherNoDrive + "\\notes.txt", d.other / "notes.txt");
+    asks("type \"" + otherNoDrive + "\\notes.txt\"", d.other / "notes.txt");
+    asks("type " + otherForward + "/notes.txt", d.other / "notes.txt");
+    asks("type notes.txt," + otherNoDrive + "\\notes.txt", d.other / "notes.txt");
+    asks("dir /b " + otherNoDrive, d.other);
+    asks("cd " + otherNoDrive + " && type notes.txt", d.other);
+    asks("type " + drive + "..\\other\\notes.txt", d.other / "notes.txt");
+    asks("dir " + drive + "..", d.base);
+    asks("echo x>" + otherNoDrive + "\\w.txt", d.other / "w.txt");
+    asks("dir \\", fs::path(drive + "\\"));
+    asks("cd \\ && dir", fs::path(drive + "\\"));
+    // From the shell's own folder, not the process's: one step up from sub is still inside.
+    EXPECT_EQ(ws.judgeCommand("type " + drive + "..\\notes.txt", false, (d.work / "sub").string()).refusal, "");
+
+    // Another drive's current folder is never the working folder.
+    const char otherLetter = static_cast<char>(std::toupper(static_cast<unsigned char>(drive[0]))) == 'C' ? 'D' : 'C';
+    if (fs::exists(std::string(1, otherLetter) + ":\\")) {
+        EXPECT_NE(ws.judgeCommand(std::string("type ") + otherLetter + ":notes.txt", false, cwd).refusal, "");
+    }
+
+    // %NAME% is judged as cmd.exe expands it.
+    ASSERT_EQ(_wputenv_s(L"GAIA_TEST_CMD_OTHER", d.other.wstring().c_str()), 0);
+    ASSERT_EQ(_wputenv_s(L"GAIA_TEST_CMD_WORK", d.work.wstring().c_str()), 0);
+    asks("type %GAIA_TEST_CMD_OTHER%\\notes.txt", d.other / "notes.txt");
+    asks("type \"%GAIA_TEST_CMD_OTHER%\\notes.txt\"", d.other / "notes.txt");
+    EXPECT_EQ(ws.judgeCommand("type %GAIA_TEST_CMD_WORK%\\notes.txt", false, cwd).refusal, "");
+    _wputenv_s(L"GAIA_TEST_CMD_OTHER", L"");
+    _wputenv_s(L"GAIA_TEST_CMD_WORK", L"");
+
+    // Network paths stay outside, and under bash a backslash is not a drive root.
+    EXPECT_NE(ws.judgeCommand("type \\\\gaia-no-such-host.invalid\\share\\notes.txt", false, cwd).refusal, "");
+    EXPECT_NE(ws.judgeCommand("type \\\\?\\" + d.other.string() + "\\notes.txt", false, cwd).refusal, "");
+    EXPECT_EQ(ws.judgeCommand("grep -n '\\bword' notes.txt", true, cwd).refusal, "");
 }
 #endif
 

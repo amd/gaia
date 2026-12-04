@@ -1180,6 +1180,24 @@ TEST(ReadOnlyShellCommandTest, CmdExeEndsAnArgumentAtACommaToo) {
     EXPECT_TRUE(isReadOnlyShellCommand("dir sub", false));
 }
 
+// cmd.exe finds \x on the current drive's root and D:x in drive D's own current folder, so
+// neither is a plain read of the working folder; the folder check decides where they lead.
+TEST(ReadOnlyShellCommandTest, CmdExeDriveRootAndDriveRelativePathsAreNotPlainReads) {
+    for (const char* no : {"dir \\", "dir /b \\", "cd \\", "type \\Users\\x\\notes.txt", "type \"\\Users\\x\\notes.txt\"",
+                           "type /Users/x/notes.txt", "type \"/Users/x/notes.txt\"", "dir D:", "type D:notes.txt",
+                           "type d:notes.txt", "type D:sub\\notes.txt", "dir C:..", "type notes.txt,\\x\\notes.txt",
+                           "type notes.txt;D:notes.txt", "dir sub=\\x", "type %HOMEDRIVE%%HOMEPATH%\\notes.txt",
+                           "type \\\\?\\C:\\x\\notes.txt", "type \\\\server\\share\\notes.txt"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, false)) << no;
+    }
+    for (const char* ok : {"type file.txt", "dir sub", "type sub\\a.txt", "dir /s /b", "dir /a:d sub",
+                           "type C:\\x\\notes.txt", "echo a \\ b", "echo D:x"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok, false)) << ok;
+    }
+    // bash has no drive letters: its checks are unchanged.
+    EXPECT_TRUE(isReadOnlyShellCommand("ls /usr/share", true));
+}
+
 // ---- --no-web: comments ----------------------------------------------------------------------
 // From a Terminal-Bench run (configure-git-webserver): a setup script was refused because its
 // comment named a remote address. A comment is now skipped, as a POSIX shell skips it.

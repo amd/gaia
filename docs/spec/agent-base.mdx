@@ -114,6 +114,7 @@ def __init__(
     max_output_tokens: Optional[int] = None,
     tool_scope: Optional[Sequence[str]] = None,
     provider: Optional[str] = None,
+    host: str = "workspace",
 ) -> None:
     """
     Initialize the Agent.
@@ -158,6 +159,8 @@ def __init__(
             ("fireworks", "amd") that runs model_id through Lemonade's cloud routing;
             the id gets the "<provider>." prefix when it lacks one. With "claude", a
             Claude id passed as model_id is used as claude_model
+        host: "workspace" (default) or "conversation": replies go to an end user,
+            so the request is not read for files and the answer is not edited
 
     Raises:
         ValueError: Unknown provider, provider contradicting use_claude=True, or a
@@ -238,6 +241,8 @@ def process_query(
             "cost_usd": float | None,  # Those tokens at Fireworks' list price
                                      # (gaia.llm.pricing); None for any other
                                      # provider and for a model with no card
+            "caveats": list,         # host="conversation": notes kept out of
+                                     # the answer
             "stop_reason": str,      # Why the turn ended: "answered",
                                      # "max_steps", "deadline", "model_call",
                                      # "output_cap", "tool_call_format",

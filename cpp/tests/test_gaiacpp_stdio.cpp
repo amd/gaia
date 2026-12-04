@@ -3174,7 +3174,27 @@ protected:
             env["USERPROFILE"] = home.string();
 #endif
             std::ofstream(work / "mk.cmd") << "@echo x> ..\\outside\\w2.txt\r\n";
+            fs::create_directories(work / "sub");
+            std::ofstream(work / "sub" / "a.txt") << "sub text\n";
+            // cmd.exe reads \x from the current drive's root and D:x from drive D's current folder.
+            const std::string drive = work.root_name().string();
+            const std::string outNoDrive = outside.string().substr(drive.size());
+            std::string outForward = outNoDrive;
+            std::replace(outForward.begin(), outForward.end(), '\\', '/');
+            const char otherDrive = std::toupper(static_cast<unsigned char>(drive[0])) == 'C' ? 'D' : 'C';
+            env["GAIA_YOLO_OUTSIDE"] = outside.string();
             cases = {{"type inside.txt", true},
+                     {"dir sub", true},
+                     {"type sub\\a.txt", true},
+                     {"type " + outNoDrive + "\\note.txt"},
+                     {"type \"" + outNoDrive + "\\note.txt\""},
+                     {"type " + outForward + "/note.txt"},
+                     {"type inside.txt," + outNoDrive + "\\note.txt"},
+                     {"dir \\"},
+                     {"type " + drive + "..\\outside\\note.txt"},
+                     {"dir " + drive + ".."},
+                     {std::string("type ") + otherDrive + ":note.txt"},
+                     {"type %GAIA_YOLO_OUTSIDE%\\note.txt"},
                      {"type ..\\outside\\note.txt"},
                      {"type ../outside/note.txt"},
                      {"type " + outside.string() + "\\note.txt"},

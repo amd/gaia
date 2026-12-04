@@ -5,6 +5,7 @@
 #include "gaia/json_utils.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -445,6 +446,20 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
                 if (next == a.size() || a[next] == '/' || a[next] == '\\') return false;
                 // cmd.exe also ends an argument at a comma, a semicolon or an equals sign.
                 if (!posixShell && (a[next] == ',' || a[next] == ';' || a[next] == '=')) return false;
+            }
+            // cmd.exe finds \x (and /x/y) on the current drive's root and D:x in drive D's own current folder.
+            if (!posixShell && program != "echo") {
+                for (size_t from = 0; from <= a.size();) {
+                    const size_t stop = (std::min)(a.find_first_of(",;=", from), a.size());
+                    const std::string piece = a.substr(from, stop - from);
+                    from = stop + 1;
+                    if (piece.empty()) continue;
+                    if (piece[0] == '\\') return false;
+                    if (piece[0] == '/' && piece.find_first_of("/\\", 1) != std::string::npos) return false;
+                    const bool drive = piece.size() >= 2 && std::isalpha(static_cast<unsigned char>(piece[0])) &&
+                                       piece[1] == ':';
+                    if (drive && (piece.size() == 2 || (piece[2] != '\\' && piece[2] != '/'))) return false;
+                }
             }
             // file_read refuses a key or .env file; reading one through the shell at least asks.
             if (a[0] != '-' && isCredentialFileName(a.substr(a.find_last_of("/\\") + 1))) return false;
