@@ -529,6 +529,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_security.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp
+        tests/test_process_posix.cpp
         tests/test_file_tools.cpp
         tests/test_ignore.cpp
         tests/test_git_tools.cpp
