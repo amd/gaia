@@ -3,7 +3,7 @@
 
 #include "gaia/file_tools.h"
 
-#include "sha256.h"
+#include "gaia/sha256.h"
 
 #include <algorithm>
 #include <array>
