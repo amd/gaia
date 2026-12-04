@@ -504,19 +504,19 @@ TEST_F(GaiacppSidecar, HealthAndVersionNeedNoTokenButStillCheckHostAndOrigin) {
         EXPECT_EQ(r->status, 200) << path << ": " << r->body;
         EXPECT_NE(r->get_header_value("Content-Type").find("application/json"), std::string::npos) << path;
 
-        auto host = client().Get(path, {{"Host", "attacker.example:8200"}});
+        auto host = client().Get(path, httplib::Headers{{"Host", "attacker.example:8200"}});
         ASSERT_TRUE(host) << path;
         EXPECT_EQ(host->status, 400) << path << " must refuse a non-loopback Host (DNS rebinding)";
 
-        auto rebind = client().Get(path, {{"Host", "127.0.0.1.attacker.example"}});
+        auto rebind = client().Get(path, httplib::Headers{{"Host", "127.0.0.1.attacker.example"}});
         ASSERT_TRUE(rebind) << path;
         EXPECT_EQ(rebind->status, 400) << path;
 
-        auto origin = client().Get(path, {{"Origin", "http://evil.example"}});
+        auto origin = client().Get(path, httplib::Headers{{"Origin", "http://evil.example"}});
         ASSERT_TRUE(origin) << path;
         EXPECT_EQ(origin->status, 403) << path << " must refuse a foreign browser Origin";
 
-        auto local = client().Get(path, {{"Origin", "http://localhost:5174"}});
+        auto local = client().Get(path, httplib::Headers{{"Origin", "http://localhost:5174"}});
         ASSERT_TRUE(local) << path;
         EXPECT_EQ(local->status, 200) << path;
     }
@@ -525,7 +525,7 @@ TEST_F(GaiacppSidecar, HealthAndVersionNeedNoTokenButStillCheckHostAndOrigin) {
     EXPECT_EQ(health["service"], "gaia-agent-gaia");
 
     // A foreign Origin is refused on a token route even with the right token.
-    auto r = client().Get("/v1/gaia/skills", {{"Authorization", std::string("Bearer ") + kToken},
+    auto r = client().Get("/v1/gaia/skills", httplib::Headers{{"Authorization", std::string("Bearer ") + kToken},
                                               {"Origin", "https://evil.example"}});
     ASSERT_TRUE(r);
     EXPECT_EQ(r->status, 403);
@@ -4462,4 +4462,70 @@ TEST_F(GaiacppSidecar, AnUnreachableModelServerIsNamedWithoutItsSignInPart) {
         EXPECT_EQ(e.dump().find("pw-example"), std::string::npos) << "a turn event shows the sign-in part";
     }
     EXPECT_EQ(readFile(root_ / "sidecar.stderr").find("pw-example"), std::string::npos) << "the log shows it";
+}
+
+// ---- request size limit ----
+
+TEST_F(GaiacppSidecar, ABodySentInChunksPastTheSizeLimitIsNotReadWhole) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    auto cli = client();
+    cli.set_write_timeout(30);
+    const std::string piece(64 * 1024, ' ');
+    const size_t total = 72u * 1024 * 1024;  // past the 64 MB limit, with no length declared
+    const auto r = cli.Post(
+        "/v1/gaia/query",
+        [&piece, total](size_t offset, httplib::DataSink& sink) {
+            if (offset >= total) {
+                sink.done();
+                return true;
+            }
+            return sink.write(piece.data(), std::min(piece.size(), total - offset));
+        },
+        "application/json");
+    // Refused for its size, or the connection dropped; never the 401 a request read whole gets.
+    if (r) EXPECT_EQ(r->status, 413) << r->body.substr(0, 300);
+    auto health = client().Get("/health");
+    ASSERT_TRUE(health);
+    EXPECT_EQ(health->status, 200);
+}
+
+TEST_F(GaiacppSidecar, ABodyThatDeclaresALengthPastTheSizeLimitIsRefused) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    auto cli = client();
+    cli.set_write_timeout(30);
+    const auto r = cli.Post("/v1/gaia/query", std::string(72u * 1024 * 1024, ' '), "application/json");
+    if (r) EXPECT_EQ(r->status, 413) << r->body.substr(0, 300);
+    auto health = client().Get("/health");
+    ASSERT_TRUE(health);
+    EXPECT_EQ(health->status, 200);
+}
+
+TEST_F(GaiacppSidecar, AChunkedBodyAtTheSizeLimitIsReadAndOnePastItIsNot) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const size_t limit = 64u * 1024 * 1024;
+    const std::string piece(256 * 1024, ' ');
+    const auto post = [&](size_t total) {
+        auto cli = client();
+        cli.set_write_timeout(30);
+        return cli.Post(
+            "/v1/gaia/query",
+            [&piece, total](size_t offset, httplib::DataSink& sink) {
+                if (offset >= total) {
+                    sink.done();
+                    return true;
+                }
+                return sink.write(piece.data(), std::min(piece.size(), total - offset));
+            },
+            "application/json");
+    };
+    // No token: a body within the limit is read, then refused for the missing token.
+    const auto atLimit = post(limit);
+    ASSERT_TRUE(atLimit);
+    EXPECT_EQ(atLimit->status, 401) << atLimit->body.substr(0, 300);
+    const auto over = post(limit + 1);
+    if (over) EXPECT_EQ(over->status, 413) << over->body.substr(0, 300);
+    EXPECT_TRUE(child_->running());
+    auto health = client().Get("/health");
+    ASSERT_TRUE(health);
+    EXPECT_EQ(health->status, 200);
 }

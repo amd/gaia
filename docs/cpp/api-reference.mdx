@@ -335,7 +335,7 @@ The key is resolved when the agent is constructed (`resolveApiKey()`): `apiKey`,
 HTTPS is enabled automatically when CMake finds OpenSSL on the system
 (`find_package(OpenSSL QUIET)` in `cpp/CMakeLists.txt`). If OpenSSL is not
 present, GAIA builds with HTTP-only transport and skips the SSL-specific code
-paths. There is no `GAIA_ENABLE_SSL` option — to force-disable OpenSSL, pass
+paths. OpenSSL must be 3.0 or newer: configure stops on an older one and says so. There is no `GAIA_ENABLE_SSL` option — to force-disable OpenSSL, pass
 the CMake built-in `-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON`:
 
 ```bash
@@ -440,7 +440,7 @@ struct ServerOptions {
     std::string modelName;           // id shown by /v1/models; empty = the agent's model
     std::string agentVersion;        // reported by GET /health
     bool rejectSystemMessages = false;  // 400 on role=system; by default they are dropped
-    size_t maxRequestBytes = 32u * 1024u * 1024u;
+    size_t maxRequestBytes = 32u * 1024u * 1024u;  // largest request body; 413 past it. run() refuses 0
 };
 
 class ApiServer {
@@ -467,7 +467,7 @@ public:
 | `GET /health` | Liveness and version. Never needs the key |
 | `GET /sessions`, `DELETE /sessions/:id` | List and delete sessions, when a store is set |
 
-Each completion replaces the agent's history with the request's earlier turns, so the server keeps nothing between requests. One completion runs at a time; a second gets 409 `agent_busy`. The server installs its own `OutputHandler` on the agent, so don't replace it while the server exists. The answer streams token by token only when `AgentConfig::streaming` is on; otherwise it arrives as one chunk after the tool activity.
+Each completion replaces the agent's history with the request's earlier turns, so the server keeps nothing between requests. One completion runs at a time; a second gets 409 `agent_busy`. A client that disconnects cancels its completion, streaming or not. The server installs its own `OutputHandler` on the agent, so don't replace it while the server exists. The answer streams token by token only when `AgentConfig::streaming` is on; otherwise it arrives as one chunk after the tool activity.
 
 ### Skill sets (`gaia::SkillSets`)
 
