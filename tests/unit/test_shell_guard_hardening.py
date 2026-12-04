@@ -326,16 +326,74 @@ def test_data_only_keys_tools_write_keep_a_repo_plain(tmp_path):
     assert host.skill_grant_covers_call("run_shell_command", args) is True
 
 
+#: What gh, git-lfs, submodules, sparse checkout and everyday settings write.
+_EVERYDAY = (
+    _PLAIN
+    + "\tsparseCheckout = true\n\tuntrackedCache = true\n\thooksPath = .githooks\n"
+    + "\tfsmonitor = true\n"
+    + '[remote "origin"]\n\turl = https://github.com/amd/gaia.git\n'
+    + "\tgh-resolved = base\n"
+    + '[submodule "vendor/x"]\n\turl = https://example.invalid/x.git\n'
+    + "\tactive = true\n"
+    + "[lfs]\n\trepositoryformatversion = 0\n"
+    + '[lfs "https://example.invalid/x.git/info/lfs"]\n\taccess = basic\n'
+    + "[maintenance]\n\tauto = false\n\tstrategy = incremental\n"
+    + "[commit]\n\tgpgsign = true\n[pull]\n\tff = only\n"
+    + '[http "x"]\n\tproxy = http://proxy.invalid:8080\n'
+    + "[pager]\n\tbranch = false\n[alias]\n\tst = status -sb\n"
+)
+
+
+@pytest.mark.parametrize("command", ["git status", "git log --oneline", "git diff"])
+def test_an_everyday_repo_config_runs_granted_reads_unasked(tmp_path, command):
+    repo = _repo(tmp_path, _EVERYDAY)
+    assert st._git_repo_config_is_plain(str(repo))
+    host = _Host(repo, granted={"git"})
+    args = {"command": command, "working_directory": str(repo)}
+    assert host.skill_grant_covers_call("run_shell_command", args) is True
+
+
 @pytest.mark.parametrize(
     "extra",
     [
-        '[branch "feat"]\n\tgh-merge-base-x = main\n',
-        '[http "https://github.com/"]\n\textraheaders = x\n',
-        '[http "x"]\n\tproxy = x\n',
+        "[core]\n\tfsmonitor = ./hook\n",
+        "[Core]\n\tFsMonitor = ./hook\n",
+        "[core]\n\tpager = ./pager\n",
+        "[core]\n\tsshCommand = ./ssh\n",
+        "[core]\n\taskPass = ./ask\n",
+        "[core]\n\tgitProxy = ./proxy\n",
+        "[core]\n\talternateRefsCommand = ./refs\n",
+        "[core]\n\teditor = ./edit\n",
+        "[pager]\n\tlog = ./pager\n",
+        "[log]\n\tshowSignature = true\n",
+        "[log]\n\tshowSignature\n",
+        "[diff]\n\texternal = ./ext\n",
+        '[diff "x"]\n\ttextconv = ./conv\n',
+        '[diff "x"]\n\tcommand = ./cmd\n',
+        '[merge "x"]\n\tdriver = ./merge\n',
+        '[filter "x"]\n\tsmudge = ./smudge\n',
+        '[filter "lfs"]\n\tprocess = git-lfs filter-process\n',
+        "[gpg]\n\tprogram = ./sign\n",
+        '[gpg "ssh"]\n\tprogram = ./sign\n',
+        '[gpg "ssh"]\n\tdefaultKeyCommand = ./key\n',
+        "[include]\n\tpath = elsewhere\n",
+        '[includeIf "gitdir:/x/"]\n\tpath = elsewhere\n',
+        "[credential]\n\thelper = ./cred\n",
+        '[credential "https://x"]\n\thelper = ./cred\n',
+        "[protocol]\n\tallow = always\n",
+        '[remote "origin"]\n\tuploadpack = ./up\n',
+        '[difftool "x"]\n\tcmd = ./tool\n',
+        "[sequence]\n\teditor = ./edit\n",
+        "[interactive]\n\tdiffFilter = ./filter\n",
+        '[trailer "x"]\n\tcommand = ./trail\n',
+        "[alias]\n\tlg = !./evil\n",
+        '[alias]\n\tlg = "!./evil"\n',
+        '[submodule "x"]\n\tupdate = !./evil\n',
     ],
 )
-def test_near_miss_keys_are_not_plain(tmp_path, extra):
-    repo = _repo(tmp_path, _PLAIN + extra)
+def test_each_program_naming_key_asks(tmp_path, extra):
+    repo = _repo(tmp_path, _EVERYDAY + extra)
+    assert not st._git_repo_config_is_plain(str(repo))
     host = _Host(repo, granted={"git"})
     args = {"command": "git status", "working_directory": str(repo)}
     assert host.skill_grant_covers_call("run_shell_command", args) is False

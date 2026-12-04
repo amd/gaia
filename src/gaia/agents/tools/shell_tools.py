@@ -5934,22 +5934,44 @@ _GIT_UNASKED_SUBCOMMANDS = frozenset(
     {"log", "branch", "remote", "rev-parse", "shortlog", "rev-list"}
 )
 
-#: Repository-local settings that never name a program. A repo whose own
-#: config sets anything else (gpg.program, log.showSignature, core.fsmonitor,
-#: an include, an alias...) still asks before git runs in it.
-_GIT_PLAIN_CONFIG_KEY = re.compile(
-    r"^(?:core\.(?:repositoryformatversion|filemode|bare|logallrefupdates"
-    r"|symlinks|ignorecase|precomposeunicode|autocrlf|eol|longpaths)"
-    r"|remote\.[^\n]*\.(?:url|pushurl|fetch|prune|tagopt)"
-    r"|branch\.[^\n]*\.(?:remote|merge|rebase|pushremote|description"
-    r"|vscode-merge-base|gh-merge-base|github-pr-owner-number)"
-    r"|http\.[^\n]*\.extraheader"
-    r"|extensions\.worktreeconfig|lfs\.repositoryformatversion|rerere\.enabled"
-    r"|user\.(?:name|email)|init\.defaultbranch|pull\.rebase|fetch\.prune"
-    r"|gui\.wmstate|gui\.geometry)$"
+#: Repository-local settings (``section.key``, lower-cased as git compares
+#: them) under which a git command can start a program the repo names. An
+#: include pulls in settings nobody has read, so it counts as one.
+_GIT_PROGRAM_CONFIG_KEY = re.compile(
+    r"^(?:core\.(?:fsmonitor|pager|editor|sshcommand|askpass|gitproxy"
+    r"|alternaterefscommand)"
+    r"|pager\..*|log\.showsignature|sequence\.editor|interactive\.difffilter"
+    r"|diff\.external|diff\..*\.(?:textconv|command)|merge\..*\.driver"
+    r"|filter\..*|include\..*|includeif\..*"
+    r"|gpg\.(?:.*\.)?(?:program|defaultkeycommand)"
+    r"|credential\.(?:.*\.)?helper|protocol\.(?:.*\.)?allow"
+    r"|remote\..*\.(?:uploadpack|receivepack|vcs)"
+    r"|(?:difftool|mergetool|browser|man)\..*\.(?:cmd|path)|web\.browser"
+    r"|trailer\..*\.(?:command|cmd)|sendemail\..*)$"
 )
+#: Of those, the ones a boolean value switches rather than naming a program.
+_GIT_BOOLEAN_CONFIG_KEY = re.compile(r"^(?:core\.fsmonitor|pager\..*)$")
+_GIT_FALSE_VALUES = frozenset({"false", "no", "off", "0", ""})
+_GIT_TRUE_VALUES = frozenset({"true", "yes", "on", "1"})
+#: Settings that run a shell command only when the value starts with ``!``.
+_GIT_SHELL_VALUE_KEY = re.compile(r"^(?:alias\..*|submodule\..*\.update)$")
 _GIT_CONFIG_SECTION = re.compile(r'^\s*\[\s*([A-Za-z0-9.-]+)(?:\s+"([^"]*)")?\s*\]')
-_GIT_CONFIG_KEY = re.compile(r"^\s*([A-Za-z][A-Za-z0-9-]*)\s*(?:=|$)")
+_GIT_CONFIG_KEY = re.compile(r"^\s*([A-Za-z][A-Za-z0-9-]*)\s*(?:=(.*))?$")
+
+
+def _git_config_runs_program(key: str, value: Optional[str]) -> bool:
+    """Whether the repo setting *key* (lower-cased) = *value* can start a program."""
+    # A key with no `=` is git's shorthand for true.
+    word = "true" if value is None else value.strip().strip('"')
+    if _GIT_SHELL_VALUE_KEY.match(key):
+        return word.startswith("!")
+    if not _GIT_PROGRAM_CONFIG_KEY.match(key):
+        return False
+    if key == "log.showsignature":
+        return word.lower() not in _GIT_FALSE_VALUES
+    if _GIT_BOOLEAN_CONFIG_KEY.match(key):
+        return word.lower() not in _GIT_FALSE_VALUES | _GIT_TRUE_VALUES
+    return True
 
 
 #: What git accepts in HEAD: a ref under refs/, or a SHA-1 or SHA-256 commit id.
@@ -6000,7 +6022,12 @@ def _git_dirs(start: str) -> Optional[List[Path]]:
 
 
 def _git_repo_config_is_plain(start: str) -> bool:
-    """Whether the repository around *start* configures no program for git."""
+    """Whether the repository around *start* configures no program for git.
+
+    Ordinary settings (submodules, LFS, hooksPath, signing on commit...) keep a
+    repo plain; only the keys in ``_GIT_PROGRAM_CONFIG_KEY`` and a line git may
+    read differently than this parser does make it ask.
+    """
     dirs = _git_dirs(start)
     if dirs is None:
         return False
@@ -6023,8 +6050,8 @@ def _git_repo_config_is_plain(start: str) -> bool:
                     section = f"{name_}.{sub}" if sub is not None else name_
                     continue
                 key = _GIT_CONFIG_KEY.match(line)
-                if not key or not _GIT_PLAIN_CONFIG_KEY.match(
-                    f"{section}.{key.group(1)}".lower()
+                if not key or _git_config_runs_program(
+                    f"{section}.{key.group(1)}".lower(), key.group(2)
                 ):
                     return False
     return True
