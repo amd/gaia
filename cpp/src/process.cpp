@@ -736,6 +736,16 @@ ProcessResult ProcessRunner::run(
         const std::map<std::string, std::string>& env,
         size_t maxOutputBytes) {
 
+    // A name holding '=' or a NUL anywhere would set some other variable in the child.
+    for (const auto& kv : env) {
+        if (kv.first.empty() || kv.first.find('=') != std::string::npos ||
+            kv.first.find('\0') != std::string::npos || kv.second.find('\0') != std::string::npos) {
+            throw std::invalid_argument("ProcessRunner::run: environment variable '" +
+                                        kv.first.substr(0, kv.first.find('\0')) +
+                                        "' needs a name with no '=' and no NUL byte in its name or value.");
+        }
+    }
+
     // Handle empty command
     if (command.empty()) {
         ProcessResult result;

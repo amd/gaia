@@ -326,7 +326,7 @@ std::vector<Automation> loadUnlocked(const fs::path& path) {
     }
     json root;
     try {
-        in >> root;
+        root = parseBoundedJson(in);
     } catch (const std::exception& e) {
         throw std::runtime_error(path.u8string() + " is not valid JSON: " + e.what() +
                                  ". Delete it to clear your automations.");
@@ -1311,7 +1311,7 @@ void AutomationStore::dropWaitingFor(const std::string& storePath, const std::st
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");
@@ -1352,7 +1352,7 @@ std::optional<Automation> AutomationStore::dropWaitingById(const std::string& st
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");
@@ -1398,7 +1398,7 @@ std::optional<Automation> AutomationStore::dropWaitingByName(const std::string& 
             throw std::runtime_error("Cannot read " + outboxPath.u8string() + ". Check its permissions.");
         }
         try {
-            in >> root;
+            root = parseBoundedJson(in);
         } catch (const std::exception& e) {
             throw std::runtime_error(outboxPath.u8string() + " is not valid JSON: " + e.what() +
                                      ". Delete it to drop waiting automation deliveries.");

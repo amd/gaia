@@ -385,11 +385,19 @@ void requireInt(const json& j, const char* key) {
 
 AgentConfig AgentConfig::fromJson(const json& j) {
     for (const char* key : {"llmRetries", "maxToolResultChars", "maxPlanIterations", "maxConsecutiveRepeats",
-                            "maxHistoryMessages"}) {
+                            "maxHistoryMessages", "maxSteps", "contextSize", "maxTokens"}) {
         requireInt(j, key);
     }
-    for (const char* key : {"cardSampling", "stepBudgetNotices"}) {
+    for (const char* key : {"cardSampling", "stepBudgetNotices", "debug", "showPrompts", "streaming", "silentMode",
+                            "structuredEvents"}) {
         if (j.contains(key) && !j.at(key).is_boolean()) throw std::invalid_argument(wrongType(j, key, "true or false"));
+    }
+    for (const char* key : {"baseUrl", "modelId", "reasoningEffort", "apiKeyEnv", "featureTier", "responseMode",
+                            "nativeToolCalls"}) {
+        if (j.contains(key) && !j.at(key).is_string()) throw std::invalid_argument(wrongType(j, key, "a string"));
+    }
+    if (j.contains("temperature") && !j.at("temperature").is_number()) {
+        throw std::invalid_argument(wrongType(j, "temperature", "a number"));
     }
     if (j.contains("toolChoice") && !j.at("toolChoice").is_string()) {
         throw std::invalid_argument(wrongType(j, "toolChoice", "\"auto\" or \"required\""));

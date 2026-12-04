@@ -1617,6 +1617,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
                                     name + "\") first, or connect this one under another name.");
     }
     const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
+    // A connection lost under this name leaves its tools and their pre-approval behind.
+    dropMcpServerTools(name);
     bool debugMode;
     {
         std::lock_guard<std::mutex> lock(configMutex_);

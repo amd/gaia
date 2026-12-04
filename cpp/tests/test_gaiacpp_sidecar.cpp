@@ -5009,8 +5009,12 @@ TEST_F(GaiacppSidecar, AnEventPostRacingAChatsEndNeverCrashes) {
                     transportFailed = true;
                     return;
                 }
-                std::lock_guard<std::mutex> lock(mu);
-                ++statuses[r->status];
+                {
+                    std::lock_guard<std::mutex> lock(mu);
+                    ++statuses[r->status];
+                }
+                // Each post is a new connection; unpaced, a few runs use up Windows' local ports.
+                std::this_thread::sleep_for(milliseconds(5));
             }
         });
     }

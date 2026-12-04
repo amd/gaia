@@ -91,7 +91,8 @@ public:
     /// @param command         Shell command string to execute
     /// @param timeoutMs       Timeout in milliseconds (0 = no timeout, default 30000)
     /// @param cwd             Working directory (empty = inherit current)
-    /// @param env             Additional environment variables (merged with current)
+    /// @param env             Additional environment variables (merged with current). A name that is empty or holds
+    ///                        '=', or a NUL byte in a name or value, throws std::invalid_argument.
     /// @param maxOutputBytes  Maximum bytes to capture per stream (default 64 KB)
     /// @return ProcessResult with captured output and exit code
     static ProcessResult run(
