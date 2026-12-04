@@ -866,10 +866,16 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
         if (!fs::is_directory(d, ec)) usageError("--allow-dir " + d + " is not a folder");
         o.workspaceRoots.push_back(fs::absolute(d).u8string());  // argv is in the code page
     }
+    std::optional<std::vector<std::string>> allowed;
     try {
-        gaia::envAllowedPaths();  // a malformed scope stops the run before any tool can use it
+        allowed = gaia::envAllowedPaths();  // a malformed scope stops the run before any tool can use it
     } catch (const std::invalid_argument& e) {
         usageError(e.what());
+    }
+    // Full access builds no folder scope, so it could not apply the setting. --stdio keeps the scope.
+    if (allowed && cli.fullAccess && cli.mode != Cli::Mode::Stdio) {
+        usageError("--full-access and GAIA_ALLOWED_PATHS can't be used together: full access lifts the "
+                   "folder scope that GAIA_ALLOWED_PATHS narrows. Drop one of them.");
     }
     return o;
 }
