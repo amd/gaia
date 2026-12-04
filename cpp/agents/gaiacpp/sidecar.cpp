@@ -579,6 +579,7 @@ public:
             throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
                                         std::to_string(opts_.confirmTimeout.count()));
         }
+        envAllowedPaths();  // throws on a malformed GAIA_ALLOWED_PATHS before any chat can start
         token_ = loadToken();
         dropKeychainSecret();
         lemonadeKey_ = getEnvVar("LEMONADE_API_KEY");
@@ -813,6 +814,7 @@ private:
         o.skillToolHost = true;  // GAIA_SKILL_HOST=0 turns it off
         o.desktopTools = true;
         o.screenshots = true;  // asks before every capture
+        o.learnedSkills = !opts_.noLearnedSkills;
         o.memory = !opts_.noMemory;
         o.documents = !opts_.noDocuments;
         o.documentsOff = opts_.noDocuments;
@@ -1137,7 +1139,7 @@ private:
                 const ModelServer server = modelServer();
                 LemonadeClient lc(server.baseUrl);
                 lc.setApiKey(server.apiKey);
-                baseUrl = lc.baseUrl();
+                baseUrl = lc.displayUrl();
                 model = defaultModel();
                 down = serverDownReason(lc, server.origin);
             } catch (const std::exception& e) {
@@ -1754,6 +1756,11 @@ private:
                 throw BadRequest(422, list + " apply to one run only, so they need a one-shot request: drop "
                                              "session_id. A chat's full access is /sessions/{id}/bypass.");
             }
+        }
+        // Full access builds no folder scope, so it could not apply GAIA_ALLOWED_PATHS.
+        if (fullAccess && envAllowedPaths()) {
+            throw BadRequest(422, "full_access can't be used while GAIA_ALLOWED_PATHS is set: full access lifts "
+                                  "the folder scope that setting narrows. Drop full_access or unset it.");
         }
 
         // The UI sends the conversation every turn.

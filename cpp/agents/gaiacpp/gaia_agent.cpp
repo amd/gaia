@@ -9,6 +9,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <algorithm>
 #include <iterator>
 #include <regex>
@@ -343,7 +344,6 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         if (const std::string noVoice = speechUnprovenReason(); !noVoice.empty()) {
             skills_->setWithheldTools({{"dictate_document", noVoice}, {"text_to_speech", noVoice}});
         }
-        skills_->setBodyOverlay([this](const Skill& skill) { return learnedBody(skill); });
         skills_->setServedTools([this](const std::string& tool) {
             return servedToolName(toolSets(), tool, options_.webOff, this->config().compactFeatures());
         });
@@ -381,6 +381,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                          "to stop trying.");
         };
     }
+    if (skills_ && memory_) {
+        skills_->setBodyResolver([this](const Skill& authored) { return learnedSkillBody(authored); });
+    }
     if (options_.automations) {
         automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
     }
@@ -404,7 +407,51 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     init();
 }
 
-GaiaAgent::~GaiaAgent() = default;
+GaiaAgent::~GaiaAgent() {
+    // The resolver reads memory_, which is destroyed before skills_.
+    if (skills_) skills_->setBodyResolver({});
+}
+
+const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
+    static const std::vector<std::string> scopes = {"installed:gaia", "GaiaAgent"};
+    return scopes;
+}
+
+bool GaiaAgent::learnedSkillsApply() const {
+    if (!options_.learnedSkills || !memory_ || memoryOff() || memoryPrivate()) return false;
+    std::string off = getEnvVar("GAIA_NO_LEARNED_SKILLS");
+    std::transform(off.begin(), off.end(), off.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const size_t a = off.find_first_not_of(" \t\r\n"), b = off.find_last_not_of(" \t\r\n");
+    off = a == std::string::npos ? "" : off.substr(a, b - a + 1);
+    return !(off == "1" || off == "true" || off == "yes" || off == "on");
+}
+
+ResolvedSkill GaiaAgent::learnedSkillBody(const Skill& authored) const {
+    ResolvedSkill plain;
+    plain.body = authored.body;
+    if (authored.body.empty() || !learnedSkillsApply()) return plain;
+    try {
+        ResolvedSkill resolved = resolveSkillBody(
+            authored.body, memory_->searchDeltas(authored.name, learnedSkillScopes(), SkillDelta::kActive));
+        std::lock_guard<std::mutex> lock(learnedNotesMu_);
+        for (const auto& note : resolved.notes) {
+            // Once per change: a skill held in the prompt is resolved on every prompt build.
+            if (note.outcome == "applied" || !learnedNotesSaid_.insert(note.deltaId + note.outcome).second) continue;
+            std::cerr << "gaiacpp: learned change " << note.deltaId << " on skill " << authored.name << "/"
+                      << note.section << " not applied (" << note.outcome << "): " << note.detail << std::endl;
+        }
+        return resolved;
+    } catch (const std::exception& e) {
+        // The skill still loads as written: losing its instructions would be worse than losing a correction.
+        std::lock_guard<std::mutex> lock(learnedNotesMu_);
+        if (learnedNotesSaid_.insert("unreadable:" + authored.name).second) {
+            std::cerr << "gaiacpp: learned changes to skill " << authored.name
+                      << " could not be read, so it runs as written: " << e.what() << std::endl;
+        }
+        return plain;
+    }
+}
 
 const char* GaiaAgent::documentsOffNotice() {
     return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
@@ -451,6 +498,8 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(BashTools::resetShellSession(options_.shell));
     } else {
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
+        // The prompt lists the folders the tools really accept.
+        if (envAllowedPaths()) options_.workspaceRoots = ws->roots();
         auto& reg = toolRegistry();
         reg.registerTool(Workspace::confine(FileIOTools::fileRead(), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileWrite(recordingChange("write_file")), ws, {"path"}));
@@ -1689,10 +1738,6 @@ bool GaiaAgent::startSkillLearning() {
             out["message"].is_string()) {
             console().printInfo(out["message"].get<std::string>());
         }
-        {
-            std::lock_guard<std::mutex> lock(learnedMu_);
-            learnedBodies_.clear();
-        }
         // The corrected text is what a loaded skill runs with from the next step, as on the Python agent.
         if (out.is_object() && out.value("status", "") == "success") rebuildSystemPrompt();
         return out;
@@ -1700,42 +1745,6 @@ bool GaiaAgent::startSkillLearning() {
     toolRegistry().registerTool(std::move(info));
     dropDisallowedArrivals();
     return true;
-}
-
-// `skill`'s body with the user's learned changes applied; the authored body when there are none
-// or learning is not running.
-std::string GaiaAgent::learnedBody(const Skill& skill) {
-    if (skill.body.empty() || !skillLearningReady()) return skill.body;
-    const std::size_t authored = std::hash<std::string>{}(skill.body);
-    {
-        std::lock_guard<std::mutex> lock(learnedMu_);
-        const auto kept = learnedBodies_.find(skill.name);
-        if (kept != learnedBodies_.end() && kept->second.first == authored) return kept->second.second;
-    }
-    MCPClient* client = mcpClient(toolSetServer(kLearningSet));
-    if (!client) return skill.body;
-    std::string body;
-    try {
-        const json answer = client->extensionRequest("gaia/effective_body", {{"name", skill.name}, {"body", skill.body}});
-        if (!answer.is_object() || !answer.contains("body") || !answer["body"].is_string()) {
-            throw std::runtime_error("the answer carried no body");
-        }
-        body = answer["body"].get<std::string>();
-    } catch (const std::exception& e) {
-        bool firstForSkill = false;
-        {
-            std::lock_guard<std::mutex> lock(learnedMu_);
-            firstForSkill = learnedBodyWarned_.insert(skill.name).second;
-        }
-        if (firstForSkill) {
-            console().printWarning("GAIA could not read what you have taught the '" + skill.name + "' skill (" +
-                                   e.what() + "), so it runs as shipped for now.");
-        }
-        return skill.body;
-    }
-    std::lock_guard<std::mutex> lock(learnedMu_);
-    learnedBodies_[skill.name] = {authored, body};
-    return body;
 }
 
 // A skill's built-in tools are offered while that skill is loaded, as the Python agent registers
@@ -2216,7 +2225,10 @@ std::string GaiaAgent::systemContext() const {
     out << "- Timezone: " << zone << " (UTC" << offset << ")\n";
     if (!options_.fullAccess) {
         out << "- Folders you may use:";
-        if (options_.workspaceRoots.empty()) out << " " << fs::current_path(ec).u8string();
+        if (options_.workspaceRoots.empty()) {
+            // Empty under GAIA_ALLOWED_PATHS means it left no folder, not the working one.
+            out << (envAllowedPaths() ? " none (GAIA_ALLOWED_PATHS leaves no folder)" : " " + fs::current_path(ec).u8string());
+        }
         for (const auto& r : options_.workspaceRoots) out << " " << r;
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);

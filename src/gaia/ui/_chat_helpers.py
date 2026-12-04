@@ -34,6 +34,7 @@ from typing import Any, Callable, ContextManager, Optional, Tuple
 from fastapi import HTTPException
 
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
@@ -721,7 +722,7 @@ _TITLE_INSTRUCTION_WORDS = frozenset(
 )
 _QUESTION_TITLE_MAX_CHARS = 60
 #: A link or image the user typed: ``[text](target)`` / ``![alt](target)``.
-_MARKDOWN_LINK_RE = _re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_MARKDOWN_LINK_RE = _re.compile(r"!?\[([^\[\]]*)\]\([^\[)]*\)")
 #: The Research switch sends ``/research <topic>``; the topic is the title.
 _RESEARCH_COMMAND_RE = _re.compile(
     r"\A\s*/research(?:-report)?(?=\s|\Z)", _re.IGNORECASE
@@ -837,6 +838,7 @@ _OTHER_LATIN_WORDS = frozenset(
     "und ist nicht ich ein eine le les des et est une pour dans il che di het "
     "een en".split()
 )
+_LANGUAGE_HINT_CHARS = 2000
 #: Quoted text, links and paths or file names: none of it is the user's language.
 _NOT_USERS_WORDS_RE = _re.compile(
     r"(?<!\w)'[^']*'(?!\w)|\"[^\"]*\"|“[^”]*”|«[^»]*»|`[^`]*`|\S*\w[/\\._:]\w\S*"
@@ -849,7 +851,8 @@ def _wrote_english(text: str) -> bool:
     Only a hint for the title prompt: no English word, any other script, or a
     word of another Latin-script language leaves the language to the model.
     """
-    words = _NOT_USERS_WORDS_RE.sub(" ", text.lower())
+    # The opening is enough for a hint; the pattern is quadratic on long tokens.
+    words = _NOT_USERS_WORDS_RE.sub(" ", text[:_LANGUAGE_HINT_CHARS].lower())
     if _scripts(words) - {"LATIN"}:
         return False
     tokens = _re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", words)
@@ -4368,7 +4371,7 @@ def _restart_stopped_gaia_lemonade(model_id: str, sse_handler) -> bool:
         "Pre-flight for %s: GAIA's Lemonade Server at %s has stopped; asking "
         "the daemon to start it",
         model_id,
-        client.base_url,
+        redact_url_userinfo(client.base_url),
     )
 
     def on_status(message: str) -> None:
@@ -6270,7 +6273,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "Lemonade /stats returned %d at %s — perf telemetry "
                             "missing for this turn",
                             stats_resp.status_code,
-                            base_url,
+                            redact_url_userinfo(base_url),
                         )
                     if not turn_location.remote:
                         turn_place = await _local_place(

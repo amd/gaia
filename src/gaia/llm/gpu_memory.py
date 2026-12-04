@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -877,7 +878,7 @@ def _read_system_info() -> Tuple[Dict[str, Any], str]:
         info = LemonadeClient(base_url=url, verbose=False).get_system_info(timeout=15)
     except LemonadeClientError as e:
         raise Unavailable(
-            f"GPU memory is read from the model server at {url}, which didn't "
+            f"GPU memory is read from the model server at {redact_url_userinfo(url)}, which didn't "
             f"answer: {e}. Finish installing it in setup, then try again."
         ) from e
     return info, url

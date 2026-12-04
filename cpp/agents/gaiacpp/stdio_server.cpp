@@ -792,7 +792,8 @@ void StdioServer::watchHost() {
 json StdioServer::statusEvent() {
     const AgentConfig cfg = agent_.config();
     const std::string provider = cloudProviderOf(cfg.modelId);
-    const std::string base = LemonadeClient(LemonadeClientConfig{cfg.baseUrl}).baseUrl();
+    const LemonadeClient lc(LemonadeClientConfig{cfg.baseUrl});
+    const std::string base = lc.displayUrl();
     json event = {{"type", "status"},
                   {"message", ""},
                   {"model_id", cfg.modelId},
@@ -808,7 +809,7 @@ json StdioServer::statusEvent() {
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
-        hc.baseUrl = base;
+        hc.baseUrl = lc.baseUrl();
         hc.timeoutSec = kStatusProbeSeconds;
         hc.connectTimeoutSec = kStatusProbeSeconds;
         if (!cfg.apiKey.empty()) hc.defaultHeaders["Authorization"] = "Bearer " + cfg.apiKey;
@@ -1100,7 +1101,8 @@ json StdioServer::runModelCommand(const std::string& arg) {
     try {
         models = switchableModels();
     } catch (const std::exception& e) {
-        listError = "The model server at " + current.baseUrl + " did not list its models (" + e.what() + ").";
+        listError = "The model server at " + redactUrlCredentials(current.baseUrl) + " did not list its models (" +
+                    e.what() + ").";
     }
     if (arg.empty()) {
         std::string text;
@@ -1240,8 +1242,8 @@ json StdioServer::runTurn(const std::string& query) {
     if (status == "cancelled") return {{"type", "final"}, {"answer", ""}};
     if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
         return {{"type", "error"},
-                {"detail", "The model server at " + agent_.config().baseUrl + " did not answer: " +
-                               answer.substr(std::string(kLlmFailure).size())}};
+                {"detail", "The model server at " + redactUrlCredentials(agent_.config().baseUrl) +
+                               " did not answer: " + answer.substr(std::string(kLlmFailure).size())}};
     }
     // The terminal UI's context meter, sent before the answer's terminal event.
     if (result.contains("context") && result["context"].is_object()) {

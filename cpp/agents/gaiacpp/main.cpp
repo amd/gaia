@@ -21,6 +21,7 @@
 #include <limits>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <algorithm>
@@ -31,8 +32,10 @@
 #include <gaia/api_server.h>
 #include <gaia/clean_console.h>
 #include <gaia/console.h>
+#include <gaia/http_client.h>
 #include <gaia/mcp_stdio_server.h>
 #include <gaia/repl.h>
+#include <gaia/security.h>
 #include <gaia/session.h>
 
 #include "embedded_skills.h"
@@ -141,6 +144,7 @@ struct Cli {
     bool noWeb = false;
     bool bareWeb = false;  // --bare: no web_search/web_fetch, shell fetches still allowed
     bool noSkills = false;
+    bool noLearnedSkills = false;
     bool noMemory = false;
     bool noDocuments = false;
     bool noVision = false;
@@ -225,6 +229,7 @@ void printUsage() {
         "                            A name that matches no tool is an error\n"
         "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills\n"
+        "  --no-learned-skills       Run skills as written, without corrections saved in memory\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
         "  --forget-conversations    Erase what earlier chats said (kept for\n"
         "                            search_past_conversations), then exit\n"
@@ -477,6 +482,7 @@ Cli parseArgs(int argc, char** argv) {
         }
         else if (a == "--no-web") cli.noWeb = true;
         else if (a == "--no-skills") cli.noSkills = true;
+        else if (a == "--no-learned-skills") cli.noLearnedSkills = true;
         else if (a == "--no-memory") cli.noMemory = true;
         else if (a == "--no-documents") cli.noDocuments = true;
         else if (a == "--no-vision") cli.noVision = true;
@@ -827,7 +833,8 @@ Settings buildSettings(const Cli& cli) {
     }
     if (server.source == gaia::ServerSource::SavedExternal && gaiaServer.savedKeyElsewhere &&
         gaia::resolveApiKey(s.cfg).empty()) {
-        throw std::runtime_error("GAIA is set to use the Lemonade Server at " + s.cfg.baseUrl +
+        throw std::runtime_error("GAIA is set to use the Lemonade Server at " +
+                                 gaia::redactUrlCredentials(s.cfg.baseUrl) +
                                  " and keeps its key in GAIA's credential store, which gaiacpp can't read. "
                                  "Export LEMONADE_API_KEY with that key, or pass --base-url for another server.");
     }
@@ -839,7 +846,7 @@ Settings buildSettings(const Cli& cli) {
         const bool toFireworks = (s.cfg.baseUrl + "/").rfind(fireworksHost, 0) == 0;
         if (!toFireworks && reachesModel) {
             throw std::runtime_error("The Fireworks key saved in GAIA is sent only to " + fireworksHost +
-                                     ", and this run's server is " + s.cfg.baseUrl +
+                                     ", and this run's server is " + gaia::redactUrlCredentials(s.cfg.baseUrl) +
                                      ". Set FIREWORKS_API_KEY to the key for that server, or drop the other address.");
         }
         try {
@@ -952,6 +959,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.webTools = !cli.noWeb && !cli.bareWeb;
     o.webOff = cli.noWeb;
     o.skills = !cli.noSkills;
+    o.learnedSkills = !cli.noLearnedSkills;
     o.memory = !cli.noMemory;
     if (cli.mode == Cli::Mode::Interactive || cli.mode == Cli::Mode::Stdio) {
         o.sessionId = "local-" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
@@ -969,6 +977,18 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     for (const auto& d : cli.allowDirs) {
         if (!fs::is_directory(d, ec)) usageError("--allow-dir " + d + " is not a folder");
         o.workspaceRoots.push_back(fs::absolute(d).u8string());  // argv is in the code page
+    }
+    std::optional<std::vector<std::string>> allowed;
+    try {
+        allowed = gaia::envAllowedPaths();  // a malformed scope stops the run before any tool can use it
+    } catch (const std::invalid_argument& e) {
+        usageError(e.what());
+    }
+    // Full access builds no folder scope, so it could not apply the setting. --stdio keeps the scope.
+    if (allowed && cli.fullAccess && cli.mode != Cli::Mode::Stdio) {
+        usageError("Full access (--full-access, --yolo, or \"yolo\": true in the settings file) and "
+                   "GAIA_ALLOWED_PATHS can't be used together: full access lifts the folder scope that "
+                   "GAIA_ALLOWED_PATHS narrows. Drop one of them.");
     }
     return o;
 }
@@ -1552,7 +1572,7 @@ int runModels(int argc, char** argv) {
         return 0;
     }
     const std::string& name = words[1];
-    std::cerr << "Downloading " << name << " through " << client.baseUrl() << " ...\n";
+    std::cerr << "Downloading " << name << " through " << client.displayUrl() << " ...\n";
     client.pullModel(name, checkpoint, recipe);
     std::cout << "Downloaded " << name << "\n";
     return 0;
@@ -1590,6 +1610,7 @@ int main(int argc, char** argv) {
             so.noMemory = cli.noMemory;
             so.noWeb = cli.noWeb;
             so.noSkills = cli.noSkills;
+            so.noLearnedSkills = cli.noLearnedSkills;
             so.noDocuments = cli.noDocuments;
             so.noVision = cli.noVision;
             so.ctxSize = cli.ctxSize > 0 ? cli.ctxSize : contextSizeFromEnv();

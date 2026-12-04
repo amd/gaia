@@ -389,6 +389,21 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
     }
 }
 
+TEST(ReadOnlyShellCommandTest, FindAsksWhenBashWouldExpandAGlob) {
+    // A file named -delete or -exec in the folder becomes a find action once
+    // bash expands the glob, so an unquoted glob in a find line always asks.
+    for (const char* no : {"find *", "find * -name x", "find . *", "find ./* -type f", "find . -name *.md",
+                           "find ?elete", "find [-]delete", "find . -name x | find *", "ls | find *",
+                           "find \"a\"* -name x", "find 'a'?", "find . -name '*.md' *"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, true)) << no;
+    }
+    // Quoted globs reach find as patterns; other readers have no action flag a name could turn on.
+    for (const char* ok : {"find . -name '*.md'", "find . -name \"*.py\" -type f", "find . -path '[a]?'",
+                           "ls *.md", "cat *.txt", "grep -n foo *.py", "wc -l src/*"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok, true)) << ok;
+    }
+}
+
 TEST(ReadOnlyShellCommandTest, CmdExeTrustsOnlyBuiltins) {
     // cmd.exe runs find.bat from the current folder before the real find.
     for (const char* ok : {"dir", "DIR", "dir /s /b C:\\x", "dir /s /b C:\\Users\\x\\*.md", "type notes.txt",
@@ -1169,6 +1184,47 @@ TEST(ReadOnlyShellCommandTest, CmdExeEndsAnArgumentAtACommaToo) {
     EXPECT_FALSE(isReadOnlyShellCommand("dir ..,", false));
     EXPECT_FALSE(isReadOnlyShellCommand("dir ..;sub", false));
     EXPECT_TRUE(isReadOnlyShellCommand("dir sub", false));
+}
+
+// cmd.exe finds \x on the current drive's root and D:x in drive D's own current folder, so
+// neither is a plain read of the working folder; the folder check decides where they lead.
+TEST(ReadOnlyShellCommandTest, CmdExeDriveRootAndDriveRelativePathsAreNotPlainReads) {
+    for (const char* no : {"dir \\", "dir /b \\", "cd \\", "type \\Users\\x\\notes.txt", "type \"\\Users\\x\\notes.txt\"",
+                           "type /Users/x/notes.txt", "type \"/Users/x/notes.txt\"", "dir D:", "type D:notes.txt",
+                           "type d:notes.txt", "type D:sub\\notes.txt", "dir C:..", "type notes.txt,\\x\\notes.txt",
+                           "type notes.txt;D:notes.txt", "dir sub=\\x", "type %HOMEDRIVE%%HOMEPATH%\\notes.txt",
+                           "type \\\\?\\C:\\x\\notes.txt", "type \\\\server\\share\\notes.txt"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, false)) << no;
+    }
+    for (const char* ok : {"type file.txt", "dir sub", "type sub\\a.txt", "dir /s /b", "dir /a:d sub",
+                           "type C:\\x\\notes.txt", "echo a \\ b", "echo D:x"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok, false)) << ok;
+    }
+    // bash has no drive letters: its checks are unchanged.
+    EXPECT_TRUE(isReadOnlyShellCommand("ls /usr/share", true));
+}
+
+// cmd.exe's cd and chdir take the rest of their command as one folder, and D:"\x" is the word D:\x.
+TEST(ReadOnlyShellCommandTest, CmdExeWordsFollowCmdQuotingAndCd) {
+    using Words = std::vector<std::string>;
+    std::vector<std::vector<std::string>> s;
+    ASSERT_TRUE(splitShellCommand("cd /d C:\\Some Folder && type x.txt", false, s));
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0], (Words{"cd", "/d", "C:\\Some Folder"}));
+    EXPECT_EQ(s[1], (Words{"type", "x.txt"}));
+    ASSERT_TRUE(splitShellCommand("CHDIR sub dir ", false, s));
+    EXPECT_EQ(s[0], (Words{"CHDIR", "sub dir"}));
+    ASSERT_TRUE(splitShellCommand("cd \"sub dir\" && type a.txt", false, s));
+    EXPECT_EQ(s[0], (Words{"cd", "sub dir"}));
+    ASSERT_TRUE(splitShellCommand("type D:\"\\dir\\x.txt\" \"C:\\Some Folder\\y.txt\"", false, s));
+    EXPECT_EQ(s[0], (Words{"type", "D:\\dir\\x.txt", "C:\\Some Folder\\y.txt"}));
+    // Other programs and bash still split at every space.
+    ASSERT_TRUE(splitShellCommand("dir sub dir", false, s));
+    EXPECT_EQ(s[0], (Words{"dir", "sub", "dir"}));
+    ASSERT_TRUE(splitShellCommand("cd a b", true, s));
+    EXPECT_EQ(s[0], (Words{"cd", "a", "b"}));
+    EXPECT_TRUE(isReadOnlyShellCommand("cd sub dir && type a.txt", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("cd sub dir\\..\\.. && type a.txt", false));
 }
 
 // ---- --no-web: comments ----------------------------------------------------------------------

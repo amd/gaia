@@ -1631,3 +1631,37 @@ def test_install_command_names_init_only_for_the_flagship(agent_id, expected):
     from gaia.daemon.sidecars.fetch import install_command
 
     assert install_command(agent_id) == expected
+
+
+@pytest.mark.parametrize("marker", ["1", "true", "0", " "])
+def test_cli_hub_install_refuses_an_agent_started_process(monkeypatch, capsys, marker):
+    """The daemon installs unmarked, so the caller's agent marker is checked first."""
+    import argparse
+
+    from gaia.skills.human_only import AGENT_CHILD_ENV
+
+    cli_mod, calls = _canned_cli(
+        monkeypatch, [_CannedResp(202, {"agent_id": "notes", "status": "queued"})]
+    )
+    monkeypatch.setenv(AGENT_CHILD_ENV, marker)
+    with pytest.raises(SystemExit) as exc:
+        cli_mod._handle_hub_install(
+            argparse.Namespace(agent_id="notes", version=None, trusted=True)
+        )
+    assert exc.value.code == 1
+    assert calls == []  # never reached the daemon
+    assert "own terminal" in capsys.readouterr().err
+
+
+def test_cli_hub_install_refuses_inside_an_in_process_agent_tool(monkeypatch, capsys):
+    import argparse
+
+    from gaia.skills.human_only import AGENT_CHILD_ENV, agent_tool_running
+
+    cli_mod, calls = _canned_cli(
+        monkeypatch, [_CannedResp(202, {"agent_id": "notes", "status": "queued"})]
+    )
+    monkeypatch.delenv(AGENT_CHILD_ENV, raising=False)
+    with agent_tool_running(), pytest.raises(SystemExit):
+        cli_mod._handle_hub_install(argparse.Namespace(agent_id="notes", version=None))
+    assert calls == []

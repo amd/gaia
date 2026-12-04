@@ -39,7 +39,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Split "https://host:port/path?q" into origin and path.
+// Split "https://host:port/path?q" into origin and path. A user:password@ part is refused:
+// the address check would see a different host than the request goes to.
 bool splitUrl(const std::string& url, std::string& origin, std::string& path) {
     const std::string l = detail::lowerAscii(url);
     if (l.rfind("http://", 0) != 0 && l.rfind("https://", 0) != 0) return false;
@@ -50,7 +51,7 @@ bool splitUrl(const std::string& url, std::string& origin, std::string& path) {
     const size_t hash = path.find('#');
     if (hash != std::string::npos) path.erase(hash);
     if (path.empty() || path[0] != '/') path = "/" + path;
-    return origin.size() > schemeEnd;
+    return origin.size() > schemeEnd && origin.find('@', schemeEnd) == std::string::npos;
 }
 
 constexpr int kMaxRedirects = 5;
@@ -436,8 +437,9 @@ json fetchFollowingRedirects(std::string& url, size_t cap, const std::string& ac
         std::string origin, path, host;
         if (!splitUrl(url, origin, path)) {
             return {{"status", "error"},
-                    {"error", "Not an http(s) URL: '" + url + "'. Give a full URL such as "
-                              "https://example.com/page."}};
+                    {"error", "Not an http(s) URL GAIA can open: '" + url +
+                                  "'. Give a full URL without a user:password@ part, such as "
+                                  "https://example.com/page."}};
         }
         if (hop > kMaxRedirects) {
             return {{"status", "error"}, {"url", url},

@@ -42,6 +42,8 @@ public:
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
+        // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
+        bool learnedSkills = true;
         // Folders the tools may touch; empty = the working directory. Ignored
         // with fullAccess, which lets the tools reach anywhere the user can.
         std::vector<std::string> workspaceRoots;
@@ -186,6 +188,17 @@ public:
     json helperStats() const;
 
     DocumentIndex* documents() { return docs_.get(); }
+
+    /// The scopes learned skill changes are read from in memory: the Python
+    /// flagship's own, so a correction it saved applies here too.
+    static const std::vector<std::string>& learnedSkillScopes();
+
+    /// Whether learned skill changes apply right now: off with --no-learned-skills or
+    /// GAIA_NO_LEARNED_SKILLS, with no memory, and in a chat whose memory is off or private.
+    bool learnedSkillsApply() const;
+
+    /// `authored` with this agent's learned changes composed in. Never throws.
+    ResolvedSkill learnedSkillBody(const Skill& authored) const;
 
     /// What the user is told when document search or image reading is needed while switched off.
     static const char* documentsOffNotice();
@@ -417,6 +430,8 @@ private:
                              std::function<bool(const json&)> readOnly = {});
     std::atomic<bool> unansweredQuestion_{false};
     ToolInfo requestUserInputTool();
+    mutable std::mutex learnedNotesMu_;
+    mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged
     bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;
     std::unique_ptr<LemonadeClient> hintClient_;
@@ -431,16 +446,12 @@ private:
     // Learning from a skill run: the Python agent's lesson tool and the user's learned changes.
     bool startSkillLearning();
     bool skillLearningReady() const;
-    std::string learnedBody(const Skill& skill);
     json skillsInUseForLearning() const;
     bool learningFailed_ = false;
     bool browserFailed_ = false;
     std::vector<std::string> disallowedTools_;
     std::string surface_;
     void dropDisallowedArrivals();
-    std::set<std::string> learnedBodyWarned_;  // skills whose overlay failure was reported
-    std::mutex learnedMu_;
-    std::map<std::string, std::pair<std::size_t, std::string>> learnedBodies_;  // skill -> (authored hash, body)
     // Whether anything but the user has spoken this turn: a tool ran, or a caller pushed text.
     std::atomic<bool> turnSawOutsideContent_{true};
     std::atomic<bool> pendingOutsideContent_{false};

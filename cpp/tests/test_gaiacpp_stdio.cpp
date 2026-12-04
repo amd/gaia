@@ -3153,6 +3153,39 @@ TEST_F(GaiacppStdio, SkillsCommandListsWithoutAModelCall) {
     EXPECT_EQ(mock_.requestCount(), 0);
 }
 
+TEST_F(GaiacppStdioBinary, TheStatusEventShowsTheModelServerWithoutItsSignInPart) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("signed in"));
+    const std::string port = std::to_string(mock.port());
+    const ProcessResult r = run("http://user:pw-example@127.0.0.1:" + port, kQuietFlags, {"hello"});
+    ASSERT_FALSE(r.timedOut) << "run timed out";
+    ASSERT_EQ(r.exitCode, 0) << "run failed";
+
+    const auto events = parseEvents(splitLines(r.stdout_output));
+    ASSERT_FALSE(events.empty());
+    EXPECT_EQ(events[0]["type"], "status");
+    EXPECT_EQ(events[0]["lemonade_reachable"], true);
+    EXPECT_EQ(events[0]["lemonade_base_url"], "http://***@127.0.0.1:" + port + "/api/v1");
+    ASSERT_FALSE(mock.receivedAuthorization().empty());
+    EXPECT_EQ(mock.receivedAuthorization()[0], "Basic dXNlcjpwdy1leGFtcGxl");
+    // The status probe signs in with the real address, not the one it shows.
+    ASSERT_FALSE(mock.receivedHealthAuthorization().empty());
+    for (const auto& auth : mock.receivedHealthAuthorization()) EXPECT_EQ(auth, "Basic dXNlcjpwdy1leGFtcGxl");
+    EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
+    EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
+}
+
+TEST_F(GaiacppStdioBinary, AnUnreachableModelServerIsNamedWithoutItsSignInPart) {
+    const ProcessResult r = run("http://user:pw-example@127.0.0.1:1", kQuietFlags, {"/model", "hello"});
+    ASSERT_FALSE(r.timedOut) << "run timed out";
+    const auto events = parseEvents(splitLines(r.stdout_output));
+    ASSERT_FALSE(events.empty());
+    EXPECT_EQ(events[0]["lemonade_reachable"], false);
+    EXPECT_NE(r.stdout_output.find("127.0.0.1:1"), std::string::npos) << "names where it looked";
+    EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
+    EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
+}
+
 namespace {
 
 enum class YoloShell { Posix, Cmd, GitBash };
@@ -3213,7 +3246,27 @@ protected:
             env["USERPROFILE"] = home.string();
 #endif
             std::ofstream(work / "mk.cmd") << "@echo x> ..\\outside\\w2.txt\r\n";
+            fs::create_directories(work / "sub");
+            std::ofstream(work / "sub" / "a.txt") << "sub text\n";
+            // cmd.exe reads \x from the current drive's root and D:x from drive D's current folder.
+            const std::string drive = work.root_name().string();
+            const std::string outNoDrive = outside.string().substr(drive.size());
+            std::string outForward = outNoDrive;
+            std::replace(outForward.begin(), outForward.end(), '\\', '/');
+            const char otherDrive = std::toupper(static_cast<unsigned char>(drive[0])) == 'C' ? 'D' : 'C';
+            env["GAIA_YOLO_OUTSIDE"] = outside.string();
             cases = {{"type inside.txt", true},
+                     {"dir sub", true},
+                     {"type sub\\a.txt", true},
+                     {"type " + outNoDrive + "\\note.txt"},
+                     {"type \"" + outNoDrive + "\\note.txt\""},
+                     {"type " + outForward + "/note.txt"},
+                     {"type inside.txt," + outNoDrive + "\\note.txt"},
+                     {"dir \\"},
+                     {"type " + drive + "..\\outside\\note.txt"},
+                     {"dir " + drive + ".."},
+                     {std::string("type ") + otherDrive + ":note.txt"},
+                     {"type %GAIA_YOLO_OUTSIDE%\\note.txt"},
                      {"type ..\\outside\\note.txt"},
                      {"type ../outside/note.txt"},
                      {"type " + outside.string() + "\\note.txt"},
@@ -3223,6 +3276,20 @@ protected:
                      {"cmd /c type ..\\outside\\note.txt"},
                      {"mk.cmd"}};
             if (linked) cases.push_back({"type link_out\\note.txt"});
+            // cmd.exe reads a quoted path as one word, spaces and all, D:"\x" as D:\x, and all of cd's
+            // argument as its folder. "work dir" sits beside "work", so a path cut at its space looks inside.
+            const fs::path beside = base / "work dir";
+            fs::create_directories(beside);
+            std::ofstream(beside / "note.txt") << "hello\n";
+            fs::create_directories(work / "sub dir");
+            std::ofstream(work / "sub dir" / "a.txt") << "sub text\n";
+            const std::string besideNoDrive = beside.string().substr(drive.size());
+            cases.push_back({"type \"sub dir\\a.txt\"", true});
+            cases.push_back({"type \"" + beside.string() + "\\note.txt\""});
+            cases.push_back({"cd /d " + beside.string() + " && type note.txt"});
+            cases.push_back({"type " + drive + "\"" + besideNoDrive + "\\note.txt\""});
+            // Last: it leaves the shell in "sub dir".
+            cases.push_back({"cd \"sub dir\" && type a.txt", true});
         } else {
             std::string abs = outside.generic_string();
 #ifdef _WIN32

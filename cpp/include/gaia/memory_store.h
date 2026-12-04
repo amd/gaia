@@ -21,6 +21,7 @@
 
 #include "gaia/database.h"
 #include "gaia/export.h"
+#include "gaia/skill_overlay.h"
 #include "gaia/tool_registry.h"
 
 namespace gaia {
@@ -97,6 +98,12 @@ public:
     std::vector<ConversationTurn> searchConversations(const std::string& query, int days, int limit,
                                                       const std::string& timeFrom = "",
                                                       const std::string& timeTo = "");
+
+    // ---- learned skill changes: the skill_deltas table, shared with the Python agent ----
+
+    /// Rows oldest first, the order they resolve in. Empty filters match everything.
+    std::vector<SkillDelta> searchDeltas(const std::string& baseName, const std::vector<std::string>& scopes,
+                                         const std::string& status = "", bool includeSuperseded = false);
 
     /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none).
     std::string promptBlock(int limit = 10);

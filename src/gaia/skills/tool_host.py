@@ -172,20 +172,6 @@ def _take_learning_state(agent: Any, params: Dict[str, Any]) -> None:
     agent._provenance = said if said in _PROVENANCES else "unknown"
 
 
-def _effective_body(agent: Any, params: Dict[str, Any]) -> Dict[str, Any]:
-    """A skill's body with this user's learned changes applied, and which applied."""
-    from types import SimpleNamespace
-
-    from gaia.agents.base.agent import effective_skill_body
-
-    name, body = params["name"], params["body"]
-    # Read fresh: a change undone from the command line since the last load counts.
-    agent._effective_skill_cache.clear()
-    agent.overlaid_skills.pop(name, None)
-    resolved = effective_skill_body(agent, SimpleNamespace(name=name, body=body))
-    return {"body": resolved, "applied": agent.overlaid_skills.get(name, [])}
-
-
 def needs_confirmation(agent: Any, name: str, arguments: Dict[str, Any]) -> bool:
     """Whether the user must approve this call first, by the tool set's own hooks.
 
@@ -600,23 +586,9 @@ def handle(host: Any, message: Dict[str, Any]) -> Optional[dict]:
         # The caller began a new turn: what a tool keeps per turn starts over.
         host.agent._turn_seq += 1
         return _reply(request_id, {})
-    if method in ("gaia/learning", "gaia/effective_body") and isinstance(
-        getattr(host, "agent", None), _LearningAgent
-    ):
-        if method == "gaia/learning":
-            _take_learning_state(host.agent, params)
-            return _reply(request_id, {})
-        if not isinstance(params.get("name"), str) or not isinstance(
-            params.get("body"), str
-        ):
-            return _reply(
-                request_id,
-                error={
-                    "code": -32602,
-                    "message": "gaia/effective_body needs a skill name and its body.",
-                },
-            )
-        return _reply(request_id, _effective_body(host.agent, params))
+    if method == "gaia/learning" and isinstance(getattr(host, "agent", None), _LearningAgent):
+        _take_learning_state(host.agent, params)
+        return _reply(request_id, {})
     if method == "gaia/needs_confirmation":
         name, arguments = params.get("name"), params.get("arguments")
         if arguments is None:

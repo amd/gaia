@@ -502,8 +502,6 @@ def test_a_lesson_is_kept_only_when_the_caller_says_the_user_alone_has_spoken(
         refused = _lesson(host)
         assert refused["status"] == "error", unsafe
         assert "user" in refused["message"], refused
-    unchanged = _ask(host, "gaia/effective_body", {"name": "briefs", "body": _BRIEF})
-    assert unchanged["result"] == {"body": _BRIEF, "applied": []}
 
     _ask(host, "gaia/learning", {"loaded": loaded, "provenance": "user_instruction"})
     kept = _lesson(host)
@@ -511,14 +509,6 @@ def test_a_lesson_is_kept_only_when_the_caller_says_the_user_alone_has_spoken(
     assert (
         kept["undo_command"] == f"gaia skill deltas briefs --revert {kept['delta_id']}"
     )
-
-    now = _ask(host, "gaia/effective_body", {"name": "briefs", "body": _BRIEF})
-    assert "Open with one sentence." in now["result"]["body"]
-    assert "three bullets" not in now["result"]["body"]
-    assert now["result"]["applied"] == [kept["delta_id"]]
-    # Another skill's body is not touched by this one's lesson.
-    other = _ask(host, "gaia/effective_body", {"name": "other", "body": _BRIEF})
-    assert other["result"] == {"body": _BRIEF, "applied": []}
 
 
 def test_a_lesson_taught_through_the_host_is_the_python_flagships_own(
@@ -579,7 +569,7 @@ def test_a_chat_that_went_private_after_the_host_started_keeps_nothing(
     assert _lesson(host)["status"] == "success"
 
 
-def test_a_private_chat_neither_keeps_nor_applies_a_lesson(tmp_path, monkeypatch):
+def test_a_private_chat_keeps_no_lesson(tmp_path, monkeypatch):
     taught = _learning_host(tmp_path, monkeypatch)
     state = {
         "loaded": [{"name": "briefs", "body": _BRIEF}],
@@ -591,15 +581,13 @@ def test_a_private_chat_neither_keeps_nor_applies_a_lesson(tmp_path, monkeypatch
     private = _learning_host(tmp_path, monkeypatch, private=True)
     _ask(private, "gaia/learning", state)
     assert _lesson(private)["status"] == "error"
-    seen = _ask(private, "gaia/effective_body", {"name": "briefs", "body": _BRIEF})
-    assert seen["result"] == {"body": _BRIEF, "applied": []}
 
 
 def test_the_learning_requests_are_the_learning_hosts_alone(tmp_path):
     from gaia.skills.tool_host import ToolSetHost
 
     audio = ToolSetHost("audio", [str(tmp_path)])
-    reply = _ask(audio, "gaia/effective_body", {"name": "briefs", "body": _BRIEF})
+    reply = _ask(audio, "gaia/learning", {"provenance": "user_instruction"})
     assert reply["error"]["code"] == -32601
 
 

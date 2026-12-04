@@ -26,6 +26,7 @@
 
 #include "gaia/export.h"
 #include "gaia/skill.h"
+#include "gaia/skill_overlay.h"
 #include "gaia/skill_sets.h"
 #include "gaia/tool_registry.h"
 
@@ -65,6 +66,16 @@ public:
     /// Full instructions for `name`, parsed from disk. Throws SkillError when
     /// no such skill exists or it no longer parses.
     Skill loadFull(const std::string& name) const;
+
+    /// Learned changes for a skill, composed over its authored body. Must not
+    /// throw; a resolver that does leaves the authored text in place.
+    using BodyResolver = std::function<ResolvedSkill(const Skill& authored)>;
+    void setBodyResolver(BodyResolver resolver) { resolver_ = std::move(resolver); }
+
+    /// loadFull with the learned changes applied: what the model is given. A
+    /// skill held in the prompt is resolved again each time the prompt is built.
+    /// `applied` receives how many changes took effect.
+    Skill loadEffective(const std::string& name, size_t* applied = nullptr) const;
 
     /// list_skills and load_skill.
     void registerTools(ToolRegistry& registry);
@@ -106,10 +117,6 @@ public:
     /// The skills whose instructions the model has, as it was given them: loaded for the chat,
     /// or handed over by load_skill. A copy changed on disk since is not what is returned.
     std::map<std::string, Skill> skillsInUse() const;
-
-    /// The body a skill runs with, when the host keeps the user's corrections to it: given the
-    /// skill as authored, the hook returns the body with those applied. Unset, the authored body runs.
-    void setBodyOverlay(std::function<std::string(const Skill&)> overlay) { bodyOverlay_ = std::move(overlay); }
 
     /// Skills this host never offers, whatever is installed (one that only works beside the
     /// GAIA desktop window, in a host that has none). Applies from the next refresh().
@@ -181,6 +188,8 @@ private:
     std::map<std::string, Skill> skills_;
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
+    BodyResolver resolver_;
+    std::string learnedBody(const Skill& authored, size_t* applied) const;
 
     std::map<std::string, std::string> toolAliases_;
     std::function<bool(const std::string&)> hasTool_;
@@ -189,8 +198,6 @@ private:
     std::function<std::string(const std::string&)> servedTool_;
     std::map<std::string, std::string> withheldTools_;
     std::set<std::string> excluded_;
-    std::function<std::string(const Skill&)> bodyOverlay_;
-    std::string bodyToRun(const Skill& skill) const { return bodyOverlay_ ? bodyOverlay_(skill) : skill.body; }
     std::string ownName(const std::string& required) const;
 
     mutable std::mutex loadedMutex_;

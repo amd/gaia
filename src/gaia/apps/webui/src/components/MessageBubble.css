@@ -695,6 +695,14 @@
 }
 .code-copy:hover { background: var(--bg-code-raised); color: var(--text-code); }
 
+/* "Run in terminal" sits beside Copy on a command, in the desktop app. */
+.code-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.code-copy.code-run { color: var(--code-accent); }
+
 /* Copy feedback */
 .code-copy.copied {
     color: var(--code-success);

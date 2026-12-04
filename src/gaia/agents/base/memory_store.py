@@ -333,6 +333,12 @@ _MEMORY_SYMBOL_RE = re.compile(
     r"(?<![a-z0-9_])[+-][0-9]+|[a-z][a-z0-9]*[+#]+(?![a-z0-9_])",
     re.IGNORECASE,
 )
+#: Whether ``_MEMORY_SYMBOL_RE.search`` would match, anchored on the last letter
+#: before the suffix so no start position rescans a long alphanumeric run.
+_HAS_MEMORY_SYMBOL_RE = re.compile(
+    r"(?<![a-z0-9_])[+-][0-9]|[a-z][0-9]*[+#](?:[+#]|(?![a-z0-9_]))",
+    re.IGNORECASE,
+)
 
 
 def _memory_tokens(text: str) -> list[str]:
@@ -474,7 +480,7 @@ def _word_overlap(text1: str, text2: str) -> float:
     A subset of a longer text still counts as a match — appropriate for dedup.
     Filler words don't count, so "I am ..." and "User is ..." overlap fully.
     """
-    if _MEMORY_SYMBOL_RE.search(text1) or _MEMORY_SYMBOL_RE.search(text2):
+    if _HAS_MEMORY_SYMBOL_RE.search(text1) or _HAS_MEMORY_SYMBOL_RE.search(text2):
         words1 = set(_memory_tokens(text1))
         words2 = set(_memory_tokens(text2))
     else:
@@ -4618,6 +4624,126 @@ class MemoryStore:
                 self._conn.rollback()
                 raise
 
+    @staticmethod
+    def _learned_delta_filter(
+        agent: str | None, skill: str | None
+    ) -> tuple[str, List[Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if agent:
+            clauses.append("scope = ?")
+            params.append(agent)
+        if skill:
+            clauses.append("base_name = ?")
+            params.append(skill)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, params
+
+    def _scrub_deleted_pages_locked(self, previous_secure_delete: int) -> None:
+        """Vacuum and truncate the WAL so deleted rows cannot be read from disk."""
+        try:
+            self._conn.execute("VACUUM")
+            busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        except sqlite3.OperationalError as e:
+            raise MemoryScrubError(
+                f"Memory at {self._db_path} was erased, but the deleted text "
+                f"could not be scrubbed from the file ({e}). Close other GAIA "
+                "windows and erase again."
+            ) from e
+        finally:
+            self._conn.execute(f"PRAGMA secure_delete={previous_secure_delete}")
+        if busy:
+            raise MemoryScrubError(
+                f"Memory at {self._db_path} was erased, but another connection "
+                "kept its write-ahead log from being cleared, so deleted text "
+                "may remain there. Close other GAIA windows and erase again."
+            )
+
+    def count_learned(
+        self,
+        *,
+        agent: str | None = None,
+        skill: str | None = None,
+    ) -> Dict[str, int]:
+        """Count learned ``skill_deltas`` and ``procedures`` matching the filters."""
+        delta_where, delta_params = self._learned_delta_filter(agent, skill)
+        with self._locked():
+            delta_count = self._conn.execute(
+                f"SELECT COUNT(*) FROM skill_deltas {delta_where}",
+                delta_params,
+            ).fetchone()[0]
+            proc_count = 0
+            if not agent:
+                if skill:
+                    proc_count = self._conn.execute(
+                        "SELECT COUNT(*) FROM procedures WHERE name = ?",
+                        (skill,),
+                    ).fetchone()[0]
+                else:
+                    proc_count = self._conn.execute(
+                        "SELECT COUNT(*) FROM procedures"
+                    ).fetchone()[0]
+            return {
+                "skill_deltas": int(delta_count or 0),
+                "procedures": int(proc_count or 0),
+            }
+
+    def forget_learned(
+        self,
+        *,
+        agent: str | None = None,
+        skill: str | None = None,
+    ) -> Dict[str, int]:
+        """Hard-delete learned rows and their embeddings for user-initiated erasure.
+
+        Unlike ``archive_delta`` or ``supersede_delta`` (learning retirement,
+        which archives rows for lineage and keeps content on disk), this
+        permanently deletes matching ``skill_deltas`` rows (and ``procedures``
+        rows when *agent* is omitted) along with their stored embedding blobs,
+        then vacuums and truncates the WAL so deleted text cannot be read back.
+        """
+        delta_where, delta_params = self._learned_delta_filter(agent, skill)
+
+        with self._locked():
+            secure_delete = self._conn.execute("PRAGMA secure_delete").fetchone()[0]
+            self._conn.execute("PRAGMA secure_delete=ON")
+            try:
+                if delta_where:
+                    self._conn.execute(
+                        "UPDATE skill_deltas SET superseded_by = NULL "
+                        f"WHERE superseded_by IN (SELECT id FROM skill_deltas {delta_where})",
+                        delta_params,
+                    )
+                deleted_deltas = self._conn.execute(
+                    f"DELETE FROM skill_deltas {delta_where}",
+                    delta_params,
+                ).rowcount
+
+                deleted_procs = 0
+                if not agent:
+                    if skill:
+                        # Leave predecessors' superseded_by dangling: they are matched
+                        # by meaning, can carry another name, and must stay retired.
+                        deleted_procs = self._conn.execute(
+                            "DELETE FROM procedures WHERE name = ?",
+                            (skill,),
+                        ).rowcount
+                    else:
+                        deleted_procs = self._conn.execute(
+                            "DELETE FROM procedures"
+                        ).rowcount
+
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                self._conn.execute(f"PRAGMA secure_delete={secure_delete}")
+                raise
+            self._scrub_deleted_pages_locked(secure_delete)
+            return {
+                "skill_deltas": int(deleted_deltas or 0),
+                "procedures": int(deleted_procs or 0),
+            }
+
     def touch_deltas(self, delta_ids: List[str], when: str | None = None) -> int:
         """Stamp ``last_used_at`` on deltas that applied this session."""
         if not delta_ids:
@@ -5209,25 +5335,7 @@ class MemoryStore:
                 self._conn.rollback()
                 self._conn.execute(f"PRAGMA secure_delete={secure_delete}")
                 raise
-            try:
-                self._conn.execute("VACUUM")
-                busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[
-                    0
-                ]
-            except sqlite3.OperationalError as e:
-                raise MemoryScrubError(
-                    f"Memory at {self._db_path} was erased, but the deleted text "
-                    f"could not be scrubbed from the file ({e}). Close other GAIA "
-                    "windows and erase again."
-                ) from e
-            finally:
-                self._conn.execute(f"PRAGMA secure_delete={secure_delete}")
-            if busy:
-                raise MemoryScrubError(
-                    f"Memory at {self._db_path} was erased, but another connection "
-                    "kept its write-ahead log from being cleared, so deleted text "
-                    "may remain there. Close other GAIA windows and erase again."
-                )
+            self._scrub_deleted_pages_locked(secure_delete)
         logger.info(
             "[MemoryStore] cleared all: knowledge=%d tool_history=%d conversations=%d",
             knowledge_deleted,
