@@ -278,10 +278,10 @@ describe('a new chat', () => {
 
     it('offers the Internet switch before the first message, and keeps that turn offline', async () => {
         render(<App />);
-        const chip = await screen.findByRole('switch', { name: 'Internet for this chat' });
-        expect(chip).toBeChecked();
+        const chip = await screen.findByRole('button', { name: 'Internet for this chat' });
+        expect(chip).toHaveAttribute('aria-pressed', 'true');
         await userEvent.click(chip);
-        expect(chip).not.toBeChecked();
+        expect(chip).toHaveAttribute('aria-pressed', 'false');
         expect(chip).toHaveTextContent('Internet: Off');
         await sendFirstMessage('compare these datasheets');
 

@@ -130,9 +130,14 @@
     .composer-chip-research:not(.is-on) { display: none; }
 }
 
-/* The Internet chip's label goes next; its globe or no-signal icon and aria-label still carry the state. */
+/* The Internet chip's label goes next; its globe or no-signal icon and aria-label still carry the state.
+   Narrower still, like Research, it shows only while it is on: here, while the internet is off. */
 @container composer-row (max-width: 680px) {
     .composer-chip-internet .composer-chip-label { display: none; }
+}
+
+@container composer-row (max-width: 600px) {
+    .composer-chip-internet:not(.is-on) { display: none; }
 }
 
 /* The run mode is one short word, so it is the last chip to be cut: only a
