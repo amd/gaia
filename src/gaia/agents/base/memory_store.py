@@ -333,10 +333,10 @@ _MEMORY_SYMBOL_RE = re.compile(
     r"(?<![a-z0-9_])[+-][0-9]+|[a-z][a-z0-9]*[+#]+(?![a-z0-9_])",
     re.IGNORECASE,
 )
-#: ``_MEMORY_SYMBOL_RE.search`` tried only at the start of an alphanumeric run,
-#: so a long run is scanned once instead of once per letter.
+#: Whether ``_MEMORY_SYMBOL_RE.search`` would match, anchored on the last letter
+#: before the suffix so no start position rescans a long alphanumeric run.
 _HAS_MEMORY_SYMBOL_RE = re.compile(
-    r"(?<![a-z0-9_])[+-][0-9]+|(?<![a-z0-9])[0-9]*[a-z][a-z0-9]*[+#]+(?![a-z0-9_])",
+    r"(?<![a-z0-9_])[+-][0-9]|[a-z][0-9]*[+#](?:[+#]|(?![a-z0-9_]))",
     re.IGNORECASE,
 )
 

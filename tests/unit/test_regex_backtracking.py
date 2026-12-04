@@ -42,12 +42,20 @@ def _load_periods():
 
 periods = _load_periods()
 
-OLD_TRAILING_MARKER = re.compile(
-    r"(?:\s*\((?:[a-z]|\d{1,2}|[pre]|est|prelim|rev)\)|\s*\[[a-z0-9]{1,3}\]|"
-    r"\s*[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰]+)+$",
+# One trailing marker, stripped repeatedly: the reference behaviour of the
+# old nested pattern, without its exponential backtracking.
+ONE_TRAILING_MARKER = re.compile(
+    r"(?:\s*\((?:[a-z]|\d{1,2}|est|prelim|rev)\)|\s*\[[a-z0-9]{1,3}\]|"
+    r"\s*[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰])$",
     re.IGNORECASE,
 )
 OLD_MARKDOWN_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+
+
+def _strip_markers_one_by_one(text):
+    while match := ONE_TRAILING_MARKER.search(text):
+        text = text[: match.start()]
+    return text
 
 
 def _elapsed(fn, *args):
@@ -93,8 +101,8 @@ def test_trailing_marker_matches_what_it_matched_before():
     ]
     for _ in range(3000):
         text = "2026" + "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 8)))
-        assert periods._TRAILING_MARKER.sub("", text) == OLD_TRAILING_MARKER.sub(
-            "", text
+        assert periods._TRAILING_MARKER.sub("", text) == _strip_markers_one_by_one(
+            text
         ), text
 
 
@@ -126,8 +134,8 @@ def test_memory_symbol_check_agrees_with_the_tokenizer_pattern():
 
 @pytest.mark.parametrize(
     "text",
-    ["[" * 30000, "[](" * 10000, "![" * 15000 + "]"],
-    ids=["open-brackets", "empty-links", "images"],
+    ["[" * 100000, "[](" * 33333, "[a](" * 25000, "![" * 50000 + "]"],
+    ids=["open-brackets", "empty-links", "unclosed-links", "images"],
 )
 def test_markdown_link_strip_is_linear(text):
     assert _elapsed(_chat_helpers._MARKDOWN_LINK_RE.sub, r"\1", text) < BUDGET_S

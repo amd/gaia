@@ -721,7 +721,7 @@ _TITLE_INSTRUCTION_WORDS = frozenset(
 )
 _QUESTION_TITLE_MAX_CHARS = 60
 #: A link or image the user typed: ``[text](target)`` / ``![alt](target)``.
-_MARKDOWN_LINK_RE = _re.compile(r"!?\[([^\[\]]*)\]\([^)]*\)")
+_MARKDOWN_LINK_RE = _re.compile(r"!?\[([^\[\]]*)\]\([^\[)]*\)")
 #: The Research switch sends ``/research <topic>``; the topic is the title.
 _RESEARCH_COMMAND_RE = _re.compile(
     r"\A\s*/research(?:-report)?(?=\s|\Z)", _re.IGNORECASE
