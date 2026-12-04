@@ -510,7 +510,7 @@ def test_a_gpu_that_stops_reporting_says_why_and_cpu_still_shows(
     def _no_clock():
         raise SystemError("cpu_freq unavailable")
 
-    monkeypatch.setattr(rm.psutil, "cpu_freq", _no_clock)
+    monkeypatch.setattr(rm.psutil, "cpu_freq", _no_clock, raising=False)
     caplog.set_level(logging.INFO, logger=rm.logger.name)
     dev = tmp_path / "card0" / "device"
     dev.mkdir(parents=True)
