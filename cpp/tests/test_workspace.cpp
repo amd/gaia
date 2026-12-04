@@ -880,7 +880,7 @@ TEST(AllowedPathsTest, CaseAndSeparatorsDoNotMatterOnWindows) {
     Dirs d;
     std::wstring upper = (d.work / "sub").wstring();
     for (auto& c : upper) c = static_cast<wchar_t>(towupper(c));
-    for (auto& c : upper) if (c == L'\') c = L'/';
+    for (auto& c : upper) if (c == L'\\') c = L'/';
     AllowedPathsEnv env(upper);
     Workspace ws({u8(d.work)});
     EXPECT_TRUE(ws.contains(u8(d.work / "sub" / "a.txt")));
