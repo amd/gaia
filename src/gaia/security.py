@@ -868,6 +868,37 @@ def acquire_scratch_dir(anchor: str) -> Path:
     return path
 
 
+#: The scratch folder's name inside a chat's own folder.
+FOLDER_SCRATCH_NAME = ".gaia-scratch"
+
+
+def _keep_out_of_git(path: Path) -> None:
+    """Make git ignore everything in *path*, so it never shows as untracked."""
+    ignore = path / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")
+
+
+def acquire_folder_scratch_dir(folder: str) -> Path:
+    """A scratch directory inside *folder*, counted as held like the temp one.
+
+    Throwaway files the agent writes in its chat's folder stay in scope, so
+    running or reading them later raises no "outside this chat" prompt. The
+    directory is ignored by git and removed when the last agent lets go of it
+    (:func:`release_scratch_dir`).
+
+    Raises:
+        OSError: If *folder* is missing or the directory cannot be made private.
+    """
+    path = Path(folder).resolve() / FOLDER_SCRATCH_NAME
+    _make_private_dir(path)
+    _keep_out_of_git(path)
+    with _scratch_lock:
+        key = _scratch_key(path)
+        _scratch_holders[key] = _scratch_holders.get(key, 0) + 1
+    return path
+
+
 def release_scratch_dir(path: Path) -> bool:
     """Give back one hold on *path*; True when no agent in this process holds it.
 
@@ -904,6 +935,8 @@ def ensure_scratch_dir(path: Path) -> bool:
     if path.is_dir() and not path.is_symlink():
         return False
     _make_private_dir(path)
+    if path.name == FOLDER_SCRATCH_NAME:
+        _keep_out_of_git(path)
     logger.warning("Scratch directory %s had been deleted; re-created it", path)
     return True
 
