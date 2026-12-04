@@ -3,10 +3,12 @@
 
 #include "gaia/mcp_registry.h"
 #include "gaia/keyring.h"
+#include "gaia/json_utils.h"
 
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -205,8 +207,8 @@ void MCPRegistry::ensureLoadedLocked() const {
             // Strict parse: json::parse() rejects trailing content, which
             // operator>> silently discards. A half-written config must be a
             // loud error here, exactly as it is on the Python side.
-            data = json::parse(in);
-        } catch (const json::parse_error& e) {
+            data = parseConfigJson(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
+        } catch (const std::runtime_error& e) {
             throw MCPRegistryError(
                 "MCP server config at " + path + " is not valid JSON: " + e.what() +
                 ". Fix the file, or delete it and re-add the server with "

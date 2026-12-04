@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/keyring.h"
+#include "gaia/json_utils.h"
 
 #include <filesystem>
 #include <fstream>
@@ -248,7 +249,7 @@ std::optional<nlohmann::json> vaultEntries() {
         throw std::runtime_error("GAIA's saved keys" + where + " don't open with the master key in the OS "
                                  "credential store. Save the key again in GAIA.");
     }
-    const nlohmann::json doc = nlohmann::json::parse(plain, nullptr, false);
+    const nlohmann::json doc = parseBoundedJsonOrDiscarded(plain);
     if (!doc.is_object() || doc.value("v", 0) != 1 || !doc.contains("entries") || !doc["entries"].is_object()) {
         throw std::runtime_error("GAIA's saved keys" + where + " hold an unexpected layout. Update gaiacpp.");
     }

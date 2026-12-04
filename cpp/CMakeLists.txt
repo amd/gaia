@@ -13,8 +13,10 @@ endif()
 # Must be included before project() so the toolchain is set in time.
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/vcpkg-auto-setup.cmake)
 
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/gaia_version.cmake)
+
 # C is required for the vendored SQLite amalgamation (third_party/sqlite).
-project(gaia-cpp VERSION 0.1.0 LANGUAGES C CXX)
+project(gaia-cpp VERSION ${GAIA_RELEASE_VERSION} LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -257,10 +259,14 @@ add_library(gaia_core
     src/tool_draft.cpp
     src/console.cpp
     src/clean_console.cpp
+    src/json_bounds.cpp
     src/json_utils.cpp
     src/http_client.cpp
     src/lemonade_client.cpp
     src/agent.cpp
+    src/agent_events.cpp
+    src/run_budget.cpp
+    src/secure_random.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
@@ -274,6 +280,7 @@ add_library(gaia_core
     src/vector_index.cpp
     src/repl.cpp
     src/json_event_handler.cpp
+    src/approval_text.cpp
     src/chunking.cpp
     src/skill.cpp
     src/skill_yaml.cpp
@@ -405,6 +412,47 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# gaia_testing: the mock LLM server tests use, packaged for embedders. Its
+# header hides httplib, so a consumer never includes it.
+# ---------------------------------------------------------------------------
+if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
+    option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" ON)
+else()
+    option(GAIA_BUILD_TESTING_LIB "Build and install gaia::gaia_testing (mock LLM server)" OFF)
+endif()
+if(GAIA_BUILD_TESTING_LIB)
+    add_library(gaia_testing STATIC tests/support/mock_llm_server.cpp)
+    add_library(gaia::gaia_testing ALIAS gaia_testing)
+    target_include_directories(gaia_testing PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/tests/support/include>
+        $<INSTALL_INTERFACE:include>
+    )
+    set_target_properties(gaia_testing PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    if(GAIA_JSON_FETCHED)
+        target_include_directories(gaia_testing PRIVATE $<BUILD_INTERFACE:${GAIA_JSON_INCLUDE_DIR}>)
+    else()
+        target_link_libraries(gaia_testing PRIVATE nlohmann_json::nlohmann_json)
+    endif()
+    if(httplib_FOUND)
+        target_link_libraries(gaia_testing PRIVATE httplib::httplib)
+    else()
+        target_include_directories(gaia_testing SYSTEM PRIVATE
+            $<TARGET_PROPERTY:httplib::httplib,INTERFACE_INCLUDE_DIRECTORIES>)
+    endif()
+    # httplib's classes must match gaia_core's build of them (ODR).
+    if(OpenSSL_FOUND)
+        target_compile_definitions(gaia_testing PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+        target_link_libraries(gaia_testing PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    endif()
+    if(UNIX)
+        target_link_libraries(gaia_testing PUBLIC pthread)
+    endif()
+    if(WIN32)
+        target_link_libraries(gaia_testing PRIVATE ws2_32)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # gaiacpp: the general-purpose GAIA agent (headless, serve, interactive)
 # ---------------------------------------------------------------------------
 option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" ON)
@@ -425,7 +473,20 @@ if(GAIA_BUILD_GAIA_AGENT)
     target_include_directories(gaiacpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
     # and the release checks read it back from `gaiacpp --version`.
-    set(GAIACPP_VERSION "${PROJECT_VERSION}" CACHE STRING "Version gaiacpp reports")
+    # Left alone it follows PROJECT_VERSION on every configure, so a build directory
+    # made before a version bump doesn't go on reporting the old one; a value set with
+    # -DGAIACPP_VERSION=... (or in ccmake) stays. The last clause adopts a directory an
+    # older CMakeLists configured, which cached its default under that help text.
+    get_property(_gaiacpp_version_help CACHE GAIACPP_VERSION PROPERTY HELPSTRING)
+    if(NOT DEFINED CACHE{GAIACPP_VERSION}
+       OR "$CACHE{GAIACPP_VERSION}" STREQUAL "$CACHE{GAIACPP_VERSION_DEFAULTED_TO}"
+       OR (NOT DEFINED CACHE{GAIACPP_VERSION_DEFAULTED_TO}
+           AND _gaiacpp_version_help STREQUAL "Version gaiacpp reports"))
+        set(GAIACPP_VERSION "${PROJECT_VERSION}" CACHE STRING
+            "Version gaiacpp reports; follows the project's version unless set" FORCE)
+        set(GAIACPP_VERSION_DEFAULTED_TO "${PROJECT_VERSION}" CACHE INTERNAL
+            "The default GAIACPP_VERSION was last given; a different value was set by hand")
+    endif()
     target_compile_definitions(gaiacpp PRIVATE GAIACPP_VERSION="${GAIACPP_VERSION}")
     target_link_libraries(gaiacpp PRIVATE gaia::gaia_core)
     if(httplib_FOUND)
@@ -478,6 +539,9 @@ if(GAIA_BUILD_EXAMPLES)
 
     add_executable(vlm_agent examples/vlm_agent.cpp)
     target_link_libraries(vlm_agent PRIVATE gaia::gaia_core)
+
+    add_executable(plan_review_agents examples/plan_review_agents.cpp)
+    target_link_libraries(plan_review_agents PRIVATE gaia::gaia_core)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -490,16 +554,22 @@ if(GAIA_BUILD_TESTS)
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
+        tests/test_tool_approval.cpp
         tests/test_tool_draft.cpp
         tests/test_json_utils.cpp
         tests/test_agent.cpp
         tests/test_agent_vlm.cpp
+        tests/test_agent_events.cpp
+        tests/test_utf8.cpp
         tests/test_mcp_client.cpp
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp
         tests/test_secrets.cpp
         tests/test_mcp_http.cpp
+        tests/test_mcp_liveness.cpp
         tests/test_agent_resilience.cpp
+        tests/test_run_budget.cpp
+        tests/test_secure_random.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
         tests/test_skill_overlay.cpp
@@ -507,6 +577,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_workspace.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
+        tests/test_launch_role.cpp
         tests/test_delegation.cpp
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp
@@ -543,10 +614,21 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_sets.cpp
         tests/test_database.cpp
         tests/test_api_server.cpp
+        tests/test_plan_review_example.cpp
+        tests/test_testing_lib.cpp
+        tests/test_redteam_library.cpp
+        tests/test_redteam_binary.cpp
+        tests/test_redteam2.cpp
+        tests/test_redteam3.cpp
+        tests/test_redteam4.cpp
     )
 
+    if(NOT TARGET gaia_testing)
+        message(FATAL_ERROR "GAIA_BUILD_TESTS needs GAIA_BUILD_TESTING_LIB=ON: the tests use gaia::gaia_testing.")
+    endif()
     target_link_libraries(tests_mock PRIVATE
         gaia::gaia_core
+        gaia::gaia_testing
         GTest::gtest_main
         GTest::gmock
     )
@@ -576,6 +658,13 @@ if(GAIA_BUILD_TESTS)
     target_include_directories(tests_mock PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
+    # A scriptable, misbehaving MCP stdio server the transport tests drive.
+    add_executable(mcp_hostile_server tests/support/mcp_hostile_server.cpp)
+    target_link_libraries(mcp_hostile_server PRIVATE nlohmann_json::nlohmann_json)
+    add_dependencies(tests_mock mcp_hostile_server)
+    target_compile_definitions(tests_mock PRIVATE
+        MCP_HOSTILE_SERVER_BIN="$<TARGET_FILE:mcp_hostile_server>")
 
     # A program that runs until killed, for the automation check runner's deadline.
     add_executable(check_sleeper tests/support/check_sleeper.cpp)
@@ -722,20 +811,47 @@ else()
     set(GAIA_REQUIRE_FIND_JSON TRUE)
 endif()
 
+# A system cpp-httplib is linked as a target, which a static gaia_core and
+# gaia_testing carry into their exported link interface; a fetched one is not.
+if(httplib_FOUND)
+    set(GAIA_REQUIRE_FIND_HTTPLIB TRUE)
+else()
+    set(GAIA_REQUIRE_FIND_HTTPLIB FALSE)
+endif()
+
 configure_package_config_file(
     cmake/gaia_coreConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreConfig.cmake
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gaia_core
 )
 
+# GAIA is 0.x: a minor release may break the API, a patch release must not (a
+# breaking change forces a minor). So find_package(gaia_core 0.27) accepts any 0.27.x.
 write_basic_package_version_file(
-    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreVersion.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreConfigVersion.cmake
     VERSION     ${PROJECT_VERSION}
-    COMPATIBILITY AnyNewerVersion
+    COMPATIBILITY SameMinorVersion
 )
 
 install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreConfig.cmake
-    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreVersion.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/gaia_coreConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gaia_core
 )
+
+# The mock LLM server, for embedders' own tests: find_package(gaia_core COMPONENTS testing).
+if(GAIA_BUILD_TESTING_LIB)
+    install(TARGETS gaia_testing
+        EXPORT  gaia_testingTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    )
+    install(DIRECTORY tests/support/include/gaia/testing
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gaia
+    )
+    install(EXPORT gaia_testingTargets
+        FILE      gaia_testingTargets.cmake
+        NAMESPACE gaia::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/gaia_core
+    )
+endif()

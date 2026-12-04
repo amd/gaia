@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/model_registry.h"
+#include "gaia/json_utils.h"
 
 #include <algorithm>
 #include <cctype>
@@ -129,7 +130,7 @@ std::optional<nlohmann::json> knownSampling(const std::string& modelId) {
         const bool thinks = knownThinking(modelId).value_or(row.thinksByDefault);
         const char* chosen = thinks ? row.thinking : row.nonThinking;
         if (!chosen) chosen = row.thinking ? row.thinking : row.nonThinking;
-        return nlohmann::json::parse(chosen);
+        return parseBoundedJson(chosen);
     }
     return std::nullopt;
 }

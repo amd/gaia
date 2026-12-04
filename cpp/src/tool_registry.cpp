@@ -2,10 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/tool_registry.h"
+#include "gaia/json_utils.h"
+
+#include "gaia/ignore.h"
+#include "tool_limits.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -38,7 +43,22 @@ std::string grantKeyOf(const ToolInfo& tool, const json& args) {
     return (tool.grantFamily.empty() ? tool.name : tool.grantFamily) + ":" + scope;
 }
 
+std::string mcpGrantKey(const std::string& server, const std::string& tool) {
+    // The server's length keeps the pair apart: "fs_backup"+"read" and "fs"+"backup_read" join to one name.
+    return "mcp:" + std::to_string(server.size()) + ":" + server + ":" + tool;
+}
+
+std::string wholeToolGrantKey(const ToolInfo& tool) {
+    return tool.mcpServer && tool.mcpToolName ? mcpGrantKey(*tool.mcpServer, *tool.mcpToolName) : tool.name;
+}
+
 void ToolRegistry::registerTool(ToolInfo info) {
+    if (info.name.size() > detail::kMaxToolName) {
+        throw std::runtime_error("Tool name '" + info.name.substr(0, 64) + "...' is " +
+                                 std::to_string(info.name.size()) + " characters long; a tool name is at most " +
+                                 std::to_string(detail::kMaxToolName) + ".");
+    }
+    if (isWithheld(info.name)) return;
     if (tools_.count(info.name)) {
         throw std::runtime_error("Tool already registered: " + info.name);
     }
@@ -119,7 +139,59 @@ bool ToolRegistry::hasTool(const std::string& name) const {
 }
 
 bool ToolRegistry::removeTool(const std::string& name) {
+    preApproved_.erase(name);
     return tools_.erase(name) > 0;
+}
+
+std::vector<std::string> ToolRegistry::withholdTools(const std::vector<std::string>& patterns,
+                                                     bool requireMatch) {
+    for (const auto& p : patterns) {
+        if (const std::string why = detail::toolGlobProblem(p); !why.empty()) {
+            throw std::invalid_argument("The tool glob '" + p.substr(0, 64) + (p.size() > 64 ? "..." : "") + "' " +
+                                        why + ". Name a tool, or a glob such as 'web_*'.");
+        }
+    }
+    std::vector<std::string> problems;
+    std::set<std::string> matched;
+    for (const auto& p : patterns) {
+        // Withholding the same glob twice is not a typo.
+        bool any = std::find(withheldPatterns_.begin(), withheldPatterns_.end(), p) != withheldPatterns_.end();
+        // So is naming a tool an earlier, wider glob already took out.
+        any = any || std::any_of(withheldNames_.begin(), withheldNames_.end(),
+                                 [&](const std::string& name) { return globMatch(p, name); });
+        for (const auto& [name, _] : tools_) {
+            if (!globMatch(p, name)) continue;
+            any = true;
+            matched.insert(name);
+        }
+        if (!any) problems.push_back(p);
+    }
+    if (requireMatch && !problems.empty()) {
+        std::string list, all;
+        for (const auto& u : problems) list += (list.empty() ? "" : ", ") + u;
+        for (const auto& [name, _] : tools_) all += (all.empty() ? "" : ", ") + name;
+        throw std::invalid_argument("No tool matches " + list + ". This agent's tools: " + all + ".");
+    }
+    withheldPatterns_.insert(withheldPatterns_.end(), patterns.begin(), patterns.end());
+    for (const auto& n : matched) removeTool(n);
+    withheldNames_.insert(matched.begin(), matched.end());
+    return {matched.begin(), matched.end()};
+}
+
+bool ToolRegistry::isWithheld(const std::string& name) const {
+    return std::any_of(withheldPatterns_.begin(), withheldPatterns_.end(),
+                       [&](const std::string& p) { return globMatch(p, name); });
+}
+
+bool ToolRegistry::preApprove(const std::string& name) {
+    const ToolInfo* tool = findTool(name);
+    if (!tool || !tool->allowAlways) return false;
+    if (tool->grantScope) {
+        throw std::invalid_argument("Tool '" + name + "' is approved per command or folder, so it can't be "
+                                    "pre-approved as a whole. Approve its calls as they come instead.");
+    }
+    preApproved_.insert(name);
+    return true;
 }
 
 std::string ToolRegistry::offNotice(const std::string& name) const {
@@ -137,6 +209,7 @@ size_t ToolRegistry::size() const {
 
 void ToolRegistry::clear() {
     tools_.clear();
+    preApproved_.clear();
 }
 
 bool ToolRegistry::setEnabled(const std::string& name, bool enabled) {
@@ -243,9 +316,23 @@ json ToolRegistry::buildOpenAiToolSchemas() const {
 }
 
 json ToolRegistry::executeTool(const std::string& name, const json& args) {
+    // Before anything copies, prints or compares them: each recurses once per level.
+    if (!jsonDepthWithin(args)) {
+        return json{{"status", "error"},
+                    {"error", "The arguments for '" + name.substr(0, detail::kMaxToolName) + "' nest more than " +
+                                  std::to_string(kMaxWireJsonDepth) +
+                                  " levels deep, so the tool was not run. Send the call again with flatter arguments."},
+                    {"executed", false}};
+    }
     // Before the name is resolved, so a switched-off tool never runs as a near-named one.
     if (const std::string off = offNotice(name); !off.empty()) {
         return json{{"status", "error"}, {"error", off}, {"executed", false}};
+    }
+    // Any case: resolveName() folds case, so "Web_Fetch" would otherwise reach mcp_x_web_fetch.
+    if (!tools_.count(name) && name.size() <= detail::kMaxToolName &&
+        std::any_of(withheldPatterns_.begin(), withheldPatterns_.end(),
+                    [&](const std::string& p) { return globMatch(p, name, GlobOptions{false, true}); })) {
+        return json{{"status", "error"}, {"error", "Tool '" + name + "' is not available in this session"}};
     }
     const ToolInfo* tool = findTool(name);
     if (!tool) {
@@ -299,8 +386,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // 3. CONFIRM check
     if (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs))) {
         // Fast path: already permanently allowed (only when the tool permits standing grants)
-        const std::string grantKey = tool->grantScope ? grantKeyOf(*tool, effectiveArgs) : resolvedName;
-        if (tool->allowAlways && allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey)) {
+        const std::string grantKey = tool->grantScope ? grantKeyOf(*tool, effectiveArgs) : wholeToolGrantKey(*tool);
+        if (tool->allowAlways && (preApproved_.count(resolvedName) ||
+                                  (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey)))) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -743,7 +831,7 @@ json ToolRegistry::coerceArgsToSchema(const std::vector<ToolParameter>& params,
                 else if (l == "false") *it = false;
             } else if (param.type == ToolParamType::ARRAY || param.type == ToolParamType::OBJECT) {
                 // Small models often send a list or object as its JSON text.
-                json parsed = json::parse(s, nullptr, false);
+                json parsed = parseBoundedJsonOrDiscarded(s);
                 if (param.type == ToolParamType::ARRAY ? parsed.is_array() : parsed.is_object()) {
                     *it = std::move(parsed);
                 }

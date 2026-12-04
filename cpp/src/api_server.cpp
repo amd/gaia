@@ -24,6 +24,7 @@
 
 #include "gaia/agent.h"
 #include "gaia/console.h"
+#include "gaia/json_utils.h"
 #include "gaia/secrets.h"
 #include "gaia/session.h"
 #include "gaia/tool_registry.h"
@@ -657,7 +658,7 @@ struct ApiServer::Impl {
     void handleChatCompletions(const httplib::Request& req, httplib::Response& res) {
         json body;
         try {
-            body = json::parse(req.body);
+            body = parseBoundedJson(req.body);
         } catch (const std::exception& e) {
             sendError(res, 400, "Invalid JSON: " + std::string(e.what()), "invalid_request_error");
             return;
@@ -890,7 +891,7 @@ struct ApiServer::Impl {
         json args = json::object();
         if (!req.body.empty()) {
             try {
-                args = json::parse(req.body);
+                args = parseBoundedJson(req.body);
             } catch (const std::exception& e) {
                 sendError(res, 400, "Invalid JSON body: " + std::string(e.what()),
                           "invalid_request_error");
