@@ -767,3 +767,43 @@ TEST(LemonadeClientReplyLimits, ASizeLimitOfZeroIsRefused) {
     EXPECT_THROW(client.setMaxReplyBytes(0), std::invalid_argument);
     EXPECT_EQ(client.maxReplyBytes(), LEMONADE_MAX_REPLY_BYTES);
 }
+
+TEST(LemonadeClientReplyLimits, TwoTokenCountsSentByTurnsEndAtTheTimeLimit) {
+    // Counts that go back and forth are no new output either.
+    PiecewiseServer server("text/event-stream", [](int step) {
+        return Piece{50, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":" +
+                             std::to_string(step % 2) + "}}\n\n"};
+    });
+    LemonadeClient client(server.baseUrl());
+    const Outcome out = runFor(server, 15000, [&] {
+        client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 2);
+    });
+    EXPECT_TRUE(out.ended) << "alternating token counts kept a 2 s stream open past 15 s";
+    EXPECT_NE(out.error.find("no new output for 2s"), std::string::npos) << out.error;
+}
+
+TEST(LemonadeClientReplyLimits, UnchangedTokenCountsWithAChangingExtraFieldEndAtTheTimeLimit) {
+    PiecewiseServer server("text/event-stream", [](int step) {
+        return Piece{50, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":0,"
+                         "\"created\":" + std::to_string(step) + "}}\n\n"};
+    });
+    LemonadeClient client(server.baseUrl());
+    const Outcome out = runFor(server, 15000, [&] {
+        client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 2);
+    });
+    EXPECT_TRUE(out.ended) << "a changing non-count field kept a 2 s stream open past 15 s";
+    EXPECT_NE(out.error.find("no new output for 2s"), std::string::npos) << out.error;
+}
+
+TEST(LemonadeClientReplyLimits, TheSameTokenCountsWithKeysReorderedEndAtTheTimeLimit) {
+    PiecewiseServer server("text/event-stream", [](int step) {
+        return Piece{50, step % 2 ? "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":0}}\n\n"
+                                  : "data: {\"choices\":[],\"usage\":{\"completion_tokens\":0,\"prompt_tokens\":5}}\n\n"};
+    });
+    LemonadeClient client(server.baseUrl());
+    const Outcome out = runFor(server, 15000, [&] {
+        client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 2);
+    });
+    EXPECT_TRUE(out.ended);
+    EXPECT_NE(out.error.find("no new output for 2s"), std::string::npos) << out.error;
+}

@@ -669,3 +669,24 @@ TEST(SseParserProgress, OutputCountsAndKeepAlivesDoNot) {
     feedString(parser, "data: [DONE]\n\n");
     EXPECT_EQ(parser.progressCount(), 7u);
 }
+
+TEST(SseParserProgress, OnlyATokenCountAboveTheHighestSoFarCounts) {
+    SseParser parser([](const std::string&) {});
+    const auto usage = [&](const std::string& body) {
+        feedString(parser, "data: {\"choices\":[],\"usage\":" + body + "}\n\n");
+        return parser.progressCount();
+    };
+    EXPECT_EQ(usage(R"({"prompt_tokens":5,"completion_tokens":0})"), 1u);
+    EXPECT_EQ(usage(R"({"completion_tokens":0,"prompt_tokens":5})"), 1u);              // reordered
+    EXPECT_EQ(usage(R"({"prompt_tokens":5,"completion_tokens":0,"created":9})"), 1u);  // extra field
+    EXPECT_EQ(usage(R"({"prompt_tokens":4,"completion_tokens":0})"), 1u);              // went back
+    EXPECT_EQ(usage(R"({"prompt_tokens":5,"completion_tokens":1})"), 2u);              // one more
+    EXPECT_EQ(usage(R"({"prompt_tokens":5,"completion_tokens":0})"), 2u);              // back again
+    EXPECT_EQ(usage(R"({"prompt_tokens":5,"completion_tokens":1})"), 2u);              // the old high
+    EXPECT_EQ(usage(R"({"total_tokens":7})"), 3u);
+    EXPECT_EQ(usage(R"({"completion_tokens":"99","total_tokens":-50})"), 3u);  // not counts
+    EXPECT_EQ(usage(R"({"cached_tokens":1000})"), 3u);
+    EXPECT_EQ(usage(R"({"completion_tokens":1e300})"), 4u);
+    EXPECT_EQ(usage(R"({"completion_tokens":1e300})"), 4u);
+    EXPECT_EQ(usage("[]"), 4u);
+}

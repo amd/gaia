@@ -104,9 +104,10 @@ public:
     const std::string& firstMalformedEvent() const { return firstMalformed_; }
 
     /// Number of events so far that carried new output: answer or reasoning text, a piece
-    /// of a tool call, token counts that differ from the last ones, or ``[DONE]``. Comment lines, empty events and empty
-    /// deltas never count, so a caller can tell a server that is still producing from one
-    /// that is only keeping the connection open.
+    /// of a tool call, a token count (prompt, completion or total) higher than any seen so far
+    /// in this stream, or ``[DONE]``. Comment lines, empty events, empty deltas and token
+    /// counts that repeat or go back never count, so a caller can tell a server that is still
+    /// producing from one that is only keeping the connection open.
     size_t progressCount() const { return progress_; }
 
 private:
@@ -133,7 +134,7 @@ private:
     size_t        malformedEvents_ = 0;
     std::string   firstMalformed_;
     size_t        progress_ = 0;
-    json          lastUsage_;
+    double        highestUsage_[3] = {-1, -1, -1};  // prompt, completion, total
 
     // Keyed by the delta's ``index`` so parallel calls stay separate and
     // out-of-order chunks land in the right slot. std::map keeps index order.

@@ -89,10 +89,19 @@ void SseParser::processData(const std::string& payload) {
             return;
         }
 
-        // Only new counts are progress; the same counts resent are not.
-        if (j.contains("usage") && j["usage"].is_object() && j["usage"] != lastUsage_) {
-            lastUsage_ = j["usage"];
-            progress.made = true;
+        // Only a count above any seen before is progress; resent, reordered or falling counts are not.
+        if (j.contains("usage") && j["usage"].is_object()) {
+            const auto& usage = j["usage"];
+            const char* const keys[] = {"prompt_tokens", "completion_tokens", "total_tokens"};
+            for (size_t i = 0; i < 3; ++i) {
+                const auto it = usage.find(keys[i]);
+                if (it == usage.end() || !it->is_number()) continue;
+                const double n = it->get<double>();
+                if (n >= 0 && n > highestUsage_[i]) {
+                    highestUsage_[i] = n;
+                    progress.made = true;
+                }
+            }
         }
 
         if (!j.contains("choices") || !j["choices"].is_array() || j["choices"].empty()) {
