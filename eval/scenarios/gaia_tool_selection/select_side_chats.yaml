@@ -4,7 +4,7 @@ id: select_side_chats
 name: "Tool Selection — Two Asks in Side Chats"
 category: gaia_tool_selection
 severity: high
-tags: [t2_intermediate, local_blocked_no_embedder]
+tags: [t2_compound, local_blocked_no_embedder]
 description: |
   The user asks for two independent jobs, each in its own side chat. The
   agent must start one side chat per job, wait for both reports, and answer
