@@ -364,3 +364,47 @@ TEST(CredentialReadGuards, AWindowsSpellingOfACredentialFileAsks) {
     fs::remove_all(dir);
 }
 #endif
+
+// GNU grep takes any unambiguous prefix of a long option (--recur) and of a -d value (-d rec),
+// so each of these searches the folder, .env included, and -h drops the file name the output mask keys on.
+TEST(CredentialReadGuards, AnAbbreviatedRecursiveSearchAsks) {
+    const fs::path dir = freshDir("abbrev");
+    put(dir / ".env", "DB_PASSWORD=hunter2\n");
+    put(dir / "notes.txt", "hello\n");
+    const Workspace ws(std::vector<std::string>{dir.u8string()});
+    const std::string cwd = dir.u8string();
+
+    for (const char* cmd : {"grep --recur -h PASSWORD .", "grep --recursiv -h PASSWORD .",
+                            "grep --dereference-rec -h PASSWORD .", "grep --directories=rec -h PASSWORD .",
+                            "grep -d rec -h PASSWORD .", "grep -h PASSWORD --recur"}) {
+        EXPECT_FALSE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
+    }
+    fs::remove_all(dir);
+}
+
+// With a credential file in the folder, every recursive spelling asks and every plain read still runs.
+TEST(CredentialReadGuards, GrepSpellingsAreJudgedByWhatGrepWouldDo) {
+    const fs::path dir = freshDir("spellings");
+    put(dir / ".env", "DB_PASSWORD=hunter2\n");
+    put(dir / "notes.txt", "hello main\n");
+    put(dir / "src" / "main.cpp", "int main() {}\n");
+    const Workspace ws(std::vector<std::string>{dir.u8string()});
+    const std::string cwd = dir.u8string();
+
+    for (const char* cmd :
+         {"grep -r x .", "grep -R x .", "grep --recursive x .", "grep --dereference-recursive x .", "grep --rec x .",
+          "grep --r x .", "grep --re x .", "grep --deref x .", "grep --directories=recurse x .",
+          "grep --directories recurse x .", "grep --directories=r x .", "grep --dir=rec x .", "grep -drecurse x .",
+          "grep -d r x .", "grep -hd rec x .", "grep -nd recur x .", "grep --unknown-option x .", "grep -r x",
+          "grep x --recur", "grep -i --recu x", "grep --line-num -r x ."}) {
+        EXPECT_FALSE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
+    }
+    for (const char* cmd : {"grep -rn main src", "grep -r --include=*.cpp main src", "grep -n main notes.txt",
+                            "grep main notes.txt", "grep -d read main notes.txt",
+                            "grep --directories=skip main notes.txt", "grep -i --line-number main notes.txt",
+                            "grep -e rec notes.txt", "grep -m 3 main notes.txt", "grep --color=never main notes.txt",
+                            "grep -A 2 main notes.txt"}) {
+        EXPECT_TRUE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
+    }
+    fs::remove_all(dir);
+}

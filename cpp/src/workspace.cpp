@@ -1036,12 +1036,54 @@ bool readsItsFolder(const std::vector<std::string>& words) {
     static const std::set<std::string> listers = {"ls", "dir", "find", "du"};
     if (listers.count(words[0])) return true;
     if (words[0] != "grep") return false;
+    // GNU grep takes any unambiguous prefix of a long option (--recur) and of a -d value (-d rec), so
+    // a long option counts as recursive unless it is spelled in full and known not to be.
+    static const std::set<std::string> plainLong = {
+        "--ignore-case", "--no-ignore-case", "--line-number", "--with-filename", "--no-filename",
+        "--files-with-matches", "--files-without-match", "--count", "--only-matching", "--quiet", "--silent",
+        "--invert-match", "--word-regexp", "--line-regexp", "--extended-regexp", "--fixed-strings",
+        "--basic-regexp", "--perl-regexp", "--text", "--null", "--null-data", "--no-messages", "--byte-offset",
+        "--initial-tab", "--binary", "--line-buffered", "--color", "--colour"};
+    static const std::set<std::string> valued = {
+        "--regexp", "--file", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--max-count",
+        "--context", "--after-context", "--before-context", "--label", "--binary-files", "--devices",
+        "--color", "--colour", "--group-separator"};
+    const auto recursiveValue = [](const std::string& v) { return v != "read" && v != "skip"; };
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
-        if (w == "--recursive" || w == "--dereference-recursive" || w == "--directories=recurse" || w == "recurse") {
+        if (w == "--") break;
+        if (w.size() < 2 || w[0] != '-') continue;
+        if (w[1] == '-') {
+            const size_t eq = w.find('=');
+            const std::string name = w.substr(0, eq);
+            if (name == "--directories") {
+                if (eq != std::string::npos ? recursiveValue(w.substr(eq + 1))
+                                            : i + 1 >= words.size() || recursiveValue(words[++i])) {
+                    return true;
+                }
+                continue;
+            }
+            if (eq == std::string::npos && plainLong.count(name)) continue;
+            if (valued.count(name)) {
+                if (eq == std::string::npos) ++i;  // its value is the next word
+                continue;
+            }
             return true;
         }
-        if (w.size() > 1 && w[0] == '-' && w[1] != '-' && w.find_first_of("rR") != std::string::npos) return true;
+        for (size_t c = 1; c < w.size(); ++c) {
+            if (w[c] == 'r' || w[c] == 'R') return true;
+            if (w[c] == 'd') {
+                if (c + 1 < w.size() ? recursiveValue(w.substr(c + 1))
+                                     : i + 1 >= words.size() || recursiveValue(words[++i])) {
+                    return true;
+                }
+                break;
+            }
+            if (std::string("ABCDefm").find(w[c]) != std::string::npos) {
+                if (c + 1 == w.size()) ++i;  // its value is the next word
+                break;
+            }
+        }
     }
     return false;
 }
@@ -1162,7 +1204,7 @@ constexpr size_t kPatternUnknown = std::string::npos;
 
 // Which word grep takes as its pattern: 0 when an option gives it (-e, -f), kPatternUnknown when
 // an option GAIA has no rule for may have taken a word.
-size_t grepPatternIndex(const std::vector<std::string>& words) {
+size_t grepSearchTextIndex(const std::vector<std::string>& words) {
     static const std::set<std::string> flags = {
         "--recursive", "--dereference-recursive", "--ignore-case", "--no-ignore-case", "--line-number",
         "--with-filename", "--no-filename", "--files-with-matches", "--files-without-match", "--count",
@@ -1248,7 +1290,7 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
         // grep -r reads every file under the folders it is given, or under its own.
         const bool searchesDown = program == "grep" && readsItsFolder(words);
         const std::vector<std::string> includes = searchesDown ? grepIncludes(words) : std::vector<std::string>{};
-        const size_t pattern = program == "grep" ? grepPatternIndex(words) : 0;
+        const size_t pattern = program == "grep" ? grepSearchTextIndex(words) : 0;
         bool namedPlace = false;
         if (cd && (words.size() != 2 || words[1] == "-")) return false;  // home, or the previous folder
         // With CDPATH set, `cd name` can land in a folder that is not under this one.
