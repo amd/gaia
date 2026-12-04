@@ -97,23 +97,6 @@ bool among(const CodeRange (&ranges)[N], char32_t cp) {
     return false;
 }
 
-// One code point decoded from s at i, with its byte length; length 0 when s[i] starts no valid UTF-8.
-std::pair<char32_t, size_t> decodeAt(const std::string& s, size_t i) {
-    const auto c = static_cast<unsigned char>(s[i]);
-    if (c < 0x80) return {c, 1};
-    const size_t len = c >= 0xF5 ? 0 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 ? 2 : 0;
-    if (len == 0 || i + len > s.size()) return {0, 0};
-    char32_t cp = c & (0x7F >> len);
-    for (size_t k = 1; k < len; ++k) {
-        const auto b = static_cast<unsigned char>(s[i + k]);
-        if ((b & 0xC0) != 0x80) return {0, 0};
-        cp = (cp << 6) | (b & 0x3F);
-    }
-    const char32_t least = len == 2 ? 0x80 : len == 3 ? 0x800 : 0x10000;
-    if (cp < least || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return {0, 0};
-    return {cp, len};
-}
-
 // Whether the variation selector at cps[at] does what Unicode defines, so it stays as written.
 bool selectorFits(const std::vector<char32_t>& cps, size_t at) {
     if (at == 0) return false;
@@ -130,6 +113,41 @@ bool selectorFits(const std::vector<char32_t>& cps, size_t at) {
 
 }  // namespace
 
+std::pair<char32_t, size_t> decodeUtf8At(const std::string& s, size_t i) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) return {c, 1};
+    const size_t len = c >= 0xF5 ? 0 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 ? 2 : 0;
+    if (len == 0 || i + len > s.size()) return {0, 0};
+    char32_t cp = c & (0x7F >> len);
+    for (size_t k = 1; k < len; ++k) {
+        const auto b = static_cast<unsigned char>(s[i + k]);
+        if ((b & 0xC0) != 0x80) return {0, 0};
+        cp = (cp << 6) | (b & 0x3F);
+    }
+    const char32_t least = len == 2 ? 0x80 : len == 3 ? 0x800 : 0x10000;
+    if (cp < least || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return {0, 0};
+    return {cp, len};
+}
+
+size_t unfinishedUtf8Tail(const std::string& s) {
+    const size_t n = s.size();
+    for (size_t back = 1; back <= 3 && back <= n; ++back) {
+        const auto c = static_cast<unsigned char>(s[n - back]);
+        if ((c & 0xC0) == 0x80) continue;
+        const size_t len = c >= 0xF5 ? 0 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 ? 2 : 0;
+        if (len <= back) return 0;
+        if (back >= 2) {
+            // The second byte's range rules out overlong forms, surrogates and values past U+10FFFF.
+            const auto b = static_cast<unsigned char>(s[n - back + 1]);
+            const unsigned char low = c == 0xE0 ? 0xA0 : c == 0xF0 ? 0x90 : 0x80;
+            const unsigned char high = c == 0xED ? 0x9F : c == 0xF4 ? 0x8F : 0xBF;
+            if (b < low || b > high) return 0;
+        }
+        return back;
+    }
+    return 0;
+}
+
 std::string visible(const std::string& raw, Shown how) {
     const bool strict = how == Shown::Name || how == Shown::Command;
     std::string s;
@@ -141,7 +159,7 @@ std::string visible(const std::string& raw, Shown how) {
     std::vector<char32_t> cps;
     std::vector<size_t> starts, lengths;
     for (size_t i = 0; i < s.size();) {
-        const auto [cp, len] = decodeAt(s, i);
+        const auto [cp, len] = decodeUtf8At(s, i);
         cps.push_back(len ? cp : 0xFFFD);
         starts.push_back(i);
         lengths.push_back(len ? len : 1);
@@ -173,7 +191,7 @@ std::string codeHiddenCharacters(const std::string& raw) {
     std::string out;
     out.reserve(raw.size());
     for (size_t i = 0; i < raw.size();) {
-        const auto [cp, len] = decodeAt(raw, i);
+        const auto [cp, len] = decodeUtf8At(raw, i);
         if (len != 0 && among(kHidden, cp)) {
             char buf[16];
             std::snprintf(buf, sizeof buf, "[U+%04X]", static_cast<unsigned>(cp));

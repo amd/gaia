@@ -53,15 +53,11 @@ std::string sanitizeTerminalText(const std::string& text) {
         out.push_back(text[i]);
         ++i;
     }
-    // A byte that starts or continues no UTF-8 character could read as a C1 control.
+    // A byte outside a valid UTF-8 character could read as a C1 control.
     std::string checked;
     checked.reserve(out.size());
     for (size_t k = 0; k < out.size();) {
-        const auto lead = static_cast<unsigned char>(out[k]);
-        size_t len = lead < 0x80 ? 1 : lead >= 0xF5 ? 0 : lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC2 ? 2 : 0;
-        for (size_t m = 1; len && m < len; ++m) {
-            if (k + m >= out.size() || (static_cast<unsigned char>(out[k + m]) & 0xC0) != 0x80) len = 0;
-        }
+        const size_t len = decodeUtf8At(out, k).second;
         if (len == 0) {
             checked += "\xEF\xBF\xBD";
             ++k;
@@ -203,15 +199,8 @@ void TerminalConsole::printToolInfo(const std::string& name, const std::string& 
 std::string StreamText::push(const std::string& piece) {
     pending_ += piece;
     // Keep back the start of a UTF-8 character whose last bytes haven't arrived.
-    size_t keep = 0;
+    const size_t keep = unfinishedUtf8Tail(pending_);
     const size_t n = pending_.size();
-    for (size_t back = 1; back <= 3 && back <= n; ++back) {
-        const auto c = static_cast<unsigned char>(pending_[n - back]);
-        if ((c & 0xC0) == 0x80) continue;
-        const size_t len = c >= 0xF5 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 ? 2 : 1;
-        if (len > back) keep = back;
-        break;
-    }
     std::string ready = sanitizeTerminalText(pending_.substr(0, n - keep));
     pending_.erase(0, n - keep);
     return ready;

@@ -29,6 +29,7 @@
 #include <gaia/clean_console.h>
 #include <gaia/console.h>
 #include <gaia/tool_registry.h>
+#include <gaia/visible_text.h>
 
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
@@ -624,6 +625,78 @@ TEST(AutomationErrors, AWronglyTypedFieldIsReportedByFileName) {
             EXPECT_TRUE(has(e.what(), what)) << e.what();
             EXPECT_TRUE(has(e.what(), "Delete it")) << e.what();
             EXPECT_FALSE(has(e.what(), "json.exception")) << e.what();
+        }
+    }
+}
+
+TEST(ConsoleText, AnInvalidSequenceThatOnlyLooksWellFormedIsNotPrintedRaw) {
+    // Overlong, surrogate and past-U+10FFFF spellings decode to no character; 0x9B is a C1 CSI.
+    for (const std::string bad : {"\xE0\x82\x9B", "\xF0\x80\x82\x9B", "\xED\xA0\x9B", "\xF4\x90\x80\x9B"}) {
+        const std::string out = sanitizeTerminalText("a" + bad + "b");
+        EXPECT_EQ(out.find('\x9B'), std::string::npos) << printable(bad) << " -> " << printable(out);
+        for (int which = 0; which < 2; ++which) {
+            std::unique_ptr<OutputHandler> console;
+            if (which == 0) console = std::make_unique<CleanConsole>();
+            else console = std::make_unique<TerminalConsole>();
+            CoutCapture cap;
+            console->printStreamToken("a" + bad.substr(0, 1));
+            console->printStreamToken(bad.substr(1) + "b");
+            console->printStreamEnd();
+            EXPECT_EQ(cap.str().find('\x9B'), std::string::npos) << which << " " << printable(bad);
+        }
+    }
+}
+
+TEST(ConsoleText, ValidCharactersAtEachEdgeOfTheRangesPassWhole) {
+    for (const std::string good : {"\xC2\xA0", "\xDF\xBF", "\xE0\xA0\x80", "\xED\x9F\xBF", "\xEE\x80\x80",
+                                   "\xEF\xBF\xBD", "\xF0\x90\x80\x80", "\xF4\x8F\xBF\xBF"}) {
+        EXPECT_EQ(sanitizeTerminalText("a" + good + "b"), "a" + good + "b") << printable(good);
+        for (size_t cut = 1; cut < good.size(); ++cut) {
+            StreamText stream;
+            const std::string out = stream.push("a" + good.substr(0, cut)) + stream.push(good.substr(cut) + "b") +
+                                    stream.finish();
+            EXPECT_EQ(out, "a" + good + "b") << printable(good) << " cut at " << cut;
+        }
+    }
+}
+
+TEST(ConsoleText, AStartThatCanNeverBeValidIsNotHeldBack) {
+    for (const std::string start : {"\xE0\x80", "\xE0\x9F", "\xED\xA0", "\xED\xBF", "\xF0\x80", "\xF0\x8F",
+                                    "\xF4\x90", "\xF4\xBF", "\xC0", "\xC1", "\xF5", "\xF8", "\xFF"}) {
+        StreamText stream;
+        EXPECT_EQ(stream.push("a" + start), "a" + sanitizeTerminalText(start)) << printable(start);
+        EXPECT_EQ(stream.finish(), "") << printable(start);
+    }
+    for (const std::string start : {"\xE0\xA0", "\xED\x9F", "\xF0\x90", "\xF4\x8F", "\xF4\x8F\xBF", "\xC2", "\xF0"}) {
+        StreamText stream;
+        EXPECT_EQ(stream.push("a" + start), "a") << printable(start);
+    }
+}
+
+TEST(ConsoleText, RandomBytesSplitAnywhereNeverPrintAC1Control) {
+    std::mt19937 rng(20261204);
+    const unsigned char picks[] = {0x80, 0x9B, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0,
+                                   0xED, 0xEF, 0xF0, 0xF4, 0xF5, 0xFF, 'a', 'b', 0x9D, 0x8F};
+    for (int iter = 0; iter < 3000; ++iter) {
+        std::string raw;
+        const int len = 1 + static_cast<int>(rng() % 12);
+        for (int k = 0; k < len; ++k) raw += static_cast<char>(picks[rng() % sizeof picks]);
+        StreamText stream;
+        std::string out;
+        size_t at = 0;
+        while (at < raw.size()) {
+            const size_t take = 1 + rng() % 3;
+            out += stream.push(raw.substr(at, take));
+            at += take;
+        }
+        out += stream.finish();
+        for (const std::string& shown : {out, sanitizeTerminalText(raw)}) {
+            for (size_t k = 0; k < shown.size();) {
+                const auto [cp, n] = decodeUtf8At(shown, k);
+                ASSERT_NE(n, 0u) << printable(raw) << " -> " << printable(shown);
+                EXPECT_FALSE(cp >= 0x80 && cp <= 0x9F) << printable(raw);
+                k += n;
+            }
         }
     }
 }

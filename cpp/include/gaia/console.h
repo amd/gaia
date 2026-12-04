@@ -21,14 +21,16 @@ namespace gaia {
 using json = nlohmann::json;
 
 /// Model or tool text made safe to print: drops C0 controls other than \n and
-/// \t, ESC/CSI/OSC sequences, DEL and UTF-8 C1 controls, writes a byte that is
-/// not UTF-8 as U+FFFD, and shows hidden or reordering characters (bidi controls,
+/// \t, ESC/CSI/OSC sequences, DEL and UTF-8 C1 controls, writes each byte of
+/// anything that is not valid UTF-8 (overlong forms and surrogates included) as
+/// U+FFFD, and shows hidden or reordering characters (bidi controls,
 /// zero-width spaces) as [U+XXXX]. Never pass text that already carries the
 /// console's own colour codes.
 GAIA_API std::string sanitizeTerminalText(const std::string& text);
 
 /// Streamed text cleaned piece by piece. A character split across two pieces is
-/// held until its last byte arrives, so it is cleaned whole.
+/// held until its last byte arrives, so it is cleaned whole; a start that can
+/// never become a valid character is not held.
 class GAIA_API StreamText {
 public:
     std::string push(const std::string& piece);
