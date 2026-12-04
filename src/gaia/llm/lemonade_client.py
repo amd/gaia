@@ -943,10 +943,14 @@ NPU_BACKEND_INSTALL_TIMEOUT = 600  # seconds; the FastFlowLM release download
 # llama.cpp keeps up to 32 context checkpoints per slot in host RAM (63 MB each
 # for Qwen3.6-35B); 16 halves that and re-reads no more tokens on a new chat,
 # an edit or a regenerate.
+# llama.cpp's warm-up run at load leaves ~250 MB of GPU memory allocated and
+# makes the first reply no faster.
+# An 8-bit KV cache takes half the GPU memory of the 16-bit default (0.5 GB at
+# 64K for Gemma-4-E4B, 2.5 GB at 262K for Qwen3.6-35B).
 # Args the user saved for the model in Lemonade win (users_llamacpp_args).
 CHAT_LLAMACPP_ARGS = (
     "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
-    "--ctx-checkpoints 16"
+    "--ctx-checkpoints 16 --no-warmup --cache-type-k q8_0 --cache-type-v q8_0"
 )
 #: Slots requests are pinned to (llama.cpp ``id_slot``). Left to LRU, a memory
 #: extraction landed on the conversation's slot and overwrote it, and the next
@@ -997,6 +1001,12 @@ _GAIA_SAVED_CHAT_ARGS = frozenset(
         COMPACT_LLAMACPP_ARGS,
         with_gpu_token_embd(CHAT_LLAMACPP_ARGS),
         with_gpu_token_embd(COMPACT_LLAMACPP_ARGS),
+        "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+        "--ctx-checkpoints 16",
+        with_gpu_token_embd(
+            "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+            "--ctx-checkpoints 16"
+        ),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 1",
@@ -1075,10 +1085,10 @@ def _recent_crash(key: tuple) -> Optional[Tuple[float, str]]:
 
 def _load_args_hint(sent_args: Optional[str], users_args: Optional[str]) -> str:
     """Which llama.cpp args the failed load used, and how the user changes them."""
-    if sent_args == CHAT_LLAMACPP_ARGS:
+    if sent_args and without_gpu_token_embd(sent_args) == CHAT_LLAMACPP_ARGS:
         return (
             f" GAIA started it with its chat flags (llamacpp_args "
-            f"'{CHAT_LLAMACPP_ARGS}'), which some models and llama.cpp builds "
+            f"'{sent_args}'), which some models and llama.cpp builds "
             "cannot start with. To use your own llama.cpp arguments instead, "
             "save them for the model in Lemonade (its model settings, or a "
             "load with save_options); GAIA then loads it with those. See "
@@ -8228,9 +8238,26 @@ class LemonadeClient:
             payload = {"model": embedding_model, "input": input_texts}
 
             url = f"{self.base_url}/embeddings"
-            response = self._send_request("POST", url, data=payload, timeout=timeout)
-
-            return response
+            try:
+                return self._send_request("POST", url, data=payload, timeout=timeout)
+            except Exception as e:
+                if embedding_model not in EMBEDDER_MODELS or not self._is_model_error(
+                    e
+                ):
+                    raise
+                # Another GAIA process reloads the embedder around an indexing
+                # job; a request landing in that gap finds no model loaded.
+                self.log.warning(
+                    f"Embedding model '{embedding_model}' was not loaded when the "
+                    f"request arrived ({e}); loading it and sending the request "
+                    "once more."
+                )
+            active_model = self.model
+            try:
+                self.load_model(embedding_model, prompt=False)
+            finally:
+                self.model = active_model
+            return self._send_request("POST", url, data=payload, timeout=timeout)
 
         except Exception as e:
             self.log.error(f"Error generating embeddings: {str(e)}")
