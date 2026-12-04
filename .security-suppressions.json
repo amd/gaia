@@ -18,9 +18,9 @@
       "justification": "taskkill's argv is fixed; the only variable is a PID from a Popen this process started. No user-supplied text reaches it and it never goes through a shell."
     },
     {
-      "path": "src/gaia/agents/tools/command_timeouts.py",
-      "rule": "B607",
-      "justification": "'taskkill' is resolved from PATH as a Windows system binary; it is how a timed-out cmd.exe's children are killed, without which the read blocks on pipes the grandchild still holds."
+      "path": "src/gaia/utils/process_tree.py",
+      "rule": "B603",
+      "justification": "taskkill is launched by its absolute System32 path with a fixed argv; the only variable is a PID from a Popen this process started. No user-supplied text reaches it and it never goes through a shell."
     },
     {
       "path": "src/gaia/agents/tools/shell_tools.py",
