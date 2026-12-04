@@ -616,6 +616,27 @@ TEST(SkillLearningReview, AnEraseWhileTheModelAnswersStillStoresNothing) {
     EXPECT_TRUE(store.searchDeltas("", {}, "", true).empty());
 }
 
+TEST(SkillLearningReview, AChatDeletedAsItsSuggestionIsWrittenLeavesNothing) {
+    Home home;
+    MemoryStore store(home.memory());
+    {
+        Database db(home.memory());
+        db.execute("INSERT INTO deleted_sessions VALUES ('chat-1', '2026-12-01T10:00:00')");
+    }
+    SkillDelta d;
+    d.baseName = "morning-brief";
+    d.scope = "installed:gaia";
+    d.kind = SkillDelta::kReplaceSnippet;
+    d.anchorSection = "commands";
+    d.anchorDigest = "digest";
+    d.payload = {{"old", "--limit 20"}, {"new", "--limit 50"}};
+    d.provenance = {{"session", "chat-1"}};
+    EXPECT_EQ(store.putDelta(d, "", ""), "");
+    d.provenance = {{"session", "chat-2"}};
+    EXPECT_NE(store.putDelta(d, "", ""), "");
+    EXPECT_EQ(store.searchDeltas("", {}, "", true).size(), 1u);
+}
+
 TEST(SkillLearningReview, SuggestionsStopPilingUpOnceEnoughAreWaiting) {
     Home home;
     MemoryStore store(home.memory());

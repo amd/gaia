@@ -731,6 +731,13 @@ std::string MemoryStore::putDelta(const SkillDelta& delta, const std::string& ba
     // The write lock first: an erase still committing on another connection is seen before the insert.
     Transaction txn(*db_, Transaction::Behavior::Immediate);
     if (eraseCount && eraseCountOf(*db_) != *eraseCount) return "";
+    if (delta.provenance.is_object() && delta.provenance.contains("session") &&
+        delta.provenance["session"].is_string()) {
+        // A chat deleted while this was being worked out leaves nothing that quotes it.
+        auto gone = db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id = ?");
+        gone.bindText(1, delta.provenance["session"].get<std::string>());
+        if (gone.step()) return "";
+    }
     auto ins = db_->prepare(
         "INSERT INTO skill_deltas (id, base_name, base_root, base_version, scope, kind, learn_tier, "
         "anchor_section, anchor_digest, payload, provenance, status, success_count, attempt_count, "

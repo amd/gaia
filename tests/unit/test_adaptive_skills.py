@@ -2020,8 +2020,16 @@ def test_deleting_a_chat_deletes_the_suggestions_nobody_approved_from_it(store):
     waiting = _staged(store, "chat-1")
     other_chat = _staged(store, "chat-2")
     approved = _staged(store, "chat-1", status="active")
+    # A row edited by hand must not stop the chat from being deleted.
+    with store._locked():
+        store._conn.execute(
+            "UPDATE skill_deltas SET provenance = 'not json' WHERE id = ?",
+            (other_chat,),
+        )
+        store._conn.commit()
     store.delete_session("chat-1")
-    left = {d["id"] for d in store.search_deltas(include_superseded=True)}
+    with store._locked():
+        left = {row[0] for row in store._conn.execute("SELECT id FROM skill_deltas")}
     assert waiting not in left
     assert {other_chat, approved} <= left
 
