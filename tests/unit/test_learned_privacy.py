@@ -339,3 +339,26 @@ def test_forget_learned_skill_keeps_renamed_predecessor_retired(tmp_path):
         assert host._proc_faiss_id_map == []
     finally:
         store.close()
+
+
+def test_cli_memory_forget_reports_a_blocked_scrub(tmp_path, monkeypatch, capsys):
+    from gaia.agents.base.memory_store import MemoryScrubError
+
+    db_path = tmp_path / "memory.db"
+
+    def _blocked(self, **_kwargs):
+        raise MemoryScrubError("Memory was erased, but close other GAIA windows")
+
+    monkeypatch.setattr(MemoryStore, "forget_learned", _blocked)
+    monkeypatch.setattr(
+        "gaia.agents.base.memory_store.MemoryStore",
+        lambda: MemoryStore(str(db_path)),
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        _handle_memory_forget(
+            argparse.Namespace(learned=True, agent="a", skill=None, yes=True)
+        )
+    assert exc_info.value.code == 1
+    out = capsys.readouterr().out
+    assert "close other GAIA windows" in out
+    assert "Deleted" not in out

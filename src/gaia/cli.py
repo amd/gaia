@@ -7800,7 +7800,7 @@ def handle_memory_command(args):
 
 def _handle_memory_forget(args):
     """Permanently delete learned records, embeddings, and FAISS index state."""
-    from gaia.agents.base.memory_store import MemoryStore
+    from gaia.agents.base.memory_store import MemoryScrubError, MemoryStore
 
     if not getattr(args, "learned", False):
         print(
@@ -7838,6 +7838,9 @@ def _handle_memory_forget(args):
             agent=agent,
             skill=skill,
         )
+    except MemoryScrubError as e:
+        print(f"❌ {e}")
+        sys.exit(1)
     finally:
         store.close()
 
