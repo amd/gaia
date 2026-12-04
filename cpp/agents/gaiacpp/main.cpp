@@ -874,8 +874,9 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     }
     // Full access builds no folder scope, so it could not apply the setting. --stdio keeps the scope.
     if (allowed && cli.fullAccess && cli.mode != Cli::Mode::Stdio) {
-        usageError("--full-access and GAIA_ALLOWED_PATHS can't be used together: full access lifts the "
-                   "folder scope that GAIA_ALLOWED_PATHS narrows. Drop one of them.");
+        usageError("Full access (--full-access, --yolo, or \"yolo\": true in the settings file) and "
+                   "GAIA_ALLOWED_PATHS can't be used together: full access lifts the folder scope that "
+                   "GAIA_ALLOWED_PATHS narrows. Drop one of them.");
     }
     return o;
 }
