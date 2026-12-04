@@ -9,6 +9,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <algorithm>
 #include <iterator>
 #include <regex>
@@ -55,6 +56,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                                      "with --no-memory to work without one.");
         }
     }
+    if (skills_ && memory_) {
+        skills_->setBodyResolver([this](const Skill& authored) { return learnedSkillBody(authored); });
+    }
     if (options_.automations) {
         automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
     }
@@ -78,7 +82,10 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     init();
 }
 
-GaiaAgent::~GaiaAgent() = default;
+GaiaAgent::~GaiaAgent() {
+    // The resolver reads memory_, which is destroyed before skills_.
+    if (skills_) skills_->setBodyResolver({});
+}
 
 bool GaiaAgent::checkSkillConfig(const std::string& manifest, const std::string& set) {
     const bool named = set.find_first_not_of(" \t\r\n\f\v") != std::string::npos;
@@ -137,6 +144,47 @@ void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& re
     if (!memory_ || memoryOff() || memoryPrivate()) return;
     memory_->storeTurn(sessionId, "user", request);
     memory_->storeTurn(sessionId, "assistant", answer);
+}
+
+const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
+    static const std::vector<std::string> scopes = {"installed:gaia", "GaiaAgent"};
+    return scopes;
+}
+
+bool GaiaAgent::learnedSkillsApply() const {
+    if (!options_.learnedSkills || !memory_ || memoryOff() || memoryPrivate()) return false;
+    std::string off = getEnvVar("GAIA_NO_LEARNED_SKILLS");
+    std::transform(off.begin(), off.end(), off.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const size_t a = off.find_first_not_of(" \t\r\n"), b = off.find_last_not_of(" \t\r\n");
+    off = a == std::string::npos ? "" : off.substr(a, b - a + 1);
+    return !(off == "1" || off == "true" || off == "yes" || off == "on");
+}
+
+ResolvedSkill GaiaAgent::learnedSkillBody(const Skill& authored) const {
+    ResolvedSkill plain;
+    plain.body = authored.body;
+    if (authored.body.empty() || !learnedSkillsApply()) return plain;
+    try {
+        ResolvedSkill resolved = resolveSkillBody(
+            authored.body, memory_->searchDeltas(authored.name, learnedSkillScopes(), SkillDelta::kActive));
+        std::lock_guard<std::mutex> lock(learnedNotesMu_);
+        for (const auto& note : resolved.notes) {
+            // Once per change: a skill held in the prompt is resolved on every prompt build.
+            if (note.outcome == "applied" || !learnedNotesSaid_.insert(note.deltaId + note.outcome).second) continue;
+            std::cerr << "gaiacpp: learned change " << note.deltaId << " on skill " << authored.name << "/"
+                      << note.section << " not applied (" << note.outcome << "): " << note.detail << std::endl;
+        }
+        return resolved;
+    } catch (const std::exception& e) {
+        // The skill still loads as written: losing its instructions would be worse than losing a correction.
+        std::lock_guard<std::mutex> lock(learnedNotesMu_);
+        if (learnedNotesSaid_.insert("unreadable:" + authored.name).second) {
+            std::cerr << "gaiacpp: learned changes to skill " << authored.name
+                      << " could not be read, so it runs as written: " << e.what() << std::endl;
+        }
+        return plain;
+    }
 }
 
 const char* GaiaAgent::documentsOffNotice() {

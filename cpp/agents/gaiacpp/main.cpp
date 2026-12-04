@@ -138,6 +138,7 @@ struct Cli {
     bool noWeb = false;
     bool bareWeb = false;  // --bare: no web_search/web_fetch, shell fetches still allowed
     bool noSkills = false;
+    bool noLearnedSkills = false;
     bool noMemory = false;
     bool noDocuments = false;
     bool noVision = false;
@@ -220,6 +221,7 @@ void printUsage() {
         "                            (experimental; \"skillManifest\" in the settings file)\n"
         "  --skill-set NAME          Which of its skill_sets to load (\"skillSet\"); default: the\n"
         "                            manifest's default_skill_set\n"
+        "  --no-learned-skills       Run skills as written, without corrections saved in memory\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
         "  --no-documents            No document search: leave out index_document, query_documents\n"
         "                            and code search, and never load the embedding model\n"
@@ -461,6 +463,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-skills") cli.noSkills = true;
         else if (a == "--skill-manifest") cli.skillManifest = need(i, a);
         else if (a == "--skill-set") cli.skillSet = need(i, a);
+        else if (a == "--no-learned-skills") cli.noLearnedSkills = true;
         else if (a == "--no-memory") cli.noMemory = true;
         else if (a == "--no-documents") cli.noDocuments = true;
         else if (a == "--no-vision") cli.noVision = true;
@@ -984,6 +987,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.webTools = !cli.noWeb && !cli.bareWeb;
     o.webOff = cli.noWeb;
     o.skills = !cli.noSkills;
+    o.learnedSkills = !cli.noLearnedSkills;
     o.memory = !cli.noMemory;
     o.documents = !cli.noDocuments;
     o.documentsOff = cli.noDocuments;
@@ -1534,6 +1538,7 @@ int main(int argc, char** argv) {
             so.noMemory = cli.noMemory;
             so.noWeb = cli.noWeb;
             so.noSkills = cli.noSkills;
+            so.noLearnedSkills = cli.noLearnedSkills;
             so.noDocuments = cli.noDocuments;
             so.noVision = cli.noVision;
             so.ctxSize = cli.ctxSize > 0 ? cli.ctxSize : contextSizeFromEnv();

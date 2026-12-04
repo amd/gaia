@@ -38,6 +38,8 @@
 
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/cli_setup.h"
+#include "gaia/database.h"
+#include "gaia/memory_store.h"
 #include "gaia/types.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
@@ -877,6 +879,64 @@ TEST_F(GaiacppSidecar, LaunchFlagsTurnPartsOffInEveryChatAndARequestCannotTurnTh
         EXPECT_EQ(b.find("- remember("), std::string::npos);
         EXPECT_EQ(b.find("- list_skills("), std::string::npos);
     }
+}
+
+// A skill and one correction to it, saved the way the Python agent's memory store leaves them.
+void writeCorrectedSkill(const fs::path& home) {
+    const std::string body = "## Commands\n\nRun `gh issue list --limit 20` to read the backlog.";
+    fs::create_directories(home / "skills" / "morning-brief");
+    std::ofstream(home / "skills" / "morning-brief" / "SKILL.md", std::ios::binary)
+        << "---\nname: morning-brief\ndescription: Write the morning brief.\n---\n\n" << body << "\n";
+    const std::string db = (home / "memory.db").u8string();
+    { gaia::MemoryStore create(db); }
+    gaia::Database(db)
+        .prepare("INSERT INTO skill_deltas (id, base_name, scope, kind, anchor_section, anchor_digest, payload, "
+                 "provenance, status, created_at, approved_at) VALUES ('delta_e2e', 'morning-brief', 'installed:gaia', "
+                 "'replace_snippet', 'commands', ?, ?, ?, 'active', ?, ?)")
+        .bindAll(gaia::sectionDigest(body), R"({"old": "--limit 20", "new": "--limit 50 — newest first"})",
+                 R"({"source": "user_instruction"})", "2026-11-30T09:00:00.000000-08:00",
+                 "2026-11-30T09:00:00.000000-08:00")
+        .execute();
+}
+
+TEST_F(GaiacppSidecar, ASkillLoadsWithTheCorrectionSavedInMemory) {
+    writeCorrectedSkill(root_ / "home");
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("learned-on", "write my morning brief", {{"session_id", "chat-learned"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u) << t.describe();
+    EXPECT_NE(bodies[1].find("--limit 50 \xE2\x80\x94 newest first"), std::string::npos) << bodies[1];
+    EXPECT_NE(bodies[1].find("\\\"learned_changes\\\":1"), std::string::npos) << bodies[1];
+    EXPECT_EQ(bodies[1].find("--limit 20"), std::string::npos) << "the corrected text replaces the old";
+
+    // A chat with memory off runs the skill as written.
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    Turn off(port_, queryBody("learned-memory-off", "write my morning brief",
+                              {{"session_id", "chat-plain"}, {"memory", "off"}}));
+    ASSERT_TRUE(off.waitDone()) << off.describe();
+    const auto later = mock().receivedBodies();
+    ASSERT_EQ(later.size(), 4u) << off.describe();
+    EXPECT_NE(later[3].find("--limit 20"), std::string::npos) << later[3];
+    EXPECT_EQ(later[3].find("--limit 50"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, NoLearnedSkillsAtLaunchRunsEverySkillAsWritten) {
+    writeCorrectedSkill(root_ / "home");
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--no-learned-skills"}));
+
+    Turn t(port_, queryBody("learned-off", "write my morning brief", {{"session_id", "chat-learned"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u) << t.describe();
+    EXPECT_NE(bodies[1].find("--limit 20"), std::string::npos) << bodies[1];
+    EXPECT_EQ(bodies[1].find("--limit 50"), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, WithoutLaunchFlagsEveryPartStaysOnAsBefore) {

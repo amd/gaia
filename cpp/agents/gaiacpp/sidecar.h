@@ -24,6 +24,7 @@ struct SidecarOptions {
     bool noMemory = false;
     bool noWeb = false;
     bool noSkills = false;
+    bool noLearnedSkills = false;  // skills run as written, without corrections saved in memory
     bool noDocuments = false;  // no document or code search, and no embedding model
     bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
     int ctxSize = 0;  // context window; 0 = 32768
