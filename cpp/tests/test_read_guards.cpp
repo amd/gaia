@@ -278,4 +278,23 @@ TEST(ReadGuards, FuzzedGitBashPathsAsk) {
     }
     fs::remove_all(dir);
 }
+
+// GNU grep reorders its options: with -e or -f anywhere, the first plain word is a file, not the pattern.
+TEST(ReadGuards, AGitBashPathBeforeALaterPatternOptionAsks) {
+    const fs::path dir = project("permuted");
+    const Workspace ws(std::vector<std::string>{dir.u8string()});
+    const std::string cwd = dir.u8string();
+
+    for (const char* cmd : {"grep /etc/hosts -e x", "grep /tmp/x.txt -e x", "grep /etc/profile -f notes.txt",
+                            "grep -n /etc/hosts -e x", "grep /tmp/a -i -e x", "grep /etc/hosts --regexp=x",
+                            "grep /etc/hosts -ex", "grep /etc/hosts --file=notes.txt", "grep /etc/hosts -ie x",
+                            "grep x /etc/hosts -e y", "grep x -- /etc/hosts"}) {
+        EXPECT_FALSE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
+    }
+    for (const char* cmd : {"grep -e x notes.txt", "grep --regexp=x notes.txt", "grep -ex notes.txt",
+                            "grep -- /api/v1 notes.txt", "grep /api/v1 notes.txt -n"}) {
+        EXPECT_TRUE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
+    }
+    fs::remove_all(dir);
+}
 #endif

@@ -1064,11 +1064,19 @@ bool followsLinks(const std::vector<std::string>& words) {
 
 #ifdef _WIN32
 // The word grep takes as its pattern, or 0 when an option gives it (-e, -f) or may have taken a word.
+// GNU grep reads options after plain words too, so every word is checked before the first plain one counts.
 size_t grepPatternIndex(const std::vector<std::string>& words) {
+    size_t first = 0;
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
-        if (w.size() < 2 || w[0] != '-') return i;
-        if (w == "--") return i + 1 < words.size() ? i + 1 : 0;
+        if (w.size() < 2 || w[0] != '-') {
+            if (first == 0) first = i;
+            continue;
+        }
+        if (w == "--") {
+            if (first != 0) return first;
+            return i + 1 < words.size() ? i + 1 : 0;
+        }
         if (w[1] == '-') {
             const size_t eq = w.find('=');
             const std::string name = w.substr(0, eq);
@@ -1080,7 +1088,7 @@ size_t grepPatternIndex(const std::vector<std::string>& words) {
         if (w.find_first_of("ef") != std::string::npos) return 0;
         if (std::string("ABCmdD").find(w.back()) != std::string::npos) ++i;  // its value is the next word
     }
-    return 0;
+    return first;
 }
 
 // True when word `i` is text the program prints or searches for, never a file it opens.
