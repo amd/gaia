@@ -67,6 +67,45 @@ def test_the_working_folder_alone_is_not_something_to_look_at(workspace):
     assert named_workspace_paths(request_text, str(workspace)) == []
 
 
+@pytest.fixture
+def spaced_workspace(tmp_path):
+    root = tmp_path / "My Work" / "proj"
+    (root / "toybox").mkdir(parents=True)
+    (root / "toybox" / "dates.py").write_text("x = 1\n", encoding="utf-8")
+    return root
+
+
+def test_a_working_folder_with_a_space_is_not_something_to_look_at(
+    spaced_workspace,
+):
+    """A space split the folder into pieces whose parent is a real folder (#9853)."""
+    request_text = f"You are working in {spaced_workspace}. Summarize this: hello."
+    assert named_workspace_paths(request_text, str(spaced_workspace)) == []
+
+
+def test_a_relative_file_beside_a_spaced_working_folder_is_still_found(
+    spaced_workspace,
+):
+    request_text = (
+        f"You are working in {spaced_workspace}. What does toybox/dates.py do?"
+    )
+    assert named_workspace_paths(request_text, str(spaced_workspace)) == [
+        "toybox/dates.py"
+    ]
+
+
+def test_a_sibling_folder_sharing_the_working_folders_prefix_still_counts(
+    workspace,
+):
+    sibling = workspace.parent / f"{workspace.name}2"
+    sibling.mkdir()
+    (sibling / "notes.md").write_text("hi\n", encoding="utf-8")
+    request_text = f"Read {sibling}/notes.md please."
+    assert named_workspace_paths(request_text, str(workspace)) == [
+        f"{sibling}/notes.md"
+    ]
+
+
 @pytest.mark.parametrize(
     "request_text,expected_tokens",
     [
