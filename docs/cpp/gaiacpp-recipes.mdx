@@ -283,6 +283,7 @@ Behind the Agent UI, `POST /v1/gaia/events` hands an event to a chat. See [the w
 | `Settings file <path>: "<key>" must be <type>, got <value>. Fix that value in the file and run again.` | A wrongly typed setting | Fix the value |
 | `Settings file <path> is not valid JSON: it nests <N> levels deep, and at most 64 are read.` | A settings file, MCP config or agent config nested past 64 levels | Flatten the file; no real config needs that depth |
 | `… changes nothing. Did you mean "disallowedTools"?` on stderr | A settings key gaiacpp doesn't read, probably misspelt | Fix the key; the run goes on without it |
+| `Full access (--full-access, --yolo, or "yolo": true in the settings file) and GAIA_ALLOWED_PATHS can't be used together` (exit 2) | Full access lifts the folder scope the variable narrows | Drop one of them |
 | `config must not carry an API key: name its environment variable in "apiKeyEnv" instead` | `apiKey` in a settings file | Move the key to a variable and name it in `apiKeyEnv` |
 | `The memory store at <path> could not be opened: …` | `memory.db` can't be read or upgraded | Move the file aside to start a new memory, or run with `--no-memory` |
 | `serve needs --server-key-env VAR naming a variable that holds the clients' key` | `serve` always needs a key | `SERVE_KEY=$(openssl rand -hex 32) gaiacpp serve --server-key-env SERVE_KEY` |
