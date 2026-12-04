@@ -130,6 +130,11 @@
     .composer-chip-research:not(.is-on) { display: none; }
 }
 
+/* The Internet chip's label goes next; its globe or no-signal icon and aria-label still carry the state. */
+@container composer-row (max-width: 680px) {
+    .composer-chip-internet .composer-chip-label { display: none; }
+}
+
 /* The run mode is one short word, so it is the last chip to be cut: only a
    phone-width row, with nothing else left to give, fades it. */
 .composer-row .run-mode-chip-wrap { flex-shrink: 0; }
