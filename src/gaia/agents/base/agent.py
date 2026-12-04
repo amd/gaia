@@ -5693,6 +5693,47 @@ Do NOT wrap conversational replies in JSON.
         if hasattr(self, "_system_prompt_cache"):
             del self._system_prompt_cache
 
+    def _sync_terminal_tools(self) -> None:
+        """Offer the terminal tools while GAIA desktop's terminal serves this chat, and only then.
+
+        They act on a command that terminal holds: offered while this chat is
+        the one open in the window, or while a command it started still runs.
+        On any other turn (a browser, the TUI, a scheduled run, the switch off)
+        they are absent from the registry: the model is not shown them and
+        cannot call them.
+        """
+        build = getattr(self, "terminal_tool_entries", None)
+        find = getattr(self, "_desktop_terminal", None)
+        if build is None or find is None:
+            return
+        term, problem = find()
+        if problem:
+            # Not answering is not "gone": a command may still run there, so the tools stay as they are.
+            return
+        attached = term is not None and (term.attached or term.live is not None)
+        names = ("read_terminal", "send_terminal_input", "stop_terminal_command")
+        if attached == all(name in self._tools_registry for name in names):
+            return
+        if not hasattr(self, "_tool_overrides"):
+            self._tool_overrides = {}
+        if attached:
+            for name, entry in build().items():
+                self._tool_overrides[name] = entry
+                if self._instance_tools is not None:
+                    self._instance_tools[name] = entry
+        else:
+            for name in names:
+                self._tool_overrides.pop(name, None)
+                if self._instance_tools is not None:
+                    self._instance_tools.pop(name, None)
+        tool_filter = self._active_tool_filter
+        loader = getattr(self, "tool_loader", None)
+        if tool_filter is not None and loader is not None:
+            # A dynamic tool list shows only what its loader has admitted.
+            change = loader.admit_tools if attached else loader.remove_tools
+            tool_filter = change(names, self._tools_registry)
+        self._apply_tool_filter(tool_filter)
+
     @property
     def _tools_registry(self) -> MutableMapping[str, Any]:
         """Return this agent's effective tool registry.
@@ -14625,6 +14666,7 @@ Do NOT wrap conversational replies in JSON.
                 self._instance_tools.pop("save_extracted_items", None)
         if self._extraction_ledger.offered or had_extraction_tools:
             self._apply_tool_filter(self._active_tool_filter)
+        self._sync_terminal_tools()
 
         logger.debug(f"Processing query: {user_input}")
         conversation = []

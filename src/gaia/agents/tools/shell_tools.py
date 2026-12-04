@@ -68,6 +68,7 @@ from gaia.agents.tools.command_timeouts import (
     resolve_timeout,
     terminate_process_tree,
 )
+from gaia.agents.tools.desktop_terminal import DesktopTerminal, TerminalRunFailed
 from gaia.agents.tools.fetcher_args import destinations as fetch_destinations
 from gaia.agents.tools.package_installs import (
     install_refusal_hint,
@@ -5248,6 +5249,79 @@ class _UnrunnableLines(Exception):
     """A step of several lines cmd.exe cannot run; it was never started."""
 
 
+#: How long run_shell_command waits on a command in the terminal before it
+#: returns "still running" and leaves the command going.
+TERMINAL_BACKGROUND_SECONDS = 30
+
+#: The longest read_terminal waits in one call.
+TERMINAL_READ_MAX_SECONDS = 120
+
+#: The tools offered only on a turn whose window has a terminal attached.
+TERMINAL_TOOLS = ("read_terminal", "send_terminal_input", "stop_terminal_command")
+
+#: Programs that run each typed line as a command: shells, interpreters, remote and database sessions.
+_TYPED_COMMAND_PROGRAMS = frozenset(
+    {
+        "bash", "sh", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "cmd",
+        "powershell", "pwsh", "wsl", "python", "python3", "py", "pythonw",
+        "ipython", "node", "deno", "bun", "irb", "ruby", "perl", "php", "lua",
+        "r", "julia", "ghci", "erl", "iex", "scala", "gdb", "lldb", "ssh",
+        "telnet", "ftp", "sftp", "psql", "mysql", "sqlite3", "redis-cli",
+        "mongo", "mongosh", "docker", "kubectl", "tsx", "ts-node", "less",
+        "more", "man", "vi", "vim", "nvim", "nano", "emacs",
+    }
+)  # fmt: skip
+
+#: What GAIA may type into one of those outside full access: an answer, never a word
+#: that could itself be a command (``Restart-Computer`` is short too).
+_SHORT_ANSWER = re.compile(r"(?i)(y|n|yes|no|\d{1,3})?")
+
+
+def _hand_to_user(reveal: Callable[[], None]) -> str:
+    """Open the terminal on a command waiting for the user; what GAIA may say about it."""
+    try:
+        reveal()
+    except TerminalRunFailed as exc:
+        logger.warning("Could not open the terminal for the user: %s", exc)
+        return (
+            f"GAIA could not open the terminal ({exc}); the command is in its GAIA tab"
+        )
+    return "The terminal is open for the user"
+
+
+def _runs_typed_commands(command_line: str) -> bool:
+    """Whether *command_line* may start a program that runs what is typed into it as commands.
+
+    Any word counts, not only the first: a launcher (``uv run python``, ``npx
+    tsx``, ``env bash``) or a quoted path with spaces puts the program further in.
+    """
+    for word in re.findall(r'"[^"]*"|\'[^\']*\'|\S+', command_line):
+        name = re.split(r"[\\/]", word.strip("\"'"))[-1].lower()
+        if name.removesuffix(".exe") in _TYPED_COMMAND_PROGRAMS:
+            return True
+    return False
+
+
+#: A prompt GAIA must leave to the user: it asks for a secret.
+_SECRET_PROMPT = re.compile(
+    r"pass(word|phrase|code)|secret|\btoken\b|\botp\b|\bpin\b|"
+    r"verification code|one[- ]time|2fa|two[- ]factor|api[ _-]?key",
+    re.IGNORECASE,
+)
+
+
+class _CommandStillRunning(Exception):
+    """The step is still going in the terminal after its first wait.
+
+    Carries what it has printed so far and the line the cursor is on.
+    """
+
+    def __init__(self, stdout: str = "", last_line: str = ""):
+        super().__init__("command still running")
+        self.stdout = stdout
+        self.last_line = last_line
+
+
 class _CommandCancelled(Exception):
     """Stop landed while the step was running; it was killed part-way.
 
@@ -6013,6 +6087,116 @@ _CMD_TEXT_ENV = "GAIA_SHELL_COMMAND"
 _CREATE_NO_WINDOW = 0x08000000
 
 
+def _cmd_exe_command() -> Tuple[str, str]:
+    """cmd.exe and what follows it on the launcher's command line (see ``_cmd_exe_launch``)."""
+    root = os.environ.get("SystemRoot")
+    if not root:
+        raise RuntimeError(
+            "SystemRoot is not set, so cmd.exe and chcp cannot be located. "
+            "Run GAIA from a normal Windows session."
+        )
+    comspec = os.environ.get("COMSPEC") or os.path.join(root, "System32", "cmd.exe")
+    # By path, so neither is looked up in the working folder.
+    chcp = os.path.join(root, "System32", "chcp.com")
+    return comspec, f'/v:on /c ""{chcp}" 65001>nul && "{comspec}" /c !{_CMD_TEXT_ENV}!"'
+
+
+#: Pagers turned off for a command in the terminal. Git for Windows brings its own cat;
+#: other Windows programs have none to call.
+_NO_PAGER = ("GIT_PAGER",) if os.name == "nt" else ("GIT_PAGER", "PAGER")
+
+#: Set on every command GAIA runs, whatever the PC's own environment holds.
+_ALWAYS_SENT = frozenset(
+    {"GAIA_AGENT_CHILD", "PYTHONUNBUFFERED", "PYTHONUTF8", "PYTHONIOENCODING"}
+)
+
+
+def _terminal_spec(
+    file: str,
+    args: Any,
+    env: Dict[str, str],
+    cwd: str,
+    display: str,
+    *,
+    absolute_path_only: bool = False,
+    own_env: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """A step as GAIA desktop's terminal starts it (``desktop_terminal.DesktopTerminal``).
+
+    GAIA desktop lays ``env`` over a fresh copy of this PC's environment, so
+    only what this command adds is sent and a program installed since GAIA
+    started is found. ``path_prepend`` is what GAIA put in front of PATH (its
+    own ``gaia``); ``absolute_path_only`` makes GAIA desktop drop PATH entries
+    that mean the command's own folder, as :func:`_segment_env` does here.
+
+    git may ask for a sign-in here, since the user can type into the
+    terminal: the hidden path's ``GIT_TERMINAL_PROMPT=0`` is left out unless
+    the command (*own_env*) or the user set it.
+    """
+    own_env = own_env or {}
+    env = {
+        name: value
+        for name, value in env.items()
+        if not (
+            name in _NO_SIGN_IN_PROMPT
+            and value == _NO_SIGN_IN_PROMPT[name]
+            and name not in own_env
+            and name not in os.environ
+        )
+    }
+    # A pager would wait for keys in the terminal, and runs `!command` typed into it.
+    for name in _NO_PAGER:
+        if name not in env and name not in os.environ:
+            env[name] = "cat"
+    path_name = next((name for name in env if name.upper() == "PATH"), None)
+    ours = os.environ.get("PATH", "").split(os.pathsep)
+    prepend: List[str] = []
+    for entry in (env[path_name] if path_name else "").split(os.pathsep):
+        if not entry or entry in ours:
+            break
+        prepend.append(entry)
+    return {
+        "file": file,
+        "args": args,
+        # GAIA desktop's environment is not this process's: what GAIA sets on
+        # every command goes even when this process happens to have it too.
+        "env": {
+            name: value
+            for name, value in env.items()
+            if name != path_name
+            and (os.environ.get(name) != value or name in _ALWAYS_SENT)
+        },
+        "path_prepend": prepend,
+        "path_absolute_only": absolute_path_only,
+        "cwd": cwd,
+        "display": display,
+    }
+
+
+def _terminal_program(program: str, cwd: str, env: Dict[str, str]) -> str:
+    """*program* as an absolute path: a name through the command's own PATH, a path from *cwd*."""
+    if os.path.isabs(program):
+        return program
+    if os.sep in program or (os.altsep and os.altsep in program):
+        return os.path.normpath(os.path.join(cwd, program))
+    path = next((value for name, value in env.items() if name.upper() == "PATH"), "")
+    # PATH's own folders only: shutil.which would try the current folder first on Windows.
+    suffixes = [""]
+    if os.name == "nt" and not os.path.splitext(program)[1]:
+        suffixes = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").lower().split(";")
+    for folder in _absolute_path_entries(path):
+        for suffix in suffixes:
+            candidate = os.path.join(folder, program + suffix)
+            if os.path.isfile(candidate) and (
+                os.name == "nt" or os.access(candidate, os.X_OK)
+            ):
+                return candidate
+    raise FileNotFoundError(
+        f"'{program}' was not found on PATH. Install it, or add the folder "
+        "that holds it to PATH."
+    )
+
+
 def _cmd_exe_launch(text: str, env: Dict[str, str]) -> Tuple[str, Dict[str, Any]]:
     """The command line and Popen kwargs that run *text* through cmd.exe in UTF-8.
 
@@ -6023,19 +6207,8 @@ def _cmd_exe_launch(text: str, env: Dict[str, str]) -> Tuple[str, Dict[str, Any]
     cmd.exe performs after parsing, so it never acts on the operators in it.
     The child gets its own hidden console so ``chcp`` cannot change the user's.
     """
-    root = os.environ.get("SystemRoot")
-    if not root:
-        raise RuntimeError(
-            "SystemRoot is not set, so cmd.exe and chcp cannot be located. "
-            "Run GAIA from a normal Windows session."
-        )
-    comspec = os.environ.get("COMSPEC") or os.path.join(root, "System32", "cmd.exe")
-    # By path, so neither is looked up in the working folder.
-    chcp = os.path.join(root, "System32", "chcp.com")
-    command_line = (
-        f'"{comspec}" /v:on /c ""{chcp}" 65001>nul && '
-        f'"{comspec}" /c !{_CMD_TEXT_ENV}!"'
-    )
+    comspec, args = _cmd_exe_command()
+    command_line = f'"{comspec}" {args}'
     return command_line, {
         # Quoted the way shell=True quotes it, so cmd.exe strips the same quotes.
         "env": {**env, _CMD_TEXT_ENV: f'"{text}"'},
@@ -6050,11 +6223,21 @@ def _run_step(
     granted: frozenset,
     waiter: Optional[Callable] = None,
     bypass: bool = False,
+    terminal: Optional[Callable] = None,
+    terminal_background: Optional[float] = None,
 ) -> subprocess.CompletedProcess:
     """Run one validated pipeline in *cwd*, and return what it produced.
 
     Raises ``subprocess.TimeoutExpired`` with whatever it had produced by then,
     or ``_CommandCancelled`` if *waiter* reports a Stop while it was running.
+
+    *terminal*, when given, runs a step that is one process in the desktop
+    window's terminal instead: ``terminal(spec, timeout, background)`` returns
+    a ``desktop_terminal.TerminalOutcome``. The step is the same program,
+    arguments and folder either way; only where it runs differs. A terminal
+    has one output stream, so the result's stderr is empty. With
+    *terminal_background*, a step still going after that many seconds is left
+    running and raises ``_CommandStillRunning``.
 
     On Windows a step goes through cmd.exe as its own string — never the whole
     line, whose connectors cmd.exe would act on without any of the per-segment
@@ -6208,6 +6391,42 @@ def _run_step(
             launch["env"]["NoDefaultCurrentDirectoryInExePath"] = "1"
         popen_args, cmd_launch = _cmd_exe_launch(exec_cmd, launch["env"])
         launch.update(cmd_launch, shell=False)
+    # A terminal can't drop or split stderr, and a direct start has no cmd.exe
+    # line to hand over, so those steps stay here.
+    if terminal is not None and not mode and not direct:
+        if not use_shell:
+            program, program_args = exec_cmd[0], list(exec_cmd[1:])
+            # GAIA desktop would look a relative name up from its own folder and PATH.
+            program = _terminal_program(program, cwd, launch["env"])
+        elif os.name == "nt":
+            program, program_args = _cmd_exe_command()
+        else:
+            program, program_args = "/bin/sh", ["-c", exec_cmd]
+        outcome = terminal(
+            _terminal_spec(
+                program,
+                program_args,
+                launch["env"],
+                cwd,
+                step.text,
+                absolute_path_only=absolute_path_only,
+                own_env=step.envs[0] if step.envs else {},
+            ),
+            timeout,
+            terminal_background,
+        )
+        if outcome.running:
+            raise _CommandStillRunning(outcome.output, outcome.last_line)
+        if outcome.timed_out:
+            raise subprocess.TimeoutExpired(step.text, timeout, output=outcome.output)
+        if outcome.stopped:
+            raise _CommandCancelled(outcome.output)
+        return subprocess.CompletedProcess(
+            args=exec_cmd,
+            returncode=outcome.exit_code,
+            stdout=outcome.output,
+            stderr="",
+        )
     process = subprocess.Popen(  # pylint: disable=consider-using-with
         popen_args,
         cwd=cwd,
@@ -7950,6 +8169,295 @@ class ShellToolsMixin:
 
         return True, "", 0.0
 
+    def _desktop_terminal(self) -> Tuple[Optional[DesktopTerminal], str]:
+        """GAIA desktop's terminal for this chat, and why there is none (see ``DesktopTerminal.locate``)."""
+        session_id = getattr(getattr(self, "config", None), "ui_session_id", None)
+        return DesktopTerminal.locate(session_id)
+
+    def _terminal_runner(self) -> Optional[Callable]:
+        """Where a step runs when GAIA desktop's terminal serves this chat, else None.
+
+        Only while this chat is the one open in the window, so the user can see
+        the command. A polling loop stays hidden: it would fill the terminal
+        with the same probe. Raises :class:`TerminalRunFailed` when GAIA desktop
+        is there but did not answer: a command of this chat may be running in
+        it, so running another out of sight could run it twice.
+        """
+        if getattr(self, "_shell_polling", False):
+            return None
+        term, problem = self._desktop_terminal()
+        if problem:
+            raise TerminalRunFailed(
+                f"GAIA desktop's terminal did not answer, so nothing was run: "
+                f"{problem} Try again in a moment; if it keeps happening, "
+                "restart GAIA desktop.",
+                "unreachable",
+            )
+        if term is None or not term.attached:
+            return None
+
+        def run(spec, timeout, background=None):
+            return term.start(spec, timeout, self._cancel_requested, background)
+
+        run.reveal = term.reveal
+        return run
+
+    def _terminal_report(self, outcome: Any, command: str) -> Dict[str, Any]:
+        """A terminal tool's result: what the command printed since, and where it stands."""
+        report: Dict[str, Any] = {
+            "command": command,
+            "stdout": _truncate(outcome.output, "stdout"),
+            "stderr": "",
+            "running": outcome.running,
+        }
+        if outcome.running:
+            report["status"] = "running"
+            if outcome.last_line.strip():
+                report["waiting_at"] = outcome.last_line.strip()
+            report["hint"] = (
+                "Still running. read_terminal waits for more output, "
+                "send_terminal_input answers a prompt, stop_terminal_command "
+                "stops it."
+            )
+        elif outcome.timed_out:
+            report.update(
+                status="error",
+                has_errors=True,
+                timed_out=True,
+                error=f"The command ran out of its time limit and was stopped, so "
+                f"its work is incomplete: {command}",
+            )
+        elif outcome.stopped:
+            report.update(
+                status="error",
+                has_errors=True,
+                cancelled=True,
+                error=f"The command was stopped before it finished: {command}",
+            )
+        else:
+            report.update(
+                status="success" if outcome.exit_code == 0 else "error",
+                return_code=outcome.exit_code,
+                has_errors=outcome.exit_code != 0,
+            )
+            if outcome.exit_code != 0:
+                report["error"] = (
+                    f"Command failed (exit {outcome.exit_code}): {command}"
+                )
+        return report
+
+    def _terminal_tool(self, act: Callable) -> Dict[str, Any]:
+        """Run *act* against this chat's command still running in the terminal.
+
+        *act* gets the terminal and the running command and returns a
+        TerminalOutcome, or a ready result dict to refuse.
+        """
+        term, problem = self._desktop_terminal()
+        if problem:
+            return {
+                **NOT_EXECUTED,
+                "status": "error",
+                "has_errors": True,
+                "error": "GAIA desktop's terminal did not answer, so the state of "
+                f"any command running in it is unknown: {problem} Try again in "
+                "a moment; don't run the command again until you know.",
+            }
+        if term is None:
+            return {
+                **NOT_EXECUTED,
+                "status": "error",
+                "has_errors": True,
+                "error": "GAIA desktop's terminal is not serving this chat, so no "
+                "command is running in it. Use run_shell_command.",
+            }
+        if term.live is None:
+            return {
+                **NOT_EXECUTED,
+                "status": "error",
+                "has_errors": True,
+                "error": "No command is running in the terminal. It has ended "
+                "or was stopped; run_shell_command starts a new one.",
+            }
+        try:
+            outcome = act(term, term.live)
+        except TerminalRunFailed as exc:
+            return {"status": "error", "has_errors": True, "error": str(exc)}
+        if isinstance(outcome, dict):
+            return outcome
+        report = self._terminal_report(outcome, term.live.display)
+        if outcome.running and _SECRET_PROMPT.search(outcome.last_line):
+            # It moved on to a secret (after GAIA's "y", say): the user's turn, so show them where.
+            report["hint"] = (
+                f"The command is waiting for a secret ({outcome.last_line.strip()!r}). "
+                f"GAIA does not type passwords, codes or keys. "
+                f"{_hand_to_user(term.reveal)}: tell them the command is waiting "
+                "for them there, then read_terminal to follow it."
+            )
+        return report
+
+    def terminal_tool_entries(self) -> Dict[str, Dict[str, Any]]:
+        """Registry entries for the tools that act on a command left running
+        in GAIA desktop's terminal. The agent offers them only while that
+        terminal serves the chat (``Agent._sync_terminal_tools``)."""
+
+        def read_terminal(wait_seconds: int = TERMINAL_BACKGROUND_SECONDS) -> dict:
+            """Wait for the command still running in the terminal and return what it printed since the last result.
+
+            Use after run_shell_command returns status "running". Waits up to
+            wait_seconds (default 30, max 120) for it to finish; returns sooner
+            if it does. status is "running" while it is still going (call again),
+            otherwise the command has ended and return_code is its exit code.
+            "waiting_at" is the line it stopped on, for example a question.
+            """
+            try:
+                wait = max(0.0, min(float(wait_seconds), TERMINAL_READ_MAX_SECONDS))
+            except (TypeError, ValueError):
+                return {
+                    **NOT_EXECUTED,
+                    "status": "error",
+                    "has_errors": True,
+                    "error": f"wait_seconds must be a number, got {wait_seconds!r}.",
+                }
+            return self._terminal_tool(
+                lambda term, _live: term.read(wait, self._cancel_requested)
+            )
+
+        def send_terminal_input(text: str, press_enter: bool = True) -> dict:
+            """Type text into the command still running in the terminal, to answer a question it asked.
+
+            Use only when the command is waiting for input ("waiting_at" shows
+            its question), for example y to "Proceed? [y/N]". press_enter
+            (default true) presses Enter after the text. Never type a password,
+            code or key: tell the user the command is waiting for them instead.
+            Returns what the command printed next.
+            """
+            if not isinstance(text, str) or len(text) > 2000:
+                return {
+                    **NOT_EXECUTED,
+                    "status": "error",
+                    "has_errors": True,
+                    "error": "text must be a string of at most 2000 characters.",
+                }
+            if any(unicodedata.category(ch) in ("Cc", "Zl", "Zp") for ch in text):
+                return {
+                    **NOT_EXECUTED,
+                    "status": "error",
+                    "has_errors": True,
+                    "error": "text must be one line with no control characters; "
+                    "press_enter adds the Enter.",
+                }
+            if not text and not press_enter:
+                return {
+                    **NOT_EXECUTED,
+                    "status": "error",
+                    "has_errors": True,
+                    "error": "Nothing to type: give text, or press_enter.",
+                }
+            # Text typed into a program can be a command to it. An answer such
+            # as "y" names no program, and is not judged as one.
+            words = text.split()
+            if words and shutil.which(words[0]):
+                error, _ = self._line_verdict(text)
+                if error and not _reaches_the_prompt(error):
+                    return {
+                        **NOT_EXECUTED,
+                        "status": "error",
+                        "has_errors": True,
+                        "error": "Not typed: as a command this text is refused. "
+                        + str(error.get("error", "")),
+                    }
+
+            full_access = (
+                getattr(getattr(self, "console", None), "full_access", False) is True
+            )
+
+            def act(term, live):
+                # In a shell, an interpreter or a remote session every line is a
+                # command no rule here can read: outside full access GAIA only
+                # answers its questions there.
+                if (
+                    not full_access
+                    and _runs_typed_commands(live.display)
+                    and not _SHORT_ANSWER.fullmatch(text)
+                ):
+                    return {
+                        **NOT_EXECUTED,
+                        "status": "error",
+                        "has_errors": True,
+                        "error": (
+                            f"Not typed: '{live.display}' runs what is typed into it "
+                            "as commands, which GAIA's checks can't read. GAIA types "
+                            "only short answers there (such as y, n or 2) unless "
+                            "full access is on. Run the command itself with "
+                            "run_shell_command, or ask the user to type it."
+                        ),
+                    }
+                now = term.read(0, self._cancel_requested)
+                if not now.running:
+                    return now
+                if _SECRET_PROMPT.search(now.last_line):
+                    shown = _hand_to_user(term.reveal)
+                    report = self._terminal_report(now, live.display)
+                    report.update(
+                        status="error",
+                        has_errors=True,
+                        error="Not typed: the command is asking for a secret "
+                        f"({now.last_line.strip()!r}). GAIA does not type "
+                        f"passwords, codes or keys. {shown}; tell them the "
+                        "command is waiting for them there.",
+                    )
+                    report[EXECUTED_KEY] = False
+                    return report
+                after = term.send(
+                    text + ("\r" if press_enter else ""), self._cancel_requested
+                )
+                after.output = now.output + after.output
+                return after
+
+            return self._terminal_tool(act)
+
+        def stop_terminal_command() -> dict:
+            """Stop the command still running in the terminal and return what it had printed.
+
+            Use when its output shows it has failed or is no longer needed.
+            """
+            report = self._terminal_tool(lambda term, _live: term.stop())
+            if report.pop("cancelled", None):
+                # Stopped as asked: the tool did its job, so this is no failure to recover from.
+                report.update(status="success", has_errors=False, stopped=True)
+                report.pop("error", None)
+            return report
+
+        def entry(function, parameters, gated=False, timeout=None):
+            return {
+                "name": function.__name__,
+                "description": function.__doc__,
+                "parameters": parameters,
+                "function": function,
+                "atomic": True,
+                "display_label": None,
+                "timeout": timeout,
+                "requires_confirmation": gated,
+            }
+
+        return {
+            "read_terminal": entry(
+                read_terminal,
+                {"wait_seconds": {"type": "integer", "required": False}},
+                timeout=TERMINAL_READ_MAX_SECONDS + 60,
+            ),
+            # Asks first in Ask mode: the prompt shows the exact text.
+            "send_terminal_input": entry(
+                send_terminal_input,
+                {
+                    "text": {"type": "string", "required": True},
+                    "press_enter": {"type": "boolean", "required": False},
+                },
+                gated=True,
+            ),
+            "stop_terminal_command": entry(stop_terminal_command, {}),
+        }
+
     def _wait_interrupt_signal(self) -> threading.Event:
         """The event the shell tools sleep on while something is running.
 
@@ -8078,6 +8586,8 @@ class ShellToolsMixin:
         """Record command execution timestamp for rate limiting."""
         if getattr(self, "_shell_polling", False):
             return  # already charged once, when the wait started
+        if not hasattr(self, "shell_command_times"):
+            self.shell_command_times = deque(maxlen=100)
         self.shell_command_times.append(time.time())
 
     def _git_path_refusal(
@@ -9053,6 +9563,17 @@ class ShellToolsMixin:
                 and_or_list = 0
                 spawned = False
                 ran_cwd = cwd
+                try:
+                    terminal_runner = self._terminal_runner()
+                except TerminalRunFailed as exc:
+                    return {
+                        **NOT_EXECUTED,
+                        "status": "error",
+                        "has_errors": True,
+                        "error": str(exc),
+                        "command": command,
+                        "cwd": cwd,
+                    }
 
                 for index, (step, step_cwd) in enumerate(zip(steps, step_cwds)):
                     if step.connector not in ("&&", "||"):
@@ -9091,6 +9612,15 @@ class ShellToolsMixin:
                             else walk_cwd
                         )
                         continue
+                    in_terminal: Dict[str, Any] = {}
+                    if terminal_runner:
+                        in_terminal["terminal"] = terminal_runner
+                        # Only the line's last step may be left running: a step
+                        # after it could not wait for it.
+                        if index == len(steps) - 1:
+                            in_terminal["terminal_background"] = (
+                                TERMINAL_BACKGROUND_SECONDS
+                            )
                     try:
                         with _searched_as_argv(step, search_plan, step_cwd) as run_step:
                             result = _run_step(
@@ -9106,6 +9636,7 @@ class ShellToolsMixin:
                                 # not when its budget expires.
                                 self._communicate_or_cancel,
                                 bypass,
+                                **in_terminal,
                             )
                     except subprocess.TimeoutExpired as exc:
                         # Truncated here too: a command killed at 30 minutes has
@@ -9154,6 +9685,62 @@ class ShellToolsMixin:
                             "cwd": cwd,
                             "steps": ran,
                         }
+                    except TerminalRunFailed as exc:
+                        # The steps that already ran, and this one if it
+                        # started, must still be reported: the model would
+                        # otherwise run them again.
+                        if exc.started:
+                            ran = ran + [{"command": step.text, "state": "unknown"}]
+                        return {
+                            **({} if ran else NOT_EXECUTED),
+                            "status": "error",
+                            "error": (
+                                f"'{step.text}': {exc}"
+                                if exc.started
+                                else f"'{step.text}' did not start: {exc}"
+                            ),
+                            "command": command,
+                            "stdout": _truncate("".join(stdout_parts), "stdout"),
+                            "stderr": _truncate("".join(stderr_parts), "stderr"),
+                            "has_errors": True,
+                            "cwd": cwd,
+                            "steps": ran,
+                        }
+                    except _CommandStillRunning as exc:
+                        stdout_parts.append(exc.stdout)
+                        duration = time.monotonic() - start_time
+                        self._record_command_execution()
+                        still: Dict[str, Any] = {
+                            "status": "running",
+                            "running": True,
+                            "command": command,
+                            "stdout": _truncate("".join(stdout_parts), "stdout"),
+                            "stderr": _truncate("".join(stderr_parts), "stderr"),
+                            "duration_seconds": duration,
+                            "cwd": cwd,
+                            "steps": ran + [{"command": step.text, "running": True}],
+                            "hint": (
+                                f"'{step.text}' is still running in the terminal "
+                                f"after {duration:.0f}s; this is its output so far. "
+                                "Call read_terminal to wait for more, "
+                                "send_terminal_input to answer a question it asks, "
+                                "or stop_terminal_command to stop it. No other "
+                                "command can run in the terminal until it ends."
+                            ),
+                        }
+                        if exc.last_line.strip():
+                            still["waiting_at"] = exc.last_line.strip()
+                        if _SECRET_PROMPT.search(exc.last_line):
+                            # The user has to type it; show them where.
+                            still["hint"] = (
+                                f"'{step.text}' is waiting for a secret "
+                                f"({exc.last_line.strip()!r}). GAIA does not type "
+                                "passwords, codes or keys. "
+                                f"{_hand_to_user(terminal_runner.reveal)}: tell "
+                                "them the command is waiting for them there, "
+                                "then read_terminal to follow it."
+                            )
+                        return still
                     except _CommandCancelled as exc:
                         stdout_parts.append(exc.stdout)
                         stderr_parts.append(exc.stderr)
