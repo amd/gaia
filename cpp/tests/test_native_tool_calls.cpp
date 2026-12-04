@@ -235,6 +235,45 @@ TEST(ServerCatalogTest, TheTableWinsOverTheServersLabel) {
     EXPECT_FALSE(json::parse(mock.receivedBodies().back()).contains("tools"));
 }
 
+TEST(ServerCatalogTest, ACloudModelWithoutToolCallingLabelStillGetsNativeTools) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"venice.e2ee-deepseek-v4-1-flash-1017-abliterated",)"
+        R"("recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    mock.pushResponse(toolCallsResponse(
+        R"([{"id":"c1","type":"function","function":{"name":"echo","arguments":"{\"message\":\"hi\"}"}}])"));
+    mock.pushResponse(kPlainAnswer);
+
+    ToolAgent agent(makeCfg(mock.baseUrl(), "venice.e2ee-deepseek-v4-1-flash-1017-abliterated"));
+    agent.initForTest();
+    json result = agent.processQuery("say hi");
+
+    EXPECT_EQ(result["result"], "All done.");
+    EXPECT_EQ(agent.executed, (std::vector<std::string>{"echo"}));
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const json first = json::parse(bodies[0]);
+    ASSERT_TRUE(first.contains("tools"));
+    EXPECT_EQ(first["tool_choice"], "auto");
+    EXPECT_EQ(first["messages"][0]["content"].get<std::string>().find("RESPONSE FORMAT"), std::string::npos);
+}
+
+TEST(ServerCatalogTest, ExplicitNeverOverridesCloudCatalogDetection) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"venice.some-model","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    mock.pushResponse(kPlainAnswer);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "venice.some-model");
+    cfg.nativeToolCalls = NativeToolCalls::Never;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("hello", 1);
+
+    const json body = json::parse(mock.receivedBodies().back());
+    EXPECT_FALSE(body.contains("tools"));
+}
+
 // ---------------------------------------------------------------------------
 // The text protocol: a tool call written as text, and its result
 // ---------------------------------------------------------------------------

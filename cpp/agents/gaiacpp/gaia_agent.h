@@ -164,7 +164,8 @@ public:
 
     /// Where chat for `modelId` at `baseUrl` is answered, as the prompt states it: this
     /// machine, or the named cloud provider and what is sent there.
-    static std::string inferenceLocation(const std::string& modelId, const std::string& baseUrl);
+    static std::string inferenceLocation(const std::string& modelId, const std::string& baseUrl,
+                                         const std::string& cloudProvider = "");
 
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
