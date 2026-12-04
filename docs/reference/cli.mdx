@@ -1626,7 +1626,7 @@ gaia mcp test-client <server-name>
 **Arguments:**
 - `<server-name>` - Name of the server to test
 
-`test-client` takes no `--config`; it reads `~/.gaia/mcp_servers.json`, overlaid by `./mcp_servers.json` if present.
+`test-client` takes no `--config`; it reads `~/.gaia/mcp_servers.json`, overlaid by `./mcp_servers.json` when that folder is trusted (`gaia project trust add`).
 
 **Example:**
 ```bash
@@ -2224,7 +2224,7 @@ default `~/.gaia/config.json`.
 
 ## Project Trust
 
-Manage whether GAIA is allowed to read project guidance (`CLAUDE.md`, `AGENTS.md` and `.claude/skills`) into the model's prompt. Answers are saved in `~/.gaia/project_trust.json`.
+Manage whether GAIA is allowed to read project guidance (`CLAUDE.md`, `AGENTS.md` and `.claude/skills`) into the model's prompt, and to start the MCP servers in the folder's own `mcp_servers.json`. Answers are saved in `~/.gaia/project_trust.json`.
 
 ```bash
 gaia project trust <subcommand> [OPTIONS]
