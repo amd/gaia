@@ -86,7 +86,7 @@ One message per line on stdin, `
 |---|---|
 | `{"gaia_query": "text"}` | A query. Use this form for a multi-line question |
 | `{"gaia_control": "<verb>", …}` | A [control](#controls). Read on its own thread, so it acts while a turn runs. Writes nothing to stdout, except the two event controls, which answer with a `status` |
-| A line starting with `{` that isn't valid JSON | Answered with an `error` event in turn order, never sent to the model |
+| A line starting with `{` that isn't valid JSON, or nests more than 256 levels deep | Answered with an `error` event in turn order, never sent to the model or applied as a control |
 | Anything else | A query, taken as written |
 
 ### Controls
@@ -179,7 +179,7 @@ When stdin closes, queries already read still run while something reads stdout, 
 
 When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAIA_SIDECAR_TOKEN_FILE` (or `GAIA_GAIA_SIDECAR_TOKEN`) set, gaiacpp serves the flagship agent's sidecar API, so the Agent UI drives it unchanged. It has its own event writer, since the Agent UI's events differ from the `--stdio` ones, but its approval cards use the same wording (`approval_text.h`). It reports contract version **2.27**; the flagship's full contract is [`agent-ui-query-sse-contract.md`](https://github.com/amd/gaia/blob/main/docs/spec/agent-ui-query-sse-contract.md). The token variables, `LEMONADE_API_KEY` and the daemon's custody secrets are removed from the environment at start, so tools never see them.
 
-**Auth.** Every route but the three version and health routes needs `Authorization: Bearer <token>`; a mismatch is 401. The `Host` header must name loopback (else 400) and an `Origin`, if sent, must be loopback (else 403). It binds loopback only. Errors are `{"detail": "…"}`: 422 for a malformed body, 500 for anything else.
+**Auth.** Every route but the three version and health routes needs `Authorization: Bearer <token>`; a mismatch is 401. The `Host` header must name loopback (else 400) and an `Origin`, if sent, must be loopback (else 403). It binds loopback only. Errors are `{"detail": "…"}`: 400 or 422 for a malformed body (one nested more than 256 levels deep included), 500 for anything else.
 
 | Route | What it does |
 |---|---|
@@ -197,7 +197,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `GET /v1/gaia/sessions/{id}/tools` | The chat's tools |
 | `GET`, `POST /v1/gaia/memory`; `PUT`, `DELETE /v1/gaia/memory/{id}` | The shared memory store. See [the memory routes](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui) |
 | `GET /v1/gaia/skills` | Installed skills |
-| `POST /v1/gaia/events` | Experimental. `session_id`, `source`, `payload`: hands a chat's agent an event. 200 `{"session_id", "queued": true, "delivery"}`, where `delivery` is `running` (the running turn takes it at its next step) or `next_turn`; 404 for an unknown chat or one whose first turn hasn't built its agent, 409 with 64 waiting. Never starts a turn. See §5.7 of the flagship contract |
+| `POST /v1/gaia/events` | Experimental. `session_id`, `source`, `payload`: hands a chat's agent an event. 200 `{"session_id", "queued": true, "delivery"}`, where `delivery` is `running` (the running turn takes it at its next step) or `next_turn`; 404 for an unknown chat or one whose first turn hasn't built its agent, 409 with 64 waiting. Never starts a turn. Posting counts as using the chat: of the 256 idle chats kept, the ones with events waiting are forgotten last. See §5.7 of the flagship contract |
 
 **`POST /v1/gaia/query` body.** `query` and `run_id` (`[A-Za-z0-9_.:-]`, 1 to 128 characters) are required, with `context` (the earlier messages) or `turns`. Optional: `session_id`, `model`, `provider` (`lemonade` or `local`), `working_directory` (absolute, existing), `allowed_paths` and `documents` (absolute paths), `memory` (`on`, `private`, `off`), `internet_off`, `max_steps`, `reasoning`, `surface`, `can_answer_questions`, `changes_turn_id`. A request **without** `session_id` may also carry the one-shot fields `time_limit` (seconds), `disallowed_tools` (globs), `no_web`, `no_skills`, `skip_permissions` and `full_access`; beside a `session_id` they are a 422. `skip_permissions` doesn't approve a shell command GAIA can't check: with nobody to answer, the run stops there; `full_access` runs it. A request's `disallowed_tools` adds to the settings file's [`disallowedTools`](/cpp/gaiacpp-reference#giving-the-agent-a-role), which every chat withholds; no request can bring back a tool the file withheld, and `final.withheld_tools` lists both. A reused `run_id`, or a chat already answering, is 409; more than 32 turns at once is 503.
 
@@ -237,7 +237,7 @@ Once bound it prints one line on stdout: `{"event": "ready", "url": "http://127.
 
 Every other route needs `Authorization: Bearer <key>` (401 otherwise). A `Host` that isn't loopback, or an `Origin` not allowed with `--allow-origin`, is 403. Errors are `{"error": {"message", "type", "code"}}`.
 
-The request carries the whole conversation; the server keeps nothing between requests. The last message must be from the user; client `tools`, `tool_calls` and images not sent as `data:` URLs are a 400. One completion runs at a time; a second is 409 `agent_busy`. A body over 32 MB is 413.
+The request carries the whole conversation; the server keeps nothing between requests. The last message must be from the user; client `tools`, `tool_calls`, images not sent as `data:` URLs and a body nested more than 256 levels deep are a 400. One completion runs at a time; a second is 409 `agent_busy`. A body over 32 MB is 413.
 
 A successful reply has `finish_reason: "stop"` and a `gaia` object with `status`, `steps_taken` and `steps_limit`. **A turn that doesn't succeed is never a `stop`:** it is HTTP 500 with `type` `agent_error`, `code` the turn's status, and the agent's summary as `message`.
 
@@ -256,7 +256,7 @@ JSON-RPC 2.0, one message per line on stdin and stdout. No model is contacted.
 | `tools/list` | Each tool's `name`, `description` and `inputSchema` |
 | `tools/call` | `{"content": [{"type": "text", "text": …}], "isError": …}` |
 
-A message without an `id` gets no reply. Errors use the standard codes: -32700 parse error, -32600 invalid request, -32601 unknown method, -32602 a `tools/call` with no name, -32603 an internal error. Nobody can answer an approval over MCP, so a gated tool is refused unless the server was started with `--dangerously-skip-permissions`, and a shell command GAIA can't check needs `--full-access` as well. The process exits 0 when stdin closes.
+A message without an `id` gets no reply. Errors use the standard codes: -32700 parse error (a message nested more than 256 levels deep too; the next line is read as usual), -32600 invalid request, -32601 unknown method, -32602 a `tools/call` with no name, -32603 an internal error. Nobody can answer an approval over MCP, so a gated tool is refused unless the server was started with `--dangerously-skip-permissions`, and a shell command GAIA can't check needs `--full-access` as well. The process exits 0 when stdin closes.
 
 ```json
 {"mcpServers": {"gaiacpp": {"command": "gaiacpp", "args": ["--mcp", "--cwd", "/path/to/project"]}}}

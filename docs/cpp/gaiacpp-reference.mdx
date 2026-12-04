@@ -83,6 +83,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--disallowed-tools TOOLS` | All but daemon | Takes tools away by name or `*` glob, comma- or space-separated, repeatable (`web_*,mcp_github_*`). Adds to the settings file's `disallowedTools`. A name that matches no tool stops the run. Refused in the daemon: use `disallowedTools` or each request's `disallowed_tools` |
 | `--skill-manifest FILE` | All, daemon | Experimental. A `gaia-agent.yaml` whose skills load at start; see [Giving the agent a role](#giving-the-agent-a-role) |
 | `--skill-set NAME` | All, daemon | Experimental. Which of the manifest's `skill_sets:` to load (default: its `default_skill_set`) |
+| `--no-learned-skills` | All, daemon | Runs skills as written, without the corrections saved in the shared memory (see [Skills](/cpp/gaia-agent#skills)) |
 | `--vision-model ID` | All | The model `analyze_image` uses (the main model) |
 | `--transcribe-model ID` | All | Adds `transcribe_audio` with this model, such as `Whisper-Base` |
 | `--image-model ID` | All | Adds `generate_image` with this model, such as `SDXL-Turbo` |
@@ -132,7 +133,7 @@ Each source overrides the one before it:
 
 ## Settings file
 
-`--config FILE`, else `$GAIACPP_CONFIG`, else `%APPDATA%\gaiacpp\config.json` on Windows or `$XDG_CONFIG_HOME/gaiacpp/config.json` (`~/.config/gaiacpp/config.json`) elsewhere, when that file exists. A file named with `--config` must exist; any other is read only when it does. It holds one JSON object, nested at most 64 levels deep (the MCP config file too); a value of the wrong type stops the run with the key and the file named.
+`--config FILE`, else `$GAIACPP_CONFIG`, else `%APPDATA%\gaiacpp\config.json` on Windows or `$XDG_CONFIG_HOME/gaiacpp/config.json` (`~/.config/gaiacpp/config.json`) elsewhere, when that file exists. A file named with `--config` must exist; any other is read only when it does. It holds one JSON object, nested at most 64 levels deep (the MCP config file too); a value of the wrong type stops the run with the key and the file named. A key gaiacpp doesn't read is a warning on stderr, not an error, naming the nearest real key when it looks misspelt; keys starting with `_` or `$` are notes and pass silently.
 
 ```json
 {
@@ -202,7 +203,7 @@ Three experimental settings keys turn a gaiacpp install into a specific agent, s
 - **`skillSet`** (flag `--skill-set`): which set to load; without it, the manifest's `default_skill_set`. Named with no `skillManifest`, it is looked up in the `gaia-agent.yaml` beside the binary.
 - **`disallowedTools`**: names or globs to withhold, as `--disallowed-tools` takes; the flag and the key add together.
 
-A manifest that can't be read, a set it doesn't declare, or a skill that isn't installed stops start-up with what to fix; it never falls back to another set. So does a `disallowedTools` pattern that matches no tool, naming the pattern and the settings file. `--no-skills`, `--bare` and a request's `no_skills` turn off only the skills the model picks for itself; the configured set still loads.
+A role's skills come only from the folders beside the binary and under `~/.gaia/skills`, never a project's `.claude/skills`, so opening a project can't change the role; a `SKILL.md` over 256 KiB is refused, since a loaded skill goes with every request. A manifest that can't be read, a set it doesn't declare, or a skill that isn't installed stops start-up with what to fix; it never falls back to another set. So does a `disallowedTools` pattern that matches no tool, naming the pattern and the settings file. `--no-skills`, `--bare` and a request's `no_skills` turn off only the skills the model picks for itself; the configured set still loads.
 
 **In the daemon,** gaiacpp takes its model and server from GAIA, so from the settings file (`$GAIACPP_CONFIG`, else the default path) it reads only these three keys, and invalid JSON there stops it. The skill set loads in every chat; a missing skill fails a chat's first turn with the reason. `disallowedTools` is withheld from every chat, and a request's `disallowed_tools` adds to it; no request can bring a withheld tool back. A chat's tools depend on its own switches, so there a pattern that matches nothing is not an error: it is reported once on stderr.
 
@@ -224,6 +225,7 @@ A manifest that can't be read, a set it doesn't declare, or a skill that isn't i
 | `GAIA_REASONING_EFFORT` | As `--effort` |
 | `GAIA_STREAMING` | `1` streams replies |
 | `GAIACPP_CONFIG` | Settings file path |
+| `GAIA_ALLOWED_PATHS` | Narrows every folder the tools may use to these absolute paths (`;`-separated on Windows, `:` elsewhere), as the Python agent does. A path outside is refused without an approval card. Set but empty, or an entry that is relative or missing, stops gaiacpp at start |
 | `GAIA_HOME` | Moves `~/.gaia` (memory, sessions, skills, automations) |
 | `GAIA_CONFIG_FILE`, `GAIA_CONFIG_DIR` | Move GAIA's `config.json` alone (read for the model picked in GAIA) |
 | `GAIA_MEMORY_DB` | Memory database path |
