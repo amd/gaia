@@ -921,7 +921,7 @@ func (m ConfirmationModel) rerunSaid() string {
 	if len(paragraphs) <= 2 {
 		return strings.TrimSpace(m.rerunQuestion)
 	}
-	return strings.TrimSpace(paragraphs[0] + "\n" + paragraphs[len(paragraphs)-1])
+	return strings.TrimSpace(paragraphs[0] + "\n\n" + paragraphs[len(paragraphs)-1])
 }
 
 // longTurnSummary words the agent's every-N-steps check-in, whose arguments

@@ -1041,6 +1041,19 @@ func TestRerunQuestionIsShownOnTheCard(t *testing.T) {
 	if strings.Count(view, "git fetch origin main") != 1 {
 		t.Errorf("command shown %d times, want once:\n%s", strings.Count(view, "git fetch origin main"), view)
 	}
+	// What was declined and what is asked stay two paragraphs, as the agent
+	// wrote them: run together they read as one long sentence. The card pads
+	// every line to its width, so the blank line is whitespace, not empty.
+	lines := strings.Split(view, "\n")
+	first := -1
+	for i, l := range lines {
+		if strings.Contains(l, "earlier in this request.") {
+			first = i
+		}
+	}
+	if first == -1 || first+1 >= len(lines) || strings.TrimSpace(lines[first+1]) != "" {
+		t.Errorf("the two paragraphs are not separated by a blank line:\n%s", view)
+	}
 }
 
 // A re-run is allowed once or not at all. The agent sends no scope for it, and
