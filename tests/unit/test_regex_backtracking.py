@@ -29,6 +29,11 @@ PERIODS = (
 
 # Generous: the old patterns took seconds to minutes on these inputs.
 BUDGET_S = 0.5
+# Input grows 4x between the two timings: linear work grows ~4x, quadratic ~16x.
+SCALE = 4
+MAX_GROWTH = 8
+# Below this, timer noise swamps the ratio.
+TIMING_FLOOR_S = 0.002
 
 
 def _load_periods():
@@ -52,16 +57,29 @@ ONE_TRAILING_MARKER = re.compile(
 OLD_MARKDOWN_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 
 
-def _strip_markers_one_by_one(text):
+def _reference_clean_label(text):
+    text = str(text).replace(" ", " ").replace("–", "-").replace("—", "-")
+    text = re.sub(r"\s+", " ", text).strip()
     while match := ONE_TRAILING_MARKER.search(text):
         text = text[: match.start()]
-    return text
+    return text.strip()
 
 
 def _elapsed(fn, *args):
-    start = time.perf_counter()
-    fn(*args)
-    return time.perf_counter() - start
+    best = float("inf")
+    for _ in range(3):
+        start = time.perf_counter()
+        fn(*args)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+def _assert_scales_linearly(fn, make, n):
+    small = _elapsed(fn, make(n))
+    big = _elapsed(fn, make(n * SCALE))
+    assert big < BUDGET_S, f"{big:.3f}s at {SCALE}x input"
+    growth = big / max(small, TIMING_FLOOR_S)
+    assert growth < MAX_GROWTH, f"{growth:.1f}x slower on {SCALE}x input"
 
 
 def _random_text(rng, alphabet, n):
@@ -69,26 +87,25 @@ def _random_text(rng, alphabet, n):
 
 
 @pytest.mark.parametrize(
-    "label",
-    [
-        "2026" + "*" * 40 + "x",
-        "2026" + " *" * 40 + "x",
-        "2026" + "(p)" * 40 + "x",
-        "2026" + " (r) [a]¹" * 40 + "x",
-    ],
-    ids=["stars", "spaced-stars", "flags", "mixed"],
+    "unit, end",
+    [("*", "x"), (" *", "x"), ("(p)", "x"), (" (r) [a]¹", "x"), (" *", "")],
+    ids=["stars", "spaced-stars", "flags", "mixed", "all-markers"],
 )
-def test_trailing_marker_is_not_exponential(label):
-    assert _elapsed(periods.clean_label, label) < BUDGET_S
+def test_trailing_marker_strip_scales_linearly(unit, end):
+    _assert_scales_linearly(
+        periods.clean_label, lambda n: "2026" + unit * (n // len(unit)) + end, 50000
+    )
 
 
-def test_trailing_marker_matches_what_it_matched_before():
+def test_trailing_marker_strip_matches_the_reference():
     rng = random.Random(0)
     alphabet = [
         "*",
         "†",
         "¹",
         " ",
+        "  ",
+        "\t*",
         "(p)",
         "(r)",
         "(est)",
@@ -99,11 +116,9 @@ def test_trailing_marker_matches_what_it_matched_before():
         "Q2",
         "x",
     ]
-    for _ in range(3000):
+    for _ in range(5000):
         text = "2026" + "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 8)))
-        assert periods._TRAILING_MARKER.sub("", text) == _strip_markers_one_by_one(
-            text
-        ), text
+        assert periods.clean_label(text) == _reference_clean_label(text), text
 
 
 @pytest.mark.parametrize(
@@ -114,17 +129,21 @@ def test_trailing_marker_still_strips_real_markers(label):
 
 
 @pytest.mark.parametrize(
-    "text",
-    ["a" * 30000, "a1" * 15000, "x" * 30000 + "+", "9" * 30000 + "c++"],
+    "unit, end",
+    [("a", ""), ("a1", ""), ("x", "+"), ("9", "c++")],
     ids=["letters", "letter-digit", "trailing-plus", "digits-then-symbol"],
 )
-def test_memory_symbol_check_is_linear(text):
-    assert _elapsed(memory_store._word_overlap, text, "c++ rocks") < BUDGET_S
+def test_memory_symbol_check_scales_linearly(unit, end):
+    _assert_scales_linearly(
+        lambda text: memory_store._word_overlap(text, "c++ rocks"),
+        lambda n: unit * (n // len(unit)) + end,
+        50000,
+    )
 
 
 def test_memory_symbol_check_agrees_with_the_tokenizer_pattern():
     rng = random.Random(1)
-    alphabet = "ab9_+-# .c"
+    alphabet = "aZ9_+-# .cÉ'"
     for _ in range(20000):
         text = _random_text(rng, alphabet, rng.randint(0, 10))
         assert bool(memory_store._HAS_MEMORY_SYMBOL_RE.search(text)) == bool(
@@ -133,12 +152,16 @@ def test_memory_symbol_check_agrees_with_the_tokenizer_pattern():
 
 
 @pytest.mark.parametrize(
-    "text",
-    ["[" * 100000, "[](" * 33333, "[a](" * 25000, "![" * 50000 + "]"],
-    ids=["open-brackets", "empty-links", "unclosed-links", "images"],
+    "unit",
+    ["[", "[](", "](", "[a](", "!["],
+    ids=["open-brackets", "empty-links", "closers", "unclosed-links", "images"],
 )
-def test_markdown_link_strip_is_linear(text):
-    assert _elapsed(_chat_helpers._MARKDOWN_LINK_RE.sub, r"\1", text) < BUDGET_S
+def test_markdown_link_strip_scales_linearly(unit):
+    _assert_scales_linearly(
+        lambda text: _chat_helpers._MARKDOWN_LINK_RE.sub(r"\1", text),
+        lambda n: unit * (n // len(unit)),
+        50000,
+    )
 
 
 def test_markdown_link_strip_matches_before_without_nested_brackets():
@@ -153,15 +176,29 @@ def test_markdown_link_strip_matches_before_without_nested_brackets():
         ) == OLD_MARKDOWN_LINK_RE.sub(r"\1", text), text
 
 
-def test_markdown_link_strip_takes_the_innermost_link():
-    assert _chat_helpers._MARKDOWN_LINK_RE.sub(r"\1", "[a [b](u)") == "[a b"
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("see [text](https://x.y/a_b) now", "see text now"),
+        ("![alt](p.png)", "alt"),
+        ("[Foo](https://en.wikipedia.org/wiki/Foo_(bar))", "Foo)"),
+        ("[a [b](u)", "[a b"),
+    ],
+    ids=["link", "image", "paren-in-target", "innermost"],
+)
+def test_markdown_link_strip_results(text, expected):
+    assert _chat_helpers._MARKDOWN_LINK_RE.sub(r"\1", text) == expected
 
 
 @pytest.mark.parametrize(
-    "text", ["a" * 200000, "x/" + "a" * 200000], ids=["word", "path"]
+    "unit",
+    ["a", "x/a", "“", "«", "!"],
+    ids=["word", "path", "quote", "guillemet", "bang"],
 )
-def test_language_hint_is_bounded_on_long_messages(text):
-    assert _elapsed(_chat_helpers._wrote_english, text) < BUDGET_S
+def test_language_hint_scales_linearly(unit):
+    _assert_scales_linearly(
+        _chat_helpers._wrote_english, lambda n: unit * (n // len(unit)), 50000
+    )
 
 
 def test_language_hint_reads_the_opening():
