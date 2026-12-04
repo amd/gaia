@@ -279,6 +279,7 @@ add_library(gaia_core
     src/skill_yaml.cpp
     src/skill_sets.cpp
     src/skill_library.cpp
+    src/skill_overlay.cpp
     src/skill_signing.cpp
     src/database.cpp
     src/api_server.cpp
@@ -499,6 +500,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_agent_resilience.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
+        tests/test_skill_overlay.cpp
+        tests/test_learned_skills.cpp
         tests/test_workspace.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp

@@ -1,0 +1,181 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+/* The terminal panel: dark in both themes, like code blocks. */
+
+.terminal-panel {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    min-height: 0;
+    max-height: 70%;
+    background: var(--bg-code);
+    color: var(--text-code);
+    border-top: 1px solid var(--border-code);
+}
+
+/* The session panel docks beside the chat; the terminal gives it the same room. */
+.task-view:has(> .session-panel.is-docked) > .terminal-panel {
+    margin-inline-end: var(--session-panel-w);
+}
+
+.terminal-resize {
+    position: absolute;
+    inset-inline: 0;
+    top: -3px;
+    height: 7px;
+    cursor: row-resize;
+    z-index: 2;
+}
+.terminal-resize:hover,
+.terminal-resize.is-dragging,
+.terminal-resize:focus-visible {
+    background: color-mix(in srgb, var(--code-accent) 55%, transparent);
+    outline: none;
+}
+
+.terminal-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
+    background: var(--bg-code-raised);
+    border-bottom: 1px solid var(--border-code);
+    font-family: var(--font-mono);
+    font-size: var(--fs-caption);
+}
+
+.terminal-tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    overflow-x: auto;
+}
+
+.terminal-tab {
+    display: flex;
+    align-items: center;
+    flex: none;
+    border-radius: var(--radius-sm);
+    color: var(--text-code-dim);
+}
+.terminal-tab.is-active {
+    background: var(--bg-code);
+    color: var(--text-code);
+}
+.terminal-tab-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-block: 4px;
+    padding-inline: 10px 4px;
+    color: inherit;
+    font: inherit;
+}
+.terminal-tab-close,
+.terminal-bar-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: var(--radius-sm);
+    color: var(--text-code-dim);
+}
+.terminal-tab-close:hover,
+.terminal-bar-btn:hover {
+    background: var(--border-code);
+    color: var(--text-code);
+}
+.terminal-tab-name:focus-visible,
+.terminal-tab-close:focus-visible,
+.terminal-bar-btn:focus-visible,
+.terminal-send:focus-visible {
+    outline: 2px solid var(--code-accent);
+    outline-offset: 1px;
+}
+
+.terminal-screen-slot {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+/* Pinned to the slot so the screen has a definite size to fit its rows and columns to. */
+.terminal-screen {
+    position: absolute;
+    inset: 6px 0 0 10px;
+}
+
+.terminal-status {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 6px 12px;
+    background: var(--bg-code-raised);
+    border-top: 1px solid var(--border-code);
+    font-size: var(--fs-caption);
+    color: var(--text-code-dim);
+}
+.terminal-status.is-ok { color: var(--code-success); }
+.terminal-status.is-failed { color: var(--code-danger); }
+.terminal-status.is-offered { color: var(--code-accent); }
+.terminal-status-detail {
+    display: flex;
+    gap: 8px;
+    color: var(--text-code-dim);
+    font-family: var(--font-mono);
+}
+
+.terminal-status-command {
+    /* Takes the room left on the row and fades out there, keeping Stop beside it. */
+    flex: 1 1 16ch;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: clip;
+    white-space: nowrap;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    font-family: var(--font-mono);
+    color: var(--text-code);
+}
+
+.terminal-send {
+    margin-inline-start: auto;
+    padding: 3px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--code-accent);
+    color: var(--bg-code);
+    font-size: var(--fs-caption);
+    font-weight: 600;
+}
+.terminal-send:hover { filter: brightness(1.08); }
+
+.terminal-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--code-accent);
+}
+
+/* The header button carries a dot while a command runs behind a hidden panel. */
+.terminal-toggle { position: relative; }
+.terminal-toggle.is-running::after {
+    content: "";
+    position: absolute;
+    top: 4px;
+    inset-inline-end: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+/* The panel is dark in both themes, so the English hint takes its text's colour, not the theme's. */
+.terminal-panel .i18n-gloss.i18n-gloss { color: inherit; }

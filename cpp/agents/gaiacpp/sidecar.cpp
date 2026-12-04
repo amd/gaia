@@ -569,6 +569,7 @@ public:
             throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
                                         std::to_string(opts_.confirmTimeout.count()));
         }
+        envAllowedPaths();  // throws on a malformed GAIA_ALLOWED_PATHS before any chat can start
         token_ = loadToken();
         dropKeychainSecret();
         lemonadeKey_ = getEnvVar("LEMONADE_API_KEY");
@@ -798,6 +799,7 @@ private:
         o.webTools = !(s.noWeb || opts_.noWeb);
         o.webOff = s.noWeb || opts_.noWeb;
         o.skills = !(s.noSkills || opts_.noSkills);
+        o.learnedSkills = !opts_.noLearnedSkills;
         o.memory = !opts_.noMemory;
         o.documents = !opts_.noDocuments;
         o.documentsOff = opts_.noDocuments;
@@ -1051,7 +1053,7 @@ private:
                 const ModelServer server = modelServer();
                 LemonadeClient lc(server.baseUrl);
                 lc.setApiKey(server.apiKey);
-                baseUrl = lc.baseUrl();
+                baseUrl = lc.displayUrl();
                 model = defaultModel();
                 down = serverDownReason(lc, server.origin);
             } catch (const std::exception& e) {

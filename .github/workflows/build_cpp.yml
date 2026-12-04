@@ -22,6 +22,8 @@ on:
       # this workflow and main goes red on the next unrelated push (#2693).
       - 'tests/fixtures/skills/**'
       - 'tests/fixtures/*_skills/**'
+      # test_skill_overlay.cpp is held to this file, which the Python overlay writes.
+      - 'tests/fixtures/skill_overlay_cases.json'
       - '.github/workflows/build_cpp.yml'
       - '.github/workflows/benchmark_cpp.yml'
       - '.github/actions/setup-venv/**'
@@ -37,6 +39,7 @@ on:
       - 'cpp/**'
       - 'tests/fixtures/skills/**'
       - 'tests/fixtures/*_skills/**'
+      - 'tests/fixtures/skill_overlay_cases.json'
       - '.github/workflows/build_cpp.yml'
       - '.github/workflows/benchmark_cpp.yml'
       - '.github/actions/setup-venv/**'

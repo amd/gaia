@@ -10187,7 +10187,12 @@ def handle_lemonade_choice_command(args):
     action = args.lemonade_action
     try:
         if action == "status":
+            from gaia.credential_shapes import redact_url_userinfo
+
             info = choice.describe()
+            for field in ("base_url", "saved_base_url", "env_url_ignored"):
+                if isinstance(info.get(field), str):
+                    info[field] = redact_url_userinfo(info[field])
             if getattr(args, "json", False):
                 print(json.dumps(info))
                 return
