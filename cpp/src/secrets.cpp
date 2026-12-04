@@ -7,6 +7,7 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <regex>
 #include <set>
 #include <vector>
@@ -700,6 +701,17 @@ bool holdsCredentials(const std::string& text) { return !text.empty() && redactF
 bool isCredentialFileName(const std::string& name) {
     const std::string lowered = lowerCopy(name);
     return credentialFileNames().count(lowered) > 0 || credentialFileExtensions().count(extensionOf(lowered)) > 0;
+}
+
+std::string credentialFileReason(const std::string& path) {
+    namespace fs = std::filesystem;
+    const fs::path given = fs::u8path(path);
+    std::error_code ec;
+    const fs::path real = fs::weakly_canonical(given, ec);
+    const std::string name = (ec ? given : real).filename().u8string();
+    if (!isCredentialFileName(name)) return "";
+    return "'" + name + "' holds credentials, keys or secrets, so the agent may not read or change it. "
+           "Open it yourself if you need its contents.";
 }
 
 std::string maskCredentialFileLines(const std::string& text) {
