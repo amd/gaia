@@ -15,6 +15,16 @@
 #include <set>
 #include <sstream>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace gaia {
@@ -136,6 +146,58 @@ std::string fromShellPath(std::string p) {
 #endif
     return p;
 }
+
+#ifdef _WIN32
+// The line cmd.exe runs: each %NAME% this process has a value for, replaced by it. A name with no
+// value, or a form such as %NAME:~0,2%, stays as written.
+std::string expandCmdVariables(const std::string& command) {
+    std::string out;
+    size_t at = 0;
+    for (size_t open; (open = command.find('%', at)) != std::string::npos;) {
+        const size_t close = command.find('%', open + 1);
+        if (close == std::string::npos) break;
+        const std::string name = command.substr(open + 1, close - open - 1);
+        const bool plain = !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
+            return static_cast<unsigned char>(c) > ' ' && static_cast<unsigned char>(c) < 0x7f && c != ':' && c != '=';
+        });
+        const wchar_t* value = plain ? _wgetenv(std::wstring(name.begin(), name.end()).c_str()) : nullptr;
+        out.append(command, at, open - at);
+        if (value) {
+            out += fs::path(value).u8string();
+            at = close + 1;
+        } else {
+            out += '%';
+            at = open + 1;
+        }
+    }
+    out.append(command, at, std::string::npos);
+    return out;
+}
+
+// Where cmd.exe finds \x or /x (the current drive's root) or D:x (drive D's current folder) for a shell
+// standing in `cwd`. Another drive's current folder is the one cmd.exe inherits in =D:, else its
+// root. "" when that drive does not exist, so the word names nothing.
+std::string cmdDrivePlace(const std::string& word, const std::string& cwd) {
+    std::error_code ec;
+    const fs::path here = cwd.empty() ? fs::current_path(ec) : fs::u8path(fromShellPath(cwd));
+    const std::string drive = here.root_name().u8string();
+    if (word[0] == '\\' || word[0] == '/') return drive + word;
+    const std::string rest = word.substr(2);
+    if (drive.size() == 2 && std::tolower(static_cast<unsigned char>(drive[0])) ==
+                                 std::tolower(static_cast<unsigned char>(word[0]))) {
+        return rest.empty() ? here.u8string() : (here / fs::u8path(rest)).u8string();
+    }
+    const std::wstring name = {L'=', static_cast<wchar_t>(std::toupper(static_cast<unsigned char>(word[0]))), L':'};
+    std::wstring current(GetEnvironmentVariableW(name.c_str(), nullptr, 0), L'\0');
+    const DWORD got = current.empty() ? 0 : GetEnvironmentVariableW(name.c_str(), current.data(),
+                                                                    static_cast<DWORD>(current.size()));
+    current.resize(got < current.size() ? got : 0);
+    const fs::path folder =
+        current.empty() ? fs::path(std::wstring(name.begin() + 1, name.end()) + L"\\") : fs::path(current);
+    if (!fs::exists(folder.root_path(), ec)) return "";
+    return rest.empty() ? folder.u8string() : (folder / fs::u8path(rest)).u8string();
+}
+#endif
 
 bool inSystemDir(const std::string& abs) {
     return std::any_of(systemDirs().begin(), systemDirs().end(),
@@ -415,29 +477,50 @@ std::string Workspace::checkCommand(const std::string& command, bool posixShell)
     return judgeCommand(command, posixShell).refusal;
 }
 
-Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posixShell,
+Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posixShell,
                                            const std::string& cwd) const {
     const auto refused = [](std::string why) { return Outside{std::move(why), ""}; };
     const std::vector<std::string> roots = this->roots();
-    if (command.size() > kMaxCommandBytes) {
-        return refused("Refused: the command is " + std::to_string(command.size()) + " bytes long and the limit is " +
+    const auto tooLong = [&](size_t size) {
+        return refused("Refused: the command is " + std::to_string(size) + " bytes long and the limit is " +
                        std::to_string(kMaxCommandBytes) + ". Write long input to a file and have the command read it.");
-    }
+    };
+    if (written.size() > kMaxCommandBytes) return tooLong(written.size());
+#ifdef _WIN32
+    // cmd.exe expands %NAME% before any program sees the line.
+    const std::string command = posixShell ? written : expandCmdVariables(written);
+    if (command.size() > kMaxCommandBytes) return tooLong(command.size());
+#else
+    const std::string& command = written;
+#endif
     // Absolute POSIX paths, ~/ paths and Windows drive paths, as standalone words. Found by hand:
     // std::regex recurses once per character, and a 60,000-character word overflows the stack.
     std::vector<std::pair<size_t, std::string>> pathWords;
+    std::set<size_t> cmdRelativeAt;
     for (size_t i = 0; i < command.size(); ++i) {
         static const std::string kBefore = " \t\n\v\f\r'\"=(:,`", kEnds = " \t\n\v\f\r'\"`;|&()<>,";
-        if (i > 0 && kBefore.find(command[i - 1]) == std::string::npos) continue;
+        // cmd.exe also starts an argument after ; and a redirect.
+        static const std::string kCmdBefore = kBefore + ";<>|&";
+        if (i > 0 && (posixShell ? kBefore : kCmdBefore).find(command[i - 1]) == std::string::npos) continue;
         const char c = command[i];
         const char next = i + 1 < command.size() ? command[i + 1] : '\0';
         const char third = i + 2 < command.size() ? command[i + 2] : '\0';
         const bool starts = c == '/' || (c == '~' && next == '/') ||
                             (std::isalpha(static_cast<unsigned char>(c)) && next == ':' &&
                              (third == '\\' || third == '/'));
-        if (!starts) continue;
+        // cmd.exe: \x on the current drive's root, D:x in drive D's current folder.
+        bool cmdRelative = false;
+#ifdef _WIN32
+        cmdRelative = !posixShell && !starts && (i == 0 || command[i - 1] != ':') &&
+                      ((c == '\\' && next != '\\') || (std::isalpha(static_cast<unsigned char>(c)) && next == ':'));
+#endif
+        if (!starts && !cmdRelative) continue;
         const size_t end = (std::min)(command.find_first_of(kEnds, i), command.size());
         pathWords.emplace_back(i, command.substr(i, end - i));
+#ifdef _WIN32
+        // ...and /x is \x there, not Git Bash's spelling of a drive.
+        if (cmdRelative || (!posixShell && c == '/' && next != '/')) cmdRelativeAt.insert(i);
+#endif
         i = end;  // the character that ended this word may open the next
     }
     static const std::set<std::string> fsCommands = {
@@ -541,7 +624,22 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
         // Not files: no folder check can place them, and they reach the clipboard and the registry.
         if (posixShell && isGitBashDevicePath(token)) return refused(refusal(token));
 #endif
-        const std::string expanded = expandHome(fromShellPath(token));
+        std::string expanded = expandHome(fromShellPath(token));
+#ifdef _WIN32
+        if (cmdRelativeAt.count(tokenAt)) {
+            // A lone \ is the root only as a whole argument, and echo only prints it.
+            const size_t after = tokenAt + token.size();
+            const bool whole =
+                after == command.size() || std::string(" \t\r\n\";|&").find(command[after]) != std::string::npos;
+            const size_t lead = tokenAt == 0 ? std::string::npos : command.find_last_not_of(" \t\"", tokenAt - 1);
+            const bool redirected = lead != std::string::npos && (command[lead] == '>' || command[lead] == '<');
+            if ((!redirected && detail::lowerAscii(programBefore(tokenAt)) == "echo") || (token == "\\" && !whole)) {
+                continue;
+            }
+            expanded = cmdDrivePlace(token, cwd);
+            if (expanded.empty()) continue;
+        }
+#endif
         if (contains(expanded)) continue;
         // As with a relative cd below: the shell may step beside an attached file, and what runs there is judged then.
         const std::string program = programBefore(tokenAt);
@@ -558,7 +656,9 @@ Workspace::Outside Workspace::judgeCommand(const std::string& command, bool posi
         const bool globbedTop = unquoted && !rel.empty() &&
                                 rel.begin()->u8string().find_first_of("*?[{") != std::string::npos &&
                                 fsCommands.count(programBefore(tokenAt));
-        if (inSystemDir(abs) || (!globbedTop && looksLikePattern(abs))) continue;
+        // D:x reads from a folder GAIA can only guess at, so a name missing there is no sign of a pattern.
+        const bool driveRelative = cmdRelativeAt.count(tokenAt) && token[0] != '\\' && token[0] != '/';
+        if (inSystemDir(abs) || (!globbedTop && !driveRelative && looksLikePattern(abs))) continue;
         if (looksLikeCmdSwitch(token)) {
             return refused(refusal(token) + " Commands here run in bash, where " + token +
                            " is a path, not a switch: use bash commands such as ls -R or find "
