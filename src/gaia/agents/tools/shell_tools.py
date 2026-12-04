@@ -687,6 +687,34 @@ def _outranks(verdict: Dict[str, Any], other: Dict[str, Any]) -> bool:
     return bool(other.get(PROGRAM_NOT_FOUND)) and not verdict.get(PROGRAM_NOT_FOUND)
 
 
+#: Unix text tools a model reaches for that Windows doesn't ship.
+_UNIX_TEXT_TOOLS = ("tail", "head", "sed", "awk")
+
+
+def windows_shell_note() -> str:
+    """What run_shell_command's first line adds on Windows, else "".
+
+    A model writing ``cmd 2>&1 | tail`` on Windows got "'tail' is not
+    recognized" and counted the run as a failure. Names only the tools this
+    PC really lacks: Git for Windows can put them on PATH.
+    """
+    if os.name != "nt":
+        return ""
+    missing = [name for name in _UNIX_TEXT_TOOLS if shutil.which(name) is None]
+    if not missing:
+        return " Windows: cmd.exe."
+    return f" Windows cmd.exe: no {'/'.join(missing)}; use findstr."
+
+
+def _with_windows_note(func: Callable) -> Callable:
+    """*func* with :func:`windows_shell_note` at the end of its docstring's first line."""
+    note = windows_shell_note()
+    if note and func.__doc__:
+        first, _, rest = func.__doc__.partition("\n")
+        func.__doc__ = f"{first}{note}\n{rest}"
+    return func
+
+
 def _missing_program(binary: str, message: str, installable: bool) -> Dict[str, Any]:
     """The block for a command whose program is not installed."""
     if installable:
@@ -5150,7 +5178,7 @@ def _parse_line(
                 "status": "error",
                 "error": "A stderr redirection here is not attached to a command.",
                 "has_errors": True,
-                "hint": "Write it after the command it belongs to: 'cmd 2>&1 | tail'.",
+                "hint": "Write it after the command it belongs to: 'a 2>&1 | b'.",
             }
         envs, segments, error = _take_segment_envs(segments, any_env)
         if error is not None:
@@ -9208,7 +9236,7 @@ class ShellToolsMixin:
                         "tier": TIER_CONFIRM,
                         "error": "sort -o/--output (or /o) writes to a file, which is not allowed under the read-only command policy.",
                         "has_errors": True,
-                        "hint": "Drop -o/--output and read sort's result from stdout (e.g. 'sort file' or 'sort file | head').",
+                        "hint": "Drop -o/--output and read sort's result from stdout (e.g. 'sort file').",
                     }
         # Special handling for uniq - a second file operand is an output file.
         elif cmd_base == "uniq":
@@ -9505,6 +9533,7 @@ class ShellToolsMixin:
             timeout=MAX_COMMAND_TIMEOUT + 60,
             model_view=lean_shell_result,
         )
+        @_with_windows_note
         # The class table leads the docstring because the prompt renders a tool
         # by its FIRST LINE; anything below is seen only by models using native
         # tool calls. ``test_the_docstring_states_every_class`` keeps that line
@@ -9518,7 +9547,7 @@ class ShellToolsMixin:
             # to send "60". None still means "use the class default".
             timeout: int = None,
         ) -> Dict[str, Any]:
-            """Run a shell command. Leave timeout unset — it defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest.
+            """Run a shell command. Leave timeout unset; defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest.
 
             Chain on one line: 'a && b', 'a || b', 'a; b', 'a | b'. One
             approval covers the line; each part is allowlist-checked. '2>&1'
@@ -9534,9 +9563,8 @@ class ShellToolsMixin:
                     ceiling it is refused, not clamped.
 
             Returns:
-                status, output, the last exit code; several steps add
-                'steps' (each with its code); a kill at the limit adds
-                'timed_out', 'timeout' and 'timeout_class'.
+                status, output, last exit code; 'steps' per step; a kill at
+                the limit adds 'timed_out', 'timeout', 'timeout_class'.
             """
             working_directory = _expand_home(working_directory)
             try:
