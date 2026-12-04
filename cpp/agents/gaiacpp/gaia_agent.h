@@ -86,6 +86,14 @@ public:
     /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
     void setGoalRunCheck(std::function<bool()> mayBeGoalRun) { goalRunCheck_ = std::move(mayBeGoalRun); }
 
+    /// How analyze_image reads pictures from now on, set between turns by a host that picked the
+    /// reader (the Agent UI). `model`: the model to read with; "" = --vision-model, else the agent's
+    /// own. `unavailable`: why no model can read them, said instead of sending the picture anywhere.
+    void setVisionReader(std::string model, std::string unavailable) {
+        turnVisionModel_ = std::move(model);
+        turnVisionUnavailable_ = std::move(unavailable);
+    }
+
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
@@ -348,6 +356,8 @@ private:
     std::unique_ptr<MemoryStore> memory_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
+    std::string turnVisionModel_;        // see setVisionReader
+    std::string turnVisionUnavailable_;
     // analyze_image off for the rest of the run, and why: the model can't take images, or every
     // try so far failed. Later calls answer at once instead of spending another request.
     // All of it is for one vision model: another model (a /model switch, --vision-model) starts over.

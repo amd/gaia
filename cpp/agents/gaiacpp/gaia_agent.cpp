@@ -1398,8 +1398,15 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
         }
+        if (!turnVisionUnavailable_.empty()) {
+            return {{"status", "error"},
+                    {"error", turnVisionUnavailable_ + " Tell the user this. Don't try to read the image another "
+                              "way: no shell commands, OCR tools or guesses."}};
+        }
         const AgentConfig c = this->config();
-        const std::string model = options_.visionModel.empty() ? c.modelId : options_.visionModel;
+        const std::string model = !turnVisionModel_.empty()      ? turnVisionModel_
+                                  : !options_.visionModel.empty() ? options_.visionModel
+                                                                  : c.modelId;
         {
             std::lock_guard<std::mutex> lock(visionOffMu_);
             if (visionStateModel_ != model) {
