@@ -199,6 +199,157 @@ std::string cmdDrivePlace(const std::string& word, const std::string& cwd) {
 }
 #endif
 
+// One argument as cmd.exe reads it: its text without the quotes, and where each character sits in the line.
+struct CmdWord {
+    std::string text;
+    std::vector<size_t> at;
+    std::vector<bool> quoted;
+    std::string program;  // of its command, lowercased, without a leading @
+    size_t index = 0;     // 0 for the program itself
+    bool cdPath = false;  // everything a cd or chdir names
+};
+
+bool isCmdCd(const std::string& program) { return program == "cd" || program == "chdir"; }
+
+std::string cmdProgramName(const std::string& word) {
+    const std::string lower = detail::lowerAscii(word);
+    return lower.empty() || lower[0] != '@' ? lower : lower.substr(1);
+}
+
+// The words of a cmd.exe line. A " runs to the closing quote and is dropped, so D:"\x" is D:\x, and an
+// unquoted ^ is dropped. cd and chdir, after an optional /d, take the rest of their command up to
+// & | < or > as one path, spaces and all.
+std::vector<CmdWord> cmdWords(const std::string& line) {
+    std::vector<CmdWord> words;
+    CmdWord w;
+    bool quote = false, begun = false, cd = false;
+    size_t index = 0;
+    int depth = 0;
+    std::string program;
+    const auto erase = [&w](size_t from, size_t to) {
+        w.text.erase(from, to - from);
+        w.at.erase(w.at.begin() + static_cast<std::ptrdiff_t>(from), w.at.begin() + static_cast<std::ptrdiff_t>(to));
+        w.quoted.erase(w.quoted.begin() + static_cast<std::ptrdiff_t>(from),
+                       w.quoted.begin() + static_cast<std::ptrdiff_t>(to));
+    };
+    const auto blankAt = [&w](size_t k) {
+        return !w.quoted[k] && std::string(" \t\v\f,;=").find(w.text[k]) != std::string::npos;
+    };
+    const auto flush = [&] {
+        if (cd && index > 0) {
+            size_t lead = 0;
+            while (lead < w.text.size() && blankAt(lead)) ++lead;
+            erase(0, lead);
+            if (w.text.size() >= 2 && !w.quoted[0] && w.text[0] == '/' && (w.text[1] == 'd' || w.text[1] == 'D')) {
+                erase(0, 2);
+                lead = 0;
+                while (lead < w.text.size() && blankAt(lead)) ++lead;
+                erase(0, lead);
+            }
+            size_t tail = w.text.size();
+            while (tail > 0 && !w.quoted[tail - 1] && (w.text[tail - 1] == ' ' || w.text[tail - 1] == '\t')) --tail;
+            erase(tail, w.text.size());
+            w.cdPath = true;
+        }
+        if (begun) {
+            if (index == 0) {
+                program = cmdProgramName(w.text);
+                cd = isCmdCd(program);
+            }
+            w.program = program;
+            w.index = index++;
+            if (!w.text.empty()) words.push_back(std::move(w));
+        }
+        w = CmdWord{};
+        begun = false;
+    };
+    const auto endCommand = [&] {
+        flush();
+        index = 0;
+        program.clear();
+        cd = false;
+    };
+    for (size_t i = 0; i < line.size(); ++i) {
+        char c = line[i];
+        bool escaped = false;
+        if (!quote && c == '^' && i + 1 < line.size()) {
+            c = line[++i];
+            escaped = true;
+        }
+        // cd"x", cd..\x, cd\x and cd/d x are cd with an argument.
+        if (!quote && index == 0 && begun && std::string(".\\/\"").find(c) != std::string::npos &&
+            isCmdCd(cmdProgramName(w.text))) {
+            flush();
+        }
+        if (c == '"') {
+            quote = !quote;
+            begun = true;
+            continue;
+        }
+        if (!quote && !escaped) {
+            if (c == '&' || c == '|' || c == '\n' || c == '\r' || (c == ')' && depth > 0)) {
+                if (c == ')') --depth;
+                endCommand();
+                continue;
+            }
+            if (c == '(' && index == 0 && !begun) {
+                ++depth;
+                continue;
+            }
+            if (c == '<' || c == '>') {
+                // cmd.exe takes a redirect out of the command: a cd's path runs on around it.
+                const bool inCd = cd && index > 0;
+                if (!inCd) {
+                    flush();
+                } else if (!w.text.empty() && std::isdigit(static_cast<unsigned char>(w.text.back())) &&
+                           (w.text.size() == 1 || w.text[w.text.size() - 2] == ' ' ||
+                            w.text[w.text.size() - 2] == '\t')) {
+                    erase(w.text.size() - 1, w.text.size());  // the 2 of 2>nul
+                }
+                size_t j = i + 1;
+                if (j < line.size() && line[j] == c) ++j;
+                if (j < line.size() && line[j] == '&') ++j;
+                while (j < line.size() && (line[j] == ' ' || line[j] == '\t')) ++j;
+                CmdWord target;
+                for (bool q = false; j < line.size(); ++j) {
+                    const char t = line[j];
+                    if (t == '"') {
+                        q = !q;
+                        continue;
+                    }
+                    const bool ends = std::string(" \t\v\f&|<>\r\n").find(t) != std::string::npos;
+                    if (!q && (ends || (t == ')' && depth > 0))) break;
+                    target.text += t;
+                    target.at.push_back(j);
+                    target.quoted.push_back(q);
+                }
+                target.program = program;
+                target.index = index > 0 ? index++ : 1;  // never taken for the program
+                if (!target.text.empty()) words.push_back(std::move(target));
+                i = j - 1;
+                continue;
+            }
+        }
+        if (!quote && (c == ' ' || c == '\t' || c == '\v' || c == '\f' ||
+                       (index == 0 && (c == ',' || c == ';' || c == '=')))) {
+            if (cd && index > 0 && begun) {
+                w.text += c;
+                w.at.push_back(i);
+                w.quoted.push_back(false);
+                continue;
+            }
+            flush();
+            continue;
+        }
+        w.text += c;
+        w.at.push_back(i);
+        w.quoted.push_back(quote);
+        begun = true;
+    }
+    flush();
+    return words;
+}
+
 bool inSystemDir(const std::string& abs) {
     return std::any_of(systemDirs().begin(), systemDirs().end(),
                        [&](const std::string& d) { return under(abs, d); });
@@ -497,31 +648,59 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
     // std::regex recurses once per character, and a 60,000-character word overflows the stack.
     std::vector<std::pair<size_t, std::string>> pathWords;
     std::set<size_t> cmdRelativeAt;
-    for (size_t i = 0; i < command.size(); ++i) {
-        static const std::string kBefore = " \t\n\v\f\r'\"=(:,`", kEnds = " \t\n\v\f\r'\"`;|&()<>,";
-        // cmd.exe also starts an argument after ; and a redirect.
-        static const std::string kCmdBefore = kBefore + ";<>|&";
-        if (i > 0 && (posixShell ? kBefore : kCmdBefore).find(command[i - 1]) == std::string::npos) continue;
-        const char c = command[i];
-        const char next = i + 1 < command.size() ? command[i + 1] : '\0';
-        const char third = i + 2 < command.size() ? command[i + 2] : '\0';
+    const std::vector<CmdWord> cmdLine = posixShell ? std::vector<CmdWord>{} : cmdWords(command);
+    // A path word starting at `k` of `text`, whose character before it is `before` (0 at its start).
+    const auto pathStart = [&](const std::string& text, size_t k, char before, bool& cmdRelative) {
+        const char c = text[k];
+        const char next = k + 1 < text.size() ? text[k + 1] : '\0';
+        const char third = k + 2 < text.size() ? text[k + 2] : '\0';
         const bool starts = c == '/' || (c == '~' && next == '/') ||
                             (std::isalpha(static_cast<unsigned char>(c)) && next == ':' &&
                              (third == '\\' || third == '/'));
         // cmd.exe: \x on the current drive's root, D:x in drive D's current folder.
-        bool cmdRelative = false;
+        cmdRelative = false;
 #ifdef _WIN32
-        cmdRelative = !posixShell && !starts && (i == 0 || command[i - 1] != ':') &&
+        cmdRelative = !posixShell && !starts && before != ':' &&
                       ((c == '\\' && next != '\\') || (std::isalpha(static_cast<unsigned char>(c)) && next == ':'));
-#endif
-        if (!starts && !cmdRelative) continue;
-        const size_t end = (std::min)(command.find_first_of(kEnds, i), command.size());
-        pathWords.emplace_back(i, command.substr(i, end - i));
-#ifdef _WIN32
         // ...and /x is \x there, not Git Bash's spelling of a drive.
-        if (cmdRelative || (!posixShell && c == '/' && next != '/')) cmdRelativeAt.insert(i);
+        if (!posixShell && c == '/' && next != '/') cmdRelative = true;
+#else
+        (void)before;
 #endif
-        i = end;  // the character that ended this word may open the next
+        return starts || cmdRelative;
+    };
+    if (posixShell) {
+        for (size_t i = 0; i < command.size(); ++i) {
+            static const std::string kBefore = " \t\n\v\f\r'\"=(:,`", kEnds = " \t\n\v\f\r'\"`;|&()<>,";
+            if (i > 0 && kBefore.find(command[i - 1]) == std::string::npos) continue;
+            bool cmdRelative = false;
+            if (!pathStart(command, i, i > 0 ? command[i - 1] : '\0', cmdRelative)) continue;
+            const size_t end = (std::min)(command.find_first_of(kEnds, i), command.size());
+            pathWords.emplace_back(i, command.substr(i, end - i));
+            i = end;  // the character that ended this word may open the next
+        }
+    } else {
+        // cmd.exe's own words, quotes taken out; within one, a path may also start after = : , ; and the like.
+        static const std::string kBefore = "'=(:,`;", kEnds = "'`;()<>,";
+        for (const CmdWord& w : cmdLine) {
+            const std::string& t = w.text;
+            for (size_t k = 0; k < t.size(); ++k) {
+                if (k > 0 && (w.cdPath || w.quoted[k - 1] || kBefore.find(t[k - 1]) == std::string::npos)) continue;
+                bool cmdRelative = false;
+                if (!pathStart(t, k, k > 0 ? t[k - 1] : '\0', cmdRelative)) continue;
+                size_t end = k;
+                while (end < t.size() && (w.cdPath || w.quoted[end] || kEnds.find(t[end]) == std::string::npos)) ++end;
+                pathWords.emplace_back(w.at[k], t.substr(k, end - k));
+                if (cmdRelative) cmdRelativeAt.insert(w.at[k]);
+                // As for a relative cd below: the part before a , ; or = is judged too.
+                for (size_t cut = 0; w.cdPath && cut < t.size(); ++cut) {
+                    if (w.quoted[cut] || std::string(",;=").find(t[cut]) == std::string::npos) continue;
+                    if (cut > 0) pathWords.emplace_back(w.at[0], t.substr(0, cut));
+                    break;
+                }
+                k = end;
+            }
+        }
     }
     static const std::set<std::string> fsCommands = {
         "find", "ls", "du", "cd", "rm", "cp", "mv", "tar", "chmod", "chown", "grep", "cat", "head", "tail",
@@ -687,27 +866,48 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
     }
     // A relative `cd` out of the folders: every later relative name would be read from there.
     {
+        std::vector<std::string> cdTo;
+        std::set<size_t> probeOnly;  // judged from where the shell stands, without moving it
+        if (posixShell) {
+            for (size_t from = 0; from < command.size();) {
+                const size_t to = (std::min)(command.find_first_of(";|&\n()", from), command.size());
+                std::istringstream segment(command.substr(from, to - from));
+                from = to + 1;
+                std::string program, word;
+                if (!(segment >> program >> word)) continue;
+                program = detail::lowerAscii(program);
+                if (program != "cd" && program != "chdir" && program != "pushd") continue;
+                if (word.size() >= 2 && (word.front() == '"' || word.front() == '\'') && word.back() == word.front()) {
+                    word = word.substr(1, word.size() - 2);
+                }
+                cdTo.push_back(word);
+            }
+        } else {
+            for (const CmdWord& w : cmdLine) {
+                if (!w.cdPath && !(w.program == "pushd" && w.index == 1)) continue;
+                // Whether cd stops at a , ; or = is not settled here, so the part before one is judged too.
+                for (size_t k = 0; w.cdPath && k < w.text.size(); ++k) {
+                    if (w.quoted[k] || std::string(",;=").find(w.text[k]) == std::string::npos) continue;
+                    probeOnly.insert(cdTo.size());
+                    cdTo.push_back(w.text.substr(0, k));
+                    break;
+                }
+                cdTo.push_back(w.text);
+            }
+        }
         std::error_code startError;
         fs::path at = cwd.empty() ? fs::current_path(startError) : fs::u8path(fromShellPath(cwd));
-        for (size_t from = 0; !startError && from < command.size();) {
-            const size_t to = (std::min)(command.find_first_of(";|&\n()", from), command.size());
-            std::istringstream segment(command.substr(from, to - from));
-            from = to + 1;
-            std::string program, word;
-            if (!(segment >> program >> word)) continue;
-            program = detail::lowerAscii(program);
-            if (program != "cd" && program != "chdir" && program != "pushd") continue;
-            if (!posixShell && detail::lowerAscii(word) == "/d" && !(segment >> word)) continue;
-            if (word.size() >= 2 && (word.front() == '"' || word.front() == '\'') && word.back() == word.front()) {
-                word = word.substr(1, word.size() - 2);
-            }
+        for (size_t n = 0; n < cdTo.size(); ++n) {
+            const std::string& word = cdTo[n];
+            if (startError) break;
             const fs::path dest = fs::u8path(fromShellPath(word));
             // An absolute or ~ destination is judged above as a path word.
             if (word.empty() || word[0] == '-' || word[0] == '~' || dest.has_root_directory() || dest.has_root_name()) {
                 continue;
             }
-            at /= dest;
-            const std::string abs = normalized(at);
+            const fs::path next = at / dest;
+            if (!probeOnly.count(n)) at = next;
+            const std::string abs = normalized(next);
             if (abs.empty() || contains(abs) || inSystemDir(abs) || !attachedFileFolder(abs).empty()) continue;
             return Outside{outsideRefusal(word, "Changing folder there would leave them, and every later command "
                                                 "would run outside."),
@@ -715,21 +915,44 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         }
     }
     // A relative name that exists here but resolves elsewhere is a link out of the folder.
-    static const std::string kBreaks = " \t\r\n'\"`;|&()<>=,";
+    std::vector<std::string> names;
+    if (posixShell) {
+        static const std::string kBreaks = " \t\r\n'\"`;|&()<>=,";
+        for (size_t start = command.find_first_not_of(kBreaks); start != std::string::npos;) {
+            const size_t end = command.find_first_of(kBreaks, start);
+            const std::string word = command.substr(start, end == std::string::npos ? end : end - start);
+            start = end == std::string::npos ? end : command.find_first_not_of(kBreaks, end);
+            // The program being run: a virtual environment's python is a link to the real one.
+            const size_t wordAt = end == std::string::npos ? command.size() - word.size() : end - word.size();
+            const size_t before = wordAt == 0 ? std::string::npos : command.find_last_not_of(" \t'\"", wordAt - 1);
+            if (before == std::string::npos || std::string(";|&\n").find(command[before]) != std::string::npos) {
+                continue;
+            }
+            names.push_back(word);
+        }
+    } else {
+        // cmd.exe's own words; an argument also ends at an unquoted , ; or =.
+        static const std::string kBreaks = "'`;=,()";
+        for (const CmdWord& w : cmdLine) {
+            if (w.index == 0) continue;
+            std::string piece;
+            for (size_t k = 0; k <= w.text.size(); ++k) {
+                if (k < w.text.size() && (w.cdPath || w.quoted[k] || kBreaks.find(w.text[k]) == std::string::npos)) {
+                    piece += w.text[k];
+                    continue;
+                }
+                names.push_back(piece);
+                piece.clear();
+            }
+        }
+    }
     std::error_code cwdError;
     const fs::path here = fs::current_path(cwdError);
     const std::string hereResolved = cwdError ? "" : normalized(here);
     size_t checked = 0;
-    for (size_t start = command.find_first_not_of(kBreaks);
-         start != std::string::npos && checked < 256 && !hereResolved.empty();) {
-        const size_t end = command.find_first_of(kBreaks, start);
-        const std::string word = command.substr(start, end == std::string::npos ? end : end - start);
-        start = end == std::string::npos ? end : command.find_first_not_of(kBreaks, end);
+    for (const std::string& word : names) {
+        if (checked >= 256 || hereResolved.empty()) break;
         if (word.empty() || word.size() > 1024 || word[0] == '-' || word[0] == '~') continue;
-        // The program being run: a virtual environment's python is a link to the real one.
-        const size_t wordAt = end == std::string::npos ? command.size() - word.size() : end - word.size();
-        const size_t before = wordAt == 0 ? std::string::npos : command.find_last_not_of(" \t'\"", wordAt - 1);
-        if (before == std::string::npos || std::string(";|&\n").find(command[before]) != std::string::npos) continue;
         const fs::path rel = fs::u8path(fromShellPath(word));
         if (rel.has_root_directory() || rel.has_root_name()) continue;
         ++checked;

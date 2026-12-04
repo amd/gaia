@@ -531,6 +531,73 @@ TEST(WorkspaceTest, CmdDriveRootAndDriveRelativePathsAreJudgedWhereCmdFindsThem)
     EXPECT_NE(ws.judgeCommand("type \\\\?\\" + d.other.string() + "\\notes.txt", false, cwd).refusal, "");
     EXPECT_EQ(ws.judgeCommand("grep -n '\\bword' notes.txt", true, cwd).refusal, "");
 }
+
+// cmd.exe reads a quoted path as one word, spaces and all, D:"\x" as D:\x, and everything after cd or
+// chdir as one folder. Each is judged as that whole path, which here lies beside the working folder,
+// in a folder whose name is the working folder's plus " dir".
+TEST(WorkspaceTest, CmdPathsWithSpacesAndQuotesAreJudgedAsCmdReadsThem) {
+    Dirs d;
+    fs::create_directories(d.work / "sub dir");
+    std::ofstream(d.work / "sub dir" / "a.txt") << "inside\n";
+    const fs::path beside = d.base / "work dir";
+    fs::create_directories(beside);
+    std::ofstream(beside / "notes.txt") << "hello\n";
+    Workspace ws({d.work.string()});
+    InFolder in(d.work);
+    const std::string cwd = d.work.string();
+    const std::string drive = d.work.root_name().string();
+    ASSERT_EQ(drive.size(), 2u);
+    const std::string workNoDrive = d.work.string().substr(2), besideNoDrive = beside.string().substr(2);
+    const std::string subDir = (d.work / "sub dir").string();
+    const auto spelledAs = [](const fs::path& p) {
+        std::error_code ec;
+        std::wstring s = fs::weakly_canonical(p, ec).wstring();
+        std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+        while (s.size() > 3 && s.back() == L'\\') s.pop_back();
+        return s;
+    };
+    const auto asks = [&](const std::string& command, const fs::path& place, const std::string& from) {
+        const Workspace::Outside out = ws.judgeCommand(command, false, from);
+        EXPECT_NE(out.refusal, "") << command;
+        EXPECT_EQ(spelledAs(fs::u8path(out.askPath)), spelledAs(place)) << command << " asks about " << out.askPath;
+    };
+
+    for (const std::string& ok : std::vector<std::string>{
+             "type \"sub dir\\a.txt\"", "cd \"sub dir\" && type a.txt", "cd sub dir && type a.txt",
+             "cd /d " + subDir + " && type a.txt", "type \"" + subDir + "\\a.txt\"",
+             "type " + drive + "\"" + workNoDrive + "\\sub dir\\a.txt\""}) {
+        EXPECT_EQ(ws.judgeCommand(ok, false, cwd).refusal, "") << ok;
+    }
+
+    asks("type \"" + beside.string() + "\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("type \"" + subDir + "\\..\\..\\work dir\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("type ^\"" + beside.string() + "\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("type " + drive + "\"" + besideNoDrive + "\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("cd /d " + beside.string() + " && type notes.txt", beside, cwd);
+    asks("cd /D \"" + beside.string() + "\" & type notes.txt", beside, cwd);
+    asks("chdir " + beside.string() + " 2>nul && type notes.txt", beside, cwd);
+    asks("cd sub dir\\..\\..\\work dir && type notes.txt", beside, cwd);
+    asks("cd..\\work dir && type notes.txt", beside, cwd);
+    // Read either way: the whole of "..;x" stays inside, the ".." before the ; does not.
+    asks("cd ..;x && type notes.txt", d.base, cwd);
+
+    // D:"\x" names drive D whatever drive the shell stands on. The shell stands on a drive that does
+    // not exist here, and the path's own drive is mapped to the working folder.
+    char missing = 0;
+    for (char letter = 'Z'; letter > 'D' && !missing; --letter) {
+        if (!fs::exists(std::string(1, letter) + ":\\")) missing = letter;
+    }
+    ASSERT_NE(missing, 0) << "no free drive letter";
+    const std::wstring current = {L'=', static_cast<wchar_t>(std::toupper(static_cast<unsigned char>(drive[0]))), L':'};
+    std::wstring saved(GetEnvironmentVariableW(current.c_str(), nullptr, 0), L'\0');
+    const DWORD got = saved.empty() ? 0 : GetEnvironmentVariableW(current.c_str(), saved.data(),
+                                                                  static_cast<DWORD>(saved.size()));
+    saved.resize(got < saved.size() ? got : 0);
+    ASSERT_TRUE(SetEnvironmentVariableW(current.c_str(), d.work.wstring().c_str()));
+    asks("type " + drive + "\"" + besideNoDrive + "\\notes.txt\"", beside / "notes.txt",
+         std::string(1, missing) + ":\\gaia-test-folder");
+    SetEnvironmentVariableW(current.c_str(), saved.empty() ? nullptr : saved.c_str());
+}
 #endif
 
 #ifdef _WIN32
