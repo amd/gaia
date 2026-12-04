@@ -451,6 +451,8 @@ function restartHealthHarness() {
       waitForBackend: jest.fn(async () => true),
       trayManager: null,
       backendPort: 4300,
+      backendAnswering: false,
+      windowVisibility: { backendStarted: jest.fn() },
       RESTART_TIMEOUT: 90000,
     }
   );
