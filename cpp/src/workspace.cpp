@@ -222,7 +222,9 @@ std::string cmdProgramName(const std::string& word) {
 std::vector<CmdWord> cmdWords(const std::string& line) {
     std::vector<CmdWord> words;
     CmdWord w;
-    bool quote = false, begun = false, cd = false;
+    // cmd.exe ends a command at & | ) outside its own quotes, which ^" neither opens nor closes; the
+    // program then groups its words by every quote it sees, ^" included.
+    bool lineQuote = false, quote = false, begun = false, cd = false;
     size_t index = 0;
     int depth = 0;
     std::string program;
@@ -265,6 +267,7 @@ std::vector<CmdWord> cmdWords(const std::string& line) {
     };
     const auto endCommand = [&] {
         flush();
+        quote = false;
         index = 0;
         program.clear();
         cd = false;
@@ -272,7 +275,7 @@ std::vector<CmdWord> cmdWords(const std::string& line) {
     for (size_t i = 0; i < line.size(); ++i) {
         char c = line[i];
         bool escaped = false;
-        if (!quote && c == '^' && i + 1 < line.size()) {
+        if (!lineQuote && c == '^' && i + 1 < line.size()) {
             c = line[++i];
             escaped = true;
         }
@@ -282,11 +285,12 @@ std::vector<CmdWord> cmdWords(const std::string& line) {
             flush();
         }
         if (c == '"') {
+            if (!escaped) lineQuote = !lineQuote;
             quote = !quote;
             begun = true;
             continue;
         }
-        if (!quote && !escaped) {
+        if (!lineQuote && !escaped) {
             if (c == '&' || c == '|' || c == '\n' || c == '\r' || (c == ')' && depth > 0)) {
                 if (c == ')') --depth;
                 endCommand();
@@ -312,7 +316,16 @@ std::vector<CmdWord> cmdWords(const std::string& line) {
                 while (j < line.size() && (line[j] == ' ' || line[j] == '\t')) ++j;
                 CmdWord target;
                 for (bool q = false; j < line.size(); ++j) {
-                    const char t = line[j];
+                    char t = line[j];
+                    if (!q && t == '^' && j + 1 < line.size()) {
+                        t = line[++j];
+                        if (t != '"') {
+                            target.text += t;
+                            target.at.push_back(j);
+                            target.quoted.push_back(true);
+                        }
+                        continue;
+                    }
                     if (t == '"') {
                         q = !q;
                         continue;

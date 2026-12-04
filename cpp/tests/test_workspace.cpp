@@ -580,6 +580,11 @@ TEST(WorkspaceTest, CmdPathsWithSpacesAndQuotesAreJudgedAsCmdReadsThem) {
     asks("cd..\\work dir && type notes.txt", beside, cwd);
     // Read either way: the whole of "..;x" stays inside, the ".." before the ; does not.
     asks("cd ..;x && type notes.txt", d.base, cwd);
+    // ^" is a plain character to cmd.exe, so the & after it still starts a second command.
+    asks("type a.txt ^\" & type \"" + beside.string() + "\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("cd ^\" & cd /d " + beside.string() + " && type notes.txt", beside, cwd);
+    asks("type ^\"x\" & type \"" + beside.string() + "\\notes.txt\"", beside / "notes.txt", cwd);
+    asks("echo x>^\"a.txt & type \"" + beside.string() + "\\notes.txt\"", beside / "notes.txt", cwd);
 
     // D:"\x" names drive D whatever drive the shell stands on. The shell stands on a drive that does
     // not exist here, and the path's own drive is mapped to the working folder.
