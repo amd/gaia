@@ -195,7 +195,7 @@ GAIA loads configs in order of increasing priority:
 | Priority | File | Purpose |
 |----------|------|---------|
 | 1 (base) | `~/.gaia/mcp_servers.json` | Global defaults — shared across all agents |
-| 2 (override) | `./mcp_servers.json` | Project-specific — wins on any key conflict |
+| 2 (override) | `./mcp_servers.json` | Project-specific, read only from a trusted folder — wins on any key conflict |
 
 Both files are merged at startup. Servers defined in the local file override same-named entries from the global file. Servers defined only in one file are always included.
 
@@ -431,6 +431,11 @@ The Agent UI shows a permission modal, where **Allow this tool for the rest of t
 
     1. `~/.gaia/mcp_servers.json` — global config, always checked
     2. `./mcp_servers.json` — local config, checked in the current working directory
+
+    A local file in a folder you haven't trusted is skipped, and the log says
+    `Skipped …/mcp_servers.json: … is not a trusted folder`. If you trust the
+    folder, run `gaia project trust add <folder>` from your own terminal and
+    start GAIA again.
 
     Verify the files exist:
     ```bash
