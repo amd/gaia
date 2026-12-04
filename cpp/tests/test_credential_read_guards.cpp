@@ -149,6 +149,8 @@ TEST(CredentialReadGuards, EverySpellingThatReachesACredentialFileAsks) {
         "cat c?edentials.json", "head -1 *", "head -n 1 server.*", "tail -n 2 *.k??", "tail id_rs?", "cat id_*",
         "cat i*", "cat [[:alpha:]]erver.key", "cat **", "cat .e*", "cat .[e]nv", "cat ?env", "cat *env",
         "cat SERVER.KE?", "cat sub/*", "cat sub/*.pem", "cat sub/d*", "head sub/deploy.p?m", "cat */.env",
+        "cat */*", "cat s*/*", "cat */*.pem", "head s*/.env", "tail -n 1 s?b/deploy.pem", "cat [s]ub/.env",
+        "grep PASSWORD */*", "cat */*/*", "cat s*/", "cat su*/", "cat ./*/.env",
         "cat notes.txt server.ke?", "grep PASSWORD *", "grep PASSWORD sub/*", "grep -h PASSWORD .en?",
         // Recursive searches.
         "grep -rh PASSWORD .", "grep -r PASSWORD", "grep -R PASSWORD .", "grep -rn PASSWORD sub",
@@ -198,7 +200,7 @@ TEST(CredentialReadGuards, OrdinaryReadsStillRunWithoutAsking) {
         "grep -r main src docs", "grep -rn --include=*.cpp main .", "grep -r --include=*.md readme .",
         "grep -ri readme docs", "grep -A 2 hello notes.txt", "grep -e hello notes.txt", "grep -c hello notes.txt",
         "grep '/api/v1' notes.txt", "grep -rn 'ma[a-z]n' src", "cat src/main.cpp", "cat src/*", "cat src/*.cpp",
-        "cat docs/readme.md", "head -1 src/* docs/*", "cat notes.txt | head -2", "ls | grep notes",
+        "cat src/*.txt", "cat missing/*.txt", "cat docs/readme.md", "head -1 src/* docs/*", "cat notes.txt | head -2", "ls | grep notes",
         "grep -c hello notes.txt 2>/dev/null", "echo hello", "pwd", "stat notes.txt", "du -sh .",
         "basename src/main.cpp", "cat notes.txt && ls src",
     };

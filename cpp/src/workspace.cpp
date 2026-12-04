@@ -1187,8 +1187,14 @@ bool readsCredentialFile(const fs::path& at, bool wildcard, bool searchesDown, c
     }
     const std::string pattern = at.filename().u8string();
     // With globstar set, ** reaches every folder below.
-    if (pattern.find("**") != std::string::npos) return true;
-    for (fs::directory_iterator it(at.parent_path(), fs::directory_options::skip_permission_denied, ec), end;
+    if (pattern.empty() || pattern.find("**") != std::string::npos) return true;
+    const fs::path parent = at.parent_path();
+    if (!fs::is_directory(parent, ec)) {
+        // A wildcard in a folder part can match folders this check does not walk.
+        if (parent.u8string().find_first_of("*?[") != std::string::npos) return true;
+        return ec && ec != std::errc::no_such_file_or_directory;
+    }
+    for (fs::directory_iterator it(parent, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
         if (++scanned > kMaxCredentialScan) return true;
         std::error_code entryError;
@@ -1197,7 +1203,7 @@ bool readsCredentialFile(const fs::path& at, bool wildcard, bool searchesDown, c
         if (!wildcardMayMatch(pattern, it->path())) continue;
         if (!dir || treeHoldsCredentialFile(it->path(), includes, followLinks, scanned)) return true;
     }
-    return false;
+    return static_cast<bool>(ec);
 }
 
 constexpr size_t kPatternUnknown = std::string::npos;
