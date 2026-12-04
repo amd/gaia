@@ -349,7 +349,16 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
     std::string word;
     bool inWord = false;
     char quote = 0;
+    // cmd.exe's cd and chdir, after an optional /d, take the rest of their command as one path, spaces and all.
+    const auto cdRest = [&] {
+        const auto& seg = segments.back();
+        if (posixShell || seg.empty() || seg.size() > 2) return false;
+        const std::string program = lowerAscii(seg[0]);
+        if (program != "cd" && program != "chdir") return false;
+        return seg.size() == 1 ? lowerAscii(word) != "/d" : lowerAscii(seg[1]) == "/d";
+    };
     auto endWord = [&] {
+        if (inWord && cdRest()) word.erase(word.find_last_not_of(" \t") + 1);
         if (inWord) segments.back().push_back(word);
         word.clear();
         inWord = false;
@@ -373,6 +382,10 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
             continue;
         }
         if (c == ' ' || c == '\t') {
+            if (inWord && cdRest()) {
+                word += c;
+                continue;
+            }
             endWord();
             continue;
         }
