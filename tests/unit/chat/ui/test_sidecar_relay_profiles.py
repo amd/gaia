@@ -257,7 +257,7 @@ class TestGaiaDispatch:
     def _patch_cloud(self, monkeypatch, handle):
         """``_patch`` for a cloud model id, whose key replay is not under test."""
         monkeypatch.setattr(
-            chat_helpers_module, "_replay_cloud_key_for_relay", lambda *a: None
+            chat_helpers_module, "_replay_cloud_key_for_relay", lambda *a: True
         )
         return self._patch(monkeypatch, handle)
 
@@ -320,6 +320,31 @@ class TestGaiaDispatch:
         # enough that this path exists at all.
         assert "Readiness check reported" in message
         assert "Lemonade is not reachable" in message
+
+    def test_gaiacpps_start_gaia_remedy_is_reworded_inside_the_open_app(
+        self, monkeypatch
+    ):
+        """ "Open GAIA" is no remedy in the app; the hint names its Start button."""
+        from gaia.llm.surface_hints import (
+            AGENT_UI_SERVER_RESTART_HINT,
+            NATIVE_SERVER_START_HINT,
+        )
+
+        hint = (
+            "GAIA's model server isn't running (it last ran at "
+            f"http://localhost:1/api/v1). {NATIVE_SERVER_START_HINT}"
+        )
+        body = self._init_body(reachable=False, hint=hint)
+        self._patch(monkeypatch, _FakeHandle(init_result=(503, body)))
+        handler = _FakeSSEHandler()
+        request = ChatRequest(session_id="s1", message="hi", agent_type="gaia")
+
+        _dispatch_sidecar_query(handler, request, [], "m", "gaia")
+
+        message = handler.events[0]["message"]
+        assert "GAIA's model server isn't running" in message
+        assert AGENT_UI_SERVER_RESTART_HINT in message
+        assert "gaia daemon start" not in message and "Open GAIA" not in message
 
     def test_a_missing_model_still_blocks(self, monkeypatch):
         """Not a false negative: the server answered and said the model is not
@@ -875,6 +900,7 @@ class TestPlainUserCopy:
         errors = [e for e in handler.events if e["type"] == "agent_error"]
         assert [e["content"] for e in errors] == [GAIA_PROFILE.stream_ended_message]
         assert errors[0]["fatal"] is True
+        assert errors[0]["failure"] == "agent_failed"
 
     def test_a_failed_start_shows_plain_words_and_logs_the_detail(
         self, tmp_path, monkeypatch, caplog
@@ -906,8 +932,10 @@ class TestPlainUserCopy:
         errors = [e for e in handler.events if e["type"] == "agent_error"]
         assert [e["content"] for e in errors] == [
             f"{GAIA_PROFILE.start_failed_message} "
+            'The agent said: "File "server.py", line 55, in <module>". '
             f"The details are in this log folder: {log_dir}"
         ]
+        assert errors[0]["fatal"] is True
         visible = errors[0]["content"].lower()
         for word in ("sidecar", "daemon", "ensure", "traceback", "\u001b"):
             assert word not in visible, word
@@ -966,6 +994,40 @@ class TestPlainUserCopy:
             GAIA_PROFILE.start_failed_message
         )
 
+    def test_a_failed_start_shows_the_agents_last_line_and_its_saved_report(
+        self, tmp_path, monkeypatch
+    ):
+        """gaiacpp that exits at launch: the user sees what it printed, the
+        agent log button's folder, and the problem report the daemon saved."""
+        monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+        detail = (
+            "the daemon refused to ensure the 'gaia' sidecar: Cannot start the "
+            "GAIA agent: /bin/gaiacpp --version did not print a version (exit 1): "
+            "'gaiacpp: fatal: cannot load model runtime\\n'. Switch back to the "
+            "Python agent in Settings \u203a Agent & model. Sidecar logs: /x/logs.\n"
+            "A problem report for this was saved on this PC as "
+            "GF-20261130-001904-b74e; nothing was sent anywhere."
+        )
+        text = GAIA_PROFILE.start_failed_text("start_failed", detail)
+
+        assert 'The agent said: "gaiacpp: fatal: cannot load model runtime".' in text
+        assert f"{tmp_path / 'agents' / 'gaia' / 'logs'}" in text
+        assert text.endswith(
+            "A problem report for this was saved on this PC as "
+            "GF-20261130-001904-b74e; nothing was sent anywhere."
+        )
+        assert "--version" not in text and "Sidecar" not in text
+
+    def test_a_start_failure_with_no_output_names_only_the_report(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+        detail = "dev mode needs a source dir\nA problem report for this was saved on this PC as GF-20261130-001904-b74e; nothing was sent anywhere."
+        text = GAIA_PROFILE.start_failed_text("", detail)
+
+        assert "The agent said" not in text
+        assert "GF-20261130-001904-b74e" in text
+
     def test_a_sidecar_error_detail_still_passes_through(self):
         class _P:
             agent_id = "gaia"
@@ -980,10 +1042,98 @@ class TestPlainUserCopy:
 
         errors = [e for e in handler.events if e["type"] == "agent_error"]
         assert [e["content"] for e in errors] == ["Model not found"]
+        assert "failure" not in errors[0]
+
+
+#: A damaged gaiacpp.exe: the daemon could not run it, so it printed nothing.
+_GAIACPP_NEVER_RAN = (
+    "the daemon refused to ensure the 'gaia' sidecar: Cannot start the GAIA "
+    "agent: could not run C:\\Users\\me\\.gaia\\bin\\gaiacpp.exe --version to "
+    "read its version: [WinError 193] %1 is not a valid Win32 application. "
+    "Switch back to the Python agent in Settings \u203a Agent & model. Sidecar "
+    "logs: C:\\Users\\me\\.gaia\\agents\\gaia\\logs.\n"
+    "A problem report for this was saved on this PC as "
+    "GF-20261130-001904-b74e; nothing was sent anywhere."
+)
+
+#: gaiacpp launched, then died: its output is in the flagship's sidecar log.
+_GAIACPP_CRASHED = (
+    "the daemon refused to ensure the 'gaia' sidecar: gaia sidecar failed to "
+    "start after 3 attempts. Last failure: gaia sidecar exited early (code 1) "
+    "before becoming healthy. Last log output:\ngaiacpp: fatal: bad model\n"
+)
+
+
+class TestStartFailureFollowsTheChosenAgent:
+    """#9581: Fast and light's start failure says it was Fast and light, and
+    names a log folder only when the agent ran and wrote to it."""
+
+    @pytest.fixture
+    def home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+        log_dir = tmp_path / "agents" / "gaia" / "logs"
+        log_dir.mkdir(parents=True)
+        return log_dir
+
+    @pytest.fixture
+    def fast_and_light(self, monkeypatch):
+        from gaia.daemon.sidecars import fetch
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: "gaiacpp")
+
+    def test_names_fast_and_light_and_offers_full_featured(self, home, fast_and_light):
+        text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_CRASHED)
+
+        assert text.startswith("GAIA couldn't start its Fast and light agent.")
+        assert "Full-featured" in text
+        assert GAIA_PROFILE.start_failed_message not in text
+
+    def test_an_agent_that_never_ran_names_no_log_folder(self, home, fast_and_light):
+        text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_NEVER_RAN)
+
+        assert "log folder" not in text
+        assert str(home) not in text
+        assert "WinError" not in text and "Sidecar" not in text
+        assert text.endswith(
+            "A problem report for this was saved on this PC as "
+            "GF-20261130-001904-b74e; nothing was sent anywhere."
+        )
+
+    def test_an_agent_that_ran_and_crashed_keeps_its_log_folder(
+        self, home, fast_and_light
+    ):
+        text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_CRASHED)
+
+        assert 'The agent said: "gaiacpp: fatal: bad model".' in text
+        assert text.endswith(f"The details are in this log folder: {home}")
+
+    def test_full_featured_keeps_its_own_wording(self, home, monkeypatch):
+        from gaia.daemon.sidecars import fetch
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: "gaiapy")
+        text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_CRASHED)
+
+        assert text.startswith(GAIA_PROFILE.start_failed_message)
+        assert "Fast and light" not in text
+
+    def test_the_chat_card_names_fast_and_light(
+        self, home, fast_and_light, monkeypatch
+    ):
+        def _acquire(agent_id):
+            raise SidecarSpawnError(_GAIACPP_NEVER_RAN)
+
+        monkeypatch.setattr(daemon_client_module, "acquire_handle", _acquire)
+        handler = _FakeSSEHandler()
+        request = ChatRequest(session_id="s1", message="hi", agent_type="gaia")
+        _dispatch_sidecar_query(handler, request, [], "m", "gaia")
+
+        [error] = [e["content"] for e in handler.events if e["type"] == "agent_error"]
+        assert error.startswith("GAIA couldn't start its Fast and light agent.")
+        assert "log folder" not in error
 
 
 @pytest.mark.skipif(
-    importlib.util.find_spec("gaia_agent") is None,
+    importlib.util.find_spec("gaiapy") is None,
     reason="flagship package required to read its real tool registry",
 )
 class TestGaiaToolMapsMatchTheFlagship:
@@ -1003,7 +1153,7 @@ class TestGaiaToolMapsMatchTheFlagship:
         # faked so register_memory_tools still runs.
         import os
 
-        from gaia_agent.agent import GaiaAgent, GaiaAgentConfig
+        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
 
         previous = os.environ.get("GAIA_MEMORY_DISABLED")
         os.environ["GAIA_MEMORY_DISABLED"] = "1"
@@ -1011,12 +1161,30 @@ class TestGaiaToolMapsMatchTheFlagship:
             agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
             agent._memory_store = object()
             agent._register_tools()
-            return set(agent._tools_registry)
+            # A skill test that imports a tools.py leaves its bare-named tools in
+            # the shared registry; those carry no label by design.
+            return {
+                name
+                for name, entry in agent._tools_registry.items()
+                if not self._defined_in_a_skill(entry)
+            }
         finally:
             if previous is None:
                 os.environ.pop("GAIA_MEMORY_DISABLED", None)
             else:
                 os.environ["GAIA_MEMORY_DISABLED"] = previous
+
+    @staticmethod
+    def _defined_in_a_skill(entry):
+        import inspect
+        from pathlib import Path
+
+        fn = inspect.unwrap(entry.get("function"))
+        code = getattr(fn, "__code__", None)
+        if code is None:
+            return False
+        parts = Path(code.co_filename).parts
+        return any(a == "hub" and b == "skills" for a, b in zip(parts, parts[1:]))
 
     def test_the_registry_was_actually_read(self, flagship_tools):
         assert len(flagship_tools) > 50, "registry looks empty — fixture broke"

@@ -11,6 +11,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/event"
+	"github.com/amd/gaia/tui/internal/lemonade"
 	"github.com/amd/gaia/tui/internal/ui/components"
 )
 
@@ -43,9 +44,13 @@ type modelSwitchRecorder interface {
 func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bool) {
 	switch e := evt.(type) {
 	case event.CanonicalStatusEvent:
-		// Replaced whole: a skill removed since the last report must not linger.
+		if e.RetractsAnswer {
+			// Not narration: dropped, so the next tool call never files it as a note.
+			m.buffer = ""
+			m.markDirty()
+		}
 		if e.Skills != nil {
-			m.skillCommands = e.Skills
+			m.setReportedSkills(e.Skills)
 			if e.ModelID == "" && e.Message == "" {
 				break
 			}
@@ -95,6 +100,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 				m.lemonadeDownRefused = false
 				m.lemonadeVersion = e.LemonadeVersion
 				m.lemonadeBaseURL = e.LemonadeBaseURL
+				// The agent shows the address without its sign-in part; requests need the user's own setting.
+				if lemonade.SignInHidden(e.LemonadeBaseURL) {
+					m.lemonadeBaseURL = lemonade.ResolveBaseURL("")
+				}
 			}
 			// Keep the legacy flag in sync — renderClaudeChip is still the
 			// pre-first-event fallback (see renderModelChip).
@@ -106,8 +115,9 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			m.updatePlan(planFromWire(e.Plan.Steps, e.Plan.CurrentStep))
 		}
 
-		// Kept in the transcript, not the live line: it explains later answers.
-		if e.HistoryCut != nil {
+		// Kept in the transcript, not the live line, so later progress cannot
+		// erase a notice about the turn or what the agent is able to do.
+		if e.HistoryCut != nil || e.Level == "warning" {
 			m.messages = append(m.messages, Message{
 				Role:    RoleStatus,
 				Content: truncateRunes(clean(e.Message), narrationMax),
@@ -390,6 +400,11 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 
 	case event.CanonicalContextUsageEvent:
 		m.takeContextUsage(e)
+
+	case event.CanonicalDraftEvent:
+		// The Agent UI's file preview; the tool call that follows says what was written.
+	case event.CanonicalSpeedEvent:
+		// The Agent UI's speed meter; the TUI shows the measured speed once the answer ends.
 
 	case event.CanonicalUnsupportedEvent:
 		// Contract §7: a newer agent's event type is shown, never dropped.

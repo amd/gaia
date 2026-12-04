@@ -25,15 +25,16 @@ UI = {"X-Gaia-UI": "1"}
 def app():
     app = create_app(db_path=":memory:")
     app.state.agent_registry = MagicMock(spec=AgentRegistry)
-    # Bypass the localhost guard (TestClient host is "testclient").
-    app.dependency_overrides[hub_router._require_localhost] = lambda: None
     yield app
-    app.dependency_overrides.clear()
+
+
+#: The desktop app's own peer: the routes' real local-PC guard runs.
+LOCAL_PEER = ("127.0.0.1", 50000)
 
 
 @pytest.fixture
 def client(app):
-    return TestClient(app)
+    return TestClient(app, client=LOCAL_PEER)
 
 
 @pytest.fixture
@@ -43,7 +44,7 @@ def client_no_ui_header(app):
     Used by the tests that assert the CSRF guard refuses an unheadered
     request -- they would otherwise pass for the wrong reason.
     """
-    client = TestClient(app)
+    client = TestClient(app, client=LOCAL_PEER)
     client.headers.pop("x-gaia-ui", None)
     return client
 
@@ -205,6 +206,76 @@ def test_install_native_non_verified_allowed_with_trust(client, monkeypatch):
     assert resp.status_code == 202
     _wait_for_worker("native")
     assert called.get("id") == "native"
+
+
+_FORWARDED = [
+    {"X-Forwarded-For": "203.0.113.7"},
+    {"X-Forwarded-Host": "abc.ngrok-free.app"},
+    {"X-Forwarded-Proto": "https"},
+    # A forged loopback address is still a forwarded request.
+    {"X-Forwarded-For": "127.0.0.1"},
+    {"x-forwarded-for": ""},
+]
+
+
+def _refuse_any_install(monkeypatch):
+    def boom(*_a, **_k):
+        raise AssertionError("a refused request reached the installer")
+
+    monkeypatch.setattr(installer_mod, "install", boom)
+    monkeypatch.setattr(installer_mod, "uninstall", boom)
+    monkeypatch.setattr(catalog_mod, "fetch_manifest", boom)
+
+
+@pytest.mark.parametrize("forwarded", _FORWARDED)
+def test_install_over_mobile_access_is_refused(app, monkeypatch, forwarded):
+    _refuse_any_install(monkeypatch)
+    resp = TestClient(app, client=LOCAL_PEER).post(
+        "/api/agents/install",
+        json={"id": "demo", "trust_native": True},
+        headers={**UI, **forwarded},
+    )
+    assert resp.status_code == 403
+    assert "PC running GAIA" in resp.json()["detail"]
+    assert not installer_mod.is_installing("demo")
+
+
+@pytest.mark.parametrize("forwarded", _FORWARDED)
+def test_uninstall_over_mobile_access_is_refused(app, monkeypatch, forwarded):
+    _refuse_any_install(monkeypatch)
+    resp = TestClient(app, client=LOCAL_PEER).delete(
+        "/api/agents/demo", headers={**UI, **forwarded}
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "peer",
+    [
+        ("192.168.1.20", 50000),
+        ("10.0.0.2", 50000),
+        ("::ffff:192.168.1.20", 50000),
+        ("testclient", 50000),
+        ("localhost.evil.example", 50000),
+        ("", 50000),
+    ],
+)
+def test_install_and_uninstall_from_another_computer_are_refused(
+    app, monkeypatch, peer
+):
+    _refuse_any_install(monkeypatch)
+    c = TestClient(app, client=peer)
+    assert (
+        c.post("/api/agents/install", json={"id": "demo"}, headers=UI).status_code
+        == 403
+    )
+    assert c.delete("/api/agents/demo", headers=UI).status_code == 403
+
+
+def test_uninstall_from_ipv6_loopback_is_allowed(app, monkeypatch):
+    monkeypatch.setattr(installer_mod, "uninstall", lambda *a, **k: None)
+    resp = TestClient(app, client=("::1", 50000)).delete("/api/agents/demo", headers=UI)
+    assert resp.status_code == 200
 
 
 def test_install_duplicate_returns_409(client):

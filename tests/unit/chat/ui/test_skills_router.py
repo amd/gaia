@@ -17,19 +17,26 @@ import gaia.skills.listing
 from gaia.skills.errors import SkillError
 from gaia.ui.routers import skills as skills_router
 
+#: The desktop app's own peer, so the router's local-PC guard lets it through.
+LOCAL_PEER = ("127.0.0.1", 50000)
+
+
+def _app():
+    app = FastAPI()
+    app.include_router(skills_router.router)
+    return app
+
 
 @pytest.fixture
 def client():
-    app = FastAPI()
-    app.include_router(skills_router.router)
-    return TestClient(app)
+    return TestClient(_app(), client=LOCAL_PEER)
 
 
 def _fake_agent_module(monkeypatch, skill_dirs):
-    mod = types.ModuleType("gaia_agent.agent")
+    mod = types.ModuleType("gaiapy.agent")
     mod.ENGINEERING_SKILL = "gaia-harness-engineering"
     mod.GaiaAgent = type("GaiaAgent", (), {"SKILL_DIRS": skill_dirs})
-    monkeypatch.setitem(sys.modules, "gaia_agent.agent", mod)
+    monkeypatch.setitem(sys.modules, "gaiapy.agent", mod)
 
 
 def _skill(name, **kw):
@@ -104,7 +111,7 @@ def test_a_manifest_marks_always_on_skills_without_changing_discovery(
     manifest = tmp_path / "gaia-agent.yaml"
     manifest.write_text("skills:\n  - gaia-voice\n", encoding="utf-8")
     _fake_agent_module(monkeypatch, [str(tmp_path)])
-    from gaia_agent.agent import GaiaAgent
+    from gaiapy.agent import GaiaAgent
 
     GaiaAgent.SKILL_MANIFEST = str(manifest)
 
@@ -149,10 +156,10 @@ class _FakeHandle:
 
 
 def _no_agent_package(monkeypatch, handle=None, acquire_error=None):
-    """The Hub-binary install: no ``gaia_agent`` package beside the UI."""
+    """The Hub-binary install: no ``gaiapy`` package beside the UI."""
     from gaia.ui.sidecar import daemon_client
 
-    monkeypatch.setitem(sys.modules, "gaia_agent.agent", None)
+    monkeypatch.setitem(sys.modules, "gaiapy.agent", None)
     calls = []
 
     def acquire(agent_id):
@@ -278,7 +285,7 @@ def test_real_discovery_hides_the_engineering_skill(client, mock_home, monkeypat
     """Against the real GaiaAgent roots: bundled skills listed, dev skill not."""
     monkeypatch.setenv("GAIA_CONFIG_DIR", str(mock_home / ".gaia"))
     monkeypatch.chdir(mock_home)
-    pytest.importorskip("gaia_agent.agent")
+    pytest.importorskip("gaiapy.agent")
     resp = client.get("/api/skills")
     assert resp.status_code == 200, resp.text
     names = {s["name"] for s in resp.json()["skills"]}
@@ -325,7 +332,10 @@ def test_a_link_with_nothing_behind_it_names_no_terminal_command(
     from gaia.skills import link
 
     def missing(*args, **kwargs):
-        raise link.SkillLinkNotFoundError("Nothing found at https://x/y.")
+        raise link.SkillLinkNotFoundError(
+            "Nothing found at https://github.com/acme/none.",
+            "https://github.com/acme/none",
+        )
 
     monkeypatch.setattr(link, "preview_link", missing)
     monkeypatch.setattr(link, "add_from_link", missing)
@@ -336,8 +346,41 @@ def test_a_link_with_nothing_behind_it_names_no_terminal_command(
 
     assert r.status_code == 400
     detail = r.json()["detail"]
-    assert "gaia skill" not in detail
-    assert "skills folder inside .gaia" in detail
+    # Coded, so the app can say it in the user's language and name the link.
+    assert detail["status"] == "link_not_found"
+    assert detail["link"] == "https://github.com/acme/none"
+    message = detail["message"]
+    assert "gaia skill" not in message
+    assert "skills folder inside .gaia" in message
+    # The user is already in Settings > Skills, and the list reloads on focus.
+    assert "reopen" not in message
+
+
+def test_a_missing_link_message_matches_the_apps_english_text(client, monkeypatch):
+    """The app translates the message only while it equals en.ts word for word."""
+    import re
+
+    from gaia.skills import link
+
+    pasted = "https://github.com/acme/none"
+
+    def missing(*args, **kwargs):
+        raise link.SkillLinkNotFoundError(
+            f"Nothing found at {pasted}. {link._PRIVATE_REPO}", pasted
+        )
+
+    monkeypatch.setattr(link, "preview_link", missing)
+    message = client.post("/api/skills/link/preview", json={"url": pasted}).json()[
+        "detail"
+    ]["message"]
+
+    en = (
+        Path(__file__).resolve().parents[4]
+        / "src/gaia/apps/webui/src/i18n/locales/en.ts"
+    ).read_text(encoding="utf-8")
+    found = re.search(r"'settings\.skills\.link\.notFound': \"(.*)\",", en)
+    assert found, "settings.skills.link.notFound is missing from en.ts"
+    assert message == found.group(1).replace("{link}", pasted)
 
 
 def test_add_passes_the_chosen_names_and_code_opt_in(client, monkeypatch):
@@ -435,3 +478,79 @@ def test_add_is_a_409_when_the_link_changed_since_the_preview(client, monkeypatc
     )
     assert r.status_code == 409
     assert "changed since you previewed" in r.json()["detail"]
+
+
+# -- Code-bearing skills and removal stay on this PC -------------------------
+
+_FORWARDED = [
+    {"X-Forwarded-For": "203.0.113.7"},
+    {"X-Forwarded-Host": "abc.ngrok-free.app"},
+    {"X-Forwarded-Proto": "https"},
+    {"X-Forwarded-For": "127.0.0.1"},
+]
+_PIN = "commit:" + "a" * 40
+
+
+def _no_install(monkeypatch):
+    from gaia.skills import install, link
+
+    def boom(*_a, **_k):
+        raise AssertionError("a refused request reached the installer")
+
+    monkeypatch.setattr(link, "add_from_link", boom)
+    monkeypatch.setattr(install, "remove_skill", boom)
+
+
+@pytest.mark.parametrize("forwarded", _FORWARDED)
+def test_adding_skills_with_code_over_mobile_access_is_refused(monkeypatch, forwarded):
+    _no_install(monkeypatch)
+    r = TestClient(_app(), client=LOCAL_PEER, headers=forwarded).post(
+        "/api/skills/link/add",
+        json={"url": "acme/skills", "allow_code": True, "pin": _PIN},
+    )
+    assert r.status_code == 403
+    assert "PC running GAIA" in r.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "allow_code", [True, 1, "true", "yes"], ids=["true", "one", "str", "yes"]
+)
+def test_a_truthy_code_opt_in_from_another_computer_is_refused(monkeypatch, allow_code):
+    _no_install(monkeypatch)
+    r = TestClient(_app(), client=("192.168.1.20", 50000)).post(
+        "/api/skills/link/add",
+        json={"url": "acme/skills", "allow_code": allow_code, "pin": _PIN},
+    )
+    assert r.status_code == 403
+
+
+def test_adding_instruction_only_skills_over_mobile_access_still_works(monkeypatch):
+    from gaia.skills import link
+
+    monkeypatch.setattr(
+        link,
+        "add_from_link",
+        lambda *a, **k: link.LinkAddResult(added=[{"name": "x"}], failed={}),
+    )
+    r = TestClient(
+        _app(), client=LOCAL_PEER, headers={"X-Forwarded-For": "203.0.113.7"}
+    ).post("/api/skills/link/add", json={"url": "acme/skills", "pin": _PIN})
+    assert r.status_code == 200
+
+
+@pytest.mark.parametrize("forwarded", _FORWARDED)
+def test_removing_a_skill_over_mobile_access_is_refused(monkeypatch, forwarded):
+    _no_install(monkeypatch)
+    r = TestClient(_app(), client=LOCAL_PEER, headers=forwarded).delete(
+        "/api/skills/deslop"
+    )
+    assert r.status_code == 403
+
+
+def test_removing_a_skill_from_this_pc_works(client, monkeypatch):
+    from gaia.skills import install
+
+    monkeypatch.setattr(
+        install, "remove_skill", lambda name: SimpleNamespace(name=name)
+    )
+    assert client.delete("/api/skills/deslop").json() == {"removed": "deslop"}

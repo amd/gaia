@@ -530,6 +530,42 @@ func TestCanonicalUnsupportedAndMalformedAreVisible(t *testing.T) {
 	}
 }
 
+// The agent streams a file's text as it writes it, twice a second; the call that
+// follows says what was written, so the drafts add no line to the chat.
+func TestCanonicalDraftsAreNotLinesInTheChat(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.streaming = true
+
+	for _, line := range []string{
+		`{"type":"draft","tool":"write_file","text":"# Notes","target":"notes.md"}`,
+		`{"type":"draft","tool":"write_file","text":"# Notes\n\n- one","target":"notes.md"}`,
+	} {
+		m = feed(t, m, event.ParseCanonicalEvent([]byte(line)))
+	}
+
+	if !m.streaming {
+		t.Error("a draft does not end the run")
+	}
+	if len(m.messages) != 0 {
+		t.Fatalf("drafts are not chat lines, got %+v", m.messages)
+	}
+}
+
+// A speed meter is the Agent UI's; the TUI neither shows it nor ends the run on it.
+func TestCanonicalSpeedIsNotAMessage(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.streaming = true
+
+	m = feed(t, m, event.ParseCanonicalEvent([]byte(`{"type":"speed","tokens":120,"ms":3000}`)))
+
+	if !m.streaming {
+		t.Error("a speed reading does not end the run")
+	}
+	if len(m.messages) != 0 {
+		t.Fatalf("a speed reading is not a message, got %+v", m.messages)
+	}
+}
+
 // The legacy in-process vocabulary must keep working for the subprocess transport.
 func TestLegacyEventsStillHandled(t *testing.T) {
 	m, _ := newTestModel(t)
@@ -591,5 +627,32 @@ func TestCanonicalSkillListFillsThePalette(t *testing.T) {
 	m = feed(t, m, event.CanonicalStatusEvent{Type: "status", Skills: []event.SkillCommand{}})
 	if got := m.paletteFiltered(); len(got) != 0 {
 		t.Errorf("a removed skill is still offered: %+v", got)
+	}
+}
+
+func TestCanonicalRetractedAnswerIsNotKeptAsANote(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.streaming = true
+	draft := "The command was declined, so nothing ran."
+	checked := "junk2.txt is still there: the command was declined."
+
+	m = feed(t, m,
+		event.CanonicalTokenEvent{Type: "token", Delta: draft},
+		event.CanonicalStatusEvent{
+			Type: "status", Message: "Checking the answer",
+			Phase: "answer_check", RetractsAnswer: true,
+		},
+		event.CanonicalToolCallEvent{Type: "tool_call", Tool: "read_file", Args: []byte(`{"file_path":"junk2.txt"}`)},
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "read_file"},
+		event.CanonicalTokenEvent{Type: "token", Delta: checked},
+	)
+
+	if m.buffer != checked {
+		t.Errorf("streamed answer = %q, want only the checked one", m.buffer)
+	}
+	for _, item := range m.activity {
+		if item.Kind == "note" && strings.Contains(item.Content, "declined, so nothing ran") {
+			t.Errorf("the taken-back draft was kept as a work-log note: %q", item.Content)
+		}
 	}
 }

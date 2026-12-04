@@ -13,18 +13,21 @@ import threading
 import time
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from gaia.chat.prompts import Prompts
 from gaia.daemon.broker_client import LeaseWaitCancelled, lease_cancel_scope
 from gaia.llm import create_client
+from gaia.llm.base_client import LLMClient
+from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
+from gaia.llm.exceptions import NotSupportedError
 from gaia.llm.lemonade_client import (
-    DEFAULT_MODEL_NAME,
     GPU_CTX_SIZE,
     LemonadeClient,
     cloud_model_provider,
     resolve_ctx_size,
+    resolve_local_chat_model,
 )
 from gaia.llm.providers.lemonade import _NATIVE_TC_KEY, NATIVE_TOOL_CALLS_PREFIX
 from gaia.llm.retry import stopped_by_user
@@ -57,6 +60,19 @@ class LLMCallCancelled(Exception):
     """The caller cancelled a model call; nothing it produced is returned."""
 
 
+def _usage_as_stats(usage: Any) -> Dict[str, Any]:
+    """An OpenAI-shape ``usage`` dict as per-call stats, cached count lifted out."""
+    if not isinstance(usage, dict):
+        return {}
+    stats = dict(usage)
+    details = usage.get("prompt_tokens_details")
+    if "cached_tokens" not in stats and isinstance(details, dict):
+        cached = details.get("cached_tokens")
+        if cached is not None:
+            stats["cached_tokens"] = cached
+    return stats
+
+
 class RAGContextError(RuntimeError):
     """Document context could not be added, so the question was not sent."""
 
@@ -77,7 +93,8 @@ _LARGER_WINDOW_HINT = {
 class AgentConfig:
     """Configuration for AgentSDK."""
 
-    model: str = DEFAULT_MODEL_NAME
+    # The PC's default from setup: a small PC never downloads Gemma.
+    model: str = field(default_factory=resolve_local_chat_model)
     max_tokens: int = 512
     temperature: Optional[float] = None
     top_p: Optional[float] = None  # None = the provider's default
@@ -89,7 +106,7 @@ class AgentConfig:
     use_local_llm: bool = (
         True  # Use local LLM (computed as not use_claude if not explicitly set)
     )
-    claude_model: str = "claude-sonnet-5"  # Claude model when use_claude=True
+    claude_model: str = DEFAULT_CLAUDE_MODEL  # Claude model when use_claude=True
     base_url: Optional[str] = (
         None  # Lemonade server base URL (None = use LEMONADE_BASE_URL env var)
     )
@@ -128,7 +145,7 @@ class AgentSDK:
         from gaia.chat.sdk import AgentSDK, AgentConfig
 
         # Create SDK instance
-        config = AgentConfig(model=DEFAULT_MODEL_NAME, show_stats=True)
+        config = AgentConfig(show_stats=True)
         chat = AgentSDK(config)
 
         # Single message (synchronous — send() is a regular def)
@@ -144,29 +161,38 @@ class AgentSDK:
         ```
     """
 
-    def __init__(self, config: Optional[AgentConfig] = None):
+    def __init__(
+        self,
+        config: Optional[AgentConfig] = None,
+        llm_client: Optional[LLMClient] = None,
+    ):
         """
         Initialize the AgentSDK.
 
         Args:
             config: Configuration options. If None, uses defaults.
+            llm_client: The model client to use. When given, no other client
+                is built and ``config.model`` is the id sent to it.
         """
         self.config = config or AgentConfig()
         self.log = get_logger(__name__)
         self.log.setLevel(getattr(logging, self.config.logging_level))
 
-        # Initialize LLM client - factory auto-detects provider and validates
-        self.llm_client = create_client(
-            use_claude=self.config.use_claude,
-            model=(
-                self.config.claude_model
-                if self.config.use_claude
-                else self.config.model
-            ),
-            base_url=self.config.base_url,
-            # The SDK supplies per-request prompts, including runtime overrides.
-            system_prompt=None,
-        )
+        if llm_client is not None:
+            self.llm_client = llm_client
+        else:
+            # Initialize LLM client - factory auto-detects provider and validates
+            self.llm_client = create_client(
+                use_claude=self.config.use_claude,
+                model=(
+                    self.config.claude_model
+                    if self.config.use_claude
+                    else self.config.model
+                ),
+                base_url=self.config.base_url,
+                # The SDK supplies per-request prompts, including runtime overrides.
+                system_prompt=None,
+            )
 
         # Store conversation history
         self.chat_history = deque(maxlen=self.config.max_history_length * 2)
@@ -1029,7 +1055,11 @@ class AgentSDK:
             Dictionary of performance stats
         """
         try:
-            return self.llm_client.get_performance_stats() or {}
+            try:
+                return self.llm_client.get_performance_stats() or {}
+            except NotSupportedError:
+                # A client that reports usage only: the same counts, per call.
+                return _usage_as_stats(self.llm_client.get_last_usage())
         except Exception as e:
             self.log.warning(f"Failed to get stats: {e}")
             return {}
@@ -1288,7 +1318,7 @@ class AgentSDK:
     def _estimate_tokens(self, text: str) -> int:
         """
         Estimate the number of tokens in text.
-        Uses rough approximation of 4 characters per token.
+        Uses :func:`gaia.rag.text_units.estimate_tokens`.
 
         Args:
             text: The text to estimate tokens for
@@ -1296,9 +1326,10 @@ class AgentSDK:
         Returns:
             Estimated token count
         """
-        # Rough approximation: ~4 characters per token for English text
-        # This is conservative to avoid overrunning context
-        return len(text) // 4
+        # Local: gaia.rag imports this module.
+        from gaia.rag.text_units import estimate_tokens
+
+        return estimate_tokens(text)
 
     def _truncate_rag_context(self, context: str, max_tokens: int) -> str:
         """
@@ -1316,8 +1347,11 @@ class AgentSDK:
         if estimated_tokens <= max_tokens:
             return context
 
-        # Calculate how many characters we can keep
-        target_chars = max_tokens * 4  # Using same 4:1 ratio
+        # Chars per token as estimated: 4 for plain text, fewer for CJK.
+        chars_per_token = 4
+        if estimated_tokens:
+            chars_per_token = min(4, len(context) / estimated_tokens)
+        target_chars = int(max_tokens * chars_per_token)
 
         # Truncate and add ellipsis
         truncated = context[: target_chars - 20]  # Leave room for ellipsis
@@ -1505,11 +1539,11 @@ class SimpleChat:
 
         Args:
             system_prompt: Optional system prompt for the AI
-            model: Model to use (defaults to DEFAULT_MODEL_NAME)
+            model: Model to use (defaults to the PC's default chat model)
             assistant_name: Name to use for the assistant (defaults to "gaia")
         """
         config = AgentConfig(
-            model=model or DEFAULT_MODEL_NAME,
+            model=model or resolve_local_chat_model(),
             system_prompt=system_prompt,
             assistant_name=assistant_name or "gaia",
             show_stats=False,
@@ -1698,7 +1732,7 @@ def quick_chat(
         AI response
     """
     config = AgentConfig(
-        model=model or DEFAULT_MODEL_NAME,
+        model=model or resolve_local_chat_model(),
         system_prompt=system_prompt,
         assistant_name=assistant_name or "gaia",
         show_stats=False,
@@ -1729,7 +1763,7 @@ def quick_chat_with_memory(
         List of AI responses
     """
     config = AgentConfig(
-        model=model or DEFAULT_MODEL_NAME,
+        model=model or resolve_local_chat_model(),
         system_prompt=system_prompt,
         assistant_name=assistant_name or "gaia",
         show_stats=False,

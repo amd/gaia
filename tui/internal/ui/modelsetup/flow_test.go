@@ -198,6 +198,29 @@ func TestUnknownFitNeverInventsANumber(t *testing.T) {
 	}
 }
 
+func TestKnownPCUnknownModelNeedBlamesTheModel(t *testing.T) {
+	p := coldPlan()
+	for i := range p.Catalog {
+		p.Catalog[i].Fits, p.Catalog[i].NeedGB = nil, nil
+	}
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: p, G: discreteGPU()})
+	h.focusID(qwen)
+	h.expect("GAIA doesn't know how much memory this model needs")
+	h.expectNot(fitUnknownLine)
+}
+
+func TestUnknownPCMemoryKeepsTheOldLine(t *testing.T) {
+	p := coldPlan()
+	for i := range p.Catalog {
+		p.Catalog[i].Fits, p.Catalog[i].NeedGB, p.Catalog[i].CapacityGB = nil, nil, nil
+	}
+	p.CapacityGB = nil
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: p, G: discreteGPU()})
+	h.focusID(qwen)
+	h.expect(fitUnknownLine)
+	h.expectNot("GAIA doesn't know how much memory this model needs")
+}
+
 // An FLM-only user picks the FLM model and downloads nothing; setup still
 // tests it before calling GAIA ready.
 func TestFLMOnlyUserDownloadsNothingAndIsTested(t *testing.T) {
@@ -1917,4 +1940,27 @@ func TestCantRunHereOnlyForRuntimeCodes(t *testing.T) {
 			t.Errorf("fits=%v code=%v: cantRunHere=%v, want %v", tc.fits, tc.code, got, tc.want)
 		}
 	}
+}
+
+// A PC whose model shares its RAM says how much it keeps for other apps,
+// behind d with the other machine details; a PC with no reserve never does.
+func TestAPCThatSharesRAMSaysWhatItKeepsForApps(t *testing.T) {
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: smallPC(), G: discreteGPU()})
+	h.expectNot(leftForAppsLine(13.1))
+	h.key("d")
+	h.expect(leftForAppsLine(13.1))
+
+	big := newHarness(t, ModeFirstRun, &f.Fake{P: coldPlan(), G: discreteGPU()})
+	big.key("d")
+	big.expectNot("for your other apps")
+}
+
+// A model that fits but leaves other apps little room is marked and explained.
+func TestATightModelIsMarkedAndSaysWhy(t *testing.T) {
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: smallPC(), G: discreteGPU()})
+	h.focusID(qwen4b)
+	h.expect("[!] " + tightChip)
+	h.expect(tightLine)
+	h.focusID(qwen2b)
+	h.expectNot(tightLine)
 }

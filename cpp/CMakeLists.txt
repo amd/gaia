@@ -26,7 +26,7 @@ if(MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
-# Static-binary packaging (Agent Hub, issue #1094)
+# Static-binary packaging (issue #1094)
 # ---------------------------------------------------------------------------
 # When building against a vcpkg *-static triplet (e.g. x64-windows-static), the
 # produced binaries must link the C runtime statically too — otherwise the .exe
@@ -51,7 +51,7 @@ endif()
 
 # Integration tests require a running Lemonade server -- always OFF by default.
 option(GAIA_BUILD_INTEGRATION_TESTS
-    "Build LLM integration tests (requires lemonade-server with Qwen3-4B-GGUF loaded)" OFF)
+    "Build LLM integration tests (requires lemonade-server with Qwen3-4B-Instruct-2507-GGUF loaded)" OFF)
 
 # Performance benchmarks -- always OFF by default.
 option(GAIA_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
@@ -254,6 +254,7 @@ add_library(gaia_core
     src/model_registry.cpp
     src/image.cpp
     src/tool_registry.cpp
+    src/tool_draft.cpp
     src/console.cpp
     src/clean_console.cpp
     src/json_utils.cpp
@@ -263,6 +264,7 @@ add_library(gaia_core
     src/mcp_client.cpp
     src/mcp_registry.cpp
     src/security.cpp
+    src/internet_refusal.cpp
     src/sse_parser.cpp
     src/process.cpp
     src/file_tools.cpp
@@ -277,13 +279,16 @@ add_library(gaia_core
     src/skill_yaml.cpp
     src/skill_sets.cpp
     src/skill_library.cpp
+    src/skill_overlay.cpp
     src/skill_signing.cpp
     src/database.cpp
     src/api_server.cpp
     src/web_tools.cpp
     src/workspace.cpp
+    src/shell_guard.cpp
     src/document_index.cpp
     src/memory_store.cpp
+    src/automation_store.cpp
     src/media_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
@@ -374,7 +379,7 @@ if(UNIX)
     target_link_libraries(gaia_core PRIVATE ${CMAKE_DL_LIBS})
 endif()
 if(WIN32)
-    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32)
+    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32 bcrypt shell32)
 endif()
 
 # FTXUI (TUI console — optional)
@@ -400,35 +405,21 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# gaia-bash agent binary
-# ---------------------------------------------------------------------------
-option(GAIA_BUILD_BASH_AGENT "Build the gaia-bash coding agent" ON)
-if(GAIA_BUILD_BASH_AGENT)
-    add_executable(gaia-bash
-        agents/bash/main.cpp
-        agents/bash/bash_agent.cpp
-        agents/bash/bash_tools.cpp
-        agents/bash/mcp_server.cpp
-    )
-    target_include_directories(gaia-bash PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/agents/bash
-    )
-    target_link_libraries(gaia-bash PRIVATE gaia::gaia_core)
-
-endif()
-
-# ---------------------------------------------------------------------------
 # gaiacpp: the general-purpose GAIA agent (headless, serve, interactive)
 # ---------------------------------------------------------------------------
 option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" ON)
 if(GAIA_BUILD_GAIA_AGENT)
     add_executable(gaiacpp
-        agents/gaia/main.cpp
-        agents/gaia/gaia_agent.cpp
-        agents/gaia/delegation.cpp
-        agents/gaia/sidecar.cpp
-        agents/gaia/stdio_server.cpp
-        agents/bash/bash_tools.cpp
+        agents/gaiacpp/main.cpp
+        agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/delegation.cpp
+        agents/gaiacpp/sidecar.cpp
+        agents/gaiacpp/stdio_server.cpp
+        agents/gaiacpp/bash_tools.cpp
+        agents/gaiacpp/tool_search.cpp
+        agents/gaiacpp/wait_condition.cpp
+        agents/gaiacpp/cli_setup.cpp
+        agents/gaiacpp/gaia_setup.cpp
     )
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
     # and the release checks read it back from `gaiacpp --version`.
@@ -451,10 +442,10 @@ if(GAIA_BUILD_GAIA_AGENT)
         # The manifest makes UTF-8 the process code page, so a path outside the
         # PC's legacy code page survives every narrow string and file call.
         if(MSVC)
-            target_sources(gaiacpp PRIVATE agents/gaia/gaiacpp.manifest)
+            target_sources(gaiacpp PRIVATE agents/gaiacpp/gaiacpp.manifest)
         else()
             enable_language(RC)
-            target_sources(gaiacpp PRIVATE agents/gaia/gaiacpp.rc)
+            target_sources(gaiacpp PRIVATE agents/gaiacpp/gaiacpp.rc)
         endif()
     endif()
     # Release archives must run on older distros than the build host (Lemonade
@@ -497,6 +488,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
+        tests/test_tool_draft.cpp
         tests/test_json_utils.cpp
         tests/test_agent.cpp
         tests/test_agent_vlm.cpp
@@ -506,17 +498,27 @@ if(GAIA_BUILD_TESTS)
         tests/test_secrets.cpp
         tests/test_mcp_http.cpp
         tests/test_agent_resilience.cpp
+        tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
+        tests/test_skill_overlay.cpp
+        tests/test_learned_skills.cpp
         tests/test_workspace.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
         tests/test_delegation.cpp
         tests/test_memory_store.cpp
+        tests/test_automation_store.cpp
         tests/test_skill_signing.cpp
         tests/test_media_tools.cpp
-        agents/gaia/gaia_agent.cpp
-        agents/gaia/delegation.cpp
-        agents/bash/bash_tools.cpp
+        agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/delegation.cpp
+        agents/gaiacpp/bash_tools.cpp
+        agents/gaiacpp/tool_search.cpp
+        tests/test_tool_search.cpp
+        agents/gaiacpp/wait_condition.cpp
+        tests/test_wait_condition.cpp
+        agents/gaiacpp/cli_setup.cpp
+        tests/test_cli_setup.cpp
         tests/test_console.cpp
         tests/test_http_client.cpp
         tests/test_lemonade_client.cpp
@@ -565,17 +567,25 @@ if(GAIA_BUILD_TESTS)
         # the repo root. test_skill.cpp discovers them from disk: skills/ must
         # conform, <vendor>_skills/ are third-party inputs that need not.
         GAIA_REPO_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures"
-        # test_skill_sets.cpp parses cpp/agents/bash/gaia-agent.yaml to prove a
+        # test_skill_sets.cpp parses cpp/agents/vlm/gaia-agent.yaml to prove a
         # real shipped manifest that declares no skills stays empty and falsy.
         GAIA_CPP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     )
     target_include_directories(tests_mock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 
+    # A program that runs until killed, for the automation check runner's deadline.
+    add_executable(check_sleeper tests/support/check_sleeper.cpp)
+    add_dependencies(tests_mock check_sleeper)
+    target_compile_definitions(tests_mock PRIVATE CHECK_SLEEPER_BIN="$<TARGET_FILE:check_sleeper>")
+
     # Runs the built gaiacpp program end to end against the mock model server:
     # the CLI, and the sidecar HTTP + SSE API the Agent UI and the TUI use.
     if(GAIA_BUILD_GAIA_AGENT)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_cli.cpp tests/test_gaiacpp_sidecar.cpp)
-        target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaia/stdio_server.cpp)
+        target_sources(tests_mock PRIVATE tests/test_long_input.cpp tests/test_shell_confinement.cpp
+                       tests/test_shell_confinement_windows.cpp)
+        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
+        target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
         target_compile_definitions(tests_mock PRIVATE GAIACPP_BIN="$<TARGET_FILE:gaiacpp>")
         add_dependencies(tests_mock gaiacpp)
     endif()
@@ -597,7 +607,7 @@ if(GAIA_BUILD_TESTS)
 endif()
 
 # ---------------------------------------------------------------------------
-# Integration tests  (require a running lemonade-server with Qwen3-4B-GGUF)
+# Integration tests  (require a running lemonade-server with Qwen3-4B-Instruct-2507-GGUF)
 # Enable with:  cmake ... -DGAIA_BUILD_INTEGRATION_TESTS=ON
 # ---------------------------------------------------------------------------
 if(GAIA_BUILD_INTEGRATION_TESTS)
@@ -618,8 +628,18 @@ if(GAIA_BUILD_INTEGRATION_TESTS)
         GTest::gtest
     )
 
+    # The version pin is read from the one place GAIA keeps it, so the two can't drift.
+    set(_gaia_version_py "${CMAKE_CURRENT_SOURCE_DIR}/../src/gaia/version.py")
+    file(STRINGS "${_gaia_version_py}" _gaia_lemonade_line REGEX "^LEMONADE_VERSION = \"[^\"]+\"")
+    if(NOT _gaia_lemonade_line MATCHES "\"([^\"]+)\"")
+        message(FATAL_ERROR "LEMONADE_VERSION not found in ${_gaia_version_py}; "
+                            "the integration tests pin the Lemonade version from that line.")
+    endif()
+    set(GAIA_PINNED_LEMONADE_VERSION "${CMAKE_MATCH_1}")
+
     target_compile_definitions(tests_integration PRIVATE
         GAIA_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+        GAIA_PINNED_LEMONADE_VERSION="${GAIA_PINNED_LEMONADE_VERSION}"
     )
 
     include(GoogleTest)

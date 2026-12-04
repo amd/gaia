@@ -71,7 +71,7 @@ storing the pages as blank: `index_document` returns `error_type:
 "vision_model_failed"` with an error naming the model and its last error. One that
 fails after reading some images still indexes, listing those pages in
 `degraded_pages`.
-`RAGConfig.vlm_model` is `None` while the chat model runs on the NPU: images in documents are then skipped with a note, and indexing an image file raises `ImageExtractionError` saying why. Otherwise the default vision model is `Gemma-4-E4B-it-GGUF`, which `gaia init` downloads
+While the chat model runs on the NPU, `RAGConfig.vlm_model` is that model when it reads images (`gemma4-it-e4b-FLM` does), else `None`: images in documents are then skipped with a note, and indexing an image file raises `ImageExtractionError` saying why. Otherwise the default vision model is `Gemma-4-E4B-it-GGUF`, which `gaia init` downloads
 unless you set your own `default_model`; then run
 `lemonade pull Gemma-4-E4B-it-GGUF` to get it. The Agent UI's folder
 indexing skips images, so add them one at a time.
@@ -553,7 +553,7 @@ Think of the difference like this:
 GAIA's agents use RAG as a **tool**, not just a pipeline. This is the key architectural difference:
 
 ```python
-from gaia_agent.chat_agent import ChatAgent, ChatAgentConfig
+from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
 
 # Create an agent with RAG capability
 config = ChatAgentConfig(

@@ -27,6 +27,7 @@ from gaia.agents.base.denied_effects import (
     COMMAND,
     NETWORK,
     PATH,
+    PERMISSION_CHECK_FAILED,
     SCRIPT,
     TEST_SUITE,
     DeniedEffects,
@@ -757,6 +758,30 @@ def test_the_user_is_asked_with_the_exact_command(tmp_path, script):
     assert choices == [Agent.ALLOW_DENIED_EFFECT, Agent.KEEP_DENIED_EFFECT]
 
 
+@pytest.mark.parametrize(
+    "hidden, code",
+    [("\u200d", "[U+200D]"), ("\u202e", "[U+202E]"), ("\u200f", "[U+200F]")],
+)
+def test_the_question_shows_hidden_characters_as_codes(tmp_path, hidden, code):
+    folder = tmp_path / f"a{hidden}b"
+    folder.mkdir()
+    script = folder / "run_tests.py"
+    script.write_text("import pytest\nraise SystemExit(pytest.main(['-q']))\n")
+    console = _AskingConsole("__NO_RESPONSE__")
+    agent = _agent(console, tmp_path)
+    agent._execute_tool("run_shell_command", {"command": f"pytest -q\t-k x{hidden}y"})
+
+    agent._execute_tool("execute_python_file", {"file_path": str(script)})
+
+    [(question, _)] = console.questions
+    assert hidden not in question
+    assert "\t" not in question
+    assert f"`pytest -q[U+0009]-k x{code}y`" in question
+    assert f"a{code}b" in question
+    # The question's own line breaks stay.
+    assert "\n\n" in question
+
+
 def test_allow_once_runs_it_without_asking_twice(tmp_path, script):
     console = _AskingConsole(Agent.ALLOW_DENIED_EFFECT)
     agent = _agent(console, tmp_path)
@@ -864,6 +889,27 @@ def test_a_preflight_refusal_is_a_step_not_a_denial(tmp_path):
     )
     agent._execute_tool("write_file", {"file_path": "a.py", "content": "x"})
     assert not agent._denied_effects
+
+
+def test_a_permission_check_that_crashed_is_not_a_denial(tmp_path, monkeypatch):
+    """A crash is not a "no": other routes to the same host stay open."""
+    agent = _agent(_DenyShellConsole(), tmp_path)
+
+    def _broken_check(_args):
+        raise LookupError("no state for this chat")
+
+    monkeypatch.setitem(
+        agent._tools_registry["run_shell_command"], "preflight", _broken_check
+    )
+
+    result = agent._execute_tool(
+        "run_shell_command", {"command": "curl https://api.github.com/x"}
+    )
+
+    assert not agent._denied_effects
+    assert agent.ran == []
+    assert result["status"] == "error"
+    assert result[PERMISSION_CHECK_FAILED] is True
 
 
 def test_a_refused_call_is_never_offered_as_allow_once(tmp_path, script):

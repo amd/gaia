@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -25,6 +26,7 @@
 
 #include "gaia/export.h"
 #include "gaia/skill.h"
+#include "gaia/skill_overlay.h"
 #include "gaia/skill_sets.h"
 #include "gaia/tool_registry.h"
 
@@ -64,6 +66,16 @@ public:
     /// Full instructions for `name`, parsed from disk. Throws SkillError when
     /// no such skill exists or it no longer parses.
     Skill loadFull(const std::string& name) const;
+
+    /// Learned changes for a skill, composed over its authored body. Must not
+    /// throw; a resolver that does leaves the authored text in place.
+    using BodyResolver = std::function<ResolvedSkill(const Skill& authored)>;
+    void setBodyResolver(BodyResolver resolver) { resolver_ = std::move(resolver); }
+
+    /// loadFull with the learned changes applied: what the model is given. A
+    /// skill held in the prompt is resolved again each time the prompt is built.
+    /// `applied` receives how many changes took effect.
+    Skill loadEffective(const std::string& name, size_t* applied = nullptr) const;
 
     /// list_skills and load_skill.
     void registerTools(ToolRegistry& registry);
@@ -111,6 +123,8 @@ private:
     std::map<std::string, Skill> skills_;
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
+    BodyResolver resolver_;
+    std::string learnedBody(const Skill& authored, size_t* applied) const;
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam

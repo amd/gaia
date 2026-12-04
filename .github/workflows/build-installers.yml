@@ -131,9 +131,11 @@ on:
       - '.github/workflows/build_core.yml'
       - 'hub/agents/gaia/python/packaging/check_bundle_licenses.py'
       - 'hub/agents/gaia/python/packaging/check_glibc.py'
+      # installer/core/freeze.py takes its exclusion lists from the agent's freeze.
+      - 'hub/agents/gaia/python/packaging/freeze.py'
       - 'hub/agents/gaia/python/gaia-agent.yaml'
-      - 'hub/agents/gaia/python/gaia_agent/__init__.py'
-      - 'util/flagship_rc_assets.py'
+      - 'hub/agents/gaia/python/gaiapy/__init__.py'
+      - 'util/gaiapy_rc_assets.py'
       - 'src/gaia/llm/lemonade_embedded.py'
       - 'conftest.py'
       - 'tests/conftest.py'
@@ -168,6 +170,14 @@ concurrency:
   # release in a partial state.
   group: build-installers-${{ github.workflow }}-${{ github.ref }}${{ inputs.artifact_prefix }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
 
 jobs:
   # The frozen `gaia` each installer ships, from the same commit and version.
@@ -268,7 +278,8 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: 'npm'
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
       # electron + electron-builder download sizeable binaries (Electron runtime,
@@ -276,6 +287,7 @@ jobs:
       # platform. Cross-runner cache paths are listed together — actions/cache
       # silently skips paths that don't exist on the current runner.
       - name: Cache electron + electron-builder
+        if: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
         uses: actions/cache@v6
         with:
           path: |
@@ -292,7 +304,15 @@ jobs:
       - name: Install npm dependencies
         working-directory: src/gaia/apps/webui
         shell: bash
-        run: npm ci
+        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        run: |
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
 
       # ─── Bundle the frozen GAIA core ────────────────────────────────
       # electron-builder.yml packs build/core as <resources>/core; the app runs
@@ -505,7 +525,7 @@ jobs:
         # evaluated AFTER `if:`, which is why we can't inline the secret
         # forwarding here.
         if: matrix.platform == 'windows' && env.SIGNPATH_API_TOKEN != '' && env.SIGNPATH_ORG_ID != ''
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b  # v3
         with:
           api-token: ${{ env.SIGNPATH_API_TOKEN }}
           organization-id: ${{ env.SIGNPATH_ORG_ID }}
@@ -1039,8 +1059,8 @@ jobs:
           docker run "${DOCKER_RUN_COMMON[@]}" ubuntu:24.04 \
             bash -c '
               set -o pipefail
-              apt-get update >/dev/null
-              apt-get install --yes --no-install-recommends file ca-certificates >/dev/null
+              apt-get -o Acquire::Retries=3 update >/dev/null
+              apt-get -o Acquire::Retries=3 install --yes --no-install-recommends file ca-certificates >/dev/null
               # Intentionally do NOT install libfuse2.
               cp /work/gaia.AppImage /tmp/gaia.AppImage
               chmod +x /tmp/gaia.AppImage
@@ -1188,8 +1208,8 @@ jobs:
           set -euo pipefail
           APPIMAGE=$(ls "${RUNNER_TEMP}/linux-installer"/*.AppImage | head -n1)
           chmod +x "${APPIMAGE}"
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libfuse2 xvfb xauth
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install --yes --no-install-recommends libfuse2 xvfb xauth
           if [ -n "${WHEEL_PATH}" ]; then
             export GAIA_LOCAL_WHEEL="${WHEEL_PATH}"
             echo "GAIA_LOCAL_WHEEL=${GAIA_LOCAL_WHEEL}"
@@ -1339,7 +1359,7 @@ jobs:
           name: ${{ inputs.artifact_prefix }}${{ matrix.platform }}-installer
           path: release-assets
       - name: Upload to GitHub Release (draft)
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3
         with:
           tag_name: ${{ inputs.tag }}
           files: release-assets/*

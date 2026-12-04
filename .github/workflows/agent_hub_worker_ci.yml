@@ -40,6 +40,14 @@ concurrency:
   group: agent-hub-worker-ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'dispatch' || 'ci' }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
+env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
+
 jobs:
   test:
     name: Type-check, test
@@ -53,11 +61,20 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: npm
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: workers/agent-hub/package-lock.json
 
       - name: Install dependencies
-        run: npm ci
+        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+        run: |
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
 
       - name: Type-check (tsc --noEmit)
         run: npm run typecheck
@@ -83,10 +100,19 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-          cache: npm
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: workers/agent-hub/package-lock.json
 
-      - run: npm ci
+      # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+      - run: |
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
 
       - name: Deploy
         env:

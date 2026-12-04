@@ -12,8 +12,10 @@ import base64
 import logging
 from typing import Optional
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import LeaseWaitCancelled
 from gaia.env import load_env
+from gaia.utils.image_alpha import UnreadableImageError, flatten_image_bytes
 
 # Load environment variables from .env file
 load_env()
@@ -135,7 +137,9 @@ class VLMClient:
         self.auto_load = auto_load
         self._vlm_catalog_checked = False
 
-        logger.debug(f"VLM Client initialized: {self.vlm_model} at {self.server_url}")
+        logger.debug(
+            f"VLM Client initialized: {self.vlm_model} at {redact_url_userinfo(self.server_url)}"
+        )
 
     def check_availability(self) -> bool:
         """
@@ -159,7 +163,9 @@ class VLMClient:
                 logger.warning(f"❌ VLM model not found: {self.vlm_model}")
                 logger.warning("")
                 logger.warning("📥 To download this model:")
-                logger.warning(f"   1. Open Lemonade Model Manager ({self.server_url})")
+                logger.warning(
+                    f"   1. Open Lemonade Model Manager ({redact_url_userinfo(self.server_url)})"
+                )
                 logger.warning(f"   2. Search for: {self.vlm_model}")
                 logger.warning("   3. Click 'Download' to install the model")
                 logger.warning("")
@@ -171,7 +177,7 @@ class VLMClient:
         except Exception as e:
             logger.error(f"Failed to check VLM availability: {e}")
             logger.error(
-                f"   Make sure Lemonade server is running at {self.server_url}"
+                f"   Make sure Lemonade server is running at {redact_url_userinfo(self.server_url)}"
             )
             return False
 
@@ -186,7 +192,8 @@ class VLMClient:
         Extract text from an image using VLM.
 
         Args:
-            image_bytes: Image as PNG/JPEG bytes
+            image_bytes: Image as PNG/JPEG bytes. Transparency is flattened
+                onto white first; an opaque image is sent unchanged.
             image_num: Image number on page (for logging)
             page_num: Page number (for logging)
             prompt: Custom extraction prompt (optional)
@@ -199,7 +206,12 @@ class VLMClient:
                 string — a caller that indexes the return value would otherwise
                 index the error as content (#3555).
         """
-        # Encode image as base64 and detect MIME type
+        try:
+            image_bytes = flatten_image_bytes(image_bytes)
+        except UnreadableImageError as e:
+            logger.error(f"Unreadable image {image_num} on page {page_num}: {e}")
+            raise VLMExtractionError(str(e), page_num, image_num) from e
+
         # Note: Image size optimization happens in pdf_utils.py during extraction
         image_b64 = base64.b64encode(image_bytes).decode("utf-8")
         mime_type = detect_image_mime_type(image_bytes)

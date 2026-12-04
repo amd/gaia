@@ -94,6 +94,8 @@ class SDToolsMixin:
     - get_generation_history: Get recent generations from this session
     - create_image_variation: Vary an existing PNG (opt-in,
       ``init_sd(enable_variation_tools=True)``)
+    - edit_image / upscale_image: Edit a PNG or JPEG, or upscale a PNG
+      (opt-in, ``init_sd(enable_edit_tools=True)``)
 
     Attributes:
         sd_client: LemonadeClient instance for API calls
@@ -135,7 +137,7 @@ class SDToolsMixin:
         default_cfg: Optional[float] = None,
         enable_3d_tools: bool = False,
         enable_variation_tools: bool = False,
-        enable_edit_tools: bool = True,
+        enable_edit_tools: bool = False,
         follow_user_settings: bool = False,
     ) -> None:
         """
@@ -155,8 +157,8 @@ class SDToolsMixin:
             enable_3d_tools: Register the opt-in image-to-3D tool.
             enable_variation_tools: Register the opt-in
                 ``create_image_variation`` tool.
-            enable_edit_tools: Register edit and upscale tools. Standalone
-                SD profiles default to enabled; flagship callers opt in separately.
+            enable_edit_tools: Register the opt-in ``edit_image`` and
+                ``upscale_image`` tools.
             follow_user_settings: Take the model, size and steps from the
                 user's ``image_model`` / ``image_size`` / ``image_steps`` in
                 ``~/.gaia/config.json``, read at every generation, ahead of
@@ -434,6 +436,23 @@ class SDToolsMixin:
         except OSError as exc:
             return None, {"status": "error", "error": f"Cannot read image: {exc}"}
 
+    def _image_model_missing(self, model: str, action: str) -> Optional[Dict[str, Any]]:
+        """Refuse a model that is not downloaded, so a call never starts a download."""
+        if action == "edit" and model in self.SD_MODELS:
+            return None
+        try:
+            downloaded = {m.get("id") for m in self.sd_client.list_sd_models()}
+        except LemonadeClientError as exc:
+            return {"status": "error", "error": str(exc)}
+        if model in downloaded:
+            return None
+        return {
+            "status": "error",
+            "error": f"The {action} model '{model}' is not downloaded in Lemonade. "
+            f"Download it ({describe_client_hint('pull', model).instruction}) "
+            "or call list_sd_models() to pick a downloaded model.",
+        }
+
     def _save_image_reply(
         self, response: Any, *, prefix: str, source: Path, model: str
     ) -> tuple[Optional[List[str]], Optional[str]]:
@@ -453,7 +472,7 @@ class SDToolsMixin:
             paths = [
                 str(
                     self._save_image(
-                        f"{prefix}_{source.stem}_{index}", image_bytes, model
+                        f"{prefix}_{index}_{source.stem}", image_bytes, model
                     )
                 )
                 for index, image_bytes in enumerate(images, start=1)
@@ -475,7 +494,14 @@ class SDToolsMixin:
         if error:
             return error
         selected_model = model or LemonadeClient.IMAGE_EDIT_DEFAULT_MODEL
+        missing = self._image_model_missing(selected_model, "edit")
+        if missing:
+            return missing
+        legacy_sd = selected_model in self.SD_MODELS
         try:
+            self.sd_client.load_model(
+                selected_model, auto_download=legacy_sd, prompt=False, timeout=600
+            )
             response = self.sd_client.edit_image(
                 source,
                 prompt,
@@ -512,6 +538,9 @@ class SDToolsMixin:
         if error:
             return error
         selected_model = model or LemonadeClient.IMAGE_UPSCALE_DEFAULT_MODEL
+        missing = self._image_model_missing(selected_model, "upscale")
+        if missing:
+            return missing
         try:
             response = self.sd_client.upscale_image(
                 source, model=selected_model, timeout=900
@@ -730,7 +759,7 @@ class SDToolsMixin:
                             "error": f"{model}, the image model chosen in GAIA's "
                             "image settings, is not downloaded on this Lemonade. "
                             "Choose another model in those settings, or download "
-                            f"{model} in Settings › Model.",
+                            f"{model} in Settings › Agent & model.",
                         }
                     return {
                         "status": "error",
@@ -1082,45 +1111,3 @@ class SDToolsMixin:
                 return base + model_specific
 
         return base  # Fallback: just base guidelines
-
-    def sd_health_check(self) -> Dict[str, Any]:
-        """
-        Check if Lemonade Server SD endpoint is available.
-
-        Returns:
-            Dict with status, endpoint, and available models
-        """
-        try:
-            # Use LemonadeClient to list SD models
-            sd_models = self.sd_client.list_sd_models()
-            if sd_models:
-                return {
-                    "status": "healthy",
-                    "endpoint": f"{self.sd_client.base_url}/images/generations",
-                    "models": [m["id"] for m in sd_models],
-                    "output_dir": str(self.sd_output_dir),
-                }
-            else:
-                return {
-                    "status": "unavailable",
-                    "endpoint": f"{self.sd_client.base_url}/images/generations",
-                    # Name the model THIS instance will request, not a literal:
-                    # pulling a different one succeeds and still leaves the
-                    # user unable to generate.
-                    "error": (
-                        "No SD models available. "
-                        f"{describe_client_hint('pull', self.sd_default_model).instruction}"
-                    ),
-                }
-        except LemonadeClientError as e:
-            return {
-                "status": "unavailable",
-                "endpoint": f"{self.sd_client.base_url}/images/generations",
-                "error": str(e),
-            }
-        except Exception as e:  # pylint: disable=broad-except
-            return {
-                "status": "unavailable",
-                "endpoint": f"{self.sd_client.base_url}/images/generations",
-                "error": f"Cannot connect to Lemonade Server: {e}",
-            }

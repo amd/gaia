@@ -707,9 +707,27 @@ describe('New chat right after sending a first message', () => {
         expect(useChatStore.getState().pendingPrompt).toEqual({ sessionId: 'elsewhere', text: 'NOT-MINE' });
         expect(await screen.findByLabelText('Message')).toHaveValue('');
     });
+
+    it('clears attached files when clicking New chat while already on New chat', async () => {
+        mocked.uploadFile.mockResolvedValue({ url: '/api/files/sample.csv' } as never);
+        const { container } = render(<App />);
+        await screen.findByLabelText('Message');
+
+        const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+        expect(input).not.toBeNull();
+        const file = new File(['item,count\napples,3\n'], 'sample.csv', { type: 'text/csv' });
+        await userEvent.upload(input, file);
+        expect(await screen.findByText('sample.csv')).toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole('button', { name: 'New chat' }));
+        await waitFor(() => expect(screen.queryByText('sample.csv')).not.toBeInTheDocument());
+    });
 });
 
 describe('the keyboard shortcuts sheet', () => {
+    // An earlier test leaves the document library open; a shortcut is ignored behind any dialog.
+    beforeEach(() => useChatStore.setState({ showDocLibrary: false, showFileBrowser: false }));
+
     it('opens with Ctrl+/ and closes with it again', async () => {
         render(<App />);
         await screen.findByLabelText('Message');
@@ -717,5 +735,24 @@ describe('the keyboard shortcuts sheet', () => {
         expect(await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })).toBeInTheDocument();
         fireEvent.keyDown(window, { key: '/', ctrlKey: true });
         await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).not.toBeInTheDocument());
+    });
+
+    it('keeps the other shortcuts from acting behind an open dialog', async () => {
+        render(<App />);
+        await screen.findByLabelText('Message');
+        const collapsed = () => useChatStore.getState().sidebarCollapsed;
+        const before = collapsed();
+        fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+        await screen.findByRole('dialog', { name: 'Keyboard shortcuts' });
+
+        fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+        fireEvent.keyDown(window, { key: ',', ctrlKey: true });
+        expect(collapsed()).toBe(before);
+        expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument();
+
+        fireEvent.keyDown(window, { key: '/', ctrlKey: true });
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).not.toBeInTheDocument());
+        fireEvent.keyDown(window, { key: 'b', ctrlKey: true });
+        expect(collapsed()).toBe(!before);
     });
 });

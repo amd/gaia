@@ -201,6 +201,9 @@ public:
     /// Current working directory of the session.
     std::string cwd() const;
 
+    /// The directory the session started in, which reset() returns to.
+    std::string startCwd() const;
+
     /// Set the working directory. Returns false when the path is not an
     /// existing directory (and leaves the session unchanged).
     bool setCwd(const std::string& dir);
@@ -228,5 +231,17 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+/// Windows: the full path of a bare program name found in an absolute PATH folder, trying
+/// .com, .exe, .bat and .cmd in each folder unless the name has an extension. Never the working
+/// folder, which may hold a planted copy. "" when absent, and always "" off Windows.
+GAIA_API std::string findProgramOnPath(const std::string& program);
+
+/// Every match findProgramOnPath would consider, in PATH order (one per folder). Empty off Windows.
+GAIA_API std::vector<std::string> findProgramsOnPath(const std::string& program);
+
+/// Windows: `relative` under the system folder (System32), as UTF-8, e.g. "tar.exe". Throws when
+/// Windows won't report that folder. Always "" off Windows.
+GAIA_API std::string systemProgramPath(const std::string& relative);
 
 } // namespace gaia

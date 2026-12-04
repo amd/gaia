@@ -8,7 +8,8 @@ Three verified sources, checked in order; there is NO 'use it anyway' path:
    the hub manifest's server-computed SHA-256 and recorded in its ``.installed``
    sentinel (#2086). Re-checked against that sentinel here before every spawn.
 2. **Installer-placed flagship** — the ``gaia-agent`` install.sh/install.ps1
-   verified and recorded beside itself in ``gaia-agent.install.json``.
+   or a terminal package verified and recorded beside itself in
+   ``gaia-agent.install.json``.
    Re-checked against that record before every spawn, like source 1.
 3. **Lock fetch** — resolve the host platform -> look up the artifact in
    binaries.lock.json -> download -> **verify its SHA-256 against the lock and
@@ -16,8 +17,7 @@ Three verified sources, checked in order; there is NO 'use it anyway' path:
    on POSIX. Source 3 is a repo-checkout/npm-package convenience: the lock is
    NOT wheel package data, so on a pip install the Hub install (source 1, which
    verifies against the hub manifest) is the only path — an absent lock reports
-   "not installed" with the `gaia hub install <id>` remedy, never a
-   broken-install error.
+   "not installed" with an install remedy, never a broken-install error.
 
 A tampered/truncated binary is rejected before it can ever be spawned.
 
@@ -107,24 +107,31 @@ def _join_url(base: str, name: str) -> str:
 FLAGSHIP_AGENT_ID = "gaia"
 
 
-def install_command(agent_id: str) -> str:
-    """The command that installs *agent_id* when it is missing.
+def install_command(agent_id: str) -> Optional[str]:
+    """The command that installs *agent_id*, or None when nothing publishes it.
 
     `gaia init` installs the flagship whenever no install sentinel says it is
-    there; every other agent installs by id.
+    there. GAIA publishes no other agent, so no command installs one.
     """
     if agent_id == FLAGSHIP_AGENT_ID:
         return "gaia init"
-    return f"gaia hub install {agent_id}"
+    return None
 
 
 def _install_remedy(agent_dir_name: str) -> str:
+    command = install_command(agent_dir_name)
+    if command is None:
+        return (
+            f"GAIA publishes only its flagship agent, so there is no "
+            f"'{agent_dir_name}' download to install. To run it from source, "
+            "use dev mode."
+        )
     return (
-        f"Install it with `{install_command(agent_dir_name)}` (or Install in the "
-        "Agent UI), which downloads the published binary and verifies its SHA-256 "
-        "against the published manifest — independent of this lock. The background "
-        "service reads the install from disk on the agent's next start. To run "
-        "from source instead, use dev mode."
+        f"Install it with `{command}` (or Install in the Agent UI), which "
+        "downloads the published binary and verifies its SHA-256 against the "
+        "published manifest — independent of this lock. The background service "
+        "reads the install from disk on the agent's next start. To run from "
+        "source instead, use dev mode."
     )
 
 
@@ -208,11 +215,25 @@ PYTHON_FLAGSHIP = "gaiapy"
 NATIVE_FLAGSHIP = "gaiacpp"
 
 
-def chosen_flagship() -> str:
-    """The program the user chose as the GAIA agent; the Python one if never chosen."""
+def saved_flagship() -> str:
+    """The saved ``flagship_agent`` as written, even one this version can't run; the Python one if never chosen.
+
+    For showing the choice (Settings, the program list), never for starting it.
+    """
     from gaia.config import GaiaConfig
 
     return GaiaConfig.load().flagship_agent or PYTHON_FLAGSHIP
+
+
+def chosen_flagship() -> str:
+    """The program to start as the GAIA agent.
+
+    Raises ``HarnessUnavailableError`` when the saved one can't run here, so it is
+    never quietly replaced by another.
+    """
+    from gaia.harnesses import require_runnable
+
+    return require_runnable(saved_flagship())
 
 
 def native_flagship_executable_name() -> str:
@@ -325,6 +346,44 @@ def native_flagship_stamp(binary: Path) -> str:
             f"{(done.stdout or done.stderr or '').strip()[:200]!r}"
         )
     return match.group(1)
+
+
+_HELP_FLAGS: dict = {}
+
+
+def native_flagship_flags(binary: Path) -> frozenset:
+    """Every ``--flag`` this gaiacpp's ``--help`` lists; read once per build."""
+    import subprocess
+
+    from gaia.utils.terminal import windows_hidden_popen_kwargs
+
+    try:
+        stat = binary.stat()
+    except OSError as e:
+        raise PlatformError(f"could not read {binary}: {e}") from e
+    key = (str(binary), stat.st_mtime_ns, stat.st_size)
+    if key not in _HELP_FLAGS:
+        try:
+            done = subprocess.run(
+                [str(binary), "--help"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+                **windows_hidden_popen_kwargs(),
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise PlatformError(
+                f"could not run {binary} --help to read its options: {e}"
+            ) from e
+        flags = frozenset(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", done.stdout or ""))
+        if done.returncode != 0 or not flags:
+            raise PlatformError(
+                f"{binary} --help listed no options (exit {done.returncode}): "
+                f"{(done.stdout or done.stderr or '').strip()[:200]!r}"
+            )
+        _HELP_FLAGS[key] = flags
+    return _HELP_FLAGS[key]
 
 
 def native_flagship_version(binary: Path) -> str:

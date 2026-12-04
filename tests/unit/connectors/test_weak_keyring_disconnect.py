@@ -151,8 +151,41 @@ def refused(request, monkeypatch):
     return install
 
 
+def _vault_entries(items) -> dict:
+    """Decrypt ``vault.enc`` using the master key in ``items`` (or return {})."""
+    from gaia.connectors import vault
+
+    raw_key = items.get((SERVICE, vault.MASTER_KEY_USERNAME))
+    path = vault.vault_path()
+    if not raw_key or not path.exists():
+        return {}
+    return vault.decrypt_envelope(bytes.fromhex(raw_key), path.read_bytes())
+
+
 def _connection_keys(provider):
-    return lambda items: [user for _, user in items if user.startswith(f"{provider}:")]
+    return lambda items: [
+        user for user in _vault_entries(items) if user.startswith(f"{provider}:")
+    ]
+
+
+def _drop_vault_slot(items, slot_name: str) -> None:
+    """Remove one slot from ``vault.enc`` and its mirrored legacy keyring item."""
+    from gaia.connectors import vault
+
+    items.pop((SERVICE, slot_name), None)
+
+    raw_key = items.get((SERVICE, vault.MASTER_KEY_USERNAME))
+    path = vault.vault_path()
+    if not raw_key or not path.exists():
+        return
+    key = bytes.fromhex(raw_key)
+    entries = vault.decrypt_envelope(key, path.read_bytes())
+    entries.pop(slot_name, None)
+    if entries:
+        path.write_bytes(vault.encrypt_envelope(key, entries))
+    else:
+        path.unlink()
+        items.pop((SERVICE, vault.MASTER_KEY_USERNAME), None)
 
 
 def _writes(recorder):
@@ -261,7 +294,7 @@ def test_one_account_goes_and_the_other_stays(
 
     left = _connection_keys("google")(recorder.items)
     assert left == ["google:default"]
-    assert ALICE[2] in recorder.items[(SERVICE, "google:default")]
+    assert ALICE[2] in _vault_entries(recorder.items)["google:default"]
     assert result["remaining_accounts"] == 1
     assert result["account_email"] == BOB[1]
     assert BOB[1] not in json.dumps(_index_section("google"))
@@ -299,17 +332,23 @@ def test_an_unknown_account_is_still_named_as_unknown(
 
 def _outcome(result):
     return {
-        k: result[k] for k in ("revoke_supported", "revoked_remotely", "revoke_error")
+        k: result[k]
+        for k in (
+            "revoke_supported",
+            "revoked_remotely",
+            "nothing_stored",
+            "revoke_error",
+        )
     }
 
 
 def _nothing_to_revoke(provider):
-    """What a secure keyring reports for a slot with no token: Google has no
-    grant left to revoke; Microsoft has no revoke endpoint at all."""
-    supported = provider == "google"
+    """What a disconnect reports for a slot with no token: there was nothing
+    stored, so no provider revoke happened, whatever endpoint it has."""
     return {
-        "revoke_supported": supported,
-        "revoked_remotely": supported,
+        "revoke_supported": provider == "google",
+        "revoked_remotely": False,
+        "nothing_stored": True,
         "revoke_error": None,
     }
 
@@ -341,7 +380,7 @@ def test_an_indexed_account_whose_token_is_gone_asks_for_no_revoke(
     provider, refused, monkeypatch, no_provider_call
 ):
     items = _seed(monkeypatch, provider, ALICE)
-    items.pop((SERVICE, f"{provider}:default"))
+    _drop_vault_slot(items, f"{provider}:default")
     recorder = refused(items)
 
     result = asyncio.run(api.revoke_connection_async(provider, all_accounts=True))
@@ -355,7 +394,7 @@ def test_only_the_account_with_a_token_asks_for_a_revoke(
     refused, monkeypatch, no_provider_call
 ):
     items = _seed(monkeypatch, "google", ALICE, BOB)
-    items.pop((SERVICE, f"google:{accounts.slot_for(BOB[0])}"))
+    _drop_vault_slot(items, f"google:{accounts.slot_for(BOB[0])}")
     refused(items)
 
     result = asyncio.run(api.revoke_connection_async("google", all_accounts=True))
@@ -469,11 +508,12 @@ def test_a_pre_index_account_is_named_by_its_slot(
 def test_a_strong_keyring_still_revokes_at_the_provider(monkeypatch):
     calls = []
 
-    async def _revoke(provider_id, *, slot=store.DEFAULT_ACCOUNT):
+    async def _revoke(provider_id, *, slot=store.DEFAULT_ACCOUNT, account_type=None):
         calls.append((provider_id, slot))
         return {
             "revoke_supported": True,
             "revoked_remotely": True,
+            "nothing_stored": False,
             "revoke_error": None,
         }
 
@@ -512,7 +552,7 @@ def test_reads_stay_refused_after_a_disconnect(refused, monkeypatch, no_provider
         store.peek_connection("google")
     with pytest.raises(store.WeakKeyringError):
         accounts.list_accounts("google")
-    assert ALICE[2] in recorder.items[(SERVICE, "google:default")]
+    assert ALICE[2] in _vault_entries(recorder.items)["google:default"]
 
 
 def test_the_cli_tells_the_user_where_to_revoke(
@@ -529,12 +569,6 @@ def test_the_cli_tells_the_user_where_to_revoke(
     assert "Disconnected google locally." in out
     assert "https://myaccount.google.com/permissions" in out
     assert "provider access revoked" not in out
-
-
-_NO_REVOKE_API = (
-    "locally. This provider has no API to revoke access remotely — remove GAIA "
-    "from your account's connected-apps page if you want to fully revoke it."
-)
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
@@ -562,10 +596,10 @@ def test_the_cli_line_for_nothing_stored_matches_every_keyring(
     assert _handle_disconnect(args) == 0
 
     out = capsys.readouterr().out
-    if provider == "google":
-        assert out == "Disconnected google (provider access revoked).\n"
-    else:
-        assert out == f"Disconnected {provider} {_NO_REVOKE_API}\n"
+    assert (
+        out
+        == f"Nothing stored for {provider}; there was nothing to disconnect or revoke.\n"
+    )
 
 
 def test_the_static_revoke_map_matches_each_provider_class():
@@ -621,11 +655,11 @@ def test_the_ui_route_reports_the_local_only_outcome(
     assert "https://myaccount.google.com/permissions" in payload["revoke_error"]
 
 
-@pytest.mark.parametrize("provider", ["microsoft", "microsoft_work"])
-def test_the_ui_route_says_microsoft_has_no_revoke_api_with_nothing_stored(
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_the_ui_route_says_nothing_is_stored_for_every_provider(
     provider, refused, monkeypatch, no_provider_call
 ):
-    """The Agent UI shows its no-revoke-API notice for exactly this payload."""
+    """The Agent UI shows its nothing-stored notice for exactly this payload."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -646,6 +680,149 @@ def test_the_ui_route_says_microsoft_has_no_revoke_api_with_nothing_stored(
     assert resp.status_code == 204, resp.text
     (name, payload), *_ = events
     assert name == "connector.disconnected"
-    assert payload["revoke_supported"] is False
+    assert payload["revoke_supported"] is (provider == "google")
     assert payload["revoked_remotely"] is False
+    assert payload["nothing_stored"] is True
     assert payload["revoke_error"] is None
+
+
+@pytest.fixture
+def unconfigured(monkeypatch):
+    """A readable keyring and no OAuth client set up, as on a fresh install."""
+    from gaia.connectors import providers
+
+    monkeypatch.setattr(providers, "_registry", {})
+    for prefix in ("GAIA_GOOGLE", "GAIA_MICROSOFT", "GAIA_MICROSOFT_WORK"):
+        monkeypatch.delenv(f"{prefix}_CLIENT_ID", raising=False)
+        monkeypatch.delenv(f"{prefix}_CLIENT_SECRET", raising=False)
+    backend = StrongKeyring()
+    _activate(monkeypatch, backend)
+    assert store.keyring_read_refusal() is None
+    return backend
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("all_accounts", [False, True])
+def test_the_cli_says_nothing_stored_without_an_oauth_client(
+    provider, all_accounts, unconfigured, capsys
+):
+    from gaia.connectors.cli import _handle_disconnect
+
+    args = argparse.Namespace(
+        connector_id=provider, account=None, all_accounts=all_accounts
+    )
+    assert _handle_disconnect(args) == 0
+
+    out = capsys.readouterr().out
+    assert (
+        out
+        == f"Nothing stored for {provider}; there was nothing to disconnect or revoke.\n"
+    )
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_the_ui_route_says_nothing_stored_without_an_oauth_client(
+    provider, unconfigured, monkeypatch
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from gaia.ui.routers import connectors as router_mod
+
+    events = []
+
+    async def _emit(name, payload):
+        events.append((name, payload))
+
+    monkeypatch.setattr(router_mod._emitter, "emit", _emit)
+    app = FastAPI()
+    app.include_router(router_mod.router)
+
+    resp = TestClient(app).delete(f"{router_mod.router.prefix}/{provider}")
+
+    assert resp.status_code == 204, resp.text
+    (name, payload), *_ = events
+    assert name == "connector.disconnected"
+    assert payload["revoke_supported"] is (provider == "google")
+    assert payload["revoked_remotely"] is False
+    assert payload["nothing_stored"] is True
+    assert payload["revoke_error"] is None
+
+
+# Every OAuth provider's connected-apps page, where a user revokes by hand.
+PAGES = [
+    ("google", "https://myaccount.google.com/permissions"),
+    ("microsoft", "https://account.live.com/consent/Manage"),
+    ("microsoft_work", "https://myapps.microsoft.com"),
+]
+
+
+def _corrupt_sign_in(monkeypatch, provider, backend):
+    """Store one account, then replace its blob with an unreadable value."""
+    items = _seed(monkeypatch, provider, ALICE)
+    _activate(monkeypatch, backend)
+    backend.items.update(items)
+    (acct,) = accounts.list_accounts(provider)
+    store._kr_set(store._connection_username(provider, acct.slot), "{not json")
+    return acct
+
+
+@pytest.mark.parametrize("provider,page", PAGES)
+def test_an_unreadable_sign_in_without_an_oauth_client_is_not_nothing_stored(
+    provider, page, unconfigured, monkeypatch
+):
+    _corrupt_sign_in(monkeypatch, provider, unconfigured)
+
+    result = asyncio.run(api.revoke_connection_async(provider, all_accounts=True))
+
+    assert result["nothing_stored"] is False
+    assert result["revoked_remotely"] is False
+    assert "could not read" in result["revoke_error"]
+    assert page in result["revoke_error"]
+
+
+@pytest.mark.parametrize("provider,page", PAGES)
+def test_the_cli_says_an_unreadable_sign_in_could_not_be_read(
+    provider, page, unconfigured, monkeypatch, capsys
+):
+    from gaia.connectors.cli import _handle_disconnect
+
+    _corrupt_sign_in(monkeypatch, provider, unconfigured)
+    args = argparse.Namespace(connector_id=provider, account=None, all_accounts=True)
+
+    assert _handle_disconnect(args) == 0
+
+    out = capsys.readouterr().out
+    assert "could not read" in out
+    assert page in out
+    assert "Nothing stored" not in out
+
+
+@pytest.mark.parametrize("provider,page", PAGES)
+def test_the_ui_route_says_an_unreadable_sign_in_could_not_be_read(
+    provider, page, unconfigured, monkeypatch
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from gaia.ui.routers import connectors as router_mod
+
+    events = []
+
+    async def _emit(name, payload):
+        events.append((name, payload))
+
+    monkeypatch.setattr(router_mod._emitter, "emit", _emit)
+    _corrupt_sign_in(monkeypatch, provider, unconfigured)
+    app = FastAPI()
+    app.include_router(router_mod.router)
+
+    resp = TestClient(app).delete(f"{router_mod.router.prefix}/{provider}?all=true")
+
+    assert resp.status_code == 204, resp.text
+    (name, payload), *_ = events
+    assert name == "connector.disconnected"
+    assert payload["nothing_stored"] is False
+    assert payload["revoked_remotely"] is False
+    assert "could not read" in payload["revoke_error"]
+    assert page in payload["revoke_error"]

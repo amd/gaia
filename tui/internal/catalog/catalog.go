@@ -89,11 +89,11 @@ const ArtifactKindBinary = "binary"
 // gaia.hub.installer.default_install_root() exactly — a client that looked
 // somewhere else would report an agent as missing that is sitting on disk.
 func InstallRoot() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
+	home := gaiaHome()
+	if home == "" {
 		return ""
 	}
-	return filepath.Join(home, ".gaia", "agents")
+	return filepath.Join(home, "agents")
 }
 
 // executableNames returns the candidate file names for a binary on this OS.
@@ -551,13 +551,6 @@ func InstallCommand(agentID string) string {
 	if agentID == FlagshipID {
 		return "gaia init"
 	}
-	return "gaia hub install " + agentID
-}
-
-// UpdateCommand is the command that replaces an installed agent with the newest
-// published build. `gaia init` cannot stand in here, even for the flagship: it
-// leaves an agent that is already installed alone.
-func UpdateCommand(agentID string) string {
 	return "gaia hub install " + agentID
 }
 

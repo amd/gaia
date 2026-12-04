@@ -15,7 +15,7 @@ import os
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Set
 
 from gaia.logger import get_logger
 from gaia.security import AllowedPathsEnvError, env_allowed_paths
@@ -28,6 +28,19 @@ logger = get_logger(__name__)
 
 class EnvironmentChangeError(ValueError):
     """A change to the chat's folders or internet that cannot be made."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: Optional[str] = None,
+        target: Optional[str] = None,
+        protected_path: Optional[str] = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.target = target
+        self.protected_path = protected_path
 
 
 class RelayedSwitchError(RuntimeError):
@@ -152,7 +165,7 @@ def takes_folders(agent_type: Optional[str]) -> bool:
         handle = daemon_client.acquire_handle(profile.agent_id)
     except SidecarError as e:
         logger.error("Could not start the %s agent to check folders: %s", agent_type, e)
-        raise EnvironmentChangeError(profile.start_failed_text(e.kind)) from e
+        raise EnvironmentChangeError(profile.start_failed_text(e.kind, str(e))) from e
     return scope_supported(profile, handle.api_version)
 
 
@@ -252,6 +265,8 @@ def _computed_scope(db: ChatDatabase, session: Dict[str, Any]) -> List[str]:
 
 # Paths approved at a relayed agent's prompt; its sidecar holds the grant itself.
 _approved_paths: Dict[str, List[str]] = {}
+# Paths approved since the current turn began, including re-approvals.
+_approved_this_turn: Dict[str, Set[str]] = {}
 _approved_guard = threading.Lock()
 
 
@@ -261,14 +276,47 @@ def note_approved_path(session_id: str, path: str) -> None:
         paths = _approved_paths.setdefault(session_id, [])
         if path not in paths:
             paths.append(path)
+        _approved_this_turn.setdefault(session_id, set()).add(path)
 
 
 def forget_session(session_id: str) -> None:
     """Drop what *session_id*'s relayed agent was allowed at its prompts."""
     with _approved_guard:
         _approved_paths.pop(session_id, None)
+        _approved_this_turn.pop(session_id, None)
     with _switch_locks_guard:
         _switch_locks.pop(session_id, None)
+
+
+def begin_turn(session_id: str) -> List[str]:
+    """Start tracking a new turn's approvals; returns what was approved before it."""
+    with _approved_guard:
+        _approved_this_turn.pop(session_id, None)
+        return list(_approved_paths.get(session_id, []))
+
+
+def forget_approved_before(session_id: str, before: List[str]) -> None:
+    """Drop *session_id*'s approved paths that were already approved in
+    *before* (the :func:`begin_turn` snapshot), keeping any approved
+    since, or approved again, in this turn.
+
+    Used when the agent was rebuilt partway through a turn: *before* is
+    stale — it belongs to the agent instance that is now gone — but a path
+    the live turn just approved is not, and must not be dropped with it.
+    """
+    if not before:
+        return
+    with _approved_guard:
+        # A path approved again this turn belongs to the new agent too.
+        stale = set(before) - _approved_this_turn.get(session_id, set())
+        paths = _approved_paths.get(session_id)
+        if not paths:
+            return
+        remaining = [p for p in paths if p not in stale]
+        if remaining:
+            _approved_paths[session_id] = remaining
+        else:
+            _approved_paths.pop(session_id, None)
 
 
 def _approved(session_id: str) -> List[str]:
@@ -290,7 +338,11 @@ def describe(db: ChatDatabase, session: Dict[str, Any]) -> Dict[str, Any]:
     Raises:
         AllowedPathsEnvError: When ``GAIA_ALLOWED_PATHS`` holds an invalid value.
     """
-    from ._chat_helpers import _effective_scope, _managed_documents_dir
+    from ._chat_helpers import (
+        _effective_scope,
+        _managed_documents_dir,
+        default_working_dir,
+    )
 
     session_id = session["id"]
     env = load(db, session_id)
@@ -314,7 +366,7 @@ def describe(db: ChatDatabase, session: Dict[str, Any]) -> Dict[str, Any]:
         if d.get("filepath")
     }
     doc_paths = set(doc_names)
-    cwd = _norm(os.getcwd())
+    cwd = _norm(str(default_working_dir()))
     from_env = {_norm(str(p)) for p in _env_scope_entries()}
     approved = {_norm(p) for p in _approved(session_id)}
     entries: Dict[str, Dict[str, Any]] = {}
@@ -370,7 +422,10 @@ def check_folder(path: str) -> Path:
     Raises:
         EnvironmentChangeError: It is not a folder, or too broad to grant.
     """
-    from ._chat_helpers import _unsafe_directory_grant_reason
+    from ._chat_helpers import (
+        _unsafe_directory_grant_detail,
+        _unsafe_directory_grant_reason,
+    )
 
     try:
         target = Path(os.path.expanduser(path)).resolve()
@@ -384,10 +439,15 @@ def check_folder(path: str) -> Path:
         raise EnvironmentChangeError(
             f"{_shorten(str(target))} is not a folder on this PC."
         )
-    reason = _unsafe_directory_grant_reason(target)
-    if reason:
+    detail = _unsafe_directory_grant_detail(target)
+    if detail:
+        code, blocked = detail
+        reason = _unsafe_directory_grant_reason(target)
         raise EnvironmentChangeError(
-            f"GAIA can't be given {target}: {reason}. Pick a narrower folder."
+            f"GAIA can't be given {target}: {reason}. Pick a narrower folder.",
+            code=code,
+            target=str(target),
+            protected_path=blocked,
         )
     return target
 

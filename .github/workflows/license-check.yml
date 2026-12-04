@@ -56,11 +56,11 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
       - name: Install everything GAIA ships
         shell: bash
         # Every user-facing extra, the agents, and the flagship binary's script
-        # libraries (see build_flagship_sidecar.yml). Dev/lint/eval/publish
+        # libraries (see build_gaiapy.yml). Dev/lint/eval/publish
         # extras are tooling and never ship.
         run: |
           uv venv .venv-licences --python 3.12

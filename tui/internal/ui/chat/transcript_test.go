@@ -140,6 +140,16 @@ func phase(name string, words int) event.CanonicalStatusEvent {
 	return event.CanonicalStatusEvent{Type: "status", Message: "agent words for " + name, Phase: name, Words: words}
 }
 
+// A one-word thought is "1 word", not "1 words".
+func TestTheLiveLineCountsOneReasoningWordInTheSingular(t *testing.T) {
+	m := sizedChat(t, 120, 40)
+	m = feed(t, m, phase("reasoning", 1))
+	frame := frameOf(m)
+	if !strings.Contains(frame, "Reasoning · 1 word") || strings.Contains(frame, "1 words") {
+		t.Fatalf("the live line should say %q:\n%s", "Reasoning · 1 word", frame)
+	}
+}
+
 // "Getting started" sat on the live line through the whole silent opening of a
 // thinking model's turn. The line now names each phase the agent reports, as it
 // reports it, and no phase report becomes narration.
@@ -245,7 +255,7 @@ func TestAConfirmationIsShownOnceThenQuiet(t *testing.T) {
 		t.Errorf("the gated step must say it is waiting on the user:\n%s", frame)
 	}
 
-	updated, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	updated, cmd := answerKey(t, m, "y")
 	m = updated.(ChatModel)
 	decided := cmd().(components.ConfirmationDecidedMsg)
 	updated, deliver := m.Update(decided)

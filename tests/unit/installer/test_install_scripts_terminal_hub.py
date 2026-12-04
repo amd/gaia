@@ -761,7 +761,7 @@ def fake_hub(tmp_path):
 
     def rc_agent(tag=RC_TAG, digest_overrides=None, platforms=None):
         """Stage a candidate's frozen agent + gaia-agent-release.json, the
-        shape util/flagship_rc_assets.py attaches to a pre-release."""
+        shape util/gaiapy_rc_assets.py attaches to a pre-release."""
         tag_dir = root / "releases" / "download" / tag
         tag_dir.mkdir(parents=True, exist_ok=True)
         entries = {}
@@ -1262,6 +1262,10 @@ def _run_ps1(tmp_path, base_url, snippet, tag=None):
         text[:cut] + "\n$GAIA_BIN = $env:GAIA_TEST_BIN\n" + snippet + "\n}\n",
         encoding="utf-8-sig",
     )
+    # Keep the PowerShell module-analysis cache warm across tests in this
+    # worker. Install files and the user profile remain isolated per test.
+    module_cache = tmp_path.parent / "ps-module-cache"
+    module_cache.mkdir(exist_ok=True)
     env = dict(os.environ)
     env.pop("GAIA_RELEASE_TAG", None)
     env.pop("PROCESSOR_ARCHITEW6432", None)
@@ -1272,7 +1276,7 @@ def _run_ps1(tmp_path, base_url, snippet, tag=None):
             "PROCESSOR_ARCHITECTURE": "AMD64",
             "TEMP": str(tmp_path),
             "USERPROFILE": str(tmp_path / "profile"),
-            "PSModuleAnalysisCachePath": str(tmp_path / "ps-module-cache"),
+            "PSModuleAnalysisCachePath": str(module_cache),
         }
     )
     if tag is not None:
@@ -1295,6 +1299,28 @@ def _run_ps1(tmp_path, base_url, snippet, tag=None):
         timeout=120,
     )
     return result, bin_dir
+
+
+def test_ps1_reuses_module_analysis_cache_without_sharing_install_state(
+    tmp_path, monkeypatch
+):
+    calls = []
+
+    def capture(*args, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(args[0], 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", capture)
+    for name in ("first", "second"):
+        directory = tmp_path / name
+        directory.mkdir()
+        _run_ps1(directory, "http://127.0.0.1:1", 'Write-Host "ready"')
+
+    first, second = (call["env"] for call in calls)
+    assert first["PSModuleAnalysisCachePath"] == second["PSModuleAnalysisCachePath"]
+    assert first["TEMP"] != second["TEMP"]
+    assert first["USERPROFILE"] != second["USERPROFILE"]
+    assert first["GAIA_TEST_BIN"] != second["GAIA_TEST_BIN"]
 
 
 @needs_powershell
@@ -1618,9 +1644,9 @@ def test_an_rc_pin_records_the_candidates_agent_version(
 #
 # Optional like the agent: a machine or release without one keeps the Python
 # agent. Never unverified, and never one that cannot start or is another
-# release's, because gaia-cli runs whatever gaiacpp sits beside it.
+# release's, because a user can switch gaia-cli to the gaiacpp beside it.
 
-PYTHON_AGENT = "uses the Python GAIA agent"
+PYTHON_AGENT = "only the Python GAIA agent (the default) is available"
 
 
 def _run_install_gaiacpp(tmp_path, base_url, tag=None):

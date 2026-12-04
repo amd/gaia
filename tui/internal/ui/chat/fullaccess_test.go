@@ -109,7 +109,7 @@ func TestEachDecisionReachesTheAgent(t *testing.T) {
 			m.streaming = true
 			m = feed(t, m, gatedShellCall())
 
-			updated, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.key)})
+			updated, cmd := answerKey(t, m, tc.key)
 			m = updated.(ChatModel)
 			if cmd == nil {
 				t.Fatalf("%q produced no decision", tc.key)
@@ -196,7 +196,7 @@ func TestAFailedDecisionDeliveryIsSurfaced(t *testing.T) {
 	m = feed(t, m, gatedShellCall())
 	c.err = errPermissionChannelGone
 
-	updated, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	updated, cmd := answerKey(t, m, "y")
 	m = updated.(ChatModel)
 	decided := cmd().(components.ConfirmationDecidedMsg)
 	_, deliver := m.Update(decided)
@@ -356,23 +356,6 @@ func TestLaunchFlagShowsTheBannerImmediately(t *testing.T) {
 	}
 }
 
-// The full-access forms never reach the agent as a question — in either the
-// current spelling or the retired /bypass one, which gets a rename notice.
-func TestFullAccessCommandsAreNeverSentAsQueries(t *testing.T) {
-	for _, cmd := range []string{
-		"/full-access", "/full-access on", "/full-access off", "/full-access confirm",
-		"/full-access always", "/full-access never",
-		"/bypass", "/bypass on", "/bypass off", "/bypass confirm",
-	} {
-		if !isFullAccessCommand(cmd) {
-			t.Errorf("%q must be recognised as a local command", cmd)
-		}
-	}
-	if isFullAccessCommand("what does /full-access do") {
-		t.Error("a question about full access is still a question")
-	}
-}
-
 // A call the agent would not scope offers only y/n in the live chat view. This
 // is the guard against one keypress on a single `gh` command handing over the
 // shell for the session: the agent decides what is grantable, and a bare
@@ -387,7 +370,7 @@ func TestChatDoesNotOfferAlwaysWithoutAScope(t *testing.T) {
 	if strings.Contains(m.View(), " a allow ") {
 		t.Errorf("always offered for an unscopable call:\n%s", m.View())
 	}
-	updated, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	updated, cmd := answerKey(t, m, "a")
 	m = updated.(ChatModel)
 	if cmd != nil {
 		t.Error("'a' must not resolve a confirmation the agent would not scope")
@@ -407,7 +390,7 @@ func TestTranscriptRecordsTheGrantedScope(t *testing.T) {
 	m.streaming = true
 	m = feed(t, m, gatedShellCall())
 
-	updated, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	updated, cmd := answerKey(t, m, "a")
 	m = updated.(ChatModel)
 	decided := cmd().(components.ConfirmationDecidedMsg)
 	updated2, _ := m.Update(decided)

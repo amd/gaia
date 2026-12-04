@@ -32,8 +32,13 @@ REPO = Path(__file__).resolve().parents[2]
 PYTHON_ROOTS = (
     "src/gaia/ui",
     "src/gaia/agents",
-    "hub/agents/gaia/python/gaia_agent",
+    "hub/agents/gaia/python/gaiapy",
 )
+#: A copy of docs/guides, which name commands for readers who have a terminal.
+#: ``app_help`` hands it to the model with its command blocks removed and the
+#: rule that an app user gets the way inside the app, never a command to type
+#: (``tests/unit/test_app_help_tools.py``).
+GUIDE_COPIES = frozenset({"src/gaia/agents/tools/app_help_sections.py"})
 #: The Agent UI's own English text.
 LOCALE = "src/gaia/apps/webui/src/i18n/locales/en.ts"
 #: The TUI. It is a terminal, so a `gaia ...` command is something its user
@@ -69,17 +74,17 @@ RULES = {
 
 #: ``{file: {rule: (count, issue)}}`` for text that breaks a rule today.
 KNOWN: dict[str, dict[str, tuple[int, str]]] = {
-    "hub/agents/gaia/python/gaia_agent/chat_agent.py": {
+    "hub/agents/gaia/python/gaiapy/chat_agent.py": {
         "pip": (1, "amd/gaia#7338"),
     },
-    "hub/agents/gaia/python/gaia_agent/entry.py": {
+    "hub/agents/gaia/python/gaiapy/entry.py": {
         "pip": (3, "amd/gaia#7338"),
         "terminal command": (1, "amd/gaia#7338"),
     },
-    "hub/agents/gaia/python/gaia_agent/stdio.py": {
+    "hub/agents/gaia/python/gaiapy/stdio.py": {
         "terminal command": (1, "amd/gaia#7338"),
     },
-    "hub/agents/gaia/python/gaia_agent/tool_bundles.py": {
+    "hub/agents/gaia/python/gaiapy/tool_bundles.py": {
         "removed feature": (1, "amd/gaia#7339"),
     },
     "src/gaia/agents/base/bootstrap.py": {
@@ -115,15 +120,11 @@ KNOWN: dict[str, dict[str, tuple[int, str]]] = {
     "src/gaia/ui/routers/memory.py": {
         "pip": (1, "amd/gaia#7338"),
     },
-    "src/gaia/ui/routers/sessions.py": {
-        "removed feature": (1, "amd/gaia#7339"),
-        "terminal command": (1, "amd/gaia#7338"),
-    },
     "src/gaia/ui/setup_runner.py": {
         "terminal command": (3, "amd/gaia#7338"),
     },
     "tui/internal/catalog/catalog.go": {
-        "removed feature": (2, "amd/gaia#7339"),
+        "removed feature": (1, "amd/gaia#7339"),
     },
     "tui/internal/catalog/hub.go": {
         "removed feature": (2, "amd/gaia#7339"),
@@ -135,8 +136,12 @@ KNOWN: dict[str, dict[str, tuple[int, str]]] = {
 
 #: Matches that are not text for a user, each with why. Counted like KNOWN.
 NOT_USER_TEXT: dict[str, dict[str, tuple[int, str]]] = {
-    "hub/agents/gaia/python/gaia_agent/server.py": {
-        "removed feature": (2, "API schema text for developers"),
+    "hub/agents/gaia/python/gaiapy/server.py": {
+        "removed feature": (1, "API schema text for developers"),
+        "terminal command": (
+            6,
+            "API schema text for developers: the gaia -p flag each field mirrors",
+        ),
         "pip": (
             1,
             "stderr of a pip-installed agent on an older amd-gaia; the app's "
@@ -218,6 +223,8 @@ def _sources():
         assert folder.is_dir(), f"{root} is gone; update PYTHON_ROOTS"
         for path in sorted(folder.rglob("*.py")):
             if "tests" in path.parts:
+                continue
+            if path.relative_to(REPO).as_posix() in GUIDE_COPIES:
                 continue
             yield path, tuple(RULES), _python_strings(path)
     locale = REPO / LOCALE

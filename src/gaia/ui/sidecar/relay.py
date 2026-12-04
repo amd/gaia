@@ -49,7 +49,21 @@ from gaia.agents.base.tool_grants import (
 )
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
-from gaia.ui.event_narration import derive_narration
+from gaia.ui.event_narration import (
+    MEMORY_WRITE_TOOLS,
+    derive_narration,
+    is_private_memory_write,
+    sanitize_memory_args,
+    sanitize_memory_result,
+)
+from gaia.ui.sidecar.native_tools import (
+    NATIVE_MUTATING_TOOLS,
+    NATIVE_TOOL_LABELS,
+    as_flagship_call,
+    native_prompt_summary,
+    native_result_summary,
+    normalize_native_result,
+)
 from gaia.ui.sidecar.profiles import GAIA_PROFILE, RelayProfile
 from gaia.ui.sse_handler import (
     SSEOutputHandler,
@@ -66,6 +80,10 @@ logger = get_logger(__name__)
 #: ``source`` on the terminal ``error`` the daemon synthesizes when an agent's
 #: stream ends with no terminal event (``gaia.daemon.relay``).
 _DAEMON_RELAY_SOURCE = "daemon_relay"
+
+#: A turn's cause (``done.failure``) when the agent itself stopped: it
+#: couldn't start, crashed, or its stream ended. Switching agents may help.
+AGENT_FAILED = "agent_failed"
 
 #: GAIA's own model server failing to start, in the outage bar's words. The
 #: daemon starts it again on the next message, so that comes first.
@@ -88,6 +106,23 @@ _CONNECTION_SHAPED_RE = re.compile(
     r"|timeout",
     re.IGNORECASE,
 )
+
+
+#: A model server nobody is listening for: both harnesses' wording for it.
+_REFUSED_RE = re.compile(
+    r"connection\s+refused|could not connect|failed to establish a new connection"
+    r"|newconnectionerror",
+    re.IGNORECASE,
+)
+#: The failed call was to the model server, not a tool's own fetch.
+_MODEL_SERVER_RE = re.compile(
+    r"model server|\bLLM\b|lemonade|/api/v1/(?:health|chat|completions|models|load)\b",
+    re.IGNORECASE,
+)
+
+#: What the chat says when the model server refused the connection; the
+#: address and socket error go to the log, and the app's banner offers Start.
+SERVER_DOWN_MESSAGE = "The model server isn't answering, so GAIA couldn't reply."
 
 
 def _loop_state_directive(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -120,13 +155,14 @@ _ALREADY_ADVISED_RE = re.compile(
 
 
 def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> str:
-    """Append (never substitute) an actionable hint to connection-shaped
-    error text — boundary translation, not a fallback: the original detail
-    is preserved verbatim at the front. Text that already names its next
-    step is left alone, so the user never reads two versions of it.
+    """Append an actionable hint to connection-shaped error text — boundary
+    translation, not a fallback: the original detail stays verbatim at the
+    front. Text that already names its next step is left alone, so the user
+    never reads two versions of it.
 
-    GAIA's own server failing to start is the exception: its reason quotes raw
-    server log lines, so the chat gets the outage wording and the log the rest.
+    Two outages are reworded instead, with the raw text in the log: GAIA's
+    own server failing to start (its reason quotes server log lines), and a
+    model server that refused the connection (an address and socket error).
     """
     from gaia.llm.providers.lemonade import LemonadeEngineStartError
 
@@ -137,6 +173,20 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
             detail,
         )
         return ENGINE_START_FAILED_MESSAGE
+    if (
+        profile.lemonade_hint
+        and not _ALREADY_ADVISED_RE.search(detail)
+        and _REFUSED_RE.search(detail)
+        and _MODEL_SERVER_RE.search(detail)
+    ):
+        from gaia.llm.lemonade_launcher import server_down_advice
+
+        logger.warning(
+            "%s relay: the model server refused the connection: %s",
+            profile.agent_id,
+            detail,
+        )
+        return f"{SERVER_DOWN_MESSAGE} {server_down_advice()}"
     if (
         profile.lemonade_hint
         and not _ALREADY_ADVISED_RE.search(detail)
@@ -168,7 +218,11 @@ def _humanize_tool(tool: str) -> str:
 
 
 def _tool_label(tool: str, profile: RelayProfile = GAIA_PROFILE) -> str:
-    return profile.tool_labels.get(tool) or _humanize_tool(tool)
+    return (
+        profile.tool_labels.get(tool)
+        or NATIVE_TOOL_LABELS.get(tool)
+        or _humanize_tool(tool)
+    )
 
 
 def _is_summary_view(data: Any) -> bool:
@@ -183,6 +237,13 @@ def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) 
     """Short, human summary for a ``tool_result`` — never a bare "Done"."""
     if _is_summary_view(data) and data["summary"]:
         # The sidecar already summarized it; re-summarizing names its keys.
+        return data["summary"]
+    if (
+        tool == "index_documents"
+        and isinstance(data, dict)
+        and isinstance(data.get("summary"), str)
+        and data["summary"].strip()
+    ):
         return data["summary"]
     if isinstance(data, dict) and data:
         return _summarize_tool_result(data)
@@ -253,6 +314,9 @@ def _dispatch_one(
     profile: RelayProfile = GAIA_PROFILE,
     answers_confirmations: bool = False,
     offers_always: bool = False,
+    session_id: Optional[str] = None,
+    approved_before: Optional[List[str]] = None,
+    on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> bool:
     """Emit one canonical event as a UI event. Returns True if terminal.
 
@@ -260,7 +324,20 @@ def _dispatch_one(
     for an answer over ``tool_decision``; otherwise the prompt is a card only.
     *offers_always* says the chat can list and revoke the sidecar's "always"
     grants, so a prompt that carries a scope may offer one.
+    *session_id* lets a ``session_created`` terminal event (the sidecar built
+    a fresh agent — eviction, a restart, or first use) drop any path this
+    chat had approved at a prompt for the agent instance that no longer
+    exists, instead of leaving the panel listing it as still reachable.
+    *approved_before* is this turn's own approved-paths snapshot, taken at
+    its start (``relay_query``) — only those paths are dropped, so an
+    approval the user makes during this very turn (the common case on the
+    first turn of a rebuilt agent) survives rather than being erased by the
+    terminal event that reports the rebuild.
     """
+    if event.get("session_created") and session_id:
+        from gaia.ui import session_environment
+
+        session_environment.forget_approved_before(session_id, approved_before or [])
     etype = event.get("type")
     if answers_confirmations:
         # Any event after a prompt means the sidecar has stopped waiting on it.
@@ -289,11 +366,16 @@ def _dispatch_one(
                 path_access if isinstance(path_access, str) else None,
             )
             # The UI's own approval prompt.
+            # gaiacpp's names for a tool and its arguments, read as the flagship's.
+            shown_tool, _ = as_flagship_call(tool, None)
+            label = _tool_label(shown_tool, profile)
             request: Dict[str, Any] = {
                 "type": "permission_request",
-                "tool": tool,
+                "tool": shown_tool,
                 "confirm_id": confirm_id,
-                "summary": str(event.get("summary", "")),
+                "summary": native_prompt_summary(
+                    tool, str(event.get("summary", "")), label
+                ),
             }
             if always_scope:
                 request["always_scope"] = always_scope
@@ -302,7 +384,9 @@ def _dispatch_one(
             if event.get("risk"):
                 request["risk"] = str(event["risk"])
             if event.get("tool_label"):
-                request["tool_label"] = str(event["tool_label"])
+                sent = str(event["tool_label"])
+                # gaiacpp sends its tool's name as the label.
+                request["tool_label"] = label if sent == tool else sent
             # The whole call: the summary shortens code, and a path prompt is
             # worded from the path's kind. The card reads GAIA's folder, risk note
             # and resolved path from args, as in-process, so prompt_context goes
@@ -323,6 +407,7 @@ def _dispatch_one(
                 # What GAIA checked, in place of the model's own spelling.
                 if isinstance(context.get("shown_args"), dict):
                     args.update(context["shown_args"])
+            _, args = as_flagship_call(tool, args)
             if args:
                 request["args"] = args
                 if event.get("args_truncated"):
@@ -335,7 +420,7 @@ def _dispatch_one(
                 # Unattended run (a schedule): nobody can answer, so end it here
                 # rather than race the sidecar, which ends a session-less run
                 # on its own and then 404s a deny.
-                raise _NobodyToApprove(_unattended_approval_text(tool, profile))
+                raise _NobodyToApprove(_unattended_approval_text(shown_tool, profile))
             handler._emit(request)
             return False
 
@@ -344,6 +429,18 @@ def _dispatch_one(
             "type": "status",
             "message": str(event.get("message", "")),
         }
+        skipped = event.get("auto_approved")
+        if isinstance(skipped, dict):
+            # Full access ran a gated tool: word it as the in-process agent does.
+            raw_args = skipped.get("args")
+            tool, args = as_flagship_call(
+                str(skipped.get("action", "")),
+                raw_args if isinstance(raw_args, dict) else {},
+            )
+            status["message"] = (
+                "Full access is on, so GAIA didn't ask first. "
+                f"{derive_narration(tool, args if isinstance(args, dict) else {})}"
+            )
         if event.get("level") == "warning":
             status["status"] = "warning"
         # The phase is what makes it the live line ("Reading your request").
@@ -355,13 +452,16 @@ def _dispatch_one(
         handler._emit(status)
 
     elif etype == "draft":
-        handler._emit(
-            {
-                "type": "draft",
-                "tool": str(event.get("tool", "")),
-                "text": str(event.get("text", "")),
-            }
-        )
+        # gaiacpp drafts under its own tool name; the UI knows the flagship's.
+        shown_tool, _ = as_flagship_call(str(event.get("tool", "")), None)
+        draft = {
+            "type": "draft",
+            "tool": shown_tool,
+            "text": str(event.get("text", "")),
+        }
+        if event.get("target"):
+            draft["target"] = str(event["target"])
+        handler._emit(draft)
 
     elif etype == "token":
         delta = event.get("delta", "")
@@ -377,21 +477,43 @@ def _dispatch_one(
             handler._emit(thinking)
 
     elif etype == "tool_call":
-        tool = str(event.get("tool") or "unknown")
-        args = event.get("args") or {}
+        sent_tool = str(event.get("tool") or "unknown")
+        tool, args = as_flagship_call(sent_tool, event.get("args") or {})
+        # The result carries no arguments, so it is named as its call was.
+        handler.relay_shown_tool = (sent_tool, tool)
         label = _tool_label(tool, profile)
         # The turn summary and the heartbeat read this state, not the events.
         handler.record_tool_started(tool)
-        if isinstance(args, dict):
-            handler.record_tool_args(args)
+        args_dict = args if isinstance(args, dict) else {}
+        sensitive_memory = is_private_memory_write(tool, args_dict)
+        handler.relay_sensitive_memory = sensitive_memory
+        safe_args = (
+            sanitize_memory_args(tool, args_dict) if isinstance(args, dict) else args
+        )
+        if isinstance(safe_args, dict):
+            handler.record_tool_args(safe_args)
             if tool == "set_loop_state" and hasattr(handler, "loop_state_directive"):
                 # The tool sets this on the console in-process; relayed, here.
-                handler.loop_state_directive = _loop_state_directive(args)
-        # The call in plain words; a sidecar older than the field gets it derived here.
-        narration = str(
-            event.get("narration")
-            or derive_narration(tool, args if isinstance(args, dict) else {})
-        )
+                handler.loop_state_directive = _loop_state_directive(safe_args)
+        # The call in plain words; memory writes also get privacy/UUID normalization
+        # and fact enrichment here when an older sidecar binary omits them.
+        raw_narration = str(event.get("narration") or "")
+        derived = derive_narration(tool, args_dict)
+        if tool in MEMORY_WRITE_TOOLS:
+            if sensitive_memory or not raw_narration:
+                narration = derived
+            elif ": " not in raw_narration and derived.startswith(f"{raw_narration}: "):
+                narration = derived
+            elif (
+                tool in ("forget", "update_memory")
+                and ": " in raw_narration
+                and derived == raw_narration.split(": ", 1)[0]
+            ):
+                narration = derived
+            else:
+                narration = raw_narration
+        else:
+            narration = str(raw_narration or NATIVE_TOOL_LABELS.get(tool) or derived)
         start: Dict[str, Any] = {
             "type": "tool_start",
             "tool": tool,
@@ -404,12 +526,12 @@ def _dispatch_one(
             {
                 "type": "tool_args",
                 "tool": tool,
-                "args": args,
-                "detail": _format_tool_args(tool, args) or label,
+                "args": safe_args,
+                "detail": _format_tool_args(tool, safe_args) or label,
                 "narration": narration,
             }
         )
-        if tool in profile.mutating_tools:
+        if tool in profile.mutating_tools or sent_tool in NATIVE_MUTATING_TOOLS:
             handler._emit(
                 {
                     "type": "status",
@@ -418,14 +540,24 @@ def _dispatch_one(
             )
 
     elif etype == "tool_result":
-        tool = str(event.get("tool") or "unknown")
-        data = event.get("data")
+        sent_tool = str(event.get("tool") or "unknown")
+        called = getattr(handler, "relay_shown_tool", None)
+        if isinstance(called, tuple) and called[0] == sent_tool:
+            tool = called[1]
+        else:
+            tool, _ = as_flagship_call(sent_tool, None)
+        data = normalize_native_result(sent_tool, event.get("data"))
+        was_sensitive = getattr(handler, "relay_sensitive_memory", False)
+        handler.relay_sensitive_memory = False
+        if was_sensitive:
+            data = sanitize_memory_result(tool, data)
         success = _derive_success(data)
         handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
-            "summary": _derive_summary(tool, data, profile),
+            "summary": native_result_summary(sent_tool, data)
+            or _derive_summary(tool, data, profile),
             "success": success,
             "data": data if data is not None else {},
         }
@@ -465,6 +597,12 @@ def _dispatch_one(
                 "sensitive": bool(event.get("sensitive", False)),
                 "timeout_seconds": event.get("timeout_seconds"),
             }
+        )
+
+    elif etype == "speed":
+        # Live writing speed from a sidecar on contract 2.33, for the strip's Speed tile.
+        handler._emit(
+            {"type": "speed", "tokens": event.get("tokens"), "ms": event.get("ms")}
         )
 
     elif etype == "context_usage":
@@ -535,6 +673,7 @@ def _dispatch_one(
         return True
 
     elif etype == "error":
+        failure = None
         if event.get("source") == _DAEMON_RELAY_SOURCE:
             # The daemon's crash frame is worded for API callers, not chat users.
             logger.warning(
@@ -543,21 +682,33 @@ def _dispatch_one(
                 event.get("detail"),
             )
             content = profile.stream_ended_text()
+            failure = AGENT_FAILED
         else:
             detail = (
                 event.get("detail")
                 or f"Unknown error from the {profile.display_name} agent."
             )
             content = _augment_error_detail(str(detail), profile)
-        handler._emit(
-            {
-                "type": "agent_error",
-                "content": content,
-                # Ends the turn, unlike an in-process tool's agent_error.
-                "fatal": True,
-            }
-        )
+        error = {
+            "type": "agent_error",
+            "content": content,
+            # Ends the turn, unlike an in-process tool's agent_error.
+            "fatal": True,
+        }
+        if failure:
+            error["failure"] = failure
+        handler._emit(error)
         return True
+
+    elif etype == "followup_taken":
+        text = event.get("text")
+        if isinstance(text, str) and text and on_followup_taken is not None:
+            on_followup_taken(text)
+
+    elif etype == "followup_returned":
+        # Untaken messages are returned uniformly by close_relay_inbox() when
+        # the turn closes so normal end and Stop cancel behave identically.
+        pass
 
     else:
         handler._emit(
@@ -692,6 +843,7 @@ def relay_query(
     surface: Optional[str] = None,
     turns: Optional[List[List[Dict[str, Any]]]] = None,
     reasoning: bool = False,
+    on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
 
@@ -775,6 +927,14 @@ def relay_query(
         )
 
     rid = run_id or str(uuid.uuid4())
+    # Taken before this turn can approve anything, so a `session_created`
+    # later in the SAME turn only erases what is stale from before it — not
+    # what this turn's own prompt just approved.
+    approved_before: List[str] = []
+    if session_id:
+        from gaia.ui import session_environment
+
+        approved_before = session_environment.begin_turn(session_id)
     # can_answer_questions=True (#2595): this relay DOES render needs_input
     # and POST the answer back via POST /api/chat/user-input ->
     # SidecarProxy.respond_query. Omitting it defaults to the sidecar's
@@ -908,7 +1068,14 @@ def relay_query(
                             terminated = True
                         break
             if _dispatch_one(
-                handler, event, profile, answers_confirmations, offers_always
+                handler,
+                event,
+                profile,
+                answers_confirmations,
+                offers_always,
+                session_id,
+                approved_before,
+                on_followup_taken=on_followup_taken,
             ):
                 terminated = True
                 break
@@ -1002,7 +1169,14 @@ def relay_query(
         # No terminal event arrived — the sidecar generation is still decoding
         # on the single GPU slot; stop it or later queries death-spiral.
         _best_effort_cancel(proxy, rid)
-        handler._emit({"type": "agent_error", "content": crash_message, "fatal": True})
+        handler._emit(
+            {
+                "type": "agent_error",
+                "content": crash_message,
+                "fatal": True,
+                "failure": AGENT_FAILED,
+            }
+        )
 
 
 __all__ = [

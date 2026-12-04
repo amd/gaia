@@ -102,7 +102,7 @@ If `gaia-agent` itself is missing, the gate stops there and points you at the
 installer — there is no in-TUI download for the agent binary.
 
 The TUI runs `gaia-agent` unless you choose the native agent, `gaiacpp`, with
-`/agent gaiacpp`; then the header shows `(gaiacpp)`. `GAIA_TUI_AGENT=gaiacpp`
+`/agent gaiacpp`; then the header shows `(gaiacpp · Beta)`. `GAIA_TUI_AGENT=gaiacpp`
 (or `gaia-agent`, or a path) picks one for a launch; see the
 [developer manual](https://amd-gaia.ai/docs/reference/tui-dev#which-agent-program-runs).
 
@@ -115,9 +115,9 @@ GAIA_TUI_THEME=light gaia-cli    # or dark; unset or "auto" = detect
 
 ## Running another agent
 
-`gaia-cli` ships one agent, the flagship. It can also drive a hub-installed
-sidecar agent by id — that launch keeps its own readiness gate (background
-service, sidecar, local model):
+`gaia-cli` ships one agent, the flagship. It can also drive another sidecar
+agent by id — that launch keeps its own readiness gate (background service,
+sidecar, local model):
 
 ```bash
 gaia-cli run <id>                          # chat with it
@@ -125,14 +125,7 @@ gaia-cli run <id> --query "what is new"    # one-shot: answer on stdout
 gaia-cli chat --agent <id>                 # same as `run <id>`
 ```
 
-Installing and uninstalling a hub sidecar agent is the Python CLI's job, not
-the terminal UI's:
-
-```bash
-gaia hub list                 # what the Agent Hub offers, and what you have
-gaia hub install <id>
-gaia hub uninstall <id>
-```
+If the flagship is missing, `gaia init` installs it.
 
 ## Commands worth knowing
 

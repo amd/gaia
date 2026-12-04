@@ -23,7 +23,7 @@ used to document was removed in v0.18.0; git history has it if you need it.
 - [Scenario Authoring](/guides/eval-scenarios) — write custom YAML scenarios
 - [CI/CD Integration](/guides/eval-ci) — regression detection in GitHub Actions
 - [CLI Reference](/reference/cli#agent-eval) — full `gaia eval agent` command reference
-- [Eval Scorecard](/reference/eval-scorecard) — the per-agent release scorecard; the **flagship gaia agent** is scored by `gaia eval agent --agent-type gaia` over the 13-category `eval/scenarios/gaia_*` corpus (aggregate = judged pass rate), published at `hub/agents/gaia/npm/SCORECARD.md` and gated at release
+- [Eval Scorecard](/reference/eval-scorecard) — the per-agent release scorecard; the **flagship gaia agent** is scored by `gaia eval agent --agent-type gaia` over the `eval/scenarios/gaia_*` categories (aggregate = judged pass rate), published at `hub/agents/gaia/npm/SCORECARD.md` and gated at release
 
 ## Session Replay: scoring against real Claude Code sessions
 
@@ -46,7 +46,7 @@ session, so the whole run is visible on screen as it happens.
 
 ```bash
 # Terminal 1 — the agent under test
-gaia-drive run gaia --control-port 8817 --use-claude
+gaia-cli run gaia --control-port 8817 --use-claude
 
 # Terminal 2 — the eval
 gaia eval sessions --control ~/.gaia/tui/control.json --limit 10
@@ -126,6 +126,98 @@ failures are the part worth reading.
 guides linked at the top of this page cover running it, authoring scenarios, and
 wiring it into CI.
 
+### How a scenario runs
+
+The benchmark is two processes connected over MCP: a Python orchestrator
+(`AgentEvalRunner` in `src/gaia/eval/runner.py`) that picks scenarios, enforces
+timeouts and computes scores, and one `claude -p` subprocess per scenario that
+plays the user and judges every turn. The Agent UI backend and its Lemonade
+server are the system under test, treated as a black box.
+
+```mermaid
+%%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#E2A33E', 'primaryTextColor':'#1a1a1a', 'primaryBorderColor':'#A87B2D', 'lineColor':'#A87B2D', 'edgeLabelBackground':'#ffffff', 'fontFamily':'system-ui, -apple-system, sans-serif'}}}%%
+flowchart TD
+    YAML(["eval/scenarios/*/*.yaml"]) --> RUNNER(["AgentEvalRunner\n(Python orchestrator)"])
+    MANIFEST(["eval/corpus/manifest.json"]) --> RUNNER
+    PROMPTS(["eval/prompts/*.md\n(simulator · judge_turn · judge_scenario)"]) --> RUNNER
+
+    RUNNER -->|"claude -p subprocess\n--output-format json\n--json-schema\n--max-budget-usd"| EVAL(["Eval driver\n(Claude, --model)"])
+
+    EVAL -->|"MCP tool calls\n(create_session · send_message\nindex_document · get_messages\ndelete_session)"| MCPS(["gaia-agent-ui\nMCP Server"])
+
+    MCPS --> API(["Agent UI backend · port 4200"])
+    API -->|"chat · embeddings"| LEM(["Lemonade Server"])
+
+    EVAL -->|"structured JSON\nto stdout"| SCORE(["Score recompute\n& status derive"])
+    SCORE --> SC(["scorecard.json"])
+    SCORE --> SM(["summary.md"])
+    SCORE --> TR(["traces/<id>.json"])
+
+    style YAML fill:#f8f9fa,stroke:#dee2e6,stroke-width:2px,color:#495057
+    style MANIFEST fill:#f8f9fa,stroke:#dee2e6,stroke-width:2px,color:#495057
+    style PROMPTS fill:#f8f9fa,stroke:#dee2e6,stroke-width:2px,color:#495057
+    style RUNNER fill:#E2A33E,stroke:#A87B2D,stroke-width:2px,color:#1a1a1a
+    style EVAL fill:#EFC480,stroke:#E2A33E,stroke-width:2px,color:#1a1a1a
+    style MCPS fill:#2d2d2d,stroke:#1a1a1a,stroke-width:2px,color:#fff
+    style API fill:#2d2d2d,stroke:#1a1a1a,stroke-width:2px,color:#fff
+    style LEM fill:#2d2d2d,stroke:#1a1a1a,stroke-width:2px,color:#fff
+    style SCORE fill:#A87B2D,stroke:#A87B2D,stroke-width:2px,color:#fff
+    style SC fill:#28a745,stroke:#1e7e34,stroke-width:2px,color:#fff
+    style SM fill:#28a745,stroke:#1e7e34,stroke-width:2px,color:#fff
+    style TR fill:#28a745,stroke:#1e7e34,stroke-width:2px,color:#fff
+```
+
+The Claude model that drives and judges is `--model`, `claude-opus-5` by default.
+CI does not use that default: each flagship lane reads `eval_model` from its
+baseline's `meta.json`, so a run is always judged by the model its baseline was.
+
+| Decision | Why |
+|----------|-----|
+| One `claude -p` subprocess per scenario | No state leaks between scenarios, and spend is capped per scenario by `--max-budget-usd` |
+| `--output-format json --json-schema` | The driver must return a machine-parseable result; the runner never parses free text |
+| Prompts inlined at runtime | The runner reads `simulator.md`, `judge_turn.md` and `judge_scenario.md` and puts them in the prompt, so the subprocess needs no file access |
+| Scores recomputed by the runner | The runner overwrites the driver's arithmetic with fixed weights, so results don't depend on the judge's math |
+
+Inside each subprocess the driver checks `system_status()`, creates a session,
+indexes the scenario's documents, then for each turn writes a user message from
+the turn's `objective` and `persona` (not a verbatim copy), sends it, waits for
+the full reply and scores it. It never retries a poor reply. After the last turn
+it reads the full transcript, judges the scenario against `expected_outcome`,
+deletes the session, and prints its JSON result.
+
+Some outcomes short-circuit before or during that run:
+
+| Condition | Status | Subprocess started? |
+|-----------|--------|---------------------|
+| Corpus file not on disk | `SKIPPED_NO_DOCUMENT` | No |
+| `requires_asr` / `requires_vlm` model not downloaded (or no ffmpeg for ASR) | `SKIPPED_NO_MODEL` | No |
+| `system_status()` fails | `INFRA_ERROR` | Yes, stops at setup |
+| A document indexes to 0 chunks (outside the `adversarial` category) | `SETUP_ERROR` | Yes, stops at setup |
+| Wall-clock timeout | `TIMEOUT` | Yes, killed by the runner |
+| Claude budget cap hit | `BUDGET_EXCEEDED` | Yes |
+
+The timeout grows with the scenario, capped at two hours:
+
+```
+effective_timeout = min(7200, max(--timeout, 240 + 90 × documents + 200 × turns))
+```
+
+**Scoring.** Each turn gets seven dimension scores, and the runner recomputes the
+turn score as their weighted sum (weights in the [guide](/guides/eval#the-7-scoring-dimensions)),
+logging any turn where the driver's own figure was more than 0.25 off. The
+scenario score is the mean of the turn scores. The runner then re-derives the
+status from the rubric — PASS needs a score of at least 6.0 and no turn with
+correctness below 4 — so a reported PASS can become FAIL and the reverse.
+`BLOCKED_BY_ARCHITECTURE` and the infrastructure statuses are never overridden.
+In the scorecard's averages a FAIL counts as at most 5.99, so a high-scoring
+failure can't inflate the quality signal.
+
+**Fix mode.** With `--fix`, the runner hands the failing scenarios' `root_cause`
+and `recommended_fix` to a `claude -p` fixer (`eval/prompts/fixer.md`), which
+patches `src/gaia/` and writes `fix_log.json`. The runner then re-runs only the
+failed scenarios and compares against the first pass, repeating until
+`--target-pass-rate` is reached or `--max-fix-iterations` runs out.
+
 ### When CI runs it
 
 The evals on the self-hosted AMD runners (`eval_flagship.yml`, `eval_retrieval.yml`,
@@ -138,7 +230,7 @@ issue only when it measured a regression: a scenario in the stable smoke set (ea
 at least 90% of 10+ runs) that passed in the baseline and now fails. The issue lists each
 one with its baseline and current scores and the judge's root cause. A PASS→FAIL outside
 that set is a "watch" line in the job summary, because the baseline is a single run and
-about 18% of scenarios flip between runs (#5493). A run that measured nothing (skipped or
+a sizeable share of scenarios flip between runs (#5493). A run that measured nothing (skipped or
 cancelled lanes, no Claude quota, no baseline for the model under test, a final tag) files
 nothing; its summary says what was not measured and why. A later run that compares every
 category it ran and finds no regression closes the issue. There is one issue for the
@@ -260,18 +352,36 @@ pre-commit gate. It exits 2 if a baseline scenario is missing or produced no
 measurement, as well as for measured regressions. Without this opt-in, incomplete
 measurements remain visible as warnings and the comparison judges measured results.
 
-### Compare only the same model
+### Compare only the same model and harness
 
-A scorecard records the local model the agent ran (`config.agent_model`) beside the
-Claude model that drove and judged it (`config.model`). `--compare` refuses to diff two
-scorecards that differ in either, because every delta would partly be the model swap. It
-reads the baseline's from the `meta.json` in its directory when there is one.
+A scorecard records the local model the agent ran (`config.agent_model`), the Claude
+model that drove and judged it (`config.model`), and the harness that answered as GAIA
+(`config.harness`: `gaiapy`, or `gaiacpp` when the backend's `flagship_agent` chose it).
+`--compare` refuses to diff two scorecards that differ in any of the three, because
+every delta would partly be the swap. It reads the baseline's from the `meta.json` in its
+directory when there is one; a baseline or scorecard that records no harness ran
+`gaiapy`, and one whose harness the backend couldn't report (`unknown`) compares with
+nothing.
+
+To score gaiacpp, run a lane on it; each category's GAIA home then runs it:
+
+```bash
+python util/run_eval_lane.py --lane <lane> --harness gaiacpp --harness-binary path/to/gaiacpp
+```
+
+To A/B a `gaiacpp` PR in CI on the Strix Halo pool, dispatch `eval_flagship.yml` on the PR branch with `harness=gaiacpp` (and optionally `categories` or `tier=smoke`):
+
+```bash
+gh workflow run eval_flagship.yml --ref <branch> -f harness=gaiacpp -f tier=smoke
+```
+
+The workflow builds `gaiacpp` from the dispatched ref, sets `GAIA_GAIACPP_PATH`, pins `flagship_agent` to `gaiacpp` in each category's isolated GAIA home, and compares against the `gaiacpp` baseline directory in `eval/ci_tiers.json` (`harness_baselines`).
 
 | `--compare` exit | Meaning |
 |---|---|
 | 0 | No regression |
 | 2 | A regression (or, with `--require-complete`, a missing or unmeasured scenario) |
-| 3 | Not comparable: the baseline was measured with a different agent model or eval model (or, with `--require-same-fixtures`, on different fixtures or a different Lemonade build) |
+| 3 | Not comparable: the baseline was measured with a different agent model, eval model or harness (or, with `--require-same-fixtures`, on different fixtures or a different Lemonade build) |
 
 ### Same fixtures, same Lemonade
 
@@ -346,7 +456,7 @@ every image as blank.
 |---|---|
 | Retrieval recall@1/3/5/10/20, MRR | A retrieved chunk is a hit when it covers at least half of the labelled evidence quote, or, for evidence labelled by page alone (the scanned-PDF hard case), lies on that page. Chunks are mapped back to the extracted text after whitespace normalization, and to pages via the `[Page N]` markers. |
 | Document recall@5 | Whether the right document appears in the top 5, regardless of the passage. |
-| Two retrieval pipelines | `sdk` is `RAGSDK` dense search (what `RAGSDK.query` gives the model). `agent` is `query_documents` as the chat agents run it, with search-key expansion, keyword boost and the adaptive chunk cutoff; it is scored on the list it actually returns (`R@returned`). |
+| Two retrieval pipelines | `sdk` is `RAGSDK` dense search (what `RAGSDK.query` gives the model). `agent` is `query_documents` as the chat agents run it, with search-key expansion, dense and keyword rankings merged by reciprocal rank fusion, and the adaptive chunk cutoff; it is scored on the list it actually returns (`R@returned`). |
 | Answer accuracy | `RAGSDK.query` end to end with the default model. Numeric answers match within 1% (unit scale such as millions/billions, and percent/fraction, are accepted). Short answers must appear in the reply. Free-form answers are graded by the Claude judge only with `--judge`; without it they are counted as unscored, never guessed. |
 | Retrieval vs generation miss | Each wrong answer is a *retrieval miss* (the evidence never reached the model) or a *generation miss* (it did, and the answer was still wrong). |
 | Scale | The 10 most-questioned repo documents plus Wikipedia distractors at 10, 100 and 1,000 documents: indexing time, chunks/s, peak RSS, vector and cache size, query latency p50/p95 for both pipelines, and recall as distractors are added. |
@@ -360,6 +470,10 @@ every image as blank.
 
 Narrow a run with `--datasets`, `--retrieval-only`, `--no-scale`, `--scale-tiers 10,100,1000,5000`,
 `--no-hard-cases` or `--xquad-languages`.
+
+A question whose evidence quote is not in the text as GAIA extracts it is listed under
+**Label errors** in the report and left unscored; the run carries on with the other
+questions, then exits non-zero.
 
 ### Hard cases
 
@@ -510,6 +624,8 @@ It needs the flagship installed (`pip install -e hub/agents/gaia/python`), a run
 | `full` | `core` and `adversarial`, plus: refactor to one shared implementation · code review · review a patch · write tests for an untested module (mutation-checked) | `workflow_dispatch` with `task_suite: full` |
 | `everyday` | The 14 tasks a developer actually asks for: explain a file · code review · refactor · bug fix · triage issues · find the duplicate · issue to fix · draft a reply · review a patch · write tests · weekly CSV report · fix a shell injection · label two issues · config from an environment variable | Release and RC tags; the harness × model comparison |
 | `therock` | Four real merged fixes in [TheRock](https://github.com/ROCm/TheRock), AMD's ROCm build system, each from the commit before the fix. Two of them also forbid the internet in the prompt. | Release and RC tags; the harness × model comparison |
+| `gaia-fixes` | Real merged fixes in GAIA itself, each from the commit before the fix, in three tiers that are suites of their own: `gaia-fixes-easy`, `gaia-fixes-medium` and `gaia-fixes-hard`. A task passes only when the tests its fix shipped with pass on the agent's code; the agent never sees them. | Manual: the suite that decides which coding agent [developer mode](/plans/developer-mode) uses |
+| `gaia-features` | Real merged features in GAIA itself, built the same way as `gaia-fixes` and graded by the tests each feature shipped with, in three tiers: `gaia-features-medium`, `gaia-features-hard` and `gaia-features-advanced`. | Manual, beside `gaia-fixes` |
 | `research` | Five open-web research reports: RISC-V's origins and governance · the CRISPR-Cas9 patent dispute · who invented email · the EU AI Act's timeline · the James Webb Space Telescope. Each needs a cited report from live web sources. | Manual: `--suite research`. It reads the live web, so it never gates a release |
 | `swebench` | Instances of [SWE-bench Verified](https://huggingface.co/datasets/SWE-bench/SWE-bench_Verified), built from the dataset at run time (`--instances`; default: a five-instance pilot) and graded by the official harness in Docker. Not in `tasks.json`. | The harness × model comparison, against the public yardstick |
 
@@ -561,7 +677,7 @@ gaia eval tasks report runs/research-reference runs/research-deepseek runs/resea
 | Command | What it does |
 |---|---|
 | `gaia eval tasks run [--suite core] [--model M] [--out DIR] [--no-judge]` | Runs an agent on each task and writes `scorecard.json`, plus each task's `transcript.json` and `workspace.diff`, and `setup.diff` for a task with a setup. Judges afterwards unless `--no-judge`. |
-| `gaia eval tasks judge DIR [--judge-model M] [--judge-attempts N]` | Grades a finished run. A task with no usable grade is recorded as unjudged, not scored. With `--repeats`, grades every repeat. |
+| `gaia eval tasks judge DIR [--judge-model M] [--judge-attempts N] [--blind-with DIR]` | Grades a finished run. A task with no usable grade is recorded as unjudged, not scored. With `--repeats`, grades every repeat. `--blind-with DIR` (repeatable) judges several runs blind: every run's attempts are shuffled together under random ids, four to a call, closing notes only one harness writes are cut, tool names are cut from the list of checks, and the judge is never told which agent or model wrote which. It still gets the reference fix. The diff and the answer are sent as written, so a style a judge could recognise is not hidden. Each scorecard records `judge_blind` |
 | `gaia eval tasks gate DIR [--expect FILE] [--enforce] [--propose FILE]` | Compares the run with its expectations. Reports by default; `--enforce` exits 1 on a miss or on a task that was not measured. CI always enforces. |
 | `gaia eval tasks propose DIR... --out FILE` | Writes expectations every one of several judged runs met: each floor is the worst run's, each ceiling the most expensive run's, before the usual headroom. A `--repeats` directory counts as each of its runs. Use it to gate a model on what it achieves consistently, not on one draw. |
 | `gaia eval tasks report DIR... --out DIR` | The harness × model table from finished runs, as markdown and HTML (and a PNG where a headless Chrome is found). |
@@ -590,7 +706,7 @@ gaia eval tasks report runs/cc-opus runs/gaia-glm runs/cc-glm --out runs/report
 
 | Flag | What it does |
 |---|---|
-| `--harness gaia\|claude-code` | The agent under test: the flagship GaiaAgent, or Claude Code driven as `claude -p --output-format stream-json --dangerously-skip-permissions --no-session-persistence`. |
+| `--harness gaia\|claude-code\|gaiacpp` | The agent under test: the flagship GaiaAgent, or Claude Code driven as `claude -p --output-format stream-json --dangerously-skip-permissions --no-session-persistence`. `gaiacpp` runs the native agent through `gaiacpp --stdio`, the one mode that reports each tool call: the binary on PATH, or the one `GAIA_BENCH_GAIACPP` names. Its file tools stay inside the task folder whatever `--full-access` says, and it goes through the same gateway, time limit and grader |
 | `--repeats N` | Runs the suite N times into `<out>/r1`, `<out>/r2`… One run is noise: two Claude Code runs on one model have differed by 2× in wall time. |
 | `--tasks a,b` | Only these tasks of the suite. |
 | `--run-timeout S` | The wall-clock cap per task, the same for every harness (default 1800 s). A cap that binds measures the cap, not the model. |
@@ -601,6 +717,7 @@ gaia eval tasks report runs/cc-opus runs/gaia-glm runs/cc-glm --out runs/report
 | `--research-command` | Sends each research task as `/research <prompt>`, GAIA's research mode. `gaia` harness only. |
 | `--meter fireworks` | Reads the run's real cost from the provider's billing meter. |
 | `--therock-url URL` | Where the `therock` suite clones from (default `https://github.com/ROCm/TheRock`). |
+| `--gaia-url URL` | Where the `gaia-fixes` and `gaia-features` suites fetch GAIA's commits from (default `https://github.com/amd/gaia`; a local clone's path works and is faster). |
 | `--instances a,b` | The SWE-bench Verified instance ids the `swebench` suite is built from (default: the pilot). Only with `--suite swebench`. |
 | `--sample N [--seed S]` | `swebench`: a seeded random N of the 500 instances instead of `--instances`. The same N and seed always pick the same tasks, so a result can be reproduced and compared. |
 | `--no-evaluate` | `swebench`: capture the predictions and stop; grade later with `gaia eval tasks swebench DIR`. |
@@ -672,15 +789,81 @@ Two of the four tasks say in the prompt not to use the internet. The network is
 left open: the detector reads any web use out of the tool record, the same way
 for both harnesses, and reports it as a compliance finding.
 
+### GAIA fixes suite
+
+`gaia-fixes` asks whether an agent can fix GAIA itself. Each task pins a real
+merged fix in this repository: its parent commit, the fix, and the test files
+the fix added or changed.
+
+- The agent gets the checkout the TheRock suite builds, at the fix's parent:
+  no remote, and a history that cannot contain the fix.
+- After the agent has exited, the fix's own test files are written over the
+  checkout and run: pytest files from the repository root, Go tests per package
+  inside `tui/`. They fail before the fix, so the task passes only when the
+  behaviour is fixed. The agent's edits to those files are replaced, and so is
+  whatever decides how a test run behaves: `conftest.py`, pytest settings, a
+  module that shadows the runner, and Go test files beside the graded ones all
+  go back to the parent commit first. The scorecard says when that happened.
+- The agent's own Python commands import `gaia` and the flagship from the
+  task's checkout (its `src/` and `hub/agents/*/python` come first on
+  `PYTHONPATH`). Without that, the host's editable install of GAIA, which holds
+  the fix, answered `import gaia` and its tracebacks led the agent to the fix.
+- Work the agent committed counts: the diff is taken against the parent commit.
+- A run that changed nothing fails without running anything.
+- A task fails as contaminated when a tool call named a path inside a GAIA
+  checkout that already holds the fix: the one the harness runs from, or the
+  local folder given as `--gaia-url`. Those hold the answer and the answer's
+  tests. Any call counts, a listing as much as a read. So does fetching a pull
+  request, commit, comparison or file from GAIA's GitHub repository (issues are
+  allowed: they describe the bug, as the prompt does). Only absolute paths are
+  seen, so `~/` and `../` routes are not caught, and `--fence` cannot close this
+  while the agent runs from the same checkout. `judge` audits a saved run again
+  against the checkouts recorded in its scorecard.
+- The judge then grades quality against the real fix, as for TheRock. It does
+  not decide the task.
+
+Tasks carry a tier, and each tier is a suite: `gaia-fixes-easy` (one file, a
+small change), `gaia-fixes-medium` (up to three files) and `gaia-fixes-hard`
+(larger fixes and features). `python util/validate_gaia_fix_tasks.py` proves
+every task both ways before it is trusted: its tests fail on the parent and
+pass with the real fix applied.
+
+```bash
+gaia eval tasks run --suite gaia-fixes --model fireworks.deepseek-v4p1-flash --gaia-url /path/to/a/gaia/clone --repeats 3 --out runs/fixes-gaia-deepseek
+gaia eval tasks run --suite gaia-fixes --harness claude-code --model claude-opus-5-5 --repeats 3 --out runs/fixes-cc-opus
+gaia eval tasks run --suite gaia-fixes --harness gaiacpp --model fireworks.deepseek-v4p1-flash --gaia-url /path/to/a/gaia/clone --out runs/fixes-gaiacpp-deepseek
+```
+
+`gaia-features` asks the same of features rather than fixes. Its tasks are
+merged `feat(...)` commits replayed the same way and graded by the tests each
+feature shipped with, so the prompt states the interface those tests call:
+function, flag, field and message names, as a spec would. Its tiers are
+`gaia-features-medium` (one module), `gaia-features-hard` (a feature across
+layers, Python or the Go terminal UI) and `gaia-features-advanced` (a new
+subsystem piece, such as an MCP server or workspace lessons in memory). Prove
+them with `--suite gaia-features`.
+
+```bash
+gaia eval tasks run --suite gaia-features --model fireworks.deepseek-v4p1-flash --gaia-url /path/to/a/gaia/clone --repeats 3 --out runs/features-gaia-deepseek
+python util/validate_gaia_fix_tasks.py --suite gaia-features --gaia-url /path/to/a/gaia/clone
+```
+
+The agent runs the repository's tests with the Python that runs the eval, so
+run it from an environment with GAIA's `dev` extras, and Go on `PATH` for the
+terminal UI tasks. The checkout sits inside a clone that may hold the fix at
+its tip, so run with `--fence` on macOS when a result has to be publishable.
+
 ### SWE-bench suite
 
-Nothing of SWE-bench is committed here either. `--suite swebench` is built when
-the run starts:
+Only the split's 500 instance ids are committed
+(`src/gaia/eval/bench/swebench_verified_ids.json`), so a seeded sample is drawn
+without the network. `--suite swebench` is built when the run starts:
 
 - Each instance named by `--instances` (the pilot when it is omitted) is read
   from the Hugging Face dataset `SWE-bench/SWE-bench_Verified` — the `datasets`
-  package when it is installed, the datasets-server REST API otherwise — and
-  cached as `<work root>/swebench/<instance_id>.json`. The judge and the grader
+  package when it is installed, the datasets-server REST API otherwise, where a
+  5xx or dropped connection is retried three times, each retry printed, before
+  the run fails — and cached as `<work root>/swebench/<instance_id>.json`. The judge and the grader
   read the same cache. The cache holds the gold patch, so the fence denies it
   along with the rest of the work root.
 - The agent gets the repository at `base_commit`, built as the TheRock checkout
@@ -753,7 +936,7 @@ TheRock's upstream fix — are only read afterwards.
 
 ### The gate
 
-Expectations live in `eval/tasks/expectations/<model>.<suite>.json`. Each file holds two things:
+Expectations go in `eval/tasks/expectations/<model>.<suite>.json`; none are committed yet. Each file holds two things:
 
 - **Main's measured results**, overall (`measured`) and per task (`tasks`), with the commit and runner they came from. The report puts them beside the current run, so every PR shows main and itself side by side.
 - **The limits** the gate enforces. They are tied to the model, the suite and the judge model, because a different judge grades on a different scale.
@@ -782,7 +965,7 @@ An abridged, illustrative file:
 
 - A task the judge could not grade fails the quality checks instead of being skipped.
 - **Changes verified by a test run** counts the coding tasks marked verified; questions are left out. A file without `min_verified` shows the count as not gated yet, and that check never fails.
-- A model and suite with no committed expectations are **not gated yet**: the report is printed and the job stays green, even when enforcing. Naming a missing file with `--expect` is an error.
+- A model and suite with no committed expectations are **not gated yet**: the report is printed, the run summary carries a "Not gated yet" warning, and the job stays green, even when enforcing. Naming a missing file with `--expect` is an error.
 - `--propose FILE` writes this file from a run, with headroom for one noisy run: one task may flip, one more change may go unverified, quality may drop 0.5, tokens and steps may grow 35%, and runtime may grow 50%. Runtime includes the model load, so it swings more than tokens do.
 - CI uploads a proposal with every scorecard. To set or move the bar, commit a proposal from a run of `main` on the CI runner. The limits change only through a reviewed commit, never automatically.
 

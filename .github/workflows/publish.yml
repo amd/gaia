@@ -68,6 +68,14 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
+
 jobs:
 
   # ── Stage 1: Validate ──────────────────────────────────────────────
@@ -89,7 +97,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - uses: actions/setup-node@v7
         with:
@@ -236,7 +244,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
       - name: Download pre-built frontend
         uses: actions/download-artifact@v8
         with:
@@ -275,7 +283,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - uses: actions/setup-node@v7
         with:
@@ -291,7 +299,15 @@ jobs:
         # No silent fallback: if package-lock.json is broken, we want the
         # build to fail loudly here rather than ship a wheel with an
         # unexpected dependency tree (see CLAUDE.md "No Silent Fallbacks").
-        run: npm ci
+        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        run: |
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
 
       - name: Build frontend
         working-directory: src/gaia/apps/webui
@@ -409,7 +425,7 @@ jobs:
       !cancelled() &&
       needs.validate.result == 'success' &&
       needs.validate.outputs.is_rc == 'true'
-    uses: ./.github/workflows/build_flagship_sidecar.yml
+    uses: ./.github/workflows/build_gaiapy.yml
 
   # ── gaiacpp: the agent as one native binary ─────────────────────────
   # Built, smoke-tested on each platform and stamped with this release's
@@ -450,7 +466,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
       - name: Check the required checks passed on this commit
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -496,7 +512,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       # After the approval, immediately before the first publish: an RC whose
       # newer sibling was tagged while it built must not overwrite `next`.
@@ -548,7 +564,7 @@ jobs:
           name: python-package-distributions
           path: dist/
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
         with:
           # Make re-runs idempotent: if this version is already on PyPI
           # (e.g. a later stage failed and the workflow is re-run), skip the
@@ -592,7 +608,14 @@ jobs:
         working-directory: src/gaia/apps/webui
         # No silent fallback (see CLAUDE.md "No Silent Fallbacks"). If the
         # lockfile is stale, fail here rather than publish a divergent tree.
-        run: npm ci --omit=dev
+        run: |
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npm ci --omit=dev && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
       # util/npm_publish_once.py, not a bare `npm publish`: a re-run skips a
       # version already on npm with the same bytes and fails on different ones.
       # --ignore-scripts: skip prepublishOnly (which runs tsc && vite build)
@@ -637,7 +660,7 @@ jobs:
     steps:
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       # pep440_version is the tag's version for a final, X.Y.ZrcN for an RC.
       - name: Install from PyPI (with retry for propagation delay)
@@ -671,9 +694,7 @@ jobs:
 
       - name: Verify CLI entry points
         run: |
-          # Only core-wheel console_scripts belong here. gaia-emr / gaia-code
-          # moved to the standalone gaia-agent-emr / gaia-agent-code hub
-          # packages and are no longer installed by ``pip install amd-gaia``.
+          # Only core-wheel console_scripts belong here.
           gaia --help
           gaia-mcp --help
 
@@ -714,6 +735,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: tui/go.mod
+          # Release builds restore no cache: any job that writes main's cache could poison them.
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
           cache-dependency-path: tui/go.sum
 
       # Go links no Windows resource unless a .syso sits beside the main
@@ -841,7 +864,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - uses: actions/download-artifact@v8
         with:
@@ -949,7 +972,7 @@ jobs:
           path: dist/
 
       - name: Sign with Sigstore
-        uses: sigstore/gh-action-sigstore-python@v3.5.0
+        uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9  # v3.5.0
         with:
           inputs: >-
             ./dist/*.tar.gz
@@ -1052,7 +1075,7 @@ jobs:
 
           The GAIA agent itself is attached as `gaia-agent-<os>-<arch>`, built from this candidate's commit. This candidate's `gaia init` and `gaia hub install gaia` install it from here rather than from the Agent Hub, and say so if it is missing.
 
-          On Windows x64, Linux x64 and Apple Silicon, the terminal installers and the one-line installer also put `gaiacpp`, the native GAIA agent attached as `gaiacpp-<os>-<arch>`, beside `gaia-cli`, and the terminal runs it in place of `gaia-agent`. Elsewhere the terminal runs `gaia-agent`.
+          On Windows x64, Linux x64 and Apple Silicon, the terminal installers and the one-line installer also put `gaiacpp`, the native GAIA agent attached as `gaiacpp-<os>-<arch>`, beside `gaia-cli`. The terminal runs `gaia-agent` until you switch with `/agent gaiacpp`; elsewhere it always runs `gaia-agent`.
 
           ### One-line installer
 
@@ -1179,6 +1202,17 @@ jobs:
             --bundle gaiacpp-bundle/lemonade --tag "${TAG_NAME}" \
             --version "${NPM_VERSION}" --out release-assets
 
+      # The three binaries above as one MCP bundle, and the MCP Registry entry
+      # that names it; a maintainer publishes that entry with mcp-publisher.
+      - name: Pack gaiacpp as an MCP bundle
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+          NPM_VERSION: ${{ needs.validate.outputs.npm_version }}
+        run: |
+          python3 util/gaiacpp_mcpb.py \
+            --assets release-assets --tag "${TAG_NAME}" \
+            --version "${NPM_VERSION}" --out release-assets
+
       # After the checksum step, which covers the terminal binaries only.
       - name: Download the combined Windows setup
         if: needs.windows-setup.outputs.ok == 'true'
@@ -1214,7 +1248,7 @@ jobs:
         env:
           TAG_NAME: ${{ needs.validate.outputs.tag_name }}
         run: |
-          python3 util/flagship_rc_assets.py release \
+          python3 util/gaiapy_rc_assets.py release \
             --artifacts flagship --tag "${TAG_NAME}" --commit "${GITHUB_SHA}" \
             --out release-assets
 
@@ -1334,7 +1368,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - uses: actions/download-artifact@v8
         with:
@@ -1421,7 +1455,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - name: Check the published release's assets
         env:
@@ -1466,7 +1500,7 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - name: Find the dry run that verified this commit
         id: locate

@@ -8,8 +8,8 @@ import contextlib
 from types import SimpleNamespace
 
 import pytest
-from gaia_agent import research, stdio
-from gaia_agent.agent import GaiaAgent, GaiaAgentConfig
+from gaiapy import research, stdio
+from gaiapy.agent import GaiaAgent, GaiaAgentConfig
 
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.model_features import TIER_ENV
@@ -31,7 +31,7 @@ from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, LARGE_DEFAULT_MODEL_NAM
     ],
 )
 def test_a_leading_research_command_names_its_topic(text, topic):
-    assert research.parse_research_command(text) == topic
+    assert research.split_research_command(text) == ("", topic)
 
 
 @pytest.mark.parametrize(
@@ -48,7 +48,7 @@ def test_a_leading_research_command_names_its_topic(text, topic):
     ],
 )
 def test_anything_else_is_an_ordinary_turn(text):
-    assert research.parse_research_command(text) is None
+    assert research.split_research_command(text) is None
 
 
 def test_the_brief_carries_the_citation_rules_and_the_message_keeps_the_topic():
@@ -175,7 +175,7 @@ def test_a_folder_name_with_brackets_keeps_the_command():
     from gaia.ui.session_environment import with_folder_note
 
     sent = with_folder_note("/research jwst", ["C:/work/[draft] notes"])
-    assert research.parse_research_command(sent) == "jwst"
+    assert research.split_research_command(sent)[1] == "jwst"
 
 
 def test_a_note_alone_is_not_a_command():
@@ -233,6 +233,17 @@ def test_an_altered_link_is_caught():
 def test_a_report_that_cites_nothing_it_read_is_flagged():
     (problem,) = research.citation_problems("They shared a Nobel.", [_FETCH_NIH])
     assert "cites none of the pages" in problem
+
+
+def test_only_pages_read_this_turn_must_be_cited():
+    memo = "Saved memo.docx."
+    assert research.citation_problems(memo, [_FETCH_NIH], turn_calls=[]) == []
+    (problem,) = research.citation_problems(memo, [_FETCH_NIH], turn_calls=[_FETCH_NIH])
+    assert "cites none of the pages" in problem
+    # A link from an earlier turn's reading still has to be one that was read.
+    altered = f"See [source]({_NIH}x)."
+    (problem,) = research.citation_problems(altered, [_FETCH_NIH], turn_calls=[])
+    assert "may be wrong" in problem
 
 
 _PDF = "https://arxiv.org/pdf/2401.00001"
@@ -343,3 +354,21 @@ def test_only_a_research_turn_checks_citations():
         assert "give your complete report again" in repair
         # A model answered the check ("You're right - there's a stray ]") until told not to.
         assert "without mentioning it" in repair
+
+
+def test_a_named_skill_folder_nobody_captured_gets_a_repair():
+    folder = "C:/Users/me/skills/receipt-format"
+    with _agent() as (agent, _seen):
+        if "capture_skill" not in agent._tools_registry:
+            pytest.skip("this build registers no capture_skill")
+        agent._original_user_input = f"add the skill at {folder} to your library"
+        agent._turn_tool_executions = [{"tool": "list_skills"}]
+        (problem,) = agent.answer_problems("That folder is protected.")
+        assert problem == f"No skill was added from `{folder}`."
+        assert "Call capture_skill with source set to that path" in (
+            agent.answer_repair_prompt([problem])
+        )
+        assert agent.required_calls() == [("capture_skill", {"source": folder})]
+        agent._turn_tool_executions.append({"tool": "capture_skill"})
+        assert agent.required_calls() == []
+        assert agent.answer_problems("Added.") == []

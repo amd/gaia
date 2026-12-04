@@ -16,7 +16,7 @@ import (
 
 // Research mode. `/research <topic>` sends one research turn: the agent loads
 // its research-report skill and writes a report citing every page it read
-// (gaia_agent.research). A bare `/research` switches research mode on or off,
+// (gaiapy.research). A bare `/research` switches research mode on or off,
 // the TUI's form of the Agent UI's Research switch: while it is on, every
 // message is sent as `/research <message>`.
 
@@ -62,31 +62,63 @@ func researchTopic(query string) string {
 }
 
 // withResearch is the line to send: prefixed while research mode is on,
-// unless the line already runs research or an installed skill.
+// unless the line already runs research or an installed skill. A skill
+// command typed in any case is sent with its name in lowercase.
 func (m ChatModel) withResearch(query string) string {
-	if !m.researchMode || strings.TrimSpace(query) == "" || isResearchCommand(query) || m.isSkillCommand(query) {
+	if strings.TrimSpace(query) == "" || isResearchCommand(query) {
+		return query
+	}
+	if line, ok := m.asSkillCommand(query); ok {
+		return line
+	}
+	if !m.researchMode {
 		return query
 	}
 	return researchCommand + " " + query
 }
 
-// skillCommandRE is the shape the agent reads as a skill command: /<name>
-// followed by space or the end of the line.
-var skillCommandRE = regexp.MustCompile(`^/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\s|$)`)
+// skillCommandRE is one whitespace-separated word the agent reads as a skill
+// command: /<name>, or /<plugin>:<name> for a Claude Code plugin's skill, then
+// any sentence punctuation. The word may start the line or come later in it
+// (gaia.skills.command holds the same rule). The agent lowercases the name;
+// the TUI sends it lowercased too, so the line shows what runs.
+var skillCommandRE = regexp.MustCompile(`^/((?:[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*:)?[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*)[.,!?;:\x{060C}\x{061F}]*$`)
 
-// isSkillCommand reports whether a line starts with /<name> for an installed
-// skill. A mistyped name or a path such as /tmp/notes.txt is not one.
-func (m ChatModel) isSkillCommand(query string) bool {
-	match := skillCommandRE.FindStringSubmatch(strings.TrimLeftFunc(query, unicode.IsSpace))
-	if match == nil {
-		return false
-	}
-	for _, s := range m.skillCommands {
-		if s.Name == match[1] {
-			return true
+// wordRE splits a line into the words a skill command is looked for in.
+var wordRE = regexp.MustCompile(`\S+`)
+
+// codeRE is code, which is quoted text and never a command: fenced blocks,
+// then inline spans.
+var codeRE = regexp.MustCompile("(?ms)^[ \t]*`{3,}[^\n]*\n.*?(?:^[ \t]*`{3,}[ \t]*$|\\z)" +
+	"|^[ \t]*~{3,}[^\n]*\n.*?(?:^[ \t]*~{3,}[ \t]*$|\\z)" +
+	"|`[^`\n]+`")
+
+// asSkillCommand is query with the first installed skill it names lowercased,
+// and true. A mistyped name, a path such as /tmp/notes.txt, or a word inside
+// code is not one. Before the agent has reported its skills, a line holding
+// any word of that shape is sent as typed: the agent decides, as it would with
+// research mode off.
+func (m ChatModel) asSkillCommand(query string) (string, bool) {
+	prose := codeRE.ReplaceAllStringFunc(query, func(code string) string {
+		return strings.Repeat(" ", len(code))
+	})
+	for _, word := range wordRE.FindAllStringIndex(prose, -1) {
+		match := skillCommandRE.FindStringSubmatchIndex(query[word[0]:word[1]])
+		if match == nil {
+			continue
+		}
+		if m.skillCommands == nil {
+			return query, true
+		}
+		start, end := word[0]+match[2], word[0]+match[3]
+		name := strings.ToLower(query[start:end])
+		for _, s := range m.skillCommands {
+			if strings.ToLower(s.Name) == name {
+				return query[:start] + name + query[end:], true
+			}
 		}
 	}
-	return false
+	return "", false
 }
 
 // runResearchCommand handles a line that starts with /research.

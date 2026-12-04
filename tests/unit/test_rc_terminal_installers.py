@@ -225,6 +225,7 @@ def test_the_final_release_job_steps(publish):
         "Attach and checksum the gaia core",
         "Download the gaiacpp bundle",
         "Attach and checksum gaiacpp",
+        "Pack gaiacpp as an MCP bundle",
         "Download the combined Windows setup",
         "Check the combined Windows setup is this release's",
         "Download Desktop Installer (Windows NSIS)",
@@ -345,7 +346,7 @@ def _workspace(
     ws = tmp_path / "ws"
     tui = ws / "installer" / "tui"
     tui.mkdir(parents=True)
-    for f in ("artifacts.py", "fetch_sidecar.py"):
+    for f in ("artifacts.py", "fetch_gaiapy.py"):
         shutil.copy(REPO_ROOT / "installer" / "tui" / f, tui / f)
     # The attach runs gh through the API-budget wrapper.
     (ws / "util").mkdir()

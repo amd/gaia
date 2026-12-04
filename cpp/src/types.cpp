@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/types.h"
+#include "gaia/http_client.h"
 
 #include "gaia/model_registry.h"
 
@@ -247,17 +248,32 @@ bool AgentConfig::compactFeatures() const {
     return isCompactModel(modelId);
 }
 
+int localMaxOutputTokens(int contextSize) {
+    const int window = std::max(contextSize, 0);
+    return std::max(std::min(8192, window / 2), std::min(32768, window / 4));
+}
+
 int AgentConfig::replyTokenLimit() const {
     // A compact model's real replies stay under ~2K tokens; a longer one is a runaway
     // repetition that would otherwise run for many minutes.
     constexpr int kCompactReplyTokens = 4096;
-    const int limit = std::min(maxTokens, contextSize / 2);
+    const int limit = std::min(maxTokens, std::max(contextSize, loadedContextSize) / 2);
     return std::max(1, compactFeatures() ? std::min(limit, kCompactReplyTokens) : limit);
 }
 
 int AgentConfig::toolResultCharLimit() const {
     // About 3 characters a token: one output may take a sixth of the window.
     return std::max(1000, std::min(maxToolResultChars, contextSize / 2));
+}
+
+bool validReasoningEffort(const std::string& effort) {
+    if (effort.empty()) return true;
+    if (effort.size() > 32 || !std::islower(static_cast<unsigned char>(effort[0]))) return false;
+    for (const char ch : effort) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (!std::islower(c) && !std::isdigit(c) && c != '-' && c != '_') return false;
+    }
+    return true;
 }
 
 void AgentConfig::validate() const {
@@ -285,6 +301,9 @@ void AgentConfig::validate() const {
     // "none" is deliberately rejected: it would declare tools, forbid their use,
     // AND suppress the prompt-JSON template, leaving the agent no way to call
     // anything. Set nativeToolCalls = "never" to turn native tool calling off.
+    if (!validReasoningEffort(reasoningEffort))
+        throw std::invalid_argument("reasoningEffort must be a word such as low, medium or high, got \"" +
+                                    reasoningEffort + "\"");
     if (llmRetries < 0)
         throw std::invalid_argument("llmRetries must be >= 0");
     if (maxToolResultChars < 1000)
@@ -295,13 +314,14 @@ void AgentConfig::validate() const {
             "\" (to disable native tool calling set nativeToolCalls = \"never\")");
 }
 
-namespace {
 // http(s)://localhost, 127.x.x.x or [::1] — where a local Lemonade listens.
 bool isLoopbackUrl(const std::string& url) {
     const size_t scheme = url.find("://");
     if (scheme == std::string::npos) return false;
     std::string host = url.substr(scheme + 3);
     host = host.substr(0, host.find_first_of("/?#"));
+    // A user:password@ part hides the real host from the checks below.
+    if (host.find('@') != std::string::npos) return false;
     if (!host.empty() && host[0] == '[') return host.rfind("[::1]", 0) == 0;
     host = host.substr(0, host.find(':'));
     if (host == "localhost") return true;
@@ -321,7 +341,6 @@ bool isLoopbackUrl(const std::string& url) {
     }
     return octets == 4 && first == 127;
 }
-} // namespace
 
 std::string resolveApiKey(const AgentConfig& config) {
     if (!config.apiKey.empty()) return config.apiKey;
@@ -330,7 +349,7 @@ std::string resolveApiKey(const AgentConfig& config) {
         if (key.empty()) {
             throw std::invalid_argument(
                 "API key variable " + config.apiKeyEnv +
-                " is not set. Export it with the key for " + config.baseUrl +
+                " is not set. Export it with the key for " + redactUrlCredentials(config.baseUrl) +
                 ", or remove apiKeyEnv for a server without a key.");
         }
         return key;
@@ -357,6 +376,8 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.silentMode            = j.value("silentMode",            c.silentMode);
     c.structuredEvents      = j.value("structuredEvents",      c.structuredEvents);
     c.temperature           = j.value("temperature",           c.temperature);
+    c.cardSampling          = j.value("cardSampling",          c.cardSampling);
+    c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
     c.skillSet              = j.value("skillSet",              c.skillSet);
     c.skillManifest         = j.value("skillManifest",         c.skillManifest);
@@ -412,6 +433,8 @@ json AgentConfig::toJson() const {
         {"silentMode",            silentMode},
         {"structuredEvents",      structuredEvents},
         {"temperature",           temperature},
+        {"cardSampling",          cardSampling},
+        {"reasoningEffort",       reasoningEffort},
         {"responseMode",          responseModeToString(responseMode)},
         {"nativeToolCalls",       nativeToolCallsToString(nativeToolCalls)},
         {"toolChoice",            toolChoice},

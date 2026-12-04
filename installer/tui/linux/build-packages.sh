@@ -32,10 +32,11 @@ readonly ICON_DIR="usr/share/icons/hicolor/256x256/apps"
 readonly SUMMARY="AMD GAIA Terminal UI - local AI assistant"
 # Not `readonly`: bash 3.2 rejects `readonly name=(...)`.
 PAYLOAD_BINARIES=(gaia-cli gaia-agent)
-# gaiacpp, the native agent gaia-cli runs in place of gaia-agent, is packaged
+# gaiacpp, the native agent a user can switch gaia-cli to, is packaged
 # when the payload holds it. tui_installers.yml stages it wherever one is built,
 # and its smoke test fails a package that should carry it and does not.
 readonly NATIVE_AGENT="gaiacpp"
+readonly AGENT_RECORD="gaia-agent.install.json"
 # The frozen `gaia` core (installer/core/freeze.py): an executable and its
 # _internal folder, installed together and linked onto PATH.
 readonly CORE_DIR="usr/lib/gaia"
@@ -75,6 +76,27 @@ die() {
         printf '  %s\n' "$line" >&2
     done
     exit 1
+}
+
+# The record GAIA's daemon verifies gaia-agent against before starting it
+# (gaia.daemon.sidecars.fetch.installer_verified_binary). fetch_gaiapy.py and
+# gaiapy_rc_assets.py write it while staging; a payload without one is a
+# stand-in agent, and its package's daemon refuses that agent.
+check_agent_record() {
+    local record="${PAYLOAD_DIR}/${AGENT_RECORD}" want actual
+    want="$(sed -n 's/.*"sha256": *"\([0-9a-fA-F]\{64\}\)".*/\1/p' "$record" | tr 'A-F' 'a-f')"
+    [ -n "$want" ] || die "${record} names no SHA-256." \
+        "Re-stage gaia-agent with installer/tui/fetch_gaiapy.py, which writes the record."
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual="$(sha256sum "${PAYLOAD_DIR}/gaia-agent" | cut -d' ' -f1)"
+    else
+        actual="$(shasum -a 256 "${PAYLOAD_DIR}/gaia-agent" | cut -d' ' -f1)"
+    fi
+    [ "$actual" = "$want" ] || die \
+        "${PAYLOAD_DIR}/gaia-agent does not match ${record}." \
+        "  recorded ${want}" "  actual   ${actual}" \
+        "GAIA's daemon would refuse to start it. It was changed after staging; re-stage it" \
+        "with installer/tui/fetch_gaiapy.py, which verifies it and writes the record."
 }
 
 # ── Arguments ───────────────────────────────────────────────────────────────
@@ -147,6 +169,14 @@ else
     echo "build-packages.sh: the payload has no ${NATIVE_AGENT}, so the package ships gaia-agent alone" >&2
 fi
 
+if [ -f "${PAYLOAD_DIR}/${AGENT_RECORD}" ]; then
+    check_agent_record
+    SHIPPED_RECORD=1
+else
+    SHIPPED_RECORD=0
+    echo "build-packages.sh: WARNING - the payload has no ${AGENT_RECORD}, so GAIA's daemon will refuse this package's gaia-agent (fine for a stand-in, never for a release)" >&2
+fi
+
 [ "$WITHOUT_CORE" -eq 1 ] || { [ -f "${PAYLOAD_DIR}/core/gaia" ] && [ -d "${PAYLOAD_DIR}/core/_internal" ]; } || die \
     "payload is missing the frozen gaia core: ${PAYLOAD_DIR}/core/gaia and core/_internal." \
     "Unpack the gaia-core-linux-x64 build (.github/workflows/build_core.yml) into ${PAYLOAD_DIR}/core." \
@@ -201,6 +231,8 @@ install -d -m 0755 "${STAGE}/usr/bin" "${STAGE}/usr/share/applications" \
 for binary in "${SHIPPED_BINARIES[@]}"; do
     install -m 0755 "${PAYLOAD_DIR}/${binary}" "${STAGE}/usr/bin/${binary}"
 done
+# Beside gaia-agent: the daemon reads the record next to the gaia-agent on PATH.
+[ "$SHIPPED_RECORD" -eq 0 ] || install -m 0644 "${PAYLOAD_DIR}/${AGENT_RECORD}" "${STAGE}/usr/bin/${AGENT_RECORD}"
 
 if [ "$WITHOUT_CORE" -eq 0 ]; then
     install -d -m 0755 "${STAGE}/${CORE_DIR}"

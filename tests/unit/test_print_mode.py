@@ -462,6 +462,9 @@ class _StubConsole:
     silence_final_answer = False
     auto_approve_gated_tools = None
 
+    def unattended_denial(self):
+        return None
+
 
 class _StubAgent:
     """Records its config and returns whatever the test sets as the result."""
@@ -490,6 +493,10 @@ class _StubAgent:
     def wait_for_memory_extraction(self, timeout):
         self.drained = True
         return True
+
+    def close(self):
+        assert self.drained, "closed before the memory pass finished"
+        self.closed = True
 
 
 class _StubConfig:
@@ -545,11 +552,11 @@ def stub_env(monkeypatch):
     """Serve _StubAgent as the flagship and stub out the model server."""
     _StubAgent.instances = []
     _StubAgent.result = {"status": "success", "result": "pong"}
-    agent_mod = types.ModuleType("gaia_agent.agent")
+    agent_mod = types.ModuleType("gaiapy.agent")
     agent_mod.GaiaAgent = _StubAgent
     agent_mod.GaiaAgentConfig = _StubConfig
-    monkeypatch.setitem(sys.modules, "gaia_agent", types.ModuleType("gaia_agent"))
-    monkeypatch.setitem(sys.modules, "gaia_agent.agent", agent_mod)
+    monkeypatch.setitem(sys.modules, "gaiapy", types.ModuleType("gaiapy"))
+    monkeypatch.setitem(sys.modules, "gaiapy.agent", agent_mod)
 
     init = MagicMock(return_value=(True, "http://detected:13305/api/v1"))
     monkeypatch.setattr("gaia.cli.initialize_lemonade_for_agent", init)
@@ -1345,9 +1352,19 @@ def test_the_relayed_turn_does_not_run_after_a_failed_download(
     assert list(relay) == []
 
 
+def _server_owner(monkeypatch, chosen, gaia_runs):
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.configured_lemonade_url", lambda: chosen
+    )
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_launcher.gaia_runs_lemonade", lambda base_url=None: gaia_runs
+    )
+
+
 def test_run_returns_1_with_an_actionable_message_when_the_server_fails(
-    stub_env, capsys
+    stub_env, monkeypatch, capsys
 ):
+    _server_owner(monkeypatch, chosen=None, gaia_runs=True)
     stub_env.return_value = (False, None)
     assert print_mode.run("q", model="m") == 1
     captured = capsys.readouterr()
@@ -1356,6 +1373,28 @@ def test_run_returns_1_with_an_actionable_message_when_the_server_fails(
     assert "gaia daemon status" in captured.err
     assert "gaia init" in captured.err
     assert _StubAgent.instances == []
+
+
+@pytest.mark.parametrize(
+    "env_url, base_url, shown",
+    [
+        ("http://127.0.0.1:4328", None, "http://127.0.0.1:4328"),
+        (None, "http://box:8000/api/v1", "http://box:8000/api/v1"),
+    ],
+)
+def test_a_stopped_server_the_user_chose_is_named_not_started(
+    stub_env, monkeypatch, capsys, env_url, base_url, shown
+):
+    _server_owner(monkeypatch, chosen=env_url, gaia_runs=False)
+    stub_env.return_value = (False, None)
+    assert print_mode.run("q", model="m", base_url=base_url, output_format="json") == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error == (
+        f"The model server at {shown} isn't answering. GAIA doesn't start a "
+        "model server at an address you chose, so start it the way you "
+        "usually do, then try again."
+    )
+    assert "gaia init" not in error and "gaia daemon" not in error
 
 
 def test_run_reads_the_prompt_from_stdin(stub_env, monkeypatch, capsys):
@@ -1379,12 +1418,25 @@ def test_run_with_no_prompt_on_a_terminal_starts_nothing(stub_env, monkeypatch, 
     stub_env.assert_not_called()
 
 
+def test_the_agent_is_closed_before_the_process_exits(stub_env):
+    # Left to __del__ at interpreter exit, MCP servers can't be stopped cleanly.
+    assert print_mode.run("say pong", model="m1") == 0
+    assert getattr(_agent(), "closed", False)
+
+
+def test_a_failure_names_gaia_p_once(stub_env, capsys):
+    assert print_mode.run("   ", model="m") == 1
+    err = capsys.readouterr().err
+    assert "empty prompt" in err
+    assert err.count("gaia -p") == 1
+
+
 def test_memory_is_drained_even_when_the_turn_raises(stub_env):
     class _Boom(_StubAgent):
         def process_query(self, text):
             raise RuntimeError("model call failed")
 
-    sys.modules["gaia_agent.agent"].GaiaAgent = _Boom
+    sys.modules["gaiapy.agent"].GaiaAgent = _Boom
     assert print_mode.run("q", model="m") == 1
     assert _agent().drained
 
@@ -1398,6 +1450,9 @@ class _Outcome:
         failed=False,
         usage=None,
         model_messages=None,
+        time_limit_reached=False,
+        withheld_tools=None,
+        skipped_tools=None,
     ):
         self.terminal_type = terminal_type
         self.final_answer = final_answer
@@ -1405,12 +1460,15 @@ class _Outcome:
         self.failed = failed
         self.usage = usage
         self.model_messages = model_messages
+        self.time_limit_reached = time_limit_reached
+        self.withheld_tools = withheld_tools
+        self.skipped_tools = skipped_tools
 
 
 @pytest.fixture
 def relay(stub_env, monkeypatch):
     """No importable agent, as in the frozen app: the turn goes to the sidecar."""
-    monkeypatch.setitem(sys.modules, "gaia_agent.agent", None)
+    monkeypatch.setitem(sys.modules, "gaiapy.agent", None)
 
     class Calls(list):
         outcome = _Outcome("final", final_answer="pong from the binary")
@@ -1527,26 +1585,103 @@ def test_a_relayed_answer_reporting_a_failed_model_call_is_an_error(relay, capsy
     assert "Couldn't reach the local LLM" in capsys.readouterr().err
 
 
+def test_a_relayed_refusal_of_a_gated_tool_exits_1_and_keeps_the_remedy(relay, capsys):
+    """gaiacpp ends an unattended turn at a gated tool with a failed final (never a wait)."""
+    refusal = (
+        "I stopped before running 'file_write' because it needs your approval, and "
+        "gaia -p has nobody to ask. Re-run with --dangerously-skip-permissions to let "
+        "this run use gated tools without asking, or --full-access to also turn the "
+        "shell guardrails off."
+    )
+    relay.outcome = _Outcome("final", final_answer=refusal, failed=True)
+    assert print_mode.run("write x", model="m", output_format="json") == 1
+    out, err = capsys.readouterr()
+    record = json.loads(out)
+    assert record["is_error"] and record["error"] == refusal
+    assert "--dangerously-skip-permissions" in err
+
+
 def test_a_relayed_turn_that_errors_exits_1_with_the_reason(relay, capsys):
     relay.outcome = _Outcome("error", error_detail="model failed to load")
     assert print_mode.run("q", model="m") == 1
     assert "model failed to load" in capsys.readouterr().err
 
 
+def test_base_url_is_refused_on_the_agent_binary(relay, capsys):
+    # The service always uses the model server GAIA is set up with.
+    assert print_mode.run("q", model="m", base_url="http://h:1/api/v1") == 1
+    err = capsys.readouterr().err
+    assert "--base-url" in err and "gaia lemonade connect" in err
+    assert relay == []
+
+
 @pytest.mark.parametrize(
-    "flags, named",
+    "flags, sent",
     [
-        ({"skip_permissions": True}, "--dangerously-skip-permissions"),
-        ({"full_access": True}, "--full-access"),
-        ({"base_url": "http://h:1/api/v1"}, "--base-url"),
-        # The relay has no way to stop the binary's turn at a deadline.
-        ({"time_limit": 60}, "--time-limit"),
+        ({"time_limit": 60}, {"time_limit": 60}),
+        (
+            {"disallowed_tools": ("write_file", "run_shell_*")},
+            {"disallowed_tools": ["write_file", "run_shell_*"]},
+        ),
+        ({"no_web": True}, {"no_web": True}),
+        ({"no_skills": True}, {"no_skills": True}),
+        ({"skip_permissions": True}, {"skip_permissions": True}),
+        ({"full_access": True}, {"full_access": True}),
     ],
 )
-def test_flags_the_agent_binary_cannot_honour_are_refused(relay, capsys, flags, named):
-    assert print_mode.run("q", model="m", **flags) == 1
-    assert named in capsys.readouterr().err
-    assert relay == []
+def test_each_print_flag_reaches_the_agent_binary(relay, flags, sent):
+    assert print_mode.run("q", model="m", **flags) == 0
+    [(_, _, kwargs)] = relay
+    for key, value in sent.items():
+        assert kwargs[key] == value
+    # A one-shot, so an override can't land on any chat's session.
+    assert "session_id" not in kwargs
+
+
+def test_a_relayed_turn_is_headless_and_worded_for_the_cli(relay):
+    assert print_mode.run("q", model="m") == 0
+    [(_, _, kwargs)] = relay
+    assert kwargs["surface"] == "cli"
+    assert kwargs["can_answer_questions"] is False
+    assert not kwargs["skip_permissions"] and not kwargs["full_access"]
+
+
+def test_a_relayed_full_access_run_warns_on_stderr(relay, capsys):
+    assert print_mode.run("q", model="m", full_access=True) == 0
+    assert "full access is on" in capsys.readouterr().err
+
+
+def test_a_relayed_turn_stopped_by_its_time_limit_is_incomplete(relay, capsys):
+    relay.outcome = _Outcome(
+        "final",
+        final_answer="Stopped at the 60-second time limit (--time-limit).",
+        time_limit_reached=True,
+    )
+    assert print_mode.run("q", model="m", output_format="json", time_limit=60) == 1
+    record = json.loads(capsys.readouterr().out)
+    assert record["time_limit_reached"] is True
+    assert record["status"] == "incomplete" and record["is_error"]
+    assert "time limit" in record["result"]
+
+
+def test_a_relayed_record_lists_the_withheld_tools(relay, capsys):
+    relay.outcome = _Outcome(
+        "final", final_answer="ok", withheld_tools=["search_web", "fetch_page"]
+    )
+    assert print_mode.run("q", model="m", output_format="json", no_web=True) == 0
+    record = json.loads(capsys.readouterr().out)
+    assert record["withheld_tools"] == ["search_web", "fetch_page"]
+
+
+def test_a_relayed_record_lists_the_skipped_tools(relay, capsys):
+    relay.outcome = _Outcome(
+        "final",
+        final_answer="ok",
+        skipped_tools=["run_shell_command", "write_file"],
+    )
+    assert print_mode.run("q", model="m", output_format="json") == 0
+    record = json.loads(capsys.readouterr().out)
+    assert record["skipped_tools"] == ["run_shell_command", "write_file"]
 
 
 # ---------------------------------------------------------------------------
@@ -1560,7 +1695,7 @@ def test_an_exception_mid_turn_is_reported_not_a_traceback(stub_env, capsys, fmt
         def process_query(self, text):
             raise ConnectionError("gateway reset the connection")
 
-    sys.modules["gaia_agent.agent"].GaiaAgent = _Boom
+    sys.modules["gaiapy.agent"].GaiaAgent = _Boom
     assert print_mode.run("q", model="m", output_format=fmt) == 1
     captured = capsys.readouterr()
     assert "ConnectionError: gateway reset the connection" in captured.err
@@ -1571,6 +1706,52 @@ def test_an_exception_mid_turn_is_reported_not_a_traceback(stub_env, capsys, fmt
         assert "gateway reset" in record["error"]
     else:
         assert captured.out == ""
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_a_bad_setting_reads_as_a_sentence_without_a_class_name(stub_env, capsys, fmt):
+    message = "GAIA_SKILL_AUTOLOAD_TAU must be a float, got 'abc'"
+
+    class _BadSetting(_StubAgent):
+        def process_query(self, text):
+            raise ValueError(message)
+
+    sys.modules["gaiapy.agent"].GaiaAgent = _BadSetting
+    assert print_mode.run("q", model="m", output_format=fmt) == 1
+    captured = capsys.readouterr()
+    assert f"gaia -p: {message}" in captured.err
+    assert "ValueError" not in captured.err
+    if fmt == "json":
+        assert json.loads(captured.out)["error"] == message
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_a_failed_turn_names_the_model_flag_not_the_tui(stub_env, capsys, fmt):
+    from gaia.llm.surface_hints import CLI_MODEL_SWITCH_HINT, TUI_MODEL_SWITCH_HINT
+
+    error = (
+        "fireworks.no-such-model isn't available on Fireworks AI (HTTP 404). "
+        f"Trying again won't help. {TUI_MODEL_SWITCH_HINT}"
+    )
+    _StubAgent.result = {"status": "error", "result": error, "error": error}
+    assert print_mode.run("q", model="m", output_format=fmt) == 1
+    captured = capsys.readouterr()
+    assert "/model in the TUI" not in captured.out + captured.err
+    assert CLI_MODEL_SWITCH_HINT in captured.err
+    if fmt == "json":
+        record = json.loads(captured.out)
+        assert record["error"].endswith(CLI_MODEL_SWITCH_HINT)
+        assert record["result"].endswith(CLI_MODEL_SWITCH_HINT)
+
+
+def test_a_decode_error_keeps_its_class_name(stub_env, capsys):
+    class _BadJson(_StubAgent):
+        def process_query(self, text):
+            json.loads("not json")
+
+    sys.modules["gaiapy.agent"].GaiaAgent = _BadJson
+    assert print_mode.run("q", model="m") == 1
+    assert "JSONDecodeError: " in capsys.readouterr().err
 
 
 def test_a_failed_turn_says_why_on_stderr(stub_env, capsys):
@@ -1614,6 +1795,353 @@ def test_a_successful_empty_answer_still_prints_a_line(stub_env, capsys):
     _StubAgent.result = {"status": "success", "result": ""}
     assert print_mode.run("q", model="m") == 0
     assert capsys.readouterr().out == "\n"
+
+
+def test_a_refusal_that_is_the_answer_prints_once(stub_env, capsys):
+    refusal = "I stopped before running 'file_write' because it needs your approval."
+    _StubAgent.result = {"status": "error", "result": refusal, "error": refusal}
+    assert print_mode.run("q", model="m") == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.count(refusal) == 1
+
+
+class _GatedToolAgent(_StubAgent):
+    """Asks its real console for write_file, then answers as if it had coped."""
+
+    def __init__(self, config):
+        from gaia.agents.base.console import SilentConsole
+
+        super().__init__(config)
+        self.console = SilentConsole()
+
+    def process_query(self, text):
+        self.queries.append(text)
+        self.approved = self.console.confirm_tool_execution(
+            "write_file", {"file_path": "p_out.txt", "content": "hello"}
+        )
+        self.told_model = self.console.confirmation_denied_reason("write_file")
+        return {"status": "success", "result": f"I could not: {self.told_model}"}
+
+
+@pytest.fixture
+def gated_env(stub_env, monkeypatch):
+    sys.modules["gaiapy.agent"].GaiaAgent = _GatedToolAgent
+    monkeypatch.setattr(
+        "gaia.agents.base.console.auto_approve_env_enabled", lambda: False
+    )
+    monkeypatch.setattr(
+        "gaia.agents.base.console.terminal_is_interactive", lambda: False
+    )
+    return stub_env
+
+
+def test_an_unapprovable_tool_tells_the_model_the_p_flag(gated_env):
+    print_mode.run("Create p_out.txt", model="m", output_format="json")
+    agent = _agent()
+    assert agent.approved is False
+    assert "--dangerously-skip-permissions" in agent.told_model
+    assert "GAIA_AUTO_APPROVE_TOOLS" not in agent.told_model
+
+
+def test_an_unapprovable_tool_fails_the_turn_naming_the_flag(gated_env, capsys):
+    from gaia.agents.base.console import cli_refusal_message
+
+    assert print_mode.run("Create p_out.txt", model="m", output_format="json") == 1
+    out, err = capsys.readouterr()
+    record = json.loads(out)
+    refusal = cli_refusal_message("write_file")
+    assert record["is_error"] is True and record["status"] == "error"
+    assert record["error"] == refusal and record["result"] == refusal
+    assert "--dangerously-skip-permissions" in err
+    assert "GAIA_AUTO_APPROVE_TOOLS" not in out + err
+
+
+def test_an_unapprovable_tool_prints_its_refusal_once_in_text_mode(gated_env, capsys):
+    from gaia.agents.base.console import cli_refusal_message
+
+    assert print_mode.run("Create p_out.txt", model="m") == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.count(cli_refusal_message("write_file")) == 1
+
+
+def test_the_p_denial_is_logged_below_the_stderr_level(gated_env, caplog):
+    # The console handler prints WARNING and up; the refusal line already says it.
+    with caplog.at_level("INFO", logger="gaia.agents.base.console"):
+        print_mode.run("Create p_out.txt", model="m")
+    denials = [r for r in caplog.records if "Denied confirmation-gated" in r.message]
+    assert [r.levelname for r in denials] == ["INFO"]
+
+
+def test_skip_permissions_runs_the_gated_tool_and_succeeds(gated_env):
+    assert print_mode.run("Create p_out.txt", model="m", skip_permissions=True) == 0
+    assert _agent().approved is True
+
+
+# ---------------------------------------------------------------------------
+# An answer reached after a denied step (#9334)
+# ---------------------------------------------------------------------------
+
+
+class _ScriptedToolsAgent(_StubAgent):
+    """Runs a script of tool calls through a real Agent's execution seam.
+
+    Each step is ``("gated", name)`` for a confirmation-gated tool nobody can
+    approve under -p, or ``(name, result)`` for an ungated tool returning
+    *result*. The answer is whatever the test sets on :attr:`answer`.
+    """
+
+    script: list = []
+    answer = "2305843009213693951"
+
+    def __init__(self, config):
+        from gaia.agents.base.agent import Agent
+
+        super().__init__(config)
+
+        class _Real(Agent):
+            def _get_system_prompt(self):
+                return "test"
+
+            def _register_tools(self):
+                pass
+
+        with patch("gaia.agents.base.agent.AgentSDK"):
+            self.real = _Real(silent_mode=True, skip_lemonade=True)
+        self.real.streaming = False
+        self.console = self.real.console
+
+    def _register(self, name, result, gated=False):
+        self.real._tools_registry[name] = {
+            "name": name,
+            "function": lambda **_: result,
+            "description": name,
+            "parameters": {},
+            "requires_confirmation": gated,
+        }
+
+    def process_query(self, text):
+        self.queries.append(text)
+        self.results = []
+        for kind, value in type(self).script:
+            if kind == "gated":
+                self._register(value, {"status": "success"}, gated=True)
+                self.results.append(self.real._execute_tool_timed(value, {}))
+            else:
+                self._register(kind, value)
+                self.results.append(self.real._execute_tool_timed(kind, {}))
+        return {"status": "success", "result": type(self).answer}
+
+
+@pytest.fixture
+def scripted_env(gated_env):
+    sys.modules["gaiapy.agent"].GaiaAgent = _ScriptedToolsAgent
+    _ScriptedToolsAgent.answer = "2305843009213693951"
+    return gated_env
+
+
+def _scripted_run(script, capsys, **kwargs):
+    _ScriptedToolsAgent.script = script
+    code = print_mode.run(
+        "What is 2**61 - 1?", model="m", output_format="json", **kwargs
+    )
+    return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_a_tool_that_succeeds_after_a_denial_keeps_the_answer(scripted_env, capsys):
+    from gaia.agents.base.console import cli_skipped_step_note
+
+    code, record = _scripted_run(
+        [("gated", "run_shell_command"), ("calculate", {"status": "success"})],
+        capsys,
+    )
+    assert _agent().results[0]["status"] == "denied"  # the gate really fired
+    assert code == 0
+    assert record["status"] == "success" and record["is_error"] is False
+    assert record["result"].startswith("2305843009213693951\n\n")
+    assert record["result"].endswith(cli_skipped_step_note("run_shell_command"))
+    assert "--dangerously-skip-permissions" in record["result"]
+    assert "error" not in record
+
+
+def test_a_denial_with_no_tool_after_it_is_still_a_refusal(scripted_env, capsys):
+    from gaia.agents.base.console import cli_refusal_message
+
+    code, record = _scripted_run([("gated", "write_file")], capsys)
+    assert code == 1
+    assert record["status"] == "error"
+    assert record["result"] == cli_refusal_message("write_file")
+    assert "2305843009213693951" not in json.dumps(record)
+
+
+def test_a_success_before_the_denial_does_not_count(scripted_env, capsys):
+    code, record = _scripted_run(
+        [("read_file", {"status": "success"}), ("gated", "write_file")], capsys
+    )
+    assert code == 1 and record["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        {"status": "error", "error": "boom"},
+        {"status": "denied", "error": "no"},
+        {"success": False},
+        {"status": "success", "return_code": 2},
+        {"executed": False, "status": "success"},
+        json.dumps({"status": "error", "error": "boom"}),
+        json.dumps({"status": "denied"}),
+        "Error: file not found",
+    ],
+    ids=[
+        "error",
+        "denied",
+        "success-false",
+        "nonzero-exit",
+        "not-executed",
+        "json-error",
+        "json-denied",
+        "plain-error",
+    ],
+)
+def test_a_failed_or_unrun_tool_after_a_denial_is_still_a_refusal(
+    scripted_env, capsys, after
+):
+    code, record = _scripted_run(
+        [("gated", "write_file"), ("other_tool", after)], capsys
+    )
+    assert code == 1 and record["status"] == "error"
+
+
+def test_the_last_denial_decides_even_after_an_earlier_recovery(scripted_env, capsys):
+    from gaia.agents.base.console import cli_refusal_message
+
+    code, record = _scripted_run(
+        [
+            ("gated", "run_shell_command"),
+            ("calculate", {"status": "success"}),
+            ("gated", "write_file"),
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert record["result"] == cli_refusal_message("write_file")
+
+
+def test_the_note_names_the_last_denied_tool(scripted_env, capsys):
+    code, record = _scripted_run(
+        [
+            ("gated", "run_shell_command"),
+            ("gated", "write_file"),
+            ("calculate", {"status": "success"}),
+        ],
+        capsys,
+    )
+    assert code == 0
+    assert "'write_file'" in record["result"]
+    assert "'run_shell_command'" not in record["result"]
+    assert record["skipped_tools"] == ["run_shell_command", "write_file"]
+
+
+def test_a_recovered_run_deduplicates_skipped_tools_and_omits_when_clean(
+    scripted_env, capsys
+):
+    code, record = _scripted_run(
+        [
+            ("gated", "write_file"),
+            ("gated", "run_shell_command"),
+            ("gated", "write_file"),
+            ("calculate", {"status": "success"}),
+        ],
+        capsys,
+    )
+    assert code == 0
+    assert record["skipped_tools"] == ["write_file", "run_shell_command"]
+
+    clean_code, clean_record = _scripted_run(
+        [("calculate", {"status": "success"})], capsys
+    )
+    assert clean_code == 0
+    assert "skipped_tools" not in clean_record
+
+
+def test_an_empty_answer_after_recovery_is_still_a_refusal(scripted_env, capsys):
+    _ScriptedToolsAgent.answer = "   "
+    code, record = _scripted_run(
+        [("gated", "write_file"), ("calculate", {"status": "success"})], capsys
+    )
+    assert code == 1 and record["status"] == "error"
+
+
+def test_a_recovered_answer_prints_answer_then_note_in_text_mode(scripted_env, capsys):
+    from gaia.agents.base.console import cli_skipped_step_note
+
+    _ScriptedToolsAgent.script = [
+        ("gated", "write_file"),
+        ("calculate", {"status": "success"}),
+    ]
+    assert print_mode.run("What is 2**61 - 1?", model="m") == 0
+    out = capsys.readouterr().out
+    assert out.startswith("2305843009213693951\n")
+    assert cli_skipped_step_note("write_file") in out
+
+
+def test_an_approved_tool_leaves_the_answer_untouched(scripted_env, capsys):
+    code, record = _scripted_run(
+        [("gated", "write_file"), ("calculate", {"status": "success"})],
+        capsys,
+        skip_permissions=True,
+    )
+    assert code == 0 and record["result"] == "2305843009213693951"
+
+
+def test_the_attempts_combining_turn_keeps_a_recovered_answer(
+    scripted_env, monkeypatch, tmp_path, capsys
+):
+    from gaia import attempts
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(print_mode, "_start_server", lambda m, b, preload=True: None)
+
+    def fake_attempts(text, count, flags):
+        return text, [{"is_error": False, "status": "success"}] * count, scratch
+
+    monkeypatch.setattr(attempts, "run_attempts", fake_attempts)
+    code, record = _scripted_run(
+        [("gated", "write_file"), ("calculate", {"status": "success"})],
+        capsys,
+        attempts=2,
+    )
+    assert code == 0 and record["status"] == "success"
+    assert record["result"].startswith("2305843009213693951")
+
+
+def test_the_console_forgets_a_recovery_when_a_new_denial_lands():
+    from gaia.agents.base.console import SilentConsole
+
+    console = SilentConsole()
+    console.note_tool_succeeded()
+    assert console.recovered_from_denial() is False  # nothing denied yet
+    console.deny_tool_execution("a", "no", unattended=True)
+    assert console.recovered_from_denial() is False
+    console.note_tool_succeeded()
+    assert console.recovered_from_denial() is True
+    console.deny_tool_execution("b", "no", unattended=True)
+    assert console.recovered_from_denial() is False
+    assert console.unattended_denial().tool == "b"
+    console.log_auto_approval("c")
+    assert console.denied_tools() == ["a", "b"]
+
+
+def test_the_cli_refusal_for_a_path_names_full_access():
+    from gaia.agents.base.console import cli_refusal_message
+    from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL
+
+    refusal = cli_refusal_message(PATH_ACCESS_PROMPT_TOOL)
+    assert "--full-access" in refusal
+    assert "--dangerously-skip-permissions" not in refusal
 
 
 def test_json_error_record_carries_the_reason(stub_env, capsys):
@@ -1713,7 +2241,7 @@ def test_ctrl_c_exits_130_without_a_traceback(stub_env, capsys):
         def process_query(self, text):
             raise KeyboardInterrupt
 
-    sys.modules["gaia_agent.agent"].GaiaAgent = _Interrupted
+    sys.modules["gaiapy.agent"].GaiaAgent = _Interrupted
     assert print_mode.run("q", model="m", output_format="json") == 130
     captured = capsys.readouterr()
     assert json.loads(captured.out)["error"] == "interrupted"
@@ -1760,7 +2288,7 @@ def test_a_failure_with_no_recorded_error_says_its_status_once(stub_env, capsys)
         def process_query(self, text):
             return {"status": "incomplete", "result": "partial", "conversation": []}
 
-    sys.modules["gaia_agent.agent"].GaiaAgent = _Incomplete
+    sys.modules["gaiapy.agent"].GaiaAgent = _Incomplete
     assert print_mode.run("q", model="m") == 1
     assert capsys.readouterr().err.count("ended with status") == 1
 
@@ -1772,7 +2300,7 @@ def test_an_unexpected_failure_does_not_log_its_traceback_at_info(
         def process_query(self, text):
             raise ConnectionError("reset")
 
-    sys.modules["gaia_agent.agent"].GaiaAgent = _Boom
+    sys.modules["gaiapy.agent"].GaiaAgent = _Boom
     with caplog.at_level(logging.INFO):
         assert print_mode.run("q", model="m") == 1
     assert not [r for r in caplog.records if r.exc_info]
@@ -2116,20 +2644,6 @@ def test_run_turn_turns_off_the_skill_catalogue_and_withholds(stub_env, capsys):
     assert json.loads(capsys.readouterr().out)["withheld_tools"] == ["search_web"]
 
 
-def test_relayed_turn_refuses_tool_restrictions_naming_the_flag():
-    with pytest.raises(RuntimeError, match="--no-web needs the GAIA agent"):
-        print_mode._relay_turn(
-            "q",
-            model=None,
-            verbose=False,
-            max_steps=None,
-            skip_permissions=False,
-            full_access=False,
-            base_url=None,
-            restricted="--no-web",
-        )
-
-
 def test_no_web_tells_the_model_the_shell_is_not_a_way_around(stub_env):
     """The withheld tools only imply the rule; a model with a shell used curl."""
     with patch.object(print_mode, "restrict_tools", lambda *a, **k: []):
@@ -2138,6 +2652,26 @@ def test_no_web_tells_the_model_the_shell_is_not_a_way_around(stub_env):
     assert query.startswith("find the answer")
     assert query.endswith(print_mode.NO_WEB_NOTE)
     assert "through the shell" in query
+    assert "can't look it up" in query
+
+
+def test_no_skills_tells_the_model_skills_are_off(stub_env):
+    """Without the note a model hunted the disk for skills until the time ran out."""
+    with patch.object(print_mode, "restrict_tools", lambda *a, **k: []):
+        assert print_mode.run("list your skills", model="m", no_skills=True) == 0
+    (query,) = _agent().queries
+    assert query == "list your skills" + print_mode.NO_SKILLS_NOTE
+    assert "Do not search the disk for skills" in query
+    # A SKILL.md the user names is an ordinary file, not a skill to load.
+    assert "Files the user names are still fine to read" in query
+
+
+def test_no_web_and_no_skills_add_both_notes(stub_env):
+    with patch.object(print_mode, "restrict_tools", lambda *a, **k: []):
+        assert print_mode.run("q", model="m", no_web=True, no_skills=True) == 0
+    assert _agent().queries == [
+        "q" + print_mode.NO_WEB_NOTE + print_mode.NO_SKILLS_NOTE
+    ]
 
 
 def test_without_no_web_the_request_is_the_users_own(stub_env):

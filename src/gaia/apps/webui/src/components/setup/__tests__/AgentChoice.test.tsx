@@ -4,6 +4,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../../../services/api';
+import { stripIsolates } from '../../../i18n/registry';
 import { useChatStore } from '../../../stores/chatStore';
 import { AGENT_PROGRAMS, SETTINGS, withoutGaiacpp } from '../../../test/setupApiMocks';
 import type { AgentDownload } from '../../../types';
@@ -37,8 +38,11 @@ describe('AgentChoice', () => {
         const cpp = await radio(/gaiacpp/);
         expect(py).toHaveAttribute('aria-checked', 'true');
         expect(cpp).toHaveAttribute('aria-checked', 'false');
-        expect(py).toHaveTextContent(/^gaiapyFull-featured412 MBRecommended$/);
-        expect(cpp).toHaveTextContent(/^gaiacppFast and light7 MBBeta$/);
+        expect(py).toHaveTextContent(/^Full-featuredgaiapy412 MBRecommended$/);
+        expect(cpp).toHaveTextContent(/^Fast and lightgaiacpp7 MBBeta$/);
+        // The friendly name leads; the id is the quiet second label docs and the CLI use.
+        expect(cpp.querySelector('.agent-choice-what')?.firstElementChild).toHaveTextContent('Fast and light');
+        expect(cpp.querySelector('.agent-choice-name')).toHaveTextContent('gaiacpp');
 
         const more = screen.getByRole('button', { name: 'Compare the two' });
         expect(more).toHaveAttribute('aria-expanded', 'false');
@@ -47,15 +51,41 @@ describe('AgentChoice', () => {
 
         fireEvent.click(more);
         expect(more).toHaveAttribute('aria-expanded', 'true');
-        expect(screen.getByText(/gaiapy is the Python agent: every tool and feature, and the most tested/)).toBeVisible();
-        expect(screen.getByText(/gaiacpp is the native C\+\+ agent: it starts in a fraction of a second/)).toBeVisible();
+        expect(screen.getByText(/Full-featured \(gaiapy\) has every tool and feature, and is the most tested/)).toBeVisible();
+        expect(screen.getByText(/Fast and light \(gaiacpp\) starts in a fraction of a second/)).toBeVisible();
         expect(screen.getByText('You can switch later in Settings › Agent & model.')).toBeVisible();
+    });
+
+    it('lists what changes on gaiacpp, not just "fewer features"', async () => {
+        render(<AgentChoice />);
+        await radio(/gaiacpp/);
+        fireEvent.click(screen.getByRole('button', { name: 'Compare the two' }));
+        const differences = within(screen.getByRole('list')).getAllByRole('listitem').map((li) => stripIsolates(li.textContent ?? ''));
+        expect(differences).toEqual([
+            "File changes it makes can't be undone from the chat.",
+            'Document search matches words, not meaning.',
+            "It can't create images, transcribe audio or turn a document into speech.",
+            "The context meter doesn't show how full the conversation is.",
+        ]);
+        expect(screen.queryByText(/fewer tools and features/)).not.toBeInTheDocument();
+    });
+
+    it('selects nothing for a saved agent this version cannot run, and lets the user pick one', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacode' });
+        render(<AgentChoice inSettings />);
+        const py = await radio(/gaiapy/);
+        expect(py).toHaveAttribute('aria-checked', 'false');
+        expect(await radio(/gaiacpp/)).toHaveAttribute('aria-checked', 'false');
+
+        fireEvent.click(py);
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' }));
+        await waitFor(() => expect(py).toHaveAttribute('aria-checked', 'true'));
     });
 
     it('shows no size it could not read', async () => {
         mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, programs: AGENT_PROGRAMS.programs.map((p) => ({ ...p, size_bytes: null })) });
         render(<AgentChoice />);
-        expect(await radio(/gaiapy/)).toHaveTextContent(/^gaiapyFull-featuredRecommended$/);
+        expect(await radio(/gaiapy/)).toHaveTextContent(/^Full-featuredgaiapyRecommended$/);
         expect(document.querySelector('.agent-choice-size')).toBeNull();
     });
 
@@ -75,14 +105,20 @@ describe('AgentChoice', () => {
         expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' });
     });
 
-    it("can't pick gaiacpp where it can't be had, and says why behind the toggle", async () => {
+    it.each([true, false])("can't pick gaiacpp where it can't be had, and says why in view under its row (inSettings %s)", async (inSettings) => {
         mockedApi.getAgentPrograms.mockResolvedValue(withoutGaiacpp('This is a development build; gaiacpp comes with releases.'));
-        render(<AgentChoice inSettings />);
+        render(<AgentChoice inSettings={inSettings} onPending={vi.fn()} />);
         const cpp = await radio(/gaiacpp/);
         expect(cpp).toHaveAttribute('aria-disabled', 'true');
         expect(within(cpp).getByText('Not installed')).toBeVisible();
         const why = "It isn't on this PC and can't be downloaded here: This is a development build; gaiacpp comes with releases.";
         expect(cpp).toHaveAccessibleDescription(why);
+        // Read without opening anything: the comparison stays shut, and the reason is said once.
+        expect(screen.getByRole('button', { name: 'Compare the two' })).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.getAllByText(why)).toHaveLength(1);
+        expect(screen.getByText(why)).toBeVisible();
+        expect(screen.getByText(why).closest('[hidden]')).toBeNull();
+        expect(cpp.nextElementSibling).toBe(screen.getByText(why));
         fireEvent.click(cpp);
         const py = screen.getByRole('radio', { name: /gaiapy/ });
         py.focus();
@@ -90,7 +126,30 @@ describe('AgentChoice', () => {
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
         expect(mockedApi.startAgentDownload).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: 'Compare the two' }));
-        expect(screen.getByText(why)).toBeVisible();
+        expect(screen.getAllByText(why)).toHaveLength(1);
+    });
+
+    it.each([
+        ['no_release', "this GAIA release doesn't include it", 'لا يتضمّنه'],
+        ['unreachable', 'Check your internet connection, or try again later', 'تحقّق من اتصالك بالإنترنت'],
+        ['unverifiable', "can't be verified, so GAIA won't install it", 'تعذّر التحقّق من نسخة'],
+    ] as const)('says a reason the server names by code (%s) in the language in use', async (code, en, ar) => {
+        const listing = withoutGaiacpp('english from the server');
+        mockedApi.getAgentPrograms.mockResolvedValue({
+            ...listing,
+            programs: listing.programs.map((p) => (p.id === 'gaiacpp' ? { ...p, unavailable_code: code } : p)),
+        });
+        const { unmount } = render(<AgentChoice inSettings />);
+        await radio(/gaiacpp/);
+        expect(document.querySelector('.agent-choice-why')).toHaveTextContent(en);
+        unmount();
+
+        useChatStore.setState({ locale: 'ar' });
+        render(<AgentChoice inSettings />);
+        await radio(/gaiacpp/);
+        const why = document.querySelector('.agent-choice-why');
+        expect(why).toHaveTextContent(ar);
+        expect(why).not.toHaveTextContent('english from the server');
     });
 
     it("shows the server's refusal and puts the choice back", async () => {
@@ -142,6 +201,85 @@ describe('AgentChoice', () => {
         expect(await screen.findByRole('alert')).toHaveTextContent(`Couldn't switch the agent: ${busy}`);
         await waitFor(() => expect(screen.getByRole('radio', { name: /gaiapy/ })).toHaveAttribute('aria-checked', 'true'));
         expect(mockedApi.getAgentPrograms).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['agent_switch_chat_busy', 409, 'GAIA is answering in a chat', 'يجيب GAIA حاليًا في محادثة'],
+        ['agent_switch_setup_busy', 409, 'GAIA is still setting up', 'ما زال GAIA يكمِل الإعداد'],
+        ['gaiacpp_not_installed', 422, 'Fast and light is not installed on this PC', 'غير مثبّت على هذا الجهاز'],
+    ] as const)('translates structured switch error %s into Arabic without leaking raw English', async (code, status, en, ar) => {
+        const raw = 'raw English from server';
+        mockedApi.updateSettings.mockRejectedValue(
+            new api.ApiError(raw, status, raw, code, [], { status: code, message: raw }),
+        );
+        const { unmount } = render(<AgentChoice inSettings />);
+        fireEvent.click(await radio(/gaiacpp/));
+        expect(await screen.findByRole('alert')).toHaveTextContent(en);
+        unmount();
+
+        useChatStore.setState({ locale: 'ar' });
+        render(<AgentChoice inSettings />);
+        fireEvent.click(await radio(/gaiacpp/));
+        const alert = await screen.findByRole('alert');
+        expect(stripIsolates(alert.textContent ?? '')).toContain(ar);
+        expect(alert.textContent).not.toContain(raw);
+    });
+
+    it.each([
+        ['en', 'A chat is waiting for your answer', 'Open “Alder budget”'],
+        ['pt-BR', 'Uma conversa está esperando sua resposta', 'Abrir “Alder budget”'],
+        ['es-419', 'Un chat está esperando tu respuesta', 'Abrir “Alder budget”'],
+        ['ar', 'محادثة تنتظر إجابتك', 'فتح “Alder budget”'],
+    ] as const)('names the chat waiting on the user, in %s, and opens it from Settings', async (locale, message, open) => {
+        const raw = 'raw English from server';
+        mockedApi.updateSettings.mockRejectedValue(
+            new api.ApiError(raw, 409, raw, 'agent_switch_chat_busy', [], {
+                status: 'agent_switch_chat_busy', message: raw, chats: [{ id: 'chat-a', title: 'Alder budget', waiting: true }],
+            }),
+        );
+        useChatStore.setState({ locale, settingsSection: 'model' });
+        render(<AgentChoice inSettings />);
+        fireEvent.click(await radio(/gaiacpp/));
+        const alert = await screen.findByRole('alert');
+        expect(stripIsolates(alert.textContent ?? '')).toContain(message);
+        expect(alert.textContent).not.toContain(raw);
+        fireEvent.click(within(alert).getByRole('button', { name: (n) => stripIsolates(n).includes(open) }));
+        expect(useChatStore.getState().currentSessionId).toBe('chat-a');
+        expect(useChatStore.getState().settingsSection).toBeNull();
+    });
+
+    it('keeps the generic message when a chat is still answering, and still lists the chats', async () => {
+        const raw = 'raw English from server';
+        mockedApi.updateSettings.mockRejectedValue(
+            new api.ApiError(raw, 409, raw, 'agent_switch_chat_busy', [], {
+                status: 'agent_switch_chat_busy', message: raw,
+                chats: [{ id: 'a', title: 'One', waiting: true }, { id: 'b', title: 'Two', waiting: false }],
+            }),
+        );
+        render(<AgentChoice inSettings />);
+        fireEvent.click(await radio(/gaiacpp/));
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('GAIA is answering in a chat');
+        expect(within(alert).getAllByRole('button')).toHaveLength(2);
+    });
+
+    it('translates agent_stop_failed into Arabic while keeping the saved agent and cause', async () => {
+        const raw = 'raw stop failure from server';
+        mockedApi.updateSettings.mockRejectedValue(
+            new api.ApiError(raw, 500, raw, 'agent_stop_failed', [], {
+                status: 'agent_stop_failed', agent: 'gaiacpp', error: 'daemon offline', message: raw,
+            }),
+        );
+        mockedApi.getAgentPrograms.mockResolvedValueOnce(AGENT_PROGRAMS).mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        useChatStore.setState({ locale: 'ar' });
+        render(<AgentChoice inSettings />);
+        fireEvent.click(await radio(/gaiacpp/));
+        const alert = await screen.findByRole('alert');
+        const text = stripIsolates(alert.textContent ?? '');
+        expect(text).toContain('تم حفظ اختيار الوكيل');
+        expect(text).toContain('gaiacpp');
+        expect(text).toContain('daemon offline');
+        expect(text).not.toContain(raw);
     });
 
     it('waits while setup is busy', async () => {
@@ -202,8 +340,8 @@ describe('AgentChoice in Settings: downloading gaiacpp', () => {
         render(<AgentChoice inSettings />);
         fireEvent.click(await download());
         const alert = await screen.findByRole('alert');
-        expect(alert).toHaveTextContent("gaiacpp didn't download.");
-        expect(alert).toHaveTextContent('gaiapy stays the agent.');
+        expect(alert).toHaveTextContent("Fast and light didn't download.");
+        expect(alert).toHaveTextContent('Full-featured stays the agent.');
         expect(alert).toBeVisible();
         expect(screen.getByRole('radio', { name: /gaiapy/ })).toHaveAttribute('aria-checked', 'true');
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
@@ -216,13 +354,26 @@ describe('AgentChoice in Settings: downloading gaiacpp', () => {
         expect(await screen.findByRole('progressbar', { name: /gaiacpp/ })).toBeVisible();
     });
 
+    it('a failed download names both agents by their chosen-language names, never gaiacpp or gaiapy', async () => {
+        mockedApi.startAgentDownload.mockResolvedValueOnce(job({ state: 'failed', error: 'Checksum mismatch.' }));
+        render(<AgentChoice inSettings />);
+        fireEvent.click(await download());
+        await screen.findByRole('alert');
+        act(() => { useChatStore.setState({ locale: 'ar' }); });
+        const alert = await screen.findByRole('alert');
+        const text = stripIsolates(alert.textContent ?? '');
+        expect(text).toContain('لم يكتمل تنزيل سريع وخفيف');
+        expect(text).toContain('يبقى كامل الميزات هو الوكيل');
+        expect(text).not.toContain('gaiapy');
+    });
+
     it('a download the server forgot (it restarted) is a failure with Retry, not a vanished row', async () => {
         mockedApi.startAgentDownload.mockResolvedValue(job({ bytes_done: 2_720_000 }));
         mockedApi.getAgentDownload.mockResolvedValue({ state: 'idle', bytes_done: 0, bytes_total: null, error: null });
         render(<AgentChoice inSettings />);
         fireEvent.click(await download());
         const alert = await screen.findByRole('alert', {}, { timeout: 3000 });
-        expect(alert).toHaveTextContent("gaiacpp didn't download.");
+        expect(alert).toHaveTextContent("Fast and light didn't download.");
         expect(alert).toHaveTextContent('The download stopped because GAIA restarted.');
         expect(within(alert).getByRole('button', { name: /Retry/ })).toBeVisible();
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
@@ -275,5 +426,75 @@ describe('AgentChoice in setup: a pick is held for Continue', () => {
         fireEvent.click(screen.getByRole('radio', { name: /gaiapy/ }));
         expect(onPending).toHaveBeenLastCalledWith(null);
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
+    });
+});
+
+describe('AgentChoice: a gaiacpp from another GAIA release', () => {
+    const OUTDATED = {
+        ...AGENT_PROGRAMS,
+        programs: [
+            AGENT_PROGRAMS.programs[0],
+            { ...AGENT_PROGRAMS.programs[1], can_download: true, update_available: true, version: '0.27.0-rc.8', release_version: '0.27.0-rc.10' },
+        ],
+    };
+    const update = () => screen.findByRole('button', { name: 'Update gaiacpp' });
+
+    beforeEach(() => {
+        mockedApi.getAgentPrograms.mockResolvedValue(OUTDATED);
+    });
+
+    it.each([[true], [false]])('says it is out of date, with both versions, in view (in Settings: %s)', async (inSettings) => {
+        render(<AgentChoice inSettings={inSettings} />);
+        const cpp = await radio(/gaiacpp/);
+        // Update and the sentence under the row say it; the radio is described by that sentence.
+        expect(cpp).not.toHaveTextContent('Out of date');
+        expect(cpp).toHaveAccessibleDescription(/from another GAIA release/);
+        const note = "This PC's gaiacpp is version 0.27.0-rc.8, from another GAIA release; this GAIA's is 0.27.0-rc.10. Update downloads this release's copy.";
+        expect(stripIsolates(screen.getByText(/from another GAIA release/).textContent ?? '')).toBe(note);
+        expect(screen.getByText(/from another GAIA release/)).toBeVisible();
+        expect(await update()).toBeVisible();
+    });
+
+    it('still lets the user pick it: an older copy is not blocked', async () => {
+        render(<AgentChoice inSettings />);
+        const cpp = await radio(/gaiacpp/);
+        expect(cpp).not.toHaveAttribute('aria-disabled');
+        fireEvent.click(cpp);
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' }));
+        expect(mockedApi.startAgentDownload).not.toHaveBeenCalled();
+    });
+
+    it("Update downloads this release's copy and does not switch agents", async () => {
+        mockedApi.startAgentDownload.mockResolvedValue(job({ bytes_done: 2_720_000 }));
+        mockedApi.getAgentDownload.mockResolvedValue(job({ state: 'done', bytes_done: 6_800_000 }));
+        render(<AgentChoice inSettings />);
+        fireEvent.click(await update());
+        expect(mockedApi.startAgentDownload).toHaveBeenCalledTimes(1);
+        await screen.findByRole('progressbar', { name: /gaiacpp/ });
+
+        mockedApi.getAgentPrograms.mockResolvedValue(AGENT_PROGRAMS);
+        await waitFor(() => expect(screen.queryByText(/from another GAIA release/)).toBeNull(), { timeout: 3000 });
+        expect(screen.queryByRole('button', { name: 'Update gaiacpp' })).toBeNull();
+        expect(mockedApi.updateSettings).not.toHaveBeenCalled();
+        expect(screen.getByRole('radio', { name: /gaiapy/ })).toHaveAttribute('aria-checked', 'true');
+    });
+
+    it('says so without versions when the copy could not say its own', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue({
+            ...OUTDATED, programs: [OUTDATED.programs[0], { ...OUTDATED.programs[1], version: null }],
+        });
+        render(<AgentChoice inSettings />);
+        await radio(/gaiacpp/);
+        expect(screen.getByText(/from another GAIA release/)).toHaveTextContent("gaiacpp is from another GAIA release. Update downloads this release's copy.");
+    });
+
+    it('shows nothing for a copy that matches, or one this release cannot replace', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue({
+            ...OUTDATED, programs: [OUTDATED.programs[0], { ...OUTDATED.programs[1], can_download: false, update_available: false }],
+        });
+        render(<AgentChoice inSettings />);
+        const cpp = await radio(/gaiacpp/);
+        expect(cpp).not.toHaveTextContent('Out of date');
+        expect(screen.queryByRole('button', { name: 'Update gaiacpp' })).toBeNull();
     });
 });

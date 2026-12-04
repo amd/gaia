@@ -15,9 +15,9 @@ from unittest.mock import patch
 
 import pytest
 
-pytest.importorskip("gaia_agent")
+pytest.importorskip("gaiapy")
 
-from gaia_agent.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
 from gaia.agents.base.tools import _TOOL_REGISTRY  # noqa: E402
 
@@ -34,8 +34,8 @@ def gaia_docs(tmp_path, monkeypatch):
 def _build(**overrides) -> ChatAgent:
     config = ChatAgentConfig(silent_mode=True, **overrides)
     with (
-        patch("gaia_agent.chat_agent.RAGSDK"),
-        patch("gaia_agent.chat_agent.RAGConfig"),
+        patch("gaiapy.chat_agent.RAGSDK"),
+        patch("gaiapy.chat_agent.RAGConfig"),
     ):
         return ChatAgent(config)
 
@@ -76,7 +76,7 @@ def test_saving_to_my_documents_names_the_users_folder_not_gaias(
 ):
     # "my Documents folder" sent new files into the hidden GAIA folder.
     documents = Path.home() / "OneDrive" / "Documents"
-    monkeypatch.setattr("gaia_agent.chat_agent.documents_dir", lambda: documents)
+    monkeypatch.setattr("gaiapy.chat_agent.documents_dir", lambda: documents)
     agent = _build(allowed_paths=[str(gaia_docs)])
     try:
         line = _folders_line(agent.get_session_folders_system_prompt())
@@ -128,19 +128,19 @@ def test_the_fast_chat_profile_has_no_folders_line(gaia_docs):
 def test_the_agent_ui_names_its_scheduled_tasks_page(gaia_docs):
     agent = _build(allowed_paths=[str(gaia_docs)], surface="agent_ui")
     try:
-        prompt = agent._get_system_prompt()
+        context = agent.session_context
     finally:
         agent.__del__()
 
-    assert "**Scheduled tasks** in the sidebar" in prompt
-    assert "never say scheduling is unavailable" in prompt
+    assert "**Scheduled tasks** in the sidebar" in context
+    assert "never say scheduling is unavailable" in context
 
 
 @pytest.mark.parametrize("surface", [None, "tui", "cli"])
 def test_other_front_ends_get_no_scheduled_tasks_line(gaia_docs, surface):
     agent = _build(allowed_paths=[str(gaia_docs)], surface=surface)
     try:
-        assert "Scheduled tasks" not in agent._get_system_prompt()
+        assert "Scheduled tasks" not in agent.system_prompt + agent.session_context
     finally:
         agent.__del__()
 
@@ -151,16 +151,50 @@ def _unsupported_line(prompt: str) -> str:
 
 
 @pytest.mark.parametrize("surface", [None, "tui", "agent_ui"])
-def test_scheduling_is_never_both_unsupported_and_offered(gaia_docs, surface):
+def test_only_the_agent_ui_is_pointed_at_scheduled_tasks(gaia_docs, surface):
     agent = _build(allowed_paths=[str(gaia_docs)], surface=surface)
     try:
-        prompt = agent._get_system_prompt()
+        context = agent.session_context
     finally:
         agent.__del__()
 
-    offered = "Scheduled tasks" in prompt
-    assert offered == (surface == "agent_ui")
-    assert ("scheduling" in _unsupported_line(prompt)) != offered
+    assert ("Scheduled tasks" in context) == (surface == "agent_ui")
+
+
+# Gemma follows whichever of two contradicting lines it read last.
+def test_the_agent_ui_line_overrides_unsupported_scheduling(gaia_docs):
+    agent = _build(allowed_paths=[str(gaia_docs)], surface="agent_ui")
+    try:
+        unsupported = _unsupported_line(agent.system_prompt)
+        context = agent.session_context
+    finally:
+        agent.__del__()
+
+    assert "scheduling" in unsupported
+    assert "replaces any **UNSUPPORTED:** entry for scheduling" in context
+
+
+# A front end's turn can only reuse the prompt the start-up warm-up cached when
+# both send the same system prompt and tools; Gemma re-reads all of it otherwise.
+@pytest.mark.parametrize("surface", ["agent_ui", "tui", "cli"])
+def test_every_front_end_sends_the_prefix_the_warm_up_caches(
+    gaia_docs, tmp_path, surface
+):
+    work = tmp_path / "project"
+    work.mkdir()
+    warm = _build()
+    turn = _build(
+        surface=surface,
+        ui_session_id="chat-1",
+        working_directory=str(work),
+        allowed_paths=[str(work), str(gaia_docs)],
+    )
+    try:
+        assert turn.system_prompt == warm.system_prompt
+        assert turn._openai_tools == warm._openai_tools
+    finally:
+        warm.__del__()
+        turn.__del__()
 
 
 def test_only_sending_email_is_unsupported_when_email_tools_are_registered(

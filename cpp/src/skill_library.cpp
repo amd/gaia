@@ -8,6 +8,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <random>
 #include <sstream>
 #include <vector>
@@ -108,6 +109,9 @@ void removeStaleInstallLeftovers(const fs::path& root, const std::string& name) 
     for (const auto& dir : stale) fs::remove_all(dir, ec);
 }
 
+/// .claude/skills of the project or the user: parsed the way Claude Code reads them.
+bool isClaudeRoot(const std::string& label) { return label.rfind("claude-", 0) == 0; }
+
 } // namespace
 
 std::vector<SkillRoot> SkillLibrary::defaultRoots() {
@@ -148,7 +152,9 @@ void SkillLibrary::refresh() {
         std::sort(dirs.begin(), dirs.end());
         for (const auto& dir : dirs) {
             try {
-                Skill s = parseSkillMetadata(dir.string(), root.label, root.readOnly);
+                Skill s = isClaudeRoot(root.label)
+                              ? parseProjectSkillMetadata(dir.string(), root.label, root.readOnly)
+                              : parseSkillMetadata(dir.string(), root.label, root.readOnly);
                 auto it = skills_.find(s.name);
                 if (it != skills_.end()) {
                     shadowed_.push_back(s.name + " (" + root.label + ") shadowed by " + it->second.root);
@@ -156,9 +162,14 @@ void SkillLibrary::refresh() {
                 }
                 skills_.emplace(s.name, std::move(s));
             } catch (const std::exception& e) {
-                failures_.push_back((dir / "SKILL.md").string() + ": " + e.what());
+                failures_.push_back(dir.string() + ": " + e.what());
             }
         }
+    }
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    for (auto it = loaded_.begin(); it != loaded_.end();) {
+        if (skills_.find(it->first) == skills_.end()) it = loaded_.erase(it);
+        else ++it;
     }
 }
 
@@ -181,7 +192,7 @@ std::string SkillLibrary::renderPrompt() const {
             out << "Skill directory: " << skill.directory()
                 << " (resolve relative paths in these instructions against it)\n";
         }
-        out << skill.body << "\n";
+        out << learnedBody(skill, nullptr) << "\n";
     }
     return out.str();
 }
@@ -194,7 +205,30 @@ Skill SkillLibrary::loadFull(const std::string& name) const {
         throw SkillError("No installed skill named '" + name + "'. Installed: " +
                          (known.empty() ? "none" : known) + ".");
     }
-    return parseSkillFile(it->second.directory(), it->second.root, it->second.readOnly);
+    const Skill& s = it->second;
+    return isClaudeRoot(s.root) ? parseProjectSkillFile(s.directory(), s.root, s.readOnly)
+                                : parseSkillFile(s.directory(), s.root, s.readOnly);
+}
+
+std::string SkillLibrary::learnedBody(const Skill& authored, size_t* applied) const {
+    if (applied) *applied = 0;
+    if (!resolver_) return authored.body;
+    try {
+        ResolvedSkill resolved = resolver_(authored);
+        if (applied) *applied = resolved.applied.size();
+        return resolved.body;
+    } catch (const std::exception& e) {
+        // The skill still loads as written: losing its instructions would be worse than losing a correction.
+        std::cerr << "gaia: learned changes to skill '" << authored.name << "' were not applied: " << e.what()
+                  << std::endl;
+        return authored.body;
+    }
+}
+
+Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) const {
+    Skill s = loadFull(name);
+    s.body = learnedBody(s, applied);
+    return s;
 }
 
 void SkillLibrary::registerTools(ToolRegistry& registry) {
@@ -229,8 +263,9 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     load.callback = [this](const json& args) -> json {
         const std::string name = args.value("name", "");
         Skill s;
+        size_t learned = 0;
         try {
-            s = loadFull(name);
+            s = loadEffective(name, &learned);
         } catch (const std::exception& e) {
             return json{{"status", "error"}, {"error", e.what()}};
         }
@@ -239,6 +274,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                     {"directory", s.directory()},
                     {"tier", s.securityTier()},
                     {"instructions", s.body}};
+        if (learned) out["learned_changes"] = learned;
         if (!s.isInstructionOnly()) {
             out["note"] = "This skill also ships Python tools (" +
                           json(s.toolNames()).dump() +
@@ -395,7 +431,11 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
     const fs::path zip = work / filename;
     std::ofstream(zip, std::ios::binary) << bytes;
 #ifdef _WIN32
-    const std::string cmd = "tar -xf \"" + zip.string() + "\" -C \"" + (work / "x").string() + "\"";
+    // Windows' own tar by full path: it reads zip archives (Git's tar earlier on PATH doesn't), and
+    // cmd.exe would run a tar.bat in the working folder first.
+    const std::string tar = systemProgramPath("tar.exe");
+    // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
+    const std::string cmd = "\"\"" + tar + "\" -xf \"" + zip.string() + "\" -C \"" + (work / "x").string() + "\"\"";
 #else
     const std::string cmd = "unzip -q -o '" + zip.string() + "' -d '" + (work / "x").string() + "'";
 #endif

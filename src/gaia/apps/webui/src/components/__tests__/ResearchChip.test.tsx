@@ -4,17 +4,19 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ResearchChip, withResearch } from '../ResearchChip';
+import { readSkillsForResearch, researchNeedsSkills, ResearchChip, withResearch } from '../ResearchChip';
+import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { NEW_CHAT_RESEARCH, researchOn, useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
-import { rememberInstalledSkills } from '../../utils/research';
+import { forgetInstalledSkills } from '../../utils/installedSkills';
 
 vi.mock('../../services/api', () => ({ listSkills: vi.fn() }));
 const listSkills = vi.mocked(api.listSkills);
 
 beforeEach(() => {
+    useActiveAgentStore.setState({ current: null });
     useChatStore.setState({ research: {} });
-    rememberInstalledSkills([]);
+    forgetInstalledSkills();
     listSkills.mockReset();
     listSkills.mockResolvedValue({ skills: [{ name: 'docx' }] as Awaited<ReturnType<typeof api.listSkills>>['skills'], invalid: {} });
 });
@@ -27,6 +29,31 @@ describe('ResearchChip and skill commands', () => {
         expect(listSkills).toHaveBeenCalled();
         expect(withResearch('draft a memo', null)).toBe('/research draft a memo');
         expect(withResearch('/pptx a deck', null)).toBe('/research /pptx a deck');
+    });
+
+    it('reads the skills before a /name message sent ahead of the list', async () => {
+        useChatStore.setState({ research: { [NEW_CHAT_RESEARCH]: true } });
+        await readSkillsForResearch('/Docx draft a memo', null);
+        expect(listSkills).toHaveBeenCalledTimes(1);
+        expect(withResearch('/Docx draft a memo', null)).toBe('/docx draft a memo');
+        await readSkillsForResearch('/docx again', null);
+        await readSkillsForResearch('plain question', null);
+        expect(listSkills).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads nothing for plain text or while research mode is off', async () => {
+        await readSkillsForResearch('/docx draft a memo', null);
+        useChatStore.setState({ research: { [NEW_CHAT_RESEARCH]: true } });
+        await readSkillsForResearch('what is RISC-V', null);
+        expect(listSkills).not.toHaveBeenCalled();
+    });
+
+    it('rejects when the skills cannot be read, and asks again next time', async () => {
+        useChatStore.setState({ research: { [NEW_CHAT_RESEARCH]: true } });
+        listSkills.mockRejectedValueOnce(new Error('GAIA is not running'));
+        await expect(readSkillsForResearch('/docx draft a memo', null)).rejects.toThrow('GAIA is not running');
+        await readSkillsForResearch('/docx draft a memo', null);
+        expect(withResearch('/docx draft a memo', null)).toBe('/docx draft a memo');
     });
 });
 
@@ -93,5 +120,28 @@ describe('a new chat takes the Research choice', () => {
         useChatStore.getState().adoptDraftResearch('s2', 'Summarise this file');
         const state = useChatStore.getState();
         expect([researchOn(state, 's2'), researchOn(state, null)]).toEqual([false, true]);
+    });
+});
+
+describe('ResearchChip on gaiacpp', () => {
+    it('renders the chip and prepends /research when gaiacpp is active', async () => {
+        useChatStore.setState({ research: { [NEW_CHAT_RESEARCH]: true } });
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+
+        render(<ResearchChip sessionId={null} />);
+        const chip = screen.getByRole('button', { name: 'Research' });
+        expect(chip).toBeInTheDocument();
+        expect(chip).toHaveAttribute('aria-pressed', 'true');
+        await waitFor(() => expect(listSkills).toHaveBeenCalled());
+        expect(withResearch('best coffee roasters', null)).toBe('/research best coffee roasters');
+        expect(researchNeedsSkills('/docx draft a memo', null)).toBe(false);
+        forgetInstalledSkills();
+        expect(researchNeedsSkills('/docx draft a memo', null)).toBe(true);
+    });
+
+    it('renders the chip when Full-featured is active', () => {
+        useActiveAgentStore.setState({ current: 'gaiapy' });
+        render(<ResearchChip sessionId={null} />);
+        expect(screen.getByRole('button', { name: 'Research' })).toBeInTheDocument();
     });
 });

@@ -98,8 +98,10 @@ Unicode true
 ; The terminal's exe before it became gaia-cli: an upgrade removes it.
 !define LEGACY_TUI_EXE    "gaia-tui.exe"
 !define AGENT_EXE         "gaia-agent.exe"
-; The native agent gaia-cli runs, in place of gaia-agent, from beside itself.
+; The native agent a user can switch gaia-cli to; it runs from beside it.
 !define NATIVE_AGENT_EXE  "gaiacpp.exe"
+; What the daemon verifies gaia-agent.exe against before starting it.
+!define AGENT_RECORD      "gaia-agent.install.json"
 ; The frozen gaia core; its _internal folder sits beside it.
 !define CORE_EXE          "gaia.exe"
 
@@ -452,6 +454,12 @@ Section "GAIA Terminal UI (terminal)" SecMain
   File "${PAYLOAD_DIR}\${TUI_EXE}"
   File "${PAYLOAD_DIR}\${AGENT_EXE}"
   File "${PAYLOAD_DIR}\${NATIVE_AGENT_EXE}"
+  ; build-setup.sh defines SHIP_AGENT_RECORD when the payload holds one.
+!ifdef SHIP_AGENT_RECORD
+  File "${PAYLOAD_DIR}\${AGENT_RECORD}"
+!else
+  Delete "$INSTDIR\${AGENT_RECORD}"
+!endif
   File "${PAYLOAD_DIR}\LICENSE.md"
   ; The frozen gaia core: gaia.exe and its _internal folder, beside gaia-cli so
   ; the terminal UI and PATH both find it. An update's files replace all of it.
@@ -1170,6 +1178,7 @@ Section "Uninstall"
   Delete "$INSTDIR\${LEGACY_TUI_EXE}"
   Delete "$INSTDIR\${AGENT_EXE}"
   Delete "$INSTDIR\${NATIVE_AGENT_EXE}"
+  Delete "$INSTDIR\${AGENT_RECORD}"
   Delete "$INSTDIR\${CORE_EXE}"
   RMDir /r "$INSTDIR\_internal"
   Delete "$INSTDIR\LICENSE.md"
