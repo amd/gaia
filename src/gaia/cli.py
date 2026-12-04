@@ -10041,8 +10041,20 @@ def _handle_hub_list(args):
 
 
 def _handle_hub_install(args):
-    inst = _hub_daemon()
+    from gaia.skills.human_only import (
+        AGENT_INSTALL_MESSAGE,
+        SkillHumanOnlyError,
+        require_user_terminal,
+    )
+
     agent_id = args.agent_id
+    # The daemon installs in its own, unmarked process: check the caller here.
+    try:
+        require_user_terminal("gaia hub install", AGENT_INSTALL_MESSAGE)
+    except SkillHumanOnlyError as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        sys.exit(1)
+    inst = _hub_daemon()
     r = _hub_request(
         inst,
         "POST",

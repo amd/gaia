@@ -100,6 +100,20 @@ def _kill_seen(owner: int, seen: Dict[int, psutil.Process]) -> None:
         )
 
 
+def taskkill_exe() -> str:
+    """System32's taskkill by absolute path; a bare name would search the cwd first."""
+    root = os.environ.get("SystemRoot")
+    if not root:
+        raise FileNotFoundError(
+            "SystemRoot is not set, so taskkill.exe cannot be located; "
+            "only the direct child can be killed."
+        )
+    path = os.path.join(root, "System32", "taskkill.exe")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"taskkill.exe not found at {path}")
+    return path
+
+
 def kill_tree(
     proc: subprocess.Popen,
     seen: Optional[Dict[int, psutil.Process]] = None,
@@ -121,12 +135,14 @@ def kill_tree(
     # taskkill /T would reach a spared process too; then only psutil kills.
     if running and os.name == "nt" and not spared:
         try:
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            subprocess.run(  # nosec B603 - absolute System32 path, pid from our Popen
+                [taskkill_exe(), "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
                 check=False,
                 timeout=_REAP_S * 6,
             )
+        except FileNotFoundError as e:
+            log.error("taskkill unavailable (%s); killing what was seen", e)
         except subprocess.TimeoutExpired:
             log.error("taskkill of pid %s hung; killing what was seen", proc.pid)
     if os.name != "nt":
