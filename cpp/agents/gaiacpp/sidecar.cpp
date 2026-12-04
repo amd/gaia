@@ -1593,6 +1593,11 @@ private:
                                              "session_id. A chat's full access is /sessions/{id}/bypass.");
             }
         }
+        // Full access builds no folder scope, so it could not apply GAIA_ALLOWED_PATHS.
+        if (fullAccess && envAllowedPaths()) {
+            throw BadRequest(422, "full_access can't be used while GAIA_ALLOWED_PATHS is set: full access lifts "
+                                  "the folder scope that setting narrows. Drop full_access or unset it.");
+        }
 
         // The UI sends the conversation every turn.
         std::vector<Message> history;
