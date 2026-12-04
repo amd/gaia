@@ -2842,7 +2842,7 @@ export const enMessages = {
     'setup.progress.announceState': '{name}: {state}',
     'setup.progress.announceFailed': '{name} failed to download.',
     'setup.progress.announceOverall': 'Downloads {n} percent done.',
-    'setup.fail.network': 'The connection dropped while downloading {name}. Press Retry to continue from where it stopped.',
+    'setup.fail.network': 'GAIA couldn’t reach the download server for {name}. Check your internet connection or proxy, then press Retry. Anything already downloaded is kept.',
     'setup.fail.diskFull': 'Ran out of disk space after {done} of {name}. Free {need} and press Retry. Nothing was lost; the download continues from where it stopped.',
     'setup.fail.verify': '{name} downloaded but didn’t load. Retry deletes it and downloads it again.',
     'setup.fail.testMemory': '{name} is downloaded, but this PC didn’t have enough free memory to test it. Close some apps, then press Retry to test it again. Nothing is downloaded again.',

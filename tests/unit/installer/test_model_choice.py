@@ -206,6 +206,11 @@ def test_a_remote_server_that_does_not_say_is_unknown():
         ("Insufficient disk space in Lemonade's model cache", "disk_full"),
         ("Connection reset by peer", "network"),
         ("Read timed out", "network"),
+        # curl's own failures from Lemonade's pull: no server reached at all.
+        ("Download failed for x: CURL error: Unsupported protocol", "network"),
+        ("CURL error: Could not resolve host: huggingface.co", "network"),
+        ("SSL certificate problem: unable to get local issuer certificate", "network"),
+        ("HTTP 503 Service Unavailable", "network"),
         ("checkpoint not found on Hugging Face", "lemonade"),
         (
             "Failed to create directory 'C:\\Users\\you\\.cache\\huggingface\\hub\\models--x': "

@@ -2795,7 +2795,7 @@ const messages: Messages = {
     'setup.progress.announceState': '{name}: {state}',
     'setup.progress.announceFailed': 'Falha ao baixar {name}.',
     'setup.progress.announceOverall': 'Downloads {n} por cento concluídos.',
-    'setup.fail.network': 'A conexão caiu durante o download de {name}. Pressione Tentar novamente para continuar de onde parou.',
+    'setup.fail.network': 'O GAIA não conseguiu acessar o servidor de download de {name}. Verifique sua conexão com a internet ou o proxy e pressione Tentar novamente. O que já foi baixado é mantido.',
     'setup.fail.diskFull': 'O espaço em disco acabou após {done} de {name}. Libere {need} e pressione Tentar novamente. Nada foi perdido; o download continua de onde parou.',
     'setup.fail.verify': '{name} foi baixado, mas não carregou. Tentar novamente o exclui e baixa de novo.',
     'setup.fail.testMemory': '{name} foi baixado, mas este PC não tinha memória livre suficiente para testá-lo. Feche alguns apps e pressione Tentar novamente para testá-lo de novo. Nada é baixado de novo.',
