@@ -214,6 +214,9 @@ class LemonadeClients:
         self._looked = False
         self._last_sweep = clock()
         self._empty_since: Optional[float] = clock()
+        # An app has registered with this daemon at some point, so it exits
+        # once the last one has gone (gaia.daemon.lifetime).
+        self._app_seen = False
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._timeout_error: Optional[str] = None
@@ -282,6 +285,8 @@ class LemonadeClients:
             if not client.agent:
                 self._generation += 1
                 self._empty_since = None
+                if kind == "app":
+                    self._app_seen = True
             count = len(self._users())
         logger.info(
             "lemonade clients: %s registered (%s%s, pids %s); %d connected",
@@ -350,11 +355,13 @@ class LemonadeClients:
             clients = [c.to_dict() for c in self._clients.values()]
             empty_since = self._empty_since
             active_at = self._active_at
+            app_seen = self._app_seen
         now = self._clock()
         idle = None if empty_since is None else now - empty_since
         return {
             "clients": clients,
             "idle_seconds": idle,
+            "app_seen": app_seen,
             "seconds_since_request": None if active_at is None else now - active_at,
             "idle_timeout_error": self._timeout_error,
         }
