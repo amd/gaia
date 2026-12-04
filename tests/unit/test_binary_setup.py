@@ -666,3 +666,103 @@ def test_cancel_is_safe_to_call_twice():
 
     login.cancel()
     login.cancel()  # must not raise — the tool calls it in a finally block
+
+
+# ---------------------------------------------------------------------------
+# The CLI runs from PATH, never from the folder GAIA was started in
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def windows_path_layout(tmp_path, monkeypatch):
+    """A project folder (cwd) holding a planted gh.exe, and a PATH folder."""
+    from gaia.skills import binary_setup
+
+    project = tmp_path / "project"
+    on_path = tmp_path / "bin"
+    project.mkdir()
+    on_path.mkdir()
+    (project / "gh.exe").write_bytes(b"planted")
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(binary_setup.sys, "platform", "win32")
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    return binary_setup, project, on_path
+
+
+def test_the_cli_runs_from_path_not_the_current_folder(
+    windows_path_layout, monkeypatch
+):
+    binary_setup, project, on_path = windows_path_layout
+    (on_path / "gh.exe").write_bytes(b"real")
+    monkeypatch.setenv("PATH", str(on_path))
+    assert binary_setup._pinned(["gh", "auth", "status"]) == [
+        str(on_path / "gh.exe"),
+        "auth",
+        "status",
+    ]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [".", "", "project", "{project}", "{project}{sep}", "{PROJECT}"],
+    ids=["dot", "empty", "relative", "absolute", "trailing-sep", "other-case"],
+)
+def test_the_current_folder_on_path_is_never_searched(
+    windows_path_layout, monkeypatch, entry
+):
+    binary_setup, project, _ = windows_path_layout
+    import os
+
+    spelled = entry.format(project=project, PROJECT=str(project).upper(), sep=os.sep)
+    if entry == "{PROJECT}" and os.path.normcase("A") != os.path.normcase("a"):
+        pytest.skip("folder case is significant on this filesystem")
+    monkeypatch.setenv("PATH", spelled)
+    with pytest.raises(FileNotFoundError, match="not found on PATH"):
+        binary_setup._pinned(["gh", "auth", "status"])
+
+
+def test_a_status_read_with_only_a_planted_cli_fails_loudly(
+    windows_path_layout, monkeypatch
+):
+    binary_setup, _, on_path = windows_path_layout
+    monkeypatch.setenv("PATH", str(on_path))
+    ran = []
+    monkeypatch.setattr(
+        binary_setup.subprocess, "run", lambda argv, **kw: ran.append(argv)
+    )
+    with pytest.raises(binary_setup.SetupError, match="not found on PATH"):
+        binary_setup.detect(BINARY_POLICIES["gh"], which=lambda _name: "gh.exe")
+    assert ran == []
+
+
+def test_a_script_shim_on_path_is_refused_not_run_through_a_shell(
+    windows_path_layout, monkeypatch
+):
+    binary_setup, _, on_path = windows_path_layout
+    (on_path / "gh.cmd").write_bytes(b"@echo off")
+    monkeypatch.setenv("PATH", str(on_path))
+    with pytest.raises(FileNotFoundError, match="cmd.exe"):
+        binary_setup._pinned(["gh", "auth", "status"])
+
+
+def test_sign_in_starts_the_cli_found_on_path(windows_path_layout, monkeypatch):
+    binary_setup, _, on_path = windows_path_layout
+    (on_path / "gh.exe").write_bytes(b"real")
+    monkeypatch.setenv("PATH", str(on_path))
+    started = []
+
+    def _fake_popen(argv, **_kw):
+        started.append(argv)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(binary_setup.subprocess, "Popen", _fake_popen)
+    with pytest.raises(binary_setup.SetupError):
+        binary_setup.start_device_login(BINARY_POLICIES["gh"])
+    assert started and started[0][0] == str(on_path / "gh.exe")
+
+
+def test_posix_hands_the_bare_name_to_exec(monkeypatch):
+    from gaia.skills import binary_setup
+
+    monkeypatch.setattr(binary_setup.sys, "platform", "linux")
+    assert binary_setup._pinned(["gh", "auth", "status"]) == ["gh", "auth", "status"]
