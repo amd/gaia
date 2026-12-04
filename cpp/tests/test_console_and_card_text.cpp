@@ -653,8 +653,9 @@ TEST(ConsoleText, ValidCharactersAtEachEdgeOfTheRangesPassWhole) {
         EXPECT_EQ(sanitizeTerminalText("a" + good + "b"), "a" + good + "b") << printable(good);
         for (size_t cut = 1; cut < good.size(); ++cut) {
             StreamText stream;
-            const std::string out = stream.push("a" + good.substr(0, cut)) + stream.push(good.substr(cut) + "b") +
-                                    stream.finish();
+            std::string out = stream.push("a" + good.substr(0, cut));
+            out += stream.push(good.substr(cut) + "b");
+            out += stream.finish();
             EXPECT_EQ(out, "a" + good + "b") << printable(good) << " cut at " << cut;
         }
     }
@@ -777,7 +778,9 @@ TEST(ConsoleTextCuts, DroppedC1ControlNeverJoinsIntoARawHazard) {
                 if ((checked & 15) != 0) continue;
                 for (size_t cut = 1; cut < in.size(); ++cut) {
                     StreamText st;
-                    const std::string out = st.push(in.substr(0, cut)) + st.push(in.substr(cut)) + st.finish();
+                    std::string out = st.push(in.substr(0, cut));
+                    out += st.push(in.substr(cut));
+                    out += st.finish();
                     ASSERT_EQ(utf8Hazard(out), "") << "streamed " << hexBytes(in) << " cut " << cut;
                 }
             }
