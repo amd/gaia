@@ -165,7 +165,7 @@ domain, and is not affected by the apex route.
 ### Automated deploys
 
 `.github/workflows/deploy_website.yml` drives `railway up --service website --ci`.
-Railway builds from `railway.json` (NIXPACKS, `npm install && npm run build`,
+Railway builds from `railway.json` (RAILPACK, `npm ci && npm run build`,
 served by `serve dist`) — it does **not** auto-detect Astro.
 
 One piece of configuration is required, and missing it is a hard failure, not a
