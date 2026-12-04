@@ -1109,8 +1109,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     }, [plan]);
 
     const runFailed = run?.state === 'failed' || run?.state === 'cancelled';
-    // A step that went wrong opens "Having trouble?" by itself.
-    const stepFailed = (run?.state === 'failed') || !!startError || !!planError || !!hardwareError || !!lostContact || !!actionError;
+    // A step that went wrong opens "Having trouble?" by itself, as does a model that failed while the run goes on.
+    const stepFailed = (run?.state === 'failed') || (run?.models ?? []).some((m) => m.state === 'failed') || !!startError || !!planError || !!hardwareError || !!lostContact || !!actionError;
     // A first run has no earlier chat to pick up, so "Check in" waits for one.
     const readyTasks = again ? firstTasks : firstTasks.filter((c) => c.skill !== 'check-in');
     const onDisk = (m: SetupModelProgress) => m.state === 'ready' || m.state === 'skipped' || m.state === 'verifying' || m.state === 'unchecked';

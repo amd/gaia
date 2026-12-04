@@ -1306,6 +1306,22 @@ describe('SetupScreen: downloading', () => {
         await waitFor(() => expect(mockedApi.downloadSetupModel).toHaveBeenCalledWith(QWEN.id, { keepTrying: true }));
     });
 
+    it('opens "Having trouble?" with its report as soon as a model fails, while the run goes on', async () => {
+        const running = runStatus([
+            progress({ id: QWEN.id, state: 'failed', bytes_done: 0, bytes_total: 23.3e9, error_kind: 'lemonade', error: 'CURL error: Unsupported protocol', can_retry: true }),
+            progress({ id: GEMMA.id, roles: ['vision'], state: 'downloading', bytes_done: 1e9, bytes_total: 5.97e9 }),
+        ]);
+        mockedApi.getOnboardingPreflight.mockResolvedValue(HARDWARE);
+        mockedApi.startSetup.mockResolvedValue(running);
+        await open();
+        mockedApi.getSetupStatus.mockResolvedValue(running);
+        clickStart();
+        expect(await screen.findByRole('heading', { name: 'Downloading' })).toBeInTheDocument();
+        // "Having trouble?" opens a render after the failed row shows.
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Having trouble?' })).toHaveAttribute('aria-expanded', 'true'));
+        expect(screen.getByRole('button', { name: 'Save a troubleshooting report' })).toBeInTheDocument();
+    });
+
     it('keeps the models that downloaded when a later one fails, and deletes nothing', async () => {
         const failed = runStatus([
             progress({ id: EMBED.id, roles: ['embedding'], state: 'unchecked', bytes_done: 0.3e9, bytes_total: 0.3e9 }),
