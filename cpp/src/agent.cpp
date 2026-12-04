@@ -2327,7 +2327,10 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
                 }
             }
         } catch (const std::exception& e) {
-            if (cfg.debug) std::cerr << "[agent] no model catalog at " << cfg.baseUrl << ": " << e.what() << "\n";
+            if (cfg.debug) {
+                std::cerr << "[agent] no model catalog at " << redactUrlCredentials(cfg.baseUrl) << ": " << e.what()
+                          << "\n";
+            }
         }
     }
     // A bare llama.cpp server labels nothing, but its chat template says whether it takes tools.
@@ -2335,7 +2338,9 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
         try {
             if (auto fromTemplate = propsToolCalling(lemonade_.serverProps())) answer = fromTemplate;
         } catch (const std::exception& e) {
-            if (cfg.debug) std::cerr << "[agent] no /props at " << cfg.baseUrl << ": " << e.what() << "\n";
+            if (cfg.debug) {
+                std::cerr << "[agent] no /props at " << redactUrlCredentials(cfg.baseUrl) << ": " << e.what() << "\n";
+            }
         }
     }
     // A server that says nothing either way keeps the text protocol every server accepts,

@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -95,6 +96,14 @@ GAIA_API std::string webFetchRefusal(const ToolInfo& tool, const json& args,
 /// .gaia under the home folder (USERPROFILE on Windows, HOME elsewhere).
 /// Empty when neither is set. Every per-user default path starts here.
 GAIA_API std::string gaiaHome();
+
+/// The folders GAIA_ALLOWED_PATHS narrows every agent's file scope to, as
+/// absolute UTF-8 paths with links followed; nullopt when it is unset. Entries
+/// are separated by ';' on Windows and ':' elsewhere. The setting only narrows:
+/// a Workspace keeps the part of each root that lies inside one of these.
+/// Throws std::invalid_argument when it is set but empty, or an entry is empty,
+/// relative or missing.
+GAIA_API std::optional<std::vector<std::string>> envAllowedPaths();
 
 /// Prompt on stderr / read stdin to confirm one tool call.
 /// When allowAlways is false, the "Always allow" option is omitted and never returned.

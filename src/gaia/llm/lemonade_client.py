@@ -45,6 +45,7 @@ from typing import (
 
 import requests
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.env import child_env, load_env
 from gaia.harness_modes import (
     COMPACT_CONTEXT,
@@ -4379,7 +4380,9 @@ def describe_version_refusal(
     found_version: Optional[str], min_version: str, url: Optional[str] = None
 ) -> str:
     """Why a Lemonade reporting *found_version* is refused, naming what it said."""
-    server = f"Lemonade Server at {url}" if url else "Lemonade Server"
+    server = (
+        f"Lemonade Server at {redact_url_userinfo(url)}" if url else "Lemonade Server"
+    )
     if not found_version:
         return (
             f"{server} reports no version, so GAIA cannot confirm it is "
@@ -5495,7 +5498,7 @@ class LemonadeClient:
                 f"again in a moment. {APP_RESTART_HINT}"
             )
         raise LemonadeClientError(
-            f"{base_url} is not GAIA's Lemonade Server (that runs at {own}), so "
+            f"{redact_url_userinfo(base_url)} is not GAIA's Lemonade Server (that runs at {redact_url_userinfo(own)}), so "
             "GAIA did not send it a cloud key. To use that server instead, set "
             "LEMONADE_BASE_URL to it."
         )
@@ -5638,7 +5641,7 @@ class LemonadeClient:
         sleep = self._reconnect_sleep or time.sleep
         deadline = clock() + timeout
         self.log.warning(
-            f"GAIA's Lemonade Server at {self.base_url} is not answering; waiting "
+            f"GAIA's Lemonade Server at {redact_url_userinfo(self.base_url)} is not answering; waiting "
             f"up to {timeout:.0f}s for the GAIA daemon to bring it back."
         )
         if on_status is not None:
@@ -5653,7 +5656,9 @@ class LemonadeClient:
                     self._start_gaia_lemonade()
                     self._replay_cloud_key(model)
                 if not self._gaia_lemonade_gone():
-                    self.log.info(f"GAIA's Lemonade Server is back at {self.base_url}")
+                    self.log.info(
+                        f"GAIA's Lemonade Server is back at {redact_url_userinfo(self.base_url)}"
+                    )
                     return True
             except GaiaLemonadeNotAnsweringError as e:
                 last = e
@@ -5666,7 +5671,7 @@ class LemonadeClient:
         reason = f" The daemon reports: {str(last).rstrip('.')}." if last else ""
         raise LemonadeServerDownError(
             _endpoint_label(self.base_url),
-            message=f"GAIA's Lemonade Server at {self.base_url} stopped answering and "
+            message=f"GAIA's Lemonade Server at {redact_url_userinfo(self.base_url)} stopped answering and "
             f"was not back within {timeout:.0f}s.{reason} {APP_RESTART_HINT} "
             f"The daemon log at {log_path()} says why it stopped.",
         ) from last
@@ -5790,13 +5795,15 @@ class LemonadeClient:
             # while no server was recorded has no other address to hold.
             self.log.warning(
                 "No GAIA Lemonade Server is running (this client last used "
-                f"{self.base_url}); asking the GAIA daemon for the one it runs now."
+                f"{redact_url_userinfo(self.base_url)}); asking the GAIA daemon for the one it runs now."
             )
             # The daemon's start can take minutes; say so before it begins.
             if self.model_load_listener is not None:
                 self.model_load_listener(model or self.model or "", "starting_server")
             self._start_gaia_lemonade()
-            self.log.info(f"Now using GAIA's Lemonade Server at {self.base_url}")
+            self.log.info(
+                f"Now using GAIA's Lemonade Server at {redact_url_userinfo(self.base_url)}"
+            )
             self._replay_cloud_key(model)
             return
         recorded_key = state.get("api_key")
@@ -5807,9 +5814,9 @@ class LemonadeClient:
         previous = self.base_url
         self._point_at_gaia_lemonade(f"http://{DEFAULT_HOST}:{state['port']}")
         where = (
-            f"came back at {self.base_url}"
+            f"came back at {redact_url_userinfo(self.base_url)}"
             if previous == self.base_url
-            else f"moved from {previous} to {self.base_url}"
+            else f"moved from {redact_url_userinfo(previous)} to {redact_url_userinfo(self.base_url)}"
         )
         self.log.warning(
             f"GAIA's Lemonade Server {where} (the daemon restarted it); following it."
@@ -5889,7 +5896,7 @@ class LemonadeClient:
         if not self._targets_this_machine():
             raise LemonadeClientError(
                 f"Refusing to start a local Lemonade server: this client is "
-                f"configured for {self.base_url}, which is not on this machine. "
+                f"configured for {redact_url_userinfo(self.base_url)}, which is not on this machine. "
                 f"Launching would free local port {self.port} and start a "
                 "server the client would not talk to. Start Lemonade on that "
                 "host, or unset LEMONADE_BASE_URL to use a local one."
@@ -6137,7 +6144,7 @@ class LemonadeClient:
             raise
         except LemonadeClientError as e:
             raise LemonadeClientError(
-                f"Could not read the model catalog at {self.base_url}/models to "
+                f"Could not read the model catalog at {redact_url_userinfo(self.base_url)}/models to "
                 f"check for llama.cpp arguments saved for {model_name}, so it "
                 f"was not loaded: {e} Try again in a moment. {APP_RESTART_HINT}"
             ) from e
@@ -6223,7 +6230,7 @@ class LemonadeClient:
         free_bytes = storage.get("free_bytes")
         if not isinstance(free_bytes, (int, float)):
             raise LemonadeClientError(
-                f"Lemonade at {self.base_url} did not report "
+                f"Lemonade at {redact_url_userinfo(self.base_url)} did not report "
                 f"model_storage.free_bytes in /system-info, so GAIA can't check "
                 f"that the model cache has room for a download. Update Lemonade "
                 f"Server (run `gaia init`) and retry."
@@ -6640,7 +6647,7 @@ class LemonadeClient:
                 return True
         except OSError as e:
             self.log.warning(
-                f"Lemonade at {self.base_url} accepts no connection ({e}); "
+                f"Lemonade at {redact_url_userinfo(self.base_url)} accepts no connection ({e}); "
                 "not retrying the request."
             )
             return False
@@ -6671,7 +6678,9 @@ class LemonadeClient:
         except LemonadeUnresponsiveError:
             return "Lemonade is busy and not answering status checks"
         except LemonadeClientError as e:
-            self.log.debug(f"No load-state probe at {self.base_url}: {e}")
+            self.log.debug(
+                f"No load-state probe at {redact_url_userinfo(self.base_url)}: {e}"
+            )
             return None
         entries = health.get("all_models_loaded") if isinstance(health, dict) else None
         for entry in entries if isinstance(entries, list) else []:
@@ -6716,7 +6725,7 @@ class LemonadeClient:
             waited = clock() - started
             if waited >= limit:
                 raise LemonadeUnresponsiveError(
-                    f"Lemonade at {self.base_url} has not answered for "
+                    f"Lemonade at {redact_url_userinfo(self.base_url)} has not answered for "
                     f"{waited:.0f}s, so '{model}' was not loaded. It may be "
                     "stuck: check the Lemonade server log, or set "
                     f"{LOAD_WAIT_ENV} (seconds) to wait longer for a slow load."
@@ -6805,7 +6814,7 @@ class LemonadeClient:
             raise
         except LemonadeClientError as e:
             raise LemonadeClientError(
-                f"Could not read the model catalog at {self.base_url}/models to "
+                f"Could not read the model catalog at {redact_url_userinfo(self.base_url)}/models to "
                 f"check whether {model_name} runs on llama.cpp, so GAIA cannot "
                 f"apply your llama.cpp backend choice ({backend}): {e}"
             ) from e
@@ -6823,7 +6832,7 @@ class LemonadeClient:
             raise
         except LemonadeClientError as e:
             self.log.warning(
-                f"Could not read {self.base_url}/system-info to pick the embedding "
+                f"Could not read {redact_url_userinfo(self.base_url)}/system-info to pick the embedding "
                 f"model's llama.cpp backend ({e}); letting Lemonade choose it."
             )
             return None
@@ -6845,7 +6854,7 @@ class LemonadeClient:
             raise
         except LemonadeClientError as e:
             self.log.warning(
-                f"Could not read {self.base_url}/system-info ({e}); loading with "
+                f"Could not read {redact_url_userinfo(self.base_url)}/system-info ({e}); loading with "
                 "llama.cpp's own placement of the token-embedding tables, in RAM."
             )
             return False
@@ -8939,7 +8948,7 @@ class LemonadeClient:
             # sent gateway models down the local download path, which fails
             # with an unrelated message.
             raise LemonadeClientError(
-                f"Could not read Lemonade's model catalog at {self.base_url} to "
+                f"Could not read Lemonade's model catalog at {redact_url_userinfo(self.base_url)} to "
                 f"determine whether '{model}' is gateway-hosted: {e}. "
                 f"Try again in a moment. {APP_RESTART_HINT}"
             ) from e
@@ -9903,7 +9912,7 @@ class LemonadeClient:
                 raise LemonadeClientError(
                     f"Timed out after {deadline_s:.0f}s waiting for model "
                     f"'{model}' to become {'loaded' if present else 'unloaded'} "
-                    f"on {self.base_url}. /health currently reports loaded "
+                    f"on {redact_url_userinfo(self.base_url)}. /health currently reports loaded "
                     f"models: {observed or '[]'}. Lemonade's /load and /unload "
                     f"are asynchronous — the server may be stuck mid-reload; "
                     f"check the Lemonade server logs or restart it, then retry."
@@ -10280,7 +10289,7 @@ class LemonadeClient:
             raise
         except LemonadeClientError as e:
             raise LemonadeClientError(
-                f"Failed to load model '{model}' on {self.base_url}: {e} "
+                f"Failed to load model '{model}' on {redact_url_userinfo(self.base_url)}: {e} "
                 f"Check that the model is available and the Lemonade server "
                 f"has enough memory. {lemonade_log_hint(self.base_url)} "
                 f"{TUI_SETUP_HINT}"
@@ -10391,7 +10400,7 @@ class LemonadeClient:
             ):
                 raise LemonadeServerDownError(_endpoint_label(self.base_url)) from e
             raise LemonadeClientError(
-                f"Cannot read free memory from Lemonade at {self.base_url} before "
+                f"Cannot read free memory from Lemonade at {redact_url_userinfo(self.base_url)} before "
                 f"loading {model_name}: {e} Try again in a moment. "
                 f"{APP_RESTART_HINT}"
             ) from e
@@ -10562,7 +10571,7 @@ class LemonadeClient:
             except LemonadeClientError as e:
                 recipe = None
                 self.log.warning(
-                    f"Could not read the model catalog at {self.base_url}/models "
+                    f"Could not read the model catalog at {redact_url_userinfo(self.base_url)}/models "
                     f"to check {model_name}'s recipe ({e}); loading it without "
                     "the multi-slot chat flags, so side requests will evict the "
                     "conversation cache."
@@ -11737,7 +11746,7 @@ class LemonadeClient:
                 raise LemonadeClientError(f"Request failed: {str(e)}") from e
             read = timeout[1] if isinstance(timeout, tuple) else timeout
             raise LemonadeUnresponsiveError(
-                f"Request failed: {e}. Lemonade at {self.base_url} accepted the "
+                f"Request failed: {e}. Lemonade at {redact_url_userinfo(self.base_url)} accepted the "
                 f"connection but did not answer within {read:g}s: it is busy (for "
                 "example loading a model) or stuck. If it persists, check the "
                 "Lemonade server log."
@@ -11848,7 +11857,9 @@ def create_lemonade_client(
                 client.log.warning(f"Lemonade server is running but busy: {e}")
             except LemonadeClientError:
                 # Server not running, start it
-                client.log.info(f"Starting Lemonade server at {client.base_url}")
+                client.log.info(
+                    f"Starting Lemonade server at {redact_url_userinfo(client.base_url)}"
+                )
                 client.launch_server(background=background)
 
                 # Perform a health check to verify the server is running
@@ -11895,13 +11906,13 @@ def create_lemonade_client(
                     except LemonadeClientError as pull_error:
                         raise LemonadeClientError(
                             f"Failed to load {model_name}: could not download it "
-                            f"from {client.base_url} ({pull_error}). Check the "
+                            f"from {redact_url_userinfo(client.base_url)} ({pull_error}). Check the "
                             "model name and your connection, then try again."
                         ) from pull_error
                     if not finished:
                         raise LemonadeClientError(
                             f"Failed to load {model_name}: the download from "
-                            f"{client.base_url} did not finish (the server ended "
+                            f"{redact_url_userinfo(client.base_url)} did not finish (the server ended "
                             "it without reporting completion). Run the command "
                             "again to resume it, or check the Lemonade server log."
                         )

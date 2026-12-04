@@ -3081,6 +3081,39 @@ TEST_F(GaiacppStdioBinary, ARefusalNamesTheRealWorkingFolder) {
     EXPECT_EQ(refusal.find("--allow-dir"), std::string::npos) << "gaia-cli has no such flag: " << refusal;
 }
 
+TEST_F(GaiacppStdioBinary, TheStatusEventShowsTheModelServerWithoutItsSignInPart) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("signed in"));
+    const std::string port = std::to_string(mock.port());
+    const ProcessResult r = run("http://user:pw-example@127.0.0.1:" + port, kQuietFlags, {"hello"});
+    ASSERT_FALSE(r.timedOut) << "run timed out";
+    ASSERT_EQ(r.exitCode, 0) << "run failed";
+
+    const auto events = parseEvents(splitLines(r.stdout_output));
+    ASSERT_FALSE(events.empty());
+    EXPECT_EQ(events[0]["type"], "status");
+    EXPECT_EQ(events[0]["lemonade_reachable"], true);
+    EXPECT_EQ(events[0]["lemonade_base_url"], "http://***@127.0.0.1:" + port + "/api/v1");
+    ASSERT_FALSE(mock.receivedAuthorization().empty());
+    EXPECT_EQ(mock.receivedAuthorization()[0], "Basic dXNlcjpwdy1leGFtcGxl");
+    // The status probe signs in with the real address, not the one it shows.
+    ASSERT_FALSE(mock.receivedHealthAuthorization().empty());
+    for (const auto& auth : mock.receivedHealthAuthorization()) EXPECT_EQ(auth, "Basic dXNlcjpwdy1leGFtcGxl");
+    EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
+    EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
+}
+
+TEST_F(GaiacppStdioBinary, AnUnreachableModelServerIsNamedWithoutItsSignInPart) {
+    const ProcessResult r = run("http://user:pw-example@127.0.0.1:1", kQuietFlags, {"/model", "hello"});
+    ASSERT_FALSE(r.timedOut) << "run timed out";
+    const auto events = parseEvents(splitLines(r.stdout_output));
+    ASSERT_FALSE(events.empty());
+    EXPECT_EQ(events[0]["lemonade_reachable"], false);
+    EXPECT_NE(r.stdout_output.find("127.0.0.1:1"), std::string::npos) << "names where it looked";
+    EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
+    EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
+}
+
 namespace {
 
 enum class YoloShell { Posix, Cmd, GitBash };

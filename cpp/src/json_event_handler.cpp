@@ -11,6 +11,7 @@
 #include <stdexcept>
 
 #include "gaia/agent.h"
+#include "gaia/http_client.h"
 #include "gaia/secure_random.h"
 #include "gaia/shell_guard.h"
 #include "gaia/tool_registry.h"
@@ -278,7 +279,8 @@ void JsonEventOutputHandler::attach(Agent& agent) {
     requireStdio(options_.schema, "attach()");
     {
         std::lock_guard<std::mutex> lock(state_->m);
-        state_->baseUrl = agent.config().baseUrl;
+        // Shown in an error, so without any user:password@ part.
+        state_->baseUrl = redactUrlCredentials(agent.config().baseUrl);
     }
     // Hold the state, not the handler, so a wait can outlive a replaced handler. `self` is only
     // used when the agent itself calls, so it is alive then.

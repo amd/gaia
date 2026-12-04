@@ -1051,6 +1051,14 @@ TEST_F(GaiacppCli, TheSavedFireworksKeyGoesOnlyToFireworks) {
     EXPECT_NE(said.find("sent only to https://api.fireworks.ai/"), std::string::npos) << said;
     EXPECT_NE(said.find("FIREWORKS_API_KEY"), std::string::npos) << said;
     EXPECT_EQ(mock.requestCount(), 0) << "no request without a key the user chose";
+    // The refusal names the other server without its sign-in part.
+    const gaia::ProcessResult signedIn =
+        run(mock, "", " --provider fireworks --base-url http://user:pw-example@127.0.0.1:1/api/v1", noKey);
+    EXPECT_NE(signedIn.exitCode, 0);
+    const std::string named = signedIn.stdout_output + signedIn.stderr_output;
+    EXPECT_NE(named.find("sent only to https://api.fireworks.ai/"), std::string::npos) << "the key guard refused it";
+    EXPECT_NE(named.find("127.0.0.1:1"), std::string::npos) << "names the other server";
+    EXPECT_EQ(named.find("pw-example"), std::string::npos) << "the refusal shows the sign-in part";
 
     const gaia::ProcessResult own =
         run(mock, "", " --provider fireworks", {{"FIREWORKS_API_KEY", "users-own-key"}});
@@ -1664,4 +1672,34 @@ TEST_F(GaiacppCli, TheDefaultSettingsFileIsFoundWhereThisOsKeepsIt) {
     env["HOME"] = (dir_ / "home").string();
     runWith(dir_ / "home" / ".config" / "gaiacpp" / "config.json", 0.75, env);
 #endif
+}
+
+// A user:password@ part in the model-server address authenticates requests and never reaches output.
+TEST_F(GaiacppCli, TheModelServerAddressIsShownWithoutItsSignInPart) {
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " -p hi -m mock-model --base-url http://user:pw-example@127.0.0.1:1/api/v1"
+                                  " --output-format json --no-memory --no-skills --no-web";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    EXPECT_NE(r.exitCode, 0);
+    EXPECT_NE((r.stdout_output + r.stderr_output).find("127.0.0.1:1"), std::string::npos) << "names the address";
+    EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
+    EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
+}
+
+TEST_F(GaiacppCli, AModelServerAddressSignInPartIsSentAsBasicAuthorization) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("signed in")}}})}}.dump());
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string url = "http://user:pw-example@127.0.0.1:" + std::to_string(mock.port());
+    const std::string cmd = bin + " -p hi -m mock-model --base-url " + url +
+                            " --native-tools always --output-format json --no-memory --no-skills --no-web";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << "run failed";
+    EXPECT_EQ(json::parse(r.stdout_output)["result"], "signed in");
+    ASSERT_FALSE(mock.receivedAuthorization().empty());
+    EXPECT_EQ(mock.receivedAuthorization()[0], "Basic dXNlcjpwdy1leGFtcGxl");
+    EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
+    EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
 }
