@@ -468,3 +468,56 @@ TEST(WebAddressScreen, FuzzRandomAddressesInEverySpellingAreJudgedAsTheAddress) 
     EXPECT_GT(local, 1000);
     EXPECT_EQ(counter.lookups.load(), 0);
 }
+
+TEST(WebFetchTimeLimit, StopDuringASlowNameLookupEndsTheFetchPromptly) {
+    // A lookup that takes 4 s, as one does against an unreachable DNS server.
+    WebTools::setLookupObserverForTests(
+        [](const std::string&) { std::this_thread::sleep_for(std::chrono::milliseconds(4000)); });
+    std::atomic<bool> stop{false};
+    CommandCancelScope scope([&stop] { return stop.load(); });
+    std::thread stopper([&stop] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        stop = true;
+    });
+    const auto started = std::chrono::steady_clock::now();
+    const json r = fetch("http://slow-lookup.invalid/");
+    const double took = secondsSince(started);
+    stopper.join();
+    WebTools::setLookupObserverForTests(nullptr);
+    EXPECT_LT(took, 2.0) << "Stop waited for the name lookup: " << r.dump();
+}
+
+TEST(WebFetchTimeLimit, ASlowNameLookupCountsAgainstTheTimeLimit) {
+    WebTools::setLookupObserverForTests(
+        [](const std::string&) { std::this_thread::sleep_for(std::chrono::milliseconds(4000)); });
+    TimeLimit limit(std::chrono::milliseconds(1000));
+    const auto started = std::chrono::steady_clock::now();
+    const json r = fetch("http://slow-lookup.invalid/");
+    const double took = secondsSince(started);
+    WebTools::setLookupObserverForTests(nullptr);
+    EXPECT_LT(took, 2.5) << "a 1 s limit ran " << took << " s: " << r.dump();
+    EXPECT_NE(r.value("error", "").find("Gave up on"), std::string::npos) << r.dump();
+}
+
+TEST(WebFetchTimeLimit, ALookupLeftBehindFinishesSafelyAndTheNextOneStillWorks) {
+    std::atomic<int> finished{0};
+    WebTools::setLookupObserverForTests([&finished](const std::string&) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        ++finished;
+    });
+    constexpr int kCalls = 64;
+    for (int i = 0; i < kCalls; ++i) {
+        const WebTools::HostCheck c = WebTools::checkHost("localhost", [] { return true; });
+        EXPECT_FALSE(c.resolved);
+    }
+    const auto started = std::chrono::steady_clock::now();
+    while (finished.load() < kCalls && secondsSince(started) < 20) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_EQ(finished.load(), kCalls) << "abandoned lookups never finished";
+    WebTools::setLookupObserverForTests(nullptr);
+
+    const WebTools::HostCheck c = WebTools::checkHost("localhost");
+    EXPECT_TRUE(c.resolved);
+    EXPECT_FALSE(c.blocked.empty());
+}

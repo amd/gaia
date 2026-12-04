@@ -119,8 +119,9 @@ public:
     /// A host written as an address (IPv6, or IPv4 in decimal, octal, hex or
     /// short form) is read without the system resolver. An IPv6 address that
     /// carries an IPv4 one (mapped, compatible, NAT64, 6to4, Teredo) is judged
-    /// by the IPv4 address inside it.
-    static HostCheck checkHost(const std::string& host);
+    /// by the IPv4 address inside it. A name lookup stops waiting as soon as
+    /// `giveUp` returns true (checked every 50 ms) and then returns unresolved.
+    static HostCheck checkHost(const std::string& host, const std::function<bool()>& giveUp = {});
 
     /// Tests: called with each host name handed to the system resolver.
     static void setLookupObserverForTests(std::function<void(const std::string& host)> observer);

@@ -8,6 +8,8 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
+#include <exception>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -213,7 +215,38 @@ void WebTools::setLookupObserverForTests(std::function<void(const std::string& h
     lookupObserver = std::move(observer);
 }
 
-WebTools::HostCheck WebTools::checkHost(const std::string& host) {
+namespace {
+
+// The system resolver's answer for a host name, screened like an address.
+WebTools::HostCheck resolveName(const std::string& host) {
+    WebTools::HostCheck check;
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* res = nullptr;
+    check.resolved = getaddrinfo(host.c_str(), nullptr, &hints, &res) == 0 && res != nullptr;
+    if (!check.resolved) return check;
+    for (addrinfo* ai = res; ai != nullptr && check.blocked.empty(); ai = ai->ai_next) {
+        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
+        const void* raw = ai->ai_family == AF_INET
+                              ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr)
+                              : static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr);
+        char text[INET6_ADDRSTRLEN] = {};
+        if (inet_ntop(ai->ai_family, raw, text, sizeof text) == nullptr) continue;
+        if (check.address.empty()) check.address = text;
+        const bool local =
+            ai->ai_family == AF_INET
+                ? isPrivateV4(ntohl(reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr.s_addr))
+                : isPrivateV6(reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr.s6_addr);
+        if (local) check.blocked = text;
+    }
+    freeaddrinfo(res);
+    return check;
+}
+
+}  // namespace
+
+WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::function<bool()>& giveUp) {
     HostCheck check;
     if (host.find(':') != std::string::npos) {
         in6_addr a6{};
@@ -242,41 +275,56 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host) {
     }();
     (void)winsock;
 #endif
+    // getaddrinfo can't be cancelled, so it runs on its own thread and the caller waits only
+    // until giveUp says so. That thread owns everything it touches, so it may be left to
+    // finish on its own; the resolver's own timeout bounds how long it lives.
+    struct Lookup {
+        std::string host;
+        std::function<void(const std::string&)> observer;
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+        HostCheck result;
+        std::exception_ptr error;
+    };
+    auto lookup = std::make_shared<Lookup>();
+    lookup->host = host;
     {
         std::lock_guard<std::mutex> lock(lookupObserverMu);
-        if (lookupObserver) lookupObserver(host);
+        lookup->observer = lookupObserver;
     }
-    addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* res = nullptr;
-    check.resolved = getaddrinfo(host.c_str(), nullptr, &hints, &res) == 0 && res != nullptr;
-    if (!check.resolved) return check;
-    for (addrinfo* ai = res; ai != nullptr && check.blocked.empty(); ai = ai->ai_next) {
-        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
-        const void* raw = ai->ai_family == AF_INET
-                              ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr)
-                              : static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr);
-        char text[INET6_ADDRSTRLEN] = {};
-        if (inet_ntop(ai->ai_family, raw, text, sizeof text) == nullptr) continue;
-        if (check.address.empty()) check.address = text;
-        const bool local =
-            ai->ai_family == AF_INET
-                ? isPrivateV4(ntohl(reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr.s_addr))
-                : isPrivateV6(reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr.s6_addr);
-        if (local) check.blocked = text;
+    std::thread([lookup] {
+        HostCheck found;
+        std::exception_ptr error;
+        try {
+            if (lookup->observer) lookup->observer(lookup->host);
+            found = resolveName(lookup->host);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        std::lock_guard<std::mutex> lock(lookup->mu);
+        lookup->result = std::move(found);
+        lookup->error = error;
+        lookup->done = true;
+        lookup->cv.notify_all();
+    }).detach();
+
+    std::unique_lock<std::mutex> lock(lookup->mu);
+    while (!lookup->done) {
+        if (giveUp && giveUp()) return check;
+        lookup->cv.wait_for(lock, std::chrono::milliseconds(50));
     }
-    freeaddrinfo(res);
-    return check;
+    if (lookup->error) std::rethrow_exception(lookup->error);
+    return lookup->result;
 }
 
 namespace {
 
 // The first local/private address `host` resolves to, or "" when all are public.
-// `resolved` is false when the name could not be looked up at all. `first` gets the
-// address for the request to connect to.
-std::string privateAddressOf(const std::string& host, bool& resolved, std::string& first) {
-    const WebTools::HostCheck c = WebTools::checkHost(host);
+// `resolved` is false when the name could not be looked up, or the clock ran out first.
+// `first` gets the address for the request to connect to.
+std::string privateAddressOf(const std::string& host, const CallClock& clock, bool& resolved, std::string& first) {
+    const WebTools::HostCheck c = WebTools::checkHost(host, clock.check());
     resolved = c.resolved;
     first = c.address;
     return c.blocked;
@@ -752,9 +800,13 @@ json WebTools::doOpenUrl(const json& args, const UrlOpener& opener) {
                 {"error", "Not an http(s) URL: '" + url + "'. Give a full URL such as https://example.com/page."}};
     }
     if (getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") != "1") {
+        const CallClock clock;
         bool resolved = false;
         std::string checkedAddress;
-        const std::string blocked = privateAddressOf(hostOf(origin), resolved, checkedAddress);
+        const std::string blocked = privateAddressOf(hostOf(origin), clock, resolved, checkedAddress);
+        if (const std::string ended = clock.whyEnded(url); !resolved && !ended.empty()) {
+            return {{"status", "error"}, {"url", url}, {"error", ended}};
+        }
         if (!resolved) {
             return {{"status", "error"},
                     {"url", url},
@@ -927,7 +979,10 @@ json WebTools::doWebSearch(const json& args) {
         std::string checkedAddress;
         if (!allowPrivate) {
             bool resolved = false;
-            const std::string blocked = privateAddressOf(host, resolved, checkedAddress);
+            const std::string blocked = privateAddressOf(host, clock, resolved, checkedAddress);
+            if (const std::string ended = clock.whyEnded(endpoint); !resolved && !ended.empty()) {
+                return {{"status", "error"}, {"query", query}, {"error", ended}};
+            }
             if (!resolved) {
                 return {{"status", "error"},
                         {"query", query},
@@ -1102,7 +1157,10 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
         std::string checkedAddress;
         if (!allowPrivate) {
             bool resolved = false;
-            const std::string blocked = privateAddressOf(hostOf(origin), resolved, checkedAddress);
+            const std::string blocked = privateAddressOf(hostOf(origin), clock, resolved, checkedAddress);
+            if (const std::string ended = clock.whyEnded(url); !resolved && !ended.empty()) {
+                return {{"status", "error"}, {"url", url}, {"error", ended}};
+            }
             if (!resolved) {
                 return {{"status", "error"}, {"url", url},
                         {"error", "Could not look up " + hostOf(origin) +
