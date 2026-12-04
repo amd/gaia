@@ -569,15 +569,20 @@ WORKSPACE_CONTEXT_PREFIX = "workspace:"
 _WORKSPACE_EXTRACTED_CATEGORIES = frozenset({"fact", "note", "skill", "error"})
 
 #: A file named by its extension, or a path.
+#: Products named like a file ("Node.js"), not one. A capitalised stem is a
+#: name too: files are rarely written that way in a sentence about them.
 _FILE_NAMED = re.compile(
-    r"[\w.-]+\.(?:toml|json|ya?ml|ini|cfg|conf|env|py|js|ts|md|txt|csv|tsv|xlsx?"
-    r"|docx?|pptx?|pdf|log|xml|html?|sql|sh|ps1|bat)\b|[A-Za-z]:\\|~/|\./",
-    re.IGNORECASE,
+    r"(?<![\w.-])(?!(?:node|vue|next|nuxt|deno|three|express|chart|ember|backbone"
+    r"|angular|svelte|solid|alpine|socket|moment|react|preact|meteor|electron"
+    r"|nest|gatsby|remix|astro|d3|p5)\.(?:js|ts)\b)"
+    r"[a-z0-9_][\w.-]*\.(?:toml|json|ya?ml|ini|cfg|conf|env|py|js|ts|md|txt|csv"
+    r"|tsv|xlsx?|docx?|pptx?|pdf|log|xml|html?|sql|sh|ps1|bat)\b"
+    r"|[A-Za-z]:\\|~/|\./"
 )
 #: Words that say what a file holds or how it was changed.
 _FILE_STATE = re.compile(
-    r"\b(?:contain(?:s|ed)?|holds?|has|had|is set|was set|sets?|updated|changed"
-    r"|modified|edited|written|lists?|says|includes?|defines?|points? to)\b|=",
+    r"\b(?:contain(?:s|ed)?|holds?|is set|was set|sets?|updated|changed"
+    r"|modified|edited|written|lists?|says|includes?|defines?|points? to)\b",
     re.IGNORECASE,
 )
 
@@ -4939,13 +4944,13 @@ class MemoryMixin(ProceduralMemoryMixin):
         """
         scope = context if context != "global" else None
         return self._redact_credentials(
-            [
-                item
-                for item in self._memory_store.get_by_category_contexts(
-                    category, scope, limit=limit, newest_first=newest_first
-                )
-                if not self._other_workspace(item)
-            ]
+            self._memory_store.get_by_category_contexts(
+                category,
+                scope,
+                limit=limit,
+                newest_first=newest_first,
+                workspace=self._lesson_context() if scope is None else None,
+            )
         )
 
     @staticmethod
@@ -5836,6 +5841,21 @@ class MemoryMixin(ProceduralMemoryMixin):
             return str(min(directories, key=lambda p: (len(p.parts), str(p))))
         return str(Path.cwd().resolve())
 
+    def _extraction_workspace(self) -> Optional[str]:
+        """The workspace context extracted project facts go under, or None.
+
+        Only inside a real project: outside one the lesson key falls back to
+        an approved folder or the start folder, which would hide a general
+        chat's facts from a chat started anywhere else.
+        """
+        from gaia.agents.base.project_map import resolve_project_root
+        from gaia.agents.tools.workspace_paths import _workspace_default
+
+        explicit = getattr(getattr(self, "config", None), "project_root", None)
+        if not resolve_project_root(explicit, start=_workspace_default(self)):
+            return None
+        return self._lesson_context()
+
     def _lesson_context(self) -> str:
         """Memory context for this workspace's lessons, fixed for the session.
 
@@ -6440,7 +6460,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 or datetime.now().astimezone().isoformat(),
                 erase_count=getattr(self, "_turn_erase_count", None),
                 user_forgot=getattr(self, "_turn_forgot", False),
-                workspace=self._lesson_context() if ctx == "global" else None,
+                workspace=self._extraction_workspace() if ctx == "global" else None,
             )
         )
 

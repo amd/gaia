@@ -326,7 +326,7 @@ Different areas of your life produce different knowledge. Without scoping, the a
 | `personal` | Personal assistant mode | Appointments, health goals, personal contacts |
 | Custom (e.g., `project-x`) | User-defined per project | Project-specific facts, skills, errors |
 
-In a default session the active context is `global`, and the session context at the start of the first user message includes memories from every context except another workspace's. A fact, note, skill or error GAIA picks up from a conversation on its own (not one you asked it to remember) is filed under the workspace the chat works in, so it shows up only in chats on that project; one about you, a preference or a reminder stays `global`. What a file holds is never kept: files change, so GAIA reads them again. An agent that sets a specific context sees that context plus `global`, and new memories are stored under the active context:
+In a default session the active context is `global`, and the session context at the start of the first user message includes memories from every context except another workspace's. A fact, note, skill or error GAIA picks up from a conversation on its own (not one you asked it to remember) is filed under the project the chat works in, so it shows up only in chats on that project (outside a project it stays `global`); one about you, a preference or a reminder stays `global`. What a file holds is never kept: files change, so GAIA reads them again. An agent that sets a specific context sees that context plus `global`, and new memories are stored under the active context:
 
 ```python
 agent.set_memory_context("personal")   # or init_memory(context="personal")

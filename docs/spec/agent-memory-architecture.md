@@ -1278,8 +1278,11 @@ Different areas of your life produce different knowledge. Without scoping, the s
 
 - `init_memory(context="work")` sets the active context at startup
 - `set_memory_context("personal")` switches mid-session
-- A default (`global`) session reads every context: `global` means "unscoped",
-  not "a context named global". An agent that set its own context reads that
+- A default (`global`) session reads every context except another
+  workspace's (`workspace:<root>`): `global` means "unscoped", not "a context
+  named global". Inside a project, facts, notes, skills and errors the
+  extractor picks up are filed under that project's `workspace:<root>`
+  unless it tags them `"scope": "user"`. An agent that set its own context reads that
   context plus `global`.
 - `remember()` always files under the active context; the model cannot pass a label
 - `recall()` searches across all contexts by default, filterable with `context=`

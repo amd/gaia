@@ -140,3 +140,45 @@ def test_another_workspaces_facts_stay_out_of_this_chat(host):
     assert not host._other_workspace({"context": HERE})
     assert host._other_workspace({"context": ELSEWHERE})
     assert not host._other_workspace({"context": "global"})
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "User has 5 years of Node.js experience",
+        "User includes Vue.js in every new project",
+        "User's team lists Next.js as its default framework",
+    ],
+)
+def test_a_framework_named_like_a_file_is_not_a_file(content):
+    assert not _claims_file_state(content)
+
+
+def test_outside_a_project_nothing_is_filed_under_a_workspace(host, monkeypatch):
+    """The lesson key falls back to any approved folder; that is no project."""
+    monkeypatch.setattr(
+        "gaia.agents.base.project_map.resolve_project_root",
+        lambda explicit, start=None: None,
+    )
+
+    assert host._extraction_workspace() is None
+
+
+def test_inside_a_project_facts_go_under_its_workspace(host, monkeypatch):
+    monkeypatch.setattr(
+        "gaia.agents.base.project_map.resolve_project_root",
+        lambda explicit, start=None: "/work/project-a",
+    )
+
+    assert host._extraction_workspace() == HERE
+
+
+def test_other_workspaces_do_not_use_up_the_limit(host):
+    store = host._memory_store
+    store.store(category="fact", content="Project A uses Postgres", context=HERE)
+    for n in range(3):
+        store.store(category="fact", content=f"Project B detail {n}", context=ELSEWHERE)
+
+    shown = [item["content"] for item in host._get_context_items("fact", "global", 1)]
+
+    assert shown == ["Project A uses Postgres"]
