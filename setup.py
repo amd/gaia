@@ -218,6 +218,8 @@ setup(
         ],
         "api": [
             "fastapi>=0.115.0",
+            # <1.46: it made get_logger args keyword-only; FastAPI 0.165.1 passes them positionally.
+            "opentelemetry-api<1.46",
             "uvicorn>=0.32.0",
             "python-multipart>=0.0.9",
             # Async client for the /v1/<agent>/* daemon relay (#2178): the API
@@ -234,6 +236,8 @@ setup(
         ],
         "ui": [
             "fastapi>=0.115.0",
+            # <1.46: it made get_logger args keyword-only; FastAPI 0.165.1 passes them positionally.
+            "opentelemetry-api<1.46",
             "uvicorn>=0.32.0",
             "python-multipart>=0.0.9",
             "httpx>=0.27.0,<1.0",
