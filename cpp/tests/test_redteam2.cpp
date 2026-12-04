@@ -10,8 +10,20 @@
 // A value nested deep enough ends the process where code copies, dumps or compares it, so every
 // such case runs in a child: this test program again (RedTeam2Probe.Run), or the built gaiacpp.
 //
-// DEFECTS FOUND. Each has a test below that FAILS until it is fixed (search for "DEFECT n"). Nothing
-// in the product was changed by this file.
+// DEFECTS FOUND, ALL FIXED: no test here fails by design any more. Each defect keeps its test
+// (search for "DEFECT n"), and the line references below are where it was when found. Section 13
+// holds the tests added with the fixes: the nesting limit at its edge through every entry point,
+// and the other fixes at theirs.
+//
+// One expectation changed with the fix. RedTeam2Nesting.ADeeplyNestedLineDoesNotEndStdioMode
+// counted three terminal events because a deep line used to be applied as a control or sent to the
+// model as written. A line nested past the limit is now refused whole with one error, like a line
+// that is not valid JSON, so it expects ten (nine errors, then the last query's answer) and that
+// only the last line reached the model.
+//
+// One harness limit changed too: runProbe() kept 1 MB of a child's output, and the survival marker
+// comes last. The llm/text_answer child now survives and prints the model's reply as its answer,
+// 1.2 MB of it at 600,000 levels, so the marker fell outside what was kept. It keeps 64 MB.
 //
 //  1 [high]   An MCP server's reply nested ~100,000 levels ends the agent (stack overflow), over
 //             HTTP and over stdio: the reply is copied, and its error dumped, with no depth limit.
@@ -68,9 +80,10 @@
 //             agent_events.cpp:82 (adopt), 117 (closeTurn).
 //             RedTeam2Events.AdoptingFromAnAgentWhoseTurnThenFailsLeavesNoEventBehindOnTheOldAgent
 //
-// Seen, with no test: ProcessRunner::run() gives a child its variables by changing this process's
-// own environment (process.cpp:152-197, 742-760) with no lock, so children started from two
-// threads at once can inherit each other's. It is why the probes here take their case as an argument.
+// Seen, with no test then: ProcessRunner::run() gave a child its variables by changing this
+// process's own environment with no lock, so children started from two threads at once could
+// inherit each other's. It is why the probes here take their case as an argument. Fixed: the child
+// gets its own environment block (RedTeam2Fixes.ChildrenStartedFromSeveralThreads...).
 
 #include <gtest/gtest.h>
 
@@ -3056,6 +3069,251 @@ TEST(JsonDepthLimit, ASessionFileAtTheLimitLoadsAndPastItIsRefusedNamingTheFile)
     }
 }
 
+// ---- the other fixes of this round, at their edges ----
+
+// DEFECT 5: the grant's own name. Two pairs that join to one tool name never share a key, and an
+// always saved under the old joined name approves no MCP tool.
+TEST(RedTeam2Fixes, AnMcpGrantIsKeyedOnTheServerAndTheToolApart) {
+    Watchdog dog("RedTeam2Fixes.GrantKey", 120);
+    const auto key = [](const std::string& server, const std::string& tool) {
+        MCPToolSchema schema;
+        schema.name = tool;
+        return wholeToolGrantKey(schema.toToolInfo(server));
+    };
+    EXPECT_NE(key("fs_backup", "read"), key("fs", "backup_read"));
+    EXPECT_NE(key("a", "1:b"), key("a:1", "b")) << "a colon in a name must not make two pairs one key";
+    EXPECT_NE(key("1", ":1:x"), key("1::1", "x"));
+    EXPECT_EQ(key("fs", "read"), key("fs", "read"));
+    ToolInfo plain;
+    plain.name = "mcp_fs_backup_read";
+    EXPECT_EQ(wholeToolGrantKey(plain), "mcp_fs_backup_read") << "a tool that is not an MCP tool keeps its name as its key";
+
+    // A grant saved by an earlier version under the joined name: dropped, never widened.
+    auto store = std::make_shared<AllowedToolsStore>("");
+    store->addAlwaysAllowed("mcp_fs_backup_read");
+    int asked = 0;
+    bench::MockMcpToolsServer other({"backup_read"});
+    PlainAgent agent(offlineConfig());
+    agent.setAllowedToolsStore(store);
+    agent.setToolConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    ASSERT_TRUE(agent.connectMcpServer("fs", other.config()));
+    agent.toolRegistry().executeTool("mcp_fs_backup_read", json::object());
+    EXPECT_EQ(asked, 1) << "a grant saved under the joined name approved an MCP tool unasked";
+    EXPECT_EQ(other.calls("backup_read"), 0);
+}
+
+// DEFECT 5, the same moment: two connected servers can never both hold one joined name.
+TEST(RedTeam2Fixes, TwoConnectedServersNeverShareOneToolName) {
+    Watchdog dog("RedTeam2Fixes.NameCollision", 120);
+    bench::MockMcpToolsServer backup({"read"}), other({"backup_read", "x"});
+    PlainAgent agent(offlineConfig());
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    ASSERT_TRUE(agent.connectMcpServer("fs_backup", backup.config()));
+    ASSERT_TRUE(agent.connectMcpServer("fs", other.config()));
+    EXPECT_TRUE(agent.tools().hasTool("mcp_fs_x"));
+    agent.toolRegistry().executeTool("mcp_fs_backup_read", json::object());
+    EXPECT_EQ(backup.calls("read"), 1) << "the name went to the server that connected second";
+    EXPECT_EQ(other.calls("backup_read"), 0);
+    // The second server leaving takes only its own tools.
+    agent.disconnectMcpServer("fs");
+    EXPECT_TRUE(agent.tools().hasTool("mcp_fs_backup_read"));
+    EXPECT_FALSE(agent.tools().hasTool("mcp_fs_x"));
+}
+
+// DEFECT 6: the refusal says what to do, starts nothing, and the name is free again after a disconnect.
+TEST(RedTeam2Fixes, ConnectingUnderANameInUseIsRefusedByNameAndWorksAfterADisconnect) {
+    Watchdog dog("RedTeam2Fixes.ConnectTwice", 120);
+    PlainAgent agent(offlineConfig());
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    bench::MockMcpToolsServer first({"a"}), second({"c"});
+    ASSERT_TRUE(agent.connectMcpServer("gh", first.config()));
+    try {
+        agent.connectMcpServer("gh", second.config());
+        ADD_FAILURE() << "a second connection under a name in use was accepted";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_TRUE(has(e.what(), "'gh'") && has(e.what(), "disconnectMcpServer")) << e.what();
+    }
+    EXPECT_TRUE(agent.tools().hasTool("mcp_gh_a")) << "the refusal dropped the first server's tools";
+    agent.toolRegistry().executeTool("mcp_gh_a", json::object());
+    EXPECT_EQ(first.calls("a"), 1);
+    agent.disconnectMcpServer("gh");
+    ASSERT_TRUE(agent.connectMcpServer("gh", second.config()));
+    agent.toolRegistry().executeTool("mcp_gh_c", json::object());
+    EXPECT_EQ(second.calls("c"), 1);
+    EXPECT_FALSE(agent.tools().hasTool("mcp_gh_a"));
+}
+
+// DEFECT 14: the heir is gone before the old turn ends, so the events stay where they were.
+TEST(RedTeam2Fixes, EventsHeldByATurnStayOnTheOldAgentWhenItsReplacementIsGone) {
+    Watchdog dog("RedTeam2Fixes.HeirGone", 120);
+    bench::MockLlmServer mock;
+    mock.pushDelayedResponse("{\"error\":\"down\"}", 500, 1500);
+    AgentConfig cfg = mockConfig(mock);
+    PlainAgent old(cfg);
+    auto fresh = std::make_unique<PlainAgent>(cfg);
+    for (int i = 0; i < 3; ++i) ASSERT_TRUE(old.postEvent("job", "held-" + std::to_string(i)));
+    std::optional<json> ended;
+    std::thread turn([&] { ended = old.processEvents(); });
+    ASSERT_TRUE(waitFor([&] { return mock.requestCount() >= 1; }, 10000));
+    fresh->adoptEvents(old);
+    fresh.reset();
+    turn.join();
+    ASSERT_TRUE(ended.has_value());
+    EXPECT_EQ(EventInboxPeer::count(*old.eventInbox()), 3u) << "the events a turn held were lost with the replacement";
+}
+
+// DEFECT 14, twice over: an agent replaced again while the first turn still runs.
+TEST(RedTeam2Fixes, EventsHeldByATurnReachTheNewestAgentThroughAChainOfReplacements) {
+    Watchdog dog("RedTeam2Fixes.HeirChain", 120);
+    bench::MockLlmServer mock;
+    mock.pushDelayedResponse("{\"error\":\"down\"}", 500, 1500);
+    AgentConfig cfg = mockConfig(mock);
+    PlainAgent first(cfg), second(cfg), third(cfg);
+    for (int i = 0; i < 3; ++i) ASSERT_TRUE(first.postEvent("job", "held-" + std::to_string(i)));
+    std::optional<json> ended;
+    std::thread turn([&] { ended = first.processEvents(); });
+    ASSERT_TRUE(waitFor([&] { return mock.requestCount() >= 1; }, 10000));
+    second.adoptEvents(first);
+    ASSERT_TRUE(second.postEvent("job", "posted-to-second"));
+    third.adoptEvents(second);
+    turn.join();
+    EXPECT_EQ(EventInboxPeer::count(*first.eventInbox()), 0u);
+    EXPECT_EQ(EventInboxPeer::count(*second.eventInbox()), 0u);
+    const std::vector<AgentEvent> got = EventInboxPeer::take(*third.eventInbox());
+    ASSERT_EQ(got.size(), 4u);
+    EXPECT_EQ(got[0].payload, "held-0") << "what the old turn held goes ahead of what was posted since";
+    EXPECT_EQ(got[3].payload, "posted-to-second");
+}
+
+// DEFECT 8 and 11 in the library: the size is checked at its edge, and a `.claude/skills` root never
+// supplies a role's skill though the model may still load one by name.
+TEST(RedTeam2Fixes, ARolesSkillIsHeldToTheSizeLimitAndTakenFromInstalledRootsOnly) {
+    Watchdog dog("RedTeam2Fixes.SkillLoader", 120);
+    TempDir dir("skill-loader");
+    const std::string head = "---\nname: NAME\ndescription: A skill.\n---\n\n";
+    const auto writeSkill = [&](const std::string& root, const std::string& name, size_t fileBytes) {
+        std::string text = head;
+        text.replace(text.find("NAME"), 4, name);
+        if (fileBytes > text.size()) text += std::string(fileBytes - text.size() - 1, 'w') + "\n";
+        dir.write(root + "/" + name + "/SKILL.md", text);
+    };
+    writeSkill("installed", "at-limit", SkillLibrary::kMaxLoadedSkillBytes);
+    writeSkill("installed", "too-big", SkillLibrary::kMaxLoadedSkillBytes + 1);
+    writeSkill("installed", "small", 0);
+    writeSkill("project", "from-project", 0);
+    writeSkill("project", "small", 0);
+    SkillLibrary lib({{"user", (dir.path / "installed").u8string(), true, false},
+                      {"claude-project", (dir.path / "project").u8string(), false, true}});
+    ASSERT_EQ(lib.skills().size(), 4u);
+    EXPECT_TRUE(lib.loadSkill("at-limit"));
+    EXPECT_TRUE(lib.loadSkill("small"));
+    try {
+        lib.loadSkill("too-big");
+        ADD_FAILURE() << "a skill one byte past the limit was loaded";
+    } catch (const SkillError& e) {
+        EXPECT_TRUE(has(e.what(), "too-big") && has(e.what(), std::to_string(SkillLibrary::kMaxLoadedSkillBytes + 1)) &&
+                    has(e.what(), std::to_string(SkillLibrary::kMaxLoadedSkillBytes)))
+            << e.what();
+    }
+    EXPECT_FALSE(lib.isLoaded("too-big"));
+    EXPECT_FALSE(lib.loadSkill("from-project")) << "a role's skill was taken from a .claude/skills root";
+    EXPECT_FALSE(lib.isLoaded("from-project"));
+    EXPECT_FALSE(lib.loadSkill("no-such-skill"));
+    // What the model does for itself is unchanged: load_skill still reads a project skill by name.
+    EXPECT_EQ(lib.loadFull("from-project").name, "from-project");
+    EXPECT_FALSE(has(lib.renderPrompt(), "from-project"));
+}
+
+// DEFECT 12 in the library: AgentConfig::fromJson names the key for an embedder too.
+TEST(RedTeam2Fixes, AgentConfigFromJsonNamesEveryWronglyTypedKey) {
+    const std::vector<std::pair<std::string, json>> wrong = {
+        {"llmRetries", "three"}, {"llmRetries", true}, {"llmRetries", 2.5}, {"llmRetries", 4294967296ll},
+        {"maxToolResultChars", "many"}, {"maxToolResultChars", 1.5}, {"maxPlanIterations", "x"},
+        {"maxPlanIterations", json::array({1})}, {"maxConsecutiveRepeats", true}, {"maxConsecutiveRepeats", nullptr},
+        {"maxHistoryMessages", "all"}, {"maxHistoryMessages", 1e30}, {"maxHistoryMessages", 18446744073709551615ull},
+        {"toolChoice", 5}, {"toolChoice", json::array({"auto"})}, {"cardSampling", "yes"}, {"cardSampling", 1},
+        {"stepBudgetNotices", "on"}, {"stepBudgetNotices", 0},
+    };
+    for (const auto& [key, value] : wrong) {
+        try {
+            AgentConfig::fromJson({{key, value}});
+            ADD_FAILURE() << key << " = " << value.dump() << " was accepted";
+        } catch (const std::invalid_argument& e) {
+            EXPECT_TRUE(has(e.what(), "\"" + key + "\"")) << key << ": " << e.what();
+        } catch (const std::exception& e) {
+            ADD_FAILURE() << key << " = " << value.dump() << " was refused without its name: " << e.what();
+        }
+    }
+    const AgentConfig ok = AgentConfig::fromJson({{"llmRetries", 0}, {"maxToolResultChars", 5000}, {"maxPlanIterations", 2},
+                                                  {"maxConsecutiveRepeats", 3}, {"maxHistoryMessages", 0},
+                                                  {"toolChoice", "required"}, {"cardSampling", true},
+                                                  {"stepBudgetNotices", false}});
+    EXPECT_EQ(ok.llmRetries, 0);
+    EXPECT_EQ(ok.maxToolResultChars, 5000);
+    EXPECT_EQ(ok.toolChoice, "required");
+    EXPECT_TRUE(ok.cardSampling);
+    EXPECT_FALSE(ok.stepBudgetNotices);
+    // A whole number out of the allowed range is still the range check's to name.
+    EXPECT_THROW(AgentConfig::fromJson({{"maxConsecutiveRepeats", 1}}), std::invalid_argument);
+}
+
+// Seen with no test: a child's variables are its own, whatever other threads start meanwhile.
+TEST(RedTeam2Fixes, ChildrenStartedFromSeveralThreadsNeverSeeEachOthersVariables) {
+    Watchdog dog("RedTeam2Fixes.ProcessEnv", 600);
+    const std::string echo = kWindows ? "echo [%GAIA_RT2_MINE%][%GAIA_RT2_SHARED%][%GAIA_RT2_PARENT%]"
+                                      : "echo \"[$GAIA_RT2_MINE][$GAIA_RT2_SHARED][$GAIA_RT2_PARENT]\"";
+    putEnv("GAIA_RT2_PARENT", "from-parent");
+    std::atomic<int> wrong{0}, runs{0};
+    std::mutex mu;
+    std::string firstWrong;
+    std::vector<std::thread> threads;
+    const int rounds = 12 * scale();
+    for (int t = 0; t < 6; ++t) {
+        threads.emplace_back([&, t] {
+            for (int i = 0; i < rounds; ++i) {
+                const std::string mine = "t" + std::to_string(t) + "-" + std::to_string(i);
+                // Odd threads leave the shared name unset: they must not inherit an even thread's.
+                std::map<std::string, std::string> env = {{"GAIA_RT2_MINE", mine}};
+                if (t % 2 == 0) env["GAIA_RT2_SHARED"] = "shared-" + mine;
+                const ProcessResult r = ProcessRunner::run(echo, 60000, "", env);
+                const std::string unset = kWindows ? "%GAIA_RT2_SHARED%" : "";
+                const std::string want = "[" + mine + "][" + (t % 2 == 0 ? "shared-" + mine : unset) + "][from-parent]";
+                ++runs;
+                if (r.exitCode != 0 || !has(r.stdout_output, want)) {
+                    ++wrong;
+                    std::lock_guard<std::mutex> lock(mu);
+                    if (firstWrong.empty()) firstWrong = "wanted " + want + ", got " + r.stdout_output + r.stderr_output;
+                }
+            }
+        });
+    }
+    // The parent's own environment is read while children start, and must never show a child's variable.
+    std::atomic<bool> done{false};
+    std::atomic<int> leaked{0};
+    std::thread watcher([&] {
+        while (!done) {
+            if (std::getenv("GAIA_RT2_MINE") || std::getenv("GAIA_RT2_SHARED")) ++leaked;
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    });
+    for (auto& th : threads) th.join();
+    done = true;
+    watcher.join();
+    EXPECT_EQ(wrong.load(), 0) << wrong << " of " << runs << " children saw another's variables: " << shown(firstWrong);
+    EXPECT_EQ(leaked.load(), 0) << "a child's variable showed up in this process's own environment";
+    EXPECT_EQ(std::getenv("GAIA_RT2_MINE"), nullptr);
+    // A variable the caller overrides wins over this process's, for that child only.
+    const ProcessResult over = ProcessRunner::run(echo, 60000, "", {{"GAIA_RT2_PARENT", "overridden"}, {"GAIA_RT2_MINE", "m"}});
+    EXPECT_TRUE(has(over.stdout_output, "[overridden]")) << over.stdout_output;
+    EXPECT_STREQ(std::getenv("GAIA_RT2_PARENT"), "from-parent");
+    putEnv("GAIA_RT2_PARENT", "");
+}
+
 #ifdef GAIACPP_BIN
 
 TEST(JsonDepthLimit, McpServerModeAnswersAMessageAtTheLimitAndRefusesOnePastItAsAParseError) {
@@ -3194,6 +3452,38 @@ TEST(JsonDepthLimit, TheSidecarRunsAQueryAtTheLimitAndRefusesOnePastItWithoutAsk
         EXPECT_EQ(ev->status, levels == kLimit ? 200 : 400) << levels << ": " << shown(ev->body);
         EXPECT_TRUE(sidecar->health());
     }
+}
+
+// DEFECT 13, the other side: a known key, a note for people and a newer version's key.
+TEST(RedTeam2Fixes, AnUnknownSettingsKeyIsAWarningOnStderrWithTheNearestKeyAndNeverAnError) {
+    Watchdog dog("RedTeam2Fixes.UnknownKey", 300);
+    TempDir dir("unknown-key");
+    bench::MockLlmServer mock;
+    mock.pushResponses(nativeAnswer("hello"), 6);
+    const auto run = [&](const json& settings) {
+        const fs::path file = dir.write("settings.json", settings.dump());
+        return runGaiacpp(dir, childEnv(dir, mock.baseUrl()),
+                          {"-p", "hello", "--model", "mock-model", "--native-tools", "always", "--no-memory", "--no-skills",
+                           "--no-web", "--output-format", "json", "--config", file.string()},
+                          "", 60000);
+    };
+    const ProcessResult typo = run({{"disalowedTools", {"file_write"}}, {"maxSteps", 5}});
+    EXPECT_EQ(typo.exitCode, 0) << "an unknown key must warn, not stop the run: " << shown(typo.stderr_output);
+    EXPECT_TRUE(has(typo.stderr_output, "\"disalowedTools\"") && has(typo.stderr_output, "Did you mean \"disallowedTools\"?"))
+        << shown(typo.stderr_output);
+    EXPECT_TRUE(has(typo.stderr_output, "settings.json")) << "the warning does not name the file";
+    EXPECT_FALSE(has(typo.stdout_output, "disalowedTools")) << "the warning went to stdout";
+    EXPECT_TRUE(json::parse(typo.stdout_output, nullptr, false).is_object()) << "stdout is no longer one JSON object";
+
+    const ProcessResult newer = run({{"somethingFromANewerVersion", 1}});
+    EXPECT_EQ(newer.exitCode, 0);
+    EXPECT_TRUE(has(newer.stderr_output, "somethingFromANewerVersion")) << shown(newer.stderr_output);
+    EXPECT_FALSE(has(newer.stderr_output, "Did you mean")) << "a key near nothing was given a suggestion";
+
+    const ProcessResult quiet = run({{"disallowedTools", {"file_write"}}, {"maxSteps", 5}, {"_comment", "why"}, {"$schema", "x"},
+                                     {"llmRetries", 1}, {"cardSampling", false}, {"maxHelpers", 2}});
+    EXPECT_EQ(quiet.exitCode, 0) << shown(quiet.stderr_output);
+    EXPECT_FALSE(has(quiet.stderr_output, "is not one gaiacpp reads")) << shown(quiet.stderr_output);
 }
 
 #endif  // GAIACPP_BIN

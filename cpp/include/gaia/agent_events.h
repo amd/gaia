@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -30,7 +31,7 @@ struct AgentEvent {
 /// Thread-safe queue of events for one Agent. The Agent owns it through a
 /// shared_ptr, so background work can keep posting after the Agent is gone:
 /// those posts return false instead of touching freed memory.
-class GAIA_API EventInbox {
+class GAIA_API EventInbox : public std::enable_shared_from_this<EventInbox> {
 public:
     /// The most events held at once: those waiting plus those the running turn took
     /// and may put back. A post beyond it is refused (post() returns false); nothing
@@ -53,7 +54,9 @@ public:
 
     /// Move every event waiting in `from` to the back of this queue as it is,
     /// for a host replacing one agent with another. Calls no ready callback,
-    /// and is not held to kMaxPending.
+    /// and is not held to kMaxPending. A turn still running on `from` hands the
+    /// events it holds to this queue too, ahead of the rest, if it ends without
+    /// answering them (while this inbox is alive and owned by a shared_ptr).
     void adopt(EventInbox& from);
 
     /// Called with no lock held when a new event is waiting and no turn will
@@ -89,6 +92,8 @@ private:
     /// running on other threads.
     void close();
     void fire(std::unique_lock<std::mutex>& lock);
+    /// Events a turn on a replaced inbox put back: to the front, or on to this one's own heir.
+    void inherit(std::vector<AgentEvent> events);
 
     mutable std::mutex mu_;
     std::condition_variable callbacksDone_;
@@ -99,6 +104,7 @@ private:
     size_t inTurn_ = 0;      // taken by the running turn, which may put them back
     bool hostTold_ = false;  // the callback ran for waiting work since the last turn ended
     bool closed_ = false;
+    std::weak_ptr<EventInbox> heir_;  // the inbox that adopted this one's events
 };
 
 }  // namespace gaia

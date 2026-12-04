@@ -43,6 +43,15 @@ std::string grantKeyOf(const ToolInfo& tool, const json& args) {
     return (tool.grantFamily.empty() ? tool.name : tool.grantFamily) + ":" + scope;
 }
 
+std::string mcpGrantKey(const std::string& server, const std::string& tool) {
+    // The server's length keeps the pair apart: "fs_backup"+"read" and "fs"+"backup_read" join to one name.
+    return "mcp:" + std::to_string(server.size()) + ":" + server + ":" + tool;
+}
+
+std::string wholeToolGrantKey(const ToolInfo& tool) {
+    return tool.mcpServer && tool.mcpToolName ? mcpGrantKey(*tool.mcpServer, *tool.mcpToolName) : tool.name;
+}
+
 void ToolRegistry::registerTool(ToolInfo info) {
     if (info.name.size() > detail::kMaxToolName) {
         throw std::runtime_error("Tool name '" + info.name.substr(0, 64) + "...' is " +
@@ -377,7 +386,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // 3. CONFIRM check
     if (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs))) {
         // Fast path: already permanently allowed (only when the tool permits standing grants)
-        const std::string grantKey = tool->grantScope ? grantKeyOf(*tool, effectiveArgs) : resolvedName;
+        const std::string grantKey = tool->grantScope ? grantKeyOf(*tool, effectiveArgs) : wholeToolGrantKey(*tool);
         if (tool->allowAlways && (preApproved_.count(resolvedName) ||
                                   (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey)))) {
             // proceed

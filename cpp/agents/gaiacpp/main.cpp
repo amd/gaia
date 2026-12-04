@@ -8,6 +8,7 @@
 //   gaiacpp serve [--host H] [--port N]      OpenAI-compatible server (for Lemonade / apps)
 //   gaiacpp --stdio                          The GAIA terminal UI's agent child (JSON Lines)
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -19,7 +20,9 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -544,9 +547,64 @@ void checkRoleKeys(const gaia::json& j, const std::string& where) {
     if (!ok) fail("disallowedTools", "a list of tool names or globs, such as [\"web_*\"]");
 }
 
+// Edits that turn `a` into `b`, letter case aside.
+size_t editDistance(std::string a, std::string b) {
+    const auto lower = [](std::string& s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    };
+    lower(a);
+    lower(b);
+    std::vector<size_t> row(b.size() + 1);
+    for (size_t k = 0; k <= b.size(); ++k) row[k] = k;
+    for (size_t i = 1; i <= a.size(); ++i) {
+        size_t diagonal = row[0];
+        row[0] = i;
+        for (size_t k = 1; k <= b.size(); ++k) {
+            const size_t above = row[k];
+            row[k] = (std::min)({above + 1, row[k - 1] + 1, diagonal + (a[i - 1] == b[k - 1] ? 0 : 1)});
+            diagonal = above;
+        }
+    }
+    return row[b.size()];
+}
+
+// A key this version does not read is said, not refused: older and newer versions share the file.
+// On stderr, so a headless run's output stays as it was. A misspelt key gets the nearest real one.
+void warnUnknownSettings(const gaia::json& j, const std::string& where) {
+    std::vector<std::string> known = {"apiKey",       "mcpConfig",  "provider",   "embeddingModel", "transcribeModel",
+                                      "audioBaseUrl", "imageModel", "maxHelpers", "yolo",           "bare"};
+    const gaia::json fields = gaia::AgentConfig().toJson();  // every key AgentConfig::fromJson reads
+    for (const auto& item : fields.items()) known.push_back(item.key());
+    static std::mutex mu;
+    static std::set<std::string> said;
+    for (const auto& item : j.items()) {
+        const std::string& key = item.key();
+        // "_comment" and "$schema" are notes for people and editors.
+        if (key.empty() || key[0] == '_' || key[0] == '$') continue;
+        if (std::find(known.begin(), known.end(), key) != known.end()) continue;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (!said.insert(where + "\n" + key).second) continue;
+        }
+        std::string nearest;
+        size_t best = 3;  // at most two edits away
+        for (const auto& k : known) {
+            const size_t d = editDistance(key, k);
+            if (d < best) {
+                best = d;
+                nearest = k;
+            }
+        }
+        const std::string shown = gaia::json(key).dump(-1, ' ', false, gaia::json::error_handler_t::replace).substr(0, 80);
+        std::cerr << "gaiacpp: warning: " << where << ": the key " << shown << " is not one gaiacpp reads, so it "
+                  << "changes nothing." << (nearest.empty() ? "" : " Did you mean \"" + nearest + "\"?") << "\n";
+    }
+}
+
 // A wrongly typed or out-of-range value is named with its key and file, not left to a JSON type error.
 void checkSettingsFile(const gaia::json& j, const std::string& where) {
     checkRoleKeys(j, where);
+    warnUnknownSettings(j, where);
     auto fail = [&](const std::string& key, const std::string& expected) {
         throw std::runtime_error(where + ": \"" + key + "\" must be " + expected + ", got " +
                                  j[key].dump(-1, ' ', false, gaia::json::error_handler_t::replace) +
@@ -579,8 +637,20 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
         const bool ok = v.is_number_integer() && v >= 0 && v <= (std::numeric_limits<int>::max)();
         if (!ok) fail("maxSteps", "a whole number, 0 for no limit");
     }
-    for (const char* key : {"debug", "showPrompts", "streaming", "silentMode", "structuredEvents", "yolo", "bare"}) {
+    for (const char* key : {"debug", "showPrompts", "streaming", "silentMode", "structuredEvents", "yolo", "bare",
+                            "cardSampling", "stepBudgetNotices"}) {
         if (j.contains(key) && !j[key].is_boolean()) fail(key, "true or false");
+    }
+    if (j.contains("toolChoice") && !j["toolChoice"].is_string()) fail("toolChoice", "\"auto\" or \"required\"");
+    for (const char* key : {"llmRetries", "maxToolResultChars", "maxPlanIterations", "maxConsecutiveRepeats",
+                            "maxHistoryMessages"}) {
+        if (!j.contains(key)) continue;
+        const gaia::json& v = j[key];
+        constexpr long long kMin = (std::numeric_limits<int>::min)(), kMax = (std::numeric_limits<int>::max)();
+        const bool fits = v.is_number_unsigned() ? v.get<unsigned long long>() <= static_cast<unsigned long long>(kMax)
+                                                 : v.is_number_integer() && v.get<long long>() >= kMin &&
+                                                       v.get<long long>() <= kMax;
+        if (!fits) fail(key, "a whole number");
     }
     if (j.contains("maxHelpers") &&
         !(j["maxHelpers"].is_number_integer() && j["maxHelpers"] >= 0 && j["maxHelpers"] <= 64)) {
@@ -663,6 +733,7 @@ void applyRole(gaia::SidecarOptions& so, const Cli& cli) {
     gaia::json role = readSettingsFile(cli, file);
     if (role.is_null()) role = gaia::json::object();
     checkRoleKeys(role, "Settings file " + file.string());
+    warnUnknownSettings(role, "Settings file " + file.string());
     applySkillFlags(role, cli);
     so.skillManifest = role.value("skillManifest", "");
     so.skillSet = role.value("skillSet", "");

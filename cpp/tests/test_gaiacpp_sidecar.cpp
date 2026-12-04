@@ -4957,10 +4957,18 @@ TEST_F(GaiacppSidecar, AnEventPostRacingAChatsEndNeverCrashes) {
     }
     EXPECT_GT(statuses[200], 0);
     EXPECT_GT(statuses[404], 0);
-    // The first chat was dropped to make room, and its events with it.
-    auto gone = send("POST", "/v1/gaia/events", bearer(), eventBody("chat-race-0", "racer", "x").dump());
-    ASSERT_TRUE(gone);
-    EXPECT_EQ(gone->status, 404) << gone->body;
+    // The first chat was posted to throughout, so it is still here (with room, or full): a chat
+    // with events waiting is not the one forgotten. Room was made from chats that held none.
+    auto kept = send("POST", "/v1/gaia/events", bearer(), eventBody("chat-race-0", "racer", "x").dump());
+    ASSERT_TRUE(kept);
+    EXPECT_TRUE(kept->status == 200 || kept->status == 409) << kept->status << ": " << kept->body;
+    int forgotten = 0;
+    for (int i = 8; i < 72; ++i) {
+        auto r = send("POST", "/v1/gaia/events", bearer(), eventBody("chat-race-" + std::to_string(i), "racer", "x").dump());
+        ASSERT_TRUE(r);
+        forgotten += r->status == 404;
+    }
+    EXPECT_GE(forgotten, 1) << "no chat without events was forgotten, though eight more than the sidecar keeps were made";
     ASSERT_TRUE(child_->running());
     auto health = client().Get("/health");
     ASSERT_TRUE(health);

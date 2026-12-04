@@ -370,9 +370,30 @@ std::string wrongType(const json& j, const char* key, const char* expected) {
     return std::string("config \"") + key + "\" must be " + expected + ", got " +
            j.at(key).dump(-1, ' ', false, json::error_handler_t::replace).substr(0, 200);
 }
+
+// A whole number that fits an int: 2.5, true and "3" would otherwise be converted or refused unnamed.
+void requireInt(const json& j, const char* key) {
+    if (!j.contains(key)) return;
+    const json& v = j.at(key);
+    const bool fits = v.is_number_unsigned()
+                          ? v.get<unsigned long long>() <= static_cast<unsigned long long>((std::numeric_limits<int>::max)())
+                          : v.is_number_integer() && v.get<long long>() >= (std::numeric_limits<int>::min)() &&
+                                v.get<long long>() <= (std::numeric_limits<int>::max)();
+    if (!fits) throw std::invalid_argument(wrongType(j, key, "a whole number"));
+}
 }  // namespace
 
 AgentConfig AgentConfig::fromJson(const json& j) {
+    for (const char* key : {"llmRetries", "maxToolResultChars", "maxPlanIterations", "maxConsecutiveRepeats",
+                            "maxHistoryMessages"}) {
+        requireInt(j, key);
+    }
+    for (const char* key : {"cardSampling", "stepBudgetNotices"}) {
+        if (j.contains(key) && !j.at(key).is_boolean()) throw std::invalid_argument(wrongType(j, key, "true or false"));
+    }
+    if (j.contains("toolChoice") && !j.at("toolChoice").is_string()) {
+        throw std::invalid_argument(wrongType(j, "toolChoice", "\"auto\" or \"required\""));
+    }
     AgentConfig c;
     c.baseUrl               = j.value("baseUrl",               c.baseUrl);
     c.modelId               = j.value("modelId",               c.modelId);

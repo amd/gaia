@@ -679,12 +679,21 @@ private:
             it->second->lastUsed = std::chrono::steady_clock::now();
             return it->second;
         }
+        // An agent that can't be looked at right now (being rebuilt, or taking a post) counts as waiting.
+        const auto eventsWaiting = [](Session& s) {
+            std::unique_lock<std::mutex> lock(s.agentMu, std::try_to_lock);
+            return !lock.owns_lock() || (s.agent && s.agent->eventInbox()->hasPending());
+        };
         while (sessions_.size() >= kMaxSessions) {
-            auto oldest = sessions_.end();
+            // The oldest idle chat with no event waiting goes first. Only when every idle chat
+            // holds one is the oldest of those forgotten, and its events with it.
+            auto oldest = sessions_.end(), oldestWaiting = sessions_.end();
             for (auto c = sessions_.begin(); c != sessions_.end(); ++c) {
                 if (c->second->busy.load()) continue;
-                if (oldest == sessions_.end() || c->second->lastUsed < oldest->second->lastUsed) oldest = c;
+                auto& pick = eventsWaiting(*c->second) ? oldestWaiting : oldest;
+                if (pick == sessions_.end() || c->second->lastUsed < pick->second->lastUsed) pick = c;
             }
+            if (oldest == sessions_.end()) oldest = oldestWaiting;
             if (oldest == sessions_.end()) break;  // every chat is mid-turn
             sessions_.erase(oldest);
         }
@@ -1232,6 +1241,15 @@ private:
             if (!queued) {
                 return sendDetail(res, 409, std::to_string(EventInbox::kMaxPending) + " events are already waiting "
                                             "for session " + sid + ". Send it again once a turn has taken them.");
+            }
+            {
+                // A post is a use of the chat. One forgotten since it was looked up took the event with it.
+                std::lock_guard<std::mutex> lock(sessionsMu_);
+                const auto it = sessions_.find(sid);
+                if (it == sessions_.end() || it->second != s) {
+                    return sendDetail(res, 404, "No session " + sid + ": it was closed before the event was queued.");
+                }
+                s->lastUsed = std::chrono::steady_clock::now();
             }
             sendJson(res, 200,
                      {{"session_id", sid}, {"queued", true}, {"delivery", running ? "running" : "next_turn"}});

@@ -1611,6 +1611,11 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         throw std::invalid_argument("MCP server '" + name + "': its configuration nests more than " +
                                     std::to_string(kMaxConfigJsonDepth) + " levels deep. Fix the entry.");
     }
+    // The old connection would keep the name and be sent the new server's tools.
+    if (mcpClients_.count(name)) {
+        throw std::invalid_argument("MCP server '" + name + "' is already connected. Call disconnectMcpServer(\"" +
+                                    name + "\") first, or connect this one under another name.");
+    }
     const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
     bool debugMode;
     {
