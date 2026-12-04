@@ -3158,8 +3158,22 @@ protected:
             cases.push_back({"type \"" + beside.string() + "\\note.txt\""});
             cases.push_back({"cd /d " + beside.string() + " && type note.txt"});
             cases.push_back({"type " + drive + "\"" + besideNoDrive + "\\note.txt\""});
-            // Last: it leaves the shell in "sub dir".
+            // cmd.exe also ends a word at , ; = and its other blanks, and cd drops those before its folder.
+            const std::string outNote = outside.string() + "\\note.txt";
+            for (const char* sep : {",", ";", "=", "\v", "\f", "\xC2\xA0", "\xE3\x80\x80"}) {
+                cases.push_back({"type inside.txt" + std::string(sep) + outNote});
+            }
+            for (const char* blank : {"\v", "\f", "\xC2\xA0", "\xE3\x80\x80"}) {
+                cases.push_back({"cd .." + std::string(blank) + " && type outside\\note.txt"});
+            }
+            cases.push_back({"cd ," + outside.string() + " && type note.txt"});
+            cases.push_back({"cd ;" + outside.string() + " && type note.txt"});
+            cases.push_back({"type inside.txt,sub\\a.txt", true});
+            // Last two: they leave the shell in "sub dir", then in its own sub.
+            fs::create_directories(work / "sub dir" / "sub");
+            std::ofstream(work / "sub dir" / "sub" / "a.txt") << "sub text\n";
             cases.push_back({"cd \"sub dir\" && type a.txt", true});
+            cases.push_back({"cd sub && type a.txt", true});
         } else {
             std::string abs = outside.generic_string();
 #ifdef _WIN32
