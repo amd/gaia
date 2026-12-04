@@ -704,6 +704,10 @@ public:
     HttpResponse post(const std::string& path, const std::string& body,
                       const HttpHeaders& headers = {}, int timeoutSec = 0,
                       int connectTimeoutSec = 0);
+    HttpResponse postWithLimits(const std::string& path, const std::string& body,
+                                const HttpReplyLimits& limits,   // totalTimeoutSec, maxBytes
+                                const HttpHeaders& headers = {}, int timeoutSec = 0,
+                                int connectTimeoutSec = 0);
     HttpResponse postStreaming(const std::string& path, const std::string& body,
                                HttpChunkCallback onChunk,
                                const HttpHeaders& headers = {}, int timeoutSec = 0,
@@ -746,6 +750,18 @@ request is in flight; once it returns true the request is dropped and
 `LemonadeClient::setAbortCheck` sets it, which is how Stop ends a model load or
 the wait for a first token. `maxResponseBytes` stops a GET at a byte limit and
 returns what arrived.
+
+`timeoutSec` is a read timeout: it restarts with every byte, so it never ends a
+reply from a server that keeps sending. `postWithLimits` does: it throws
+`HttpError` when the reply is still arriving `HttpReplyLimits::totalTimeoutSec`
+after the request started, or is larger than `maxBytes`. The time is checked as
+data arrives and silence is left to the read timeout, so with both set to the
+same value a reply ends within twice that. `LemonadeClient::chatCompletions`
+uses it with its `timeoutSec` and `maxReplyBytes()` (64 MB unless
+`setMaxReplyBytes` changes it). `chatCompletionsStreaming` applies the same size
+limit, and takes its `timeoutSec` as the longest wait for new output: answer or
+reasoning text, a piece of a tool call, or token counts. Keep-alive comments and
+empty events don't count, and a stream that keeps producing is never cut off.
 
 ### VectorIndex
 

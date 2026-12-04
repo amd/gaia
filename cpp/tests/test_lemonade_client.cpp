@@ -6,8 +6,15 @@
 #include <gtest/gtest.h>
 #include <gaia/lemonade_client.h>
 
+#include <atomic>
 #include <chrono>
+#include <functional>
+#include <future>
+#include <memory>
+#include <optional>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "support/mock_llm_server.h"
 
@@ -414,4 +421,316 @@ TEST(LemonadeClientEmbeddings, ItemsWithoutAnIndexKeepTheirOrderAndClashesFail) 
     EXPECT_THROW(c.embeddings("embed-model", {"first", "second"}), std::runtime_error);
     srv.stop();
     t.join();
+}
+
+// ---------------------------------------------------------------------------
+// A reply that never ends, or never stops growing
+// ---------------------------------------------------------------------------
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using std::chrono::milliseconds;
+
+struct Piece {
+    int waitMs;
+    std::string text;
+};
+
+/// A model server whose reply to /chat/completions is written piece by piece: `next(step)`
+/// gives the next piece, or nothing to end the reply.
+struct PiecewiseServer {
+    using Next = std::function<std::optional<Piece>(int step)>;
+
+    httplib::Server server;
+    std::thread thread;
+    std::atomic<bool> stop{false};
+    int port = 0;
+
+    PiecewiseServer(const char* contentType, Next next) {
+        server.Post("/api/v1/chat/completions",
+                    [this, contentType, next](const httplib::Request&, httplib::Response& res) {
+                        auto step = std::make_shared<int>(0);
+                        res.set_chunked_content_provider(
+                            contentType, [this, next, step](size_t, httplib::DataSink& sink) {
+                                const std::optional<Piece> piece = next((*step)++);
+                                if (!piece) {
+                                    sink.done();
+                                    return true;
+                                }
+                                for (int waited = 0; waited < piece->waitMs && !stop.load(); waited += 10) {
+                                    std::this_thread::sleep_for(milliseconds(10));
+                                }
+                                if (stop.load()) return false;
+                                return sink.write(piece->text.data(), piece->text.size());
+                            });
+                    });
+        port = server.bind_to_any_port("127.0.0.1");
+        thread = std::thread([this] { server.listen_after_bind(); });
+        server.wait_until_ready();
+    }
+    ~PiecewiseServer() {
+        stop = true;
+        server.stop();
+        thread.join();
+    }
+    std::string baseUrl() const { return "http://127.0.0.1:" + std::to_string(port); }
+};
+
+struct Outcome {
+    bool ended = false;   // returned or threw before the wait ran out
+    std::string error;    // what it threw, empty when it returned
+    long long tookMs = 0;
+};
+
+/// Runs `call` for at most `ms`; the server is stopped afterwards so the call always ends.
+template <typename Call>
+Outcome runFor(PiecewiseServer& server, int ms, Call call) {
+    Outcome out;
+    const auto start = Clock::now();
+    auto done = std::async(std::launch::async, [&] {
+        try {
+            call();
+        } catch (const std::exception& e) {
+            out.error = e.what();
+        }
+        out.tookMs = std::chrono::duration_cast<milliseconds>(Clock::now() - start).count();
+    });
+    out.ended = done.wait_for(milliseconds(ms)) == std::future_status::ready;
+    server.stop = true;
+    done.wait();
+    return out;
+}
+
+std::string tokenEvent(const std::string& text) {
+    return "data: " + json{{"choices", json::array({{{"delta", {{"content", text}}}}})}}.dump() + "\n\n";
+}
+
+const json kRequest = {{"model", "mock-model"}, {"messages", json::array()}};
+const std::string kKeepAlive = ": keepalive\n\n";
+
+std::string repeated(const std::string& unit, size_t atLeast) {
+    std::string out;
+    while (out.size() < atLeast) out += unit;
+    return out;
+}
+
+}  // namespace
+
+TEST(LemonadeClientReplyLimits, AStreamOfKeepAlivesAloneEndsAtTheTimeLimit) {
+    const std::string burst = repeated(kKeepAlive, 32 * 1024);
+    PiecewiseServer server("text/event-stream", [&](int) { return Piece{20, burst}; });
+    LemonadeClient client(server.baseUrl());
+    const Outcome out = runFor(server, 6000, [&] {
+        client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 2);
+    });
+
+    EXPECT_TRUE(out.ended) << "a streamed reply of keep-alive lines alone outlived its 2 s limit";
+    EXPECT_GE(out.tookMs, 1900);
+    EXPECT_NE(out.error.find("no new output for 2s"), std::string::npos) << out.error;
+    EXPECT_NE(out.error.find("/chat/completions"), std::string::npos) << out.error;
+}
+
+TEST(LemonadeClientReplyLimits, AStreamOfEmptyEventsEndsAtTheTimeLimit) {
+    const std::string burst = repeated("data: {\"choices\":[{\"delta\":{}}]}\n\ndata:\n\n", 8 * 1024);
+    PiecewiseServer server("text/event-stream", [&](int) { return Piece{20, burst}; });
+    LemonadeClient client(server.baseUrl());
+    const Outcome out = runFor(server, 5000, [&] {
+        client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 1);
+    });
+
+    EXPECT_TRUE(out.ended);
+    EXPECT_NE(out.error.find("no new output for 1s"), std::string::npos) << out.error;
+}
+
+TEST(LemonadeClientReplyLimits, AStreamThatKeepsProducingRunsPastTheTimeLimit) {
+    // Three seconds of output against a one-second limit: a token, then keep-alives, and again.
+    PiecewiseServer server("text/event-stream", [](int step) -> std::optional<Piece> {
+        if (step == 30) return Piece{0, "data: [DONE]\n\n"};
+        if (step > 30) return std::nullopt;
+        return Piece{100, step % 2 == 0 ? tokenEvent("t") : kKeepAlive};
+    });
+    LemonadeClient client(server.baseUrl());
+    std::string answer;
+    const Outcome out = runFor(server, 15000, [&] {
+        client.chatCompletionsStreaming(kRequest, [&](const std::string& t) { answer += t; }, 1);
+    });
+
+    EXPECT_TRUE(out.ended);
+    EXPECT_EQ(out.error, "");
+    EXPECT_EQ(answer, std::string(15, 't'));
+    EXPECT_GE(out.tookMs, 2500);
+}
+
+TEST(LemonadeClientReplyLimits, ReasoningAndToolCallPiecesKeepAStreamAlive) {
+    PiecewiseServer server("text/event-stream", [](int step) -> std::optional<Piece> {
+        if (step < 8) return Piece{150, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm \"}}]}\n\n"};
+        if (step == 8) {
+            return Piece{150, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\","
+                              "\"function\":{\"name\":\"wipe\",\"arguments\":\"\"}}]}}]}\n\n"};
+        }
+        if (step < 16) {
+            return Piece{150, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+                              "\"function\":{\"arguments\":\" \"}}]}}]}\n\n"};
+        }
+        if (step == 16) return Piece{0, "data: [DONE]\n\n"};
+        return std::nullopt;
+    });
+    LemonadeClient client(server.baseUrl());
+    std::vector<ToolCall> calls;
+    const Outcome out = runFor(server, 15000, [&] {
+        client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, calls, 1);
+    });
+
+    EXPECT_TRUE(out.ended);
+    EXPECT_EQ(out.error, "");
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls[0].name, "wipe");
+}
+
+TEST(LemonadeClientReplyLimits, ASlowFirstTokenInsideTheLimitIsWaitedFor) {
+    // Silence, then keep-alives, as a server does while it loads the model.
+    PiecewiseServer server("text/event-stream", [](int step) -> std::optional<Piece> {
+        if (step == 0) return Piece{1200, kKeepAlive};
+        if (step < 5) return Piece{200, kKeepAlive};
+        if (step == 5) return Piece{0, tokenEvent("ready") + "data: [DONE]\n\n"};
+        return std::nullopt;
+    });
+    LemonadeClient client(server.baseUrl());
+    std::string answer;
+    const Outcome out = runFor(server, 15000, [&] {
+        client.chatCompletionsStreaming(kRequest, [&](const std::string& t) { answer += t; }, 4);
+    });
+
+    EXPECT_EQ(out.error, "");
+    EXPECT_EQ(answer, "ready");
+}
+
+TEST(LemonadeClientReplyLimits, KeepAlivesAfterTheLastTokenEndTheStreamAtTheLimit) {
+    PiecewiseServer server("text/event-stream", [](int step) -> std::optional<Piece> {
+        if (step < 3) return Piece{50, tokenEvent("t")};
+        return Piece{50, kKeepAlive};
+    });
+    LemonadeClient client(server.baseUrl());
+    std::string answer;
+    const Outcome out = runFor(server, 6000, [&] {
+        client.chatCompletionsStreaming(kRequest, [&](const std::string& t) { answer += t; }, 1);
+    });
+
+    EXPECT_TRUE(out.ended);
+    EXPECT_EQ(answer, "ttt");
+    EXPECT_NE(out.error.find("no new output for 1s"), std::string::npos) << out.error;
+}
+
+TEST(LemonadeClientReplyLimits, AStreamedReplyIsKeptUpToTheSizeLimitAndNoFurther) {
+    const std::string tail = tokenEvent("hi") + "data: [DONE]\n\n";
+    constexpr size_t kLimit = 4096;
+    for (const size_t size : {kLimit - 1, kLimit, kLimit + 1}) {
+        // Padded with a comment line so the whole reply is exactly `size` bytes.
+        const std::string reply = ":" + std::string(size - tail.size() - 2, 'p') + "\n" + tail;
+        ASSERT_EQ(reply.size(), size);
+        PiecewiseServer server("text/event-stream", [&](int step) -> std::optional<Piece> {
+            if (step == 0) return Piece{0, reply};
+            return std::nullopt;
+        });
+        LemonadeClient client(server.baseUrl());
+        client.setMaxReplyBytes(kLimit);
+        std::string raw;
+        const Outcome out = runFor(server, 5000, [&] {
+            raw = client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 5);
+        });
+        if (size <= kLimit) {
+            EXPECT_EQ(out.error, "") << size;
+            EXPECT_EQ(raw.size(), size);
+        } else {
+            EXPECT_NE(out.error.find("4096-byte limit"), std::string::npos) << size << ": " << out.error;
+            EXPECT_NE(out.error.find("setMaxReplyBytes"), std::string::npos) << out.error;
+        }
+    }
+}
+
+TEST(LemonadeClientReplyLimits, AStreamThatNeverStopsGrowingEndsAtTheSizeLimit) {
+    // Every piece is new output, so only the size limit can end it.
+    const std::string burst = repeated(tokenEvent("more"), 64 * 1024);
+    PiecewiseServer server("text/event-stream", [&](int) { return Piece{1, burst}; });
+    LemonadeClient client(server.baseUrl());
+    client.setMaxReplyBytes(2u << 20);
+    size_t tokens = 0;
+    const Outcome out = runFor(server, 20000, [&] {
+        client.chatCompletionsStreaming(kRequest, [&](const std::string&) { ++tokens; }, 30);
+    });
+
+    EXPECT_TRUE(out.ended);
+    EXPECT_NE(out.error.find("2097152-byte limit"), std::string::npos) << out.error;
+    EXPECT_LE(tokens * tokenEvent("more").size(), (2u << 20));
+}
+
+TEST(LemonadeClientReplyLimits, AReplyBodyThatNeverEndsIsCutOffAtTheTimeLimit) {
+    const std::string burst(32 * 1024, ' ');
+    PiecewiseServer server("application/json", [&](int) { return Piece{20, burst}; });
+    LemonadeClient client(server.baseUrl());
+    const Outcome out = runFor(server, 6000, [&] { client.chatCompletions(kRequest, 2); });
+
+    EXPECT_TRUE(out.ended) << "a reply body that never ended outlived its 2 s limit";
+    EXPECT_GE(out.tookMs, 1900);
+    EXPECT_NE(out.error.find("2s"), std::string::npos) << out.error;
+    EXPECT_NE(out.error.find("/chat/completions"), std::string::npos) << out.error;
+}
+
+TEST(LemonadeClientReplyLimits, AReplyBodyThatArrivesSlowlyInsideTheLimitIsReturnedWhole) {
+    const std::string body = R"({"choices":[{"message":{"role":"assistant","content":"Hello"}}]})";
+    PiecewiseServer server("application/json", [&](int step) -> std::optional<Piece> {
+        if (step == 0) return Piece{1200, body.substr(0, 10)};
+        if (step == 1) return Piece{300, body.substr(10)};
+        return std::nullopt;
+    });
+    LemonadeClient client(server.baseUrl());
+    std::string got;
+    const Outcome out = runFor(server, 15000, [&] { got = client.chatCompletions(kRequest, 4); });
+
+    EXPECT_EQ(out.error, "");
+    EXPECT_EQ(got, body);
+}
+
+TEST(LemonadeClientReplyLimits, AReplyBodyIsKeptUpToTheSizeLimitAndNoFurther) {
+    constexpr size_t kLimit = 4096;
+    const std::string head = R"({"choices":[{"message":{"role":"assistant","content":")";
+    const std::string tail = R"("}}]})";
+    for (const size_t size : {kLimit - 1, kLimit, kLimit + 1, kLimit * 100}) {
+        const std::string body = head + std::string(size - head.size() - tail.size(), 'x') + tail;
+        bench::MockLlmServer mock;
+        mock.pushResponse(body);
+        LemonadeClient client(mock.baseUrl());
+        client.setMaxReplyBytes(kLimit);
+        if (size <= kLimit) {
+            EXPECT_EQ(client.chatCompletions(kRequest, 5), body) << size;
+            continue;
+        }
+        try {
+            client.chatCompletions(kRequest, 5);
+            ADD_FAILURE() << "a " << size << "-byte reply was kept past a " << kLimit << "-byte limit";
+        } catch (const std::exception& e) {
+            EXPECT_NE(std::string(e.what()).find("4096-byte limit"), std::string::npos) << e.what();
+        }
+    }
+}
+
+TEST(LemonadeClientReplyLimits, AnErrorReplyStillReportsItsStatusAndWholeBody) {
+    bench::MockLlmServer mock;
+    const std::string body = R"({"error":{"message":")" + std::string(2000, 'e') + R"( exceeds the available context size"}})";
+    mock.pushResponse(body, 500);
+    LemonadeClient client(mock.baseUrl());
+    try {
+        client.chatCompletions(kRequest, 5);
+        ADD_FAILURE() << "an HTTP 500 was returned as a reply";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 500);
+        EXPECT_EQ(e.body(), body);
+    }
+}
+
+TEST(LemonadeClientReplyLimits, ASizeLimitOfZeroIsRefused) {
+    LemonadeClient client("http://127.0.0.1:1");
+    EXPECT_THROW(client.setMaxReplyBytes(0), std::invalid_argument);
+    EXPECT_EQ(client.maxReplyBytes(), LEMONADE_MAX_REPLY_BYTES);
 }
