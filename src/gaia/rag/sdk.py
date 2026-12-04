@@ -34,15 +34,7 @@ except ImportError:
     except ImportError:
         PdfReader = None
 
-# Not just ImportError: an arch-mismatched faiss build raises RuntimeError/OSError
-# at import. Treat that the same as "not installed" so a bad install can't crash
-# every module that transitively imports RAG; the loud, actionable error is
-# deferred to RAGSDK._check_dependencies() at point of use.
 # RAG embeds via Lemonade (self.embedder.embeddings); never sentence-transformers.
-try:
-    import faiss
-except Exception:  # pylint: disable=broad-except
-    faiss = None
 
 from gaia import config as gaia_config
 from gaia.chat.sdk import AgentConfig, AgentSDK
@@ -90,6 +82,7 @@ from gaia.utils.file_lock import (
 from gaia.utils.image_alpha import flatten_transparency
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
+from gaia.utils.vector_index import METRIC_L2, FlatIndex
 
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
@@ -952,8 +945,8 @@ class RAGSDK:
         self._scripts_cache = {}  # {file_path: ((first_idx,), n_chunks), scripts)}
         self.chunk_to_file = {}  # {chunk_idx: file_path} for reverse lookup
 
-        # Per-file FAISS indices and embeddings (CACHED for performance)
-        self.file_indices = {}  # {file_path: faiss.Index}
+        # Per-file vector indices and embeddings (CACHED for performance)
+        self.file_indices = {}  # {file_path: FlatIndex}
         self.file_embeddings = {}  # {file_path: numpy.array}
 
         # Per-file metadata (for /dump command and stats)
@@ -996,48 +989,15 @@ class RAGSDK:
 
     def _check_dependencies(self):
         """Check if required dependencies are available."""
-        missing = []
         if PdfReader is None:
-            missing.append("pypdf (or PyPDF2)")
-        if faiss is None:
-            missing.append("faiss-cpu")
-
-        if missing:
             from gaia.agents.install_hints import (  # pylint: disable=import-outside-toplevel
                 missing_extra_hint,
             )
 
-            error_msg = (
-                f"\n❌ Error: Missing required RAG dependencies: {', '.join(missing)}\n\n"
+            raise ImportError(
+                "\n❌ Error: Missing required RAG dependencies: pypdf (or PyPDF2)\n\n"
                 f"{missing_extra_hint('rag')}\n"
             )
-            # A package that is installed but failed to import (broken native
-            # deps) needs a different fix than a missing one — name the cause.
-            # Re-import on this (already-failing) path to recover the reason,
-            # skipping genuinely-missing packages (ImportError) which the
-            # install instructions above already cover.
-            broken = []
-            if faiss is None:
-                try:
-                    # Use the import statement (__import__), not
-                    # importlib.import_module — the latter bypasses
-                    # builtins.__import__, so this path can't be exercised
-                    # by tests that intercept imports, and re-running the
-                    # real import is what re-surfaces the native cause.
-                    __import__("faiss")
-                except ImportError:
-                    pass  # genuinely missing → covered by install instructions
-                except Exception as exc:  # pylint: disable=broad-except
-                    broken.append(f"  faiss: {exc}")
-            if broken:
-                error_msg += (
-                    "\nThe package(s) below are installed but failed to load — "
-                    "reinstalling won't help until the underlying error is fixed "
-                    "(e.g. an arch-mismatched faiss build):\n"
-                    + "\n".join(broken)
-                    + "\n"
-                )
-            raise ImportError(error_msg)
 
     def _log_read_failure(
         self, error: BaseException, file_path: str, message: str
@@ -3652,12 +3612,10 @@ These positions indicate where to split the text."""
         """Get approximately the last n tokens from text."""
         return last_tokens(text, n_tokens)
 
-    def _create_faiss_index(self, embeddings: "np.ndarray"):
-        """Build a FAISS L2 index from precomputed embeddings."""
-        dimension = embeddings.shape[1]
-        index = faiss.IndexFlatL2(dimension)
-        # pylint: disable=no-value-for-parameter
-        index.add(embeddings.astype("float32"))
+    def _create_flat_index(self, embeddings: "np.ndarray") -> FlatIndex:
+        """Build an exact L2 index from precomputed embeddings."""
+        index = FlatIndex(embeddings.shape[1], METRIC_L2)
+        index.add(embeddings)
         return index
 
     def _vectors_path(self, chunks: List[str]) -> str:
@@ -3706,7 +3664,7 @@ These positions indicate where to split the text."""
         wait_callback: Optional[Callable[[int], None]] = None,
         cache_path: Optional[str] = None,
     ) -> tuple:
-        """Create FAISS vector index from chunks with progress reporting.
+        """Create the vector index from chunks with progress reporting.
 
         ``progress_callback(done, total)`` is called before the first chunk is
         embedded and after every ``PROGRESS_SLICE_CHUNKS`` chunks.
@@ -3724,7 +3682,7 @@ These positions indicate where to split the text."""
         if saved is not None:
             if progress_callback is not None and chunks:
                 progress_callback(len(chunks), len(chunks))
-            index = self._create_faiss_index(saved)
+            index = self._create_flat_index(saved)
             self.log.info(f"📚 Index ready with {index.ntotal} saved vectors")
             if return_embeddings:
                 return index, chunks, saved
@@ -3777,14 +3735,13 @@ These positions indicate where to split the text."""
                 f"  ⏱️  Embedding time: {embed_duration:.2f}s ({len(chunks)/embed_duration:.1f} chunks/sec)"
             )
 
-        # Create FAISS index
-        self.log.info("🏗️  Building FAISS search index...")
+        self.log.info("🏗️  Building search index...")
 
         if self.config.show_stats:
-            print("\n  🏗️  Building FAISS search index...")
+            print("\n  🏗️  Building search index...")
 
         index_start = time_module.time()
-        index = self._create_faiss_index(embeddings)
+        index = self._create_flat_index(embeddings)
         index_duration = time_module.time() - index_start
 
         if self.config.show_stats:
@@ -3809,9 +3766,8 @@ These positions indicate where to split the text."""
 
         Never mutates ``self.index``: a query snapshot may be searching it.
         """
-        grown = faiss.clone_index(self.index)
-        # pylint: disable=no-value-for-parameter
-        grown.add(embeddings.astype("float32"))
+        grown = self.index.copy()
+        grown.add(embeddings)
         return grown
 
     def _index_without_rows(self, removed: set):
@@ -3828,7 +3784,7 @@ These positions indicate where to split the text."""
             )
         keep = np.ones(total, dtype=bool)
         keep[sorted(removed)] = False
-        return self._create_faiss_index(self.index.reconstruct_n(0, total)[keep])
+        return self._create_flat_index(self.index.reconstruct_n(0, total)[keep])
 
     def _snapshot_query_state(self) -> Dict[str, Any]:
         """Capture a consistent read snapshot for query operations."""
@@ -4520,7 +4476,7 @@ These positions indicate where to split the text."""
 
                     # Everything that can fail runs before the old generation
                     # is dropped, so a failed re-index keeps serving it.
-                    file_index = self._create_faiss_index(file_embeddings)
+                    file_index = self._create_flat_index(file_embeddings)
                     if not self._drop_other_generation(file_path, stats):
                         return stats
 
@@ -4727,7 +4683,7 @@ These positions indicate where to split the text."""
                 if self.config.show_stats:
                     print("🔍 Building per-file search index...")
 
-                file_index = self._create_faiss_index(file_embeddings)
+                file_index = self._create_flat_index(file_embeddings)
 
                 # Persist before publishing any searchable state or ownership maps.
                 if self.config.show_stats:
@@ -4980,7 +4936,7 @@ These positions indicate where to split the text."""
 
         This is much faster than the global search because:
         1. Uses pre-computed embeddings (no re-encoding)
-        2. Searches smaller, file-specific FAISS index
+        2. Searches smaller, file-specific vector index
         3. No need to rebuild index on each query
         """
         with self._state_lock:
@@ -5011,10 +4967,7 @@ These positions indicate where to split the text."""
             self.log.warning(f"Per-file index not cached for {file_path}, rebuilding")
             self._load_embedder()
             file_embeddings = self._encode_texts(file_chunks, show_progress=False)
-            dimension = file_embeddings.shape[1]
-            file_index = faiss.IndexFlatL2(dimension)
-            # pylint: disable=no-value-for-parameter
-            file_index.add(file_embeddings.astype("float32"))
+            file_index = self._create_flat_index(file_embeddings)
             # Intentionally keep this rebuilt index query-local. Publishing it
             # back into the shared per-file caches here would mutate shared
             # state from a read path after the snapshot was taken.
@@ -5028,7 +4981,6 @@ These positions indicate where to split the text."""
 
         # Search in cached file-specific index
         k = min(self.config.max_chunks, len(file_chunks))
-        # pylint: disable=no-value-for-parameter
         distances, indices = file_index.search(query_embedding.astype("float32"), k)
 
         # Get matching chunks and scores
@@ -5279,7 +5231,7 @@ These positions indicate where to split the text."""
             ) from error
 
     def _search_chunks(self, query: str) -> Dict[str, Any]:
-        """Retrieve chunks from a snapshot, optionally reranking FAISS candidates."""
+        """Retrieve chunks from a snapshot, optionally reranking vector candidates."""
         snapshot = self._snapshot_query_state()
         chunks_snapshot = snapshot["chunks"]
         index_snapshot = snapshot["index"]
@@ -5309,7 +5261,6 @@ These positions indicate where to split the text."""
         # hiding a different chunk from the model.
         fetch = candidate_limit
         while True:
-            # pylint: disable=no-value-for-parameter
             distances, indices = index_snapshot.search(
                 query_embedding.astype("float32"), fetch
             )
@@ -5320,8 +5271,8 @@ These positions indicate where to split the text."""
             position: Dict[str, int] = {}
             for idx, dist in zip(indices[0], distances[0]):
                 idx = int(idx)
-                # FAISS can surface stale or invalid positions relative to the
-                # captured chunk snapshot; skip anything outside the snapshot.
+                # The index can surface stale or invalid positions relative to
+                # the captured chunk snapshot; skip anything outside it.
                 if idx < 0 or idx >= len(chunks_snapshot):
                     continue
                 chunk = chunks_snapshot[idx]

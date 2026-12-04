@@ -5,7 +5,7 @@
 **Date:** 2026-04-01
 **Scope:** Unified "second brain" memory system -- semantic recall, extraction, consolidation, temporal awareness
 **Files:** 3 new (`memory_store.py`, `memory.py`, `discovery.py`), 1 edit (`agent.py`)
-**Dependencies:** stdlib (`sqlite3`, `threading`, `json`, `re`, `uuid`), required (`faiss-cpu`, `numpy`)
+**Dependencies:** stdlib (`sqlite3`, `threading`, `json`, `re`, `uuid`), required (`numpy`)
 
 ---
 
@@ -221,7 +221,7 @@ CREATE TABLE IF NOT EXISTS procedures (
     provenance      TEXT,                       -- JSON {source:'synthesized', from_sessions:[...]}
     version         TEXT NOT NULL DEFAULT '1.0.0',
     enabled         INTEGER NOT NULL DEFAULT 1, -- disable without delete (blocks recall)
-    embedding       BLOB,                       -- over when_to_use; its OWN FAISS index
+    embedding       BLOB,                       -- over when_to_use; its OWN vector index
     superseded_by   TEXT,                       -- set on supersede (higher success rate)
     created_at      TEXT NOT NULL,
     last_used_at    TEXT
@@ -454,7 +454,7 @@ RRF score = 0.6 / (60 + rank_vector) + 0.4 / (60 + rank_bm25)
 ### Search Steps
 
 1. Embed query via Lemonade (`user.embeddinggemma-300m-GGUF`, 768-dim)
-2. FAISS cosine search on normalized embeddings (IndexFlatIP): top-K x 4 candidates (oversample)
+2. Vector cosine search on normalized embeddings (exact inner product): top-K x 4 candidates (oversample)
 3. FTS5 BM25 search: top-K x 4 candidates (oversample)
 4. Deduplicate by ID, apply RRF weights
 5. Return the top-K results by fused score
@@ -514,14 +514,14 @@ Embedding is not optional. If the Lemonade embedding service is unavailable:
 
 This is a deliberate design choice. Silent degradation to keyword-only *search* produces inconsistent result quality, masks configuration problems, and makes performance benchmarking unreliable. The user should always know when the system is not fully operational -- which is why memory switches off loudly rather than running at half strength.
 
-**Storing is not embedding.** `store()` writes the row; embedding is a separate step (`store_embedding()` + the FAISS add). A row stored without one is not lost: `_backfill_embeddings()` picks it up at the next agent start. That separation is what lets `gaia memory bootstrap --chat-only` onboard a user on a machine that has no embedding backend at all.
+**Storing is not embedding.** `store()` writes the row; embedding is a separate step (`store_embedding()` + the vector-index add). A row stored without one is not lost: `_backfill_embeddings()` picks it up at the next agent start. That separation is what lets `gaia memory bootstrap --chat-only` onboard a user on a machine that has no embedding backend at all.
 
-### FAISS Index Lifecycle
+### Vector Index Lifecycle
 
 - Built on `init_memory()` from stored BLOBs
 - Incrementally updated: add on `store()`, remove on `delete()`, replace on `update()`
 - Background backfill on startup: embed up to 100 items missing embeddings per init
-- Full rebuild via `_rebuild_faiss_index()` (also available as dashboard action)
+- Full rebuild via `_rebuild_vector_index()` (also available as dashboard action)
 
 ### New MemoryStore Methods (Hybrid Search)
 
@@ -534,7 +534,7 @@ search_hybrid(query_embedding: np.ndarray, query_text: str,
     # time_from/time_to: ISO 8601 strings for temporal filtering
     # Filters on created_at (when the knowledge was first stored)
     # The LLM converts "last week" to concrete dates using current time from dynamic context
-_rebuild_faiss_index() -> None
+_rebuild_vector_index() -> None
 _get_items_without_embeddings(limit=100) -> List[Dict]
 ```
 
@@ -844,7 +844,7 @@ init_memory()
   1. Open/create DB, apply schema migrations
   2. Validate Lemonade embedding service connectivity  [HARD REQUIREMENT]
   3. Backfill embeddings for items missing them
-  4. Rebuild FAISS index from stored embeddings
+  4. Rebuild the vector index from stored embeddings
   5. apply_confidence_decay()                          [30-day decay]
   6. Generate session UUID
 
@@ -1901,7 +1901,7 @@ async def consolidate_sessions() -> Dict:
 
 @router.post("/api/memory/rebuild-embeddings")
 async def rebuild_embeddings() -> Dict:
-    """Rebuild FAISS index and backfill missing embeddings."""
+    """Rebuild the vector index and backfill missing embeddings."""
 
 @router.post("/api/memory/rebuild-fts")
 async def rebuild_fts() -> Dict:
@@ -2091,7 +2091,7 @@ class MemoryStore:
                       category=None, context=None, entity=None,
                       include_sensitive=False, top_k=5,
                       time_from: str = None, time_to: str = None) -> List[Dict]
-    def _rebuild_faiss_index(self) -> None
+    def _rebuild_vector_index(self) -> None
     def _get_items_without_embeddings(self, limit=100) -> List[Dict]
 
     # --- Consolidation ---
@@ -2135,7 +2135,7 @@ class MemoryStore:
 ### Key Behaviors
 
 - **Deduplication:** `store()` merges only a restatement or a refinement of an entry in the same category + context + subject (see [Dedup](#dedup)), keeping the fuller wording and max confidence and updating `updated_at`. A changed value is a new entry that consolidation retires via `superseded_by`; it never overwrites the old one.
-- **Hybrid search:** Vector (FAISS cosine) + BM25 (FTS5) fused via RRF. Both components always run — no degradation to keyword-only. Active items only (`superseded_by IS NULL`). FTS5 uses AND semantics with OR expansion on zero results. Query sanitized; input capped at 500 chars.
+- **Hybrid search:** Vector (exact cosine) + BM25 (FTS5) fused via RRF. Both components always run — no degradation to keyword-only. Active items only (`superseded_by IS NULL`). FTS5 uses AND semantics with OR expansion on zero results. Query sanitized; input capped at 500 chars.
 - **Confidence:** 0.0-1.0 scale. +0.02 on recall with use_count increment (atomic SQL-side arithmetic), decays x0.9 for items unused >30 days. Clamped to [0.0, 1.0] on storage.
 - **Thread safety:** All DB operations protected by `threading.Lock`.
 - **Timestamps:** All timestamps use `datetime.now().astimezone().isoformat()` -- local time with UTC offset.
@@ -2161,7 +2161,7 @@ class MemoryMixin:
 
     def init_memory(self, db_path: Path = None, context: str = "global") -> None
         """Initialize memory store with an active context scope.
-        Validates Lemonade connectivity, backfills embeddings, rebuilds FAISS index, runs confidence decay. Reconciliation, bounded consolidation, skill synthesis, and pruning are deferred to the first query (in that order); synthesis is started on a background thread rather than run inline, so no distillation call precedes the first answer."""
+        Validates Lemonade connectivity, backfills embeddings, rebuilds the vector index, runs confidence decay. Reconciliation, bounded consolidation, skill synthesis, and pruning are deferred to the first query (in that order); synthesis is started on a background thread rather than run inline, so no distillation call precedes the first answer."""
     @property
     def memory_store(self) -> MemoryStore
     @property
@@ -2438,7 +2438,7 @@ The memory architecture is designed to support the full AI PC assistant vision. 
 | **Contact Management** | People as entities with accumulated facts. `recall(entity="person:X")` returns full profile. | `entity` pattern |
 | **Knowledge Graph** | `entity` tags are today's primitive. Full KG with typed relations (`person:X ->works_on-> project:Y`) is a future layer that adds a `relations` table. | `entity` -> future `relations` table |
 | **Learning Loop** | Tool history and knowledge confidence data can feed model fine-tuning or GRPO reinforcement once a training pipeline exists. | `tool_history`, `confidence` |
-| **ColBERT / Late-Interaction Retrieval** | If personal-scale knowledge grows beyond single-vector retrieval quality, the embedding BLOB column and FAISS index can be swapped for a ColBERT index. | `embedding` column |
+| **ColBERT / Late-Interaction Retrieval** | If personal-scale knowledge grows beyond single-vector retrieval quality, the embedding BLOB column and vector index can be swapped for a ColBERT index. | `embedding` column |
 | **Cloud Sync** | `memory.db` can be synced via file-level replication (e.g., Syncthing, OneDrive). True multi-device merge requires conflict resolution on the knowledge table. | All tables |
 | **Encrypted at rest** | AES-256-GCM encryption of `memory.db`. Required for multi-user accounts and enterprise. Zero schema changes — encryption is at the SQLite level (SQLCipher or custom VFS). | All tables |
 | **Multi-modal memory** | Images, screenshots, diagrams, voice memos stored as knowledge items. Multi-modal embeddings (CLIP/SigLIP) for cross-modal search ("find the whiteboard photo about the architecture"). | `embedding` (multi-modal), `metadata` (file refs) |

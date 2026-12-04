@@ -10,7 +10,6 @@ import zipfile
 import pytest
 
 pytest.importorskip("pptx")
-pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
 
 
 @pytest.fixture

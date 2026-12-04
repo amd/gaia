@@ -53,7 +53,7 @@ def _setup_extras() -> dict:
 
 
 def _installed_extras(text: str) -> tuple[str, ...]:
-    match = re.search(r'-e "\.\[([^\]]+)\]" pyinstaller', text)
+    match = re.search(r'-e "\.\[([^\]]+)\]" "numpy>=2\.5\.5" pyinstaller', text)
     assert match, "no freeze-environment install line found"
     return tuple(match.group(1).split(","))
 

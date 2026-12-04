@@ -751,7 +751,7 @@ returns what arrived.
 
 Flat (brute-force) vector search over `float32` embeddings, with save/load
 persistence. Exhaustive scan on every query — no approximate index — so it
-returns exactly what the Python SDK's `faiss.IndexFlatL2` / `IndexFlatIP` return,
+returns exactly what the Python SDK's `FlatIndex` (L2 or inner product) returns,
 with no extra dependency to build.
 
 ```cpp
@@ -793,7 +793,7 @@ Scores are the Python convention, higher-is-better, sorted best-first:
 
 | Metric | Score |
 |---|---|
-| `Metric::L2` | `1 / (1 + d²)`, where `d²` is the **squared** Euclidean distance (what FAISS reports) |
+| `Metric::L2` | `1 / (1 + d²)`, where `d²` is the **squared** Euclidean distance (what the Python `FlatIndex` reports) |
 | `Metric::InnerProduct` | the raw dot product — cosine similarity when `normalizeOnAdd` is set |
 
 Ties keep insertion order, so rankings are reproducible across runs and platforms.
@@ -816,7 +816,7 @@ index.save("cache/index.vec");
 
 The `.vec` file is a documented little-endian binary format (magic, version,
 metric, dimension, count, then float32 payload) — see `cpp/include/gaia/vector_index.h`.
-It is **not** interchangeable with Python's `index.faiss`; the two runtimes use
+It is **not** interchangeable with Python's `index.npy`; the two runtimes use
 separate cache directories and share only `metadata.json`.
 
 ---
