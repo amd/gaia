@@ -13,8 +13,14 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   48 GB GPU (Lemonade 2026.50.3+).
 
 ## [0.3.9]
+## [0.3.10]
 
 Released with GAIA 0.27.2, and requires the `gaia` Python CLI 0.27.2+ on `PATH`.
+Rebuilt from 0.3.9's code with `opentelemetry-api` held below 1.46, which breaks FastAPI's request handling.
+
+## [0.3.9]
+
+Built for GAIA 0.27.2; superseded by 0.3.10 before the core release.
 
 ### Changed
 
