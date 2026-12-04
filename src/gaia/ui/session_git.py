@@ -12,13 +12,13 @@ the chat's internet is off.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from gaia.agents.base import file_snapshots
+from gaia.automations.checks import program_on_path
 from gaia.logger import get_logger
 
 from .database import ChatDatabase
@@ -35,7 +35,7 @@ class GitActionError(RuntimeError):
 
 
 def _git_exe() -> str:
-    exe = shutil.which("git")
+    exe = program_on_path("git")
     if exe is None:
         raise GitActionError(
             "Git is not installed or not on PATH. Install it from "
@@ -195,7 +195,7 @@ def _repo_state(root: str) -> Dict[str, Any]:
             "origin" if "origin" in remotes else (remotes[0] if remotes else None)
         ),
         "default_branch": default,
-        "gh": shutil.which("gh") is not None,
+        "gh": program_on_path("gh") is not None,
     }
 
 
@@ -215,7 +215,7 @@ def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
     """
     from gaia.agents.tools.shell_tools import _git_repo_config_is_plain
 
-    if shutil.which("git") is None:
+    if program_on_path("git") is None:
         return {"available": False, "repos": [], "reason": "Git is not installed."}
     by_root: Dict[str, List[str]] = {}
     for path in _changed_by_chat(db, session_id):
@@ -372,6 +372,12 @@ def create_pr(
             f"You're on {state['branch']}. Switch to a new branch to open a pull "
             "request."
         )
+    gh = program_on_path("gh")
+    if gh is None:
+        raise GitActionError(
+            "The GitHub CLI (gh) is not on PATH. Install it from "
+            "https://cli.github.com and run `gh auth login`."
+        )
     _run([_git_exe(), "push", "--set-upstream", state["remote"], "HEAD"], root)
     with tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", suffix=".md", delete=False
@@ -381,7 +387,7 @@ def create_pr(
     try:
         out = _run(
             [
-                shutil.which("gh") or "gh",
+                gh,
                 "pr",
                 "create",
                 "--title",

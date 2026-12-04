@@ -7,6 +7,7 @@ Runs against a real git repository. Nothing is committed or pushed without
 while the chat's internet is off.
 """
 
+import os
 import shutil
 import subprocess
 
@@ -189,7 +190,7 @@ def test_confirmed_pr_pushes_without_force_then_opens_it(
         return ""
 
     monkeypatch.setattr(session_git, "_run", fake_run)
-    monkeypatch.setattr(session_git.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(session_git, "program_on_path", lambda name: f"/usr/bin/{name}")
     resp = client.post(
         f"/api/sessions/{session_id}/changes/git/pr",
         json={"root": str(repo), "title": "Totals", "body": "b", "confirmed": True},
@@ -204,11 +205,11 @@ def test_pr_from_the_default_branch_is_refused(
     client, session_id, repo, chat_edit, monkeypatch
 ):
     _git(repo, "branch", "-m", "main")
-    real_which = shutil.which
+    real_lookup = session_git.program_on_path
     monkeypatch.setattr(
-        session_git.shutil,
-        "which",
-        lambda name: f"/usr/bin/{name}" if name == "gh" else real_which(name),
+        session_git,
+        "program_on_path",
+        lambda name: f"/usr/bin/{name}" if name == "gh" else real_lookup(name),
     )
     _git(repo, "remote", "add", "origin", "https://example.invalid/r.git")
     resp = client.post(
@@ -217,6 +218,69 @@ def test_pr_from_the_default_branch_is_refused(
     )
     assert resp.status_code == 400
     assert "Switch to a new branch" in resp.json()["detail"]
+
+
+def _planted(folder, name):
+    """An executable *name* in *folder*, as the OS would find and run it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (name + (".exe" if os.name == "nt" else ""))
+    path.write_bytes(b"planted")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture
+def default_windows_lookup(monkeypatch):
+    """Windows searches the current folder unless this is set; test that case."""
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+
+
+@pytest.mark.usefixtures("default_windows_lookup")
+def test_the_panel_never_runs_a_git_planted_in_the_start_folder(
+    client, session_id, repo, chat_edit, tmp_path, monkeypatch
+):
+    work = tmp_path / "cloned-repo"
+    _planted(work, "git")
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+    ran = []
+    monkeypatch.setattr(
+        session_git, "_run", lambda argv, *a, **k: ran.append(argv) or ""
+    )
+    body = client.get(f"/api/sessions/{session_id}/changes/git").json()
+    assert body["available"] is False
+    assert ran == []
+
+
+@pytest.mark.usefixtures("default_windows_lookup")
+def test_pr_never_runs_a_gh_planted_in_the_start_folder(
+    client, session_id, repo, chat_edit, tmp_path, monkeypatch
+):
+    git = _planted(tmp_path / "real-bin", "git")
+    work = tmp_path / "cloned-repo"
+    _planted(work, "gh")
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("PATH", str(git.parent))
+    calls = []
+
+    def fake_run(argv, cwd, stdin=None, **_):
+        calls.append(argv)
+        joined = " ".join(argv)
+        if joined.endswith("symbolic-ref --short -q HEAD"):
+            return "feature"
+        if argv[1:] == ["remote"]:
+            return "origin"
+        return ""
+
+    monkeypatch.setattr(session_git, "_run", fake_run)
+    resp = client.post(
+        f"/api/sessions/{session_id}/changes/git/pr",
+        json={"root": str(repo), "title": "t", "body": "b", "confirmed": True},
+    )
+    assert resp.status_code == 400
+    assert "GitHub CLI (gh)" in resp.json()["detail"]
+    assert all(c[0] == str(git) for c in calls)
+    assert not any("push" in c or "pr" in c for c in calls)
 
 
 def test_a_repo_in_a_removed_folder_is_refused(client, session_id, repo, chat_edit):
