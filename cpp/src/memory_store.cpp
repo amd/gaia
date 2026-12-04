@@ -14,6 +14,7 @@
 
 #include "gaia/secrets.h"
 #include "gaia/types.h"
+#include "path_utils.h"
 
 namespace fs = std::filesystem;
 
@@ -322,18 +323,10 @@ void ensureSchema(Database& db) {
 }  // namespace
 
 std::string MemoryStore::defaultPath() {
-    const std::string explicitPath = getEnvVar("GAIA_MEMORY_DB");
+    const std::string explicitPath = paths::normalize(getEnvVar("GAIA_MEMORY_DB"));
     if (!explicitPath.empty()) return explicitPath;
-    std::string base = getEnvVar("GAIA_HOME");
-    if (base.empty()) {
-#ifdef _WIN32
-        const std::string home = getEnvVar("USERPROFILE");
-#else
-        const std::string home = getEnvVar("HOME");
-#endif
-        if (home.empty()) throw std::runtime_error("Can't place the memory store: HOME is not set");
-        base = (fs::path(home) / ".gaia").string();
-    }
+    const std::string base = paths::gaiaHome();
+    if (base.empty()) throw std::runtime_error("Can't place the memory store: HOME is not set");
     return (fs::path(base) / "memory.db").string();
 }
 
