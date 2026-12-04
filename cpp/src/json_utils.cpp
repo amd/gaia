@@ -75,9 +75,10 @@ size_t jsonNestingDepth(const std::string& text) {
         } else if (c == '"') {
             inString = true;
         } else if (c == '{' || c == '[') {
-            deepest = (std::max)(deepest, ++depth);
-        } else if ((c == '}' || c == ']') && depth > 0) {
-            --depth;
+            ++depth;
+            if (depth > deepest) deepest = depth;
+        } else if (c == '}' || c == ']') {
+            if (depth > 0) --depth;
         }
     }
     return deepest;

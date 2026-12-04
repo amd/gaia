@@ -494,11 +494,34 @@ TEST(JsonConfigDepth, CountsObjectsAndArraysButNotBracketsInStrings) {
     EXPECT_EQ(jsonNestingDepth(""), 0u);
     EXPECT_EQ(jsonNestingDepth("42"), 0u);
     EXPECT_EQ(jsonNestingDepth("{}"), 1u);
-    EXPECT_EQ(jsonNestingDepth(R"({"a":[{"b":[1,2]}],"c":{}})"), 4u);
-    EXPECT_EQ(jsonNestingDepth(R"({"a":"[[[[{{{{"})"), 1u) << "brackets in a string";
-    EXPECT_EQ(jsonNestingDepth(R"({"a":"\"[[[","b":"\\"})"), 1u) << "an escaped quote does not end the string";
+    // Named strings, not raw literals inside the macro: MSVC's preprocessor has rewritten those.
+    const std::string mixed = "{\"a\":[{\"b\":[1,2]}],\"c\":{}}";
+    EXPECT_EQ(mixed.size(), 26u);
+    EXPECT_EQ(jsonNestingDepth(mixed), 4u) << mixed;
+    const std::string inString = "{\"a\":\"[[[[{{{{\"}";
+    EXPECT_EQ(jsonNestingDepth(inString), 1u) << "brackets in a string";
+    const std::string escapedQuote = "{\"a\":\"\\\"[[[\",\"b\":\"\\\\\"}";
+    EXPECT_EQ(jsonNestingDepth(escapedQuote), 1u) << "an escaped quote does not end the string: " << escapedQuote;
     EXPECT_EQ(jsonNestingDepth("]]]}}}[[["), 3u) << "stray closers never go below zero";
     EXPECT_EQ(jsonNestingDepth(nestedJson('{', 1000)), 1000u);
+}
+
+// A closer must bring the depth back down: siblings are not nesting.
+TEST(JsonConfigDepth, SiblingsDoNotAddUpToDepth) {
+    EXPECT_EQ(jsonNestingDepth("[]"), 1u);
+    EXPECT_EQ(jsonNestingDepth("[][]"), 1u);
+    EXPECT_EQ(jsonNestingDepth("{}{}"), 1u);
+    EXPECT_EQ(jsonNestingDepth("[[],[],[]]"), 2u);
+    EXPECT_EQ(jsonNestingDepth("[{},{},{}]"), 2u);
+    EXPECT_EQ(jsonNestingDepth("[[[]],[]]"), 3u);
+    std::string wide = "{";
+    for (int i = 0; i < 500; ++i) {
+        wide += (i ? "," : "") + std::string("\"k") + std::to_string(i) + "\":{\"v\":[1,2]}";
+    }
+    wide += "}";
+    EXPECT_EQ(jsonNestingDepth(wide), 3u) << "500 sibling objects, each two levels down";
+    const json parsed = parseConfigJson(wide);  // far more than 64 brackets, and still read
+    EXPECT_EQ(parsed.size(), 500u);
 }
 
 TEST(JsonConfigDepth, AFileAtTheLimitParsesAndOneLevelMoreIsRefusedByName) {
