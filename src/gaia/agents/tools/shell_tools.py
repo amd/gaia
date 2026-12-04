@@ -7706,9 +7706,13 @@ class ShellToolsMixin:
             ) or self._git_path_refusal(step.segments, step_cwd, outside)
         if refusal is not None:
             return {"tier": TIER_REFUSE, **refusal, **NOT_EXECUTED}, steps
-        if outside and not (
-            error is not None and error.get("tier") == TIER_CONFIRM_ONCE
-        ):
+        if outside and error is not None and error.get("tier") == TIER_CONFIRM_ONCE:
+            # A prompt already asked for another reason still names the outside paths.
+            unnamed = [path for path in outside if path not in error["risk_note"]]
+            if unnamed:
+                note = outside_note(", ".join(unnamed))
+                error = {**error, "risk_note": f"{error['risk_note']} {note}"}
+        elif outside:
             block = error or {
                 "status": "error",
                 "error": "This command reaches files outside the allowed folders.",
