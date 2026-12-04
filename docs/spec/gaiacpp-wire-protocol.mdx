@@ -85,7 +85,7 @@ One message per line on stdin, `
 | Line | Read as |
 |---|---|
 | `{"gaia_query": "text"}` | A query. Use this form for a multi-line question |
-| `{"gaia_control": "<verb>", …}` | A [control](#controls). Read on its own thread, so it acts while a turn runs. Never writes to stdout |
+| `{"gaia_control": "<verb>", …}` | A [control](#controls). Read on its own thread, so it acts while a turn runs. Writes nothing to stdout, except the two event controls, which answer with a `status` |
 | A line starting with `{` that isn't valid JSON | Answered with an `error` event in turn order, never sent to the model |
 | Anything else | A query, taken as written |
 
@@ -98,6 +98,10 @@ One message per line on stdin, `
 | `full_access` | `enabled` (boolean) | Approval prompts off or on from the next tool call. Folder prompts, `install_cli` and shell commands GAIA can't check still ask |
 | `accept_edits` | `enabled` (boolean) | File writes and edits inside the working folder run without asking |
 | `clear_history` | | Forgets the conversation and its "always" answers after the running turn. Emits nothing |
+| `post_event` (experimental) | `source`, `payload` | Hands the agent an event from outside the conversation. Answered with one `status` whose `event_inbox` is `queued` or `refused` |
+| `process_events` (experimental) | | Runs a turn on the waiting events, ending in one `final` or `error` like a query; or answers one `status` with `event_inbox` `empty` or `busy` and starts nothing |
+
+The event controls are gaiacpp's own; the terminal UI doesn't send them. Their rules (the `source` format, the 4 KiB payload cut, the 64-event limit, the unprompted `event_inbox: "waiting"` status) are in [Events from the host](/cpp/gaia-agent#running-as-the-agent-of-the-gaia-terminal-ui). gaiacpp never starts a turn by itself.
 
 A control with a field of the wrong type changes nothing and is logged on stderr; a broken `tool_decision` denies the approval it meant to answer. An unknown verb is ignored.
 
@@ -118,7 +122,7 @@ Only these event types are written, one JSON object per line:
 
 | `type` | Fields |
 |---|---|
-| `status` | `message`. The first line of the session, and the line after a `/model` switch, also carry `model_id`, `model_display`, `model_backend` (`lemonade`, `fireworks` or `amd`), `model_remote`, `lemonade_reachable`, `lemonade_base_url`, `lemonade_version` (when the server reports one), `agent_version`, `gaia_version` (both gaiacpp's version) and `skills` (always empty). Progress lines may carry `phase`; `phase: "reasoning"` adds a running `words` count (never the reasoning itself); `phase: "answer_check"` with `retracts_answer: true` means the streamed answer is being sent back for another try |
+| `status` | `message`. The first line of the session, and the line after a `/model` switch, also carry `model_id`, `model_display`, `model_backend` (`lemonade`, `fireworks` or `amd`), `model_remote`, `lemonade_reachable`, `lemonade_base_url`, `lemonade_version` (when the server reports one), `agent_version`, `gaia_version` (both gaiacpp's version) and `skills` (always empty). A `status` answering an event control, or saying events wait, carries `event_inbox` (`queued`, `refused`, `waiting`, `empty`, `busy`). Progress lines may carry `phase`; `phase: "reasoning"` adds a running `words` count (never the reasoning itself); `phase: "answer_check"` with `retracts_answer: true` means the streamed answer is being sent back for another try |
 | `token` | `delta`: answer text, batched about 30 ms apart, `<think>` blocks removed. Only when the model calls tools natively; otherwise the answer arrives whole in `final` |
 | `tool_call` | `tool`, `args`, and `narration` when there is one |
 | `tool_result` | `tool`, `data` (over 20,000 bytes it becomes `{"truncated": true, "text": …}`), `preview` |
@@ -193,6 +197,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `GET /v1/gaia/sessions/{id}/tools` | The chat's tools |
 | `GET`, `POST /v1/gaia/memory`; `PUT`, `DELETE /v1/gaia/memory/{id}` | The shared memory store. See [the memory routes](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui) |
 | `GET /v1/gaia/skills` | Installed skills |
+| `POST /v1/gaia/events` | Experimental. `session_id`, `source`, `payload`: hands a chat's agent an event. 200 `{"session_id", "queued": true, "delivery"}`, where `delivery` is `running` (the running turn takes it at its next step) or `next_turn`; 404 for an unknown chat or one whose first turn hasn't built its agent, 409 with 64 waiting. Never starts a turn. See §5.7 of the flagship contract |
 
 **`POST /v1/gaia/query` body.** `query` and `run_id` (`[A-Za-z0-9_.:-]`, 1 to 128 characters) are required, with `context` (the earlier messages) or `turns`. Optional: `session_id`, `model`, `provider` (`lemonade` or `local`), `working_directory` (absolute, existing), `allowed_paths` and `documents` (absolute paths), `memory` (`on`, `private`, `off`), `internet_off`, `max_steps`, `reasoning`, `surface`, `can_answer_questions`, `changes_turn_id`. A request **without** `session_id` may also carry the one-shot fields `time_limit` (seconds), `disallowed_tools` (globs), `no_web`, `no_skills`, `skip_permissions` and `full_access`; beside a `session_id` they are a 422. `skip_permissions` doesn't approve a shell command GAIA can't check: with nobody to answer, the run stops there; `full_access` runs it. A request's `disallowed_tools` adds to the settings file's [`disallowedTools`](/cpp/gaiacpp-reference#giving-the-agent-a-role), which every chat withholds; no request can bring back a tool the file withheld, and `final.withheld_tools` lists both. A reused `run_id`, or a chat already answering, is 409; more than 32 turns at once is 503.
 

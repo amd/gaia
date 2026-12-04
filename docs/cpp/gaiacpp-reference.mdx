@@ -132,7 +132,7 @@ Each source overrides the one before it:
 
 ## Settings file
 
-`--config FILE`, else `$GAIACPP_CONFIG`, else `%APPDATA%\gaiacpp\config.json` on Windows or `$XDG_CONFIG_HOME/gaiacpp/config.json` (`~/.config/gaiacpp/config.json`) elsewhere, when that file exists. A file named with `--config` must exist; any other is read only when it does. It holds one JSON object; a value of the wrong type stops the run with the key and the file named.
+`--config FILE`, else `$GAIACPP_CONFIG`, else `%APPDATA%\gaiacpp\config.json` on Windows or `$XDG_CONFIG_HOME/gaiacpp/config.json` (`~/.config/gaiacpp/config.json`) elsewhere, when that file exists. A file named with `--config` must exist; any other is read only when it does. It holds one JSON object, nested at most 64 levels deep (the MCP config file too); a value of the wrong type stops the run with the key and the file named.
 
 ```json
 {

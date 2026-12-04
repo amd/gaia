@@ -255,6 +255,16 @@ if (auto result = agent.processEvents()) { /* the model's response to the events
 
 A running turn picks an event up at its next step; an idle agent holds it for `processEvents()`. The model sees it as a message that says it is not from the user. An event a stopped turn gave back is marked `redelivered="true"` the next time, so the model knows it is the same event. See [Events from background work](/cpp/custom-agent#events-from-background-work).
 
+A program that runs the `gaiacpp` binary instead of linking the library can do the same (experimental). Over `--stdio`:
+
+```python
+send({"gaia_control": "post_event", "source": "build:42", "payload": "exit 0, 214 tests passed"})
+# -> {"type": "status", "event_inbox": "queued", ...}
+send({"gaia_control": "process_events"})  # a turn on the waiting events, ending in final or error
+```
+
+Behind the Agent UI, `POST /v1/gaia/events` hands an event to a chat. See [the wire spec](/spec/gaiacpp-wire-protocol#controls).
+
 ## Troubleshooting
 
 | What you see | What it means | What to do |
@@ -271,6 +281,7 @@ A running turn picks an event up at its next step; an idle agent holds it for `p
 | `MCP server '<name>' has timeout … in its config; it must be a positive number of seconds, at most 600.` | A bad `timeout` value | Fix it in the MCP config |
 | `MCP server '<name>': "args" must be an array of strings, e.g. ["-y", "server"], got … (MCP config <file>)` | An entry with a key of the wrong type. This stops start-up even for an `"optional": true` server | Fix that key |
 | `Settings file <path>: "<key>" must be <type>, got <value>. Fix that value in the file and run again.` | A wrongly typed setting | Fix the value |
+| `Settings file <path> is not valid JSON: it nests <N> levels deep, and at most 64 are read.` | A settings file, MCP config or agent config nested past 64 levels | Flatten the file; no real config needs that depth |
 | `config must not carry an API key: name its environment variable in "apiKeyEnv" instead` | `apiKey` in a settings file | Move the key to a variable and name it in `apiKeyEnv` |
 | `The memory store at <path> could not be opened: …` | `memory.db` can't be read or upgraded | Move the file aside to start a new memory, or run with `--no-memory` |
 | `serve needs --server-key-env VAR naming a variable that holds the clients' key` | `serve` always needs a key | `SERVE_KEY=$(openssl rand -hex 32) gaiacpp serve --server-key-env SERVE_KEY` |
