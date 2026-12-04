@@ -2560,8 +2560,15 @@ TEST(RedTeam2SidecarEvents, EventsPostedWhileAChatsAgentIsRebuiltAllReachTheMode
             std::this_thread::sleep_for(milliseconds(3));
         }
     });
-    const int turns = 14 * scale();
-    for (int t = 1; t <= turns; ++t) {
+    const int atLeast = 14 * scale();
+    const auto acceptedSoFar = [&] {
+        std::lock_guard<std::mutex> lock(mu);
+        return accepted.size();
+    };
+    // A fast machine finishes 14 turns before the poster has sent much: keep rebuilding until it has.
+    int turns = 0;
+    for (int t = 1; t <= atLeast || (acceptedSoFar() <= 40 && t <= 300); ++t) {
+        turns = t;
         // One more folder each turn, so the agent is built again each time.
         const fs::path folder = sidecar->dir().work() / ("f" + std::to_string(t));
         fs::create_directories(folder);
