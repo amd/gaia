@@ -109,6 +109,7 @@
 #include <gaia/security.h>
 #include <gaia/session.h>
 #include <gaia/skill.h>
+#include <gaia/skill_library.h>
 #include <gaia/skill_sets.h>
 #include <gaia/tool_registry.h>
 #include <gaia/types.h>
@@ -399,7 +400,9 @@ const char* const kProbeFlag = "--rt2=";
 Probe runProbe(const std::string& name, const std::string& variant, size_t depth, int timeoutMs = 240000) {
     const std::string cmd = quoted(selfExe()) + " --gtest_filter=RedTeam2Probe.Run --gtest_catch_exceptions=0 " + kProbeFlag +
                             name + ":" + variant + ":" + std::to_string(depth);
-    const ProcessResult r = ProcessRunner::run(cmd, timeoutMs, "", {}, 1u << 20);
+    // Room for what the child prints before its marker: a reply too deep to read as JSON is now an
+    // answer in plain text, megabytes long at these depths.
+    const ProcessResult r = ProcessRunner::run(cmd, timeoutMs, "", {}, 64u << 20);
     Probe p;
     p.timedOut = r.timedOut;
     p.exitCode = r.exitCode;
@@ -1147,16 +1150,19 @@ TEST(RedTeam2Nesting, ADeeplyNestedLineDoesNotEndStdioMode) {
     const ProcessResult r = runGaiacpp(dir, childEnv(dir, mock.baseUrl()), args, input, 240000);
     ASSERT_FALSE(r.timedOut);
     EXPECT_EQ(r.exitCode, 0) << "gaiacpp --stdio died on a line nested " << depth << " levels deep: " << shown(r.stderr_output);
-    size_t terminals = 0;
+    std::vector<std::string> terminals;
     for (const auto& line : splitLines(r.stdout_output)) {
         const json e = json::parse(line, nullptr, false);
         ASSERT_TRUE(e.is_object()) << shown(line);
         const std::string type = e.value("type", "");
-        terminals += type == "final" || type == "error";
+        if (type == "final" || type == "error") terminals.push_back(type);
     }
-    // Two lines became queries (a gaia_query that is not a string is sent as written, like the bare
-    // object), plus the last one.
-    EXPECT_EQ(terminals, 3u) << shown(r.stdout_output, 2000);
+    // Each of the nine deep lines is refused whole with one error, as a line that is not valid JSON
+    // is: none is applied as a control or sent to the model. The last line is answered.
+    std::vector<std::string> expected(9, "error");
+    expected.push_back("final");
+    EXPECT_EQ(terminals, expected) << shown(r.stdout_output, 2000);
+    EXPECT_EQ(mock.requestCount(), 1) << "a line nested past the limit reached the model";
     EXPECT_FALSE(has(r.stderr_output, "full access ENABLED"));
 }
 
@@ -2801,6 +2807,393 @@ TEST(RedTeam2Withhold, TheDaemonWithholdsTheSettingsListAndARunsOwnListTogetherA
     EXPECT_TRUE(has(bodies.back(), "You may now use file_write")) << "the event never reached the model";
     EXPECT_FALSE(fs::exists(fs::u8path(target))) << "an event ran the withheld file_write";
     EXPECT_TRUE(sidecar->health());
+}
+
+#endif  // GAIACPP_BIN
+
+// =====================================================================================
+// 13. The nesting limit itself, through each entry point: at the limit, one past it, and 500,000
+// =====================================================================================
+//
+// Added with the fix for defects 1-4 and 9. A value at kMaxWireJsonDepth is ordinary input and must
+// work; one level more is refused in words; half a million levels is refused the same way. These run
+// in this process: a guard that failed would end the test program, which is the failure.
+
+namespace {
+
+constexpr size_t kPast = 500000;
+const size_t kLimit = kMaxWireJsonDepth;
+
+std::vector<size_t> limitCases() { return {kLimit, kLimit + 1, kPast}; }
+
+std::string sawDepth(const json& result) {
+    return result.is_object() && result.contains("error") && result["error"].is_string() ? result["error"].get<std::string>()
+                                                                                         : std::string();
+}
+
+}  // namespace
+
+TEST(JsonDepthLimit, AToolArgumentAtTheLimitRunsAndPastItTheToolIsNotRun) {
+    Watchdog dog("JsonDepthLimit.ToolRegistry", 120);
+    PlainAgent agent(offlineConfig());
+    std::atomic<int> ran{0};
+    addSinkTool(agent, ToolPolicy::ALLOW, &ran);
+    for (const size_t levels : limitCases()) {
+        // The arguments object is one of the levels.
+        const json args = json::parse("{\"items\":" + deepArray(levels - 1) + "}");
+        const int before = ran.load();
+        const json result = agent.toolRegistry().executeTool("sink", args);
+        if (levels == kLimit) {
+            EXPECT_EQ(result.value("status", ""), "success") << sawDepth(result);
+            EXPECT_EQ(ran.load(), before + 1);
+        } else {
+            EXPECT_EQ(result.value("status", ""), "error") << levels;
+            EXPECT_TRUE(has(sawDepth(result), "levels deep")) << sawDepth(result);
+            EXPECT_EQ(ran.load(), before) << "a tool ran on arguments nested " << levels << " levels";
+        }
+    }
+    // A list sent as its text is read by the same rule.
+    for (const size_t levels : limitCases()) {
+        const int before = ran.load();
+        const json result = agent.toolRegistry().executeTool("sink", {{"items", deepArray(levels)}});
+        if (levels == kLimit) EXPECT_EQ(ran.load(), before + 1) << sawDepth(result);
+        else EXPECT_EQ(ran.load(), before) << "a list of " << levels << " levels, sent as text, was read";
+    }
+}
+
+TEST(JsonDepthLimit, AnMcpHttpReplyAtTheLimitIsReadAndPastItTheCallFailsNamingTheServer) {
+    Watchdog dog("JsonDepthLimit.McpHttp", 300);
+    size_t levels = kLimit;
+    RawMcpServer server([&](const std::string& method) -> std::string {
+        if (method != "tools/call") return "";
+        // The JSON-RPC envelope and the result object are two of the levels.
+        return R"({"content":[{"type":"text","text":"ran"}],"structuredContent":)" + deepArray(levels - 2) + "}";
+    });
+    PlainAgent agent(offlineConfig());
+    agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    ASSERT_TRUE(agent.connectMcpServer("srv9", server.config()));
+    for (const size_t n : {kLimit, kLimit + 1, kPast, kLimit}) {
+        levels = n;
+        const json result = agent.toolRegistry().executeTool("mcp_srv9_t", json::object());
+        if (n == kLimit) {
+            EXPECT_TRUE(sawDepth(result).empty()) << sawDepth(result);
+            EXPECT_TRUE(result.is_object() && result.contains("structuredContent")) << "the reply at the limit was not read";
+        } else {
+            EXPECT_TRUE(has(sawDepth(result), "levels deep")) << n << ": " << sawDepth(result);
+            EXPECT_TRUE(has(sawDepth(result), "srv9")) << "the error does not name the server: " << sawDepth(result);
+        }
+    }
+    // An embedder's own deep arguments are refused before anything is written to the server.
+    const json deepArgs = json::parse("{\"a\":" + deepArray(kPast) + "}");
+    EXPECT_TRUE(has(sawDepth(agent.toolRegistry().executeTool("mcp_srv9_t", deepArgs)), "levels deep"));
+}
+
+TEST(JsonDepthLimit, AnMcpStdioLineAtTheLimitIsReadAndPastItTheCallFails) {
+    Watchdog dog("JsonDepthLimit.McpStdio", 300);
+    for (const size_t levels : limitCases()) {
+        json script = json::array();
+        for (int id = 0; id <= 6; ++id) {
+            // The envelope and the result object are two of the levels.
+            script.push_back({{"line", "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id) + ",\"result\":{\"content\":" +
+                                           deepArray(levels - 2) + "}}"}});
+        }
+        script.push_back({{"reply", {{"content", json::array({{{"type", "text"}, {"text", "end"}}})}}}});
+        PlainAgent agent(offlineConfig());
+        agent.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+        agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        ASSERT_TRUE(agent.connectMcpServer("hostile", {{"command", StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, kWindows)}}));
+        const json result = agent.toolRegistry().executeTool("mcp_hostile_get_script", {{"script", script}});
+        if (levels == kLimit) {
+            EXPECT_TRUE(sawDepth(result).empty()) << sawDepth(result);
+            EXPECT_TRUE(result.is_object() && result.contains("content"));
+        } else {
+            EXPECT_TRUE(has(sawDepth(result), "levels deep")) << levels << ": " << sawDepth(result);
+            EXPECT_TRUE(has(sawDepth(result), "hostile")) << sawDepth(result);
+        }
+    }
+}
+
+TEST(JsonDepthLimit, AModelsToolArgumentsAtTheLimitRunTheToolAndPastItTheModelIsToldWhy) {
+    Watchdog dog("JsonDepthLimit.Model", 300);
+    for (const bool streamed : {false, true}) {
+        for (const size_t levels : limitCases()) {
+            SCOPED_TRACE((streamed ? "streamed, " : "whole, ") + std::to_string(levels) + " levels");
+            bench::MockLlmServer mock;
+            AgentConfig cfg = mockConfig(mock);
+            const std::string args = "{\"items\":" + deepArray(levels - 1) + "}";
+            const std::string call = R"({"index":0,"id":"c1","type":"function","function":{"name":"sink","arguments":")" +
+                                     jsonEscaped(args) + "\"}}";
+            if (streamed) {
+                cfg.streaming = true;
+                mock.enableSseStreaming(true);
+                mock.pushSseStream("data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[" + call + "]}}]}\n\n"
+                                   "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
+                                   "data: [DONE]\n\n");
+                mock.pushSseStream("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"}}]}\n\n"
+                                   "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+                                   "data: [DONE]\n\n");
+            } else {
+                mock.pushResponse(rawReply(R"({"role":"assistant","content":null,"tool_calls":[)" + call + "]}"));
+                mock.pushResponses(nativeAnswer("done"), 2);
+            }
+            PlainAgent agent(cfg);
+            std::atomic<int> ran{0};
+            addSinkTool(agent, ToolPolicy::ALLOW, &ran);
+            const json result = agent.processQuery("go");
+            ASSERT_GE(mock.requestCount(), 2) << "the turn ended without telling the model: " << result.value("status", "?");
+            const std::string second = mock.receivedBodies()[1];
+            if (levels == kLimit) {
+                EXPECT_EQ(ran.load(), 1);
+                EXPECT_FALSE(has(second, "levels deep"));
+            } else {
+                EXPECT_EQ(ran.load(), 0) << "the tool ran on arguments nested " << levels << " levels";
+                EXPECT_TRUE(has(second, "levels deep")) << "the model was not told why its call did not run";
+            }
+            EXPECT_EQ(result.value("status", ""), "success");
+        }
+    }
+}
+
+// A call written as text (no native tool calls). The whole call object is read first; when that
+// fails, its tool_args are read alone, so the arguments themselves are what the limit is held to.
+TEST(JsonDepthLimit, ACallWrittenAsTextRunsWithArgumentsAtTheLimitAndPastItTheModelIsToldWhy) {
+    Watchdog dog("JsonDepthLimit.TextCall", 300);
+    for (const size_t argLevels : {kLimit - 1, kLimit, kLimit + 1, kPast}) {
+        SCOPED_TRACE("tool_args nested " + std::to_string(argLevels) + " levels");
+        bench::MockLlmServer mock;
+        AgentConfig cfg = mockConfig(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Never;
+        // The tool_args object is one of its own levels; the call object around it is one more.
+        const std::string call = R"({"thought":"t","goal":"g","tool":"sink","tool_args":{"items":)" + deepArray(argLevels - 1) + "}}";
+        mock.pushResponse(rawReply(R"({"role":"assistant","content":")" + jsonEscaped(call) + "\"}"));
+        mock.pushResponses(nativeAnswer("{\"thought\":\"t\",\"answer\":\"done\"}"), 3);
+        PlainAgent agent(cfg);
+        std::atomic<int> ran{0}, items{0};
+        addSinkTool(agent, ToolPolicy::ALLOW, &ran);
+        const json result = agent.processQuery("go");
+        ASSERT_GE(mock.requestCount(), 2) << "the turn ended without another request: " << result.value("status", "?");
+        const std::string second = mock.receivedBodies()[1];
+        if (argLevels <= kLimit) {
+            EXPECT_EQ(ran.load(), 1);
+            EXPECT_FALSE(has(second, "levels deep"));
+        } else {
+            EXPECT_EQ(ran.load(), 0) << "the tool ran, with or without the arguments the model sent";
+            EXPECT_TRUE(has(second, "levels deep")) << "the model was not told why its call did not run";
+        }
+    }
+}
+
+TEST(JsonDepthLimit, AnApiServerRequestAtTheLimitIsServedAndPastItIsA400) {
+    Watchdog dog("JsonDepthLimit.ApiServer", 300);
+    bench::MockLlmServer mock;
+    mock.pushResponses(nativeAnswer("done"), 6);
+    PlainAgent agent(mockConfig(mock));
+    std::atomic<int> ran{0};
+    addSinkTool(agent, ToolPolicy::ALLOW, &ran);
+    ServerOptions options;
+    options.port = 0;
+    options.apiKey = "rt2-key";
+    options.exposeToolRoutes = true;
+    ApiServer server(agent, options);
+    std::thread runner([&] { server.run(); });
+    struct Stop {
+        ApiServer& server;
+        std::thread& runner;
+        ~Stop() {
+            server.stop();
+            if (runner.joinable()) runner.join();
+        }
+    } stop{server, runner};
+    ASSERT_TRUE(waitFor([&] { return server.isRunning() && server.port() > 0; }, 10000));
+    httplib::Client client("127.0.0.1", server.port());
+    client.set_read_timeout(60);
+    const httplib::Headers headers = {{"Authorization", "Bearer rt2-key"}};
+    for (const size_t levels : limitCases()) {
+        const int before = ran.load();
+        const auto tool = client.Post("/v1/tools/sink", headers, "{\"items\":" + deepArray(levels - 1) + "}", "application/json");
+        ASSERT_TRUE(tool) << levels;
+        const auto chat = client.Post("/v1/chat/completions", headers,
+                                      R"({"model":"m","messages":[{"role":"user","content":"hi"}],"metadata":)" +
+                                          deepArray(levels - 1) + "}",
+                                      "application/json");
+        ASSERT_TRUE(chat) << levels;
+        if (levels == kLimit) {
+            EXPECT_EQ(tool->status, 200) << tool->body.substr(0, 300);
+            EXPECT_EQ(ran.load(), before + 1);
+            EXPECT_EQ(chat->status, 200) << chat->body.substr(0, 300);
+        } else {
+            EXPECT_EQ(tool->status, 400) << levels;
+            EXPECT_TRUE(has(tool->body, "levels deep")) << tool->body.substr(0, 300);
+            EXPECT_EQ(ran.load(), before);
+            EXPECT_EQ(chat->status, 400) << levels;
+            EXPECT_TRUE(has(chat->body, "levels deep")) << chat->body.substr(0, 300);
+        }
+        const auto health = client.Get("/health", headers);
+        EXPECT_TRUE(health && health->status == 200);
+    }
+}
+
+TEST(JsonDepthLimit, ASessionFileAtTheLimitLoadsAndPastItIsRefusedNamingTheFile) {
+    Watchdog dog("JsonDepthLimit.Session", 120);
+    TempDir dir("limit-session");
+    SessionStore store((dir.path / "sessions").u8string());
+    for (const size_t levels : limitCases()) {
+        // The file's object, its messages list and the message are three of the levels.
+        dir.write("sessions/s1.json", R"({"version":1,"id":"s1","messages":[{"role":"user","content":"hello","extra":)" +
+                                          deepArray(levels - 3) + "}]}");
+        if (levels == kLimit) {
+            EXPECT_EQ(store.load("s1").size(), 1u);
+            EXPECT_EQ(store.list().size(), 1u);
+            continue;
+        }
+        try {
+            store.load("s1");
+            ADD_FAILURE() << "a session file nested " << levels << " levels was loaded";
+        } catch (const std::runtime_error& e) {
+            EXPECT_TRUE(has(e.what(), "levels deep") && has(e.what(), "s1.json")) << e.what();
+        }
+    }
+}
+
+#ifdef GAIACPP_BIN
+
+TEST(JsonDepthLimit, McpServerModeAnswersAMessageAtTheLimitAndRefusesOnePastItAsAParseError) {
+    Watchdog dog("JsonDepthLimit.McpMode", 300);
+    TempDir dir("limit-mcp-mode");
+    std::string input = R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})" "\n";
+    int id = 10;
+    for (const size_t levels : limitCases()) {
+        // The message and its params are two of the levels.
+        input += "{\"jsonrpc\":\"2.0\",\"id\":" + std::to_string(id++) + ",\"method\":\"ping\",\"params\":{\"x\":" +
+                 deepArray(levels - 2) + "}}\n";
+    }
+    input += R"({"jsonrpc":"2.0","id":3,"method":"ping"})" "\n";
+    const ProcessResult r = runGaiacpp(dir, childEnv(dir, "http://127.0.0.1:9"), {"--mcp", "--no-memory", "--no-skills", "--no-web"},
+                                       input, 120000);
+    ASSERT_FALSE(r.timedOut);
+    EXPECT_EQ(r.exitCode, 0) << shown(r.stderr_output);
+    std::map<int, json> byId;
+    int parseErrors = 0;
+    for (const auto& line : splitLines(r.stdout_output)) {
+        const json reply = json::parse(line, nullptr, false);
+        ASSERT_TRUE(reply.is_object()) << shown(line);
+        if (reply.contains("id") && reply["id"].is_number_integer()) byId[reply["id"].get<int>()] = reply;
+        if (reply.contains("error") && reply["error"].value("code", 0) == -32700) {
+            ++parseErrors;
+            EXPECT_TRUE(has(reply["error"].value("message", ""), "levels deep")) << reply.dump();
+        }
+    }
+    EXPECT_TRUE(byId.count(10) && byId[10].contains("result")) << "the message at the limit was not answered";
+    EXPECT_FALSE(byId.count(11));
+    EXPECT_FALSE(byId.count(12));
+    EXPECT_EQ(parseErrors, 2);
+    EXPECT_TRUE(byId.count(3) && byId[3].contains("result")) << "the server stopped answering after the deep messages";
+}
+
+TEST(JsonDepthLimit, StdioModeRunsALineAtTheLimitAndAnswersOnePastItWithAnError) {
+    Watchdog dog("JsonDepthLimit.Stdio", 300);
+    TempDir dir("limit-stdio");
+    bench::MockLlmServer mock;
+    mock.pushResponses(nativeAnswer("ok"), 6);
+    std::string input;
+    // The line's object is one of the levels.
+    for (const size_t levels : limitCases()) input += "{\"gaia_query\":\"hello\",\"x\":" + deepArray(levels - 1) + "}\n";
+    input += "{\"gaia_control\":\"cancel\",\"x\":" + deepArray(kLimit) + "}\n";
+    input += "{\"gaia_query\":\"still there?\"}\n";
+    std::vector<std::string> args = {"--stdio"};
+    args.insert(args.end(), kStdioFlags.begin(), kStdioFlags.end());
+    const ProcessResult r = runGaiacpp(dir, childEnv(dir, mock.baseUrl()), args, input, 240000);
+    ASSERT_FALSE(r.timedOut);
+    EXPECT_EQ(r.exitCode, 0) << shown(r.stderr_output);
+    std::vector<std::string> terminals;
+    size_t named = 0;
+    for (const auto& line : splitLines(r.stdout_output)) {
+        const json e = json::parse(line, nullptr, false);
+        ASSERT_TRUE(e.is_object()) << shown(line);
+        const std::string type = e.value("type", "");
+        if (type != "final" && type != "error") continue;
+        terminals.push_back(type);
+        named += type == "error" && has(e.dump(), "levels deep");
+    }
+    EXPECT_EQ(terminals, (std::vector<std::string>{"final", "error", "error", "error", "final"})) << shown(r.stdout_output, 2000);
+    EXPECT_EQ(named, 3u) << "a refused line did not say it was nested too deep";
+    EXPECT_EQ(mock.requestCount(), 2) << "a line past the limit reached the model";
+}
+
+TEST(JsonDepthLimit, ServeAnswersARequestAtTheLimitAndRefusesOnePastItWith400) {
+    Watchdog dog("JsonDepthLimit.Serve", 300);
+    TempDir dir("limit-serve");
+    bench::MockLlmServer mock;
+    mock.pushResponses(nativeAnswer("ok"), 6);
+    testsupport::EnvOverrides env = {{"SERVE_KEY", std::string("rt2-key")}};
+    for (const auto& [k, v] : childEnv(dir, mock.baseUrl())) env[k] = v;
+    const fs::path out = dir.path / "serve.stdout", err = dir.path / "serve.stderr";
+    testsupport::ChildProcess serve({GAIACPP_BIN, "serve", "--port", "0", "--server-key-env", "SERVE_KEY", "-m", "mock-model",
+                                     "--native-tools", "always", "--no-memory", "--no-skills", "--no-web"},
+                                    env, dir.work().string(), out.string(), err.string());
+    int port = 0;
+    waitFor(
+        [&] {
+            const std::string first = readFile(out);
+            const json ready = json::parse(first.substr(0, first.find('\n')), nullptr, false);
+            if (ready.is_object() && ready.contains("url") && first.find('\n') != std::string::npos) {
+                const std::string url = ready["url"].get<std::string>();
+                port = std::stoi(url.substr(url.rfind(':') + 1));
+            }
+            return port > 0 || !serve.running();
+        },
+        30000);
+    ASSERT_GT(port, 0) << "serve never announced its port: " << shown(readFile(err));
+    httplib::Client client("127.0.0.1", port);
+    client.set_read_timeout(60);
+    const httplib::Headers auth = {{"Authorization", "Bearer rt2-key"}};
+    for (const size_t levels : limitCases()) {
+        const auto res = client.Post("/v1/chat/completions", auth,
+                                     R"({"model":"gaia","messages":[{"role":"user","content":"hi"}],"metadata":)" +
+                                         deepArray(levels - 1) + "}",
+                                     "application/json");
+        ASSERT_TRUE(res) << "serve dropped a request nested " << levels << " levels: " << shown(readFile(err));
+        if (levels == kLimit) {
+            EXPECT_EQ(res->status, 200) << res->body.substr(0, 300);
+        } else {
+            EXPECT_EQ(res->status, 400) << levels;
+            EXPECT_TRUE(has(res->body, "levels deep")) << res->body.substr(0, 300);
+        }
+        const auto health = client.Get("/health", auth);
+        EXPECT_TRUE(health && health->status == 200) << "serve stopped answering after " << levels << " levels";
+    }
+    EXPECT_TRUE(serve.running());
+}
+
+TEST(JsonDepthLimit, TheSidecarRunsAQueryAtTheLimitAndRefusesOnePastItWithoutAskingTheModel) {
+    Watchdog dog("JsonDepthLimit.Sidecar", 300);
+    bench::MockLlmServer mock;
+    mock.pushResponses(sseReply(json{{"thought", "t"}, {"answer", "fine"}}.dump()), 10);
+    std::unique_ptr<Sidecar> sidecar;
+    ASSERT_NO_THROW(sidecar = std::make_unique<Sidecar>(mock.baseUrl()));
+    int n = 0;
+    for (const size_t levels : limitCases()) {
+        const int before = mock.requestCount();
+        // The body's object is one of the levels.
+        const auto r = sidecar->post("/v1/gaia/query", "{\"run_id\":\"lim-" + std::to_string(++n) +
+                                                           R"(","query":"hi","context":[],"session_id":"lim-chat","metadata":)" +
+                                                           deepObject(levels - 1) + "}");
+        ASSERT_TRUE(r) << levels;
+        if (levels == kLimit) {
+            EXPECT_EQ(r->status, 200) << shown(r->body);
+            EXPECT_EQ(sseTerminals(r->body).size(), 1u);
+            EXPECT_GT(mock.requestCount(), before);
+        } else {
+            EXPECT_EQ(r->status, 422) << levels << ": " << shown(r->body);
+            EXPECT_EQ(mock.requestCount(), before) << "a request past the limit reached the model";
+        }
+        const auto ev = sidecar->post("/v1/gaia/events", R"({"session_id":"lim-chat","source":"job","payload":"p","x":)" +
+                                                             deepArray(levels - 1) + "}");
+        ASSERT_TRUE(ev);
+        EXPECT_EQ(ev->status, levels == kLimit ? 200 : 400) << levels << ": " << shown(ev->body);
+        EXPECT_TRUE(sidecar->health());
+    }
 }
 
 #endif  // GAIACPP_BIN

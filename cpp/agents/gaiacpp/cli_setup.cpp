@@ -10,6 +10,8 @@
 #include <sstream>
 #include <stdexcept>
 
+#include <gaia/json_utils.h>
+
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -118,7 +120,7 @@ std::string commandLine(const std::string& binary, const std::vector<std::string
 Status classify(const CliPolicy& p, const ProcessResult& result) {
     json payload;
     try {
-        payload = json::parse(trimmed(result.stdout_output));
+        payload = parseBoundedJson(trimmed(result.stdout_output));
     } catch (const std::exception& e) {
         const std::string said = scrubSecrets(trimmed(result.stderr_output));
         // Not "logged out": nothing was learned, and the user must not be sent to sign in again for it.

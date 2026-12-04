@@ -282,6 +282,14 @@ The LLM decides which tool to call based on user input and conversation history.
 
 An event payload is untrusted text too. It reaches the model inside a block that names its source and says it is not from the user; `<`, `>` and `&` in the payload are escaped, so a payload can't close its block or open one that claims another source.
 
+### Deeply nested JSON
+
+Copying, printing or comparing a JSON value recurses once per level of nesting, so a value nested tens of thousands of levels deep would overflow the stack. Every text that becomes a JSON value is therefore counted first and refused past `kMaxWireJsonDepth` (256 levels; a settings or MCP config file is held to 64): a model's reply and its tool-call arguments, an MCP server's messages, a request to `ApiServer`, a message to `McpStdioServer`, a session file. Real payloads nest about a dozen levels.
+
+- A tool call whose arguments nest deeper does not run, and the model is told why. An MCP reply that does fails that call with an error naming the server. `ApiServer` answers 400, and `McpStdioServer` a JSON-RPC `-32700`.
+- `ToolRegistry::executeTool()`, `connectMcpServer()` and `MCPClient::callTool()` check a value you pass them the same way, without recursing, before anything copies it.
+- For your own boundaries, `<gaia/json_utils.h>` has `parseBoundedJson(text)` (throws `json::parse_error`), `parseBoundedJsonOrDiscarded(text)` and, for a value you already hold, `jsonDepthWithin(value)`.
+
 ### Conversation History
 
 Conversation history persists between `processQuery()` calls on the same agent. Previous queries and tool results are visible to subsequent LLM calls. For multi-user scenarios, create a new `Agent` instance per user session to prevent data leakage.

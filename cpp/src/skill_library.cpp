@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "gaia/http_client.h"
+#include "gaia/json_utils.h"
 #include "gaia/process.h"
 #include "gaia/skill_signing.h"
 #include "gaia/types.h"
@@ -359,7 +360,7 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
     HttpClient http(hc);
     json manifest;
     try {
-        manifest = json::parse(http.get("/skills/" + name + "/manifest.json").body);
+        manifest = parseBoundedJson(http.get("/skills/" + name + "/manifest.json").body);
     } catch (const HttpError& e) {
         if (e.status() == 404) throw SkillError("The skill hub has no skill named '" + name + "'.");
         throw SkillError("Couldn't reach the skill hub at " + hubUrl() + ": " + e.what() +

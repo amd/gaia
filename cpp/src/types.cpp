@@ -99,7 +99,7 @@ json ToolCall::parsedArgs() const {
     }
     json parsed;
     try {
-        parsed = json::parse(arguments);
+        parsed = parseBoundedJson(arguments);
     } catch (const json::parse_error& e) {
         throw std::runtime_error(
             "Model returned tool call '" + name + "' (id " + id +

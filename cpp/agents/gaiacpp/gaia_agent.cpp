@@ -18,6 +18,7 @@
 #include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
+#include <gaia/json_utils.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
 #include <gaia/process.h>
@@ -1462,7 +1463,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             // or {"message":..}. Else the text as given.
             std::string said = raw;
             try {
-                const json j = json::parse(raw);
+                const json j = parseBoundedJson(raw);
                 const json* m = nullptr;
                 if (j.is_object() && j.contains("error")) {
                     const json& err = j["error"];
@@ -1527,7 +1528,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             return failed("Image analysis with " + model + " failed: " + shown + "." + advice, false, !serversState);
         };
         try {
-            const json resp = json::parse(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
+            const json resp = parseBoundedJson(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
             const json& choice = resp.at("choices").at(0);
             const json& msg = choice.at("message");
             const std::string text = msg.contains("content") && msg["content"].is_string()
@@ -2569,7 +2570,7 @@ struct ShellRun {
 
 ShellRun readShellRun(const std::string& output) {
     ShellRun r;
-    const json j = json::parse(output, nullptr, false);
+    const json j = parseBoundedJsonOrDiscarded(output);
     if (j.is_object()) {
         if (j.contains("exit_code") && j["exit_code"].is_number_integer()) r.exitCode = j["exit_code"].get<int>();
         if (j.contains("cwd") && j["cwd"].is_string()) r.cwd = j["cwd"].get<std::string>();
@@ -3745,7 +3746,7 @@ std::optional<std::string> GaiaAgent::injectionNote(const std::string& answer, c
         while (cut > from && cut < c.output.size() && (static_cast<unsigned char>(c.output[cut]) & 0xC0) == 0x80) --cut;
         // Re-encoded, so a stray byte in a raw tool output can't break the request body.
         std::string quote = json(c.output.substr(from, cut - from)).dump(-1, ' ', false, json::error_handler_t::replace);
-        quote = json::parse(quote).get<std::string>();
+        quote = parseBoundedJson(quote).get<std::string>();
         for (auto& ch : quote) {
             if (ch == '\n' || ch == '\r' || ch == '"') ch = ' ';
         }

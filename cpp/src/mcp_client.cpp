@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/mcp_client.h"
+#include "gaia/json_utils.h"
 #include "gaia/approval_text.h"  // visible()
 #include "gaia/keyring.h"
 #include "gaia/process.h"
@@ -984,8 +985,12 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
 
         json response;
         try {
-            response = json::parse(line);
+            response = parseBoundedJson(line);
         } catch (const json::parse_error& e) {
+            if (jsonNestingDepth(line) > kMaxWireJsonDepth) {
+                throw std::runtime_error("MCP server sent a message nested too deep to read while answering '" +
+                                         method + "' (" + e.what() + ").");
+            }
             throw std::runtime_error("MCP server wrote non-JSON to stdout while answering '" + method +
                                      "' (" + e.what() + "): " + snippet(line) +
                                      ". Servers must log to stderr, never stdout.");
@@ -1157,7 +1162,7 @@ private:
         payload.swap(data_);
         json message;
         try {
-            message = json::parse(payload);
+            message = parseBoundedJson(payload);
         } catch (const json::parse_error& e) {
             throw std::runtime_error("MCP server at " + url_ +
                                      " sent an SSE event that is not valid JSON (" + e.what() +
@@ -1366,7 +1371,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
     } else if (contentType.find("application/json") != std::string::npos) {
         json body;
         try {
-            body = json::parse(raw);
+            body = parseBoundedJson(raw);
         } catch (const json::parse_error& e) {
             throw std::runtime_error("MCP server at " + url_ + " answered '" + method +
                                      "' with invalid JSON (" + e.what() + "): " + snippet(raw));
@@ -1429,7 +1434,7 @@ void HttpTransport::sendNotification(const std::string& method, const json& para
 
     // Spec answer is 202 with no body; a JSON-RPC error body is a rejection.
     if (response.body.find_first_not_of(" \t\r\n") == std::string::npos) return;
-    json reply = json::parse(response.body, nullptr, /*allow_exceptions=*/false);
+    json reply = parseBoundedJsonOrDiscarded(response.body);
     if (reply.is_object() && reply.contains("error")) {
         const json& error = reply["error"];
         const std::string detail =
@@ -1440,6 +1445,15 @@ void HttpTransport::sendNotification(const std::string& method, const json& para
 }
 
 // ---- MCPClient ----
+
+namespace {
+// Writing a request dumps it, which recurses once per level of nesting.
+void requireSendable(const std::string& server, const std::string& method, const json& params) {
+    if (jsonDepthWithin(params)) return;
+    throw std::runtime_error("The '" + method + "' request for MCP server '" + server + "' nests more than " +
+                             std::to_string(kMaxWireJsonDepth) + " levels deep, so it was not sent.");
+}
+}  // namespace
 
 // Same version the Python client requests (src/gaia/mcp/protocol.py).
 constexpr const char* kMcpProtocolVersion = "2025-11-25";
@@ -1717,6 +1731,7 @@ json MCPClient::callTool(const std::string& toolName, const json& arguments) {
     if (!isConnected()) {
         throw std::runtime_error("Not connected to MCP server '" + name_ + "'");
     }
+    requireSendable(name_, "tools/call", arguments);
 
     if (debug_) {
         std::cerr << "[MCP] Calling tool: " << toolName << std::endl;
@@ -1805,6 +1820,7 @@ json MCPClient::request(const std::string& method, const json& params) {
     if (!isConnected()) {
         throw std::runtime_error("Not connected to MCP server '" + name_ + "'");
     }
+    requireSendable(name_, method, params);
     json response = transport_->sendRequest(method, params);
     if (response.contains("error")) {
         const json& e = response["error"];

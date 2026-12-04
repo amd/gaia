@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/tool_registry.h"
+#include "gaia/json_utils.h"
 
 #include "gaia/ignore.h"
 #include "tool_limits.h"
@@ -306,6 +307,14 @@ json ToolRegistry::buildOpenAiToolSchemas() const {
 }
 
 json ToolRegistry::executeTool(const std::string& name, const json& args) {
+    // Before anything copies, prints or compares them: each recurses once per level.
+    if (!jsonDepthWithin(args)) {
+        return json{{"status", "error"},
+                    {"error", "The arguments for '" + name.substr(0, detail::kMaxToolName) + "' nest more than " +
+                                  std::to_string(kMaxWireJsonDepth) +
+                                  " levels deep, so the tool was not run. Send the call again with flatter arguments."},
+                    {"executed", false}};
+    }
     // Before the name is resolved, so a switched-off tool never runs as a near-named one.
     if (const std::string off = offNotice(name); !off.empty()) {
         return json{{"status", "error"}, {"error", off}, {"executed", false}};
@@ -813,7 +822,7 @@ json ToolRegistry::coerceArgsToSchema(const std::vector<ToolParameter>& params,
                 else if (l == "false") *it = false;
             } else if (param.type == ToolParamType::ARRAY || param.type == ToolParamType::OBJECT) {
                 // Small models often send a list or object as its JSON text.
-                json parsed = json::parse(s, nullptr, false);
+                json parsed = parseBoundedJsonOrDiscarded(s);
                 if (param.type == ToolParamType::ARRAY ? parsed.is_array() : parsed.is_object()) {
                     *it = std::move(parsed);
                 }
