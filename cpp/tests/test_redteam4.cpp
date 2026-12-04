@@ -157,12 +157,17 @@ TEST(RedTeam4Events, AnEventPostedToAReplacedAgentIsRefusedOrReachesItsReplaceme
     const std::shared_ptr<EventInbox> jobsInbox = old->eventInbox();  // what a background job keeps
     const bool accepted = jobsInbox->post("job", "RESULT-AFTER-REPLACEMENT");
     old.reset();
-    EXPECT_FALSE(jobsInbox->post("job", "x")) << "a destroyed agent took a post";
 
-    if (!accepted) return;  // refused: the job knows, and can post to the new agent
-    EXPECT_TRUE(eventsTurnCarries(fresh, mock, "RESULT-AFTER-REPLACEMENT"))
-        << "postEvent() returned true for an event posted to an agent whose events another agent had adopted, "
-           "and no turn on either agent was ever sent it";
+    // Refused: the job knows, and can post to the new agent.
+    if (accepted) {
+        EXPECT_TRUE(eventsTurnCarries(fresh, mock, "RESULT-AFTER-REPLACEMENT"))
+            << "postEvent() returned true for an event posted to an agent whose events another agent had adopted, "
+               "and no turn on either agent was ever sent it";
+    }
+    // After the old agent is gone the same holds: refused, or it lands with the replacement.
+    const bool late = jobsInbox->post("job", "RESULT-AFTER-DESTRUCTION");
+    EXPECT_EQ(eventsTurnCarries(fresh, mock, "RESULT-AFTER-DESTRUCTION"), late)
+        << "a post to a destroyed agent was accepted and went nowhere";
 }
 
 // DEFECT 1, in the case adopt() documents: the old agent is replaced while its turn still runs.

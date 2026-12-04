@@ -45,7 +45,8 @@ public:
     static const std::string kHeader;
 
     /// Queue an event. Returns false when the queue is full or the Agent is
-    /// destroyed. Throws std::invalid_argument for a malformed source.
+    /// destroyed. Once another Agent has adopted this one's events, a post goes
+    /// to that Agent while it lives. Throws std::invalid_argument for a malformed source.
     /// Invalid UTF-8 in the payload becomes U+FFFD. Safe from any thread,
     /// from a tool, and from the ready callback.
     bool post(const std::string& source, const std::string& payload);

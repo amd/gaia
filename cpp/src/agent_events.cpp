@@ -64,6 +64,11 @@ bool EventInbox::post(const std::string& source, const std::string& payload) {
     }
     AgentEvent event{source, cleanPayload(payload)};
     std::unique_lock<std::mutex> lock(mu_);
+    // Replaced: nobody reads this queue any more, so the post goes where its events went.
+    if (std::shared_ptr<EventInbox> heir = heir_.lock()) {
+        lock.unlock();
+        return heir->post(source, payload);
+    }
     if (closed_ || queue_.size() + inTurn_ >= kMaxPending) return false;
     const bool wasEmpty = queue_.empty();
     queue_.push_back(std::move(event));
