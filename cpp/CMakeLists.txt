@@ -279,6 +279,7 @@ add_library(gaia_core
     src/skill_yaml.cpp
     src/skill_sets.cpp
     src/skill_library.cpp
+    src/sha256.cpp
     src/skill_overlay.cpp
     src/skill_signing.cpp
     src/database.cpp
@@ -420,7 +421,39 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
+        agents/gaiacpp/embedded_skills.cpp
+        agents/gaiacpp/file_extras.cpp
+        agents/gaiacpp/python_tool.cpp
+        agents/gaiacpp/scratchpad_tools.cpp
+        agents/gaiacpp/turn_changes.cpp
+        agents/gaiacpp/wait_tool.cpp
+        agents/gaiacpp/reasoning_tool.cpp
+        agents/gaiacpp/skill_grants.cpp
+        agents/gaiacpp/skill_suggester.cpp
+        agents/gaiacpp/card_tools.cpp
+        agents/gaiacpp/skill_tool_host.cpp
+        agents/gaiacpp/desktop_tools.cpp
+        agents/gaiacpp/document_extras.cpp
+        agents/gaiacpp/session_files.cpp
     )
+    # The starter skills ride inside the binary, so every install has them.
+    option(GAIACPP_EMBED_SKILLS "Carry the starter skills (hub/skills) inside gaiacpp" ON)
+    if(GAIACPP_EMBED_SKILLS)
+        set(GAIACPP_SKILLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../hub/skills" CACHE PATH
+            "The starter skills gaiacpp carries")
+        set(_embedded_skills "${CMAKE_CURRENT_BINARY_DIR}/embedded_skills_data.cpp")
+        file(GLOB_RECURSE _starter_skill_files CONFIGURE_DEPENDS "${GAIACPP_SKILLS_DIR}/*")
+        add_custom_command(
+            OUTPUT "${_embedded_skills}"
+            COMMAND ${CMAKE_COMMAND} "-DSKILLS_DIR=${GAIACPP_SKILLS_DIR}" "-DOUT=${_embedded_skills}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
+            DEPENDS ${_starter_skill_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
+            COMMENT "Embedding the starter skills"
+            VERBATIM)
+        target_sources(gaiacpp PRIVATE "${_embedded_skills}")
+        target_include_directories(gaiacpp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agents/gaiacpp")
+        target_compile_definitions(gaiacpp PRIVATE GAIACPP_EMBED_SKILLS)
+    endif()
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
     # and the release checks read it back from `gaiacpp --version`.
     set(GAIACPP_VERSION "${PROJECT_VERSION}" CACHE STRING "Version gaiacpp reports")
@@ -509,10 +542,37 @@ if(GAIA_BUILD_TESTS)
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp
         tests/test_skill_signing.cpp
+        tests/test_embedded_skills.cpp
+        tests/test_python_tool.cpp
+        tests/test_scratchpad_tools.cpp
+        tests/test_turn_changes.cpp
+        tests/test_wait_tool.cpp
+        tests/test_reasoning_tool.cpp
+        tests/test_skill_grants.cpp
+        tests/test_skill_suggester.cpp
+        tests/test_card_tools.cpp
+        tests/test_skill_tool_host.cpp
+        tests/test_desktop_tools.cpp
+        tests/test_document_extras.cpp
+        tests/test_session_files.cpp
         tests/test_media_tools.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/bash_tools.cpp
+        agents/gaiacpp/embedded_skills.cpp
+        agents/gaiacpp/file_extras.cpp
+        agents/gaiacpp/python_tool.cpp
+        agents/gaiacpp/scratchpad_tools.cpp
+        agents/gaiacpp/turn_changes.cpp
+        agents/gaiacpp/wait_tool.cpp
+        agents/gaiacpp/reasoning_tool.cpp
+        agents/gaiacpp/skill_grants.cpp
+        agents/gaiacpp/skill_suggester.cpp
+        agents/gaiacpp/card_tools.cpp
+        agents/gaiacpp/skill_tool_host.cpp
+        agents/gaiacpp/desktop_tools.cpp
+        agents/gaiacpp/document_extras.cpp
+        agents/gaiacpp/session_files.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
         agents/gaiacpp/wait_condition.cpp

@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -16,6 +17,7 @@
 #include <gaia/agent.h>
 #include <gaia/automation_store.h>
 #include <gaia/document_index.h>
+#include <gaia/file_tools.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/process.h>
@@ -23,6 +25,9 @@
 #include <gaia/skill_library.h>
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
+
+#include "skill_suggester.h"
+#include "turn_changes.h"
 
 #include <atomic>
 #include <ctime>
@@ -49,8 +54,18 @@ public:
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval
+        // Name the skill that clearly fits a request, in the user's message (needs the hint embedder).
+        bool skillHints = false;
+        // Run a skill's own Python tools through `gaia skill tool-host` when that command is found.
+        bool skillToolHost = false;
+        std::string skillHostCommand;  // empty = the `gaia` on PATH (or GAIA_SKILL_HOST)
+        // The tool sets the host serves, by set name; empty = ask the command (tests name them).
+        std::map<std::string, std::vector<std::string>> skillToolSets;
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
+        // The chat this agent serves: its turns are kept under this id for search_past_conversations
+        // and removed with it. Empty = nothing is kept (a one-shot run has no chat to delete later).
+        std::string sessionId;
         bool automations = true;     // scheduled reminders, summaries, alerts and triggers
         std::string automationsPath; // empty = AutomationStore::defaultPath()
         bool vision = true;          // analyze_image
@@ -61,6 +76,7 @@ public:
         std::string audioBaseUrl;    // empty = the agent's endpoint
         std::string imageModel;      // empty = no generate_image
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
+        bool desktopTools = false;   // clipboard, a desktop notification, the list of open apps
         // The shell this agent's commands run in; unset = one per process.
         std::shared_ptr<ShellSession> shell;
         // Read on every call, so a chat can flip them mid-turn. Unset = on.
@@ -74,10 +90,78 @@ public:
         int helperTimeoutSeconds = 600;  // one helper's wall-clock limit
     };
 
+    /// `/name request` as typed, with any host notes that came before it.
+    struct SkillCommand {
+        std::string name;
+        std::string request;
+        std::string lead;
+    };
+    /// The skill command `text` starts with, by shape alone; whether `name` is an installed
+    /// skill is the caller's question.
+    static std::optional<SkillCommand> parseSkillCommand(const std::string& text);
+
+    /// The skills typing `/<name>` can run now: [{"name", "description"}].
+    json skillCommands() const;
+
+    /// The Python agent's tool names, mapped to this agent's name for the same
+    /// tool. Skills are written with the Python names.
+    static const std::map<std::string, std::string>& skillToolAliases();
+
+    /// The skill tools this agent has built in, as skills name them ("guides/show_recipe").
+    static std::set<std::string> builtInSkillTools();
+    /// Whether a skill that ships tools of its own can run them here: every one is built in,
+    /// or `hostAvailable` and the skill does not come from a .claude/skills folder.
+    static bool canRunOwnTools(const SkillLibrary& library, const Skill& skill, bool hostAvailable);
+    /// The name a tool is registered under when one of `sets` serves it ("mcp_gaia-email_list_inbox"), or "".
+    static std::string servedToolName(const std::map<std::string, std::vector<std::string>>& sets,
+                                      const std::string& tool, bool webOff = false, bool compact = false);
+
     /// Have a host ask the user before a tool is refused a path outside the
     /// folders: `ask` returns true to let that path in for the agent's lifetime.
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
+
+    /// Where download_file saves when the call names no folder.
+    std::string downloadDefaultFolder() const;
+
+    /// Record the files this turn changes, so a host can undo it; nullptr once the turn is over.
+    /// While set, a file is copied before file_write or file_edit touches it (and left alone if the
+    /// copy fails), and a shell command or Python run that may write is noted as work the record
+    /// can't list.
+    void setTurnRecorder(std::shared_ptr<TurnRecorder> recorder);
+
+    /// A question the agent puts to the user mid-turn, and what came back.
+    struct UserQuestion {
+        std::string message;
+        std::vector<std::string> choices;  // offered answers; free text is always allowed too
+        int timeoutSeconds = 300;
+    };
+    struct UserAnswer {
+        enum class Kind { Answered, NoAnswer, NoChannel } kind = Kind::NoChannel;
+        std::string text;  // the answer, when Answered
+    };
+    /// Have a host show the user the agent's question and wait for the answer. Never set,
+    /// request_user_input tells the model to ask in its reply instead.
+    void setUserQuestionPrompt(std::function<UserAnswer(const UserQuestion&)> ask);
+
+    /// Forgets what this chat said so far, for a conversation the user cleared, and starts a new one.
+    void forgetConversation();
+
+    /// A question this turn got no answer. Until the next turn, a change must not ride on the
+    /// model's guess at it: a host that pre-approves tools asks a person for those calls.
+    bool hasUnansweredQuestion() const { return unansweredQuestion_.load(); }
+
+    /// Tool-name globs this run may not see or call. The caller removes the tools present now;
+    /// this keeps out the ones that arrive later (a skill's hosted tools, a served tool set).
+    void setDisallowedTools(std::vector<std::string> patterns) { disallowedTools_ = std::move(patterns); }
+
+    /// The front-end this turn comes from ("agent_ui", "tui", "cli", "messaging" or ""), so
+    /// app_help answers from that app's guide and draws its card only in the Agent UI.
+    void setSurface(std::string surface) { surface_ = std::move(surface); }
+
+    /// The next turn carries text the user did not type (a caller pushed earlier turns), so
+    /// nothing in it may become a standing skill correction. Mirrors Agent.mark_external_content.
+    void markExternalContent() { pendingOutsideContent_ = true; }
 
     /// Files the user took off this chat; the prompt names them so the model leaves them alone.
     void setRemovedDocuments(std::vector<std::string> paths);
@@ -104,10 +188,6 @@ public:
     json helperStats() const;
 
     DocumentIndex* documents() { return docs_.get(); }
-
-    /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
-    /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
-    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
 
     /// The scopes learned skill changes are read from in memory: the Python
     /// flagship's own, so a correction it saved applies here too.
@@ -144,6 +224,8 @@ protected:
 
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void onTurnStart() override;
+    void onTurnEnd(const std::string& typed, const json& result) override;
+    std::optional<std::string> rewriteUserInput(const std::string& typed) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
@@ -336,16 +418,67 @@ private:
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
+    std::function<UserAnswer(const UserQuestion&)> askUser_;
+    mutable std::mutex recorderMu_;
+    std::shared_ptr<TurnRecorder> recorder_;
+    std::shared_ptr<TurnRecorder> turnRecorder() const;
+    void onMcpToolMayChange(const std::string& server, const std::string& tool) override;
+    // `tool` with the turn's record kept: the file is copied before the change, under the name `recordedAs`.
+    FileIOTools::BeforeChange recordingChange(const char* recordedAs);
+    // `tool` noting each run that may write as work the record can't list.
+    ToolInfo notingUntracked(ToolInfo tool, const char* kind, const char* detailArg,
+                             std::function<bool(const json&)> readOnly = {});
+    std::atomic<bool> unansweredQuestion_{false};
+    ToolInfo requestUserInputTool();
     mutable std::mutex learnedNotesMu_;
     mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged
     bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;
+    std::unique_ptr<LemonadeClient> hintClient_;
+    std::unique_ptr<SkillSuggester> skillHints_;
+    bool hintFailureShown_ = false;
+    std::string withSkillHint(const std::string& typed);
+    void offerLoadedSkillTools();
+    std::string skillHostCommand() const;
+    std::string startSkillToolHost(const std::string& name);
+    std::set<std::string> skillHosts_;  // skills whose tool host is connected
+    std::set<std::string> toolSetHosts_;  // served tool sets that are connected
+    // Learning from a skill run: the Python agent's lesson tool and the user's learned changes.
+    bool startSkillLearning();
+    bool skillLearningReady() const;
+    json skillsInUseForLearning() const;
+    bool learningFailed_ = false;
+    bool browserFailed_ = false;
+    std::vector<std::string> disallowedTools_;
+    std::string surface_;
+    void dropDisallowedArrivals();
+    // Whether anything but the user has spoken this turn: a tool ran, or a caller pushed text.
+    std::atomic<bool> turnSawOutsideContent_{true};
+    std::atomic<bool> pendingOutsideContent_{false};
+    const std::map<std::string, std::vector<std::string>>& toolSets() const;
+    std::string startToolSets(const Skill& skill);
+    std::string startToolSet(const std::string& set);
+    json askAppHelp(const json& args);
+    std::string skillGrantingTestRuns() const;
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<DocumentIndex> code_;
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
     void registerLoopControlTools();
     std::unique_ptr<MemoryStore> memory_;
+    // Programs the skills loaded in this conversation may run without a card each time.
+    mutable std::mutex grantsMu_;
+    // Skills whose grants are in force, and whether each came from a /name command (still loaded
+    // is then checked each time) or from a load_skill call (in force until the conversation is cleared).
+    std::map<std::string, bool> grantingSkills_;
+    std::set<std::string> skillsInUse_;  // skills the model loaded in this conversation
+    bool grantRulesAllow(const std::string& command, const std::vector<std::string>& words,
+                         const std::set<std::string>& granted, const std::string& cwd) const;
+    std::string askModelOnce(const std::string& prompt, int maxTokens);
+    void registerSkillTools();
+    void grantFromSkill(const std::string& name, bool byCommand);
+    bool skillGrantCovers(const std::string& typed, const ShellSession& session) const;
+    std::string sessionId_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
     // analyze_image off for the rest of the run, and why: the model can't take images, or every

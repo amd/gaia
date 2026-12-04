@@ -63,6 +63,7 @@ from gaia.ui.sidecar.native_tools import (
     native_prompt_summary,
     native_result_summary,
     normalize_native_result,
+    served_flagship_tool,
 )
 from gaia.ui.sidecar.profiles import GAIA_PROFILE, RelayProfile
 from gaia.ui.sse_handler import (
@@ -213,11 +214,20 @@ _ANSWER_USAGE_KEYS = (
 )
 
 
+#: A tool gaiacpp runs for a skill through its tool host: mcp_skill-<skill>_<tool>.
+_SKILL_HOST_TOOL = re.compile(r"^mcp_skill-(?P<skill>[a-z0-9-]+)_(?P<tool>.+)$")
+
+
 def _humanize_tool(tool: str) -> str:
+    hosted = _SKILL_HOST_TOOL.match(tool)
+    if hosted:
+        what = hosted["tool"].replace("_", " ").strip()
+        return f"the {hosted['skill']} skill's {what} tool"
     return tool.replace("_", " ").strip() or "tool"
 
 
 def _tool_label(tool: str, profile: RelayProfile = GAIA_PROFILE) -> str:
+    tool = served_flagship_tool(tool, profile.tool_labels) or tool
     return (
         profile.tool_labels.get(tool)
         or NATIVE_TOOL_LABELS.get(tool)

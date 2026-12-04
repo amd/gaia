@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -19,6 +20,7 @@
 #include <vector>
 
 #include <httplib.h>
+#include <nlohmann/json.hpp>
 
 namespace bench {
 
@@ -146,6 +148,18 @@ public:
         modelsList_ = body;
     }
 
+    /// The vector POST /api/v1/embeddings answers with for each input. Unset, that route answers 404.
+    void setEmbedder(std::function<std::vector<float>(const std::string&)> embed) {
+        std::lock_guard<std::mutex> lk(mu_);
+        embed_ = std::move(embed);
+    }
+
+    /// Every input sent to /api/v1/embeddings, in order.
+    std::vector<std::string> embeddedTexts() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return embedded_;
+    }
+
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
 
@@ -202,6 +216,23 @@ private:
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
             std::lock_guard<std::mutex> lk(mu_);
             res.set_content(modelsList_, "application/json");
+        });
+
+        server_->Post("/api/v1/embeddings", [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (!embed_) {
+                res.status = 404;
+                res.set_content(R"({"error":"no embedding model"})", "application/json");
+                return;
+            }
+            nlohmann::json data = nlohmann::json::array();
+            int index = 0;
+            const nlohmann::json asked = nlohmann::json::parse(req.body);
+            for (const auto& input : asked["input"]) {
+                embedded_.push_back(input.get<std::string>());
+                data.push_back({{"index", index++}, {"embedding", embed_(embedded_.back())}});
+            }
+            res.set_content(nlohmann::json{{"data", data}}.dump(), "application/json");
         });
 
         server_->Post("/api/v1/chat/completions",
@@ -379,6 +410,8 @@ private:
     bool reportModelLoaded_ = true;
     std::atomic<int> loadStatus_{200};
     std::string modelsList_ = kModelsList;
+    std::function<std::vector<float>(const std::string&)> embed_;
+    std::vector<std::string> embedded_;
     std::string health_;
     std::string loadError_ = R"({"error":"load refused"})";
     mutable std::mutex mu_;

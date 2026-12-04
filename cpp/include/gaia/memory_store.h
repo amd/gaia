@@ -86,6 +86,13 @@ public:
     /// a chat the user has deleted, keep nothing.
     void storeTurn(const std::string& sessionId, const std::string& role, const std::string& content);
 
+    /// Removes a chat's kept turns and refuses later ones for it, as the Python store's
+    /// delete_session does. Returns how many turns were removed.
+    size_t deleteSession(const std::string& sessionId);
+
+    /// Removes every kept turn, as the Python store's clear_conversations does. Returns how many.
+    size_t clearConversations();
+
     /// Turns matching every word of `query` (else any word), newest-first
     /// when there is no query; `days` and the ISO bounds narrow by time.
     std::vector<ConversationTurn> searchConversations(const std::string& query, int days, int limit,

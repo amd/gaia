@@ -492,7 +492,7 @@ def test_every_reason_code_matches_its_english_in_the_agent_ui(monkeypatch):
 def test_gaiacpps_final_is_priced_on_what_the_model_wrote_and_names_the_missing_meter():
     """gaiacpp's own ``final``: ``tokens`` is output only, and the meter gets a reason."""
     h = SSEOutputHandler()
-    reason = "Not available yet: gaiacpp doesn't report what fills its context."
+    reason = "Not measured for this turn: the model's context size isn't known."
 
     relay._dispatch_one(
         h,

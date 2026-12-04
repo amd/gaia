@@ -1454,58 +1454,6 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-/** A gaiacpp turn that wrote a file: no record to undo from, and no context measurement. */
-async function withNativeWrite(page: Page): Promise<void> {
-    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
-        route.fulfill({
-            json: {
-                messages: [
-                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'اكتب ملاحظاتي في notes.txt', created_at: NOW.toISOString(), rag_sources: null },
-                    {
-                        id: 2, session_id: ANSWER_SESSION, role: 'assistant', content: 'كتبت ملاحظاتك في الملف.', created_at: NOW.toISOString(), rag_sources: null,
-                        agent_steps: [
-                            { id: 1, type: 'tool', label: 'Write file', tool: 'write_file', narration: 'Writing file: notes.txt', active: false, success: true, timestamp: 1 },
-                        ],
-                    },
-                ],
-                total: 2,
-            },
-        }),
-    );
-    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/capabilities`, (route) =>
-        route.fulfill({ json: { session_id: ANSWER_SESSION, agent_type: 'gaia', skills: null, program: 'gaiacpp', tools: [{ name: 'write_file', description: 'Write a file.', category: 'file_io' }] } }));
-    await page.route(`**/api/chat/context/${ANSWER_SESSION}`, (route) => route.fulfill({
-        json: { available: false, reason: "Not available yet: gaiacpp doesn't report what fills its context." },
-    }));
-}
-
-for (const locale of ['ar', 'en']) {
-    test(`a gaiacpp turn that wrote a file says undo is not available (${locale})`, async ({ page }) => {
-        await open(page, `#${ANSWER_SESSION}`, locale, withNativeWrite);
-        const note = page.locator('.msg-assistant .turn-changes.is-unavailable');
-        await expect(note).toBeVisible();
-        await expect(note).toContainText(locale === 'ar' ? 'سريع وخفيف' : 'Fast and light');
-        await expect(page.locator('.msg-assistant .turn-changes-btn')).toHaveCount(0);
-        if (locale === 'ar') expect(await untranslated(page, '.turn-changes')).toEqual([]);
-        await shot(page, `native-no-undo-${locale}`);
-        expect(await audit(page)).toEqual([]);
-    });
-
-    test(`the same turn on the Python agent has no such line (${locale})`, async ({ page }) => {
-        // The line waits on this answer, so its absence is only checked once it has arrived.
-        const asked = page.waitForResponse((res) => new URL(res.url()).pathname === `/api/sessions/${ANSWER_SESSION}/capabilities`);
-        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
-            await withNativeWrite(p);
-            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/capabilities`, (route) =>
-                route.fulfill({ json: { session_id: ANSWER_SESSION, agent_type: 'gaia', skills: [], program: 'gaiapy', tools: [] } }));
-        });
-        await expect(page.locator('.msg-assistant')).toBeVisible();
-        await asked;
-        await nextFrames(page);
-        await expect(page.locator('.turn-changes.is-unavailable')).toHaveCount(0);
-    });
-}
-
 /** The server's crash notice is English; it ends a partial answer and repeats as the last error step. */
 const CRASH_NOTICE = 'GAIA stopped unexpectedly while answering. Anything it had already written is kept above. Send your message again.';
 
@@ -4205,7 +4153,7 @@ for (const locale of ['ar', 'en']) {
                     if (expanded) {
                         // What changes on gaiacpp is a list of its own, each line inside the card.
                         const diffs = agent.locator('.agent-choice-diffs li');
-                        await expect(diffs).toHaveCount(4);
+                        await expect(diffs).toHaveCount(1);
                         const card = (await agent.boundingBox())!;
                         for (const line of await diffs.all()) {
                             const box = (await line.boundingBox())!;

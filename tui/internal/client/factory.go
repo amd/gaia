@@ -184,7 +184,6 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			}
 			args = append(append([]string{}, args...), "--model", model)
 		}
-		// Before the session flags: gaiacpp doesn't take them and exits on an unknown argument.
 		if agent.Native {
 			// gaiacpp reads no GAIA config, so the parts /features switched off go on its command line.
 			setup, err := harnessSetup()
@@ -205,13 +204,18 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 				opts.Logf("this gaiacpp is older than the terminal app and cannot turn off %s: those stay on in the agent until it is updated (run gaia init)",
 					strings.Join(leftOn, ", "))
 			}
-			return NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil
 		}
-		if opts.HistoryFile != "" {
+		// gaiacpp keeps sessions in the same files and takes the same two flags, unless it is
+		// an older copy, which exits on an argument it doesn't know.
+		keepsSessions := !agent.Native || NativeKeepsSessions(bin)
+		if keepsSessions && opts.HistoryFile != "" {
 			args = append(append([]string{}, args...), HistoryFileFlag, opts.HistoryFile)
 		}
-		if opts.SessionKind != "" {
+		if keepsSessions && opts.SessionKind != "" {
 			args = append(args, SessionKindFlag, opts.SessionKind)
+		}
+		if agent.Native {
+			return NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil
 		}
 		if agent.CanonicalEvents {
 			return NewCanonicalSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil

@@ -1408,6 +1408,10 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
         return "Web access is off for this run, so GAIA didn't run web_search. "
                "Answer from what is on this PC, or say what you could not check.";
     }
+    if (tool.name == "download_file" && !urlIsLocal(args.value("url", ""))) {
+        return "Web access is off for this run, so GAIA didn't run download_file. "
+               "Answer from what is on this PC, or say what you could not get.";
+    }
     if (tool.name == "web_fetch") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
@@ -1447,6 +1451,9 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
     if (tool.mcpServer) return why + "the " + *tool.mcpServer + " connector. Turn the internet on to use it.";
     if (name == "web_search") {
         return "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
+    }
+    if (name == "download_file" && !urlIsLocal(args.value("url", ""))) {
+        return why + "download_file. Turn the internet on to download files.";
     }
     if (name == "web_fetch") {
         const std::string url = args.value("url", "");

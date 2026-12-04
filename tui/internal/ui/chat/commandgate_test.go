@@ -52,8 +52,8 @@ var worksOnGaiacpp = map[string]bool{
 	"/automations": true, "/model": true, "/mode": true, "/provider": true, "/gateway": true, "/cost": true,
 	"/copy": true, "/copy all": true, "/read-aloud": true, "/voice": true, "/agent": true,
 	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true, "/features": true,
-	"/skills": false, "/context": false, "/image": false,
-	"/sessions": false, "/sessions all": false,
+	"/context": true, "/skills": true, "/sessions": true, "/sessions all": true,
+	"/image": false,
 }
 
 func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
@@ -110,14 +110,17 @@ func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
 
 func TestTheNativeRefusalNamesTheWayToSwitch(t *testing.T) {
 	m := gaiacppChat(t)
-	if got := m.nativeUnavailable("/sessions"); got != "/sessions needs Full-featured (the Python agent): gaiacpp, the Fast and light agent "+
-		"this session runs, doesn't keep sessions yet. Start gaia-cli with --agent-program gaiapy to use it." {
+	if got := m.nativeUnavailable("/image open"); got != "/image needs Full-featured (the Python agent): gaiacpp, the Fast and light agent "+
+		"this session runs, doesn't use GAIA's image settings yet. Start gaia-cli with --agent-program gaiapy to use it." {
 		t.Errorf("refusal = %q", got)
 	}
-	if got := m.WithAgentPrograms().nativeUnavailable("/context"); !strings.HasSuffix(got, "Type /agent gaiapy to switch.") {
+	if got := m.WithAgentPrograms().nativeUnavailable("/image open"); !strings.HasSuffix(got, "Type /agent gaiapy to switch.") {
 		t.Errorf("a chat that can switch does not say how: %q", got)
 	}
-	for _, line := range []string{"/skills add x", "/image open", "/Sessions all"} {
+	if got := m.nativeUnavailable("/sessions"); got != "" {
+		t.Errorf("/sessions is refused on gaiacpp, which keeps sessions now: %q", got)
+	}
+	for _, line := range []string{"/image open"} {
 		updated, _ := m.submit(line)
 		next := updated.(ChatModel)
 		if next.streaming || !strings.Contains(gateError(next), "(the Python agent)") {
@@ -269,7 +272,7 @@ func TestThePaletteOffersOnlyWhatGaiacppRuns(t *testing.T) {
 	for _, c := range filterPaletteCommands("/", m.availableCommandSet()) {
 		names = append(names, c.Name)
 	}
-	for _, hidden := range []string{"/sessions", "/sessions all", "/context", "/skills", "/image"} {
+	for _, hidden := range []string{"/image"} {
 		if slices.Contains(names, hidden) {
 			t.Errorf("gaiacpp's palette offers %s", hidden)
 		}
@@ -277,7 +280,7 @@ func TestThePaletteOffersOnlyWhatGaiacppRuns(t *testing.T) {
 			t.Errorf("gaiacpp's /help lists %s", hidden)
 		}
 	}
-	for _, shown := range []string{"/help", "/model", "/memory", "/research", "/quit", "/agent"} {
+	for _, shown := range []string{"/help", "/model", "/memory", "/research", "/quit", "/agent", "/context", "/skills", "/sessions"} {
 		if !slices.Contains(names, shown) {
 			t.Errorf("gaiacpp's palette is missing %s", shown)
 		}

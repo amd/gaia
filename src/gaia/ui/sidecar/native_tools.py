@@ -48,6 +48,16 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "get_mcp_prompt": "Reading a connector's prompt",
     "list_mcp_resources": "Listing a connector's resources",
     "read_mcp_resource": "Reading a connector's resource",
+    # The guides and calculators skills' tools, built into gaiacpp under names every provider accepts.
+    "guides_show_recipe": "Showing recipe",
+    "guides_show_workout": "Showing workout",
+    "guides_show_how_to": "Showing how-to",
+    "guides_show_checklist": "Showing checklist",
+    "guides_show_itinerary": "Showing itinerary",
+    "calculators_show_tip_calculator": "Showing tip calculator",
+    "calculators_show_loan_calculator": "Showing loan calculator",
+    # Starts the Python agent's live-browser tools for the rest of a gaiacpp chat.
+    "use_live_browser": "Starting the browser",
     "list_automations": "Listing automations",
     "create_automation": "Creating automation",
     "edit_automation": "Editing automation",
@@ -76,8 +86,34 @@ _SAME_NAME_ARG_RENAMES: Dict[str, Dict[str, str]] = {
 NATIVE_TOOL_NAMES = frozenset(_TWINS) | frozenset(NATIVE_TOOL_LABELS) | {"file_search"}
 
 
+def served_flagship_tool(tool: str, known: Any) -> str:
+    """The flagship tool behind a served name, when *known* has it; else ``""``.
+
+    gaiacpp reaches some of the flagship's own Python tools through GAIA's tool
+    host, as ``mcp_gaia-<tool set>_<tool>``. It is the flagship's tool, so the
+    UI shows it under the flagship's name.
+
+    The set name may itself hold an underscore (``audio_generation``), so the
+    split is the one that leaves a tool the flagship knows.
+    """
+    if not tool.startswith("mcp_gaia-"):
+        return ""
+    rest = tool[len("mcp_gaia-") :]
+    for at, char in enumerate(rest):
+        if char == "_" and rest[at + 1 :] in known:
+            return rest[at + 1 :]
+    return ""
+
+
 def as_flagship_call(tool: str, args: Any) -> Tuple[str, Any]:
     """*tool* and *args* under the flagship's names; unchanged for any other tool."""
+    if tool.startswith("mcp_gaia-"):
+        # Imported here: the profile module is the heavier of the two.
+        from gaia.ui.sidecar.profiles import GAIA_PROFILE
+
+        served = served_flagship_tool(tool, GAIA_PROFILE.tool_labels)
+        if served:
+            return served, args
     if tool == "file_search":
         return _file_search(args)
     twin = _TWINS.get(tool)

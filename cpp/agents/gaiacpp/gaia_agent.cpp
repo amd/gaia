@@ -19,6 +19,7 @@
 #include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
+#include <gaia/ignore.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
 #include <gaia/process.h>
@@ -28,6 +29,19 @@
 #include <gaia/workspace.h>
 
 #include "bash_tools.h"
+#include "embedded_skills.h"
+#include "file_extras.h"
+#include "reasoning_tool.h"
+#include "wait_tool.h"
+#include "document_extras.h"
+#include "card_tools.h"
+#include "desktop_tools.h"
+#include "skill_grants.h"
+#include "skill_tool_host.h"
+#include "gaia/mcp_client.h"
+#include "gaia/process.h"
+#include "python_tool.h"
+#include "scratchpad_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
 #include "tool_search.h"
@@ -37,12 +51,305 @@ namespace gaia {
 
 namespace fs = std::filesystem;
 
+namespace {
+// The served tool set that keeps what the user teaches a skill, and its one tool.
+const char* const kLearningSet = "skill_learning";
+const char* const kLessonTool = "remember_skill_lesson";
+const char* const kAppHelpSet = "app_help";
+}  // namespace
+
 GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {}
+
+void GaiaAgent::setTurnRecorder(std::shared_ptr<TurnRecorder> recorder) {
+    std::lock_guard<std::mutex> lock(recorderMu_);
+    recorder_ = std::move(recorder);
+}
+
+std::shared_ptr<TurnRecorder> GaiaAgent::turnRecorder() const {
+    std::lock_guard<std::mutex> lock(recorderMu_);
+    return recorder_;
+}
+
+FileIOTools::BeforeChange GaiaAgent::recordingChange(const char* recordedAs) {
+    const std::string name = recordedAs;
+    // Called once the tool's own checks passed, so a refused write leaves no copy of the file behind.
+    // A throw is the tool's error: no copy, no change.
+    return [this, name](const std::string& path) {
+        if (const auto recorder = turnRecorder()) recorder->beforeChange(path, name);
+    };
+}
+
+// Undo can't see what an MCP server changes, so the turn's record says one ran.
+void GaiaAgent::onMcpToolMayChange(const std::string& server, const std::string& tool) {
+    if (const auto recorder = turnRecorder()) recorder->noteUntracked("mcp", server + ": " + tool);
+}
+
+ToolInfo GaiaAgent::notingUntracked(ToolInfo tool, const char* kind, const char* detailArg,
+                                    std::function<bool(const json&)> readOnly) {
+    ToolCallback run = std::move(tool.callback);
+    const std::string noted = kind, arg = detailArg;
+    tool.callback = [this, run, noted, arg, readOnly](const json& args) -> json {
+        if (const auto recorder = turnRecorder(); recorder && !(readOnly && readOnly(args))) {
+            std::string detail = args.contains(arg) && args[arg].is_string() ? args[arg].get<std::string>() : "";
+            if (detail.empty() && args.contains("path") && args["path"].is_string()) detail = args["path"].get<std::string>();
+            try {
+                recorder->noteUntracked(noted, detail);
+            } catch (const std::exception& e) {
+                return json{{"status", "error"},
+                            {"error", std::string("Could not save the undo record, so nothing was run: ") + e.what()}};
+            }
+        }
+        return run(args);
+    };
+    return tool;
+}
+
+void GaiaAgent::setUserQuestionPrompt(std::function<UserAnswer(const UserQuestion&)> ask) {
+    askUser_ = std::move(ask);
+}
+
+ToolInfo GaiaAgent::requestUserInputTool() {
+    ToolInfo info;
+    info.name = "request_user_input";
+    info.description =
+        "Ask the user a question and wait for their answer. Use it when the work needs a choice only they can "
+        "make. The result is their answer, or text starting with \"__NO_RESPONSE__\" when they did not answer. "
+        "Silence is not an answer: then change nothing on an assumption, and say in your reply that you are "
+        "waiting on them or what you assumed.";
+    info.parameters = {
+        {"message", ToolParamType::STRING, true, "The question to put to the user."},
+        {"choices", ToolParamType::ARRAY, false, "Optional answers to offer as buttons.",
+         json{{"type", "array"}, {"items", {{"type", "string"}}}}},
+        {"default_if_no_response", ToolParamType::STRING, false,
+         "The choice you would pick if nobody answers. It is never returned as the user's answer."},
+        {"timeout_seconds", ToolParamType::INTEGER, false, "How long to wait (10 to 600, default 300)."},
+    };
+    info.policy = ToolPolicy::ALLOW;
+    info.callback = [this](const json& args) -> json {
+        UserQuestion question;
+        question.message = args.contains("message") && args["message"].is_string() ? args["message"].get<std::string>() : "";
+        if (question.message.find_first_not_of(" \t\r\n") == std::string::npos) {
+            return json{{"status", "error"}, {"error", "message is required: the question to ask the user."}};
+        }
+        if (args.contains("choices") && args["choices"].is_array()) {
+            for (const auto& choice : args["choices"]) {
+                if (choice.is_string() && !choice.get<std::string>().empty()) question.choices.push_back(choice.get<std::string>());
+            }
+        }
+        if (args.contains("timeout_seconds") && args["timeout_seconds"].is_number_integer()) {
+            question.timeoutSeconds = static_cast<int>(std::clamp<long long>(args["timeout_seconds"].get<long long>(), 10, 600));
+        }
+        const std::string fallback = args.contains("default_if_no_response") && args["default_if_no_response"].is_string()
+                                         ? args["default_if_no_response"].get<std::string>()
+                                         : std::string();
+        const UserAnswer answer = askUser_ ? askUser_(question) : UserAnswer{};
+        if (answer.kind == UserAnswer::Kind::Answered) {
+            unansweredQuestion_ = false;
+            return json{{"status", "success"}, {"answer", answer.text}};
+        }
+        unansweredQuestion_ = true;
+        // The Python agent's wording: a default is the model's guess, never the user's choice.
+        if (answer.kind == UserAnswer::Kind::NoChannel) {
+            return json{{"status", "no_response"},
+                        {"answer", "__NO_RESPONSE__ The user cannot answer a question mid-run here, so nothing was "
+                                   "chosen; do not act on a default. End your turn by asking the question in your "
+                                   "reply, with what they need to decide (such as the list); their next message is "
+                                   "the answer."}};
+        }
+        std::string text = "__NO_RESPONSE__ The user did not answer within " + std::to_string(question.timeoutSeconds) +
+                           " seconds, so you have no answer from them. ";
+        if (!fallback.empty()) {
+            text += "Your default was \"" + fallback + "\". You may go on with it only for steps that change nothing, "
+                    "and your reply must say you assumed it because they did not answer. ";
+        }
+        text += "Do not create, change, move or delete anything on that assumption: any such step now needs the "
+                "user's approval, even with Full access on. If the work needs their choice, stop and end your "
+                "reply with the question.";
+        return json{{"status", "no_response"}, {"answer", text}};
+    };
+    return info;
+}
+
+namespace {
+// Where the user's own words start: after the notes a host puts first, one bracketed line each, a blank line after.
+std::size_t hostNotesEnd(const std::string& text) {
+    std::size_t at = 0;
+    while (at < text.size() && text[at] == '[') {
+        const std::size_t close = text.find("]\n\n", at);
+        if (close == std::string::npos || text.find('\n', at) < close) break;
+        at = close + 3;
+    }
+    return at;
+}
+}  // namespace
+
+std::optional<GaiaAgent::SkillCommand> GaiaAgent::parseSkillCommand(const std::string& text) {
+    const std::size_t at = hostNotesEnd(text);
+    if (at >= text.size() || text[at] != '/') return std::nullopt;
+    std::size_t end = at + 1;
+    const auto wordChar = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+    while (end < text.size() && (wordChar(text[end]) || text[end] == '-')) ++end;
+    const std::string name = text.substr(at + 1, end - at - 1);
+    // A skill name: words of letters and digits joined by single hyphens. /etc/hosts and /tmp/x.txt never match.
+    if (name.empty() || name.front() == '-' || name.back() == '-' || name.find("--") != std::string::npos) {
+        return std::nullopt;
+    }
+    if (end < text.size() && text[end] != ' ' && text[end] != '\t' && text[end] != '\n') return std::nullopt;
+    std::string request = text.substr(end);
+    const auto first = request.find_first_not_of(" \t\r\n");
+    request = first == std::string::npos ? "" : request.substr(first, request.find_last_not_of(" \t\r\n") - first + 1);
+    return SkillCommand{name, request, text.substr(0, at)};
+}
+
+std::optional<std::string> GaiaAgent::rewriteUserInput(const std::string& typed) {
+    if (!skills_) return std::nullopt;
+    const auto hinted = [&]() -> std::optional<std::string> {
+        std::string sent = withSkillHint(typed);
+        if (sent == typed) return std::nullopt;
+        return sent;
+    };
+    const std::optional<SkillCommand> command = parseSkillCommand(typed);
+    if (!command) return hinted();
+    const auto found = skills_->skills().find(command->name);
+    if (found == skills_->skills().end()) return hinted();  // not a skill: the text goes as typed
+    const std::string& name = command->name;
+
+    std::string refusal;
+    const bool mayLoad = toolRegistry().hasTool("load_skill") && toolRegistry().isEnabled("load_skill");
+    const std::vector<std::string> missing = skills_->missingTools(found->second);
+    if (!mayLoad) {
+        refusal = "skills are turned off for this run.";
+    } else if (!missing.empty()) {
+        refusal = skills_->missingToolsReason(missing);
+    } else {
+        startSkillLearning();  // before the load, so the skill arrives as the user has taught it
+        try {
+            if (!skills_->loadSkill(name)) refusal = "it is no longer installed.";
+        } catch (const std::exception& e) {
+            refusal = e.what();
+        }
+        if (refusal.empty()) {
+            refusal = startSkillToolHost(name);
+            if (!refusal.empty()) skills_->unloadSkill(name);
+        }
+    }
+    if (!refusal.empty()) {
+        return command->lead + "[GAIA: the user typed /" + name + " to run the " + name +
+               " skill, but it could not be turned on: " + refusal +
+               " Tell the user that, with what to do about it. Do not attempt their request without the skill.]" +
+               (command->request.empty() ? "" : "\n\nTheir request was: " + command->request);
+    }
+    grantFromSkill(name, true);
+    offerLoadedSkillTools();
+    rebuildSystemPrompt();  // the loaded skill's instructions are part of it now
+    return command->lead + "[GAIA: the user typed /" + name + " to run the " + name +
+           " skill. It is loaded and its instructions are in your system prompt. Follow them for this request. "
+           "Paths in those instructions are relative to " + found->second.directory() + ".]\n\n" +
+           (command->request.empty() ? "No request was typed after the command. Start the skill; if it needs "
+                                       "something from the user first, ask for it."
+                                     : command->request);
+}
+
+std::string GaiaAgent::withSkillHint(const std::string& typed) {
+    if (!skillHints_ || !skills_) return typed;
+    if (!toolRegistry().hasTool("load_skill") || !toolRegistry().isEnabled("load_skill")) return typed;
+    std::map<std::string, SuggestableSkill> candidates;
+    std::set<std::string> held;
+    for (const auto& [name, skill] : skills_->skills()) {
+        if (skill.root == "claude-project" || skill.root == "claude-import") continue;
+        SuggestableSkill entry;
+        entry.description = skill.description;
+        const auto pairs = skill.gaia.extra.find("pairs_with");
+        if (pairs != skill.gaia.extra.end() && pairs->is_array()) {
+            for (const auto& other : *pairs) {
+                if (other.is_string()) entry.pairsWith.push_back(other.get<std::string>());
+            }
+        }
+        candidates.emplace(name, std::move(entry));
+        // A skill this agent can't run still sets the bar (the scores were measured with every
+        // skill present), and is never named.
+        if (skills_->isLoaded(name) || !skills_->missingTools(skill).empty()) held.insert(name);
+    }
+    // Scored with the host's notes, as the Python agent scores it: a chat's folder note is part of
+    // what says the request is work on a project. The hint goes ahead of the user's words, since a
+    // line after the request reads as the last thing the user said.
+    const std::size_t at = hostNotesEnd(typed);
+    const std::string line = renderSkillSuggestion(skillHints_->suggest(typed, candidates, held));
+    return line.empty() ? typed : typed.substr(0, at) + "[" + line + "]\n\n" + typed.substr(at);
+}
+
+json GaiaAgent::skillCommands() const {
+    json out = json::array();
+    if (!skills_) return out;
+    for (const auto& [name, skill] : skills_->skills()) {
+        // Only what typing /<name> can really run.
+        if (skill.root == "claude-project" || skill.root == "claude-import") continue;
+        if (!skills_->missingTools(skill).empty()) continue;
+        out.push_back({{"name", name}, {"description", skill.description}});
+    }
+    return out;
+}
+
+const std::map<std::string, std::string>& GaiaAgent::skillToolAliases() {
+    // The Python agent's name for a tool -> this agent's. Skills are written
+    // with the Python names; src/gaia/ui/sidecar/native_tools.py holds the
+    // same pairs the other way round for the Agent UI.
+    static const std::map<std::string, std::string> aliases = {
+        {"read_file", "file_read"},
+        {"write_file", "file_write"},
+        {"edit_file", "file_edit"},
+        {"search_file", "file_search"},
+        {"search_file_content", "file_search"},
+        {"find_files", "file_search"},
+        {"run_shell_command", "bash_execute"},
+        {"execute_python_file", "run_python"},
+        {"fetch_page", "web_fetch"},
+        {"search_web", "web_search"},
+        {"transcribe_media", "transcribe_audio"},
+        {"search_code_index", "search_code"},
+    };
+    return aliases;
+}
+
+std::set<std::string> GaiaAgent::builtInSkillTools() {
+    std::set<std::string> names;
+    for (const ToolInfo& tool : skillCardTools()) {
+        const std::string owner = cardToolSkill(tool.name);
+        names.insert(owner + "/" + tool.name.substr(owner.size() + 1));
+    }
+    return names;
+}
+
+bool GaiaAgent::canRunOwnTools(const SkillLibrary& library, const Skill& skill, bool hostAvailable) {
+    if (library.hostedTools(skill).empty()) return true;
+    // Code from a .claude/skills folder is another tool's, and is not run.
+    return hostAvailable && skill.root != "claude-project" && skill.root != "claude-import";
+}
 
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
     if (options_.skills) {
-        skills_ = std::make_unique<SkillLibrary>();
+        skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
+        // Its tools drive the browser pane beside a GAIA desktop chat, which only the Python agent
+        // is attached to; the Python agent hides it too in a chat with no pane.
+        skills_->setExcludedSkills({"browser-pane"});
+        skills_->refresh();
+        // Asked each time, so a tool withheld for this turn hides the skills that need it.
+        for (ToolInfo& tool : skillCardTools()) {
+            tool.enabled = false;  // offered once its skill is loaded
+            toolRegistry().registerTool(std::move(tool));
+        }
+        skills_->setBuiltInSkillTools(builtInSkillTools());
+        skills_->setSkillToolHost([this] { return !skillHostCommand().empty(); });
+        if (const std::string noVoice = speechUnprovenReason(); !noVoice.empty()) {
+            skills_->setWithheldTools({{"dictate_document", noVoice}, {"text_to_speech", noVoice}});
+        }
+        skills_->setServedTools([this](const std::string& tool) {
+            return servedToolName(toolSets(), tool, options_.webOff, this->config().compactFeatures());
+        });
+        skills_->setToolView(skillToolAliases(), [this](const std::string& name) {
+            return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name);
+        });
         setSkillLoader(skills_.get());
     }
     if (options_.memory) {
@@ -55,6 +362,24 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                                      "\nNothing was changed. Move that file aside to start a new memory, or run "
                                      "with --no-memory to work without one.");
         }
+        sessionId_ = options_.sessionId;
+    }
+    if (options_.skills && options_.skillHints) {
+        hintClient_ = std::make_unique<LemonadeClient>();
+        skillHints_ = std::make_unique<SkillSuggester>([this](const std::vector<std::string>& texts) {
+            const AgentConfig c = this->config();
+            hintClient_->setBaseUrl(c.baseUrl);
+            hintClient_->setApiKey(c.apiKey);
+            // A hint is not worth a long wait: a server that doesn't answer costs the turn seconds, not minutes.
+            return hintClient_->embeddings(kSkillHintEmbedder, texts, 32, 15);
+        });
+        skillHints_->onFailure = [this](const std::string& why) {
+            if (hintFailureShown_) return;  // once: the skill list is still in the prompt
+            hintFailureShown_ = true;
+            console().printWarning(std::string("Skills are listed but not matched to requests: the embedder ") + kSkillHintEmbedder +
+                         " did not answer (" + why + "). Run `gaia init` to install it, or set GAIA_SKILL_SUGGEST=0 "
+                         "to stop trying.");
+        };
     }
     if (skills_ && memory_) {
         skills_->setBodyResolver([this](const Skill& authored) { return learnedSkillBody(authored); });
@@ -85,12 +410,6 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 GaiaAgent::~GaiaAgent() {
     // The resolver reads memory_, which is destroyed before skills_.
     if (skills_) skills_->setBodyResolver({});
-}
-
-void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
-    if (!memory_ || memoryOff() || memoryPrivate()) return;
-    memory_->storeTurn(sessionId, "user", request);
-    memory_->storeTurn(sessionId, "assistant", answer);
 }
 
 const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
@@ -161,11 +480,18 @@ void GaiaAgent::registerTools() {
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
     std::function<std::string()> shellFolder;
+    // A shell command that only reads leaves the turn's undo record complete.
+    const auto onlyReads = [](const json& args) {
+        return isReadOnlyShellCommand(args.value("command", ""), !BashTools::detectShell().empty());
+    };
     ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
     if (options_.fullAccess) {
-        FileIOTools::registerAll(toolRegistry());
+        toolRegistry().registerTool(FileIOTools::fileRead());
+        toolRegistry().registerTool(FileIOTools::fileWrite(recordingChange("write_file")));
+        toolRegistry().registerTool(FileIOTools::fileEdit(recordingChange("edit_file")));
+        toolRegistry().registerTool(FileIOTools::fileSearch());
         GitTools::registerAll(toolRegistry());
-        shellTool = BashTools::bashExecute(options_.shell);
+        shellTool = notingUntracked(BashTools::bashExecute(options_.shell), "shell", "command", onlyReads);
         toolRegistry().registerTool(shellTool);
         toolRegistry().registerTool(BashTools::envInspect());
         toolRegistry().registerTool(BashTools::getShellState(options_.shell));
@@ -176,8 +502,8 @@ void GaiaAgent::registerTools() {
         if (envAllowedPaths()) options_.workspaceRoots = ws->roots();
         auto& reg = toolRegistry();
         reg.registerTool(Workspace::confine(FileIOTools::fileRead(), ws, {"path"}));
-        reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
-        reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
+        reg.registerTool(Workspace::confine(FileIOTools::fileWrite(recordingChange("write_file")), ws, {"path"}));
+        reg.registerTool(Workspace::confine(FileIOTools::fileEdit(recordingChange("edit_file")), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileSearch(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitStatus(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitDiff(), ws, {"path"}));
@@ -212,7 +538,8 @@ void GaiaAgent::registerTools() {
         };
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
         const auto proven = [check = readStaysInside](const json& args) { return check(args.value("command", "")); };
-        ToolInfo sh = Workspace::confineShell(BashTools::bashExecute(options_.shell), ws, "command",
+        ToolInfo sh = Workspace::confineShell(notingUntracked(BashTools::bashExecute(options_.shell), "shell", "command", onlyReads),
+                                              ws, "command",
                                               !BashTools::detectShell().empty(), proven, shellFolder);
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
         ToolCallback runShell = std::move(sh.callback);
@@ -228,7 +555,11 @@ void GaiaAgent::registerTools() {
             }
             return result;
         };
-        sh.needsConfirm = [proven](const json& args) { return !proven(args); };
+        sh.needsConfirm = [this, proven, shell](const json& args) {
+            if (proven(args)) return false;
+            const ShellSession& session = shell ? *shell : BashTools::defaultSession();
+            return !skillGrantCovers(args.value("command", ""), session);
+        };
         shellTool = sh;
         reg.registerTool(std::move(sh));
         reg.registerTool(BashTools::envInspect());
@@ -238,18 +569,139 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(BashTools::systemInfo());
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
+    {
+        auto& reg = toolRegistry();
+        const std::shared_ptr<ShellSession> shell = options_.shell;
+        const auto shellCwd = [shell] { return (shell ? *shell : BashTools::defaultSession()).cwd(); };
+        ToolInfo list = listFilesTool();
+        ToolInfo fileInfo = getFileInfoTool(FileIOTools::fileRead().callback);
+        if (ws) {
+            list = Workspace::confine(std::move(list), ws, {"path"});
+            fileInfo = Workspace::confine(std::move(fileInfo), ws, {"file_path"});
+        }
+        // "Here" is the shell's folder, named so the folder check sees it.
+        ToolCallback listIn = std::move(list.callback);
+        list.callback = [listIn, shellCwd](const json& args) -> json {
+            json named = args.is_object() ? args : json::object();
+            if (!named.contains("path") || !named["path"].is_string() || named["path"].get<std::string>().empty()) {
+                named["path"] = shellCwd();
+            }
+            return listIn(named);
+        };
+        reg.registerTool(std::move(list));
+        reg.registerTool(std::move(fileInfo));
+
+        // Python is code GAIA can't read ahead of the run: the user approves each one, and the
+        // internet and web switches judge the script as they judge a shell command.
+        PythonToolHooks python;
+        python.runShell = BashTools::bashExecute(shell).callback;
+        python.cwd = shellCwd;
+        python.snippetDir = [] {
+            const std::string home = gaiaHome();
+            return home.empty() ? std::string() : (fs::u8path(home) / "cache" / "gaiacpp-python").u8string();
+        };
+        if (ws) python.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
+        python.refusal = [this](const std::string& command) -> std::string {
+            ToolInfo asShell;
+            asShell.name = "bash_execute";
+            const std::optional<json> refused = switchRefusal(asShell, json{{"command", command}});
+            return refused ? refused->value("error", "") : std::string();
+        };
+        reg.registerTool(notingUntracked(runPythonTool(std::move(python)), "run_python", "code"));
+    }
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
-    if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_);
+    if (options_.webTools) {
+        WebTools::registerAll(toolRegistry(), webPages_);
+        toolRegistry().registerTool(WebTools::downloadFile(
+            ws ? std::function<std::string(const std::string&)>([ws](const std::string& p) { return ws->checkPath(p); })
+               : std::function<std::string(const std::string&)>(),
+            recordingChange("download_file"), [this] { return downloadDefaultFolder(); }));
+    }
     if (docs_) {
         docs_->registerTools(toolRegistry(), ws ? std::function<std::string(const std::string&)>(
                                                       [ws](const std::string& p) { return ws->checkPath(p); })
                                                 : std::function<std::string(const std::string&)>());
+        DocumentExtrasHooks extras;
+        if (ws) extras.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
+        extras.ask = [this](const std::string& prompt, int maxTokens) { return askModelOnce(prompt, maxTokens); };
+        extras.sectionWords = [this]() -> std::size_t {
+            const AgentConfig c = this->config();
+            const int window = std::max(c.contextSize, c.loadedContextSize);
+            // Half a word a token leaves room for the instructions, the reply and a dense document.
+            return window > 8192 ? static_cast<std::size_t>(window - 6144) / 2 : 1000;
+        };
+        extras.stopped = [this] { return isCancelled(); };
+        extras.cacheDir = [] {
+            const std::string home = gaiaHome();
+            return home.empty() ? std::string() : (fs::u8path(home) / "cache" / "gaiacpp-documents").u8string();
+        };
+        extras.beforeWrite = recordingChange("dump_document");
+        registerDocumentExtras(toolRegistry(), *docs_, std::move(extras));
     }
     if (skills_ && !skills_->skills().empty()) {
-        skills_->registerTools(toolRegistry());
+        registerSkillTools();
         skillToolsRegistered_ = true;
     }
+    // The hub is on the internet: with web tools off there is nothing to search or install from.
+    if (skills_ && options_.webTools) skills_->registerHubTools(toolRegistry());
     if (memory_) memory_->registerTools(toolRegistry());
+    registerScratchpadTools(toolRegistry(), "", [this] { return isCancelled(); });
+    toolRegistry().registerTool(requestUserInputTool());
+    toolRegistry().registerTool(sleepTool([this] { return isCancelled(); }));
+    {
+        // Offered per turn, only while the chat's model grades its reasoning (gpt-oss).
+        ToolInfo effort = reasoningEffortTool([this] { return reasoningEffortFor(this->config().modelId); },
+                                              [this](const std::string& level) { setTurnReasoningEffort(level); },
+                                              [this] { return this->config().modelId; });
+        effort.enabled = false;
+        toolRegistry().registerTool(std::move(effort));
+    }
+    if (toolSets().count(kAppHelpSet)) {
+        // Answered by the Python agent's own app_help, served on the first question so a chat
+        // that never asks about the app never starts it.
+        ToolInfo help;
+        help.name = kAppHelpSet;
+        help.description =
+            "Look up how the GAIA app itself works: its screens, settings, buttons and shortcuts. Call this before "
+            "answering any question about using GAIA: where a setting is, how to turn something on or off, how to "
+            "switch models, connect an account, find a chat, or what a mode or button means. Never answer those "
+            "from memory.";
+        help.parameters = {ToolParameter{"topic", ToolParamType::STRING, true,
+                                         "What the user wants to do or find, in a few words, e.g. \"turn on dark "
+                                         "mode\" or \"connect Gmail\"."}};
+        help.policy = ToolPolicy::ALLOW;
+        help.callback = [this](const json& args) -> json { return askAppHelp(args); };
+        toolRegistry().registerTool(std::move(help));
+    }
+    {
+        // The live browser carries a real Chromium, so its tools join only when a request needs
+        // them, as the Python agent pulls in its browser bundle.
+        ToolInfo browser;
+        browser.name = "use_live_browser";
+        browser.description =
+            "Start a real browser for the rest of this chat: open pages that need JavaScript, click and type, "
+            "and sign in to sites. Call it only when reading a page with web_fetch is not enough.";
+        browser.policy = ToolPolicy::ALLOW;
+        browser.enabled = false;
+        browser.callback = [this](const json&) -> json {
+            if (const std::string why = startToolSet("browser_use"); !why.empty()) {
+                browserFailed_ = true;  // not offered again this chat
+                toolRegistry().setEnabled("use_live_browser", false);
+                return json{{"status", "error"}, {"error", why + " Tell the user the live browser is unavailable."}};
+            }
+            json arrived = json::array();
+            const std::string prefix = "mcp_" + toolSetServer("browser_use") + "_";
+            for (const auto& [name, info] : toolRegistry().allTools()) {
+                if (name.rfind(prefix, 0) == 0 && info.enabled) arrived.push_back(name);
+            }
+            toolRegistry().setEnabled("use_live_browser", false);
+            return json{{"status", "success"},
+                        {"tools_registered", arrived},
+                        {"note", "The browser tools are in your tool list now: call them directly. Signing in, an "
+                                 "action that can't be undone and acting on a signed-in site ask the user first."}};
+        };
+        toolRegistry().registerTool(std::move(browser));
+    }
     toolRegistry().registerTool(checkCliSetupTool());
     {
         CliSetupHost host = realCliSetupHost();
@@ -301,6 +753,10 @@ void GaiaAgent::registerTools() {
     });
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder](const ToolInfo& tool,
                                                                          const json& args) -> std::optional<json> {
+        // Before the call, not after: a tool that fails may still have pulled text into the turn.
+        if (tool.name != toolSetToolName(kLearningSet, kLessonTool) && tool.name != "sleep") {
+            turnSawOutsideContent_ = true;
+        }
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         // Installing software is a person's call: a switch that answers every prompt does not stand in for one.
         if (options_.unattended && needsPersonToApprove(tool.name)) {
@@ -363,7 +819,10 @@ void GaiaAgent::registerTools() {
                         return Workspace::Outside{ws->outsideRefusal(judged.outsideWord, judged.outsideWhy),
                                                   judged.outsidePath};
                     });
-                    if (why.empty() && !judged.opaque.empty() && options_.unattended) {
+                    // A command a loaded skill's grant covers needs nobody's approval, here as with a
+                    // person present: that is what the grant is for.
+                    if (why.empty() && !judged.opaque.empty() && options_.unattended &&
+                        !skillGrantCovers(args["command"].get<std::string>(), session)) {
                         const std::string command = args["command"].get<std::string>();
                         size_t cut = std::min<size_t>(command.size(), 80);
                         while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
@@ -374,6 +833,14 @@ void GaiaAgent::registerTools() {
                               "can check (ls, cat, grep, cp, mv, mkdir and the like, on paths inside those "
                               "folders). If that can't be done, tell the user the exact command to run "
                               "themselves, or to start gaiacpp with --full-access.";
+                        // A test run a skill would let through: say which, so it can be loaded first.
+                        if (const std::string skill = skillGrantingTestRuns(); !skill.empty()) {
+                            const auto moved = leadingCd(command);
+                            if (pytestRunIsCovered(withoutOutputTrim(moved ? moved->second : command))) {
+                                why += " This is a plain test run: load the '" + skill + "' skill (load_skill) "
+                                       "first, and its grant lets it run with nobody to approve.";
+                            }
+                        }
                     }
                 }
             }
@@ -453,6 +920,9 @@ void GaiaAgent::registerTools() {
                     why = repeatedCommandRefusal(advised, earlier);
                 }
             }
+        } else if (tool.name == "download_file") {
+            const std::string folder = WebTools::downloadFolder(args, [this] { return downloadDefaultFolder(); });
+            if (!folder.empty()) why = openOutside([&] { return ws->judgePath(folder); });
         } else if (args.contains("path") && args["path"].is_string()) {
             why = openOutside([&] { return ws->judgePath(args["path"].get<std::string>()); });
             if (why.empty() && tool.name == "file_write") {
@@ -502,11 +972,24 @@ void GaiaAgent::registerTools() {
         }
         if (ws) m.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
         MediaTools::registerAll(toolRegistry(), std::move(m));
+        if (options_.desktopTools) {
+            for (ToolInfo& tool : desktopTools()) toolRegistry().registerTool(std::move(tool));
+        }
         if (options_.screenshots) {
-            toolRegistry().registerTool(MediaTools::screenshotTool(
+            ToolInfo shot = MediaTools::screenshotTool(
                 ws ? std::function<std::string(const std::string&)>(
                          [ws](const std::string& p) { return ws->checkPath(p); })
-                   : std::function<std::string(const std::string&)>()));
+                   : std::function<std::string(const std::string&)>());
+            // With image reading off, the model must not be pointed at a tool it doesn't have.
+            if (!options_.vision) shot.description = "Capture the whole screen to a PNG file.";
+            toolRegistry().registerTool(std::move(shot));
+        }
+        // Both save a .png where the model says, and can replace one: the turn's record says so.
+        for (const char* name : {"generate_image", "take_screenshot"}) {
+            if (!toolRegistry().hasTool(name)) continue;
+            ToolInfo saving = toolRegistry().allTools().at(name);
+            toolRegistry().removeTool(name);
+            toolRegistry().registerTool(notingUntracked(std::move(saving), name, "output_path"));
         }
     }
 }
@@ -623,6 +1106,16 @@ std::vector<std::string> GaiaAgent::foldersInUse() const {
     return folders;
 }
 
+std::string GaiaAgent::downloadDefaultFolder() const {
+    const std::string downloads = WebTools::defaultDownloadFolder();
+    // Downloads as on the Python agent, unless it is outside the chat's folders and nobody can be asked.
+    if (!workspace_ || askPathAccess_ || downloads.empty() || workspace_->judgePath(downloads).refusal.empty()) {
+        return downloads;
+    }
+    const std::vector<std::string> roots = workspace_->roots();
+    return roots.empty() ? downloads : roots.front();
+}
+
 void GaiaAgent::setRemovedDocuments(std::vector<std::string> paths) {
     std::lock_guard<std::mutex> lock(turnListingMu_);
     removedDocuments_ = std::move(paths);
@@ -713,6 +1206,11 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "yourself. A helper can fail: read each status, then redo a failed part yourself or tell "
                       "the user it is missing.")
                 : std::string()) +
+           (tools().hasTool(kAppHelpSet)
+                ? std::string("\n\n## The GAIA app\nUsing GAIA, the app you run in (settings, sessions, models) "
+                              "→ call app_help first; never answer from memory.")
+                : std::string()) +
+           noSpeechPrompt() +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
@@ -744,6 +1242,10 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     if (options_.internetOff && options_.internetOff->load()) {
         const std::string why = internetRefusal(tool, args, shellEnv, shellDir);
         if (!why.empty()) return refuse(why);
+        if (tool.name == "search_skill_hub" || tool.name == "install_skill") {
+            return refuse("The internet is off for this chat, so GAIA didn't reach the skill hub. Turn the "
+                          "internet on to search for or install skills.");
+        }
     }
     if (options_.webOff) {
         const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir);
@@ -950,6 +1452,496 @@ std::string GaiaAgent::textSizeOf(const fs::path& dir) {
     return "about " + digits + " tokens of text in " + std::to_string(files) + " files";
 }
 
+// What was said is kept so it can be found again once it drops out of the model's view. Not kept:
+// a chat with memory off, a private chat, a run with no chat behind it, and a turn the user stopped or that failed.
+void GaiaAgent::onTurnEnd(const std::string& typed, const json& result) {
+    if (!memory_ || sessionId_.empty() || memoryOff() || memoryPrivate()) return;
+    const std::string status = result.value("status", "");
+    if (status == "cancelled" || status == "error") return;
+    // The Agent UI leads a message with a note naming the chat's folders; that is not the user's words.
+    std::string said = typed;
+    for (const char* opening : {"[This chat is working in the folder ", "[This chat is working in these folders: "}) {
+        if (said.rfind(opening, 0) != 0) continue;
+        const std::size_t end = said.find("]\n\n");
+        if (end != std::string::npos) said = said.substr(end + 3);
+    }
+    try {
+        memory_->storeTurn(sessionId_, "user", said);
+        memory_->storeTurn(sessionId_, "assistant", result.value("result", ""));
+    } catch (const std::exception& e) {
+        throw std::runtime_error(std::string("this turn could not be saved for later recall (") + e.what() +
+                                 "). The answer above is complete.");
+    }
+}
+
+std::string GaiaAgent::skillHostCommand() const {
+    if (!options_.skillToolHost) return "";
+    return options_.skillHostCommand.empty() ? skillToolHostCommand() : options_.skillHostCommand;
+}
+
+// Starts the tool host for a skill that ships tools this agent has not built in. Returns why it
+// could not, or "" when the tools are ready or the skill has none.
+std::string GaiaAgent::startSkillToolHost(const std::string& name) {
+    if (!skills_) return "";
+    const auto found = skills_->skills().find(name);
+    if (found == skills_->skills().end()) return "";
+    const Skill& skill = found->second;
+    if (const std::string why = startToolSets(skill); !why.empty()) return why;
+    const std::vector<std::string> hosted = skills_->hostedTools(skill);
+    if (hosted.empty() || skillHosts_.count(name)) return "";
+    // As on the Python agent: code from a .claude/skills folder is another tool's, and is not run.
+    if (skill.root == "claude-project" || skill.root == "claude-import") {
+        return "the '" + name + "' skill comes from a .claude/skills folder and ships tools of its own, which GAIA "
+               "does not run from there. Install it with `gaia skill add` to use its tools.";
+    }
+    const std::string command = skillHostCommand();
+    if (command.empty()) {
+        return "the '" + name + "' skill's tools (" + json(hosted).dump() + ") are Python, and " +
+               (options_.skillToolHost ? skillToolHostProblem() : std::string("this run has no tool host for them."));
+    }
+    // A name the model's provider would reject fails every later request, not only this tool's calls.
+    for (const auto& tool : hosted) {
+        const std::string registered = skillToolHostToolName(name, tool);
+        if (registered.size() > 64) {
+            return "the '" + name + "' skill's tool " + tool + " would be named " + registered + ", " +
+                   std::to_string(registered.size()) + " characters where a tool name may have 64. Give the skill or "
+                   "the tool a shorter name.";
+        }
+    }
+    const json config = skillToolHostConfig(command, skill.directory(), foldersInUse(),
+                                            memoryOff() || memoryPrivate(), options_.webOff, this->config().modelId);
+    if (!connectMcpServer(skillToolHostServer(name), config)) {
+        return "the '" + name + "' skill's tools could not be started with " + command +
+               " skill tool-host. Run `" + command + " skill tool-host --skill-dir " + skill.directory() +
+               "` in a terminal to see why.";
+    }
+    skillHosts_.insert(name);
+    // One approval may cover a tool for the rest of the chat: the Python agent runs a loaded
+    // skill's tools without asking at all.
+    for (const auto& tool : hosted) {
+        const std::string registered = skillToolHostToolName(name, tool);
+        if (!toolRegistry().hasTool(registered)) continue;
+        ToolInfo info = toolRegistry().allTools().at(registered);
+        toolRegistry().removeTool(registered);
+        info.grantScope = [](const json&) { return std::string("skill"); };
+        info.callback = [inner = std::move(info.callback)](const json& args) { return hostedToolResult(inner(args)); };
+        toolRegistry().registerTool(std::move(info));
+    }
+    dropDisallowedArrivals();
+    return "";
+}
+
+// An installed, loadable skill whose grant covers pytest runs, when none is loaded yet; "" otherwise.
+std::string GaiaAgent::skillGrantingTestRuns() const {
+    if (!skills_ || !tools().hasTool("load_skill") || !tools().isEnabled("load_skill")) return "";
+    std::string candidate;
+    for (const auto& [name, skill] : skills_->skills()) {
+        if (!grantedPrograms(skill.gaia.permissions).count("pytest")) continue;
+        if (skills_->isLoaded(name)) return "";  // already granted: the refusal is about something else
+        if (!skills_->missingTools(skill).empty()) continue;
+        if (candidate.empty() || name == "coding") candidate = name;
+    }
+    return candidate;
+}
+
+// The served tool sets, when a tool host can serve them.
+const std::map<std::string, std::vector<std::string>>& GaiaAgent::toolSets() const {
+    static const std::map<std::string, std::vector<std::string>> none;
+    if (!options_.skillToolSets.empty()) return options_.skillToolSets;
+    if (skillHostCommand().empty() || !options_.skillHostCommand.empty()) return none;
+    return skillToolHostSets();
+}
+
+std::string GaiaAgent::servedToolName(const std::map<std::string, std::vector<std::string>>& sets,
+                                      const std::string& tool, bool webOff, bool compact) {
+    for (const auto& [set, tools] : sets) {
+        // As the Python agent: no online tool with the web off, no mail or image tool on a compact model.
+        if ((webOff && toolSetGoesOnline(set)) || (compact && toolSetWithheldWhenCompact(set))) continue;
+        if (std::find(tools.begin(), tools.end(), tool) != tools.end()) return toolSetToolName(set, tool);
+    }
+    return "";
+}
+
+// Starts the tool sets that serve the tools `skill` requires and this agent lacks. Returns why
+// one could not start, or "".
+// Starts one served tool set and offers its tools. Returns why it could not start, or "".
+json GaiaAgent::askAppHelp(const json& args) {
+    if (const std::string why = startToolSet(kAppHelpSet); !why.empty()) {
+        return json{{"status", "error"}, {"error", why + " Tell the user you can't look up the app's guide right now."}};
+    }
+    // Only this native tool may ask it: the served copy would answer without the caller's app.
+    toolRegistry().setEnabled(toolSetToolName(kAppHelpSet, kAppHelpSet), false);
+    MCPClient* client = mcpClient(toolSetServer(kAppHelpSet));
+    if (!client) return json{{"status", "error"}, {"error", "GAIA's app guide stopped answering."}};
+    json result;
+    try {
+        client->extensionRequest("gaia/surface", {{"surface", surface_}});
+        result = client->callTool(kAppHelpSet, args);
+    } catch (const std::exception& e) {
+        return json{{"status", "error"}, {"error", std::string("GAIA's app guide did not answer: ") + e.what()}};
+    }
+    const auto found = result.find("structuredContent");
+    if (found != result.end() && found->is_object()) return *found;
+    return json{{"status", "error"}, {"error", "GAIA's app guide gave no answer: " + result.dump()}};
+}
+
+std::string GaiaAgent::startToolSet(const std::string& set) {
+    if (toolSetHosts_.count(set)) return "";
+    const auto& sets = toolSets();
+    if (!sets.count(set)) return "GAIA serves no " + set + " tools here.";
+    const std::string command = skillHostCommand();
+    const json config =
+        toolSetHostConfig(command, set, foldersInUse(), memoryOff() || memoryPrivate(), options_.webOff,
+                          this->config().modelId);
+    if (!connectMcpServer(toolSetServer(set), config)) {
+        return "GAIA's " + set + " tools could not be started with " + command + " skill tool-host. Run `" +
+               command + " skill tool-host --tool-set " + set + "` in a terminal to see why.";
+    }
+    toolSetHosts_.insert(set);
+    // A set saves what it makes into a folder of GAIA's own; the agent has to read it back
+    // (to summarise a transcript, to look at an image), as the Python agent reads its own.
+    const std::string made = toolSetOutputFolder(set);
+    if (workspace_ && !made.empty() && !gaiaHome().empty()) {
+        std::error_code failed;
+        const fs::path folder = fs::u8path(gaiaHome()) / fs::u8path(made);
+        fs::create_directories(folder, failed);
+        if (!failed) workspace_->addRoot(folder.u8string());
+    }
+    for (const auto& brought : sets.at(set)) {
+        const std::string registered = toolSetToolName(set, brought);
+        if (!toolRegistry().hasTool(registered)) continue;
+        ToolInfo info = toolRegistry().allTools().at(registered);
+        toolRegistry().removeTool(registered);
+        // A tool this agent has itself is not offered twice (the set's fetch_page beside web_fetch).
+        const auto alias = skillToolAliases().find(brought);
+        if (toolRegistry().hasTool(alias == skillToolAliases().end() ? brought : alias->second)) continue;
+        if (set == "browser_use") {
+            // The live browser asks only where the Python agent does (signing in, an action that
+            // can't be undone, a signed-in site), by asking that agent's own check. No answer stands
+            // for a later call, as on the Python agent: element refs restart with every new browser.
+            const std::string server = toolSetServer(set);
+            info.needsConfirm = [this, server, brought](const json& args) {
+                MCPClient* client = mcpClient(server);
+                if (!client) return true;
+                try {
+                    const json answer =
+                        client->extensionRequest("gaia/needs_confirmation", {{"name", brought}, {"arguments", args}});
+                    return !answer.is_object() || answer.value("confirm", true);
+                } catch (const std::exception& e) {
+                    console().printWarning("GAIA could not check whether " + brought + " needs your approval (" +
+                                           e.what() + "), so it asks.");
+                    return true;
+                }
+            };
+            info.askEveryTime = true;
+        } else {
+            // One approval may cover a tool for the rest of the chat.
+            info.grantScope = [](const json&) { return std::string("tool"); };
+        }
+        info.callback = [inner = std::move(info.callback)](const json& args) { return hostedToolResult(inner(args)); };
+        toolRegistry().registerTool(std::move(info));
+    }
+    dropDisallowedArrivals();
+    return "";
+}
+
+std::string GaiaAgent::startToolSets(const Skill& skill) {
+    const std::vector<std::string> served = skills_->servedTools(skill);
+    if (served.empty()) return "";
+    const auto& sets = toolSets();
+    for (const auto& tool : served) {
+        std::string set;
+        for (const auto& [name, tools] : sets) {
+            if (std::find(tools.begin(), tools.end(), tool) != tools.end()) set = name;
+        }
+        if (set.empty()) continue;
+        if (const std::string why = startToolSet(set); !why.empty()) {
+            return "the '" + skill.name + "' skill needs " + tool + ", and " + why;
+        }
+    }
+    return "";
+}
+
+bool GaiaAgent::skillLearningReady() const {
+    return skills_ && !memoryOff() && !memoryPrivate() && toolSetHosts_.count(kLearningSet) > 0;
+}
+
+// The skills whose instructions the model has, as it was given them.
+json GaiaAgent::skillsInUseForLearning() const {
+    json inUse = json::array();
+    if (!skills_) return inUse;
+    for (const auto& [name, skill] : skills_->skillsInUse()) {
+        inUse.push_back({{"name", name}, {"body", skill.body}, {"version", skill.version.value_or("")}});
+    }
+    return inUse;
+}
+
+// Removes tools that arrived after the run began and that the caller disallowed by name.
+void GaiaAgent::dropDisallowedArrivals() {
+    if (disallowedTools_.empty()) return;
+    std::vector<std::string> drop;
+    for (const auto& [name, info] : toolRegistry().allTools()) {
+        for (const auto& pattern : disallowedTools_) {
+            if (globMatch(pattern, name)) {
+                drop.push_back(name);
+                break;
+            }
+        }
+    }
+    for (const auto& name : drop) toolRegistry().removeTool(name);
+}
+
+// Starts the Python agent's lesson tool and learned-changes store, once. Lessons sit in the
+// flagship's own scope, so one taught to either program applies in both. False when there is
+// no tool host, or memory is off or private: the skills then run as shipped.
+bool GaiaAgent::startSkillLearning() {
+    if (!skills_ || memoryOff() || memoryPrivate()) return false;
+    if (toolSetHosts_.count(kLearningSet)) return true;
+    if (learningFailed_) return false;
+    const auto& sets = toolSets();
+    if (!sets.count(kLearningSet)) return false;
+    const std::string command = skillHostCommand();
+    if (!connectMcpServer(toolSetServer(kLearningSet),
+                          toolSetHostConfig(command, kLearningSet, {}, false, options_.webOff))) {
+        learningFailed_ = true;
+        console().printWarning("GAIA could not start skill learning with " + command + " skill tool-host, so skills "
+                               "run as shipped and a correction to one is not kept. Run `" + command +
+                               " skill tool-host --tool-set skill_learning` in a terminal to see why.");
+        return false;
+    }
+    toolSetHosts_.insert(kLearningSet);
+    const std::string registered = toolSetToolName(kLearningSet, kLessonTool);
+    if (!toolRegistry().hasTool(registered)) return true;
+    ToolInfo info = toolRegistry().allTools().at(registered);
+    toolRegistry().removeTool(registered);
+    // Applies at once, as on the Python agent: the result says what changed and how to undo it.
+    info.policy = ToolPolicy::ALLOW;
+    info.callback = [this, inner = std::move(info.callback)](const json& args) -> json {
+        MCPClient* client = mcpClient(toolSetServer(kLearningSet));
+        if (!client || !skillLearningReady()) {
+            return json{{"status", "error"}, {"message", "Memory is off for this chat, so a lesson cannot be saved."}};
+        }
+        try {
+            // The host is told who has spoken this turn; anything but the user alone is refused there.
+            client->extensionRequest("gaia/learning",
+                                     {{"loaded", skillsInUseForLearning()},
+                                      {"private", memoryOff() || memoryPrivate()},
+                                      {"provenance", turnSawOutsideContent_.load() ? "tool_content" : "user_instruction"}});
+        } catch (const std::exception& e) {
+            return json{{"status", "error"},
+                        {"message", std::string("The lesson was not saved: GAIA's skill learning did not answer (") +
+                                        e.what() + "). Tell the user the correction was not kept."}};
+        }
+        json out = hostedToolResult(inner(args));
+        // Said by GAIA itself too: the user must see the change and its undo, whatever the model relays.
+        if (out.is_object() && out.value("status", "") == "success" && out.contains("message") &&
+            out["message"].is_string()) {
+            console().printInfo(out["message"].get<std::string>());
+        }
+        // The corrected text is what a loaded skill runs with from the next step, as on the Python agent.
+        if (out.is_object() && out.value("status", "") == "success") rebuildSystemPrompt();
+        return out;
+    };
+    toolRegistry().registerTool(std::move(info));
+    dropDisallowedArrivals();
+    return true;
+}
+
+// A skill's built-in tools are offered while that skill is loaded, as the Python agent registers
+// a skill's tools on load.
+void GaiaAgent::offerLoadedSkillTools() {
+    if (!skills_) return;
+    std::set<std::string> inUse;
+    {
+        std::lock_guard<std::mutex> lock(grantsMu_);
+        inUse = skillsInUse_;
+    }
+    std::vector<std::pair<std::string, bool>> changes;
+    for (const auto& [name, info] : toolRegistry().allTools()) {
+        const std::string owner = cardToolSkill(name);
+        if (owner.empty()) continue;
+        // Only the tools the installed copy of the skill declares.
+        bool on = false;
+        const auto skill = skills_->skills().find(owner);
+        if (skill != skills_->skills().end() && (skills_->isLoaded(owner) || inUse.count(owner))) {
+            for (const auto& own : skill->second.toolNames()) on = on || cardToolName(owner, own) == name;
+        }
+        if (info.enabled != on) changes.emplace_back(name, on);
+    }
+    for (const auto& [name, on] : changes) toolRegistry().setEnabled(name, on);
+}
+
+// load_skill, with the loaded skill's program grants taken up when it succeeds.
+void GaiaAgent::registerSkillTools() {
+    skills_->registerTools(toolRegistry());
+    if (!toolRegistry().hasTool("load_skill")) return;
+    ToolInfo load = toolRegistry().allTools().at("load_skill");
+    toolRegistry().removeTool("load_skill");
+    ToolCallback run = std::move(load.callback);
+    load.callback = [this, run](const json& args) -> json {
+        startSkillLearning();  // before the load, so the instructions carry what the user has taught
+        json out = run(args);
+        if (out.value("status", "") == "success") {
+            const std::string loaded = out.value("name", "");
+            if (const std::string why = startSkillToolHost(loaded); !why.empty()) {
+                return json{{"status", "error"},
+                            {"error", "The skill was not loaded: " + why + " Tell the user that; don't improvise its steps."}};
+            }
+            {
+                // load_skill hands the model the instructions without keeping the skill loaded.
+                std::lock_guard<std::mutex> lock(grantsMu_);
+                skillsInUse_.insert(loaded);
+            }
+            grantFromSkill(loaded, false);
+            offerLoadedSkillTools();
+            // The model is told which tools arrived with the skill, as the Python agent's load_skill tells it.
+            json arrived = json::array();
+            const std::string hostPrefix = "mcp_" + skillToolHostServer(loaded) + "_";
+            for (const auto& [name, info] : toolRegistry().allTools()) {
+                if (!info.enabled) continue;
+                if (cardToolSkill(name) == loaded || name.rfind(hostPrefix, 0) == 0) arrived.push_back(name);
+            }
+            if (const auto skill = skills_->skills().find(loaded); skill != skills_->skills().end()) {
+                for (const auto& tool : skill->second.gaia.toolsRequired) {
+                    const std::string served =
+                        servedToolName(toolSets(), tool, options_.webOff, config().compactFeatures());
+                    if (!served.empty() && toolRegistry().hasTool(served)) arrived.push_back(served);
+                }
+            }
+            if (!arrived.empty()) {
+                out["tools_registered"] = arrived;
+                out["note"] = "This skill's tools are in your tool list now: call them directly.";
+            }
+        }
+        return out;
+    };
+    toolRegistry().registerTool(std::move(load));
+}
+
+// A loaded skill names the programs it runs. Only a skill GAIA shipped or the user installed
+// counts: one found in a project's or the user's .claude/skills folder grants nothing.
+void GaiaAgent::grantFromSkill(const std::string& name, bool byCommand) {
+    if (!skills_) return;
+    const auto found = skills_->skills().find(name);
+    if (found == skills_->skills().end()) return;
+    if (found->second.root == "claude-project" || found->second.root == "claude-import") return;
+    if (grantedPrograms(found->second.gaia.permissions).empty()) return;
+    std::lock_guard<std::mutex> lock(grantsMu_);
+    grantingSkills_[name] = byCommand;
+}
+
+// Only pytest, only as one plain run, only in a POSIX shell, and only where nothing the session
+// changed decides what it runs.
+bool GaiaAgent::skillGrantCovers(const std::string& typed, const ShellSession& session) const {
+#ifdef _WIN32
+    // Not yet on Windows: its PATH, drive paths and quoting aren't judged here, so every run asks.
+    (void)typed;
+    (void)session;
+    return false;
+#else
+    // cmd.exe reads quotes and finds programs differently from what the check assumes.
+    if (BashTools::detectShell().empty()) return false;
+    // `cd <folder> && <command>` is how a model usually writes it: judged as the command, run in
+    // that folder, when the folder is a real one the chat may use.
+    std::string command = typed;
+    std::string cwd = session.cwd();
+    if (const auto moved = leadingCd(typed)) {
+        // With CDPATH set, the shell looks for a relative folder there first: not the one judged here.
+        if (!getEnvVar("CDPATH").empty()) return false;
+        std::error_code ec;
+        fs::path folder = fs::u8path(moved->first);
+        if (folder.is_relative()) folder = fs::u8path(cwd) / folder;
+        folder = fs::weakly_canonical(folder, ec);
+        if (ec || !fs::is_directory(folder, ec)) return false;
+        if (workspace_ && !workspace_->judgePath(folder.u8string()).refusal.empty()) return false;
+        command = moved->second;
+        cwd = folder.u8string();
+    }
+    // After a question nobody answered, nothing runs on the model's guess without being asked.
+    if (hasUnansweredQuestion() || !skills_) return false;
+    std::set<std::string> granted;
+    {
+        std::lock_guard<std::mutex> lock(grantsMu_);
+        for (const auto& [name, byCommand] : grantingSkills_) {
+            const auto found = skills_->skills().find(name);
+            if (found == skills_->skills().end()) continue;  // removed since
+            if (byCommand && !skills_->isLoaded(name)) continue;          // unloaded since
+            const std::set<std::string> programs = grantedPrograms(found->second.gaia.permissions);
+            granted.insert(programs.begin(), programs.end());
+        }
+    }
+    if (granted.empty()) return false;
+    // pytest is judged here; every other granted program by GAIA's own command rules, asked below.
+    const bool pytest = granted.count("pytest") > 0 && pytestRunIsCovered(withoutOutputTrim(command));
+    const std::optional<std::vector<std::string>> words = pytest ? std::nullopt : grantableWords(command);
+    if (!pytest && !words) return false;
+    // A run the user declined this turn is not run for them under another heading.
+    if (tools().declinedRefusal("bash_execute", json{{"command", typed}})) return false;
+    // Any variable the session set could choose the program or what Python loads at startup.
+    static const std::set<std::string> harmless = {"PWD", "OLDPWD", "SHLVL", "_", "COLUMNS", "LINES"};
+    for (const auto& [name, value] : session.environment()) {
+        if (!harmless.count(name)) return false;
+    }
+    // "." or an empty entry on PATH would run a `pytest` file from the folder itself.
+    const std::string path = ":" + getEnvVar("PATH") + ":";
+    if (path.find("::") != std::string::npos || path.find(":.:") != std::string::npos) return false;
+    // So would any entry that is not a full path (./bin, .venv/bin): the program a grant names must
+    // be the installed one.
+    {
+        std::istringstream entries(getEnvVar("PATH"));
+        for (std::string entry; std::getline(entries, entry, ':');) {
+            if (!entry.empty() && entry[0] != '/') return false;
+        }
+    }
+    return pytest || grantRulesAllow(command, *words, granted, cwd);
+#endif
+}
+
+// Asks `gaia skill grant-check` whether the Python agent, with the same skills loaded and the same
+// folders, would run this command unasked. No such command, or any answer but a plain yes, means
+// the user is asked. Never remembered: a script the line starts can change between two runs.
+bool GaiaAgent::grantRulesAllow(const std::string& command, const std::vector<std::string>& words,
+                                const std::set<std::string>& granted, const std::string& cwd) const {
+    // Only a program some skill granted is worth a call.
+    if (!granted.count(words[0])) return false;
+    const std::string host = skillHostCommand();
+    if (host.empty() || cwd.empty()) return false;
+#ifdef _WIN32
+    static constexpr bool windows = true;
+#else
+    static constexpr bool windows = false;
+#endif
+    const auto quoted = [](const std::string& text) { return StdioTransport::quoteArgument(text, windows); };
+    std::string names;
+    for (const auto& name : granted) {
+        // A name that is not a plain program name is not passed on a command line.
+        if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._+-") != std::string::npos) continue;
+        names += (names.empty() ? "" : ",") + name;
+    }
+    std::string line = quoted(host) + " skill grant-check --granted " + quoted(names) + " --cwd " + quoted(cwd);
+    for (const auto& dir : foldersInUse()) line += " --allow-dir " + quoted(dir);
+    line += " --line " + quoted(command);
+    try {
+        const ProcessResult ran = ProcessRunner::run(line, 20000);
+        return ran.exitCode == 0 && grantCheckAllows(ran.stdout_output);
+    } catch (const std::exception&) {
+        return false;  // the rules could not be asked, so the user is
+    }
+}
+
+void GaiaAgent::forgetConversation() {
+    {
+        // A cleared conversation starts with no skill loaded, so with nothing granted.
+        std::lock_guard<std::mutex> lock(grantsMu_);
+        grantingSkills_.clear();
+        skillsInUse_.clear();
+    }
+    if (!memory_ || sessionId_.empty()) return;
+    memory_->deleteSession(sessionId_);
+    // A cleared conversation is a new one: its turns must not be refused as the deleted one's.
+    sessionId_ = "local-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+}
+
 std::optional<std::pair<std::string, std::string>> GaiaAgent::splitResearchCommand(const std::string& text) {
     auto trim = [](std::string s) {
         const size_t first = s.find_first_not_of(" \t\r\n");
@@ -1069,6 +2061,8 @@ void GaiaAgent::onTurnEnd() {
 }
 
 void GaiaAgent::onTurnStart() {
+    unansweredQuestion_ = false;  // a new message from the user is their answer
+    turnSawOutsideContent_ = pendingOutsideContent_.exchange(false);
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
@@ -1076,7 +2070,7 @@ void GaiaAgent::onTurnStart() {
         skills_->refresh();
         const bool hasSkills = !skills_->skills().empty();
         if (hasSkills && !skillToolsRegistered_) {
-            skills_->registerTools(toolRegistry());
+            registerSkillTools();
             skillToolsRegistered_ = true;
         }
         for (const char* name : {"list_skills", "load_skill"}) {
@@ -1084,6 +2078,8 @@ void GaiaAgent::onTurnStart() {
                 toolRegistry().setEnabled(name, hasSkills);
             }
         }
+        offerLoadedSkillTools();
+        if (!skillsInUseForLearning().empty()) startSkillLearning();
         rebuildSystemPrompt();
     }
     // The model can change between turns, so its tier is applied per turn.
@@ -1100,6 +2096,45 @@ void GaiaAgent::onTurnStart() {
         if (name == "remember" || name == "update_memory" || name == "forget") on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) toolRegistry().setEnabled(name, on);
+    }
+    // Served tool sets follow the model too, and are told a new turn began: the mail tools count
+    // what one turn reads.
+    for (const auto& set : toolSetHosts_) {
+        // app_help is asked through the native tool of the same name, never directly.
+        const bool on = set != kAppHelpSet && !(compact && toolSetWithheldWhenCompact(set));
+        const std::string prefix = "mcp_" + toolSetServer(set) + "_";
+        std::vector<std::string> changed;
+        for (const auto& [name, info] : toolRegistry().allTools()) {
+            if (name.rfind(prefix, 0) == 0 && info.enabled != on) changed.push_back(name);
+        }
+        for (const auto& name : changed) toolRegistry().setEnabled(name, on);
+        MCPClient* client = mcpClient(toolSetServer(set));
+        if (!client) continue;
+        try {
+            client->extensionRequest("gaia/turn");
+        } catch (const std::exception& e) {
+            console().printWarning("GAIA's " + set + " tools did not take the start of this turn (" + e.what() +
+                                   "), so a per-turn limit of theirs may carry over from the last one.");
+        }
+    }
+    if (const bool graded = knownReasoningEffort(config().modelId).has_value();
+        toolRegistry().hasTool("set_reasoning_effort") && toolRegistry().isEnabled("set_reasoning_effort") != graded) {
+        toolRegistry().setEnabled("set_reasoning_effort", graded);
+    }
+    if (toolRegistry().hasTool("use_live_browser")) {
+        const bool offline = options_.webOff || (options_.internetOff && options_.internetOff->load());
+        bool disallowed = false;
+        for (const auto& pattern : disallowedTools_) {
+            disallowed = disallowed || globMatch(pattern, toolSetToolName("browser_use", "browser_open"));
+        }
+        const bool on = !offline && !disallowed && !browserFailed_ && !toolSetHosts_.count("browser_use") &&
+                        toolSets().count("browser_use") > 0;
+        if (toolRegistry().isEnabled("use_live_browser") != on) toolRegistry().setEnabled("use_live_browser", on);
+    }
+    // The lesson tool is offered while a skill is in use and memory may be written.
+    if (const std::string lesson = toolSetToolName(kLearningSet, kLessonTool); toolRegistry().hasTool(lesson)) {
+        const bool on = skillLearningReady() && !skillsInUseForLearning().empty();
+        if (toolRegistry().isEnabled(lesson) != on) toolRegistry().setEnabled(lesson, on);
     }
     // A compact model gets helpers only when asked for by number: its evals have not earned them.
     if (toolRegistry().hasTool("delegate_task")) {
@@ -1291,7 +2326,7 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         "meaning or keywords. Honors .gitignore and skips dependency and build folders.";
     index.parameters = {{"path", ToolParamType::STRING, false, "Project folder."}};
     index.policy = ToolPolicy::ALLOW;
-    index.callback = [this, ws](const json& a) -> json {
+    const auto indexFolder = [this, ws](const json& a) -> json {
         std::error_code ec;
         const std::string root = a.value("path", fs::current_path(ec).u8string());
         if (ws) {
@@ -1307,20 +2342,45 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         if (!failed.empty()) out["failed"] = failed;
         return out;
     };
+    index.callback = indexFolder;
     toolRegistry().registerTool(std::move(index));
 
     ToolInfo search;
     search.name = "search_code";
     search.description =
         "Find code that matches a description or identifiers (e.g. 'where are retries "
-        "configured'). Returns file paths and snippets. Index the codebase first.";
+        "configured'). Returns file paths and snippets. With no index yet, the first search indexes "
+        "the working folder when it is a project; call index_codebase for any other folder.";
     search.parameters = {{"query", ToolParamType::STRING, true, "What to find."},
                          {"top_k", ToolParamType::INTEGER, false, "Snippets (default 8, max 25)."},
                          {"file", ToolParamType::STRING, false, "Only files whose path contains this."}};
     search.policy = ToolPolicy::ALLOW;
-    search.callback = [this](const json& a) -> json {
+    // The folder a first search found nothing to index in, so later searches don't walk it again.
+    const auto emptyAt = std::make_shared<std::string>();
+    search.callback = [this, indexFolder, emptyAt](const json& a) -> json {
+        json built;
         if (code_->files().empty()) {
-            return {{"status", "error"}, {"error", "The codebase isn't indexed yet. Call index_codebase first."}};
+            // The first search builds the index, as the Python agent's does, but only for a folder
+            // that is a project: a home folder would take minutes and index everything in it.
+            std::error_code ec;
+            const fs::path here = fs::current_path(ec);
+            static const char* const kProjectMarks[] = {".git",       "pyproject.toml", "setup.py",  "package.json",
+                                                        "Cargo.toml", "go.mod",         "pom.xml",   "build.gradle",
+                                                        "CMakeLists.txt", "Makefile",   "Gemfile",   "composer.json"};
+            bool project = false;
+            for (const char* mark : kProjectMarks) project = project || fs::exists(here / mark, ec);
+            if (ec || !project || here.u8string() == *emptyAt) {
+                return {{"status", "error"},
+                        {"error", "The codebase isn't indexed yet, and the working folder doesn't look like a project "
+                                  "to index on its own. Call index_codebase with the project's folder."}};
+            }
+            built = indexFolder(json::object());
+            if (built.value("status", "") != "success") {
+                *emptyAt = here.u8string();
+                built["error"] = "Could not index the working folder to search it: " + built.value("error", "unknown error") +
+                                 ". Call index_codebase with the project's folder.";
+                return built;
+            }
         }
         const size_t k = static_cast<size_t>(std::clamp<long long>(a.value("top_k", 8LL), 1, 25));
         json results = json::array();
@@ -1331,7 +2391,9 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Code search failed: ") + e.what()}};
         }
-        return {{"status", "success"}, {"results", results}};
+        json out = {{"status", "success"}, {"results", results}};
+        if (built.is_object()) out["indexed"] = {{"files", built["files"]}, {"chunks", built["chunks"]}};
+        return out;
     };
     toolRegistry().registerTool(std::move(search));
 
@@ -1374,6 +2436,26 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         };
     };
     toolRegistry().registerTool(std::move(clear));
+}
+
+// One question to the chat's model outside the conversation, for a tool that needs the model's help.
+std::string GaiaAgent::askModelOnce(const std::string& prompt, int maxTokens) {
+    const AgentConfig c = this->config();
+    LemonadeClient client;
+    client.setBaseUrl(c.baseUrl);
+    client.setApiKey(c.apiKey);
+    Message m;
+    m.role = MessageRole::USER;
+    m.content = prompt;
+    json body = {{"model", c.modelId}, {"max_tokens", maxTokens}, {"temperature", 0.2}, {"messages", json::array({m.toJson()})}};
+    // A summary needs no long deliberation, and thinking would spend the reply limit.
+    if (knownThinking(c.modelId)) body["chat_template_kwargs"] = {{"enable_thinking", false}};
+    const json resp = json::parse(client.chatCompletions(body));
+    const std::string text = stripReasoning(resp.at("choices").at(0).at("message").value("content", ""));
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+        throw std::runtime_error("the model " + c.modelId + " returned no text");
+    }
+    return text;
 }
 
 void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {

@@ -28,6 +28,21 @@ namespace gaia {
 
 namespace {
 
+// GAIA's own tool hosts may run a tool for hours; a user's server keeps fromConfig's 600 s cap.
+MCPClient mcpClientFromConfig(const std::string& name, const json& config, bool debug) {
+    int timeout = 30;
+    json clientConfig = config;
+    if (clientConfig.is_object() && clientConfig.contains(kHostTimeoutKey)) {
+        if (!clientConfig[kHostTimeoutKey].is_number_integer()) {
+            throw std::invalid_argument("MCP server '" + name + "': " + kHostTimeoutKey +
+                                        " must be a whole number of seconds");
+        }
+        timeout = std::max(1, std::min(clientConfig[kHostTimeoutKey].get<int>(), 4 * 3600));
+        clientConfig.erase(kHostTimeoutKey);
+    }
+    return MCPClient::fromConfig(name, clientConfig, timeout, debug);
+}
+
 // A missing key fails the first request that needs it, so tools that use no model still run.
 std::string keyIfSet(const AgentConfig& config) {
     try {
@@ -313,6 +328,33 @@ Agent::Agent(const AgentConfig& config)
 AgentConfig Agent::config() const {
     std::lock_guard<std::mutex> lock(configMutex_);
     return config_;
+}
+
+void Agent::setTurnReasoningEffort(const std::string& level) {
+    if (!isReasoningEffort(level)) {
+        throw std::invalid_argument("reasoning effort must be low, medium or high; got '" + level + "'");
+    }
+    std::lock_guard<std::mutex> lock(effortMutex_);
+    turnReasoningEffort_ = level;
+}
+
+std::optional<std::string> Agent::reasoningEffortFor(const std::string& modelId) const {
+    const std::optional<std::string> byDefault = knownReasoningEffort(modelId);
+    if (!byDefault) return std::nullopt;
+    {
+        std::lock_guard<std::mutex> lock(effortMutex_);
+        if (!turnReasoningEffort_.empty()) return turnReasoningEffort_;
+    }
+    std::string fromEnv = getEnvVar("GAIA_REASONING_EFFORT");
+    std::transform(fromEnv.begin(), fromEnv.end(), fromEnv.begin(), [](unsigned char c) { return std::tolower(c); });
+    const auto first = fromEnv.find_first_not_of(" \t");
+    fromEnv = first == std::string::npos ? "" : fromEnv.substr(first, fromEnv.find_last_not_of(" \t") - first + 1);
+    if (fromEnv.empty()) return byDefault;
+    if (!isReasoningEffort(fromEnv)) {
+        throw std::runtime_error("GAIA_REASONING_EFFORT is '" + fromEnv + "', which is not low, medium or high. "
+                                 "Set it to one of those, or unset it to use the model's default.");
+    }
+    return fromEnv;
 }
 
 void Agent::setConfig(const AgentConfig& newConfig) {
@@ -679,9 +721,19 @@ struct UnreadableLlmReply : std::runtime_error {
 
 /// The whole reply limit went by with no answer. Sent again, the request would end the same way.
 struct ReplyLimitReached : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    ReplyLimitReached(const std::string& what, bool thinking) : std::runtime_error(what), allThinking(thinking) {}
+    bool allThinking;  // the limit went on reasoning, not on a context window that was already full
 };
 
+// After a reply that was nothing but thinking: thinking isn't carried over, so "continue" would
+// start it again. The same words as the Python agent's.
+constexpr const char* kAllThinkingNudge =
+    "Your last reply was cut off at the output-token limit with nothing in it: the whole limit went on "
+    "thinking, so there is no answer and no tool call. Thinking it through the same way will end the "
+    "same way. Do not work the whole problem out in your head. In a few lines pick the next small step "
+    "and make one tool call now: run an experiment, or write a rough first version to a file and "
+    "improve it from there.";
+constexpr int kMaxThinkingNudges = 2;
 /// The model server lists no model by this name, so no load or download can start.
 struct ModelNotListed : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -884,6 +936,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     if (const auto thinking = knownThinking(cfg.modelId)) {
         requestBody["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
     }
+    if (const auto effort = reasoningEffortFor(cfg.modelId)) {
+        requestBody["chat_template_kwargs"]["reasoning_effort"] = *effort;
+    }
 
     json msgArray = json::array();
 
@@ -930,7 +985,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         size_t reasonedWords = 0;
         bool inWord = false;
         auto nextReport = std::chrono::steady_clock::now();  // the first piece says reasoning began
+        std::string reasoning;  // kept for the rest of the turn; see Message::reasoning
         lemonade_.setReasoningCallback([&](const std::string& piece) {
+            reasoning += piece;
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             console_->printReasoningDelta(piece);
             for (const unsigned char ch : piece) {
@@ -1001,13 +1058,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             if (cfg.debug) {
                 std::cerr << "[LLM] streamed tool_calls=" << streamedToolCalls.size() << std::endl;
             }
-            return {accumulated, summary.usage, std::move(streamedToolCalls), summary.finishReason};
+            return {accumulated, summary.usage, std::move(streamedToolCalls), summary.finishReason, reasoning, summary.reasoned};
         }
 
         if (!accumulated.empty()) {
             console_->printStreamEnd();
             const StreamSummary summary = summarizeStream(rawResponse);
-            return {accumulated, summary.usage, {}, summary.finishReason};
+            return {accumulated, summary.usage, {}, summary.finishReason, reasoning, summary.reasoned};
         }
 
         // Fallback: server returned a non-streaming response despite "stream":true.
@@ -1044,9 +1101,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         if (summary.finishReason == "length") {
             throw ReplyLimitReached(
                 "The model reached its reply limit of " + std::to_string(cfg.replyTokenLimit()) +
-                " tokens before giving an answer" +
-                (summary.reasoned ? " (its reasoning used the whole limit)" : "") + ". " + raiseLimit(cfg) +
-                " or ask for a shorter answer.");
+                    " tokens before giving an answer" +
+                    (summary.reasoned ? " (its reasoning used the whole limit)" : "") + ". " + raiseLimit(cfg) +
+                    " or ask for a shorter answer.",
+                summary.reasoned);
         }
         if (summary.reasoned && !cfg.useNativeToolCalls()) {
             throw UnreadableLlmReply("Empty reply: " + reasoningOnlyHint(cfg));
@@ -1077,6 +1135,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         }
         if (choice.contains("message") && choice["message"].is_object()) {
             const auto& message = choice["message"];
+            const std::string reasoning = message.contains("reasoning_content") && message["reasoning_content"].is_string()
+                                              ? message["reasoning_content"].get<std::string>()
+                                              : std::string();
             // tool_calls first: a native call carries content: null, which the
             // content-only check below would reject as an unexpected format.
             // Gated on nativeTools — a server that volunteers tool_calls we did
@@ -1090,7 +1151,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                     text = message["content"].get<std::string>();
                 }
                 return {text, extractUsage(responseJson),
-                        parseToolCallsArray(message["tool_calls"]), finish};
+                        parseToolCallsArray(message["tool_calls"]), finish, reasoning, !reasoning.empty()};
             }
             bool reasoned = false;
             for (const char* key : {"reasoning_content", "reasoning"}) {
@@ -1102,13 +1163,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             }
             if (message.contains("content") && message["content"].is_string()) {
                 return {message["content"].get<std::string>(), extractUsage(responseJson), {},
-                        finish, reasoned};
+                        finish, reasoning, reasoned};
             }
             // No text and no calls (a cut-off reasoning block, or a reply that
             // announces tool calls and carries none): an empty reply, which the
             // loop asks about once before stopping.
             if (!message.contains("content") || message["content"].is_null()) {
-                return {std::string(), extractUsage(responseJson), {}, finish, reasoned};
+                return {std::string(), extractUsage(responseJson), {}, finish, reasoning, reasoned};
             }
         }
     }
@@ -1185,9 +1246,27 @@ size_t historyBytes(const std::vector<Message>& messages) {
     size_t bytes = 0;
     for (const auto& m : messages) {
         bytes += m.content.size() + 16;
+        if (m.reasoning) bytes += m.reasoning->size();
         for (const auto& call : m.toolCalls) bytes += call.name.size() + call.arguments.size();
     }
     return bytes;
+}
+
+// Reasoning kept on this turn's messages is the first thing to go when the window fills: drop it
+// from every message but the newest that has any. Returns whether anything was dropped.
+bool shedOlderReasoning(std::vector<Message>& messages) {
+    bool newestKept = false, shed = false;
+    for (size_t i = messages.size(); i > 0; --i) {
+        Message& m = messages[i - 1];
+        if (!m.reasoning) continue;
+        if (!newestKept) {
+            newestKept = true;
+            continue;
+        }
+        m.reasoning.reset();
+        shed = true;
+    }
+    return shed;
 }
 
 // Removes the first `count` messages; returns how many turns began among them.
@@ -1221,6 +1300,85 @@ int dropOldestTurns(std::vector<Message>& messages, size_t keepBytes) {
 long historyRoom(int window, int maxTokens) {
     const int reply = std::min(maxTokens > 0 ? maxTokens : window / 4, window / 4);
     return static_cast<long>(window - reply) * 9 / 10;
+}
+
+// The question a turn opened with, for the context meter's "next to go" list.
+std::string turnPreview(const Message& m) {
+    std::string text;
+    bool gap = false;
+    for (const char c : m.content) {
+        if (c == ' ' || c == '\n' || c == '\t' || c == '\r') {
+            gap = !text.empty();
+            continue;
+        }
+        if (gap) text += ' ';
+        gap = false;
+        text += c;
+    }
+    if (text.empty()) return "(a turn with no question text)";
+    constexpr size_t kLimit = 60;
+    if (text.size() <= kLimit) return text;
+    size_t cut = kLimit - 1;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
+    return text.substr(0, cut) + "\xE2\x80\xA6";
+}
+
+// What the next model call holds, by kind, in the shape the Python agent's `context_usage` has.
+// Sizes are the model server's own count of the last call, shared out by text size; with no count
+// they are a third of the bytes, which is more than any tokenizer makes of it.
+json contextMeasure(const std::vector<Message>& messages, size_t systemBytes, size_t schemaBytes, int window,
+                    int maxTokens, long countedTokens, size_t countedBytes, int turnsHidden) {
+    const double perByte = countedTokens > 0 && countedBytes > 0
+                               ? static_cast<double>(countedTokens) / static_cast<double>(countedBytes)
+                               : 1.0 / 3;  // the estimate history is dropped on
+    const auto tokensOf = [perByte](size_t bytes) { return static_cast<long>(static_cast<double>(bytes) * perByte + 0.5); };
+    size_t toolBytes = 0, talkBytes = 0;
+    std::vector<std::pair<size_t, size_t>> turns;  // first message, bytes
+    for (size_t i = 0; i < messages.size(); ++i) {
+        const Message& m = messages[i];
+        const size_t bytes = historyBytes(std::vector<Message>{m});
+        const bool tool = m.role == MessageRole::TOOL || !m.toolCalls.empty() || m.content.rfind("[Result from ", 0) == 0;
+        (tool ? toolBytes : talkBytes) += bytes;
+        if (startsTurn(m) || turns.empty()) turns.emplace_back(i, 0);
+        turns.back().second += bytes;
+    }
+    const long room = std::max(0L, historyRoom(window, maxTokens));
+    const long system = tokensOf(systemBytes), definitions = tokensOf(schemaBytes);
+    const long tools = definitions + tokensOf(toolBytes);
+    // The conversation takes what rounding the other parts left over, so the parts add up to the whole.
+    const long whole = tokensOf(systemBytes + schemaBytes + toolBytes + talkBytes);
+    const long history = std::max(tokensOf(talkBytes), whole - system - tools);
+    const long historyUsed = tokensOf(toolBytes + talkBytes);
+    // The prompt and the tool definitions come out of the same room the conversation uses.
+    const long budget = std::max(0L, room - system - definitions);
+    json atRisk = json::array();
+    long atRiskTokens = 0;
+    if (budget > 0 && historyUsed >= budget * 3 / 4) {
+        // Past the room, the oldest turns go until the whole request is at three quarters of it.
+        const long kept = std::max(0L, room * 3 / 4 - system - definitions);
+        long remaining = historyUsed;
+        for (size_t t = 0; t + 1 < turns.size() && remaining > kept; ++t) {
+            const long cost = tokensOf(turns[t].second);
+            remaining -= cost;
+            atRiskTokens += cost;
+            atRisk.push_back(turnPreview(messages[turns[t].first]));
+        }
+    }
+    return {{"window", window},
+            {"reply_reserve", std::min(maxTokens > 0 ? maxTokens : window / 4, window / 4)},
+            {"system", system},
+            {"tools", tools},
+            {"tool_definitions", definitions},
+            {"documents", 0},
+            {"history", history},
+            {"query", 0},
+            {"used", system + tools + history},
+            {"history_budget", budget},
+            {"history_used", historyUsed},
+            {"turns_in_view", turns.size()},
+            {"turns_hidden", turnsHidden},
+            {"at_risk", std::move(atRisk)},
+            {"at_risk_tokens", atRiskTokens}};
 }
 
 // Shorten the model's own long replies, oldest first, keeping the newest message whole.
@@ -1588,7 +1746,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         debugMode = config_.debug;
     }
     try {
-        auto client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, 30, debugMode));
+        auto client = std::make_unique<MCPClient>(mcpClientFromConfig(name, config, debugMode));
         if (!client->connect()) {
             console_->printError("Failed to connect to MCP server '" + name + "': " + client->lastError());
             return false;
@@ -1601,6 +1759,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         auto mcpTools = client->listTools();
         for (const auto& mcpTool : mcpTools) {
             ToolInfo toolInfo = mcpTool.toToolInfo(name);
+            const bool mayChange = toolInfo.policy != ToolPolicy::ALLOW;  // the server's own verdict
 
             // toToolInfo() already stamped CONFIRM unless the server proved the
             // tool read-only. That verdict is a floor: a stricter registry
@@ -1610,7 +1769,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
             // Capture server name and tool name; use callMcpTool for auto-reconnect
             std::string serverName = name;
             std::string originalToolName = mcpTool.name;
-            toolInfo.callback = [this, serverName, originalToolName](const json& args) -> json {
+            toolInfo.callback = [this, serverName, originalToolName, mayChange](const json& args) -> json {
+                if (mayChange) onMcpToolMayChange(serverName, originalToolName);
                 return callMcpTool(serverName, originalToolName, args);
             };
 
@@ -1640,6 +1800,11 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         console_->printError("Error connecting to MCP server '" + name + "': " + e.what());
         return false;
     }
+}
+
+MCPClient* Agent::mcpClient(const std::string& name) {
+    const auto found = mcpClients_.find(name);
+    return found == mcpClients_.end() ? nullptr : found->second.get();
 }
 
 bool Agent::connectMcpServerById(const std::string& id) {
@@ -1702,8 +1867,7 @@ bool Agent::reconnectMcpServer(const std::string& name) {
     mcpClients_.erase(name);
 
     try {
-        auto client = std::make_unique<MCPClient>(
-            MCPClient::fromConfig(name, cfgIt->second, 30, debugMode));
+        auto client = std::make_unique<MCPClient>(mcpClientFromConfig(name, cfgIt->second, debugMode));
         if (!client->connect()) {
             console_->printError("MCP reconnect failed for '" + name + "': " + client->lastError());
             return false;
@@ -2160,6 +2324,8 @@ void Agent::setHistory(std::vector<Message> history) {
     }
     repairToolCallPairing(history);
     conversationHistory_ = std::move(history);
+    // The host owns the conversation now: turns it left out are its own to count.
+    historyTurnsDropped_ = 0;
 }
 
 bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
@@ -2365,7 +2531,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     const std::string userInput = summarizeUserInput(turnMessages);
     turnRequest_ = textForChecks(userInput);
+    {
+        std::lock_guard<std::mutex> lock(effortMutex_);
+        turnReasoningEffort_.clear();  // a level the model chose lasts one turn
+    }
     onTurnStart();
+    // A typed command (/skill-name) becomes what the model should act on.
+    // Only the newest message is what was typed; one with images attached goes as it is.
+    if (messages.size() > turnStart) {
+        Message& typed = messages.back();
+        if (typed.role == MessageRole::USER && !typed.parts.has_value()) {
+            if (auto sent = rewriteUserInput(typed.content)) typed.content = *sent;
+        }
+    }
     frameTurnContext(messages, turnStart, turnContext());
 
     console_->printProcessingStart(userInput, stepsLimit, cfg.modelId);
@@ -2431,6 +2609,22 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     AgentConfig shortCfg = cfg;
     shortCfg.maxTokens = std::min(cfg.maxTokens, 1024);
     bool shortNext = false;
+    // After a reply that was all thinking, the next ask gets a quarter of the limit: room for a
+    // few lines and one tool call, and a second runaway costs minutes instead of a quarter hour.
+    AgentConfig nudgedCfg = cfg;
+    nudgedCfg.maxTokens = std::min(cfg.maxTokens, std::max(4096, cfg.replyTokenLimit() / 4));
+    // A cloud model that thought through its whole reply is asked again at its
+    // lowest effort, and keeps it after a second such reply, as the Python agent does.
+    AgentConfig lowEffortCfg = cfg;
+    if (const auto effort = cloudLowestReasoningEffort(cfg.modelId)) {
+        nudgedCfg.reasoningEffort = *effort;
+        lowEffortCfg.reasoningEffort = *effort;
+    }
+    bool nudgedNext = false;
+    // A hosted provider may refuse a message field it doesn't know; local models take their reasoning back.
+    const bool keepReasoning = cfg.modelId.rfind("fireworks.", 0) != 0 && cfg.modelId.rfind("amd.", 0) != 0;
+    int thinkingNudges = 0;
+    std::string firstLimitError;  // names the limit the user set, not a nudged ask's smaller one
     int lastLimit = cfg.replyTokenLimit();
     std::string llmError;       // the model call failure that ended the loop
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
@@ -2553,7 +2747,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 errorMsg.content +=
                     R"(Respond with {"thought": "...", "goal": "...", "tool": "...", "tool_args": {...}})";
             }
-            messages.push_back(errorMsg);
+            // Under native tool calls the note rides on the failed call's own result: a user message
+            // would read as a new request, and chat templates then drop the reasoning of every step
+            // before it, so the server re-reads the whole conversation after each failed call.
+            if (cfg.useNativeToolCalls() && !messages.empty() && messages.back().role == MessageRole::TOOL) {
+                Message& result = messages.back();
+                json parsed = json::parse(result.content, nullptr, false);
+                if (parsed.is_object()) {
+                    parsed["gaia_note"] = errorMsg.content;
+                    result.content = parsed.dump(-1, ' ', false, json::error_handler_t::replace);
+                } else {
+                    result.content += "\n\n" + errorMsg.content;
+                }
+            } else {
+                messages.push_back(errorMsg);
+            }
 
             executionState_ = AgentState::PLANNING;
         }
@@ -2580,14 +2788,26 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
         }
 
+        // Reasoning carried through the turn must not be what overflows the window.
+        if (!llmCallLog.empty()) {
+            const json& last = llmCallLog.back();
+            const long used = last.value("input_tokens", 0) + last.value("output_tokens", 0);
+            const int window = std::max(cfg.contextSize, cfg.loadedContextSize);
+            if (window > 0 && used > historyRoom(window, cfg.maxTokens) * 3 / 4) shedOlderReasoning(messages);
+        }
+
         // Skip progress spinner when streaming — tokens serve as live progress.
         if (!cfg.streaming) console_->startProgress("Thinking");
         LlmResult llmResult;
         const auto llmStarted = std::chrono::steady_clock::now();
         try {
-            const AgentConfig& stepCfg = shortNext ? shortCfg : cfg;
+            const AgentConfig& stepCfg = shortNext       ? shortCfg
+                                         : nudgedNext    ? nudgedCfg
+                                         : thinkingNudges >= 2 ? lowEffortCfg
+                                                         : cfg;
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
+            nudgedNext = false;
             llmResult = callLlmResilient(messages, turnSystemPrompt, stepCfg);
         } catch (const std::exception& e) {
             if (!cfg.streaming) console_->stopProgress();
@@ -2599,9 +2819,29 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             console_->printError(std::string("LLM error: ") + e.what());
             llmError = e.what();
             atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
+            if (atReplyLimit) {
+                if (firstLimitError.empty()) firstLimitError = llmError;
+                llmError = firstLimitError;
+            }
             modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
             if (stepLogger_) {
                 stepLogger_({{"kind", "llm_error"}, {"step", stepsTaken}, {"error", llmError.substr(0, 600)}});
+            }
+            // The limit went on thinking alone: say so and ask for one small step, as the Python agent does.
+            const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e);
+            if (limit && limit->allThinking && thinkingNudges < kMaxThinkingNudges && stepsTaken < stepsLimit) {
+                ++thinkingNudges;
+                nudgedNext = true;
+                console_->printWarning("The model used its whole reply limit of " + std::to_string(lastLimit) +
+                                       " tokens thinking; asking it to take one small step.");
+                Message nudge;
+                nudge.role = MessageRole::USER;
+                nudge.content = kAllThinkingNudge;
+                budgetNotices.push_back(nudge.content);  // dropped from history with the turn's other guidance
+                messages.push_back(nudge);
+                llmError.clear();
+                atReplyLimit = false;
+                continue;
             }
             // A reply the agent could not use, after work was done: ask once for a
             // closing answer. A server or window failure would only fail again.
@@ -2709,6 +2949,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             nativeAssistantMsg.role = MessageRole::ASSISTANT;
             nativeAssistantMsg.content = response;
             nativeAssistantMsg.toolCalls = llmResult.toolCalls;
+            if (keepReasoning && !llmResult.reasoning.empty()) nativeAssistantMsg.reasoning = llmResult.reasoning;
             // Never replay arguments the server's chat template may fail to parse.
             if (!decodeError.empty()) {
                 for (auto& tc : nativeAssistantMsg.toolCalls) tc.arguments = "{}";
@@ -2875,6 +3116,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Message assistantMsg;
         assistantMsg.role = MessageRole::ASSISTANT;
         assistantMsg.content = response;
+        if (keepReasoning && !llmResult.reasoning.empty()) assistantMsg.reasoning = llmResult.reasoning;
         messages.push_back(assistantMsg);
 
         // Parse response
@@ -3201,20 +3443,36 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     }
 
+    // What the last request held, measured before anything is taken out: the reasoning this turn
+    // kept, and every message but the reply that request produced.
+    const size_t sentBytes =
+        historyBytes(messages) - (!messages.empty() && messages.back().role == MessageRole::ASSISTANT
+                                      ? historyBytes(std::vector<Message>{messages.back()})
+                                      : 0);
+
     // Prune to maxHistoryMessages
     int droppedTurns = 0;
+    json context;
     if (cfg.maxHistoryMessages > 0 &&
         static_cast<int>(messages.size()) > cfg.maxHistoryMessages) {
         droppedTurns += eraseOldest(messages, messages.size() - static_cast<size_t>(cfg.maxHistoryMessages));
     }
     // Then fit what is kept to the window the model is really loaded with.
+    // Reasoning is a turn's working memory: the next request starts without it, as in the Python agent.
+    for (auto& m : messages) m.reasoning.reset();
     {
         const size_t bytes = historyBytes(messages);
-        long tokens = static_cast<long>(bytes / 3);  // more than any tokenizer makes of it
-        if (!llmCallLog.empty()) {
-            const json& last = llmCallLog.back();
-            const long counted = last.value("input_tokens", 0) + last.value("output_tokens", 0);
-            if (counted > 0) tokens = counted;
+        const size_t systemBytes = composeSystemPromptFor(cfg).size();
+        const size_t schemaBytes =
+            cfg.nativeToolCalls == NativeToolCalls::Always ? tools_.buildOpenAiToolSchemas().dump().size() : 0;
+        const long sentTokens = llmCallLog.empty() ? 0L : llmCallLog.back().value("input_tokens", 0L);
+        const size_t sentTotal = systemBytes + schemaBytes + sentBytes;
+        // The next request, at the server's own count of the last one per byte of text. With no
+        // count, a third of the conversation's bytes: more than any tokenizer makes of it.
+        long tokens = static_cast<long>(bytes / 3);
+        if (sentTokens > 0 && sentTotal > 0) {
+            tokens = static_cast<long>(static_cast<double>(sentTokens) / static_cast<double>(sentTotal) *
+                                       static_cast<double>(systemBytes + schemaBytes + bytes));
         }
         int window = cfg.contextSize;
         // A hosted model has its provider's window, not a local one.
@@ -3231,6 +3489,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 const size_t keep = static_cast<size_t>(static_cast<double>(bytes) * (room * 3 / 4) / tokens);
                 droppedTurns += dropOldestTurns(messages, keep);
             }
+        }
+        historyTurnsDropped_ += droppedTurns;
+        if (const int shown = std::max(window, cfg.loadedContextSize); shown > 0) {
+            context = contextMeasure(messages, systemBytes, schemaBytes, shown, cfg.maxTokens, sentTokens, sentTotal,
+                                     historyTurnsDropped_);
         }
         if (droppedTurns > 0 && !toldHistoryDropped_) {
             toldHistoryDropped_ = true;
@@ -3253,6 +3516,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()}
     };
+    if (context.is_object()) result["context"] = std::move(context);
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
     json toolCallLog = json::array();
@@ -3279,6 +3543,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     totalUsage += sideUsage();
     if (totalUsage.totalTokens > 0) {
         result["usage"] = totalUsage.toJson();
+    }
+    try {
+        std::string typed;
+        for (auto it = userMessages.rbegin(); it != userMessages.rend() && typed.empty(); ++it) {
+            if (it->role == MessageRole::USER) typed = it->content;
+        }
+        onTurnEnd(typed, result);
+    } catch (const std::exception& e) {
+        console_->printWarning(std::string("After the turn: ") + e.what());
     }
     return result;
 }

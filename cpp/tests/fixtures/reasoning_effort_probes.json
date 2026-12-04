@@ -1,0 +1,22 @@
+{
+  "_comment": "Model id -> reasoning_effort GAIA sends by default (null: no field). Python's requested_reasoning_effort and gaiacpp's knownReasoningEffort must both return these.",
+  "probes": {
+    "user.ggml-gpt-oss-20b-MXFP4-GGUF": "medium",
+    "ggml-gpt-oss-20b-MXFP4-GGUF": "medium",
+    "USER.GGML-GPT-OSS-20B-MXFP4-GGUF": "medium",
+    "gpt-oss-20b-GGUF": "medium",
+    "gpt-oss-20b-gguf": "medium",
+    "user.gpt-oss-20b-GGUF": "medium",
+    "gpt-oss-120b-mxfp-GGUF": "medium",
+    "gpt-oss-120b-GGUF": "medium",
+    " gpt-oss-120b-GGUF ": "medium",
+    "gpt-oss-20b": null,
+    "gpt-oss-120b-GGUF-extra": null,
+    "Qwen3.6-35B-A3B-GGUF": null,
+    "Gemma-4-E4B-it-GGUF": null,
+    "fireworks.gpt-oss-120b": null,
+    "amd.gpt-oss-120b-GGUF": null,
+    "": null,
+    "some-unknown-model": null
+  }
+}

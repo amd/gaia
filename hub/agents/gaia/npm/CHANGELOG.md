@@ -111,6 +111,12 @@ reading on the NPU each got a fix, and the Linux binary drops two LGPL libraries
   and places the app draws as a switch, a choice or an **Open Settings**
   button. The agent has no tool that changes a setting, and settings that
   widen what it may do are offered as a button into Settings only.
+- **Fast and light (`gaiacpp`) answers questions about the GAIA app.** It
+  offers `app_help`, the Python agent's own tool served as the `app_help`
+  tool set, started on the first question about the app. In the Agent UI the
+  answer carries the same `render: "app_help"` card of controls and Open
+  Settings buttons; the terminal app gets its own guide. `gaiacpp` names the
+  app each call comes from with a new tool-host request, `gaia/surface`.
 - **The terminal app is answered as the terminal app over stdio.** The stdio
   agent the TUI starts now runs with `surface: "tui"`, as the daemon transport
   already sent. `app_help` answers from the terminal app's guide, and a mail or

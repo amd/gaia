@@ -14,8 +14,6 @@ import { stripIsolates } from '../../i18n/registry';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
 import type { TurnChanges as Turn } from '../../types/changes';
-import type { AgentStep } from '../../types';
-import { ranChangingTool } from '../../hooks/useSessionProgram';
 
 const turn = (over: Partial<Turn> = {}): Turn => ({
     turn_id: 't1',
@@ -311,102 +309,6 @@ describe('DiffCard', () => {
         expect(screen.getByText('Deleted')).toBeInTheDocument();
         expect(screen.getByText('Binary file')).toBeInTheDocument();
         expect(container.querySelector('.render-diff__body')).toBeNull();
-    });
-});
-
-describe('TurnChanges on gaiacpp', () => {
-    const capabilities = (program: 'gaiapy' | 'gaiacpp' | null) => vi.spyOn(api, 'getCapabilities')
-        .mockResolvedValue({ session_id: 's1', agent_type: 'gaia', tools: [], program });
-    const LINE = "Undo isn't available on Fast and light: it doesn't record file changes yet. Full-featured does.";
-
-    it('says undo is not available where Undo would be, for a turn that wrote a file', async () => {
-        vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [] });
-        capabilities('gaiacpp');
-        render(<TurnChanges sessionId="s1" messageId={7} ranChangingTool />);
-        expect(await screen.findByRole('note')).toHaveTextContent(LINE);
-        expect(screen.queryByRole('button', { name: /Undo this turn/ })).not.toBeInTheDocument();
-    });
-
-    it('says nothing on the Python agent, whose unrecorded turn changed no files', async () => {
-        const list = vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [] });
-        const asked = capabilities('gaiapy');
-        const { container } = render(<TurnChanges sessionId="s1" messageId={7} ranChangingTool />);
-        await waitFor(() => expect(list).toHaveBeenCalled());
-        await waitFor(() => expect(asked).toHaveBeenCalled());
-        await asked.mock.results[0].value;
-        expect(container).toBeEmptyDOMElement();
-    });
-
-    it('says nothing, and asks nothing, under a turn that only read or answered', async () => {
-        const list = vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [] });
-        const asked = capabilities('gaiacpp');
-        const { container } = render(<TurnChanges sessionId="s1" messageId={7} />);
-        await waitFor(() => expect(list).toHaveBeenCalled());
-        expect(container).toBeEmptyDOMElement();
-        expect(asked).not.toHaveBeenCalled();
-    });
-
-    it('claims nothing when the chat cannot say which agent runs it', async () => {
-        const list = vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [] });
-        const asked = vi.spyOn(api, 'getCapabilities').mockRejectedValue(new Error('The agent is not running'));
-        const { container } = render(<TurnChanges sessionId="s1" messageId={7} ranChangingTool />);
-        await waitFor(() => expect(list).toHaveBeenCalled());
-        await waitFor(() => expect(asked).toHaveBeenCalled());
-        await asked.mock.results[0].value.catch(() => undefined);
-        expect(container).toBeEmptyDOMElement();
-    });
-
-    it('keeps Undo for a turn that has a record', async () => {
-        vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [turn()] });
-        const asked = capabilities('gaiacpp');
-        render(<TurnChanges sessionId="s1" messageId={7} ranChangingTool />);
-        expect(await screen.findByRole('button', { name: /Undo this turn/ })).toBeInTheDocument();
-        expect(screen.queryByText(LINE)).not.toBeInTheDocument();
-        expect(asked).not.toHaveBeenCalled();
-    });
-
-    it('counts only write and shell tools that ran and succeeded', () => {
-        const step = (over: Partial<AgentStep>): AgentStep => ({ id: 1, type: 'tool', label: '', timestamp: 0, ...over } as AgentStep);
-        expect(ranChangingTool([step({ tool: 'write_file', success: true })])).toBe(true);
-        expect(ranChangingTool([step({ tool: 'edit_file', success: true })])).toBe(true);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', success: true })])).toBe(true);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', detail: 'command: touch a.txt', success: true })])).toBe(true);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', detail: 'command: echo hi > a.txt', success: true })])).toBe(true);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', detail: 'command: find . -delete', success: true })])).toBe(true);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', detail: 'command: env rm -rf build', success: true })])).toBe(true);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', detail: 'command: tree -o out.txt', success: true })])).toBe(true);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', detail: 'command: uniq in.txt out.txt', success: true })])).toBe(true);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', detail: 'command: ls -la', success: true })])).toBe(false);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', detail: 'command: pwd', success: true })])).toBe(false);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', detail: 'command: git status', success: true })])).toBe(false);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', detail: 'command: ls -la | head -n 5', success: true })])).toBe(false);
-        expect(ranChangingTool([step({ tool: 'read_file', success: true })])).toBe(false);
-        expect(ranChangingTool([step({ tool: 'run_shell_command', active: false })])).toBe(false);
-        expect(ranChangingTool([step({ tool: 'write_file', active: true, success: true })])).toBe(false);
-        expect(ranChangingTool([step({ tool: 'write_file', declined: true, success: true })])).toBe(false);
-        expect(ranChangingTool([step({ tool: 'write_file', autoDeclined: true, success: true })])).toBe(false);
-        expect(ranChangingTool([step({ tool: 'write_file', refused: true, success: true })])).toBe(false);
-        expect(ranChangingTool([step({ tool: 'write_file', timedOut: true, success: true })])).toBe(false);
-        expect(ranChangingTool([step({ tool: 'write_file', success: false })])).toBe(false);
-        expect(ranChangingTool([step({ type: 'status', label: 'write_file', success: true })])).toBe(false);
-        expect(ranChangingTool(undefined)).toBe(false);
-    });
-
-    it('uses the persisted agentProgram without polling capabilities on reopened chats', async () => {
-        vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [] });
-        const asked = vi.spyOn(api, 'getCapabilities').mockRejectedValue(new Error('409 not running'));
-        render(<TurnChanges sessionId="s1" messageId={7} ranChangingTool agentProgram="gaiacpp" />);
-        expect(await screen.findByRole('note')).toHaveTextContent(LINE);
-        expect(asked).not.toHaveBeenCalled();
-    });
-
-    it('skips capabilities and renders nothing when persisted agentProgram is gaiapy', async () => {
-        const list = vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [] });
-        const asked = vi.spyOn(api, 'getCapabilities');
-        const { container } = render(<TurnChanges sessionId="s1" messageId={7} ranChangingTool agentProgram="gaiapy" />);
-        await waitFor(() => expect(list).toHaveBeenCalled());
-        expect(container).toBeEmptyDOMElement();
-        expect(asked).not.toHaveBeenCalled();
     });
 });
 

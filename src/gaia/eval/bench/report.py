@@ -37,7 +37,11 @@ SOURCE_CAPTION = {
     metering.API_EQUIVALENT: "API-equivalent",
     metering.HARNESS_COUNTS: "harness counts",
 }
-HARNESS_LABEL = {"gaia": "GAIA", "claude-code": "Claude Code"}
+HARNESS_LABEL = {
+    "gaia": "GAIA",
+    "gaiacpp": "GAIA (gaiacpp)",
+    "claude-code": "Claude Code",
+}
 
 FOOTNOTES = {
     metering.METERED: "Metered: the provider's own billing meter, a snapshot before "

@@ -194,6 +194,18 @@ bool isValidOpenAiFunctionName(const std::string& name) {
     }
     return true;
 }
+
+// Every list in the schema says what it holds, if only "anything": a chat template that reads
+// `items` (gpt-oss) fails the whole request on a list without it.
+void giveListsTheirItems(json& schema) {
+    if (schema.is_array()) {
+        for (auto& part : schema) giveListsTheirItems(part);
+        return;
+    }
+    if (!schema.is_object()) return;
+    if (schema.value("type", json()) == "array" && !schema.contains("items")) schema["items"] = json::object();
+    for (auto& [key, part] : schema.items()) giveListsTheirItems(part);
+}
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
@@ -223,6 +235,7 @@ json ToolRegistry::buildOpenAiToolSchemas() const {
             if (!param.description.empty()) {
                 prop["description"] = param.description;
             }
+            giveListsTheirItems(prop);
             properties[param.name] = prop;
             if (param.required) {
                 required.push_back(param.name);
@@ -311,6 +324,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
             if (auto refused = declinedRefusal(resolvedName, effectiveArgs)) return *refused;
 
             ToolConfirmResult decision = confirmCallback_(resolvedName, effectiveArgs);
+            if (decision == ToolConfirmResult::ALWAYS_ALLOW && tool->askEveryTime) decision = ToolConfirmResult::ALLOW_ONCE;
             if (decision == ToolConfirmResult::ALWAYS_ALLOW || decision == ToolConfirmResult::ALLOW_ONCE) {
                 noteApproved(resolvedName, effectiveArgs);
             }

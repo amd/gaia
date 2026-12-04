@@ -144,7 +144,7 @@ from gaia.agents.tools import (  # Web browsing and search; Shared tools
     ShellToolsMixin,
     WaitToolsMixin,
 )
-from gaia.agents.tools.path_access import read_access_error, write_access_error
+from gaia.agents.tools.path_access import read_access_error
 from gaia.agents.tools.rag_tools import (
     _forget_evicted,
     attached_not_loaded,
@@ -163,7 +163,6 @@ from gaia.agents.tools.user_input_tools import (  # noqa: F401
 from gaia.agents.tools.workspace_paths import (
     _resolve_target,
     _workspace_default,
-    _workspace_target,
 )
 from gaia.env import child_env
 from gaia.llm.lemonade_client import (
@@ -4058,115 +4057,6 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
         self.register_dictation_tools()
 
-        @tool(timeout=900)
-        def text_to_speech(
-            text: str,
-            output_path: str = "",
-            voice: str = "",
-            speed: Optional[float] = None,
-        ) -> dict:
-            """Turn text into one audio file with an installed local TTS model.
-
-            Use when the user asks to hear, narrate or save text as audio; to
-            read a whole document aloud use dictate_document. Never downloads a
-            model. The audio is kept in GAIA's audio folder, where the app
-            plays it; output_path adds a copy where the user asked. Long text
-            is split at sentences and joined into one file.
-
-            Args:
-                text: Text to speak.
-                output_path: Optional destination ending in .wav or .mp3 (mp3
-                    is smaller). Empty saves a WAV in GAIA's audio folder only.
-                voice: Kokoro voice, such as af_bella, am_michael, bf_emma, or
-                    bm_george. Omit to use the voice the user chose for
-                    reading aloud.
-                speed: Speech rate from 0.5 to 2.0; 1.0 is normal. Omit to use
-                    the user's chosen speed.
-
-            Returns:
-                status, audio_path (the app's copy), output_path,
-                duration_seconds, voice, model, chunks.
-            """
-            from gaia.agents.tools.dictation_tools import (
-                CopyFailed,
-                copy_for_user,
-                format_of,
-                new_speech_file,
-                speech_settings,
-            )
-            from gaia.audio.lemonade_tts import (
-                DEFAULT_TTS_MODEL,
-                SPEECH_CHUNK_CHARS,
-                LemonadeTTSClient,
-                LemonadeTTSError,
-                _split_text,
-            )
-
-            # The same voice and speed the Agent UI and TUI read replies in.
-            try:
-                voice, speed = speech_settings(voice, speed)
-            except ValueError as exc:
-                return {"status": "error", "error": str(exc)}
-            if not text or not text.strip():
-                return {"status": "error", "error": "text to speak must not be empty."}
-            destination = None
-            audio_format = "wav"
-            if output_path:
-                destination = _workspace_target(self, output_path)
-                denied = write_access_error(self, destination)
-                if denied:
-                    return denied
-                audio_format = format_of(destination)
-                if audio_format is None:
-                    return {
-                        "status": "error",
-                        "error": "output_path must end in .wav or .mp3 for local "
-                        "speech output.",
-                    }
-
-            model = DEFAULT_TTS_MODEL
-            # Recorded where the Agent UI serves inline audio from
-            # (gaia.ui.generated_media), then copied to where the user asked.
-            pieces = _split_text(text.strip(), SPEECH_CHUNK_CHARS)
-            try:
-                audio = new_speech_file("speech", audio_format)
-                client = LemonadeTTSClient(
-                    base_url=resolve_lemonade_base_url(
-                        getattr(self, "_base_url", None)
-                    ),
-                    model=model,
-                )
-                client.check_model_available()
-                duration = client.synthesize_file(
-                    pieces, audio, voice=voice, speed=speed, audio_format=audio_format
-                )
-                if destination is not None:
-                    copy_for_user(audio, destination, "text_to_speech")
-            except CopyFailed as exc:
-                return {"status": "error", "error": str(exc), "kept_at": str(audio)}
-            except (ConnectionError, LemonadeTTSError, OSError, ValueError) as exc:
-                return {"status": "error", "error": str(exc)}
-            saved = destination or audio
-            if not saved.is_file() or saved.stat().st_size == 0:
-                return {
-                    "status": "error",
-                    "error": f"Speech synthesis did not create a non-empty file at {saved}.",
-                }
-            result = {
-                "status": "success",
-                "output_path": str(saved),
-                "file_path": str(saved),
-                "audio_path": str(audio),
-                "duration_seconds": round(duration, 2),
-                "format": audio_format,
-                "voice": voice,
-                "model": model,
-                "chunks": len(pieces),
-            }
-            if destination is not None:
-                result["saved_to"] = str(destination)
-            return result
-
         # Must run last so MCP tools don't bloat context before we know the base count.
         self._load_mcp_tools()
         # Without MCP tools or memory an MCP-only loader stays off, and the
@@ -4315,7 +4205,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
     # - FileIOToolsMixin (file_io_tools.py): read_file, write_file, edit_file (3 generic tools only)
     # - WaitToolsMixin (wait_tools.py): sleep, to wait out a rate limit
     # - AppHelpToolsMixin (app_help_tools.py): app_help, answers about the GAIA app
-    # - DictationToolsMixin (dictation_tools.py): dictate_document
+    # - DictationToolsMixin (dictation_tools.py): dictate_document, text_to_speech
     # - MCPClientMixin (mcp/mixin.py): MCP server tools (loaded from <gaia_home>/mcp_servers.json)
 
     def _register_external_tools_conditional(self) -> None:

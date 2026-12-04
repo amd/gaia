@@ -169,6 +169,7 @@ public:
     void clearHistory() {
         conversationHistory_.clear();
         toldHistoryDropped_ = false;
+        historyTurnsDropped_ = 0;
         tools_.forgetDeclinedCalls();
     }
 
@@ -347,6 +348,10 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// The connected MCP server of that name, or null. For a subclass that speaks to a server
+    /// it started itself beyond its tools.
+    MCPClient* mcpClient(const std::string& name);
+
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
     /// This exists because virtual dispatch doesn't work from base constructors in C++.
@@ -410,6 +415,26 @@ protected:
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
+
+public:
+    /// How hard a model that grades its reasoning (gpt-oss) reasons for the rest of this
+    /// turn: "low", "medium" or "high". It returns to the model's default at the next turn.
+    /// Throws std::invalid_argument for any other level.
+    void setTurnReasoningEffort(const std::string& level);
+    /// The level in force for `modelId`: this turn's choice, else GAIA_REASONING_EFFORT,
+    /// else the model's default. Nothing for a model that does not grade its reasoning.
+    std::optional<std::string> reasoningEffortFor(const std::string& modelId) const;
+
+protected:
+
+    /// Called once as a query ends, with the text the user typed and the result
+    /// being returned. Not called for a turn that threw. A throw from it is
+    /// reported as a warning: the answer is still returned.
+    virtual void onTurnEnd(const std::string& /*typed*/, const json& /*result*/) {}
+
+    /// What the model should be sent in place of the text the user typed, or
+    /// nullopt to send it as typed. Called once per query, after onTurnStart().
+    virtual std::optional<std::string> rewriteUserInput(const std::string& /*typed*/) { return std::nullopt; }
 
     /// Facts that change every turn (such as the clock), called once after
     /// onTurnStart(). They go ahead of the user's message, fenced off from it,
@@ -487,6 +512,8 @@ private:
         std::vector<ToolCall> toolCalls;
         /// The server's finish_reason ("stop", "length", "tool_calls"); empty when not reported.
         std::string finishReason;
+        /// The reasoning the reply came with (`reasoning_content`), "" when it had none.
+        std::string reasoning;
         /// The reply carried reasoning text, whether or not it answered.
         bool reasoned = false;
         /// Set when the server reported a reply cut off at the limit as an error instead of a
@@ -535,6 +562,9 @@ private:
     /// about which tool protocol is active (a concurrent setModel() would
     /// otherwise flip one and not the other mid-turn).
     std::string composeSystemPromptFor(const AgentConfig& cfg) const;
+
+    /// Called before an MCP tool that isn't read-only runs. Throwing stops the call.
+    virtual void onMcpToolMayChange(const std::string& /*server*/, const std::string& /*tool*/) {}
 
     /// Call an MCP tool with automatic reconnect on connection failure.
     json callMcpTool(const std::string& serverName, const std::string& toolName, const json& args);
@@ -605,6 +635,7 @@ private:
     int nextToolOutputId_ = 1;
     // Said once per conversation: the oldest turns no longer reach the model.
     bool toldHistoryDropped_ = false;
+    int historyTurnsDropped_ = 0;  // turns no longer sent to the model, for the context meter
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;
@@ -634,6 +665,8 @@ private:
 
     // Mutex protecting config_ for concurrent setters / processQuery()
     mutable std::mutex configMutex_;
+    mutable std::mutex effortMutex_;
+    std::string turnReasoningEffort_;  // "" = the model's default
 
     // Response format templates (shared across all agents). Neither is sent
     // when native tool calling is active — the model then uses the OpenAI

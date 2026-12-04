@@ -3,7 +3,7 @@
 
 #include "gaia/file_tools.h"
 
-#include "sha256.h"
+#include "gaia/sha256.h"
 
 #include <algorithm>
 #include <array>
@@ -21,6 +21,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -1481,7 +1482,7 @@ ToolInfo FileIOTools::fileWrite() {
         {"content", ToolParamType::STRING, /*required=*/true,
          "The text content to write to the file"},
     };
-    info.callback = doFileWrite;
+    info.callback = [](const json& args) { return doFileWrite(args); };
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
     info.grantFamily = kFileChangeFamily;
     info.draftArgument = "content";
@@ -1492,7 +1493,19 @@ ToolInfo FileIOTools::fileWrite() {
     return info;
 }
 
-json FileIOTools::doFileWrite(const json& args) {
+ToolInfo FileIOTools::fileWrite(BeforeChange before) {
+    ToolInfo info = fileWrite();
+    info.callback = [before = std::move(before)](const json& args) { return doFileWrite(args, before); };
+    return info;
+}
+
+ToolInfo FileIOTools::fileEdit(BeforeChange before) {
+    ToolInfo info = fileEdit();
+    info.callback = [before = std::move(before)](const json& args) { return doFileEdit(args, before); };
+    return info;
+}
+
+json FileIOTools::doFileWrite(const json& args, const BeforeChange& before) {
     try {
         std::string path = args.value("path", "");
         if (path.empty()) {
@@ -1543,8 +1556,10 @@ json FileIOTools::doFileWrite(const json& args) {
             // purpose, so say the write brought it back rather than let it
             // look like an ordinary create.
             recreated = true;
-            tracker.forget(path);
         }
+
+        if (before) before(path);
+        if (recreated) tracker.forget(path);
 
         // Create parent directories if needed
         const fs::path filePath = fs::u8path(path);
@@ -1600,13 +1615,13 @@ ToolInfo FileIOTools::fileEdit() {
         {"new_string", ToolParamType::STRING, /*required=*/true,
          "The text to replace old_string with"},
     };
-    info.callback = doFileEdit;
+    info.callback = [](const json& args) { return doFileEdit(args); };
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
     info.grantFamily = kFileChangeFamily;
     return info;
 }
 
-json FileIOTools::doFileEdit(const json& args) {
+json FileIOTools::doFileEdit(const json& args, const BeforeChange& before) {
     try {
         std::string path = args.value("path", "");
         if (path.empty()) {
@@ -1730,6 +1745,7 @@ json FileIOTools::doFileEdit(const json& args) {
         }
         const int replacements = 1;
 
+        if (before) before(path);
         const std::string writeError = replaceFileContents(path, content);
         if (!writeError.empty()) return json{{"error", writeError}};
 
@@ -1761,7 +1777,8 @@ ToolInfo FileIOTools::fileSearch() {
         "containing '/' is matched against the path relative to the search "
         "root, otherwise against the file name. Files excluded by .gitignore "
         "and the .git directory are skipped. Optionally filter by "
-        "content_pattern (substring match within file contents).";
+        "content_pattern: a substring to find within file contents, or with "
+        "regex=true a regular expression (ECMAScript, matched per line).";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
@@ -1773,9 +1790,47 @@ ToolInfo FileIOTools::fileSearch() {
          "Substring to search for within matched files"},
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
          "Maximum number of results to return (default: 50)"},
+        {"regex", ToolParamType::BOOLEAN, /*required=*/false,
+         "Read content_pattern as a regular expression, e.g. 'def \\w+_default\\(' (default: false)"},
+        {"ignore_case", ToolParamType::BOOLEAN, /*required=*/false,
+         "Match content_pattern whatever the letter case (default: false)"},
     };
     info.callback = doFileSearch;
     return info;
+}
+
+// Whether a regular expression repeats a group that holds a repeat of its own: (a+)+, (\w+ ?)*,
+// (x{2,})+. Those are the patterns whose matching time doubles with every extra character.
+static bool repeatsARepeatingGroup(const std::string& pattern) {
+    std::vector<bool> holdsRepeat;  // one entry per open group
+    bool inClass = false;
+    for (size_t i = 0; i < pattern.size(); ++i) {
+        const char c = pattern[i];
+        if (c == '\\') {
+            ++i;
+            continue;
+        }
+        if (inClass) {
+            inClass = c != ']';
+            continue;
+        }
+        if (c == '[') {
+            inClass = true;
+        } else if (c == '(') {
+            holdsRepeat.push_back(false);
+        } else if (c == ')') {
+            const bool inner = !holdsRepeat.empty() && holdsRepeat.back();
+            if (!holdsRepeat.empty()) holdsRepeat.pop_back();
+            const char next = i + 1 < pattern.size() ? pattern[i + 1] : '\0';
+            const bool repeated = next == '+' || next == '*' || next == '{';
+            if (inner && repeated) return true;
+            // A group that repeats, or holds one, is a repeat inside whatever encloses it.
+            if (!holdsRepeat.empty() && (inner || repeated)) holdsRepeat.back() = true;
+        } else if ((c == '+' || c == '*' || c == '{') && !holdsRepeat.empty() && i > 0 && pattern[i - 1] != ')') {
+            holdsRepeat.back() = true;
+        }
+    }
+    return false;
 }
 
 json FileIOTools::doFileSearch(const json& args) {
@@ -1801,6 +1856,67 @@ json FileIOTools::doFileSearch(const json& args) {
         std::string contentPattern = args.value("content_pattern", "");
         int maxResults = args.value("max_results", 50);
         if (maxResults <= 0) maxResults = 50;
+        const bool asRegex = args.contains("regex") && args["regex"].is_boolean() && args["regex"].get<bool>();
+        const bool ignoreCase =
+            args.contains("ignore_case") && args["ignore_case"].is_boolean() && args["ignore_case"].get<bool>();
+        // A line longer than this is not tried against a regular expression: std::regex recurses
+        // once per character, and a minified file's one line would overflow the stack.
+        constexpr size_t kMaxRegexLine = 4096, kMaxRegexPattern = 500;
+        std::regex contentRegex;
+        std::string contentFolded = contentPattern;
+        if (asRegex) {
+            if (contentPattern.empty()) return json{{"error", "regex=true needs a content_pattern to read as one."}};
+            if (contentPattern.size() > kMaxRegexPattern) {
+                return json{{"error", "content_pattern is longer than " + std::to_string(kMaxRegexPattern) +
+                                          " characters, which is more than a regular expression here may be."}};
+            }
+            // A repeated group that itself repeats, such as (\w+\s?)+, can take longer than the
+            // age of the universe on one ordinary line, and nothing can interrupt it.
+            if (repeatsARepeatingGroup(contentPattern)) {
+                return json{{"error", "content_pattern repeats a group that itself repeats (such as (a+)+ or (\\w+ ?)*), "
+                                      "which can run without end on one line. Rewrite it without the nested "
+                                      "repeat, or search for a plain piece of the text instead."}};
+            }
+            try {
+                contentRegex = std::regex(contentPattern, ignoreCase ? std::regex::ECMAScript | std::regex::icase
+                                                                     : std::regex::ECMAScript);
+            } catch (const std::regex_error& e) {
+                return json{{"error", "content_pattern is not a valid regular expression (" + std::string(e.what()) +
+                                          "). Fix it, or drop regex to search for it as plain text."}};
+            }
+        } else if (ignoreCase) {
+            std::transform(contentFolded.begin(), contentFolded.end(), contentFolded.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        }
+        int longLinesSkipped = 0;
+        // A regular-expression search over a big tree is given this long, then says it stopped.
+        const auto regexDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        bool regexOutOfTime = false;
+        const auto lineMatches = [&](const std::string& line) {
+            if (asRegex) {
+                if (regexOutOfTime) return false;
+                if (std::chrono::steady_clock::now() > regexDeadline) {
+                    regexOutOfTime = true;
+                    return false;
+                }
+                if (line.size() > kMaxRegexLine) {
+                    ++longLinesSkipped;
+                    return false;
+                }
+                try {
+                    return std::regex_search(line, contentRegex);
+                } catch (const std::regex_error&) {
+                    // The library gave up on this one line (its own complexity limit): the rest are still searched.
+                    ++longLinesSkipped;
+                    return false;
+                }
+            }
+            if (!ignoreCase) return line.find(contentPattern) != std::string::npos;
+            std::string folded = line;
+            std::transform(folded.begin(), folded.end(), folded.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return folded.find(contentFolded) != std::string::npos;
+        };
 
         const fs::path searchDir = fs::u8path(searchPath);
         if (!fs::exists(searchDir)) {
@@ -1927,7 +2043,7 @@ json FileIOTools::doFileSearch(const json& args) {
                 int lineNum = 0;
                 while (std::getline(file, line)) {
                     ++lineNum;
-                    if (line.find(contentPattern) != std::string::npos) {
+                    if (lineMatches(line)) {
                         ++total;
                         if (static_cast<int>(matches.size()) < maxResults) {
                             json match;
@@ -1961,6 +2077,11 @@ json FileIOTools::doFileSearch(const json& args) {
         };
         if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
         if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
+        if (longLinesSkipped > 0) result["lines_over_4096_chars_not_tried"] = longLinesSkipped;
+        if (regexOutOfTime) {
+            result["stopped_early"] = "The regular-expression search stopped at 20 seconds, so later files were not "
+                                      "searched. Narrow `path` or `pattern`, or search for plain text.";
+        }
         return result;
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_search failed: ") + e.what()}};

@@ -442,13 +442,13 @@ describe('ContextMeter entry point', () => {
             await screen.findByText('tokenizer exploded');
         });
 
-        it('says in Arabic why Fast and light has no measurement', async () => {
+        it('says in Arabic why a turn has no measurement', async () => {
             mockedApi.getContextUsage.mockResolvedValue({
                 available: false,
-                reason: "Not available yet: gaiacpp doesn't report what fills its context.",
+                reason: "Not measured for this turn: the model's context size isn't known.",
             });
             render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
-            await waitFor(() => expect(text(document.body)).toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.'));
+            await waitFor(() => expect(text(document.body)).toContain('لم يُقَس في هذا الدور: حجم سياق النموذج غير معروف.'));
         });
 
         it('translates the meter and its popover, keeping the counts left to right', () => {

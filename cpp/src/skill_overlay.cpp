@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <map>
 
-#include "sha256.h"
+#include "gaia/sha256.h"
 
 namespace gaia {
 

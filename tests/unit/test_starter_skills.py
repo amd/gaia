@@ -1005,17 +1005,22 @@ def test_the_guide_consumes_lists_match_the_manifests():
 def test_daily_brief_and_guide_do_not_underclaim_tts_or_scheduling():
     """#4252: daily-brief and the guide once said TTS doesn't exist — it does.
 
-    ``text_to_speech`` is a real, always-registered ChatAgent tool
-    (``gaiapy/chat_agent.py``), so a doc listing it as a missing capability
-    tells the model to under-promise. Skill-aware scheduling genuinely is still
-    missing (``gaia schedule add --skill`` is rejected, #6470), so that claim
-    must stay.
+    ``text_to_speech`` is a real ChatAgent tool, registered with the dictation
+    tools (``DictationToolsMixin``, which ``gaiapy/chat_agent.py`` registers), so
+    a doc listing it as a missing capability tells the model to under-promise.
+    Skill-aware scheduling genuinely is still missing (``gaia schedule add
+    --skill`` is rejected, #6470), so that claim must stay.
     """
     gaiapy = pytest.importorskip("gaiapy")
-    source = (Path(gaiapy.__file__).parent / "chat_agent.py").read_text(
+    from gaia.agents.tools import dictation_tools
+
+    chat_agent = (Path(gaiapy.__file__).parent / "chat_agent.py").read_text(
         encoding="utf-8"
     )
-    assert "def text_to_speech(" in source
+    assert "register_dictation_tools()" in chat_agent
+    assert "def text_to_speech(" in Path(dictation_tools.__file__).read_text(
+        encoding="utf-8"
+    )
 
     daily_brief = (STARTER_ROOT / "daily-brief" / "SKILL.md").read_text(
         encoding="utf-8"

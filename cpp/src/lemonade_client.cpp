@@ -443,7 +443,7 @@ json LemonadeClient::pullModel(const std::string& modelName, const std::string& 
 
 std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& model,
                                                            const std::vector<std::string>& inputs,
-                                                           size_t batchSize) {
+                                                           size_t batchSize, int timeoutSec) {
     if (model.empty()) throw std::invalid_argument("embeddings: no embedding model named");
     if (batchSize == 0) batchSize = 1;
     std::vector<std::vector<float>> out;
@@ -453,7 +453,7 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
         json body = {{"model", model},
                      {"input", std::vector<std::string>(inputs.begin() + start, inputs.begin() + end)}};
         const std::string raw = httpPost("/embeddings", body.dump(-1, ' ', false,
-                                                                  json::error_handler_t::replace), 120);
+                                                                  json::error_handler_t::replace), timeoutSec);
         throwIfErrorBody(raw);
         const json resp = json::parse(raw);
         if (!resp.contains("data") || !resp["data"].is_array() ||

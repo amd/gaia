@@ -186,7 +186,7 @@ public:
     /// response that doesn't hold exactly one vector per input.
     std::vector<std::vector<float>> embeddings(const std::string& model,
                                                const std::vector<std::string>& inputs,
-                                               size_t batchSize = 32);
+                                               size_t batchSize = 32, int timeoutSec = 120);
 
     /// Load (or reload) a model on the server.
     ///

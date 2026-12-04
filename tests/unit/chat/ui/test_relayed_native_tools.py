@@ -97,6 +97,44 @@ class TestApprovalCards:
         assert card["summary"] == "pytest -q"
         assert card["args"] == {"command": "pytest -q"}
 
+    def test_a_skills_hosted_tool_is_named_with_its_skill(self):
+        [card] = _relay(
+            _prompt(
+                "mcp_skill-log-triage_triage_logs",
+                {"paths": ["app.log"]},
+                summary="Run triage_logs from the log-triage skill",
+            )
+        ).events
+
+        assert card["tool_label"] == "the log-triage skill's triage logs tool"
+        assert card["summary"] == "Run triage_logs from the log-triage skill"
+        assert "mcp" not in card["tool_label"]
+
+    def test_a_flagship_tool_served_by_the_host_keeps_the_flagships_words(self):
+        [card] = _relay(_prompt("mcp_gaia-email_list_inbox", {"limit": 5})).events
+
+        assert card["tool_label"] == GAIA_PROFILE.tool_labels["list_inbox"]
+        assert "mcp" not in card["tool_label"]
+        assert card["tool"] == "list_inbox"
+        assert as_flagship_call("mcp_gaia-sd_generate_image", {"prompt": "a cat"}) == (
+            "generate_image",
+            {"prompt": "a cat"},
+        )
+        assert (
+            as_flagship_call("mcp_github_create_issue", {})[0]
+            == "mcp_github_create_issue"
+        )
+        # The set's own name may hold an underscore.
+        from gaia.ui.sidecar.native_tools import served_flagship_tool
+
+        labels = GAIA_PROFILE.tool_labels
+        assert (
+            served_flagship_tool("mcp_gaia-audio_generation_generate_music", labels)
+            == "generate_music"
+        )
+        assert served_flagship_tool("mcp_gaia-email_no_such_tool", labels) == ""
+        assert served_flagship_tool("mcp_github_create_issue", labels) == ""
+
     def test_an_edit_carries_its_before_and_after(self):
         [card] = _relay(
             _prompt(
@@ -474,8 +512,10 @@ class TestEveryGaiacppToolHasWords:
         assert not unlabeled, f"gaiacpp tools with no label: {unlabeled}"
 
     def test_every_gated_tool_is_marked_as_a_change_or_a_read(self, listed):
-        """A gated call writes or runs something, except the two that only read."""
-        reads = {"web_fetch", "take_screenshot"}
+        """A gated call writes or runs something, except those that only read or show."""
+        # notify_desktop changes nothing either: it asks because its text
+        # appears on screen as the system's own.
+        reads = {"web_fetch", "take_screenshot", "read_clipboard", "notify_desktop"}
         unmarked = [
             tool
             for tool in listed["gated"]

@@ -137,3 +137,49 @@ def test_the_cpp_sampling_table_matches_python():
         "kSampling in cpp/src/model_registry.cpp and MODEL_SAMPLING_PROFILES "
         "differ; mirror the change in the same commit"
     )
+
+
+REASONING_PROBES = (
+    REPO_ROOT / "cpp" / "tests" / "fixtures" / "cloud_lowest_reasoning_effort.json"
+)
+
+
+def test_python_lowers_reasoning_as_the_shared_probes_expect():
+    # The C++ ModelRegistryTest reads the same file, so both agents lower alike.
+    import json
+
+    from gaia.llm.lemonade_client import cloud_lowest_reasoning_effort
+
+    probes = json.loads(REASONING_PROBES.read_text(encoding="utf-8"))["probes"]
+    assert probes
+    got = {model_id: cloud_lowest_reasoning_effort(model_id) for model_id in probes}
+    assert got == probes
+
+
+EFFORT_PROBES = (
+    REPO_ROOT / "cpp" / "tests" / "fixtures" / "reasoning_effort_probes.json"
+)
+
+
+def test_python_sends_the_reasoning_effort_the_shared_probes_expect(monkeypatch):
+    # The C++ ModelRegistryTest reads the same file, so both sides match ids alike.
+    import json
+
+    from gaia.llm import custom_models
+    from gaia.llm.lemonade_client import requested_reasoning_effort
+
+    monkeypatch.setattr(custom_models, "list_custom_models", lambda: [])
+    monkeypatch.delenv("GAIA_REASONING_EFFORT", raising=False)
+    probes = json.loads(EFFORT_PROBES.read_text(encoding="utf-8"))["probes"]
+    assert probes
+    got = {model_id: requested_reasoning_effort(model_id) for model_id in probes}
+    assert got == probes
+
+
+def test_the_shared_probes_cover_every_python_model_that_grades_reasoning():
+    import json
+
+    probes = json.loads(EFFORT_PROBES.read_text(encoding="utf-8"))["probes"]
+    for r in MODELS.values():
+        if r.reasoning_effort:
+            assert probes.get(r.model_id) == r.reasoning_effort, r.model_id

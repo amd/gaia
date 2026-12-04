@@ -255,10 +255,9 @@ func TestAgentProgramPinnedSessionSavesButDoesNotSwitch(t *testing.T) {
 	}
 }
 
-func TestAgentProgramRefusesNativeInClaudeModeAndReopenedSessions(t *testing.T) {
+func TestAgentProgramRefusesNativeInClaudeMode(t *testing.T) {
 	cases := map[string]func(FlagshipModel) FlagshipModel{
 		"--use-claude": func(m FlagshipModel) FlagshipModel { return m.WithClaude(true, "") },
-		"--resume":     func(m FlagshipModel) FlagshipModel { m.reopened = true; return m },
 	}
 	for want, arrange := range cases {
 		f := installPrograms(t, catalog.PythonAgentBinary, catalog.NativeAgentBinary)

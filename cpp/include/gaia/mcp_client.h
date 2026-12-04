@@ -206,6 +206,11 @@ private:
 /// @throws std::invalid_argument on an unset variable or an unterminated `${`.
 GAIA_API std::string expandMcpEnvVars(const std::string& value, const std::string& context);
 
+/// Config key GAIA's own tool hosts set for a call timeout in seconds, up to four hours.
+/// Agent::connectMcpServer takes it out before MCPClient::fromConfig, whose `timeout`
+/// stays capped at 600 s as a user's mcp_servers.json is in the Python client.
+inline constexpr const char* kHostTimeoutKey = "gaia_host_timeout";
+
 /// MCP client for interacting with an MCP server.
 /// Mirrors Python MCPClient.
 class GAIA_API MCPClient {
@@ -273,6 +278,10 @@ public:
 
     /// prompts/get — {description, messages} with `arguments` filled in. Throws on error.
     json getPrompt(const std::string& name, const json& arguments = json::object());
+
+    /// One request of a server's own (not a tool, resource or prompt call), as for a server
+    /// the caller started and whose extension it knows. Throws as the other calls do.
+    json extensionRequest(const std::string& method, const json& params = json::object());
 
     /// Get the server name.
     const std::string& name() const { return name_; }

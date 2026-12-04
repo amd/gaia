@@ -152,6 +152,40 @@ std::optional<bool> knownThinking(const std::string& modelId) {
     return std::nullopt;
 }
 
+std::optional<std::string> cloudLowestReasoningEffort(const std::string& modelId) {
+    static const std::vector<std::pair<std::string, std::string>> kLowest = {
+        {"claude-opus-5", "none"},
+        {"deepseek-v4", "none"},
+        {"qwen3.8-flash-next", "low"},
+    };
+    const size_t dot = modelId.find('.');
+    if (dot == std::string::npos || dot + 1 >= modelId.size()) return std::nullopt;
+    const std::string provider = modelId.substr(0, dot);
+    if (provider != "fireworks" && provider != "amd") return std::nullopt;
+    std::string upstream = modelId.substr(dot + 1);
+    std::transform(upstream.begin(), upstream.end(), upstream.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (const auto& [prefix, effort] : kLowest) {
+        if (upstream.rfind(prefix, 0) == 0) return effort;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> knownReasoningEffort(const std::string& modelId) {
+    // Mirrors ``reasoning_effort`` in Python's MODELS: gpt-oss always reasons and its template
+    // grades how much; "medium" is the template's own default.
+    static const std::vector<std::string> kGraded = {
+        "user.ggml-gpt-oss-20b-MXFP4-GGUF", "gpt-oss-20b-GGUF", "gpt-oss-120b-mxfp-GGUF", "gpt-oss-120b-GGUF",
+    };
+    const std::string wanted = normalizedModelId(modelId);
+    for (const auto& id : kGraded) {
+        if (normalizedModelId(id) == wanted) return std::string("medium");
+    }
+    return std::nullopt;
+}
+
+bool isReasoningEffort(const std::string& level) { return level == "low" || level == "medium" || level == "high"; }
+
 bool isCompactModel(const std::string& modelId) {
     static const std::vector<std::string> kCompact = {
         // feature_tier="compact" in Python's MODELS
@@ -172,6 +206,8 @@ const std::vector<std::string>& compactWithheldTools() {
         "index_codebase", "search_code", "get_index_status", "clear_code_index",  // grep and file_search find code
         "update_memory", "forget",                        // remember and recall stay
         "env_inspect",                                    // the prompt names the shell and Python
+        "search_skill_hub", "install_skill", "remove_skill",  // as the Python agent's compact tier
+        "create_table", "insert_data", "query_data", "list_tables", "drop_table",  // the scratchpad, likewise
     };
     return kWithheld;
 }

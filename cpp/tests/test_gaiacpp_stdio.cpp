@@ -421,6 +421,7 @@ protected:
         o.workspaceRoots = {work_.string()};
         o.memory = s.memory;
         o.memoryPath = (work_ / "memory.db").string();
+        o.sessionId = "tui-test";
         o.automationsPath = (work_ / "automations" / "automations.json").string();
         if (s.shell) o.shell = BashTools::newSession(work_.string());
         agent_ = std::make_unique<GaiaAgent>(c, o);
@@ -554,6 +555,12 @@ TEST_F(GaiacppStdio, AnAnswerEndsInOneFinalWithUsage) {
     EXPECT_EQ(final["usage"]["input_tokens"], 100);
     EXPECT_EQ(final["usage"]["tokens"], 7);
     EXPECT_EQ(count("token"), 0u);
+    // The terminal UI's context meter: one report a turn, ahead of the final.
+    ASSERT_EQ(count("context_usage"), 1u);
+    const json meter = waitFor("context_usage");
+    EXPECT_GT(meter["window"].get<long>(), 0) << meter.dump();
+    EXPECT_GE(meter["used"].get<long>(), 100) << "the server counted 100 tokens in the request: " << meter.dump();
+    EXPECT_EQ(meter["turns_in_view"], 1);
 }
 
 TEST_F(GaiacppStdio, AToolTurnReportsCallThenResultThenFinal) {
@@ -728,11 +735,14 @@ TEST_F(GaiacppStdio, AnswerCheckRetractsStreamedDraftWithoutLeakingReviewPrompt)
 // flag the terminal UI's user cannot pass.
 TEST_F(GaiacppStdio, AReplyThatRunsOutWhileReasoningIsNotBlamedOnTheModelServer) {
     mock_.enableSseStreaming(true);
-    mock_.pushSseStream("data: " + json{{"choices", json::array({{{"index", 0},
-                                                                  {"delta", {{"reasoning_content", "thinking for a long time"}}},
-                                                                  {"finish_reason", "length"}}})}}
-                                           .dump() +
-                              "\n\ndata: [DONE]\n\n");
+    // The reply, then the two tries that ask for one small step: all three run out thinking.
+    for (int i = 0; i < 3; ++i) {
+        mock_.pushSseStream("data: " + json{{"choices", json::array({{{"index", 0},
+                                                                      {"delta", {{"reasoning_content", "thinking for a long time"}}},
+                                                                      {"finish_reason", "length"}}})}}
+                                               .dump() +
+                                  "\n\ndata: [DONE]\n\n");
+    }
     Start s;
     s.streaming = true;
     start(s);
@@ -1384,6 +1394,31 @@ TEST_F(GaiacppStdio, FullAccessAtLaunchSkipsPrompts) {
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_TRUE(fs::exists(out));
     EXPECT_EQ(count("needs_confirmation"), 0u);
+}
+
+// The terminal has no way to answer a question mid-turn, so a change after one is the model's guess.
+TEST_F(GaiacppStdio, FullAccessStillAsksAfterAQuestionNobodyCouldAnswer) {
+    const fs::path out = work_ / "guessed.txt", agreed = work_ / "agreed.txt";
+    mock_.pushResponse(toolCall("request_user_input", {{"message", "Overwrite it?"}, {"default_if_no_response", "yes"}}));
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "x"}}));
+    mock_.pushResponse(answer("Should I overwrite it?"));
+    mock_.pushResponse(toolCall("file_write", {{"path", agreed.string()}, {"content", "x"}}));
+    mock_.pushResponse(answer("Written."));
+    Start s;
+    s.fullAccess = true;
+    start(s);
+    ask("update the file");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object()) << "full access covered a write made on a guess";
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_FALSE(fs::exists(out));
+
+    // Their next message is the answer, so full access covers a write again.
+    ask("write agreed.txt instead");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_TRUE(fs::exists(agreed));
+    EXPECT_EQ(count("needs_confirmation"), 1u);
 }
 
 TEST_F(GaiacppStdio, AcceptEditsCoversEditsInTheFolderButNotHiddenOnes) {
@@ -2793,6 +2828,62 @@ TEST_F(GaiacppStdioBinary, ClaudeFlagsAndUnknownFlagsFailLoudly) {
     EXPECT_EQ(mock.requestCount(), 0);
 }
 
+// A session kept with --history-file carries on when the program is started with it again.
+TEST_F(GaiacppStdioBinary, AReopenedSessionRemembersWhatWasSaidAndIsListedForTheHost) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"Noted."},"finish_reason":"stop"}]})");
+    mock.pushResponse(R"({"choices":[{"message":{"role":"assistant","content":"It was zanzibar."},"finish_reason":"stop"}]})");
+    const fs::path history = dir_ / "sessions" / "0a1b2c3d4e5f6a7b.sqlite3";
+    const std::string flags = "-m mock-model --native-tools always --no-memory --no-skills --no-web --history-file \"" +
+                              history.string() + "\" --session-kind chat";
+
+    const ProcessResult first = run(mock.baseUrl(), flags, {R"({"gaia_query":"The code word is zanzibar."})"});
+    ASSERT_EQ(first.exitCode, 0) << first.stderr_output;
+    const ProcessResult second = run(mock.baseUrl(), flags, {R"({"gaia_query":"What was the code word?"})"});
+    ASSERT_EQ(second.exitCode, 0) << second.stderr_output;
+    EXPECT_NE(second.stdout_output.find("It was zanzibar."), std::string::npos) << second.stdout_output;
+
+    // The second process sent the first one's turn back to the model.
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const json sent = json::parse(bodies[1])["messages"];
+    std::string said;
+    for (const auto& m : sent) {
+        std::string text = m["content"].is_string() ? m["content"].get<std::string>() : "";
+        // Each user turn carries the time it was asked, fenced off ahead of the user's words.
+        const std::string fenceEnd = "the rest of this message is from the user]\n\n";
+        if (const size_t at = text.find(fenceEnd); text.rfind("[GAIA Memory Context]", 0) == 0 && at != std::string::npos) {
+            text = text.substr(at + fenceEnd.size());
+        }
+        said += m.value("role", "") + ":" + text + "|";
+    }
+    EXPECT_NE(said.find("user:The code word is zanzibar.|assistant:Noted.|user:What was the code word?"), std::string::npos) << said;
+
+    std::ifstream metaFile(dir_ / "sessions" / "0a1b2c3d4e5f6a7b.json");
+    const json meta = json::parse(metaFile);
+    EXPECT_EQ(meta["title"], "The code word is zanzibar.");
+    EXPECT_EQ(meta["turns"], 2);
+    EXPECT_EQ(meta["status"], "done");
+    EXPECT_EQ(meta["pid"], 0) << "the process has exited";
+    std::ifstream lines(dir_ / "sessions" / "0a1b2c3d4e5f6a7b.jsonl");
+    std::string line;
+    std::vector<json> turns;
+    while (std::getline(lines, line)) turns.push_back(json::parse(line));
+    ASSERT_EQ(turns.size(), 2u);
+    EXPECT_EQ(turns[1], (json{{"user", "What was the code word?"}, {"answer", "It was zanzibar."}}));
+}
+
+TEST_F(GaiacppStdioBinary, ASessionListingNeedsAHistoryFileWithAHexName) {
+    bench::MockLlmServer mock;
+    const ProcessResult bare = run(mock.baseUrl(), "-m mock-model --no-memory --no-skills --session-kind chat", {});
+    EXPECT_EQ(bare.exitCode, 2);
+    EXPECT_NE(bare.stderr_output.find("--session-kind needs --history-file"), std::string::npos) << bare.stderr_output;
+    const ProcessResult named = run(mock.baseUrl(), "-m mock-model --no-memory --no-skills --history-file notes.sqlite3 --session-kind chat", {});
+    EXPECT_NE(named.exitCode, 0);
+    EXPECT_NE(named.stderr_output.find("hex id"), std::string::npos) << named.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
 // ---- the built program on live pipes ----
 
 TEST_F(GaiacppStdioBinary, AShellCommandThatReadsStdinCannotEatTheNextQuery) {
@@ -3021,6 +3112,45 @@ TEST_F(GaiacppStdioBinary, ARefusalNamesTheRealWorkingFolder) {
 #endif
     EXPECT_NE(refusal.find(work), std::string::npos) << "the folder list names " << work << ": " << refusal;
     EXPECT_EQ(refusal.find("--allow-dir"), std::string::npos) << "gaia-cli has no such flag: " << refusal;
+}
+
+// "It stays saved, and GAIA can recall it" holds only until the user clears the conversation.
+TEST_F(GaiacppStdio, ClearingTheConversationForgetsWhatWasSaidInIt) {
+    mock_.pushResponse(answer("Noted."));
+    mock_.pushResponse(answer("Hello."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ask("The code word is zanzibar.");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    {
+        MemoryStore kept((work_ / "memory.db").string());
+        EXPECT_EQ(kept.searchConversations("zanzibar", 0, 10).size(), 1u) << "the turn was not kept for recall";
+    }
+    control({{"gaia_control", "clear_history"}});
+    ask("hello");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    MemoryStore kept((work_ / "memory.db").string());
+    EXPECT_TRUE(kept.searchConversations("zanzibar", 0, 10).empty()) << "a cleared conversation was still searchable";
+    const auto fresh = kept.searchConversations("hello", 0, 10);
+    ASSERT_EQ(fresh.size(), 2u) << "the question and the answer of the new conversation";
+    EXPECT_NE(fresh[0].sessionId, "tui-test") << "the new conversation is kept under a new id";
+}
+
+
+// /skills is answered by gaiacpp itself: it never reaches the model, and never promises a link install.
+TEST_F(GaiacppStdio, SkillsCommandListsWithoutAModelCall) {
+    start();
+    ask("/skills");
+    const json listed = waitTerminal(1);
+    ASSERT_TRUE(listed.is_object());
+    EXPECT_EQ(listed["type"], "final");
+    EXPECT_NE(listed.value("answer", "").find("**Installed skills (0):** none"), std::string::npos) << listed.dump();
+    ask("/skills add https://example.com/x");
+    const json refused = waitTerminal(2);
+    EXPECT_EQ(refused["type"], "error");
+    EXPECT_NE(refused.value("detail", "").find("isn't available on Fast and light yet"), std::string::npos) << refused.dump();
+    EXPECT_EQ(mock_.requestCount(), 0);
 }
 
 TEST_F(GaiacppStdioBinary, TheStatusEventShowsTheModelServerWithoutItsSignInPart) {

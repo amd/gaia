@@ -133,6 +133,7 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"replace_function":    RiskWrite,
 	"update_gaia_md":      RiskWrite,
 	"install_skill":       RiskWrite,
+	"dump_document":       RiskWrite,
 	"remove_skill":        RiskWrite,
 	// Erases every memory and past conversation; nothing brings them back.
 	"forget_everything": RiskDestructive,
@@ -143,6 +144,7 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"generate_image":    RiskWrite,
 	"take_screenshot":   RiskWrite,
 	"web_fetch":         RiskWrite,
+	"download_file":     RiskWrite,
 	"forget":            RiskDestructive,
 	"create_automation": RiskWrite,
 	"edit_automation":   RiskWrite,
@@ -173,6 +175,7 @@ var actionTitles = map[string]string{
 	"replace_function":     "Edit this file?",
 	"update_gaia_md":       "Update GAIA.md?",
 	"install_skill":        "Install this skill?",
+	"dump_document":        "Save this document's text to a file?",
 	"install_cli":          "Install this command line tool?",
 	"remove_skill":         "Remove this skill?",
 	"forget_everything":    "Erase all of GAIA's memory?",
@@ -191,9 +194,13 @@ var actionTitles = map[string]string{
 	"file_write":        "Write this file?",
 	"file_edit":         "Edit this file?",
 	"take_screenshot":   "Take a screenshot?",
+	"read_clipboard":    "Read your clipboard?",
+	"write_clipboard":   "Replace your clipboard?",
+	"notify_desktop":    "Show this notification?",
 	"generate_image":    "Create this image?",
 	"forget":            "Forget this memory?",
 	"web_fetch":         "Open this web page?",
+	"download_file":     "Download this file?",
 	"create_automation": "Create this automation?",
 	"edit_automation":   "Change this automation?",
 	"pause_automation":  "Pause this automation?",
@@ -218,6 +225,16 @@ var approveLabels = map[string]string{
 func ActionTitle(action string) string {
 	if title, ok := actionTitles[action]; ok {
 		return title
+	}
+	// A tool a skill brought, run through its tool host: mcp_skill-<skill>_<tool>.
+	if rest, ok := strings.CutPrefix(action, "mcp_skill-"); ok {
+		if skill, _, found := strings.Cut(rest, "_"); found && skill != "" {
+			return "Run this " + skill + " skill tool?"
+		}
+	}
+	// One of GAIA's own tools, served through its tool host: mcp_gaia-<set>_<tool>.
+	if strings.HasPrefix(action, "mcp_gaia-") {
+		return "Use this GAIA tool?"
 	}
 	// A connector's tools are named at runtime; the body shows the call.
 	if strings.HasPrefix(action, "mcp_") {

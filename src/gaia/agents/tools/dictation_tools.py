@@ -153,7 +153,7 @@ class DictationToolsMixin:
     """
 
     def register_dictation_tools(self) -> None:
-        """Register the dictation tool into _TOOL_REGISTRY."""
+        """Register dictate_document and text_to_speech into _TOOL_REGISTRY."""
         from gaia.agents.base.tools import tool
 
         @tool(timeout=DICTATION_TIMEOUT_SECONDS, display_label="Dictating")
@@ -191,6 +191,111 @@ class DictationToolsMixin:
             return self._dictate_document(
                 file_path, form, output_path, pages, voice, speed, audio_format
             )
+
+        @tool(timeout=900)
+        def text_to_speech(
+            text: str,
+            output_path: str = "",
+            voice: str = "",
+            speed: Optional[float] = None,
+        ) -> dict:
+            """Turn text into one audio file with an installed local TTS model.
+
+            Use when the user asks to hear, narrate or save text as audio; to
+            read a whole document aloud use dictate_document. Never downloads a
+            model. The audio is kept in GAIA's audio folder, where the app
+            plays it; output_path adds a copy where the user asked. Long text
+            is split at sentences and joined into one file.
+
+            Args:
+                text: Text to speak.
+                output_path: Optional destination ending in .wav or .mp3 (mp3
+                    is smaller). Empty saves a WAV in GAIA's audio folder only.
+                voice: Kokoro voice, such as af_bella, am_michael, bf_emma, or
+                    bm_george. Omit to use the voice the user chose for
+                    reading aloud.
+                speed: Speech rate from 0.5 to 2.0; 1.0 is normal. Omit to use
+                    the user's chosen speed.
+
+            Returns:
+                status, audio_path (the app's copy), output_path,
+                duration_seconds, voice, model, chunks.
+            """
+            from gaia.agents.tools.path_access import write_access_error
+            from gaia.agents.tools.workspace_paths import _workspace_target
+            from gaia.audio.lemonade_tts import (
+                DEFAULT_TTS_MODEL,
+                SPEECH_CHUNK_CHARS,
+                LemonadeTTSClient,
+                LemonadeTTSError,
+                _split_text,
+            )
+            from gaia.llm.lemonade_client import resolve_lemonade_base_url
+
+            # The same voice and speed the Agent UI and TUI read replies in.
+            try:
+                voice, speed = speech_settings(voice, speed)
+            except ValueError as exc:
+                return {"status": "error", "error": str(exc)}
+            if not text or not text.strip():
+                return {"status": "error", "error": "text to speak must not be empty."}
+            destination = None
+            audio_format = "wav"
+            if output_path:
+                destination = _workspace_target(self, output_path)
+                denied = write_access_error(self, destination)
+                if denied:
+                    return denied
+                audio_format = format_of(destination)
+                if audio_format is None:
+                    return {
+                        "status": "error",
+                        "error": "output_path must end in .wav or .mp3 for local "
+                        "speech output.",
+                    }
+
+            model = DEFAULT_TTS_MODEL
+            # Recorded where the Agent UI serves inline audio from
+            # (gaia.ui.generated_media), then copied to where the user asked.
+            pieces = _split_text(text.strip(), SPEECH_CHUNK_CHARS)
+            try:
+                audio = new_speech_file("speech", audio_format)
+                client = LemonadeTTSClient(
+                    base_url=resolve_lemonade_base_url(
+                        getattr(self, "_base_url", None)
+                    ),
+                    model=model,
+                )
+                client.check_model_available()
+                duration = client.synthesize_file(
+                    pieces, audio, voice=voice, speed=speed, audio_format=audio_format
+                )
+                if destination is not None:
+                    copy_for_user(audio, destination, "text_to_speech")
+            except CopyFailed as exc:
+                return {"status": "error", "error": str(exc), "kept_at": str(audio)}
+            except (ConnectionError, LemonadeTTSError, OSError, ValueError) as exc:
+                return {"status": "error", "error": str(exc)}
+            saved = destination or audio
+            if not saved.is_file() or saved.stat().st_size == 0:
+                return {
+                    "status": "error",
+                    "error": f"Speech synthesis did not create a non-empty file at {saved}.",
+                }
+            result = {
+                "status": "success",
+                "output_path": str(saved),
+                "file_path": str(saved),
+                "audio_path": str(audio),
+                "duration_seconds": round(duration, 2),
+                "format": audio_format,
+                "voice": voice,
+                "model": model,
+                "chunks": len(pieces),
+            }
+            if destination is not None:
+                result["saved_to"] = str(destination)
+            return result
 
     # ------------------------------------------------------------------ steps
 

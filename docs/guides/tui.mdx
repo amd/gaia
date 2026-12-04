@@ -844,10 +844,12 @@ their own — `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/
 needs a peer new enough to serve it (see the [memory guide](/guides/memory#terminal-ui-memory)).
 `/agents` is always available.
 
-On `gaiacpp`, the native agent, `/sessions`, `/context`, `/skills` and `/image`
-are not available yet. They drop out of `/help` and the palette
-too, and typing one answers with a line that names the Python agent
-(`/agent gaiapy` switches to it). Every other command works on both programs.
+On `gaiacpp`, the native agent, `/image` is not available yet. It drops out of
+`/help` and the palette too, and typing it answers with a line that names the
+Python agent (`/agent gaiapy` switches to it). `/skills` lists there, but adding
+a skill from a link is not available on it yet: ask for a skill in chat and
+GAIA finds it on the hub and asks before installing. Every other command works
+on both programs.
 
 With the GAIA agent, a line that starts with `/` and one word is read as a command and is
 never sent to the model. If it is not a command or an installed skill, the answer
@@ -1166,7 +1168,7 @@ The list shows chats only; `a` in the list (or `/sessions all`) adds eval and
 scheduled runs. Sessions are kept by the GAIA agent the TUI starts itself,
 under `~/.gaia/tui/history/`. When the agent is an installed binary that runs
 through the background service instead, it doesn't keep them yet: `/sessions`
-and `--resume` say so rather than showing an empty list. `gaiacpp`, the Fast and light agent, doesn't keep sessions yet either: `--resume` with it stops and names Full-featured to use instead, and so does `/sessions`.
+and `--resume` say so rather than showing an empty list. `gaiacpp`, the Fast and light agent, keeps sessions in the same files, so `/sessions` and `--resume` work with it, and a session saved by one program reopens with the other. An older `gaiacpp` left on the PC by an earlier GAIA keeps none: `--resume` then says so and asks you to update.
 
 ## Which agent program answers
 

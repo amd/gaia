@@ -1,0 +1,16 @@
+{
+  "_comment": "Model id -> the reasoning_effort GAIA sends after a reply that was all reasoning (null: none). Python's cloud_lowest_reasoning_effort and gaiacpp's cloudLowestReasoningEffort must both return these.",
+  "probes": {
+    "fireworks.deepseek-v4p1-flash": "none",
+    "fireworks.DeepSeek-V4-Pro-0813": "none",
+    "fireworks.accounts/fireworks/models/deepseek-v4p1-flash": null,
+    "amd.claude-opus-5": "none",
+    "fireworks.qwen3.8-flash-next": "low",
+    "fireworks.glm-5p3-flash": null,
+    "deepseek-v4p1-flash": null,
+    "user.deepseek-v4": null,
+    "Qwen3.6-35B-A3B-GGUF": null,
+    "other.deepseek-v4": null,
+    "": null
+  }
+}

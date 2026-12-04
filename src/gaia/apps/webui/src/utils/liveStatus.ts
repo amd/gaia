@@ -74,7 +74,9 @@ const SKILL_RELOAD_REASONS = new Map<string, Parameters<Translate>[0]>([
 
 /** Why a chat has no context measurement, in the chosen language; an unknown reason stays as sent. */
 export function localizeContextReason(t: Translate, reason: string): string {
-    return reason === "Not available yet: gaiacpp doesn't report what fills its context."
+    // The second wording is what gaiacpp sent before it measured its context.
+    return reason === "Not measured for this turn: the model's context size isn't known."
+        || reason === "Not available yet: gaiacpp doesn't report what fills its context."
         ? t('ctx.nativeUnavailable')
         : reason;
 }
@@ -124,7 +126,5 @@ export function localizeLiveStatus(t: Translate, label: string): string {
     if (label === 'Downloaded the speech model') return t('live.speechModelDoneNoSize');
     m = /^Downloading (\S+)$/.exec(label);
     if (m) return t('live.downloadingModel', { model: m[1] });
-    m = /^Undo may not work for this turn: (\S+) doesn't record file changes yet\.$/.exec(label);
-    if (m) return t('turnChanges.nativeNoUndo', { name: m[1] });
     return label;
 }

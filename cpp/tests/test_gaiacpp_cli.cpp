@@ -261,6 +261,119 @@ TEST_F(GaiacppCli, NoWebRefusesAShellFetchAndTellsTheModelTheRule) {
     EXPECT_EQ(bodies[1].find("Could not resolve host"), std::string::npos) << "curl ran";
 }
 
+// A script reads the exit code: an answer written after a write was refused is not a finished run.
+TEST_F(GaiacppCli, AToolNobodyCouldApproveMakesTheRunIncompleteAndExitsOne) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"out.txt","content":"x"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("I couldn't write the file."), 120, 0, 9));
+    const gaia::ProcessResult r = run(mock, (dir_ / "turns.jsonl").string());
+
+    EXPECT_EQ(r.exitCode, 1) << r.stdout_output;
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["status"], "incomplete");
+    EXPECT_EQ(out["is_error"], true);
+    EXPECT_EQ(out["unapproved_tools"], json::array({"file_write"}));
+    EXPECT_EQ(out["result"], "I couldn't write the file.") << "the answer is still printed";
+    EXPECT_NE(r.stderr_output.find("--dangerously-skip-permissions"), std::string::npos) << r.stderr_output;
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "out.txt"));
+}
+
+// With the flag the same call runs, and the run is a success.
+TEST_F(GaiacppCli, TheSameToolWithPermissionsSkippedRunsAndExitsZero) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"out.txt","content":"x"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Written."), 120, 0, 9));
+    const gaia::ProcessResult r =
+        run(mock, (dir_ / "turns.jsonl").string(), " --dangerously-skip-permissions");
+
+    EXPECT_EQ(r.exitCode, 0) << r.stdout_output << r.stderr_output;
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["status"], "success");
+    EXPECT_EQ(out.count("unapproved_tools"), 0u);
+    EXPECT_TRUE(fs::exists(dir_ / "work" / "out.txt"));
+}
+
+TEST_F(GaiacppCli, ATimeLimitStopsACommandInFlightAndTheRunIsIncomplete) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"sleep 30","timeout_ms":60000})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("never reached"), 120, 0, 9));
+    const auto started = std::chrono::steady_clock::now();
+    const gaia::ProcessResult r =
+        run(mock, (dir_ / "turns.jsonl").string(), " --dangerously-skip-permissions --time-limit 2");
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+
+    EXPECT_LT(took, 15.0) << "the limit must end the sleeping command, not wait for it";
+    EXPECT_EQ(r.exitCode, 1) << r.stdout_output;
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["status"], "incomplete");
+    EXPECT_EQ(out["time_limit_reached"], true);
+    EXPECT_NE(out["result"].get<std::string>().find("2-second time limit"), std::string::npos) << out["result"];
+}
+
+TEST_F(GaiacppCli, DisallowedToolsAreGoneFromTheRunAndAGlobThatMatchesNothingIsAnError) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("ok"), 100, 0, 5));
+    const gaia::ProcessResult r = run(mock, (dir_ / "turns.jsonl").string(), " --disallowed-tools \"file_write,git_*\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stdout_output << r.stderr_output;
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["withheld_tools"], json::array({"file_write", "git_diff", "git_log", "git_show", "git_status"}));
+    const std::string sent = mock.receivedBodies().at(0);
+    EXPECT_EQ(sent.find("\"file_write\""), std::string::npos) << "a withheld tool is not offered to the model";
+    EXPECT_EQ(sent.find("\"git_status\""), std::string::npos);
+    EXPECT_NE(sent.find("\"file_read\""), std::string::npos);
+
+    bench::MockLlmServer unused;
+    const gaia::ProcessResult bad = run(unused, (dir_ / "turns.jsonl").string(), " --disallowed-tools no_such_tool");
+    EXPECT_EQ(bad.exitCode, 1);
+    EXPECT_EQ(unused.requestCount(), 0) << "no model time is spent on a run that can't be set up";
+    const json record = json::parse(bad.stdout_output);
+    EXPECT_EQ(record["status"], "error");
+    EXPECT_NE(record["result"].get<std::string>().find("no tool matches no_such_tool"), std::string::npos) << record.dump();
+    EXPECT_NE(record["result"].get<std::string>().find("file_read"), std::string::npos) << "it names the tools there are";
+}
+
+TEST_F(GaiacppCli, TheRunFlagsAreForHeadlessRunsOnly) {
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    for (const char* args : {"serve --time-limit 5", "--mcp --disallowed-tools file_read", "-p hi --time-limit 0",
+                             "-p hi --time-limit soon"}) {
+        const gaia::ProcessResult r = gaia::ProcessRunner::run(bin + " " + args, 30000, (dir_ / "work").string(), isolated());
+        EXPECT_EQ(r.exitCode, 2) << args << ": " << r.stderr_output;
+    }
+}
+
+// Nobody can answer a question in a headless run; a write made on the model's guess is not covered
+// by skipped permissions.
+TEST_F(GaiacppCli, AfterAQuestionNobodyCouldAnswerSkippedPermissionsDoNotCoverAChange) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("request_user_input", R"({"message":"Overwrite the file?","default_if_no_response":"yes"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"guessed.txt","content":"x"})"), 110, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("I need your answer: overwrite the file?"), 120, 0, 9));
+    const gaia::ProcessResult r = run(mock, (dir_ / "turns.jsonl").string(), " --dangerously-skip-permissions");
+
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "guessed.txt")) << "the write ran on an answer nobody gave";
+    EXPECT_EQ(r.exitCode, 1) << r.stdout_output;
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["unapproved_tools"], json::array({"file_write"}));
+    EXPECT_NE(mock.receivedBodies().at(1).find("The user cannot answer a question mid-run here"), std::string::npos);
+    EXPECT_NE(r.stderr_output.find("answer it in the prompt"), std::string::npos) << r.stderr_output;
+}
+
+// The switch reads the snippet itself: code that goes online is refused before it starts.
+TEST_F(GaiacppCli, NoWebRefusesAPythonSnippetThatGoesOnline) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(
+        toolCall("run_python", R"j({"code":"import urllib.request\nprint(urllib.request.urlopen('https://example.invalid/').status)"})j"),
+        100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Web access is off, so I could not fetch it."), 120, 0, 9));
+    const gaia::ProcessResult r = run(mock, "", " --dangerously-skip-permissions");
+    ASSERT_EQ(r.exitCode, 0) << r.stdout_output << r.stderr_output;
+    const std::string sent = mock.receivedBodies().at(1);
+    EXPECT_NE(sent.find("Web access is off for this run"), std::string::npos) << sent.substr(sent.size() > 900 ? sent.size() - 900 : 0);
+    EXPECT_NE(sent.find("the snippet"), std::string::npos) << "the refusal should name the snippet, not a temp file";
+    EXPECT_EQ(sent.find("\\\"executed\\\":true"), std::string::npos) << "the snippet ran";
+}
+
 TEST_F(GaiacppCli, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(toolCall("analyze_image", R"({"path":"chart.png","question":"what is it"})"), 100, 0, 5));
@@ -1141,6 +1254,27 @@ TEST_F(GaiacppCli, PrintModeRejectsBothInlinePromptAndPromptFile) {
     ASSERT_EQ(ok.exitCode, 0) << ok.stderr_output;
     ASSERT_EQ(mock.requestCount(), 1);
     EXPECT_NE(mock.receivedBodies().back().find("prompt from file"), std::string::npos);
+}
+
+// A new install has the starter skills with nothing downloaded or copied by hand.
+TEST_F(GaiacppCli, AFreshHomeListsTheStarterSkillsTheBinaryCarries) {
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const fs::path home = dir_ / "gaia-home";
+    ASSERT_FALSE(fs::exists(home / "skills")) << "the test must start with no installed skills";
+
+    const gaia::ProcessResult r =
+        gaia::ProcessRunner::run(bin + " skills list", 30000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stdout_output.find("coding  (agent-bundled)"), std::string::npos) << r.stdout_output;
+    EXPECT_NE(r.stdout_output.find("summarize  (agent-bundled)"), std::string::npos) << r.stdout_output;
+
+    // Unpacked once, under the GAIA home, with the skill's own files beside it.
+    fs::path pack;
+    for (const auto& e : fs::directory_iterator(home / "cache" / "gaiacpp-skills")) pack = e.path();
+    EXPECT_TRUE(fs::is_regular_file(pack / "coding" / "SKILL.md")) << pack;
+    EXPECT_TRUE(fs::is_regular_file(pack / ".complete"));
+    EXPECT_FALSE(fs::exists(home / "skills")) << "the user's own skill folder is left alone";
 }
 
 TEST_F(GaiacppCli, SkillsAndModelsHelpExitZeroWithUsage) {

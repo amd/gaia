@@ -176,6 +176,12 @@ struct Message {
     /// as JSON null if it is empty (matching Python's assistant-turn shape).
     std::vector<ToolCall> toolCalls;
 
+    /// The reasoning an ASSISTANT message came with. Sent back to the model
+    /// as `reasoning_content` for the rest of the turn it was written in, so
+    /// the model keeps its own line of thought from step to step; the agent
+    /// clears it when the turn is saved.
+    std::optional<std::string> reasoning;
+
     /// When present, `parts` supersedes `content` on serialization:
     /// toJson() emits content as a JSON array of ContentPart. `content` is
     /// left untouched but ignored. This is additive/source-compatible —
@@ -314,6 +320,10 @@ struct ToolInfo {
     /// For a CONFIRM tool: false lets this one call run without asking (a
     /// read-only shell command). Unset = every call asks.
     std::function<bool(const json& args)> needsConfirm;
+
+    /// True when no answer may stand for a later call: an "always" counts for this call only
+    /// and is never stored. Set it with no grantScope, so no prompt offers "always" at all.
+    bool askEveryTime = false;
 
     /// True when one result may take a quarter of the context window instead of the usual cap:
     /// for a tool whose result is already the short form of a lot of reading.
@@ -474,7 +484,6 @@ struct AgentConfig {
     /// Send the model card's own sampling (knownSampling) in place of `temperature` when
     /// the model has one. gaiacpp turns it on unless the user chose a temperature.
     bool cardSampling = false;
-
     /// Sent as ``reasoning_effort`` on every chat completion request (low, medium,
     /// high, ...: whatever the endpoint accepts). Empty sends nothing, and the
     /// server uses its own default. Also set by GAIA_REASONING_EFFORT.

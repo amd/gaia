@@ -659,6 +659,36 @@ TEST(MCPHttpAgentTest, AToolCallThatFailedAfterItWasSentIsNotSentAgain) {
     EXPECT_NE(result.dump().find("not sent again"), std::string::npos) << result.dump();
 }
 
+namespace {
+class McpNotingAgent : public McpCallingAgent {
+public:
+    using McpCallingAgent::McpCallingAgent;
+    std::vector<std::string> noted;
+
+private:
+    void onMcpToolMayChange(const std::string& server, const std::string& tool) override {
+        noted.push_back(server + ": " + tool);
+    }
+};
+}  // namespace
+
+// What an undo record lists as "could not be tracked" comes from this hook.
+TEST(MCPHttpAgentTest, OnlyAToolThatMayChangeSomethingIsAnnouncedBeforeItRuns) {
+    MockMcpHttpServer server;
+    AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:9";
+    cfg.silentMode = true;
+    McpNotingAgent agent(cfg);
+    agent.initForTest();
+    ASSERT_TRUE(agent.connectMcpServer("weather", httpConfig(server.url())));
+
+    agent.toolRegistry().executeTool("mcp_weather_get_weather", {{"city", "Austin"}});
+    EXPECT_TRUE(agent.noted.empty()) << "a read-only tool changes nothing";
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.toolRegistry().executeTool("mcp_weather_delete_file", {{"path", "a.txt"}});
+    EXPECT_EQ(agent.noted, std::vector<std::string>{"weather: delete_file"});
+}
+
 // ---------------------------------------------------------------------------
 // The server's own "timeout" from mcp_servers.json, over HTTP
 // ---------------------------------------------------------------------------

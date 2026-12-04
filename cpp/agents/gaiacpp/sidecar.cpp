@@ -1,6 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "skill_tool_host.h"
+#include "card_tools.h"
 #include "sidecar.h"
 
 #include <atomic>
@@ -35,6 +37,7 @@
 
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "embedded_skills.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "stdio_server.h"
@@ -62,7 +65,7 @@ constexpr const char* kApiVersion = "2.27";
 const std::vector<std::string> kOneShotFields = {"time_limit", "disallowed_tools", "no_web",
                                                  "no_skills", "skip_permissions", "full_access"};
 // Shown by the Agent UI's context meter in place of a measurement.
-constexpr const char* kNoContextMeasure = "Not available yet: gaiacpp doesn't report what fills its context.";
+constexpr const char* kNoContextMeasure = "Not measured for this turn: the model's context size isn't known.";
 
 // A turn's timings in the shape the Agent UI measures turns from (turn_insights.turn_record),
 // so its answer time leaves out the time spent waiting on the user, as Full-featured's does.
@@ -145,6 +148,7 @@ struct Run {
     bool finished = false;
     std::atomic<bool> cancelled{false};
     std::map<std::string, std::string> decisions;  // confirm_id -> decision ("" while waiting)
+    std::map<std::string, std::optional<std::string>> answers;  // request_id -> the user's answer, once given
     bool unattended = false;     // nobody can answer an approval on this turn
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
@@ -237,7 +241,11 @@ public:
         if (title == "Tool Args") {
             emit({{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}});
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data}});
+            json card;
+            const std::string render = cardFor(tool, data, card);
+            // A card is drawn from its own payload; the model still gets the whole result.
+            if (render.empty()) emit({{"type", "tool_result"}, {"tool", tool}, {"data", data}});
+            else emit({{"type", "tool_result"}, {"tool", tool}, {"render", render}, {"data", card}});
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
@@ -347,7 +355,9 @@ std::string grantLabel(const std::string& key) {
     }
     const std::string folder = changedFolder(key);
     if (!folder.empty()) return "changes to files in " + visible(folder, Shown::Name);
-    return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
+    const std::string tool = key.substr(0, key.find(':'));
+    const std::string hosted = skillToolHostLabel(tool);
+    return hosted.empty() ? "Use " + visible(tool, Shown::Name) : hosted;
 }
 
 std::string toolCategory(const ToolInfo& t) {
@@ -357,7 +367,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"file_read", "file_io"}, {"file_write", "file_io"}, {"file_edit", "file_io"},
         {"file_search", "file_search"}, {"bash_execute", "shell"}, {"wait_for_condition", "shell"}, {"env_inspect", "shell"},
         {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
-        {"web_fetch", "browser"}, {"web_search", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
+        {"web_fetch", "browser"}, {"web_search", "browser"}, {"download_file", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"transcribe_audio", "audio"},
@@ -386,7 +396,7 @@ bool sameOrInside(const std::string& path, const std::string& folder) {
 }
 
 std::string toolRisk(const std::string& tool) {
-    if (isShellTool(tool)) return "execute";
+    if (isShellTool(tool) || tool == "run_python") return "execute";
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
@@ -772,6 +782,7 @@ private:
         cfg.cardSampling = true;  // the model's published sampling, as the Python agent sends
         cfg.silentMode = true;
         cfg.streaming = true;
+        cfg.maxSteps = opts_.maxSteps;
         cfg.maxHistoryMessages = 0;  // the UI fits history to the window
         cfg.responseMode = ResponseMode::Conversational;
         cfg.apiKey = server.apiKey;
@@ -799,6 +810,10 @@ private:
         o.webTools = !(s.noWeb || opts_.noWeb);
         o.webOff = s.noWeb || opts_.noWeb;
         o.skills = !(s.noSkills || opts_.noSkills);
+        o.skillHints = opts_.skillHints;
+        o.skillToolHost = true;  // GAIA_SKILL_HOST=0 turns it off
+        o.desktopTools = true;
+        o.screenshots = true;  // asks before every capture
         o.learnedSkills = !opts_.noLearnedSkills;
         o.memory = !opts_.noMemory;
         o.documents = !opts_.noDocuments;
@@ -809,6 +824,8 @@ private:
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;
         o.memoryPrivate = s.memoryPrivate;
+        // A one-shot run ("~run-id") has no chat the user could delete later, so nothing of it is kept.
+        if (!s.id.empty() && s.id[0] != '~') o.sessionId = s.id;
         if (!s.shell) s.shell = BashTools::newSession();
         o.shell = s.shell;
         Session* raw = &s;
@@ -821,6 +838,8 @@ private:
             agent->setConfig(pinned);
         }
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
+        agent->setUserQuestionPrompt(
+            [this, raw](const GaiaAgent::UserQuestion& question) { return askUser(*raw, question); });
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
@@ -885,7 +904,9 @@ private:
             std::lock_guard<std::mutex> lock(s.currentMu);
             run = s.current;
         }
-        if (s.bypass.load() && !needsPersonToApprove(tool)) {
+        // Full access approves everything except a change on the model's guess after a question
+        // nobody answered: then a person decides, as everywhere else.
+        if (s.bypass.load() && !needsPersonToApprove(tool) && !(s.agent && s.agent->hasUnansweredQuestion())) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
                 run->push({{"type", "status"},
@@ -896,11 +917,14 @@ private:
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
+        // After a question nobody answered, a change must not ride on the model's guess: a person decides.
+        const bool guessing = s.agent && s.agent->hasUnansweredQuestion();
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         // Skipping approvals keeps the folders; a command GAIA can't check could leave them, so it still asks.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool) && unchecked.empty()) {
+        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool) && !guessing &&
+            unchecked.empty()) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -930,7 +954,7 @@ private:
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                           : pathAccess ? pathAccessQuestion(args)
-                                                       : !autoSummary.empty() ? autoSummary : "Use " + tool;
+                                                       : !autoSummary.empty() ? autoSummary : useSummary(tool);
         json ev = {{"type", "needs_confirmation"},
                    {"run_id", run->id},
                    {"action", tool},
@@ -998,6 +1022,68 @@ private:
         }
         // Only an answered "deny" is the user's no; a timeout or a stop is nobody's.
         return d == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::UNATTENDED;
+    }
+
+    // request_user_input: show the user the agent's question and wait for /respond.
+    GaiaAgent::UserAnswer askUser(Session& s, const GaiaAgent::UserQuestion& question) {
+        using Answer = GaiaAgent::UserAnswer;
+        std::shared_ptr<Run> run;
+        {
+            std::lock_guard<std::mutex> lock(s.currentMu);
+            run = s.current;
+        }
+        // A one-shot run has nobody watching: the question goes in the reply instead.
+        if (!run || run->unattended) return Answer{Answer::Kind::NoChannel, ""};
+        const std::string requestId = randomHex(16);
+        {
+            std::lock_guard<std::mutex> lock(run->mu);
+            run->answers[requestId] = std::nullopt;
+        }
+        json options = json::array();
+        for (const auto& choice : question.choices) options.push_back({{"value", choice}, {"label", choice}});
+        run->push({{"type", "needs_input"},
+                   {"run_id", run->id},
+                   {"request_id", requestId},
+                   {"question", question.message},
+                   {"options", options},
+                   {"allow_free_text", true},
+                   {"sensitive", false},
+                   {"respond_url", "/v1/gaia/query/" + run->id + "/respond"},
+                   {"timeout_seconds", question.timeoutSeconds}});
+        // Other chats may run while this one waits for its user.
+        if (s.agent) s.agent->releaseNpu();
+        if (s.turnLock) s.turnLock->unlock();
+        std::optional<std::string> given;
+        {
+            std::unique_lock<std::mutex> lock(run->mu);
+            run->cv.wait_for(lock, std::chrono::seconds(question.timeoutSeconds),
+                             [&] { return run->cancelled.load() || run->answers[requestId].has_value(); });
+            given = run->answers[requestId];
+            run->answers.erase(requestId);
+        }
+        if (s.turnLock) {
+            // Stopped while other chats hold the sidecar: don't wait a whole turn to find out.
+            ++approvalsReturning_;
+            while (!s.turnLock->try_lock_for(std::chrono::milliseconds(100))) {
+                if (run->cancelled) {
+                    --approvalsReturning_;
+                    return Answer{Answer::Kind::NoAnswer, ""};
+                }
+            }
+            --approvalsReturning_;
+            // Another chat may have moved the process; the shell keeps its own folder.
+            std::error_code ec;
+            if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
+        }
+        if (!given) {
+            if (!run->cancelled) {  // a stopped turn is not a question left unanswered
+                run->push({{"type", "status"},
+                           {"message", "No answer to GAIA's question in " + std::to_string(question.timeoutSeconds) +
+                                           " seconds, so it went on without one."}});
+            }
+            return Answer{Answer::Kind::NoAnswer, ""};
+        }
+        return Answer{Answer::Kind::Answered, *given};
     }
 
     std::shared_ptr<Run> findRun(const std::string& id) {
@@ -1167,7 +1253,31 @@ private:
         });
         server_.Post(R"(/v1/gaia/query/([^/]+)/respond)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
-            sendDetail(res, 404, "This agent asks no questions mid-turn");
+            const std::string id = req.matches[1];
+            auto run = findRun(id);
+            if (!run) {
+                return sendDetail(res, 404, "No run " + id + " is in flight. It may have already finished or been "
+                                            "cancelled; the answer was not delivered.");
+            }
+            const json body = json::parse(req.body, nullptr, false);
+            const std::string requestId = body.is_object() && body.contains("request_id") && body["request_id"].is_string()
+                                              ? body["request_id"].get<std::string>()
+                                              : std::string();
+            if (requestId.empty() || !body.contains("value") || !body["value"].is_string()) {
+                return sendDetail(res, 422, "request_id and value are required, both as text");
+            }
+            {
+                std::lock_guard<std::mutex> lock(run->mu);
+                const auto pending = run->answers.find(requestId);
+                // Loud, not dropped: the agent would otherwise wait out its timeout on an answer that went nowhere.
+                if (pending == run->answers.end() || pending->second.has_value()) {
+                    return sendDetail(res, 409, "Question " + requestId + " is not pending on run " + id +
+                                                ": it was already answered, timed out, or never asked.");
+                }
+                pending->second = body["value"].get<std::string>();
+            }
+            run->cv.notify_all();
+            sendJson(res, 200, {{"run_id", id}, {"request_id", requestId}, {"delivered", true}});
         });
         server_.Post(R"(/v1/gaia/query/([^/]+)/followup)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
@@ -1277,6 +1387,7 @@ private:
         if (action == "wait_for_condition") return "Waiting for a condition";
         if (action == "web_fetch") return "Reading web page";
         if (action == "web_search") return "Searching the web";
+        if (action == "download_file") return "Downloading a file";
         if (action == "take_screenshot") return "Taking screenshot";
         if (action == "generate_image") return "Generating image";
         if (action == kPathAccessPrompt) return "Accessing a folder or file";
@@ -1366,8 +1477,10 @@ private:
                 any = true;
                 if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
             }
-            if (!any) unmatched.push_back(p);
+            // A hosted tool arrives when its skill loads, so its name has nothing to match yet.
+            if (!any && p.rfind("mcp_", 0) != 0) unmatched.push_back(p);
         }
+        agent.setDisallowedTools(patterns);
         if (!unmatched.empty()) {
             std::string list, all;
             for (const auto& u : unmatched) list += (list.empty() ? "" : ", ") + u;
@@ -1459,11 +1572,51 @@ private:
         }
     }
 
+    // What a call is asked as when nothing better is known: a skill's hosted tool is named with its skill.
+    static std::string useSummary(const std::string& tool) {
+        const std::string hosted = skillToolHostLabel(tool);
+        return hosted.empty() ? "Use " + tool : hosted;
+    }
+
+    // The tools a chat's agent has, read once from an agent built the way a chat's is. A skill is
+    // listed only when gaiacpp has every tool it needs: the page and the / menu offer what can run.
+    static const std::set<std::string>& chatToolNames() {
+        static const std::set<std::string> names = [] {
+            AgentConfig cfg;
+            cfg.silentMode = true;
+            GaiaAgent::Options o;
+            o.skills = false;
+            o.memoryPath = ":memory:";
+            GaiaAgent probe(cfg, o);
+            std::set<std::string> found;
+            for (const auto& [name, info] : probe.tools().allTools()) found.insert(name);
+            return found;
+        }();
+        return names;
+    }
+
     void skillsList(httplib::Response& res) {
         try {
-            SkillLibrary lib;
-            json skills = json::array();
+            SkillLibrary lib(gaiacppSkillRoots());
+            const std::set<std::string>& tools = chatToolNames();
+            lib.setToolView(GaiaAgent::skillToolAliases(), [&tools](const std::string& name) { return tools.count(name) > 0; });
+            // As a chat's agent decides it: a skill's own tools run when they are built in or a tool host can run them.
+            lib.setBuiltInSkillTools(GaiaAgent::builtInSkillTools());
+            const bool host = !skillToolHostCommand().empty();
+            if (host) {
+                lib.setServedTools([](const std::string& tool) {
+                    return GaiaAgent::servedToolName(skillToolHostSets(), tool);
+                });
+            }
+            json skills = json::array(), unavailable = json::array();
             for (const auto& [name, s] : lib.skills()) {
+                const bool runsOwn = GaiaAgent::canRunOwnTools(lib, s, host);
+                lib.setSkillToolHost([runsOwn] { return runsOwn; });
+                const std::vector<std::string> missing = lib.missingTools(s);
+                if (!missing.empty()) {
+                    unavailable.push_back({{"name", s.name}, {"missing_tools", missing}});
+                    continue;
+                }
                 skills.push_back({{"name", s.name}, {"description", s.description},
                                   {"version", s.version ? json(*s.version) : json(nullptr)},
                                   {"tier", s.securityTier()}, {"tools", s.toolNames()}, {"path", s.root},
@@ -1474,7 +1627,7 @@ private:
                 const size_t sep = f.find(": ");
                 invalid[f.substr(0, sep)] = sep == std::string::npos ? "" : f.substr(sep + 2);
             }
-            sendJson(res, 200, {{"skills", skills}, {"invalid", invalid}});
+            sendJson(res, 200, {{"skills", skills}, {"invalid", invalid}, {"unavailable", unavailable}});
         } catch (const std::exception& e) {
             sendDetail(res, 500, std::string("Failed to list skills: ") + e.what());
         }
@@ -1543,6 +1696,17 @@ private:
         }
         const bool undoRequested = body.contains("changes_turn_id") && body["changes_turn_id"].is_string();
         if (undoRequested && sid.empty()) throw BadRequest(422, "changes_turn_id needs a session_id");
+        // The record of the files this turn changes; the Agent UI undoes the turn from it.
+        std::shared_ptr<TurnRecorder> recorder;
+        if (undoRequested) {
+            try {
+                recorder = std::make_shared<TurnRecorder>(sid, body["changes_turn_id"].get<std::string>());
+            } catch (const std::invalid_argument& e) {
+                throw BadRequest(422, std::string("changes_turn_id: ") + e.what());
+            } catch (const std::exception& e) {
+                throw BadRequest(500, std::string("The undo record for this turn could not be started: ") + e.what());
+            }
+        }
         const bool reasoning = body.value("reasoning", false);
         const std::string model = body.value("model", "");
         int maxSteps = 0;
@@ -1705,7 +1869,7 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, maxSteps, documents, hasDocuments,
                      attachedFiles,
-                     reasoning, undoRequested, hasTurns, workdir]() mutable {
+                     reasoning, recorder, hasTurns, workdir]() mutable {
             // One chat works at a time: the working folder is process-wide. A
             // chat waiting on its user lets go of it (see confirm()).
             std::unique_lock<std::timed_mutex> turnLock(turnsMu_, std::defer_lock);
@@ -1744,9 +1908,15 @@ private:
                 ensureAgent(*s, server);
                 if (s->temporary) {
                     // A launch flag withholds as much as the run's own.
-                    if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
-                    if ((s->noSkills || opts_.noSkills) && !SkillLibrary().skills().empty()) {
+                    const bool noWeb = s->noWeb || opts_.noWeb;
+                    const bool noSkills = s->noSkills || opts_.noSkills;
+                    if (noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "download_file", "open_url"});
+                    if (noSkills && !SkillLibrary(gaiacppSkillRoots()).skills().empty()) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
+                    }
+                    // The hub tools need both: skills on, and the web to reach the hub.
+                    if (noWeb || noSkills) {
+                        withheld.insert(withheld.end(), {"search_skill_hub", "install_skill", "remove_skill"});
                     }
                     if (opts_.noMemory) withheld.insert(withheld.end(), {"forget", "recall", "remember", "update_memory"});
                     if (opts_.noDocuments) {
@@ -1768,10 +1938,8 @@ private:
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 const std::string folderProblem = enterWorkingDirectory(*s, workdir);
                 if (!folderProblem.empty()) throw std::runtime_error(folderProblem);
-                if (undoRequested) {
-                    s->console->emit({{"type", "status"},
-                                      {"message", "Undo may not work for this turn: gaiacpp doesn't record file changes yet."}});
-                }
+                s->agent->setTurnRecorder(recorder);
+                s->agent->setSurface(run->surface);
                 if (opts_.noVision) {
                     // The UI links a turn's attachments in its text; the chat model here can't take an image.
                     std::string names;
@@ -1808,6 +1976,8 @@ private:
                 if (DocumentIndex* docs = s->agent->documents()) dropRemovedPassages(history, docs->files());
                 dropDetachedReads(history, gone);
                 s->agent->setHistory(history);
+                // Earlier turns came from the caller, not from the user's keyboard this turn.
+                if (!history.empty()) s->agent->markExternalContent();
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 // gaia -p --time-limit: a stop at the limit, which also ends a model call or command in flight.
@@ -1882,14 +2052,20 @@ private:
                     usage["input_tokens"] = r["usage"].value("prompt_tokens", 0);
                     usage["cached_tokens"] = r["usage"].value("cached_tokens", 0);
                 }
+                const bool measured = r.contains("context") && r["context"].is_object();
                 if (run->timedOut) {
                     terminal = timeLimitFinal(*run);
                     terminal["usage"] = usage;
+                    if (measured) {
+                        terminal.erase("context_error");
+                        terminal["context"] = r["context"];
+                    }
                 } else if (run->cancelled) {
                     terminal = {{"type", "final"}, {"answer", ""}};
                 } else {
-                    terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage},
-                                {"context_error", kNoContextMeasure}};
+                    terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage}};
+                    if (measured) terminal["context"] = r["context"];
+                    else terminal["context_error"] = kNoContextMeasure;
                     if (r.contains("telemetry") && r["telemetry"].is_object()) {
                         terminal["performance"] = turnRecord(r["telemetry"]);
                     }
@@ -1905,15 +2081,6 @@ private:
                         if (!down.empty()) {
                             terminal["answer"] = down;
                             terminal["failure"] = nothing ? std::string(kModelServerDown) : down;
-                        }
-                    }
-                    if (!s->temporary && !terminal.value("failed", false)) {
-                        try {
-                            s->agent->rememberTurn(s->id, text, terminal.value("answer", ""));
-                        } catch (const std::exception& e) {
-                            // The answer stands; only the past-chat search misses this turn.
-                            std::cerr << "turn " << run->id << ": could not keep it for past-chat search: " << e.what()
-                                      << std::endl;
                         }
                     }
                     if (hasTurns) {
@@ -1944,6 +2111,17 @@ private:
             } catch (...) {
                 // Anything else would end the process and every other chat with it.
                 terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}, {"status", 500}};
+            }
+            if (recorder) {
+                if (s->agent) s->agent->setTurnRecorder(nullptr);
+                try {
+                    recorder->finish();
+                } catch (const std::exception& e) {
+                    // The files are as the turn left them; what is short is the record to undo it from.
+                    run->push({{"type", "status"},
+                               {"message", std::string("Undo may not work for this turn: its record could not be "
+                                                       "completed (") + e.what() + ")."}});
+                }
             }
             if (!run->refusedAction.empty()) terminal = unattendedRefusal(*run);
             if (!withheld.empty() && terminal.value("type", "") == "final") terminal["withheld_tools"] = withheld;

@@ -438,6 +438,33 @@ TEST(ModelRegistryTest, ThinkingMatchesTheSharedProbes) {
     }
 }
 
+// tests/unit/test_cpp_model_registry_mirror.py checks Python against the same file.
+TEST(ModelRegistryTest, LowestReasoningEffortMatchesTheSharedProbes) {
+    std::ifstream in(std::string(GAIA_TEST_FIXTURES_DIR) + "/cloud_lowest_reasoning_effort.json");
+    ASSERT_TRUE(in) << "missing cpp/tests/fixtures/cloud_lowest_reasoning_effort.json";
+    const json probes = json::parse(in).at("probes");
+    ASSERT_FALSE(probes.empty());
+    for (auto it = probes.begin(); it != probes.end(); ++it) {
+        const std::optional<std::string> want =
+            it.value().is_null() ? std::nullopt : std::optional<std::string>(it.value().get<std::string>());
+        EXPECT_EQ(cloudLowestReasoningEffort(it.key()), want) << "model id: \"" << it.key() << "\"";
+    }
+}
+
+TEST(ModelRegistryTest, ReasoningEffortMatchesTheSharedProbes) {
+    std::ifstream in(std::string(GAIA_TEST_FIXTURES_DIR) + "/reasoning_effort_probes.json");
+    ASSERT_TRUE(in) << "missing cpp/tests/fixtures/reasoning_effort_probes.json";
+    const json probes = json::parse(in).at("probes");
+    ASSERT_FALSE(probes.empty());
+    for (auto it = probes.begin(); it != probes.end(); ++it) {
+        const std::optional<std::string> want =
+            it.value().is_null() ? std::nullopt : std::optional<std::string>(it.value().get<std::string>());
+        EXPECT_EQ(knownReasoningEffort(it.key()), want) << "model id: \"" << it.key() << "\"";
+    }
+    EXPECT_TRUE(isReasoningEffort("high"));
+    EXPECT_FALSE(isReasoningEffort("extreme"));
+}
+
 // A text-only twin is its original's weights without the vision projector.
 TEST(ModelRegistryTest, ATextOnlyTwinIsTreatedAsTheModelItSharesWeightsWith) {
     const std::vector<std::pair<std::string, std::vector<std::string>>> twins = {
@@ -1412,6 +1439,42 @@ TEST(ToolSchemaTest, EmptyRegistryProducesAnEmptyArray) {
     json schemas = registry.buildOpenAiToolSchemas();
     EXPECT_TRUE(schemas.is_array());
     EXPECT_TRUE(schemas.empty());
+}
+
+TEST(ToolRegistryConfirm, AnAlwaysForAToolThatAsksEveryTimeCountsForThatCallOnly) {
+    ToolRegistry registry;
+    ToolInfo info;
+    info.name = "click";
+    info.description = "Click.";
+    info.policy = ToolPolicy::CONFIRM;
+    info.askEveryTime = true;
+    info.callback = [](const json&) -> json { return json{{"status", "success"}}; };
+    registry.registerTool(std::move(info));
+    auto store = std::make_shared<AllowedToolsStore>("");  // in memory
+    registry.setAllowedToolsStore(store);
+    int asked = 0;
+    registry.setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    EXPECT_EQ(registry.executeTool("click", json{{"ref", "g1e1"}}).value("status", ""), "success");
+    EXPECT_EQ(registry.executeTool("click", json{{"ref", "g1e1"}}).value("status", ""), "success");
+    EXPECT_EQ(asked, 2) << "nothing was remembered";
+    EXPECT_FALSE(store->isAlwaysAllowed("click"));
+}
+
+TEST(ToolSchemaTest, EveryListSaysWhatItHoldsSoAStrictChatTemplateAcceptsIt) {
+    ToolRegistry registry;
+    ToolParameter nested{"plan", ToolParamType::OBJECT, false, "A plan.",
+                         json{{"type", "object"},
+                              {"properties", {{"steps", {{"type", "array"}}}, {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}}}}}};
+    registry.registerTool("ask", "Ask", [](const json&) -> json { return json{}; },
+                          {{"choices", ToolParamType::ARRAY, false, "Answers."}, nested});
+
+    const json props = registry.buildOpenAiToolSchemas()[0]["function"]["parameters"]["properties"];
+    EXPECT_EQ(props["choices"]["items"], json::object()) << "gpt-oss's template fails the request on a list with no items";
+    EXPECT_EQ(props["plan"]["properties"]["steps"]["items"], json::object());
+    EXPECT_EQ(props["plan"]["properties"]["tags"]["items"], (json{{"type", "string"}})) << "a stated item type is kept";
 }
 
 TEST(ToolSchemaTest, ParameterlessToolGetsAnEmptyPropertiesObject) {

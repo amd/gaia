@@ -182,6 +182,9 @@ json Message::toJson() const {
     } else {
         j["content"] = content;
     }
+    if (role == MessageRole::ASSISTANT && reasoning.has_value() && !reasoning->empty()) {
+        j["reasoning_content"] = *reasoning;
+    }
     if (name.has_value()) j["name"] = name.value();
     if (toolCallId.has_value()) j["tool_call_id"] = toolCallId.value();
     // tool_calls belong to assistant turns only — emitting them on a tool or

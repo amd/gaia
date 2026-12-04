@@ -1,7 +1,11 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "skill_tool_host.h"
+#include "card_tools.h"
 #include "stdio_server.h"
+
+#include "session_files.h"
 
 #include <algorithm>
 #include <cctype>
@@ -71,12 +75,19 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "reset_shell_session") return "Resetting the shell session";
     if (tool == "web_fetch") return "Reading " + argOf(args, "url");
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
+    if (tool == "download_file") return "Downloading " + argOf(args, "url");
     if (tool == "remember") return "Saving to memory";
     if (tool == "recall") return "Checking memory";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
     if (tool == "query_documents") return "Searching the documents";
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
+    if (tool == "sleep") return "Waiting";
+    if (tool == "summarize_document") return "Summarizing " + argOf(args, "file_path");
+    if (tool == "index_directory") return "Indexing the documents in " + argOf(args, "directory_path");
+    if (tool == "dump_document") return "Saving the text of " + argOf(args, "file_name");
+    if (tool == "rag_status") return "Checking the document index";
+    if (tool == "search_past_conversations") return "Searching earlier conversations";
     if (tool == "get_index_status") return "Checking code index status";
     if (tool == "clear_code_index") return "Clearing code index";
     if (tool == "delegate_task") {
@@ -387,6 +398,10 @@ std::string promptSummary(const std::string& tool, const json& args) {
     }
     if (tool == "web_fetch") return one("url");
     if (tool == "web_search") return one("query");
+    if (tool == "download_file") {
+        const std::string folder = argOf(args, "save_to");
+        return one("url") + "\n\nSaved in " + (folder.empty() ? std::string("your Downloads folder") : visible(folder, Shown::Name));
+    }
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
@@ -430,7 +445,9 @@ std::string grantLabel(const std::string& key) {
         const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);
         return "changes to files in " + visible(fs::u8path(folder).make_preferred().u8string(), Shown::Name);
     }
-    return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
+    const std::string tool = key.substr(0, key.find(':'));
+    const std::string hosted = skillToolHostLabel(tool);
+    return visible(hosted.empty() ? "Use " + tool : hosted, Shown::Name);
 }
 
 // The field as a string, "" when absent; a value of another type is a malformed message.
@@ -508,7 +525,13 @@ public:
             json shown = data;
             const std::string dumped = dumps(data);
             if (dumped.size() > kMaxEventData) shown = {{"truncated", true}, {"text", clip(dumped, kMaxEventData)}};
-            server_.write({{"type", "tool_result"}, {"tool", tool_}, {"data", shown}, {"preview", previewOf(tool_, data)}});
+            json card;
+            const std::string render = cardFor(tool_, data, card);
+            if (render.empty()) {
+                server_.write({{"type", "tool_result"}, {"tool", tool_}, {"data", shown}, {"preview", previewOf(tool_, data)}});
+            } else {
+                server_.write({{"type", "tool_result"}, {"tool", tool_}, {"render", render}, {"data", card}});
+            }
         }
     }
     void printError(const std::string& m) override { status(m); }
@@ -640,7 +663,7 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 
 const std::vector<std::string>& StdioServer::eventTypes() {
     static const std::vector<std::string> types = {"status", "token", "tool_call", "tool_result",
-                                                   "needs_confirmation", "final", "error"};
+                                                   "needs_confirmation", "context_usage", "final", "error"};
     return types;
 }
 
@@ -672,6 +695,15 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
     agent_.setConfig(cfg);
+    // A reopened session carries on from what was said in it: the newest turns that fit the
+    // window, since the agent only fits history once a turn has run. The rest stay in the file.
+    if (options_.history) {
+        std::vector<Message> saved = options_.history->load();
+        const AgentConfig loaded = agent_.config();
+        const int window = std::max(loaded.contextSize, loaded.loadedContextSize);
+        resumeLeftOut_ = dropOldestTurnsToFit(saved, window > 0 ? static_cast<size_t>(window) / 2 : 16384);
+        agent_.setHistory(std::move(saved));
+    }
 }
 
 StdioServer::~StdioServer() {
@@ -680,7 +712,30 @@ StdioServer::~StdioServer() {
 
 std::ostream& StdioServer::log() { return options_.log ? *options_.log : std::cerr; }
 
+// The listing is a convenience for the host: failing to write it never costs the user a turn,
+// and never goes unsaid.
+void StdioServer::sessionNotSaved(const std::string& why) {
+    {
+        std::lock_guard<std::mutex> logLock(logMutex_);
+        log() << "[gaiacpp] could not save this session: " << why << std::endl;
+    }
+    if (hostGone_ || toldSessionNotSaved_.exchange(true)) return;
+    std::lock_guard<std::mutex> lock(outMutex_);
+    out_ << dumps(json{{"type", "status"},
+                       {"message", "Could not save this session (" + why + "); /sessions may show it out of date."}})
+         << "\n";
+    out_.flush();
+}
+
 void StdioServer::write(const json& event) {
+    if (options_.sessionIndex) {
+        // Before the line goes out, so a host that has already left still finds the outcome on disk.
+        try {
+            options_.sessionIndex->observe(event);
+        } catch (const std::exception& e) {
+            sessionNotSaved(e.what());
+        }
+    }
     const std::string type = event.value("type", "");
     const auto& known = eventTypes();
     if (std::find(known.begin(), known.end(), type) == known.end()) {
@@ -749,9 +804,8 @@ json StdioServer::statusEvent() {
                   {"lemonade_base_url", base},
                   {"agent_version", options_.agentVersion},
                   {"gaia_version", options_.agentVersion},
-                  // What typing /<name> can run. Empty: gaiacpp doesn't start a skill that way yet, and a
-                  // listed name would promise it does.
-                  {"skills", json::array()}};
+                  // What typing /<name> can run: installed skills whose tools this agent has.
+                  {"skills", agent_.skillCommands()}};
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
@@ -937,12 +991,14 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
         log() << "[gaiacpp] " << line << std::endl;
     };
     std::unique_lock<std::mutex> lock(mutex_);
+    // After a question nobody answered, a change must not ride on the model's guess: the user is asked.
+    const bool guessing = agent_.hasUnansweredQuestion();
     // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
     // can't check could reach one, so its card still shows.
-    if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
+    if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && !guessing && unchecked.empty()) {
         return ToolConfirmResult::ALLOW_ONCE;
     }
-    if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
+    if (acceptEdits_ && acceptable && !guessing) return ToolConfirmResult::ALLOW_ONCE;
     if (cancelled_ || inputClosed_ || hostGone_) {
         note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
         return ToolConfirmResult::UNATTENDED;
@@ -1017,6 +1073,25 @@ json StdioServer::switchableModels() {
         if (chat) ids.push_back(id);
     }
     return ids;
+}
+
+// `/skills`: what typing /<name> can run. Answered here, so it never reaches the model.
+json StdioServer::runSkillsCommand(const std::string& args) {
+    static const char* kUsage =
+        "`/skills` lists the skills this chat can run; type `/<skill-name>` to run one. To add one, ask for it "
+        "in chat (for example \"find a skill for release notes on the hub\"): GAIA shows what it found and asks "
+        "before it installs. Adding a skill from a link isn't available on Fast and light yet; the Agent UI does "
+        "that under Settings \u203a Skills.";
+    if (args.find_first_not_of(" \t") != std::string::npos) return {{"type", "error"}, {"detail", kUsage}};
+    std::string listing;
+    size_t count = 0;
+    for (const auto& skill : agent_.skillCommands()) {
+        listing += (listing.empty() ? "`" : ", `") + skill.value("name", "") + "`";
+        ++count;
+    }
+    return {{"type", "final"},
+            {"answer", "**Installed skills (" + std::to_string(count) + "):** " + (listing.empty() ? "none" : listing) +
+                           "\n\n" + kUsage}};
 }
 
 json StdioServer::runModelCommand(const std::string& arg) {
@@ -1127,14 +1202,54 @@ json StdioServer::runTurn(const std::string& query) {
         std::lock_guard<std::mutex> lock(mutex_);
         runId_ = "run-" + std::to_string(++turnCounter_);
     }
+    if (options_.sessionIndex) {
+        try {
+            options_.sessionIndex->turnStarted(query);
+        } catch (const std::exception& e) {
+            sessionNotSaved(e.what());
+        }
+    }
+    const size_t before = agent_.history().size();
     const json result = agent_.processQuery(query);
     const std::string answer = result.value("result", "");
     const std::string status = result.value("status", "success");
+    if (options_.history && status != "cancelled") {
+        // The turn's own messages; when older turns were dropped to fit the window, its question and answer.
+        const std::vector<Message>& all = agent_.history();
+        std::vector<Message> turn;
+        if (status == "error") {
+            // An error message is not something the model said: only the question is kept.
+            Message asked;
+            asked.role = MessageRole::USER;
+            asked.content = query;
+            turn = {asked};
+        } else if (all.size() > before && all[before].role == MessageRole::USER) {
+            turn.assign(all.begin() + static_cast<std::ptrdiff_t>(before), all.end());
+        } else {
+            Message asked, said;
+            asked.role = MessageRole::USER;
+            asked.content = query;
+            said.role = MessageRole::ASSISTANT;
+            said.content = answer;
+            turn = {asked, said};
+        }
+        try {
+            options_.history->record(turn);
+        } catch (const std::exception& e) {
+            sessionNotSaved(e.what());
+        }
+    }
     if (status == "cancelled") return {{"type", "final"}, {"answer", ""}};
     if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
         return {{"type", "error"},
                 {"detail", "The model server at " + redactUrlCredentials(agent_.config().baseUrl) +
                                " did not answer: " + answer.substr(std::string(kLlmFailure).size())}};
+    }
+    // The terminal UI's context meter, sent before the answer's terminal event.
+    if (result.contains("context") && result["context"].is_object()) {
+        json meter = result["context"];
+        meter["type"] = "context_usage";
+        write(meter);
     }
     json terminal = {{"type", "final"}, {"answer", answer}};
     json usage = json::object();
@@ -1155,7 +1270,15 @@ json StdioServer::runTurn(const std::string& query) {
 // A fresh conversation starts with nothing pre-approved: the "always" answers went with the old one.
 void StdioServer::clearConversation() {
     agent_.clearHistory();
+    agent_.forgetConversation();
     grants_->clearAll();
+    // Clearing a session must not leave earlier turns to come back when it is reopened.
+    try {
+        if (options_.history) options_.history->clear();
+        if (options_.sessionIndex) options_.sessionIndex->cleared();
+    } catch (const std::exception& e) {
+        sessionNotSaved(e.what());
+    }
 }
 
 void StdioServer::runQuery(const std::string& query) {
@@ -1177,6 +1300,8 @@ void StdioServer::runQuery(const std::string& query) {
             if (trimmed == "/model" || trimmed.rfind("/model ", 0) == 0) {
                 const size_t at = trimmed.find_first_not_of(' ', 6);
                 terminal = runModelCommand(at == std::string::npos ? "" : trimmed.substr(at));
+            } else if (trimmed == "/skills" || trimmed.rfind("/skills ", 0) == 0) {
+                terminal = runSkillsCommand(trimmed.substr(7));
             } else {
                 terminal = runTurn(query);
             }
@@ -1212,6 +1337,11 @@ int StdioServer::run() {
             log() << "[gaiacpp] full access ENABLED at launch: approval prompts are off" << std::endl;
         }
         write(statusEvent());
+        if (resumeLeftOut_ > 0) {
+            write({{"type", "status"},
+                   {"message", "This session is longer than the model's window, so its " + std::to_string(resumeLeftOut_) +
+                                   " oldest turns are not in view. They are still saved."}});
+        }
         reader_ = std::thread([this] { pumpStdin(); });
         for (;;) {
             Item item;

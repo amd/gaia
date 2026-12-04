@@ -420,3 +420,32 @@ TEST(MemoryStoreTest, AStoreTooOldToShareSaysHowToUpdateIt) {
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
+
+// A cleared chat's turns go, and a turn of it still finishing is not kept, as the Python store's delete_session.
+TEST(MemoryStoreTest, DeletingAChatRemovesItsTurnsAndRefusesLaterOnes) {
+    MemoryStore m(":memory:");
+    m.storeTurn("chat-1", "user", "The code word is zanzibar");
+    m.storeTurn("chat-1", "assistant", "Noted: zanzibar.");
+    m.storeTurn("chat-2", "user", "Zanzibar is also an island");
+    EXPECT_EQ(m.deleteSession("chat-1"), 2u);
+    m.storeTurn("chat-1", "assistant", "zanzibar again");
+    const auto left = m.searchConversations("zanzibar", 0, 10);
+    ASSERT_EQ(left.size(), 1u) << "only the other chat's turn is left";
+    EXPECT_EQ(left[0].sessionId, "chat-2");
+    EXPECT_EQ(m.deleteSession("chat-1"), 0u) << "deleting twice is harmless";
+    EXPECT_EQ(m.deleteSession("no-such-chat"), 0u);
+}
+
+TEST(MemoryStoreTest, ClearingConversationsKeepsWhatWasRemembered) {
+    MemoryStore m(":memory:");
+    m.remember("The cabin is near Lake Vesper");
+    m.storeTurn("chat-1", "user", "Where is the cabin?");
+    m.storeTurn("chat-2", "assistant", "Near Lake Vesper.");
+    EXPECT_EQ(m.clearConversations(), 2u);
+    EXPECT_TRUE(m.searchConversations("", 0, 10).empty());
+    EXPECT_TRUE(m.searchConversations("Vesper", 0, 10).empty()) << "the search index follows the rows";
+    EXPECT_EQ(m.count(), 1u);
+    m.storeTurn("chat-1", "user", "a new start");
+    EXPECT_EQ(m.searchConversations("start", 0, 10).size(), 1u) << "clearing is not deleting the chats";
+    EXPECT_EQ(m.clearConversations(), 1u);
+}

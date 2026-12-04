@@ -1473,6 +1473,8 @@ json MCPClient::callTool(const std::string& toolName, const json& arguments) {
     return result;
 }
 
+json MCPClient::extensionRequest(const std::string& method, const json& params) { return request(method, params); }
+
 json MCPClient::request(const std::string& method, const json& params) {
     if (!isConnected()) {
         throw std::runtime_error("Not connected to MCP server '" + name_ + "'");

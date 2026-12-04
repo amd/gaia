@@ -33,6 +33,8 @@
 namespace gaia {
 
 class GaiaAgent;
+class SessionHistoryFile;
+class SessionIndex;
 
 struct StdioOptions {
     bool fullAccess = false;   // approval prompts off
@@ -52,6 +54,10 @@ struct StdioOptions {
     // Leave the process the moment the host is known to be gone, without
     // waiting for a model call or a tool that cannot be interrupted.
     bool exitWhenHostGone = false;
+    // A session kept on disk (--history-file): what the model replays when it is reopened.
+    std::shared_ptr<SessionHistoryFile> history;
+    // Its listing for a host (--session-kind); needs `history`.
+    std::shared_ptr<SessionIndex> sessionIndex;
     // The terminal UI answers within its own 10 minutes; this only fires when nobody can.
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
 };
@@ -128,6 +134,10 @@ private:
     void runQuery(const std::string& query);
     json runTurn(const std::string& query);
     json runModelCommand(const std::string& arg);
+    json runSkillsCommand(const std::string& args);
+    void sessionNotSaved(const std::string& why);
+    size_t resumeLeftOut_ = 0;  // turns of a reopened session that did not fit the window
+    std::atomic<bool> toldSessionNotSaved_{false};
     json warmUp();
     json memoryDump();
     json switchableModels();

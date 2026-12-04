@@ -212,3 +212,111 @@ TEST(SkillHubTest, SignedBundleInstallsThroughTheHub) {
     t.join();
 }
 #endif
+
+#ifndef _WIN32
+namespace {
+// The hub's catalog, as GET /index.json serves it.
+struct MockCatalog {
+    httplib::Server srv;
+    std::thread t;
+    explicit MockCatalog(const json& entries) {
+        const std::string body = json{{"schema_version", 1}, {"agents", entries}}.dump();
+        srv.Get("/index.json", [body](const httplib::Request&, httplib::Response& res) {
+            res.set_content(body, "application/json");
+        });
+        const int port = srv.bind_to_any_port("127.0.0.1");
+        t = std::thread([this] { srv.listen_after_bind(); });
+        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        setenv("GAIA_HUB_URL", ("http://127.0.0.1:" + std::to_string(port)).c_str(), 1);
+    }
+    ~MockCatalog() {
+        unsetenv("GAIA_HUB_URL");
+        srv.stop();
+        t.join();
+    }
+};
+
+json catalogEntry(const std::string& name, const std::string& description, const std::string& type = "skill",
+                  int tools = 0) {
+    return {{"id", name}, {"name", name}, {"description", description}, {"type", type},
+            {"latest_version", "1.2.0"}, {"security_tier", "verified"}, {"tools_count", tools}};
+}
+}  // namespace
+
+TEST(SkillHubTest, SearchReturnsOnlySkillsBestMatchFirst) {
+    MockCatalog hub(json::array({
+        catalogEntry("summarize", "Summarize a document or a meeting transcript."),
+        catalogEntry("gaia", "The flagship agent. Summarize anything.", "agent"),
+        catalogEntry("meeting-actions", "Pull action items out of meeting notes."),
+        catalogEntry("send-email", "Draft and send email.", "skill", 8),
+    }));
+
+    const json all = SkillLibrary::searchHub("");
+    ASSERT_EQ(all.size(), 3u) << "the agent entry is not a skill: " << all.dump();
+
+    const json found = SkillLibrary::searchHub("Meeting summarize");
+    ASSERT_EQ(found.size(), 2u) << found.dump();
+    EXPECT_EQ(found[0]["name"], "summarize") << "it matches both words";
+    EXPECT_EQ(found[1]["name"], "meeting-actions");
+    EXPECT_EQ(found[0]["version"], "1.2.0");
+    EXPECT_EQ(found[0]["tier"], "verified");
+
+    EXPECT_TRUE(SkillLibrary::searchHub("spreadsheet").empty());
+    // "a" would match everything; with a longer word beside it, it doesn't count.
+    EXPECT_EQ(SkillLibrary::searchHub("a email").size(), 1u);
+}
+
+TEST(SkillHubTest, AnUnreachableCatalogIsAnErrorThatNamesTheHub) {
+    setenv("GAIA_HUB_URL", "http://127.0.0.1:1", 1);
+    try {
+        SkillLibrary::searchHub("anything");
+        unsetenv("GAIA_HUB_URL");
+        FAIL() << "expected an error";
+    } catch (const SkillError& e) {
+        unsetenv("GAIA_HUB_URL");
+        EXPECT_NE(std::string(e.what()).find("http://127.0.0.1:1"), std::string::npos) << e.what();
+        EXPECT_NE(std::string(e.what()).find("GAIA_HUB_URL"), std::string::npos) << e.what();
+    }
+}
+
+TEST(SkillHubTest, TheChatToolsSearchAskBeforeChangingAndRefuseToRemoveABuiltInSkill) {
+    MockCatalog hub(json::array({catalogEntry("summarize", "Summarize a document."),
+                                 catalogEntry("send-email", "Draft and send email.", "skill", 8)}));
+    Scratch roots;
+    fs::create_directories(roots.path / "bundled" / "summarize");
+    std::ofstream(roots.path / "bundled" / "summarize" / "SKILL.md")
+        << "---\nname: summarize\ndescription: Summarize a document.\n---\nbody\n";
+    fs::create_directories(roots.path / "user" / "mine");
+    std::ofstream(roots.path / "user" / "mine" / "SKILL.md") << "---\nname: mine\ndescription: Mine.\n---\nbody\n";
+    SkillLibrary lib({SkillRoot{"agent-bundled", (roots.path / "bundled").string(), true, false},
+                      SkillRoot{"user", (roots.path / "user").string(), true, false}});
+    lib.setToolView({}, [](const std::string&) { return true; });
+    ToolRegistry reg;
+    lib.registerHubTools(reg, (roots.path / "user").string());
+
+    EXPECT_EQ(reg.findTool("search_skill_hub")->policy, ToolPolicy::ALLOW);
+    EXPECT_EQ(reg.findTool("install_skill")->policy, ToolPolicy::CONFIRM);
+    EXPECT_EQ(reg.findTool("remove_skill")->policy, ToolPolicy::CONFIRM);
+
+    const json found = reg.findTool("search_skill_hub")->callback(json{{"query", ""}});
+    ASSERT_EQ(found["status"], "success") << found.dump();
+    json byName;
+    for (const auto& s : found["skills"]) byName[s["name"].get<std::string>()] = s;
+    EXPECT_EQ(byName["summarize"]["installed"], true);
+    EXPECT_EQ(byName["summarize"]["runs_here"], true) << "installed and every tool it needs is here";
+    EXPECT_EQ(byName["send-email"]["installed"], false);
+    EXPECT_EQ(byName["send-email"]["runs_here"], false) << "a skill with its own tools can't run with this agent";
+
+    const json builtIn = reg.findTool("remove_skill")->callback(json{{"name", "summarize"}});
+    EXPECT_EQ(builtIn["status"], "error");
+    EXPECT_NE(builtIn["error"].get<std::string>().find("built-in"), std::string::npos);
+    EXPECT_TRUE(fs::exists(roots.path / "bundled" / "summarize" / "SKILL.md"));
+
+    const json mine = reg.findTool("remove_skill")->callback(json{{"name", "mine"}});
+    EXPECT_EQ(mine["status"], "success") << mine.dump();
+    EXPECT_FALSE(fs::exists(roots.path / "user" / "mine"));
+    EXPECT_EQ(lib.skills().count("mine"), 0u);
+
+    EXPECT_EQ(reg.findTool("remove_skill")->callback(json{{"name", "never-there"}})["status"], "error");
+}
+#endif

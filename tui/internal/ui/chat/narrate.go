@@ -73,6 +73,33 @@ type toolPhrase struct {
 // is a table that silently rots, so this one only has to be better than the
 // derivation for the tools people see most.
 var toolPhrases = map[string]toolPhrase{
+	// Scratchpad tables, and a question put to the user
+	"drop_table":           {With: "Deleting the %s table", Without: "Deleting a table", Arg: "table_name"},
+	"request_user_input":   {Without: "Asking you a question"},
+	"sleep":                {Without: "Waiting"},
+	"set_reasoning_effort": {Without: "Setting reasoning effort"},
+	"use_live_browser":     {Without: "Starting the browser"},
+	"app_help":             {With: "Checking the app guide for %s", Without: "Checking the app guide", Arg: "topic"},
+	"read_clipboard":       {Without: "Reading your clipboard"},
+	"write_clipboard":      {Without: "Copying to your clipboard"},
+	"notify_desktop":       {With: "Sending a notification: %s", Without: "Sending a notification", Arg: "title"},
+	"list_windows":         {Without: "Listing open apps"},
+
+	// Cards from the guides and calculators skills
+	"guides_show_recipe":               {With: "Showing recipe: %s", Without: "Showing recipe", Arg: "title"},
+	"guides_show_workout":              {With: "Showing workout: %s", Without: "Showing workout", Arg: "title"},
+	"guides_show_how_to":               {With: "Showing how-to: %s", Without: "Showing how-to", Arg: "title"},
+	"guides_show_checklist":            {With: "Showing checklist: %s", Without: "Showing checklist", Arg: "title"},
+	"guides_show_itinerary":            {With: "Showing itinerary: %s", Without: "Showing itinerary", Arg: "title"},
+	"calculators_show_tip_calculator":  {With: "Showing tip calculator: %s", Without: "Showing tip calculator", Arg: "title"},
+	"calculators_show_loan_calculator": {With: "Showing loan calculator: %s", Without: "Showing loan calculator", Arg: "title"},
+
+	// Documents beyond index and query
+	"summarize_document": {With: "Summarizing %s", Without: "Summarizing a document", Arg: "file_path"},
+	"index_directory":    {With: "Indexing the documents in %s", Without: "Indexing a folder of documents", Arg: "directory_path"},
+	"dump_document":      {With: "Saving the text of %s", Without: "Saving a document's text", Arg: "file_name"},
+	"rag_status":         {Without: "Checking the document index"},
+
 	// Skill library (the flagship agent's own tools)
 	"list_skills":      {Without: "Checking your installed skills"},
 	"skill_status":     {Without: "Checking which skills are active"},
@@ -127,7 +154,6 @@ var toolPhrases = map[string]toolPhrase{
 	"search_past_conversations": {With: "Searching past chats for %s", Without: "Searching past chats", Arg: "query"},
 	"set_loop_state":            {Without: "Tracking progress"},
 	"take_screenshot":           {Without: "Taking a screenshot"},
-	"app_help":                  {With: "Checking the app guide for %s", Without: "Checking the app guide", Arg: "topic"},
 	"generate_image":            {With: "Creating an image of %s", Without: "Creating an image", Arg: "prompt"},
 	"analyze_image":             {With: "Looking at %s", Without: "Looking at an image", Arg: "path"},
 	"transcribe_audio":          {With: "Transcribing %s", Without: "Transcribing a recording", Arg: "path"},

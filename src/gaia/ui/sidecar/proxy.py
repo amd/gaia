@@ -356,6 +356,10 @@ class SidecarProxy:
             "delete a memory",
         )
 
+    def erase_memory(self) -> dict:
+        """Erase every memory and kept conversation (``DELETE /memory``, the ``erase`` capability)."""
+        return self._memory_call("delete", f"{self.prefix}/memory", "erase its memory")
+
     def session_tools(self, session_id: str) -> dict:
         """The tools the sidecar session's agent has (flagship, contract >= 2.27).
 

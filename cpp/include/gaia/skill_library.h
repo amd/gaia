@@ -80,6 +80,59 @@ public:
     /// list_skills and load_skill.
     void registerTools(ToolRegistry& registry);
 
+    /// Tell the library which tools this agent has, so skills written against
+    /// another agent's tool names work here. `aliases` maps a name a skill may
+    /// use to this agent's name for the same tool (read_file -> file_read);
+    /// `has` says whether a tool, by this agent's name, can be called now.
+    /// Once set, a skill that ships its own tools or requires one `has`
+    /// rejects is unavailable: left out of the catalog, and refused by
+    /// load_skill with the names that are missing.
+    void setToolView(std::map<std::string, std::string> aliases,
+                     std::function<bool(const std::string&)> has);
+
+    /// The tools `skill` needs that this agent lacks, by the skill's own names.
+    /// Empty when it can run here, or when no tool view is set.
+    /// A skill's own tools this host implements itself, by registered name ("guides/show_recipe").
+    /// Such a tool is not missing, though the skill ships it as Python.
+    void setBuiltInSkillTools(std::set<std::string> names) { builtInSkillTools_ = std::move(names); }
+
+    /// Asked whether the host can run a skill's other own tools some other way (a Python tool
+    /// host). While it answers true, no own tool counts as missing.
+    void setSkillToolHost(std::function<bool()> available) { skillToolHost_ = std::move(available); }
+
+    /// For a tool a skill requires that this agent does not have itself: the name it is reached
+    /// under when the host can serve it from elsewhere (a Python tool set), or "" when it can't.
+    /// Such a tool is not missing, and skill instructions name it by the returned name.
+    void setServedTools(std::function<std::string(const std::string&)> nameFor) { servedTool_ = std::move(nameFor); }
+
+    /// The required tools of `skill` that are neither this agent's own nor served: missingTools()
+    /// without the skill's own tools. And the ones that are served, by the skill's names.
+    std::vector<std::string> servedTools(const Skill& skill) const;
+
+    /// The tools `skill` ships that the host has not built in, by the skill's own names.
+    std::vector<std::string> hostedTools(const Skill& skill) const;
+
+    std::vector<std::string> missingTools(const Skill& skill) const;
+
+    /// The skills whose instructions the model has, as it was given them: loaded for the chat,
+    /// or handed over by load_skill. A copy changed on disk since is not what is returned.
+    std::map<std::string, Skill> skillsInUse() const;
+
+    /// Skills this host never offers, whatever is installed (one that only works beside the
+    /// GAIA desktop window, in a host that has none). Applies from the next refresh().
+    void setExcludedSkills(std::set<std::string> names) { excluded_ = std::move(names); }
+
+    /// Tools this PC withholds whatever the agent, each with the reason the user is told.
+    void setWithheldTools(std::map<std::string, std::string> reasons) { withheldTools_ = std::move(reasons); }
+
+    /// Why a skill missing `missing` can't run: the PC's reason when every one is withheld
+    /// here, else that this agent lacks them.
+    std::string missingToolsReason(const std::vector<std::string>& missing) const;
+
+    /// `text` with every tool name a skill may use replaced by this agent's. Fenced code
+    /// blocks are left as written: there the same word may be the code's own identifier.
+    std::string withOwnToolNames(const std::string& text) const;
+
     /// The user root (~/.gaia/skills, or $GAIA_HOME/skills).
     static std::string userRoot();
 
@@ -109,6 +162,18 @@ public:
                                       bool allowExperimental = false,
                                       std::string* tierOut = nullptr);
 
+    /// The hub's published skills that match `query` (every one when empty), best
+    /// match first: {name, description, version, tier, own_tools}. A word of the
+    /// query matches when it appears in a skill's name or description, ignoring
+    /// case; one- and two-letter words count only when the query has no longer
+    /// one. Throws SkillError when the catalog can't be read.
+    static json searchHub(const std::string& query);
+
+    /// search_skill_hub, install_skill and remove_skill: the hub, from a chat.
+    /// install_skill and remove_skill ask first, act on the user's own skill
+    /// folder (`destRoot`), and install signed skills only.
+    void registerHubTools(ToolRegistry& registry, const std::string& destRoot = userRoot());
+
     /// Remove an installed skill from `root`. Returns false when absent.
     static bool removeInstalled(const std::string& name, const std::string& root = userRoot());
 
@@ -126,8 +191,18 @@ private:
     BodyResolver resolver_;
     std::string learnedBody(const Skill& authored, size_t* applied) const;
 
+    std::map<std::string, std::string> toolAliases_;
+    std::function<bool(const std::string&)> hasTool_;
+    std::set<std::string> builtInSkillTools_;
+    std::function<bool()> skillToolHost_;
+    std::function<std::string(const std::string&)> servedTool_;
+    std::map<std::string, std::string> withheldTools_;
+    std::set<std::string> excluded_;
+    std::string ownName(const std::string& required) const;
+
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam
+    mutable std::map<std::string, Skill> handed_;  // skills load_skill handed to the model
 };
 
 } // namespace gaia

@@ -18,6 +18,10 @@ struct SidecarOptions {
     int port = 0;
     std::string defaultModel;  // used when a /query names none
     int maxHelpers = -1;       // delegate_task: -1 = sized to the model, 0 = no tool
+    // The step limit when a /query names none: a backstop for a runaway turn, high enough that
+    // real work never reaches it. The Python flagship's FLAGSHIP_MAX_STEPS.
+    int maxSteps = 1000;
+    bool skillHints = false;  // name the skill that clearly fits a request
     std::string featureTier;   // "", "auto", "full", or "compact"
     // Off for every chat; a request can't turn them back on.
     bool noMemory = false;

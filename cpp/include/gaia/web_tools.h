@@ -77,6 +77,27 @@ public:
     /// still refused when internet-off or --no-web is active).
     static ToolInfo webSearch();
 
+    /// download_file: save an http(s) URL as a file, as Full-featured's download_file does. The
+    /// address and redirect rules are web_fetch's; at most 100 MB; an existing file is never
+    /// replaced. `checkTarget` answers a refusal for a path the file may not go to ("" when it
+    /// may), first for the folder before any request and then for the final file;
+    /// `beforeWrite` runs just before the file is created (undo); `defaultFolder` names the
+    /// folder used when the call names none (unset: Downloads). Policy: CONFIRM.
+    static ToolInfo downloadFile(std::function<std::string(const std::string&)> checkTarget = nullptr,
+                                 std::function<void(const std::string&)> beforeWrite = nullptr,
+                                 std::function<std::string()> defaultFolder = nullptr);
+
+    /// The name a download is saved under: Content-Disposition's, else the URL's last part,
+    /// reduced to one safe file name ("download" when nothing is left).
+    static std::string downloadName(const std::string& contentDisposition, const std::string& url);
+
+    /// The folder a download_file call saves in: its save_to with a leading ~ expanded, else
+    /// `defaultFolder` (unset: the Downloads folder); "" when neither is known.
+    static std::string downloadFolder(const json& args, const std::function<std::string()>& defaultFolder = nullptr);
+
+    /// Where a download goes when no folder is named: the user's Downloads folder.
+    static std::string defaultDownloadFolder();
+
     /// Starts the default browser on a URL; false when none could be started.
     using UrlOpener = std::function<bool(const std::string& url)>;
 

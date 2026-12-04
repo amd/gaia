@@ -603,6 +603,27 @@ void MemoryStore::storeTurn(const std::string& sessionId, const std::string& rol
         .execute();
 }
 
+size_t MemoryStore::deleteSession(const std::string& sessionId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction txn(*db_, Transaction::Behavior::Immediate);
+    db_->prepare("INSERT OR IGNORE INTO deleted_sessions (session_id, deleted_at) VALUES (?, ?)")
+        .bindAll(sessionId, nowIso())
+        .execute();
+    db_->prepare("DELETE FROM conversations WHERE session_id = ?").bindAll(sessionId).execute();
+    const auto removed = static_cast<size_t>(db_->changes());
+    txn.commit();
+    return removed;
+}
+
+size_t MemoryStore::clearConversations() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction txn(*db_, Transaction::Behavior::Immediate);
+    db_->execute("DELETE FROM conversations");
+    const auto removed = static_cast<size_t>(db_->changes());
+    txn.commit();
+    return removed;
+}
+
 std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string& query, int days, int limit,
                                                                const std::string& timeFrom,
                                                                const std::string& timeTo) {
