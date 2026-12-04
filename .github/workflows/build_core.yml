@@ -213,7 +213,7 @@ jobs:
         run: |
           set -euo pipefail
           uv venv .venv-freeze --python 3.12
-          uv pip install --python .venv-freeze -e ".[ui,mcp,talk,notify,slack]" "numpy>=2.5.5" pyinstaller
+          uv pip install --python .venv-freeze -e ".[ui,mcp,talk,notify,slack]" "numpy>=2.5.5" "opentelemetry-api<1.46" pyinstaller
 
       - name: Freeze
         if: steps.want.outputs.build == 'true'
