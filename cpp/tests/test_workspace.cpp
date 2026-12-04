@@ -491,9 +491,9 @@ TEST(WorkspaceTest, CmdDriveRootAndDriveRelativePathsAreJudgedWhereCmdFindsThem)
     };
 
     for (const std::string& ok :
-         {std::string("type notes.txt"), std::string("dir sub"), std::string("type sub\\a.txt"),
-          "type " + workNoDrive + "\\notes.txt", "type \"" + workNoDrive + "\\sub\\a.txt\"",
-          "type " + drive + "notes.txt", "dir " + drive + "sub", "dir " + drive, "echo a \\ b"}) {
+         std::vector<std::string>{"type notes.txt", "dir sub", "type sub\\a.txt", "type " + workNoDrive + "\\notes.txt",
+                                  "type \"" + workNoDrive + "\\sub\\a.txt\"", "type " + drive + "notes.txt",
+                                  "dir " + drive + "sub", "dir " + drive, "echo a \\ b"}) {
         EXPECT_EQ(ws.judgeCommand(ok, false, cwd).refusal, "") << ok;
     }
 
