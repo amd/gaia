@@ -643,15 +643,27 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
     }
 }
 
-std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::string& baseUrl) {
-    if (!isHostedModel(modelId, baseUrl)) {
+std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::string& baseUrl,
+                                         const std::string& cloudProvider) {
+    const bool hosted = isHostedModel(modelId, baseUrl) || !cloudProvider.empty();
+    if (!hosted) {
         // GAIA's own routing only: Lemonade could still send a plainly named model upstream.
         return "Chat inference runs through Lemonade on this machine, model `" + modelId +
                "`. GAIA is not sending this conversation to any cloud provider.";
     }
     std::string provider = "Fireworks AI";
-    if (modelId.rfind("amd.", 0) == 0) provider = "the AMD LLM Gateway";
-    const bool viaLemonade = modelId.rfind("fireworks.", 0) == 0 || modelId.rfind("amd.", 0) == 0;
+    if (modelId.rfind("amd.", 0) == 0 || cloudProvider == "amd") {
+        provider = "the AMD LLM Gateway";
+    } else if (!cloudProvider.empty() && cloudProvider != "fireworks") {
+        provider = cloudProvider;
+        if (provider == "cloud") {
+            provider = "a cloud provider";
+        } else {
+            provider[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(provider[0])));
+        }
+    }
+    const bool viaLemonade =
+        modelId.rfind("fireworks.", 0) == 0 || modelId.rfind("amd.", 0) == 0 || !cloudProvider.empty();
     return "Chat inference runs on " + provider + (viaLemonade ? " via Lemonade" : "") +
            " — a cloud provider — using model `" + modelId +
            "`. Everything in this conversation is sent there to be answered, including whatever you read out "
@@ -666,14 +678,15 @@ std::string GaiaAgent::getSystemPrompt() const {
         : R"(3. For PDF and Word (.docx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (Excel, PowerPoint, images, archives), run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. Check what is installed first (env_inspect, or `python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
 )";
     const AgentConfig cfg = config();
-    const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl);
+    const std::string cloudProvider = cachedCloudProvider(cfg);
+    const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl) || !cloudProvider.empty();
     return std::string("You are GAIA, an AI agent ") +
            (hosted ? "on the user's PC, thinking on a cloud model this session"
                    : "running locally on the user's PC") +
            R"(. You do real work for the user: you read and write files, analyze documents and data, write and fix code, and run programs. You work in the current directory unless the user names another place. You also talk and write for the user: a question, an explanation, an essay, a poem or a draft of any length is answered in your reply, with no tool, when nothing has to be read or saved.
 
 ## Where this session is processed
-)" + inferenceLocation(cfg.modelId, cfg.baseUrl) +
+)" + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
            R"( Your tools (files, shell, documents) run on this machine either way.
 Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
 
