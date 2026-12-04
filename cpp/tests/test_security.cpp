@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/security.h>
@@ -1042,6 +1043,50 @@ TEST(ReadOnlyShellCommandTest, NeedsConfirmSkipsTheQuestion) {
 }
 
 // GAIA_HOME moves every per-user file, not only some of them.
+TEST(GaiaHomeTest, TrimsAndExpandsVariablesForApprovalsAndSessions) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard root("GAIA_CPP_9763_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9763-security-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    root.set(dir.string());
+    home.set("  ${GAIA_CPP_9763_SECURITY_HOME}  ");
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+    {
+        AllowedToolsStore store;
+        store.addAlwaysAllowed("some_tool");
+        EXPECT_TRUE(fs::exists(dir / "security" / "allowed_tools.json"));
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(dir / "sessions") && !fs::is_empty(dir / "sessions"));
+    }
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, ExpandsTildeForApprovalsAndSessions) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard homeVar("HOME");
+    testsupport::EnvGuard profileVar("USERPROFILE");
+    const fs::path fakeHome = fs::temp_directory_path() / "gaia-9763-fake-home";
+    std::error_code ec;
+    fs::remove_all(fakeHome, ec);
+    fs::create_directories(fakeHome, ec);
+    homeVar.set(fakeHome.string());
+    profileVar.set(fakeHome.string());
+    home.set("  ~/gaia-9763-security-home  ");
+    const fs::path expected = fakeHome / "gaia-9763-security-home";
+    EXPECT_EQ(fs::path(gaiaHome()), expected);
+    {
+        AllowedToolsStore store;
+        store.addAlwaysAllowed("some_tool");
+        EXPECT_TRUE(fs::exists(expected / "security" / "allowed_tools.json"));
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(expected / "sessions") && !fs::is_empty(expected / "sessions"));
+    }
+    fs::remove_all(fakeHome, ec);
+}
+
 TEST(GaiaHomeTest, ApprovalsSessionsAndMemoryAllFollowGaiaHome) {
     const std::filesystem::path home =
         std::filesystem::temp_directory_path() /

@@ -3,6 +3,7 @@
 
 #include "gaia/automation_store.h"
 #include "gaia/process.h"
+#include "path_utils.h"
 
 #include <algorithm>
 #include <array>
@@ -70,26 +71,6 @@ std::string toLower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
-}
-
-fs::path userHomeDir() {
-#ifdef _WIN32
-    const wchar_t* profile = _wgetenv(L"USERPROFILE");
-    if (profile && *profile) return fs::path(profile);
-    const std::string fallback = getEnvVar("USERPROFILE");
-    return fallback.empty() ? fs::path() : fs::u8path(fallback);
-#else
-    const std::string home = getEnvVar("HOME");
-    return home.empty() ? fs::path() : fs::u8path(home);
-#endif
-}
-
-fs::path expandUserPath(const std::string& raw) {
-    if (raw == "~" || raw.rfind("~/", 0) == 0 || raw.rfind("~\\", 0) == 0) {
-        const fs::path home = userHomeDir();
-        if (!home.empty()) return raw.size() <= 2 ? home : home / fs::u8path(raw.substr(2));
-    }
-    return fs::u8path(raw);
 }
 
 std::string randomHex(size_t chars) {
@@ -480,10 +461,10 @@ AutomationStore::AutomationStore(std::string path) : path_(std::move(path)) {}
 
 std::string AutomationStore::defaultPath() {
     for (const char* var : {"GAIA_HOME", "GAIA_CONFIG_DIR"}) {
-        const std::string raw = trim(getEnvVar(var));
-        if (!raw.empty()) return (expandUserPath(raw) / "automations" / "automations.json").u8string();
+        const std::string resolved = paths::normalize(getEnvVar(var));
+        if (!resolved.empty()) return (fs::path(resolved) / "automations" / "automations.json").u8string();
     }
-    const fs::path home = userHomeDir();
+    const fs::path home = paths::homeDir();
     if (home.empty()) {
         throw std::runtime_error("Can't locate automations store: neither GAIA_HOME nor HOME is set.");
     }

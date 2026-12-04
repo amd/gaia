@@ -20,6 +20,7 @@
 #include "gaia/clean_console.h"
 #include "gaia/secrets.h"
 #include "lower_ascii.h"
+#include "path_utils.h"
 
 #ifdef _WIN32
 #   include <windows.h>
@@ -172,18 +173,7 @@ ToolConfirmCallback makeStdinConfirmCallback() {
 // AllowedToolsStore
 // ---------------------------------------------------------------------------
 
-std::string gaiaHome() {
-    const std::string chosen = getEnvVar("GAIA_HOME");
-    if (!chosen.empty()) return chosen;
-#ifdef _WIN32
-    const std::string home = getEnvVar("USERPROFILE");
-    const char* sep = "\\";
-#else
-    const std::string home = getEnvVar("HOME");
-    const char* sep = "/";
-#endif
-    return home.empty() ? "" : home + sep + ".gaia";
-}
+std::string gaiaHome() { return paths::gaiaHome(); }
 
 std::optional<std::vector<std::string>> envAllowedPaths() {
     namespace fs = std::filesystem;

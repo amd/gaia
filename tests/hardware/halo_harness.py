@@ -243,15 +243,26 @@ class Scenario:
             stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             # Say where it stalled: what it printed, and what it was running.
+            # Capture the children first: once they are killed their cmdline can
+            # already be gone, and the caller needs to know what was running.
+            children = psutil.Process(proc.pid).children(recursive=True)
             running = []
-            for child in psutil.Process(proc.pid).children(recursive=True):
+            for child in children:
                 try:
                     running.append(f"  pid {child.pid}: {' '.join(child.cmdline())}")
-                    child.kill()
                 except psutil.Error as e:
                     running.append(f"  pid {child.pid}: gone before it was read ({e})")
+            for child in children:
+                try:
+                    child.kill()
+                except psutil.Error:
+                    pass
             proc.kill()
             stdout, stderr = proc.communicate()
+            # A killed child can stay in the process table for a moment, which
+            # on Windows makes an immediate liveness check call it running, so
+            # wait for the entries to go before returning to the caller.
+            psutil.wait_procs(children, timeout=10)
             output = (stdout or "") + (stderr or "")
             print(output, flush=True)
             raise AssertionError(
