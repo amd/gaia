@@ -228,6 +228,15 @@ TEST(MemoryStoreTest, DefaultPathExpandsVariablesInGaiaMemoryDb) {
     fs::remove_all(dir, ec);
 }
 
+TEST(MemoryStoreTest, DefaultPathExpandsTildeInGaiaMemoryDb) {
+    testsupport::EnvGuard db("GAIA_MEMORY_DB");
+    const std::string userHome = testsupport::homeDir();
+    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    db.set("  ~/gaia-9763-memory-db/memory.db  ");
+    EXPECT_EQ(fs::path(MemoryStore::defaultPath()),
+              fs::path(userHome) / "gaia-9763-memory-db" / "memory.db");
+}
+
 TEST(MemoryStoreTest, DefaultPathExpandsVariablesInGaiaHome) {
     testsupport::EnvGuard home("GAIA_HOME");
     testsupport::EnvGuard db("GAIA_MEMORY_DB");
