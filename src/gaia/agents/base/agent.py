@@ -47,7 +47,7 @@ from typing import (
     Union,
 )
 
-from gaia.agents.base import turn_metrics
+from gaia.agents.base import prefix_log, turn_metrics
 from gaia.agents.base.call_risk import (
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
@@ -388,6 +388,8 @@ DEFAULT_MAX_STEPS = 50
 # Per-reply output caps. A local model's 32K ctx must also hold a ~7.7K-token
 # system prompt plus history, so 8K is the most output it can spare.
 LOCAL_MAX_OUTPUT_TOKENS = 8192
+#: Output cap for a first reply that thinks (see ``_first_reply_thinks``).
+FIRST_REPLY_THINKING_TOKENS = 4096
 # A cloud reasoning model spends output tokens on thinking too; its window is
 # the provider's, not local hardware's.
 CLOUD_MAX_OUTPUT_TOKENS = 32768
@@ -2713,7 +2715,7 @@ _FILE_WRITE_VERBS = r"(?:saved|stored|wrote|written|exported|created)"
 # Adverbs the model sprinkles around the verb. They carry no meaning for the
 # guard, but every slot they can occupy has to be spelled out or the claim
 # reads as unmatched ("has been successfully written" vs "has been written").
-_WRITE_ADVERBS = r"(?:(?:just|now|already|successfully)\s+)*"
+_WRITE_ADVERBS = r"(?:(?:just|now|already|successfully|also|then|additionally)\s+)*"
 _FILE_WRITE_CLAIM_PATTERNS = (
     # "I saved …", "I've written …", "I have now created …"
     re.compile(
@@ -2724,7 +2726,7 @@ _FILE_WRITE_CLAIM_PATTERNS = (
     # "are exported from `__init__.py`" names a module's source, not a save.
     re.compile(
         rf"\b(?:has|have|had|was|were|is|are)\s+{_WRITE_ADVERBS}"
-        rf"(?:been\s+)?{_WRITE_ADVERBS}{_FILE_WRITE_VERBS}\b(?!(?<=exported)\s+from\b)",
+        rf"(?:been\s+{_WRITE_ADVERBS})?{_FILE_WRITE_VERBS}\b(?!(?<=exported)\s+from\b)",
         re.IGNORECASE,
     ),
     # A bare "Saved to …" / "Report saved successfully at …" opening a line.
@@ -3664,7 +3666,7 @@ def resolve_agent_provider(
     """
     if provider is None:
         return use_claude, model_id, None
-    from gaia.llm.cloud_keys import PROVIDERS as CLOUD_PROVIDERS
+    from gaia.llm.cloud_keys import known_providers
     from gaia.llm.factory import REMOVED_PROVIDER_MESSAGE
 
     name = str(provider).strip().lower()
@@ -3672,7 +3674,8 @@ def resolve_agent_provider(
         raise ValueError(REMOVED_PROVIDER_MESSAGE)
     if name == "claude":
         return True, model_id, None
-    known = ("lemonade", "claude", *CLOUD_PROVIDERS)
+    cloud = known_providers()
+    known = ("lemonade", "claude", *cloud)
     if name not in known:
         raise ValueError(
             f"Unknown provider {provider!r}. Use one of: {', '.join(known)}. "
@@ -3684,7 +3687,7 @@ def resolve_agent_provider(
             "provider='claude' (or use_claude=True alone) for the Claude API."
         )
     prefix, dot, rest = (model_id or "").partition(".")
-    names_cloud = bool(dot and rest and prefix in CLOUD_PROVIDERS)
+    names_cloud = bool(dot and rest and prefix in cloud)
     if name == "lemonade":
         if names_cloud:
             raise ValueError(
@@ -3858,6 +3861,8 @@ class Agent(metaclass=_AgentMeta):
     no_one_to_ask: bool = False
     # How many replies this turn were cut off that way.
     _thinking_cut_offs: int = 0
+    # Whether this turn's first model call has been made; outside a turn, it has.
+    _first_reply_done: bool = True
 
     # Skills: lazily built manager + the skills loaded into this agent.
     # Instance-level once set, so one agent's skills never leak into a sibling.
@@ -4630,7 +4635,29 @@ Do NOT wrap conversational replies in JSON.
         """Output-token cap for the next LLM call, re-read per call so a model
         switch mid-session takes effect, and lowered to what fits the time
         left under a time limit."""
-        return self._time_capped_output_tokens(self._output_token_cap())
+        cap = self._output_token_cap()
+        if self._first_reply_thinks():
+            cap = min(cap, FIRST_REPLY_THINKING_TOKENS)
+        return self._time_capped_output_tokens(cap)
+
+    def _first_reply_thinks(self) -> bool:
+        """Whether this turn's first model call thinks, for a model run without.
+
+        The 2B skips the call a request needs (remember, above all) with
+        thinking off and makes it with thinking on; thinking on every step
+        loops, so only the first reply of a turn thinks.
+        """
+        if getattr(self, "_first_reply_done", True):
+            return False
+        if self._thinking_cut_off or self._thinking_cut_offs:
+            return False
+        from gaia.llm.lemonade_client import find_model_requirement
+
+        model = getattr(self.chat, "effective_model", None)
+        if not isinstance(model, str):
+            return False
+        mr = find_model_requirement(model)
+        return bool(mr and mr.thinking is False and mr.think_first_reply)
 
     def _output_token_cap(self) -> int:
         if self.max_output_tokens is not None:
@@ -6031,6 +6058,45 @@ Do NOT wrap conversational replies in JSON.
         Default: no-op. Raises like the model call it precedes, and may run
         again if that call is retried.
         """
+
+    #: None before this agent's first request, True until its read is logged.
+    _prefix_read_due: Optional[bool] = None
+
+    def _log_prefix_sent(self) -> None:
+        """Before this agent's first request: log whether its prefix is reused."""
+        if self._prefix_read_due is not None:
+            return
+        self._prefix_read_due = True
+        # _openai_tools records the list as sent; keep the trace on the real send.
+        recorded = (
+            getattr(self, "_last_tool_schemas", None),
+            getattr(self, "_last_tool_filter", None),
+        )
+        tools = self._openai_tools
+        self._last_tool_schemas, self._last_tool_filter = recorded
+        prefix_log.note_sent(
+            self.model_id,
+            self._prefix_log_name(),
+            prefix_log.prefix_of(self.system_prompt, tools),
+            slot=self._conversation_request_kwargs().get("id_slot", 0),
+        )
+
+    def _log_prefix_read(self) -> None:
+        """After this agent's first request: log what the model read and reused."""
+        if self._prefix_read_due is not True:
+            return
+        self._prefix_read_due = False
+        client = getattr(getattr(self, "chat", None), "llm_client", None)
+        usage_of = getattr(client, "get_last_usage", None)
+        prefix_log.note_read(
+            self.model_id,
+            self._prefix_log_name(),
+            usage_of() if callable(usage_of) else None,
+        )
+
+    def _prefix_log_name(self) -> str:
+        session = getattr(getattr(self, "config", None), "ui_session_id", None)
+        return f"chat {session}" if session else f"agent {id(self):x}"
 
     def _refresh_active_tool_filter(self, user_input: str) -> None:
         """Update the active tool filter for this turn, recomputing on change.
@@ -12240,7 +12306,13 @@ Do NOT wrap conversational replies in JSON.
             if effort:
                 return {"reasoning_effort": effort}
         chosen = getattr(self, "reasoning_effort_kwargs", None)
-        return chosen() if chosen is not None else {}
+        kwargs = dict(chosen() if chosen is not None else {})
+        if self._first_reply_thinks():
+            template = dict(kwargs.get("chat_template_kwargs") or {})
+            template["enable_thinking"] = True
+            kwargs["chat_template_kwargs"] = template
+        self._first_reply_done = True
+        return kwargs
 
     def _history_for_request(self) -> List[Dict[str, Any]]:
         """``conversation_history``, with earlier requests' reasoning stripped.
@@ -12686,7 +12758,8 @@ Do NOT wrap conversational replies in JSON.
         did not fix. The loop then makes each call itself, through the same
         approval gates as any call, once per turn, and has the model answer from
         the result. A call goes here only when its arguments come straight from
-        the request ("remember X", "add the skill at <path>"). Empty by default.
+        the request ("remember X", "add the skill at <path>") or the model wrote
+        them in a request that offered only that tool. Empty by default.
         """
         return []
 
@@ -13592,6 +13665,18 @@ Do NOT wrap conversational replies in JSON.
 
     def _send_warm_up(self, cancel: Optional[threading.Event], **request: Any) -> None:
         """One warm-up request with the live prompt and tools; *request* adds kwargs."""
+        self._send_warm_up_request(cancel, **request)
+        # After it returns: a stopped or failed warm-up primed nothing.
+        prefix_log.note_sent(
+            self.model_id,
+            "the warm-up",
+            prefix_log.prefix_of(self.system_prompt, self._openai_tools),
+            slot=request.get("id_slot", 0),
+        )
+
+    def _send_warm_up_request(
+        self, cancel: Optional[threading.Event], **request: Any
+    ) -> None:
         if cancel is None:
             self.chat.send_messages(
                 self._with_session_context(
@@ -14464,6 +14549,7 @@ Do NOT wrap conversational replies in JSON.
         self._step_stats_recorded = False
         self._thinking_cut_off = False
         self._thinking_cut_offs = 0
+        self._first_reply_done = False
 
         # Store query for error context (used in _execute_tool for error formatting)
         self._current_query = user_input
@@ -15266,6 +15352,7 @@ Do NOT wrap conversational replies in JSON.
                 while True:
                     try:
                         self._before_model_call(messages)
+                        self._log_prefix_sent()
                         model_calls += 1
                         response_stream = self.chat.send_messages_stream(
                             messages=self._with_session_context(messages),
@@ -15318,6 +15405,7 @@ Do NOT wrap conversational replies in JSON.
                         self._turn_model_retries[
                             "request_retries"
                         ] += self._last_request_retries()
+                        self._log_prefix_read()
                         break
                     except LemonadeStreamCutOffError as e:
                         # A fragment is never the reply: ask for the whole one again.
@@ -15531,6 +15619,7 @@ Do NOT wrap conversational replies in JSON.
                 while True:
                     try:
                         self._before_model_call(messages)
+                        self._log_prefix_sent()
                         model_calls += 1
                         chat_response = self.chat.send_messages(
                             messages=self._with_session_context(messages),
@@ -15550,6 +15639,7 @@ Do NOT wrap conversational replies in JSON.
                         self._turn_model_retries[
                             "request_retries"
                         ] += self._last_request_retries()
+                        self._log_prefix_read()
                         break  # success → exit retry loop
                     except ConnectionError as e:
                         self.console.stop_progress()

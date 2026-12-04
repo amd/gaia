@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.env import child_env
 from gaia.llm.lemonade_launcher import (
     build_start_command,
@@ -406,7 +407,7 @@ class LemonadeSupervisor:
 
     def _not_installed_error(self, base_url: str) -> LemonadeStartError:
         return LemonadeStartError(
-            f"The local model server is not running at {base_url}, and GAIA "
+            f"The local model server is not running at {redact_url_userinfo(base_url)}, and GAIA "
             "could not find one to start.\n"
             f"To fix: {describe_start_hint().instruction}\n"
             "See https://amd-gaia.ai/docs/guides/install"
@@ -482,7 +483,7 @@ class LemonadeSupervisor:
         if client.port == DEFAULT_PORT:
             return
         raise LemonadeStartError(
-            f"The local model server is not running at {client.base_url}, and "
+            f"The local model server is not running at {redact_url_userinfo(client.base_url)}, and "
             f"GAIA can only start one on its default port ({DEFAULT_PORT}) — "
             f"the launcher has no port option, so a server started here would "
             f"not be the one on port {client.port}.\n"
@@ -493,7 +494,7 @@ class LemonadeSupervisor:
 
     def _remote_error(self, base_url: str) -> LemonadeStartError:
         return LemonadeStartError(
-            f"The model server at {base_url} is not reachable, and GAIA cannot "
+            f"The model server at {redact_url_userinfo(base_url)} is not reachable, and GAIA cannot "
             "start it: that URL names another machine, so a server started here "
             "would never be used.\n"
             "To fix: start it on that host, or point LEMONADE_BASE_URL at a "
@@ -510,12 +511,12 @@ class LemonadeSupervisor:
         if exit_code:
             what = (
                 f"GAIA started the local model server (`{cmd}`) but it exited "
-                f"with code {exit_code} without answering at {base_url}."
+                f"with code {exit_code} without answering at {redact_url_userinfo(base_url)}."
             )
         else:
             what = (
                 f"GAIA started the local model server (`{cmd}`) but it did not "
-                f"answer at {base_url} within {timeout:.0f}s."
+                f"answer at {redact_url_userinfo(base_url)} within {timeout:.0f}s."
             )
         tail = _log_tail(self.log_path())
         detail = f"\nLast log lines:\n{tail}" if tail else ""
@@ -543,7 +544,11 @@ def _probe(client) -> bool:
         client.health_check(timeout=_PROBE_TIMEOUT)
         return True
     except Exception as e:  # noqa: BLE001 — any failure means "not answering"
-        log.debug("lemonade: health probe failed at %s: %s", client.base_url, e)
+        log.debug(
+            "lemonade: health probe failed at %s: %s",
+            redact_url_userinfo(client.base_url),
+            e,
+        )
         return False
 
 

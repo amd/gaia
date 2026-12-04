@@ -62,6 +62,14 @@ on:
 permissions:
   contents: read
 
+env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
+
 jobs:
   freeze:
     name: Freeze core (${{ matrix.key }})
@@ -148,7 +156,7 @@ jobs:
 
       - name: Install uv (glibc-floor container)
         if: steps.want.outputs.build == 'true' && matrix.container
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
         with:
           # Release builds restore no cache: any job that writes main's cache could poison them.
           enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
@@ -186,7 +194,13 @@ jobs:
         run: |
           set -euo pipefail
           # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
-          npx -y npm@11 ci
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
           npm run build
           test -f dist/index.html
 

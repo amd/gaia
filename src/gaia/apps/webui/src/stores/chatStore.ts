@@ -115,19 +115,40 @@ export function readLocale(): string {
 }
 
 /** Persist a UI preference. Never throws: a zustand setter must still update state. */
-function writePref(key: string, value: string): void {
+function writePref(key: string, value: string): boolean {
     try {
         localStorage.setItem(key, value);
+        return true;
     } catch (err) {
         log.system.warn(
             `Preference "${key}" not saved -- it will reset on reload. ` +
                 'localStorage is blocked -- check private-browsing or site-data settings.',
             err,
         );
+        return false;
     }
 }
 
 const QUEUES_KEY = 'gaia-chat-message-queues';
+const QUEUES_RETURNING_KEY = 'gaia-chat-queues-returning-to-draft';
+// If saving Stop fails, don't put that chat's sendable queue back on disk.
+const memoryOnlyQueues = new Set<string>();
+
+function writeQueues(queues: Record<string, QueuedMessage[]>): void {
+    const saved = Object.fromEntries(Object.entries(queues).filter(([id]) => !memoryOnlyQueues.has(id)));
+    writePref(QUEUES_KEY, JSON.stringify(saved));
+}
+
+function readQueuesReturningToDraft(): string[] {
+    try {
+        const saved: unknown = JSON.parse(readPref(QUEUES_RETURNING_KEY, '[]'));
+        if (Array.isArray(saved) && saved.every((id) => typeof id === 'string')) return saved;
+        log.system.warn('Saved queue stop requests are not a list of chat IDs.');
+    } catch (err) {
+        log.system.warn('Could not read saved queue stop requests.', err);
+    }
+    return [];
+}
 
 /** Queued messages saved before a reload; unreadable ones are reported, not guessed at. */
 function readQueues(): Record<string, QueuedMessage[]> {
@@ -218,6 +239,9 @@ interface ChatState {
     /** Chats whose queued message found the chat busy, waiting a moment before trying again. */
     queueHolds: Record<string, boolean>;
     setQueueHold: (sessionId: string, hold: boolean) => void;
+    /** Stop returns these chats' pending messages to the composer instead of sending them. */
+    queuesReturningToDraft: string[];
+    setQueueReturningToDraft: (sessionId: string, returning: boolean) => boolean;
 
     // Messages (for current session)
     messages: Message[];
@@ -482,7 +506,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             const messageQueues = { ...state.messageQueues };
             if (after.length) messageQueues[sessionId] = after;
             else delete messageQueues[sessionId];
-            writePref(QUEUES_KEY, JSON.stringify(messageQueues));
+            writeQueues(messageQueues);
             return { messageQueues };
         }),
     queueHolds: {},
@@ -494,6 +518,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
             else delete queueHolds[sessionId];
             return { queueHolds };
         }),
+    queuesReturningToDraft: readQueuesReturningToDraft(),
+    setQueueReturningToDraft: (sessionId, returning) => {
+        const state = get();
+        if (state.queuesReturningToDraft.includes(sessionId) === returning) return !memoryOnlyQueues.has(sessionId);
+        const queuesReturningToDraft = returning
+            ? [...state.queuesReturningToDraft, sessionId]
+            : state.queuesReturningToDraft.filter((id) => id !== sessionId);
+        const saved = writePref(QUEUES_RETURNING_KEY, JSON.stringify(queuesReturningToDraft));
+        if (returning && !saved) {
+            memoryOnlyQueues.add(sessionId);
+            writeQueues(state.messageQueues);
+        } else {
+            memoryOnlyQueues.delete(sessionId);
+        }
+        set({ queuesReturningToDraft });
+        return saved;
+    },
     setSessions: (sessions) =>
         set((state) => ({
             // Filter out any sessions that are pending backend deletion so poll
@@ -508,6 +549,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set((state) => ({ sessions: [session, ...state.sessions] })),
     // The chat's queued messages go with it; the delete button says so first.
     removeSession: (id) => {
+        memoryOnlyQueues.delete(id);
         set((state) => {
             const next: Partial<ChatState> = {
                 sessions: state.sessions.filter((s) => s.id !== id),
@@ -517,13 +559,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
             if (state.messageQueues[id]) {
                 const messageQueues = { ...state.messageQueues };
                 delete messageQueues[id];
-                writePref(QUEUES_KEY, JSON.stringify(messageQueues));
+                writeQueues(messageQueues);
                 next.messageQueues = messageQueues;
             }
             if (state.queueHolds[id]) {
                 const queueHolds = { ...state.queueHolds };
                 delete queueHolds[id];
                 next.queueHolds = queueHolds;
+            }
+            if (state.queuesReturningToDraft.includes(id)) {
+                next.queuesReturningToDraft = state.queuesReturningToDraft.filter((sessionId) => sessionId !== id);
+                writePref(QUEUES_RETURNING_KEY, JSON.stringify(next.queuesReturningToDraft));
             }
             return next;
         });

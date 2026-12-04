@@ -19,10 +19,11 @@ def _lemonade_web_origin() -> str:
     """Origin (``scheme://host:port``) of the Lemonade server GAIA talks to."""
     from urllib.parse import urlparse
 
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_client import resolve_lemonade_base_url
 
     parsed = urlparse(resolve_lemonade_base_url())
-    return f"{parsed.scheme}://{parsed.netloc}"
+    return redact_url_userinfo(f"{parsed.scheme}://{parsed.netloc}")
 
 
 class DownloadProgress(BaseModel):
@@ -788,7 +789,8 @@ class InferenceStatsResponse(BaseModel):
     steps: Optional[int] = None
     # The model that wrote the answer; unset on answers saved before it was recorded.
     model: Optional[str] = None
-    # Set when the answer was kept from "Retry with…": how long it took, loading included.
+    # How long the answer took: from the turn's opening message, less waiting_seconds;
+    # for one kept from "Retry with…", how long its model took, loading included.
     seconds: Optional[float] = None
     # True only for an answer kept from "Retry with…".
     retried: Optional[bool] = None

@@ -406,6 +406,9 @@ class GaiaConfig:
     harness_parts: Dict[str, bool] = field(default_factory=dict)
     #: The user has been told once that GAIA picked a mode below Full.
     features_notice_seen: bool = False
+    #: The mode the last launch ran, automatic or chosen. ``None`` until the
+    #: first launch: nothing earlier ran, so there is no drop to tell about.
+    harness_last_mode: Optional[str] = None
 
     #: Field values as last read from or written to the file (not a field).
     _loaded: ClassVar[Optional[dict]] = None
@@ -858,6 +861,10 @@ class GaiaConfig:
             from gaia.llm.custom_models import validate_entries
 
             validate_entries(data["custom_models"], config_file)
+        if "cloud_providers" in data:
+            from gaia.llm.cloud_providers import validate_entries as check_providers
+
+            check_providers(data["cloud_providers"], config_file)
         kwargs = {k: v for k, v in data.items() if k in known}
         if "llamacpp_backend" in kwargs:
             kwargs["llamacpp_backend"] = cls._check_llamacpp_backend(

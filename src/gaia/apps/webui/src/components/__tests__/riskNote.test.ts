@@ -29,6 +29,12 @@ describe('riskNoteText', () => {
         expect(stripIsolates(riskNoteText(odd, ar))).toMatch(/^لا يستطيع GAIA التحقق[^:]*\./);
     });
 
+    it('translates the note on a reminder nothing can deliver yet', () => {
+        const note = "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
+        expect(stripIsolates(riskNoteText(note, en))).toBe(note);
+        expect(stripIsolates(riskNoteText(note, ar))).toMatch(/^لن يصلك هذا بعد/);
+    });
+
     it("shows any other agent's note as written", () => {
         expect(riskNoteText('Sends your commits to the remote repository.', ar)).toBe('Sends your commits to the remote repository.');
     });

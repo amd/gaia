@@ -21,6 +21,8 @@ on:
       - 'util/**'
       # util/release_versions.py --check reads the docs.json navbar label.
       - 'docs/docs.json'
+      # ...and turns the release notes into the Agent UI's What's new list.
+      - 'docs/releases/**'
       - '.security-suppressions.json'
       - '.github/dependabot.yml'
       # `util/check_workflow_triggers.py` validates these, same as
@@ -46,6 +48,8 @@ on:
       - 'util/**'
       # util/release_versions.py --check reads the docs.json navbar label.
       - 'docs/docs.json'
+      # ...and turns the release notes into the Agent UI's What's new list.
+      - 'docs/releases/**'
       - '.security-suppressions.json'
       - '.github/dependabot.yml'
       # `util/check_workflow_triggers.py` validates these, same as

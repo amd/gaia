@@ -67,7 +67,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
             embed = [this](const std::vector<std::string>& texts) {
                 const AgentConfig c = this->config();
                 embedClient_->setBaseUrl(c.baseUrl);
-                embedClient_->setApiKey(c.apiKey);
+                embedClient_->setApiKey(resolveApiKey(c));
                 return embedClient_->embeddings(options_.embeddingModel, texts);
             };
         }
@@ -79,6 +79,12 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 }
 
 GaiaAgent::~GaiaAgent() = default;
+
+void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
+    if (!memory_ || memoryOff() || memoryPrivate()) return;
+    memory_->storeTurn(sessionId, "user", request);
+    memory_->storeTurn(sessionId, "assistant", answer);
+}
 
 const char* GaiaAgent::documentsOffNotice() {
     return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
@@ -118,6 +124,8 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(BashTools::resetShellSession(options_.shell));
     } else {
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
+        // The prompt lists the folders the tools really accept.
+        if (envAllowedPaths()) options_.workspaceRoots = ws->roots();
         auto& reg = toolRegistry();
         reg.registerTool(Workspace::confine(FileIOTools::fileRead(), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
@@ -438,11 +446,11 @@ void GaiaAgent::registerTools() {
         m.chatEndpoint = [this] {
             const AgentConfig c = this->config();
             LemonadeClient normalize(LemonadeClientConfig{c.baseUrl});
-            return MediaEndpoint{normalize.baseUrl(), c.apiKey};
+            return MediaEndpoint{normalize.baseUrl(), resolveApiKey(c)};
         };
         if (!options_.audioBaseUrl.empty()) {
             const std::string url = options_.audioBaseUrl;
-            m.audioEndpoint = [this, url] { return MediaEndpoint{url, this->config().apiKey}; };
+            m.audioEndpoint = [this, url] { return MediaEndpoint{url, resolveApiKey(this->config())}; };
         }
         if (ws) m.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
         MediaTools::registerAll(toolRegistry(), std::move(m));
@@ -567,6 +575,11 @@ std::vector<std::string> GaiaAgent::foldersInUse() const {
     return folders;
 }
 
+void GaiaAgent::setRemovedDocuments(std::vector<std::string> paths) {
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    removedDocuments_ = std::move(paths);
+}
+
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
     if (ask) {
         ask = [this, ask = std::move(ask)](const std::string& path) {
@@ -688,7 +701,7 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
         const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir);
         if (!why.empty()) return refuse(why);
     }
-    static const std::set<std::string> reads = {"recall"};
+    static const std::set<std::string> reads = {"recall", "search_past_conversations"};
     static const std::set<std::string> writes = {"remember", "update_memory", "forget"};
     if (memoryOff() && (reads.count(tool.name) || writes.count(tool.name))) {
         return refuse("Memory is off for this chat: nothing is read from or saved to it.");
@@ -701,6 +714,12 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
 
 std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const json& args) const {
     return automations_ ? automations_->confirmSummaryNamed(tool, args) : AutomationStore::confirmSummary(tool, args);
+}
+
+std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
+    if (tool != "create_automation" || !automations_) return "";
+    if (automations_->delivers()) return "";
+    return kUndeliveredNote;
 }
 
 namespace {
@@ -1026,10 +1045,10 @@ void GaiaAgent::onTurnStart() {
     const bool memPrivate = memoryPrivate();
     const auto& withheld = compactWithheldTools();
     std::set<std::string> gated(withheld.begin(), withheld.end());
-    gated.insert({"recall", "remember", "update_memory", "forget"});
+    gated.insert({"recall", "search_past_conversations", "remember", "update_memory", "forget"});
     for (const auto& name : gated) {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
-        if (name == "recall") on = on && !memOff;
+        if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
         if (name == "remember" || name == "update_memory" || name == "forget") on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) toolRegistry().setEnabled(name, on);
@@ -1123,7 +1142,10 @@ std::string GaiaAgent::systemContext() const {
     out << "- Timezone: " << zone << " (UTC" << offset << ")\n";
     if (!options_.fullAccess) {
         out << "- Folders you may use:";
-        if (options_.workspaceRoots.empty()) out << " " << fs::current_path(ec).u8string();
+        if (options_.workspaceRoots.empty()) {
+            // Empty under GAIA_ALLOWED_PATHS means it left no folder, not the working one.
+            out << (envAllowedPaths() ? " none (GAIA_ALLOWED_PATHS leaves no folder)" : " " + fs::current_path(ec).u8string());
+        }
         for (const auto& r : options_.workspaceRoots) out << " " << r;
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -1148,6 +1170,15 @@ std::string GaiaAgent::systemContext() const {
                 out << " and " << (indexed.size() - kMaxListedDocs) << " more (search them with query_documents)";
             }
             out << ".\n";
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (!removedDocuments_.empty()) {
+            out << "- The user removed these files from this chat:";
+            for (const auto& p : removedDocuments_) out << " " << fs::u8path(p).filename().u8string();
+            out << ". Don't index, search or read them again. If the user asks about one, say it was removed from "
+                   "the chat and that they can attach it again.\n";
         }
     }
     if (options_.documentsOff) {
@@ -1337,7 +1368,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             }
         }
         visionClient_->setBaseUrl(c.baseUrl);
-        visionClient_->setApiKey(c.apiKey);
+        visionClient_->setApiKey(resolveApiKey(c));
         Message m = Message::fromUser(args.value("question", ""), {*img});
         // A reasoning model thinks before it describes: 2048 tokens were all spent thinking about a
         // chess board in Terminal-Bench. Room up to the agent's own reply limit, capped so one
