@@ -72,14 +72,14 @@ def test_the_start_folder_does_not_change_the_file_scope(build, project):
     with_start = build(working_directory=str(project))
 
     def scope(agent):
-        # The scratch folder moves into the start folder; it widens nothing.
+        # Scratch moves into a start folder the agent may already use; that
+        # widens nothing.
         scratch = agent.path_validator.scratch_dir
         return sorted(
             str(p) for p in agent.path_validator.allowed_paths if p != scratch
         )
 
     assert scope(with_start) == scope(without)
-    assert with_start.path_validator.scratch_dir.parent == project.resolve()
 
 
 def test_without_a_start_folder_the_daemons_folder_maps_nothing(build):

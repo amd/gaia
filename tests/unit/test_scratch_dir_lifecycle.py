@@ -26,6 +26,7 @@ from gaia.security import (
     PathValidator,
     acquire_scratch_dir,
     ensure_scratch_dir,
+    is_scratch_path,
     release_scratch_dir,
 )
 
@@ -273,7 +274,9 @@ class TestScratchInTheChatFolder:
         scratch = Path(agent.scratch_dir)
 
         assert scratch == (sidecar_cwd / ".gaia-scratch").resolve()
-        assert (scratch / ".gitignore").read_text(encoding="utf-8") == "*\n"
+        assert is_scratch_path(scratch / "helper.py")
+        ignored = (scratch / ".gitignore").read_text(encoding="utf-8")
+        assert "*" in ignored.splitlines()
         assert agent.path_validator.is_path_allowed(
             str(scratch / "helper.py"), prompt_user=False
         )
@@ -297,3 +300,18 @@ class TestScratchInTheChatFolder:
 
         assert Path(agent.scratch_dir).name.startswith("gaia-scratch-")
         assert not (sidecar_cwd / ".gaia-scratch").exists()
+
+    def test_a_gaia_scratch_folder_gaia_did_not_make_is_left_alone(
+        self, make_agent, sidecar_cwd
+    ):
+        """It is deleted on close, so a user's or a repo's own is never taken over."""
+        theirs = sidecar_cwd / ".gaia-scratch"
+        theirs.mkdir()
+        (theirs / "keep.txt").write_text("mine", encoding="utf-8")
+
+        agent, _ = self._build(make_agent, sidecar_cwd, sidecar_cwd)
+        assert Path(agent.scratch_dir).name.startswith("gaia-scratch-")
+        assert not is_scratch_path(theirs / "keep.txt")
+        agent.__del__()
+
+        assert (theirs / "keep.txt").read_text(encoding="utf-8") == "mine"

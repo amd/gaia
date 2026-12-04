@@ -27,6 +27,12 @@ Requires the `gaia` Python CLI 0.27.2+ on `PATH`, released with GAIA 0.27.2.
   anywhere (including the Memory page) is never shown from the shared copy.
 ### Fixed
 
+- **A "no" to a call outside the chat's folder no longer ends the task.** A
+  chat working in a folder now keeps its helper scripts and downloads in
+  `.gaia-scratch` inside it (ignored by git, removed when the chat closes)
+  instead of the system temp folder, so using them asks nothing about a path
+  outside the chat. When you decline a call that reached outside the folder,
+  the agent is told to do that step inside it rather than stop.
 - **The published contract names `final.skipped_tools` and the `speed`
   event.** `final.skipped_tools`, which lists the gated tools denied on a
   `surface: "cli"` run that still reached an answer, is now documented in

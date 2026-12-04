@@ -705,10 +705,12 @@ SCRATCH_PREFIX = "gaia-scratch-"
 
 
 def is_scratch_path(path: Path) -> bool:
-    """True when *path* lies in an agent scratch directory under the temp dir."""
+    """True when *path* lies in an agent scratch directory: under the temp
+    dir, or one GAIA made in a chat's folder."""
     temp = Path(tempfile.gettempdir()).resolve()
     return any(
-        parent.parent == temp and parent.name.startswith(SCRATCH_PREFIX)
+        (parent.parent == temp and parent.name.startswith(SCRATCH_PREFIX))
+        or (parent.name == FOLDER_SCRATCH_NAME and _made_by_gaia(parent))
         for parent in Path(path).resolve().parents
     )
 
@@ -872,11 +874,24 @@ def acquire_scratch_dir(anchor: str) -> Path:
 FOLDER_SCRATCH_NAME = ".gaia-scratch"
 
 
-def _keep_out_of_git(path: Path) -> None:
-    """Make git ignore everything in *path*, so it never shows as untracked."""
-    ignore = path / ".gitignore"
-    if not ignore.exists():
-        ignore.write_text("*\n", encoding="utf-8")
+#: What GAIA writes to ``.gitignore`` in a scratch folder it makes in a chat's
+#: folder: git ignores the folder, and GAIA knows the folder is its own.
+_FOLDER_SCRATCH_MARKER = (
+    "# Made by GAIA for throwaway files; removed when the chat closes.\n*\n"
+)
+
+
+def _made_by_gaia(path: Path) -> bool:
+    """Whether *path* is a scratch folder GAIA made, by its marker."""
+    try:
+        marker = (path / ".gitignore").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return marker == _FOLDER_SCRATCH_MARKER
+
+
+def _mark_as_gaias(path: Path) -> None:
+    (path / ".gitignore").write_text(_FOLDER_SCRATCH_MARKER, encoding="utf-8")
 
 
 def acquire_folder_scratch_dir(folder: str) -> Path:
@@ -888,11 +903,15 @@ def acquire_folder_scratch_dir(folder: str) -> Path:
     (:func:`release_scratch_dir`).
 
     Raises:
-        OSError: If *folder* is missing or the directory cannot be made private.
+        OSError: If *folder* is missing, the directory cannot be made private,
+            or a ``.gaia-scratch`` GAIA didn't make is already there.
     """
     path = Path(folder).resolve() / FOLDER_SCRATCH_NAME
+    # It is deleted on close, so one GAIA didn't make is never taken over.
+    if (path.exists() or path.is_symlink()) and not _made_by_gaia(path):
+        raise OSError(f"{path} already exists and was not made by GAIA")
     _make_private_dir(path)
-    _keep_out_of_git(path)
+    _mark_as_gaias(path)
     with _scratch_lock:
         key = _scratch_key(path)
         _scratch_holders[key] = _scratch_holders.get(key, 0) + 1
@@ -936,7 +955,7 @@ def ensure_scratch_dir(path: Path) -> bool:
         return False
     _make_private_dir(path)
     if path.name == FOLDER_SCRATCH_NAME:
-        _keep_out_of_git(path)
+        _mark_as_gaias(path)
     logger.warning("Scratch directory %s had been deleted; re-created it", path)
     return True
 

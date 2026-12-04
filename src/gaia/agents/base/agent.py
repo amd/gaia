@@ -1007,8 +1007,8 @@ def _declined_outside_hint(agent: Any, prompt_args: Any) -> str:
     helpers = f" in {scratch}" if scratch else " in that folder"
     return (
         f" That call reached outside this chat's folder{where}. "
-        "Do the step inside the folder instead: read the files where they are "
-        f"there, and write any helper script or download{helpers}."
+        "Do the step inside the folder instead: read the files where they are, "
+        f"and write any helper script or download{helpers}."
     )
 
 
