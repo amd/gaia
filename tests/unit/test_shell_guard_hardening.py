@@ -330,7 +330,7 @@ def test_data_only_keys_tools_write_keep_a_repo_plain(tmp_path):
 _EVERYDAY = (
     _PLAIN
     + "\tsparseCheckout = true\n\tuntrackedCache = true\n\thooksPath = .githooks\n"
-    + "\tfsmonitor = true\n"
+    + "\tfsmonitor = false\n"
     + '[remote "origin"]\n\turl = https://github.com/amd/gaia.git\n'
     + "\tgh-resolved = base\n"
     + '[submodule "vendor/x"]\n\turl = https://example.invalid/x.git\n'
@@ -358,6 +358,12 @@ def test_an_everyday_repo_config_runs_granted_reads_unasked(tmp_path, command):
     [
         "[core]\n\tfsmonitor = ./hook\n",
         "[Core]\n\tFsMonitor = ./hook\n",
+        "[core]\n\tfsmonitor = true\n",
+        "[core]\n\tfsmonitor\n",
+        '[core]\n\tfsmonitor = "false;./hook"\n',
+        '[core]\n\tfsmonitor = "0#"./hook\n',
+        '[core]\n\tfsmonitor = ./ho\\"ok\\"\n',
+        "[core] fsmonitor = ./hook\n",
         "[core]\n\tpager = ./pager\n",
         "[core]\n\tsshCommand = ./ssh\n",
         "[core]\n\taskPass = ./ask\n",
@@ -397,3 +403,33 @@ def test_each_program_naming_key_asks(tmp_path, extra):
     host = _Host(repo, granted={"git"})
     args = {"command": "git status", "working_directory": str(repo)}
     assert host.skill_grant_covers_call("run_shell_command", args) is False
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "[core]\n\tfsmonitor = false\n",
+        '[core]\n\tfsmonitor = "false"\n',
+        "[core]\n\tfsmonitor = OFF\n",
+        "[core]\n\tfsmonitor = fal\\\nse\n",
+        "[core]\n\tfsmonitor =\n",
+        "[log]\n\tshowSignature = no\n",
+    ],
+)
+def test_a_listed_key_set_to_false_stays_plain(tmp_path, extra):
+    """The value is the one git reads: quotes and line continuations undone."""
+    assert st._git_repo_config_is_plain(str(_repo(tmp_path, _PLAIN + extra)))
+
+
+@pytest.mark.parametrize(
+    "config",
+    ["[core\n\tfsmonitor = false\n", "[core]\n\tfsmonitor = fals\\e\n"],
+)
+def test_a_config_git_cannot_read_asks(tmp_path, config):
+    assert not st._git_repo_config_is_plain(str(_repo(tmp_path, config)))
+
+
+def test_without_git_on_path_a_repo_with_config_asks(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, _PLAIN)
+    monkeypatch.setattr(st, "_program_on_path", lambda name, cwd: None)
+    assert not st._git_repo_config_is_plain(str(repo))

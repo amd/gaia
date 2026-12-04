@@ -24,6 +24,11 @@
     },
     {
       "path": "src/gaia/agents/tools/shell_tools.py",
+      "rule": "B603",
+      "justification": "Reads a repository's settings file with the git PATH alone finds (never the current folder), a fixed argv and no shell; fsmonitor is forced off, includes are not followed and no system or global settings are read, so reading it starts no program."
+    },
+    {
+      "path": "src/gaia/agents/tools/shell_tools.py",
       "rule": "B602",
       "justification": "Sandboxed shell tool. Every command (and each pipeline segment) is validated against a whitelist via _validate_command before execution; shell=True is enabled ONLY on Windows so cmd.exe can resolve built-ins (dir/cd/type) and pipes that Git-for-Windows tools rely on. Converting to args-list would break piped/whitelisted commands the tool exists to run."
     },

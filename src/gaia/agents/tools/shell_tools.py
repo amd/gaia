@@ -5949,29 +5949,64 @@ _GIT_PROGRAM_CONFIG_KEY = re.compile(
     r"|(?:difftool|mergetool|browser|man)\..*\.(?:cmd|path)|web\.browser"
     r"|trailer\..*\.(?:command|cmd)|sendemail\..*)$"
 )
-#: Of those, the ones a boolean value switches rather than naming a program.
-_GIT_BOOLEAN_CONFIG_KEY = re.compile(r"^(?:core\.fsmonitor|pager\..*)$")
+#: The values under which a listed setting is off.
 _GIT_FALSE_VALUES = frozenset({"false", "no", "off", "0", ""})
-_GIT_TRUE_VALUES = frozenset({"true", "yes", "on", "1"})
 #: Settings that run a shell command only when the value starts with ``!``.
 _GIT_SHELL_VALUE_KEY = re.compile(r"^(?:alias\..*|submodule\..*\.update)$")
-_GIT_CONFIG_SECTION = re.compile(r'^\s*\[\s*([A-Za-z0-9.-]+)(?:\s+"([^"]*)")?\s*\]')
-_GIT_CONFIG_KEY = re.compile(r"^\s*([A-Za-z][A-Za-z0-9-]*)\s*(?:=(.*))?$")
+#: How long reading one config file may take before the repo counts as odd.
+_GIT_CONFIG_READ_SECONDS = 10
 
 
 def _git_config_runs_program(key: str, value: Optional[str]) -> bool:
-    """Whether the repo setting *key* (lower-cased) = *value* can start a program."""
-    # A key with no `=` is git's shorthand for true.
-    word = "true" if value is None else value.strip().strip('"')
+    """Whether the repo setting *key* = *value*, as git parsed it, runs a program."""
+    key = key.lower()
     if _GIT_SHELL_VALUE_KEY.match(key):
-        return word.startswith("!")
+        return (value or "").startswith("!")
     if not _GIT_PROGRAM_CONFIG_KEY.match(key):
         return False
-    if key == "log.showsignature":
-        return word.lower() not in _GIT_FALSE_VALUES
-    if _GIT_BOOLEAN_CONFIG_KEY.match(key):
-        return word.lower() not in _GIT_FALSE_VALUES | _GIT_TRUE_VALUES
-    return True
+    if key.startswith(("include.", "includeif.")):
+        return True
+    # A key with no value is git's shorthand for true.
+    return value is None or value.lower() not in _GIT_FALSE_VALUES
+
+
+def _git_config_entries(
+    path: Path, git: str
+) -> Optional[List[Tuple[str, Optional[str]]]]:
+    """The settings in the config file *path* as git itself parses them, or None.
+
+    Reading config starts no program: fsmonitor is forced off, nothing pages,
+    includes are not followed and no system or global file is read.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    argv = [git, "--no-pager", "-c", "core.fsmonitor=false", "config"]
+    argv += ["--file", str(path.resolve()), "--no-includes", "--list", "-z"]
+    try:
+        # An empty folder with a ceiling above it, so git finds no repository.
+        with tempfile.TemporaryDirectory() as outside:
+            env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(outside)
+            done = subprocess.run(  # nosec B603 - PATH-only git, fixed argv, no shell
+                argv,
+                capture_output=True,
+                check=False,
+                timeout=_GIT_CONFIG_READ_SECONDS,
+                env=env,
+                cwd=outside,
+                stdin=subprocess.DEVNULL,
+            )
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("Could not read git config %s: %s", path, e)
+        return None
+    if done.returncode != 0:
+        return None
+    entries: List[Tuple[str, Optional[str]]] = []
+    for item in done.stdout.decode("utf-8", errors="replace").split("\0"):
+        if not item:
+            continue
+        key, newline, value = item.partition("\n")
+        entries.append((key, value if newline else None))
+    return entries
 
 
 #: What git accepts in HEAD: a ref under refs/, or a SHA-1 or SHA-256 commit id.
@@ -6025,35 +6060,27 @@ def _git_repo_config_is_plain(start: str) -> bool:
     """Whether the repository around *start* configures no program for git.
 
     Ordinary settings (submodules, LFS, hooksPath, signing on commit...) keep a
-    repo plain; only the keys in ``_GIT_PROGRAM_CONFIG_KEY`` and a line git may
-    read differently than this parser does make it ask.
+    repo plain. A key in ``_GIT_PROGRAM_CONFIG_KEY`` set to anything but a false
+    value, an include, or a config git can't read makes it ask.
     """
     dirs = _git_dirs(start)
     if dirs is None:
         return False
-    for gitdir in dirs:
-        for name in ("config", "config.worktree"):
-            path = gitdir / name
-            if not path.is_file():
-                continue
-            section = ""
-            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                line = line.split("#", 1)[0].split(";", 1)[0]
-                if not line.strip():
-                    continue
-                header = _GIT_CONFIG_SECTION.match(line)
-                if header:
-                    if line[header.end() :].strip():
-                        # `[log] showSignature = true` is one line to git.
-                        return False
-                    name_, sub = header.group(1), header.group(2)
-                    section = f"{name_}.{sub}" if sub is not None else name_
-                    continue
-                key = _GIT_CONFIG_KEY.match(line)
-                if not key or _git_config_runs_program(
-                    f"{section}.{key.group(1)}".lower(), key.group(2)
-                ):
-                    return False
+    files = [
+        gitdir / name
+        for gitdir in dirs
+        for name in ("config", "config.worktree")
+        if (gitdir / name).is_file()
+    ]
+    if not files:
+        return True
+    git = _program_on_path("git", start)
+    if git is None:
+        return False
+    for path in files:
+        entries = _git_config_entries(path, git)
+        if entries is None or any(_git_config_runs_program(k, v) for k, v in entries):
+            return False
     return True
 
 
