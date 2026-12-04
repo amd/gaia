@@ -323,8 +323,28 @@ void ensureSchema(Database& db) {
 }  // namespace
 
 std::string MemoryStore::defaultPath() {
-    const std::string explicitPath = paths::normalize(getEnvVar("GAIA_MEMORY_DB"));
-    if (!explicitPath.empty()) return explicitPath;
+    // A blank override is an error, not a fallback, the way Python's
+    // resolve_memory_db_path treats it: falling back would write to the user's
+    // real store while a harness believes it is isolated. GAIA_HOME is checked
+    // the same way because it relocates the store, though gaiaHome() (approvals
+    // and skills) skips a blank value like Python's gaia_home() does.
+    const auto override = [](const char* var) {
+        if (!paths::isSet(var)) return std::string();
+        const std::string value = paths::normalize(getEnvVar(var));
+        if (value.empty()) {
+            const std::string example = std::string(var) == "GAIA_MEMORY_DB"
+                                            ? std::string(var) + "=/tmp/gaia-test/memory.db"
+                                            : std::string(var) + "=/tmp/gaia-test";
+            throw std::invalid_argument(std::string(var) +
+                                        " is set but empty. Point it at a writable path, for example " + example +
+                                        ", or unset it to use the default ~/.gaia/memory.db.");
+        }
+        return value;
+    };
+    if (const std::string db = override("GAIA_MEMORY_DB"); !db.empty()) return db;
+    if (const std::string home = override("GAIA_HOME"); !home.empty()) {
+        return (fs::path(home) / "memory.db").string();
+    }
     const std::string base = paths::gaiaHome();
     if (base.empty()) throw std::runtime_error("Can't place the memory store: HOME is not set");
     return (fs::path(base) / "memory.db").string();

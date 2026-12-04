@@ -46,6 +46,14 @@ inline bool readEnv(const std::string& name, std::string& value) {
 #endif
 }
 
+/// True when the variable exists, even if its value is empty. Callers that must
+/// tell an unset variable from a blank one use this before normalize(), which
+/// maps both to "".
+inline bool isSet(const std::string& name) {
+    std::string value;
+    return readEnv(name, value);
+}
+
 /// The user's home folder: USERPROFILE on Windows, HOME elsewhere.
 inline std::string homeDir() {
 #ifdef _WIN32

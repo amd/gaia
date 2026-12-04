@@ -10,6 +10,7 @@
 #include <ctime>
 #include <filesystem>
 #include <random>
+#include <stdexcept>
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -259,6 +260,32 @@ TEST(MemoryStoreTest, DefaultPathExpandsTildeInGaiaHome) {
     home.set("  ~/gaia-9763-memory-home  ");
     EXPECT_EQ(fs::path(MemoryStore::defaultPath()),
               fs::path(userHome) / "gaia-9763-memory-home" / "memory.db");
+}
+
+TEST(MemoryStoreTest, DefaultPathRejectsBlankGaiaMemoryDb) {
+    testsupport::EnvGuard db("GAIA_MEMORY_DB");
+    testsupport::EnvGuard home("GAIA_HOME");
+    home.clear();
+    db.set("   ");
+    try {
+        (void)MemoryStore::defaultPath();
+        FAIL() << "a blank GAIA_MEMORY_DB fell back to the real store";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_NE(std::string(e.what()).find("GAIA_MEMORY_DB"), std::string::npos) << e.what();
+    }
+}
+
+TEST(MemoryStoreTest, DefaultPathRejectsBlankGaiaHome) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard db("GAIA_MEMORY_DB");
+    db.clear();
+    home.set("\t \n");
+    try {
+        (void)MemoryStore::defaultPath();
+        FAIL() << "a blank GAIA_HOME fell back to the real store";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_NE(std::string(e.what()).find("GAIA_HOME"), std::string::npos) << e.what();
+    }
 }
 
 // Both agents use one memory: a fact gaiacpp keeps is a row the Python store reads as its own.
