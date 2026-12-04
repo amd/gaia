@@ -1017,3 +1017,56 @@ func TestTabWalksTheChoices(t *testing.T) {
 		}
 	}
 }
+
+// A re-run of a declined call says so on the card (#9855). The terminal gets
+// the same permission card as the Agent UI, and its reader used to be told
+// "you declined X earlier" by the question card; the card must not be quieter
+// than what it replaced.
+func TestRerunQuestionIsShownOnTheCard(t *testing.T) {
+	question := "You declined `git fetch origin` earlier in this request.\n\n" +
+		"git fetch origin main\n\n" +
+		"I stopped instead of running it. Allow it once?"
+	m := NewConfirmationModel("run-1", "run_shell_command", "git fetch origin main", "").
+		WithLiveChannel("cid-1", "").
+		WithRerunQuestion(question)
+
+	view := stripANSI(m.View())
+	for _, want := range []string{"You declined `git fetch origin` earlier", "I stopped instead of running it."} {
+		if !strings.Contains(view, want) {
+			t.Errorf("card does not say %q:\n%s", want, view)
+		}
+	}
+	// The command is the card's own line already; repeating it in the question
+	// would show it twice.
+	if strings.Count(view, "git fetch origin main") != 1 {
+		t.Errorf("command shown %d times, want once:\n%s", strings.Count(view, "git fetch origin main"), view)
+	}
+}
+
+// A re-run is allowed once or not at all. The agent sends no scope for it, and
+// the card must not offer "always" even if a scope arrived by mistake.
+func TestRerunNeverOffersAlways(t *testing.T) {
+	m := NewConfirmationModel("run-1", "run_shell_command", "git fetch origin main", "").
+		WithLiveChannel("cid-1", "git fetch").
+		WithRerunQuestion("You declined `git fetch origin` earlier. Allow it once?")
+
+	view := stripANSI(m.View())
+	if strings.Contains(view, "always") {
+		t.Errorf("always offered on a re-run:\n%s", view)
+	}
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	if cmd != nil || !updated.Pending() {
+		t.Error("'a' must be inert on a re-run")
+	}
+}
+
+// An ordinary prompt is untouched: no question, nothing to say.
+func TestAnOrdinaryPromptHasNoRerunLine(t *testing.T) {
+	m := NewConfirmationModel("run-1", "run_shell_command", "ls", "").
+		WithLiveChannel("cid-1", "ls")
+
+	view := stripANSI(m.View())
+	if strings.Contains(view, "declined") || strings.Contains(view, "Allow it once?") {
+		t.Errorf("an ordinary prompt speaks of a re-run:\n%s", view)
+	}
+}
