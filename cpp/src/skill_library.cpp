@@ -8,6 +8,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <random>
 #include <sstream>
 #include <vector>
@@ -191,7 +192,7 @@ std::string SkillLibrary::renderPrompt() const {
             out << "Skill directory: " << skill.directory()
                 << " (resolve relative paths in these instructions against it)\n";
         }
-        out << skill.body << "\n";
+        out << learnedBody(skill, nullptr) << "\n";
     }
     return out.str();
 }
@@ -207,6 +208,27 @@ Skill SkillLibrary::loadFull(const std::string& name) const {
     const Skill& s = it->second;
     return isClaudeRoot(s.root) ? parseProjectSkillFile(s.directory(), s.root, s.readOnly)
                                 : parseSkillFile(s.directory(), s.root, s.readOnly);
+}
+
+std::string SkillLibrary::learnedBody(const Skill& authored, size_t* applied) const {
+    if (applied) *applied = 0;
+    if (!resolver_) return authored.body;
+    try {
+        ResolvedSkill resolved = resolver_(authored);
+        if (applied) *applied = resolved.applied.size();
+        return resolved.body;
+    } catch (const std::exception& e) {
+        // The skill still loads as written: losing its instructions would be worse than losing a correction.
+        std::cerr << "gaia: learned changes to skill '" << authored.name << "' were not applied: " << e.what()
+                  << std::endl;
+        return authored.body;
+    }
+}
+
+Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) const {
+    Skill s = loadFull(name);
+    s.body = learnedBody(s, applied);
+    return s;
 }
 
 void SkillLibrary::registerTools(ToolRegistry& registry) {
@@ -241,8 +263,9 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     load.callback = [this](const json& args) -> json {
         const std::string name = args.value("name", "");
         Skill s;
+        size_t learned = 0;
         try {
-            s = loadFull(name);
+            s = loadEffective(name, &learned);
         } catch (const std::exception& e) {
             return json{{"status", "error"}, {"error", e.what()}};
         }
@@ -251,6 +274,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                     {"directory", s.directory()},
                     {"tier", s.securityTier()},
                     {"instructions", s.body}};
+        if (learned) out["learned_changes"] = learned;
         if (!s.isInstructionOnly()) {
             out["note"] = "This skill also ships Python tools (" +
                           json(s.toolNames()).dump() +
