@@ -100,7 +100,7 @@ void CleanConsole::printToolUsage(const std::string& toolName) {
     std::cout << color::YELLOW << color::BOLD
               << "  [" << stepNum_;
     if (stepLimit_ != (std::numeric_limits<int>::max)()) std::cout << "/" << stepLimit_;  // no limit: no total
-    std::cout << "] " << toolName << color::RESET << std::endl;
+    std::cout << "] " << sanitizeTerminalText(toolName) << color::RESET << std::endl;
 }
 
 void CleanConsole::printToolComplete() {
@@ -200,7 +200,7 @@ void CleanConsole::printError(const std::string& message) {
 
 void CleanConsole::printWarning(const std::string& message) {
     std::cout << color::YELLOW << "  WARNING: " << color::RESET
-              << message << std::endl;
+              << sanitizeTerminalText(message) << std::endl;
 }
 
 void CleanConsole::printInfo(const std::string& /*message*/) {}
@@ -324,9 +324,9 @@ void CleanConsole::printDecisionMenu(const std::vector<Decision>& decisions) {
     for (size_t i = 0; i < decisions.size(); ++i) {
         std::cout << color::YELLOW << "  [" << (i + 1) << "] "
                   << color::RESET << color::WHITE << color::BOLD
-                  << decisions[i].label << color::RESET;
+                  << sanitizeTerminalText(decisions[i].label) << color::RESET;
         if (!decisions[i].description.empty())
-            std::cout << color::GRAY << "  \xe2\x80\x94 " << decisions[i].description
+            std::cout << color::GRAY << "  \xe2\x80\x94 " << sanitizeTerminalText(decisions[i].description)
                       << color::RESET;
         std::cout << std::endl;
     }
@@ -434,11 +434,11 @@ void CleanConsole::printOutputPreview(const std::string& rawOutput) {
 }
 
 void CleanConsole::printStreamToken(const std::string& token) {
-    std::cout << sanitizeTerminalText(token) << std::flush;
+    std::cout << stream_.push(token) << std::flush;
 }
 
 void CleanConsole::printStreamEnd() {
-    std::cout << "\n";
+    std::cout << stream_.finish() << "\n";
 }
 
 } // namespace gaia

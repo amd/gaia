@@ -21,9 +21,22 @@ namespace gaia {
 using json = nlohmann::json;
 
 /// Model or tool text made safe to print: drops C0 controls other than \n and
-/// \t, ESC/CSI/OSC sequences, DEL and UTF-8 C1 controls. Never pass text that
-/// already carries the console's own colour codes.
+/// \t, ESC/CSI/OSC sequences, DEL and UTF-8 C1 controls, writes a byte that is
+/// not UTF-8 as U+FFFD, and shows hidden or reordering characters (bidi controls,
+/// zero-width spaces) as [U+XXXX]. Never pass text that already carries the
+/// console's own colour codes.
 GAIA_API std::string sanitizeTerminalText(const std::string& text);
+
+/// Streamed text cleaned piece by piece. A character split across two pieces is
+/// held until its last byte arrives, so it is cleaned whole.
+class GAIA_API StreamText {
+public:
+    std::string push(const std::string& piece);
+    std::string finish();
+
+private:
+    std::string pending_;
+};
 
 /// Abstract output handler interface.
 /// Mirrors Python OutputHandler ABC with 15+ required methods.
@@ -132,6 +145,7 @@ public:
     void printStreamEnd() override;
 
 private:
+    StreamText stream_;
     // ANSI color codes
     static constexpr const char* RESET   = "\033[0m";
     static constexpr const char* BOLD    = "\033[1m";
