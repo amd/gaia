@@ -51,6 +51,7 @@ from gaia.agents.install_hints import (
     gaia_extra_requirements,
     resolve_pip_frontend,
 )
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.frozen import is_frozen
 from gaia.installer import model_choice
 from gaia.installer._stdin import stdin_is_tty
@@ -845,7 +846,10 @@ def check_setup_status(
     except LemonadeClientError as e:
         return SetupStatus(
             ready=False,
-            reasons=[f"Lemonade Server at {base_url} is not reachable: {e}"],
+            reasons=[
+                f"Lemonade Server at {redact_url_userinfo(base_url)} "
+                f"is not reachable: {e}"
+            ],
             stage="server",
         )
     if configured:
@@ -859,7 +863,10 @@ def check_setup_status(
     except LemonadeClientError as e:
         return SetupStatus(
             ready=False,
-            reasons=[f"Could not read the model list from {base_url}: {e}"],
+            reasons=[
+                "Could not read the model list from "
+                f"{redact_url_userinfo(base_url)}: {e}"
+            ],
             stage="server",
             model_list_unread=isinstance(e, ModelListShapeError),
         )

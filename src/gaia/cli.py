@@ -1010,8 +1010,11 @@ def _launch_agent_ui(
         # Forward --base-url to the UI server via environment variable
         if base_url:
             os.environ["LEMONADE_BASE_URL"] = base_url
-            log.info(f"Using remote Lemonade server: {base_url}")
-            print(f"Remote Lemonade server: {base_url}")
+            from gaia.credential_shapes import redact_url_userinfo
+
+            shown_url = redact_url_userinfo(base_url)
+            log.info(f"Using remote Lemonade server: {shown_url}")
+            print(f"Remote Lemonade server: {shown_url}")
 
         # Advertise 127.0.0.1 to match the bind host below — on Windows
         # "localhost" can resolve to IPv6 ::1 and fail against this IPv4 listener.
