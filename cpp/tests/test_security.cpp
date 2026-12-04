@@ -1198,6 +1198,29 @@ TEST(ReadOnlyShellCommandTest, CmdExeDriveRootAndDriveRelativePathsAreNotPlainRe
     EXPECT_TRUE(isReadOnlyShellCommand("ls /usr/share", true));
 }
 
+// cmd.exe's cd and chdir take the rest of their command as one folder, and D:"\x" is the word D:\x.
+TEST(ReadOnlyShellCommandTest, CmdExeWordsFollowCmdQuotingAndCd) {
+    using Words = std::vector<std::string>;
+    std::vector<std::vector<std::string>> s;
+    ASSERT_TRUE(splitShellCommand("cd /d C:\\Some Folder && type x.txt", false, s));
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0], (Words{"cd", "/d", "C:\\Some Folder"}));
+    EXPECT_EQ(s[1], (Words{"type", "x.txt"}));
+    ASSERT_TRUE(splitShellCommand("CHDIR sub dir ", false, s));
+    EXPECT_EQ(s[0], (Words{"CHDIR", "sub dir"}));
+    ASSERT_TRUE(splitShellCommand("cd \"sub dir\" && type a.txt", false, s));
+    EXPECT_EQ(s[0], (Words{"cd", "sub dir"}));
+    ASSERT_TRUE(splitShellCommand("type D:\"\\dir\\x.txt\" \"C:\\Some Folder\\y.txt\"", false, s));
+    EXPECT_EQ(s[0], (Words{"type", "D:\\dir\\x.txt", "C:\\Some Folder\\y.txt"}));
+    // Other programs and bash still split at every space.
+    ASSERT_TRUE(splitShellCommand("dir sub dir", false, s));
+    EXPECT_EQ(s[0], (Words{"dir", "sub", "dir"}));
+    ASSERT_TRUE(splitShellCommand("cd a b", true, s));
+    EXPECT_EQ(s[0], (Words{"cd", "a", "b"}));
+    EXPECT_TRUE(isReadOnlyShellCommand("cd sub dir && type a.txt", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("cd sub dir\\..\\.. && type a.txt", false));
+}
+
 // ---- --no-web: comments ----------------------------------------------------------------------
 // From a Terminal-Bench run (configure-git-webserver): a setup script was refused because its
 // comment named a remote address. A comment is now skipped, as a POSIX shell skips it.

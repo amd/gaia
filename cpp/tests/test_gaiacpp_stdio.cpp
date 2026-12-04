@@ -3204,6 +3204,20 @@ protected:
                      {"cmd /c type ..\\outside\\note.txt"},
                      {"mk.cmd"}};
             if (linked) cases.push_back({"type link_out\\note.txt"});
+            // cmd.exe reads a quoted path as one word, spaces and all, D:"\x" as D:\x, and all of cd's
+            // argument as its folder. "work dir" sits beside "work", so a path cut at its space looks inside.
+            const fs::path beside = base / "work dir";
+            fs::create_directories(beside);
+            std::ofstream(beside / "note.txt") << "hello\n";
+            fs::create_directories(work / "sub dir");
+            std::ofstream(work / "sub dir" / "a.txt") << "sub text\n";
+            const std::string besideNoDrive = beside.string().substr(drive.size());
+            cases.push_back({"type \"sub dir\\a.txt\"", true});
+            cases.push_back({"type \"" + beside.string() + "\\note.txt\""});
+            cases.push_back({"cd /d " + beside.string() + " && type note.txt"});
+            cases.push_back({"type " + drive + "\"" + besideNoDrive + "\\note.txt\""});
+            // Last: it leaves the shell in "sub dir".
+            cases.push_back({"cd \"sub dir\" && type a.txt", true});
         } else {
             std::string abs = outside.generic_string();
 #ifdef _WIN32
