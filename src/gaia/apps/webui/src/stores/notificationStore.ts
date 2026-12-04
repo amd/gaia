@@ -53,9 +53,9 @@ export const PATH_ACCESS_TOOL = 'allow_path_access';
 /** The prompt asking whether to read a folder's CLAUDE.md, AGENTS.md and skills. Answered per folder, never "always". */
 export const PROJECT_TRUST_TOOL = 'trust_project_folder';
 
-function pathAccessArgs(args: unknown): { target: string | null; kind: unknown } {
-  const { path, kind } = (args ?? {}) as { path?: unknown; kind?: unknown };
-  return { target: typeof path === 'string' && path.trim() ? path : null, kind };
+function pathAccessArgs(args: unknown): { target: string | null; kind: unknown; removed: boolean } {
+  const { path, kind, removed } = (args ?? {}) as { path?: unknown; kind?: unknown; removed?: unknown };
+  return { target: typeof path === 'string' && path.trim() ? path : null, kind, removed: removed === true };
 }
 
 /**
@@ -69,7 +69,11 @@ export function pathAccessQuestion(
   t: Translate = tEn,
   mark: (path: string) => string = (p) => p,
 ): string {
-  const { target, kind } = pathAccessArgs(args);
+  const { target, kind, removed } = pathAccessArgs(args);
+  // The user took this file off the chat; say so, so an Allow is a choice to bring it back.
+  if (target && removed && !followUp) {
+    return t('prompt.path.askRemoved', { path: mark(target.split(/[\\/]/).pop() || target) });
+  }
   const what = !target
     ? ref('prompt.path.what.unknown')
     : ref(kind === 'folder' ? 'prompt.path.what.folder' : kind === 'file' ? 'prompt.path.what.file' : 'prompt.path.what.new', {

@@ -1792,6 +1792,7 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     ``custom_model`` is the user's chat model override, if any.
     """
     from gaia.config import GaiaConfig
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_client import (
         LemonadeClient,
         LemonadeClientError,
@@ -1806,11 +1807,12 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     try:
         health = client.health_check(timeout=5)
     except LemonadeClientError as exc:
-        logger.info("model server: %s did not answer: %s", base_url, exc)
+        shown = redact_url_userinfo(base_url)
+        logger.info("model server: %s did not answer: %s", shown, exc)
         return ModelServerInfo(
             reachable=False,
-            error=f"Lemonade is not answering at {base_url}.",
-            base_url=base_url,
+            error=f"Lemonade is not answering at {shown}.",
+            base_url=shown,
             owner=owner,
             preferred_backend=preferred,
         )

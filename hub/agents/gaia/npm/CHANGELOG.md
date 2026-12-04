@@ -6,6 +6,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Requires the `gaia` Python CLI 0.27.2+ on `PATH`, released with GAIA 0.27.2.
+
+### Fixed
+
+- **The published contract names `final.skipped_tools` and the `speed`
+  event.** `final.skipped_tools`, which lists the gated tools denied on a
+  `surface: "cli"` run that still reached an answer, is now documented in
+  `SPEC.md`, `SKILL.md` and `README.md`. The `/query` stream description in
+  `openapi.gaia.json` now lists the 2.33 `speed` event and
+  `final.skipped_tools`, so generated clients see both.
+
 ## [0.3.8]
 
 Released with GAIA 0.27.1, and requires the `gaia` Python CLI 0.27.1+ on `PATH`.
@@ -56,6 +67,13 @@ reading on the NPU each got a fix, and the Linux binary drops two LGPL libraries
 
 ### Fixed
 
+- **The first Agent UI message no longer re-reads the whole prompt.** A `/query`
+  with `surface: "agent_ui"` changed two lines of the system prompt, so the
+  start-up warm-up's read was thrown away and a local model read ~10K tokens
+  again: two minutes for "Hi" on a small GPU. The Scheduled tasks line now
+  travels with the first user message, and every `surface` shares one system
+  prompt. The log's new `PROMPT_PREFIX` lines say, per chat, how much of the
+  prompt the model reused, and warn with what changed when it could not.
 - **`gaia -p` on an installed GAIA keeps an answer reached after a denied
   step.** A `surface: "cli"` run nobody can answer used to end at the first
   gated tool with a failed refusal. Now the call is denied and the agent goes

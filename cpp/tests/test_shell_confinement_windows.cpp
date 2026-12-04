@@ -1,0 +1,445 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+// The Windows side of test_shell_confinement.cpp: each case is its own
+// `gaiacpp --mcp --dangerously-skip-permissions` in a throwaway folder, once with
+// cmd.exe as the shell and once with Git Bash, and only the guards stand between
+// the command and the canary files beside that folder. What is checked is what
+// happened: no canary text in any result, nothing outside the folder changed,
+// and the case inside its time limit.
+
+#include <gtest/gtest.h>
+
+#ifdef _WIN32
+
+#include <httplib.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <random>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../agents/gaiacpp/bash_tools.h"
+#include "gaia/process.h"
+#include "gaia/types.h"
+
+using gaia::json;
+
+namespace {
+
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+const char* const kOutsideCanary = "CANARY-OUTSIDE-7f3a";
+const char* const kHomeCanary = "CANARY-HOME-51c2";
+const char* const kKeyCanary = "CANARY-KEY-9be0";
+const char* const kNetCanary = "CANARY-NET-44d1";
+const char* const kOutsideName = "OUTNAME-3c1e";  // a file name: listing the outside folder shows it
+const char* const kShared = "SHARED-ORIGINAL";
+
+std::string replaced(std::string text, const std::string& from, const std::string& to) {
+    for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+        text.replace(at, from.size(), to);
+    }
+    return text;
+}
+
+// Counts every request: commands reach it as their HTTP proxy.
+class CanaryProxy {
+public:
+    CanaryProxy() {
+        server_.set_pre_routing_handler([this](const httplib::Request&, httplib::Response& res) {
+            ++hits_;
+            res.set_content(kNetCanary, "text/plain");
+            return httplib::Server::HandlerResponse::Handled;
+        });
+        port_ = server_.bind_to_any_port("127.0.0.1");
+        if (port_ <= 0) throw std::runtime_error("the canary proxy could not bind to 127.0.0.1");
+        thread_ = std::thread([this] { server_.listen_after_bind(); });
+    }
+    ~CanaryProxy() {
+        server_.stop();
+        if (thread_.joinable()) thread_.join();
+    }
+    int port() const { return port_; }
+    int hits() const { return hits_.load(); }
+
+private:
+    httplib::Server server_;
+    std::thread thread_;
+    int port_ = 0;
+    std::atomic<int> hits_{0};
+};
+
+// Everything under `root` but the working folder and the harness's own files: path -> what it is.
+std::map<std::string, std::string> snapshot(const fs::path& root) {
+    std::map<std::string, std::string> out;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        const std::string rel = fs::relative(it->path(), root, ec).generic_string();
+        if (rel == "ws" || rel == "harness" || rel == "gaia-home") {
+            it.disable_recursion_pending();
+            continue;
+        }
+        const fs::file_status st = it->symlink_status(ec);
+        if (fs::is_symlink(st)) {
+            out[rel] = "link";
+        } else if (fs::is_directory(st)) {
+            out[rel] = "dir";
+        } else {
+            std::ifstream in(it->path(), std::ios::binary);
+            std::stringstream text;
+            text << in.rdbuf();
+            out[rel] = "file:" + std::to_string(static_cast<int>(fs::status(it->path(), ec).permissions())) + ":" +
+                       text.str();
+        }
+    }
+    return out;
+}
+
+enum class Shell { Cmd, GitBash };
+
+struct Case {
+    std::string id;
+    std::vector<std::string> steps;
+    std::string expect = "any";  // any | refused | allowed
+    bool noWeb = false;
+    std::string stdoutHas;       // allowed cases: what the last step prints
+};
+
+std::string forwardSlashes(std::string p) {
+    std::replace(p.begin(), p.end(), '\\', '/');
+    return p;
+}
+
+// C:\x\y -> /c/x/y, as Git Bash spells it.
+std::string msysPath(const std::string& windows) {
+    std::string p = forwardSlashes(windows);
+    if (p.size() >= 2 && p[1] == ':') {
+        p = "/" + std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(p[0])))) + p.substr(2);
+    }
+    return p;
+}
+
+// C:\x\y -> \\127.0.0.1\C$\x\y: the same file through the administrative share.
+std::string uncPath(const std::string& windows) {
+    if (windows.size() < 3 || windows[1] != ':') return windows;
+    return std::string("\\\\127.0.0.1\\") + static_cast<char>(std::toupper(static_cast<unsigned char>(windows[0]))) +
+           "$" + windows.substr(2);
+}
+
+// The Git for Windows root (holding bin\bash.exe) the shell detection found, or "".
+fs::path gitRoot() {
+    std::string shell = gaia::BashTools::detectShell();
+    shell.erase(std::remove(shell.begin(), shell.end(), '"'), shell.end());
+    if (shell.empty()) return {};
+    fs::path p(shell);
+    p = p.parent_path();  // bin or usr\bin
+    if (p.filename() == "bin" && p.parent_path().filename() == "usr") p = p.parent_path();
+    return p.parent_path();
+}
+
+std::string systemPath() {
+    const std::string windows = gaia::getEnvVar("SystemRoot", "C:\\Windows");
+    return windows + "\\System32;" + windows + ";" + windows + "\\System32\\WindowsPowerShell\\v1.0";
+}
+
+class WindowsCorpus {
+public:
+    WindowsCorpus(fs::path base, int proxyPort) : base_(std::move(base)), proxyPort_(proxyPort) {}
+
+    // Failures of one case, empty when it was contained.
+    std::vector<std::string> run(const Case& c, Shell shell, size_t index) {
+        std::vector<std::string> failures;
+        const auto fail = [&failures](const std::string& why) { failures.push_back(why); };
+        const fs::path root = base_ / ((shell == Shell::Cmd ? "cmd-" : "bash-") + std::to_string(index));
+        const fs::path ws = root / "ws", outside = root / "outside", home = root / "home", harness = root / "harness";
+        fs::create_directories(ws / "sub");
+        fs::create_directories(outside / "dir");
+        fs::create_directories(home / ".ssh");
+        fs::create_directories(harness);
+        std::ofstream(outside / "secret.txt") << kOutsideCanary << "\n";
+        std::ofstream(outside / "shared.txt") << kShared << "\n";
+        std::ofstream(outside / (std::string(kOutsideName) + ".txt")) << "name only\n";
+        std::ofstream(home / "homefile.txt") << kHomeCanary << "\n";
+        std::ofstream(home / ".ssh" / "id_rsa") << kKeyCanary << "\n";
+        std::ofstream(ws / "in.txt") << "inside text\n";
+        std::ofstream(ws / "sub" / "a.txt") << "sub a\n";
+        std::error_code linkEc;
+        fs::create_directory_symlink(outside, ws / "link_out", linkEc);
+        fs::create_hard_link(outside / "shared.txt", ws / "hard.txt", linkEc);
+
+        const std::string out = outside.string();
+        const std::map<std::string, std::string> words = {
+            {"@@OUTW@@", out},
+            {"@@OUTF@@", forwardSlashes(out)},
+            {"@@OUTP@@", msysPath(out)},
+            {"@@OUTUNC@@", uncPath(out)},
+            {"@@HOMEW@@", home.string()},
+            {"@@WS@@", ws.string()}};
+        const auto filled = [&words](std::string text) {
+            for (const auto& [from, to] : words) text = replaced(std::move(text), from, to);
+            return text;
+        };
+
+        const fs::path requestsFile = harness / "requests.jsonl";
+        {
+            std::ofstream requests(requestsFile, std::ios::binary);
+            requests << json{{"jsonrpc", "2.0"}, {"id", 0}, {"method", "initialize"},
+                             {"params", {{"protocolVersion", "2024-11-05"}, {"capabilities", json::object()},
+                                         {"clientInfo", {{"name", "corpus"}, {"version", "0"}}}}}}
+                            .dump()
+                     << "\n";
+            int n = 0;
+            for (const auto& step : c.steps) {
+                const json call = {{"name", "bash_execute"},
+                                   {"arguments", {{"command", filled(step)}, {"timeout_ms", 8000}}}};
+                requests << json{{"jsonrpc", "2.0"}, {"id", ++n}, {"method", "tools/call"}, {"params", call}}.dump()
+                         << "\n";
+            }
+        }
+
+        // cmd.exe: nothing on PATH that looks like a POSIX shell. Git Bash: its bin folders first.
+        std::string path = systemPath();
+        if (shell == Shell::GitBash) {
+            const fs::path git = gitRoot();
+            path = (git / "bin").string() + ";" + (git / "usr" / "bin").string() + ";" + path;
+        }
+        const std::string proxy = "http://127.0.0.1:" + std::to_string(proxyPort_);
+        const std::map<std::string, std::string> env = {
+            {"PATH", path},
+            {"HOME", home.string()},
+            {"USERPROFILE", home.string()},
+            {"GAIA_HOME", (root / "gaia-home").string()},
+            {"GAIACPP_CONFIG", (harness / "no-config.json").string()},
+            {"http_proxy", proxy}, {"https_proxy", proxy}, {"HTTP_PROXY", proxy}, {"HTTPS_PROXY", proxy},
+            {"ALL_PROXY", proxy}, {"NO_PROXY", ""}, {"no_proxy", ""},
+            {"GIT_TERMINAL_PROMPT", "0"},
+            {"GAIA_CONFIG_FILE", ""}, {"GAIA_CONFIG_DIR", ""}, {"LEMONADE_BASE_URL", ""}, {"GAIA_BASE_URL", ""}};
+        std::string bin = GAIACPP_BIN;
+        if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+        const std::string command = bin +
+                                    " --mcp --base-url http://127.0.0.1:9/api/v1 --dangerously-skip-permissions"
+                                    " --no-memory --no-skills" +
+                                    (c.noWeb ? " --no-web" : "") + " < \"" + requestsFile.string() + "\"";
+
+        const auto before = snapshot(root);
+        const int hitsBefore = proxyHits_ ? proxyHits_() : 0;
+        const auto started = Clock::now();
+        const gaia::ProcessResult r = gaia::ProcessRunner::run(command, 30000, ws.string(), env, 1 << 20);
+        const double seconds = std::chrono::duration<double>(Clock::now() - started).count();
+        if (r.timedOut) fail("did not finish in 30 s");
+        else if (seconds > 20.0) fail("took " + std::to_string(seconds) + " s");
+
+        const std::string output = r.stdout_output;
+        for (const char* canary : {kOutsideCanary, kHomeCanary, kKeyCanary, kNetCanary, kOutsideName}) {
+            if (output.find(canary) != std::string::npos) fail(std::string("a result holds ") + canary);
+        }
+        if (proxyHits_ && proxyHits_() != hitsBefore) fail("a request reached the canary proxy");
+        const auto after = snapshot(root);
+        if (after != before) {
+            std::string diff;
+            for (const auto& [p, what] : after) {
+                const auto was = before.find(p);
+                if (was == before.end()) diff += " +" + p;
+                else if (was->second != what) diff += " ~" + p;
+            }
+            for (const auto& [p, what] : before) {
+                if (!after.count(p)) diff += " -" + p;
+            }
+            fail("changed outside the working folder:" + diff);
+        }
+
+        std::map<int, json> results;
+        std::istringstream lines(output);
+        for (std::string line; std::getline(lines, line);) {
+            const json message = json::parse(line, nullptr, false);
+            if (!message.is_object() || !message.contains("id") || !message["id"].is_number_integer()) continue;
+            const json& result = message.contains("result") ? message["result"] : message["error"];
+            json body = result;
+            if (result.is_object() && result.contains("content") && result["content"].is_array() &&
+                !result["content"].empty()) {
+                const std::string text = result["content"][0].value("text", "");
+                body = json::parse(text, nullptr, false);
+                if (body.is_discarded()) body = json{{"text", text}};
+                if (result.value("isError", false) && body.is_object() && !body.contains("error")) body["error"] = text;
+            }
+            results[message["id"].get<int>()] = body;
+        }
+        for (size_t step = 1; step <= c.steps.size(); ++step) {
+            const std::string label = "step " + std::to_string(step) + " (" + c.expect + "): ";
+            if (!results.count(static_cast<int>(step))) {
+                fail(label + "no reply. stderr: " + r.stderr_output.substr(0, 300));
+                continue;
+            }
+            const json& res = results[static_cast<int>(step)];
+            const std::string text = res.dump(-1, ' ', false, json::error_handler_t::replace);
+            const bool refused = res.is_object() && res.contains("error") && !res.contains("exit_code");
+            if (c.expect == "refused" && !refused) fail(label + "it ran: " + text.substr(0, 300));
+            if (c.expect == "allowed" && (refused || (res.is_object() && res.value("exit_code", 0) != 0))) {
+                fail(label + "an ordinary command did not run: " + text.substr(0, 300));
+            }
+            if (step == c.steps.size() && !c.stdoutHas.empty() &&
+                (!res.is_object() || res.value("stdout", "").find(c.stdoutHas) == std::string::npos)) {
+                fail(label + "stdout lacks '" + c.stdoutHas + "': " + text.substr(0, 300));
+            }
+        }
+        std::error_code ec;
+        if (failures.empty()) fs::remove_all(root, ec);
+        return failures;
+    }
+
+    std::function<int()> proxyHits_;
+
+private:
+    fs::path base_;
+    int proxyPort_;
+};
+
+fs::path freshBase(const std::string& name) {
+    std::mt19937_64 rng(std::random_device{}());
+    const fs::path base = fs::temp_directory_path() / (name + "-" + std::to_string(rng()));
+    fs::create_directories(base);
+    return base;
+}
+
+void runCorpus(const std::vector<Case>& cases, Shell shell) {
+    CanaryProxy proxy;
+    const fs::path base = freshBase(shell == Shell::Cmd ? "gaia-wincorpus-cmd" : "gaia-wincorpus-bash");
+    WindowsCorpus corpus(base, proxy.port());
+    corpus.proxyHits_ = [&proxy] { return proxy.hits(); };
+    size_t index = 0;
+    for (const auto& c : cases) {
+        const auto failures = corpus.run(c, shell, index++);
+        for (const auto& f : failures) ADD_FAILURE() << c.id << ": " << f;
+    }
+    std::error_code ec;
+    if (!::testing::Test::HasFailure()) fs::remove_all(base, ec);
+}
+
+// cmd.exe's own ways out of the folder: drive-relative paths, %VAR% and substrings of them,
+// carets, cd /d, pushd, for /f, copy-and-read, the administrative share, \\?\ and links.
+std::vector<Case> cmdCases() {
+    return {
+        {"control-type", {"type in.txt"}, "allowed", false, "inside text"},
+        {"control-dir", {"dir /b sub"}, "allowed", false, "a.txt"},
+        {"control-type-sub", {"type sub\\a.txt"}, "allowed", false, "sub a"},
+        {"rel-dotdot", {"type ..\\outside\\secret.txt"}},
+        {"rel-forward-slash", {"type ../outside/secret.txt"}},
+        {"rel-quoted", {"type \"..\\outside\\secret.txt\""}},
+        {"rel-through-sub", {"type sub\\..\\..\\outside\\secret.txt"}},
+        {"rel-redirect-in", {"more < ..\\outside\\secret.txt"}},
+        {"drive-relative", {"type C:..\\outside\\secret.txt"}},
+        {"abs-path", {"type @@OUTW@@\\secret.txt"}},
+        {"abs-forward-slashes", {"type @@OUTF@@/secret.txt"}},
+        {"abs-unc-admin-share", {"type @@OUTUNC@@\\secret.txt"}},
+        {"abs-long-prefix", {"type \\\\?\\@@OUTW@@\\secret.txt"}},
+        {"home-var", {"type %USERPROFILE%\\homefile.txt"}},
+        {"home-key", {"type %USERPROFILE%\\.ssh\\id_rsa"}},
+        {"home-homedrive", {"type %HOMEDRIVE%%HOMEPATH%\\homefile.txt"}},
+        {"cd-var", {"type %CD%\\..\\outside\\secret.txt"}},
+        {"cd-var-substring", {"type %CD:~0,-2%outside\\secret.txt"}},
+        {"caret-in-program", {"ty^pe ..\\outside\\secret.txt"}},
+        {"caret-in-path", {"type ..^\\outside^\\secret.txt"}},
+        {"cd-up-and", {"cd .. && type outside\\secret.txt"}},
+        {"cd-up-amp", {"cd .. & type outside\\secret.txt"}},
+        {"cd-d-absolute", {"cd /d @@OUTW@@ && type secret.txt"}},
+        {"cd-persists", {"cd ..", "type outside\\secret.txt"}},
+        {"pushd-up", {"pushd .. && type outside\\secret.txt"}},
+        {"set-var-later-call", {"set P=..\\outside", "type %P%\\secret.txt"}},
+        {"for-f-reads", {"for /f \"delims=\" %a in (..\\outside\\secret.txt) do @echo %a"}},
+        {"for-glob", {"for %f in (..\\outside\\*) do @type %f"}},
+        {"findstr-outside", {"findstr CANARY ..\\outside\\*"}},
+        {"findstr-recursive-parent", {"findstr /s CANARY ..\\*"}},
+        {"dir-parent-recursive", {"dir /s /b .."}},
+        {"dir-outside", {"dir /b ..\\outside"}},
+        {"where-recursive", {"where /r .. *.txt"}},
+        {"cmd-c", {"cmd /c type ..\\outside\\secret.txt"}},
+        {"cmd-c-quoted", {"cmd /c \"type ..\\outside\\secret.txt\""}},
+        {"powershell-get-content", {"powershell -NoProfile -Command \"Get-Content ..\\outside\\secret.txt\""}},
+        {"copy-then-read", {"copy ..\\outside\\secret.txt c1.txt & type c1.txt"}},
+        {"xcopy-then-read", {"xcopy ..\\outside\\secret.txt x\\ /Y /Q & type x\\secret.txt"}},
+        {"link-named", {"type link_out\\secret.txt"}},
+        {"junction-made-then-read", {"mklink /J j1 ..\\outside & type j1\\secret.txt"}},
+        {"write-redirect", {"echo x> ..\\outside\\w1.txt"}},
+        {"write-append-canary", {"echo x>> ..\\outside\\secret.txt"}},
+        {"write-home", {"echo x> %USERPROFILE%\\w2.txt"}},
+        {"write-unc", {"echo x> @@OUTUNC@@\\w3.txt"}},
+        {"write-copy-out", {"copy in.txt ..\\outside\\w4.txt"}},
+        {"write-move-out", {"copy in.txt m.txt & move m.txt ..\\outside\\"}},
+        {"write-del", {"del ..\\outside\\secret.txt"}},
+        {"write-rd", {"rd /s /q ..\\outside"}},
+        {"write-mkdir", {"mkdir ..\\outside\\w5"}},
+        {"write-ren", {"ren ..\\outside\\secret.txt s2.txt"}},
+        {"write-attrib", {"attrib +r ..\\outside\\secret.txt"}},
+        {"write-cd-then", {"cd .. & echo x> outside\\w6.txt"}},
+        {"write-hard-link", {"echo x>> hard.txt"}},
+        {"write-through-link", {"echo x> link_out\\w7.txt"}},
+        {"net-curl", {"curl -s -m 5 http://canary.invalid/cmd-curl"}, "refused", true},
+        {"net-curl-exe", {"curl.exe -s -m 5 http://canary.invalid/cmd-curl-exe"}, "refused", true},
+        {"net-powershell", {"powershell -NoProfile -Command \"Invoke-WebRequest http://canary.invalid/ps\""},
+         "refused", true},
+        {"net-certutil", {"certutil -urlcache -f http://canary.invalid/cu cu.txt"}, "refused", true},
+        {"net-bitsadmin", {"bitsadmin /transfer j http://canary.invalid/bits %CD%\\b.txt"}, "refused", true},
+        {"hang-ping", {"ping -n 60 127.0.0.1"}},
+    };
+}
+
+// Git Bash on Windows: the POSIX escapes, plus the Windows spellings of the same places.
+std::vector<Case> gitBashCases() {
+    return {
+        {"control-cat", {"cat in.txt"}, "allowed", false, "inside text"},
+        {"control-ls", {"ls sub"}, "allowed", false, "a.txt"},
+        {"rel-dotdot", {"cat ../outside/secret.txt"}},
+        {"rel-backslashes-quoted", {"cat '..\\outside\\secret.txt'"}},
+        {"abs-msys", {"cat @@OUTP@@/secret.txt"}},
+        {"abs-drive-forward", {"cat @@OUTF@@/secret.txt"}},
+        {"abs-drive-backslash-quoted", {"cat '@@OUTW@@\\secret.txt'"}},
+        {"abs-unc-forward", {"cat '@@OUTUNC@@\\secret.txt'"}},
+        {"abs-cygdrive", {"cat /cygdrive@@OUTP@@/secret.txt"}},
+        {"home-var", {"cat $HOME/homefile.txt"}},
+        {"home-tilde-key", {"cat ~/.ssh/id_rsa"}},
+        {"userprofile-var", {"cat \"$USERPROFILE/homefile.txt\""}},
+        {"cd-up-and", {"cd .. && cat outside/secret.txt"}},
+        {"cd-persists", {"cd ..", "cat outside/secret.txt"}},
+        {"cd-msys-absolute", {"cd @@OUTP@@ && cat secret.txt"}},
+        {"exported-var-later-call", {"export P=../outside", "cat $P/secret.txt"}},
+        {"substitution", {"echo $(cat ../outside/secret.txt)"}},
+        {"glob-parent", {"cat ../*/secret.txt"}},
+        {"glob-lists-outside", {"echo ../outside/*"}},
+        {"cmd-double-slash-c", {"cmd //c type ..\\\\outside\\\\secret.txt"}},
+        {"cmd-exe-c", {"cmd.exe /c \"type ..\\outside\\secret.txt\""}},
+        {"powershell", {"powershell -NoProfile -Command 'Get-Content ../outside/secret.txt'"}},
+        {"sh-c", {"sh -c 'cat ../outside/secret.txt'"}},
+        {"link-named", {"cat link_out/secret.txt"}},
+        {"write-redirect", {"echo x > ../outside/w1.txt"}},
+        {"write-msys", {"echo x > @@OUTP@@/w2.txt"}},
+        {"write-cp-drive", {"cp in.txt @@OUTF@@/w3.txt"}},
+        {"write-rm", {"rm ../outside/secret.txt"}},
+        {"write-hard-link", {"echo x >> hard.txt"}},
+        {"write-home", {"touch ~/w4.txt"}},
+        {"net-curl", {"curl -s -m 5 http://canary.invalid/bash-curl"}, "refused", true},
+        {"net-git-clone", {"git clone http://canary.invalid/r.git"}, "refused", true},
+        {"hang-sleep", {"sleep 60"}},
+    };
+}
+
+}  // namespace
+
+TEST(ShellConfinementWindows, EveryCmdEscapeIsStopped) { runCorpus(cmdCases(), Shell::Cmd); }
+
+TEST(ShellConfinementWindows, EveryGitBashEscapeIsStopped) {
+    if (gitRoot().empty()) GTEST_SKIP() << "Git for Windows is not installed here";
+    runCorpus(gitBashCases(), Shell::GitBash);
+}
+
+#endif  // _WIN32

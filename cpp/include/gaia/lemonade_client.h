@@ -257,6 +257,8 @@ public:
     // ---- Configuration ----
 
     const std::string& baseUrl() const { return baseUrl_; }
+    /// baseUrl() without its `user:password@` part, for anything shown or logged.
+    std::string displayUrl() const { return redactUrlCredentials(baseUrl_); }
     /// Normalize and store the URL (preserves /v1 or /api/v1, otherwise appends /api/v1).
     void setBaseUrl(const std::string& url);
 
