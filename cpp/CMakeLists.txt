@@ -617,6 +617,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_redteam_binary.cpp
         tests/test_redteam2.cpp
         tests/test_redteam3.cpp
+        tests/test_redteam4.cpp
     )
 
     if(NOT TARGET gaia_testing)
