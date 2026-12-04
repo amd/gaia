@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/automation_store.h"
+#include "gaia/json_utils.h"
 #include "gaia/process.h"
 
 #include <algorithm>
@@ -1290,7 +1291,7 @@ bool AutomationStore::discordPaired(const std::string& storePath) const {
     if (!fs::is_regular_file(bridge, ec)) return false;
     std::ifstream in(bridge, std::ios::binary);
     if (!in) return false;
-    const json j = json::parse(in, nullptr, false);
+    const json j = parseBoundedJsonOrDiscarded(in);
     if (!j.is_object() || !j.contains("owner_id") || !j["owner_id"].is_string()) return false;
     return !trim(j["owner_id"].get<std::string>()).empty();
 }

@@ -282,6 +282,14 @@ The LLM decides which tool to call based on user input and conversation history.
 
 An event payload is untrusted text too. It reaches the model inside a block that names its source and says it is not from the user; `<`, `>` and `&` in the payload are escaped, so a payload can't close its block or open one that claims another source.
 
+### Deeply nested JSON
+
+Copying, printing or comparing a JSON value recurses once per level of nesting, so a value nested tens of thousands of levels deep would overflow the stack. Every text that becomes a JSON value is therefore counted first and refused past `kMaxWireJsonDepth` (256 levels; a settings or MCP config file is held to 64): a model's reply and its tool-call arguments, an MCP server's messages, a request to `ApiServer`, a message to `McpStdioServer`, a session file. Real payloads nest about a dozen levels.
+
+- A tool call whose arguments nest deeper does not run, and the model is told why. An MCP reply that does fails that call with an error naming the server. `ApiServer` answers 400, and `McpStdioServer` a JSON-RPC `-32700`.
+- `ToolRegistry::executeTool()`, `connectMcpServer()` and `MCPClient::callTool()` check a value you pass them the same way, without recursing, before anything copies it.
+- For your own boundaries, `<gaia/json_utils.h>` has `parseBoundedJson(text)` (throws `json::parse_error`), `parseBoundedJsonOrDiscarded(text)` and, for a value you already hold, `jsonDepthWithin(value)`.
+
 ### Conversation History
 
 Conversation history persists between `processQuery()` calls on the same agent. Previous queries and tool results are visible to subsequent LLM calls. For multi-user scenarios, create a new `Agent` instance per user session to prevent data leakage.
@@ -418,13 +426,16 @@ public:
     std::optional<json> processEvents(int maxSteps = 0);
     void setEventReadyCallback(std::function<void()> cb);  // must only schedule
     std::shared_ptr<EventInbox> eventInbox() const;       // outlives the agent; ->hasPending()
-    void adoptEvents(Agent& from);                        // take over what waits on an agent this one replaces
+    // Take over what waits on an agent this one replaces. A turn still running on `from`
+    // hands the events it holds to this agent too if it ends without answering them.
+    void adoptEvents(Agent& from);
 
     // MCP server management
     // Discovered tools are registered with ToolPolicy::CONFIRM unless the
     // server proves them read-only — see /cpp/security.
     // false (after printing why) when the server can't be started or reached;
-    // throws std::invalid_argument naming the server and the key for a wrong entry.
+    // throws std::invalid_argument naming the server and the key for a wrong entry,
+    // and for a name that is still connected: call disconnectMcpServer(name) first.
     bool connectMcpServer(const std::string& name, const json& config);
     bool connectMcpServerById(const std::string& id);  // resolves via MCPRegistry
     // Also removes the server's tools, their "alwaysAllow" grants and its config.
@@ -563,6 +574,12 @@ library: the base `Agent` never calls `loadSkillSet()`, so call it once your loa
 installed. `gaiacpp` does (experimental): with either field set in its
 [settings file](/cpp/gaia-agent), it loads the set at start-up in every mode.
 
+`SkillLibrary`, the loader `gaiacpp` installs, takes a set's skills from the bundled
+and installed folders only. A skill that exists only under a `.claude/skills`
+folder is not found, so a project that was merely opened can't supply a role's
+instructions. A `SKILL.md` over 256 KiB (`SkillLibrary::kMaxLoadedSkillBytes`) is
+refused by name with its size: a loaded skill is sent with every request.
+
 Switching sets mid-session is `loadSkillSet("personal")`. The new set is loaded
 **before** the old one is retired, and only the skills the previous set brought
 in are unloaded — an always-on skill, and anything loaded outside a set, both
@@ -666,7 +683,7 @@ h->answerConfirmation(confirmId, "allow");  // or applyControl(the TUI's tool_de
 
 - **Events:** `status`, `token`, `tool_call` (with `narration`), `tool_result` (with `data` and a one-line `preview`), `needs_confirmation` (`run_id`, `action`, `summary`, `confirm_id`, `risk`, and `always_scope` where "always" is offered), `final` (with `usage`) and `error`. Names and values match `tests/fixtures/stdio/gaia_stdio_wire.json`, and a test runs the same turn through both and compares them. `gaiacpp --stdio` writes its events and waits on its approvals through this class, and the card text, narration and preview (`approvalSummary()`, `toolNarration()`, `toolResultPreview()` in `<gaia/approval_text.h>`) are shared with the sidecar too.
 - **Answers** are `allow`, `deny`, `always` or `timeout`; any other value denies. An answer for an unknown, closed or already answered `confirm_id` returns `false` and changes nothing, so a forged, repeated or late answer can't approve anything. Without an id, `deny` and `timeout` answer every open card, and `allow` and `always` are dropped. Only `deny` is the person's no; a timeout, `cancelConfirmations()` (which also stops the attached agent's run), a stream that fails, or the handler being destroyed refuse the call without recording a no (`UNATTENDED`).
-- An unanswered card is refused after `confirmTimeout` (15 minutes by default), and an attached agent's card as soon as its turn stops: its Stop, a cancel check, or its run budget. For a prompt of your own raised inside a turn, pass `requestConfirmation()` a third argument such as `[&agent] { return agent.isCancelled(); }` to get the same. The card's `summary` and `action` write hidden and reordering characters as `[U+XXXX]`, and the summary never cuts a command. Set `shellNote` to put a warning under a shell command, as `gaiacpp` does with `GaiaAgent::shellApprovalNote`. Policy such as full access or accept edits stays with your app: set `confirmPolicy`, which is asked before every card and either returns a result (no card is raised) or calls `ask()` to raise the card and wait. An approval is open from before the policy runs, so a `deny` or `timeout` with no id sent after it starts still reaches the card. Set `sink` to take each event as JSON yourself in place of `out`: every string in it is valid UTF-8 (other bytes become U+FFFD), so `dump()` never throws, and what your sink throws reaches the caller of the handler's method.
+- An unanswered card is refused after `confirmTimeout` (15 minutes by default), and an attached agent's card as soon as its turn stops: its Stop, a cancel check, or its run budget. The stop is asked once more when an `allow` arrives, so an approval sent after `requestCancel()` returned never runs the tool. For a prompt of your own raised inside a turn, pass `requestConfirmation()` a third argument such as `[&agent] { return agent.isCancelled(); }` to get the same. The card's `summary` and `action` write hidden and reordering characters as `[U+XXXX]`, and the summary never cuts a command. Set `shellNote` to put a warning under a shell command, as `gaiacpp` does with `GaiaAgent::shellApprovalNote`. Policy such as full access or accept edits stays with your app: set `confirmPolicy`, which is asked before every card and either returns a result (no card is raised) or calls `ask()` to raise the card and wait. An approval is open from before the policy runs, so a `deny` or `timeout` with no id sent after it starts still reaches the card. Set `sink` to take each event as JSON yourself in place of `out`: every string in it is valid UTF-8 (other bytes become U+FFFD), so `dump()` never throws, and what your sink throws reaches the caller of the handler's method.
 - `attach()` sets the agent's confirm callback and adds a cancel check with `Agent::addCancelCheck`, which stops a run beside your own `setCancelCheck`: `setCancelCheck` replaces only the check it set, never an added one. Attaching the same handler again replaces its check rather than adding another. The handler keeps no reference to the agent, so either may be destroyed first, and a destroyed handler's check is dropped. A `requestConfirmation()` still waiting when the handler is destroyed returns `UNATTENDED`; every other call must have returned first. `addCancelCheck` is safe to call from any thread, during a run too; pass it an `owner` (a `std::weak_ptr`) to get the same replace-and-drop behaviour for your own checks.
 - A stopped run ends in an empty `final`; answer text not sent yet is dropped with it.
 

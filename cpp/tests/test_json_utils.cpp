@@ -3,7 +3,9 @@
 
 #include <gtest/gtest.h>
 #include <gaia/json_utils.h>
+#include <functional>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -566,5 +568,113 @@ TEST(JsonConfigDepthFuzz, RandomTextNeverCrashesAndDepthMatchesAParse) {
             EXPECT_LE(depth, kMaxConfigJsonDepth) << text;
         } catch (const std::runtime_error&) {
         }
+    }
+}
+
+// ---- Outside JSON: one bound for every text that becomes a value ----
+
+namespace {
+// `depth` arrays inside each other, built without recursion.
+json nestedValue(size_t depth) {
+    json v = 1;
+    for (size_t i = 0; i < depth; ++i) {
+        json outer = json::array();
+        outer.push_back(std::move(v));
+        v = std::move(outer);
+    }
+    return v;
+}
+}  // namespace
+
+TEST(JsonWireDepth, TextAtTheLimitParsesAndOneLevelMoreIsRefusedSayingHowDeep) {
+    for (const char open : {'{', '['}) {
+        EXPECT_NO_THROW(parseBoundedJson(nestedJson(open, kMaxWireJsonDepth)));
+        EXPECT_FALSE(parseBoundedJsonOrDiscarded(nestedJson(open, kMaxWireJsonDepth)).is_discarded());
+        try {
+            parseBoundedJson(nestedJson(open, kMaxWireJsonDepth + 1));
+            ADD_FAILURE() << "text one level past the limit was read";
+        } catch (const json::parse_error& e) {
+            const std::string what = e.what();
+            EXPECT_NE(what.find("nests 257 levels deep"), std::string::npos) << what;
+            EXPECT_NE(what.find("at most 256"), std::string::npos) << what;
+        }
+        EXPECT_TRUE(parseBoundedJsonOrDiscarded(nestedJson(open, kMaxWireJsonDepth + 1)).is_discarded());
+        EXPECT_THROW(parseBoundedJson(nestedJson(open, 500000)), json::parse_error);
+        EXPECT_TRUE(parseBoundedJsonOrDiscarded(nestedJson(open, 500000)).is_discarded());
+    }
+}
+
+TEST(JsonWireDepth, ACallersOwnLimitIsHonouredAndInvalidTextIsStillAParseError) {
+    EXPECT_NO_THROW(parseBoundedJson("[[1]]", 2));
+    EXPECT_THROW(parseBoundedJson("[[[1]]]", 2), json::parse_error);
+    EXPECT_THROW(parseBoundedJson("[]", 0), json::parse_error);
+    EXPECT_EQ(parseBoundedJson("7", 0), 7);
+    EXPECT_THROW(parseBoundedJson(""), json::parse_error);
+    EXPECT_THROW(parseBoundedJson("{\"a\":1} x"), json::parse_error);
+    EXPECT_TRUE(parseBoundedJsonOrDiscarded("{no").is_discarded());
+    // Brackets in a string are text, however many.
+    EXPECT_EQ(parseBoundedJson("\"" + std::string(100000, '[') + "\"").get<std::string>().size(), 100000u);
+}
+
+TEST(JsonWireDepth, AStreamIsReadWholeAndHeldToTheSameLimit) {
+    std::istringstream good(R"({"a":[1,2]})"), deep(nestedJson('[', kMaxWireJsonDepth + 1)), bad("{");
+    EXPECT_EQ(parseBoundedJson(good)["a"][1], 2);
+    EXPECT_THROW(parseBoundedJson(deep), json::parse_error);
+    EXPECT_TRUE(parseBoundedJsonOrDiscarded(bad).is_discarded());
+    std::istringstream trailing("{} {}"), empty("");
+    EXPECT_THROW(parseBoundedJson(trailing), json::parse_error);
+    EXPECT_TRUE(parseBoundedJsonOrDiscarded(empty).is_discarded());
+}
+
+TEST(JsonWireDepth, AParsedValueIsMeasuredWithoutRecursing) {
+    EXPECT_TRUE(jsonDepthWithin(json(), 0));
+    EXPECT_TRUE(jsonDepthWithin(json("text"), 0));
+    EXPECT_FALSE(jsonDepthWithin(json::array(), 0));
+    EXPECT_TRUE(jsonDepthWithin(json::object(), 1));
+    EXPECT_TRUE(jsonDepthWithin(nestedValue(kMaxWireJsonDepth)));
+    EXPECT_FALSE(jsonDepthWithin(nestedValue(kMaxWireJsonDepth + 1)));
+    // Half a million levels: a recursive walk would overflow the stack here.
+    const json deep = nestedValue(500000);
+    EXPECT_FALSE(jsonDepthWithin(deep));
+    EXPECT_TRUE(jsonDepthWithin(deep, 500000));
+    EXPECT_FALSE(jsonDepthWithin(deep, 499999));
+    // The deepest branch decides, wherever it sits among wide siblings.
+    json wide = json::array();
+    for (int i = 0; i < 2000; ++i) wide.push_back({{"k", json::array({i})}});
+    EXPECT_TRUE(jsonDepthWithin(wide, 3));
+    wide[1234]["k"].push_back(json::array());
+    EXPECT_FALSE(jsonDepthWithin(wide, 3));
+    EXPECT_TRUE(jsonDepthWithin(wide, 4));
+}
+
+TEST(JsonWireDepthFuzz, TheTextScanTheValueWalkAndTheParserAgreeOnEveryRandomDocument) {
+    std::mt19937_64 rng(0xB0D1E5ull);
+    const std::function<std::string(int)> make = [&](int budget) -> std::string {
+        const int roll = static_cast<int>(rng() % 10);
+        if (budget <= 0 || roll < 3) {
+            static const char* const leaves[] = {"1", "null", "true", "\"[[{{\"", "\"a\\\"]\"", "-2.5e3", "\"\""};
+            return leaves[rng() % 7];
+        }
+        const int n = static_cast<int>(rng() % 4);
+        std::string out = roll < 7 ? "[" : "{";
+        for (int i = 0; i < n; ++i) {
+            out += i ? "," : "";
+            if (roll >= 7) out += "\"k" + std::to_string(i) + "\":";
+            out += make(budget - 1);
+        }
+        return out + (roll < 7 ? "]" : "}");
+    };
+    for (int i = 0; i < 4000; ++i) {
+        const std::string text = make(static_cast<int>(rng() % 9));
+        const size_t depth = jsonNestingDepth(text);
+        const size_t limit = rng() % 9;
+        const json plain = json::parse(text);
+        EXPECT_EQ(jsonDepthWithin(plain, limit), depth <= limit) << text;
+        EXPECT_TRUE(jsonDepthWithin(plain, depth)) << text;
+        if (depth > 0) EXPECT_FALSE(jsonDepthWithin(plain, depth - 1)) << text;
+        const json bounded = parseBoundedJsonOrDiscarded(text, limit);
+        if (depth <= limit) EXPECT_EQ(bounded, plain) << text;
+        else EXPECT_TRUE(bounded.is_discarded()) << text << " at limit " << limit;
+        if (depth > limit) EXPECT_THROW(parseBoundedJson(text, limit), json::parse_error) << text;
     }
 }

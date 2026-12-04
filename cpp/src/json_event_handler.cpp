@@ -181,6 +181,13 @@ struct JsonEventOutputHandler::State {
             }
         }
         const std::string decision = open[id];
+        if (stop && (decision == "allow" || decision == "always")) {
+            // Asked once more: a stop requested since the last poll must win over an approval.
+            lock.unlock();
+            const bool stopped = stop();
+            lock.lock();
+            if (stopped) return ToolConfirmResult::UNATTENDED;
+        }
         if (decision == "allow") return ToolConfirmResult::ALLOW_ONCE;
         // Without a grant key "always" was not offered: it allows this one call.
         if (decision == "always") return key.empty() ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::ALWAYS_ALLOW;

@@ -4,6 +4,7 @@
 #include "gaia/agent.h"
 #include "gaia/http_client.h"
 #include "gaia/ignore.h"
+#include "gaia/json_utils.h"
 #include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -797,7 +798,7 @@ StreamSummary summarizeStream(const std::string& raw) {
         const std::string line = raw.substr(pos, end - pos);
         pos = end + 1;
         if (line.rfind("data:", 0) != 0) continue;
-        const json event = json::parse(line.substr(5), nullptr, false);
+        const json event = parseBoundedJsonOrDiscarded(line.substr(5));
         if (!event.is_object()) continue;
         if (event.contains("usage") && event["usage"].is_object()) summary.usage = extractUsage(event);
         const auto choices = event.find("choices");
@@ -1039,7 +1040,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         // Parse the raw response body as a regular chat completions reply.
         if (!rawResponse.empty()) {
             try {
-                const json responseJson = json::parse(rawResponse);
+                const json responseJson = parseBoundedJson(rawResponse);
                 if (responseJson.contains("choices") && !responseJson["choices"].empty()) {
                     const auto& choice = responseJson["choices"][0];
                     if (choice.contains("message")) {
@@ -1086,7 +1087,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // Parse response
     json responseJson;
     try {
-        responseJson = json::parse(responseBody);
+        responseJson = parseBoundedJson(responseBody);
     } catch (const json::parse_error& e) {
         std::string preview = responseBody.substr(0, 200);
         throw UnreadableLlmReply(std::string("Failed to parse LLM response: ") + e.what() +
@@ -1283,7 +1284,7 @@ std::optional<std::string> strandedCallNote(const std::string& reply, const Tool
         if (fenced(at)) continue;
         const std::string candidate = extractFirstJsonObject(reply.substr(at));
         if (candidate.empty()) continue;
-        const json call = json::parse(candidate, nullptr, false);
+        const json call = parseBoundedJsonOrDiscarded(candidate);
         if (!call.is_object()) continue;
         bool onlyCallKeys = true;
         for (const auto& [key, value] : call.items()) {
@@ -1308,7 +1309,7 @@ std::optional<std::string> strandedCallNote(const std::string& reply, const Tool
         if (!tools.hasTool(name)) return std::nullopt;
         // More calls to real tools after it: a whole run written out in one reply, results and all.
         for (size_t next = after.find('{'); next != std::string::npos; next = after.find('{', next + 1)) {
-            const json later = json::parse(extractFirstJsonObject(after.substr(next)), nullptr, false);
+            const json later = parseBoundedJsonOrDiscarded(extractFirstJsonObject(after.substr(next)));
             if (later.is_object() && later.contains("tool") && later["tool"].is_string() &&
                 tools.hasTool(later["tool"].get<std::string>())) {
                 return "Your reply held several tool calls and none of them ran: a reply holds one tool call, "
@@ -1561,6 +1562,8 @@ std::string clippedArgs(const json& args) {
 } // namespace
 
 json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
+    // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
+    const bool deepArgs = !jsonDepthWithin(toolArgs);
     const auto started = std::chrono::steady_clock::now();
     const auto startedOnDisk = std::filesystem::file_time_type::clock::now();
     toolApprovalWait_ = 0.0;
@@ -1572,6 +1575,11 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     } catch (const std::exception& e) {
         result = json{{"status", "error"}, {"error", std::string("Tool '") + toolName + "' failed: " + e.what()}};
     }
+    if (!jsonDepthWithin(result)) {
+        result = json{{"status", "error"},
+                      {"error", "Tool '" + toolName + "' returned a value nested more than " +
+                                    std::to_string(kMaxWireJsonDepth) + " levels deep, which was not read."}};
+    }
     if (result.is_object() && result.contains("cancelled") && result["cancelled"] == true) nameBudgetStop(result);
     const double wall =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
@@ -1581,7 +1589,7 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
     if (output.size() > 20000) output.resize(utf8Boundary(output, 20000));
-    turnToolCalls_.push_back({resolved.empty() ? toolName : resolved, toolArgs,
+    turnToolCalls_.push_back({resolved.empty() ? toolName : resolved, deepArgs ? json::object() : toolArgs,
                               !toolFailure(result).has_value(), turnStep_, wall, startedOnDisk,
                               std::move(output), std::min(toolApprovalWait_, wall)});
     if (stepLogger_) {
@@ -1599,6 +1607,15 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
 // ---- MCP Integration ----
 
 bool Agent::connectMcpServer(const std::string& name, const json& config) {
+    if (!jsonDepthWithin(config, kMaxConfigJsonDepth)) {
+        throw std::invalid_argument("MCP server '" + name + "': its configuration nests more than " +
+                                    std::to_string(kMaxConfigJsonDepth) + " levels deep. Fix the entry.");
+    }
+    // The old connection would keep the name and be sent the new server's tools.
+    if (mcpClients_.count(name)) {
+        throw std::invalid_argument("MCP server '" + name + "' is already connected. Call disconnectMcpServer(\"" +
+                                    name + "\") first, or connect this one under another name.");
+    }
     const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
     bool debugMode;
     {
@@ -1708,6 +1725,11 @@ bool Agent::connectMcpServerById(const std::string& id, const MCPRegistry& regis
 }
 
 json Agent::callMcpTool(const std::string& serverName, const std::string& toolName, const json& args) {
+    // Refused here, not by the client: its refusal would read as a lost connection and reconnect.
+    if (!jsonDepthWithin(args)) {
+        return json{{"error", "The arguments for '" + toolName + "' on MCP server '" + serverName + "' nest more than " +
+                                  std::to_string(kMaxWireJsonDepth) + " levels deep, so the call was not sent."}};
+    }
     auto it = mcpClients_.find(serverName);
     if (it == mcpClients_.end()) {
         return json{{"error", "MCP server '" + serverName + "' not found"}};
@@ -2233,7 +2255,7 @@ json typeTextArgs(const ToolRegistry& tools, const std::string& toolName, json a
     for (const auto& param : tool->parameters) {
         const auto it = args.find(param.name);
         if (it == args.end() || !it->is_string()) continue;
-        const json typed = json::parse(it->get<std::string>(), nullptr, false);
+        const json typed = parseBoundedJsonOrDiscarded(it->get<std::string>());
         const bool fits = (param.type == ToolParamType::INTEGER && typed.is_number_integer()) ||
                           (param.type == ToolParamType::NUMBER && typed.is_number()) ||
                           (param.type == ToolParamType::BOOLEAN && typed.is_boolean()) ||
@@ -3087,7 +3109,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             for (size_t i = turnStart; !quoted && said.size() >= 20 && i + 1 < messages.size(); ++i) {
                 const Message& m = messages[i];
                 if (m.role != MessageRole::TOOL && m.role != MessageRole::USER) continue;
-                const json result = json::parse(m.content, nullptr, false);
+                const json result = parseBoundedJsonOrDiscarded(m.content);
                 const bool hasText = result.is_object() && result.contains("content") && result["content"].is_string();
                 const std::string shown = squash(hasText ? result["content"].get<std::string>() : m.content);
                 // Either way round: the reply is part of what was read, or repeats all of a call that was read.

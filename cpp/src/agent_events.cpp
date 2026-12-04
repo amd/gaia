@@ -81,10 +81,33 @@ bool EventInbox::hasPending() const {
 
 void EventInbox::adopt(EventInbox& from) {
     if (&from == this) return;
-    std::vector<AgentEvent> theirs = from.take();
+    std::vector<AgentEvent> theirs;
+    {
+        std::lock_guard<std::mutex> lock(from.mu_);
+        theirs.assign(std::make_move_iterator(from.queue_.begin()), std::make_move_iterator(from.queue_.end()));
+        from.queue_.clear();
+        from.heir_ = weak_from_this();
+    }
     std::lock_guard<std::mutex> lock(mu_);
+    heir_.reset();  // the newest inbox is nobody's predecessor: no ring of heirs can form
     if (closed_) return;
     queue_.insert(queue_.end(), std::make_move_iterator(theirs.begin()), std::make_move_iterator(theirs.end()));
+}
+
+void EventInbox::inherit(std::vector<AgentEvent> events) {
+    std::shared_ptr<EventInbox> next;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        next = heir_.lock();
+        if (!next) {
+            if (!closed_) {
+                queue_.insert(queue_.begin(), std::make_move_iterator(events.begin()),
+                              std::make_move_iterator(events.end()));
+            }
+            return;
+        }
+    }
+    next->inherit(std::move(events));
 }
 
 size_t EventInbox::pendingCount() const {
@@ -121,10 +144,15 @@ void EventInbox::closeTurn(std::vector<AgentEvent> unanswered, bool shown) {
     const bool postedDuring = !queue_.empty();
     // What the turn puts back wakes nobody, so the next post must.
     hostTold_ = false;
-    if (!closed_) {
-        if (shown) {
-            for (auto& e : unanswered) e.redelivered = true;
-        }
+    if (shown) {
+        for (auto& e : unanswered) e.redelivered = true;
+    }
+    // Replaced while the turn ran: nobody reads this queue any more, so the heir gets them.
+    if (std::shared_ptr<EventInbox> heir = unanswered.empty() ? nullptr : heir_.lock()) {
+        lock.unlock();
+        heir->inherit(std::move(unanswered));
+        lock.lock();
+    } else if (!closed_) {
         queue_.insert(queue_.begin(), std::make_move_iterator(unanswered.begin()),
                       std::make_move_iterator(unanswered.end()));
     }

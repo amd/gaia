@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/sse_parser.h"
+#include "gaia/json_utils.h"
 
 namespace gaia {
 
@@ -70,7 +71,7 @@ void SseParser::processData(const std::string& payload) {
 
     std::string token;
     try {
-        const json j = json::parse(data);
+        const json j = parseBoundedJson(data);
 
         if (j.is_object() && j.contains("error") && !j["error"].is_null()) {
             if (errorEvent_.is_null()) errorEvent_ = j;

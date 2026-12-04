@@ -19,6 +19,7 @@
 #include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/json_event_handler.h>
+#include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/shell_guard.h>
@@ -284,7 +285,7 @@ json StdioServer::statusEvent() {
         if (!cfg.apiKey.empty()) hc.defaultHeaders["Authorization"] = "Bearer " + cfg.apiKey;
         HttpClient http(hc);
         const bool lemonade = base.size() >= 7 && base.compare(base.size() - 7, 7, "/api/v1") == 0;
-        const json health = json::parse(http.get(lemonade ? "/health" : "/models").body, nullptr, false);
+        const json health = parseBoundedJsonOrDiscarded(http.get(lemonade ? "/health" : "/models").body);
         event["lemonade_reachable"] = true;
         if (health.is_object() && health.contains("version") && health["version"].is_string()) {
             event["lemonade_version"] = health["version"];
@@ -428,13 +429,18 @@ void StdioServer::pumpStdin() {
         if (first == std::string::npos) continue;
         line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
         if (line.front() == '{') {
-            const json msg = json::parse(line, nullptr, false);
+            const json msg = parseBoundedJsonOrDiscarded(line);
             if (msg.is_discarded()) {
                 // Likely a cut-off message; queued so its error lands in turn order.
+                const bool deep = jsonNestingDepth(line) > kMaxWireJsonDepth;
                 std::lock_guard<std::mutex> lock(mutex_);
-                queue_.push_back({Item::Reject, "A line starting with '{' was not valid JSON, so it was not "
-                                                "sent to the model. Send one complete JSON object per line, "
-                                                "or plain text that does not start with '{'."});
+                queue_.push_back({Item::Reject,
+                                  deep ? "A line nested more than " + std::to_string(kMaxWireJsonDepth) +
+                                             " levels deep was not read, so nothing was sent to the model and no "
+                                             "control was applied. Send a flatter JSON object."
+                                       : std::string("A line starting with '{' was not valid JSON, so it was not "
+                                                     "sent to the model. Send one complete JSON object per line, "
+                                                     "or plain text that does not start with '{'.")});
                 queueCv_.notify_all();
                 continue;
             }

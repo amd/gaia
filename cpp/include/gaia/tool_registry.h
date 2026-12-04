@@ -33,6 +33,15 @@ using ToolArgRewrite = std::function<void(const ToolInfo& tool, json& args)>;
 /// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
 
+/// The key an MCP tool's standing grant is stored under in AllowedToolsStore:
+/// "mcp:<length of server>:<server>:<tool>", which no other server and tool can spell. The
+/// registered name mcp_<server>_<tool> is not used: two servers can spell one.
+GAIA_API std::string mcpGrantKey(const std::string& server, const std::string& tool);
+
+/// The grant an "always" answer records for a tool with no scope rule: its name, or mcpGrantKey()
+/// for an MCP tool.
+GAIA_API std::string wholeToolGrantKey(const ToolInfo& tool);
+
 class GAIA_API ToolRegistry {
 public:
     /// Install (or clear, with {}) the argument correction.

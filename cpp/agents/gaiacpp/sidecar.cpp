@@ -26,6 +26,7 @@
 #include <gaia/console.h>
 #include <gaia/document_index.h>
 #include <gaia/file_tools.h>
+#include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/security.h>
@@ -393,7 +394,7 @@ void dropRemovedPassages(std::vector<Message>& history, const std::map<std::stri
         const std::string content = m.content.substr(prefix.size());
         std::set<std::string> removed;
         for (std::sregex_iterator it(content.begin(), content.end(), fileField), end; it != end; ++it) {
-            const std::string file = json::parse("\"" + (*it)[1].str() + "\"").get<std::string>();
+            const std::string file = parseBoundedJson("\"" + (*it)[1].str() + "\"").get<std::string>();
             if (!indexed.count(file)) removed.insert(file);
         }
         if (removed.empty()) continue;
@@ -402,7 +403,7 @@ void dropRemovedPassages(std::vector<Message>& history, const std::map<std::stri
         const std::string note = "No longer attached to this chat: " + names +
                                  ". Its passages were taken out. If the user asks about it, say it isn't attached "
                                  "anymore and they can attach it again.";
-        json result = json::parse(content, nullptr, false);
+        json result = parseBoundedJsonOrDiscarded(content);
         if (result.is_object() && result.contains("results") && result["results"].is_array()) {
             json kept = json::array();
             for (const auto& r : result["results"]) {
@@ -432,7 +433,7 @@ void dropDetachedReads(std::vector<Message>& history, const std::set<std::string
     auto firstPath = [](const std::string& text) -> std::string {
         std::smatch m;
         if (!std::regex_search(text, m, pathField)) return "";
-        const json v = json::parse("\"" + m[1].str() + "\"", nullptr, false);
+        const json v = parseBoundedJsonOrDiscarded("\"" + m[1].str() + "\"");
         return v.is_string() ? v.get<std::string>() : "";
     };
     std::map<std::string, std::string> callPath;  // tool_call_id -> file_read path
@@ -442,7 +443,7 @@ void dropDetachedReads(std::vector<Message>& history, const std::set<std::string
             lastAssistantText = m.content;
             for (const auto& tc : m.toolCalls) {
                 if (tc.name != "file_read") continue;
-                const json args = json::parse(tc.arguments, nullptr, false);
+                const json args = parseBoundedJsonOrDiscarded(tc.arguments);
                 if (args.is_object() && args.contains("path") && args["path"].is_string()) {
                     callPath[tc.id] = args["path"].get<std::string>();
                 }
@@ -678,12 +679,21 @@ private:
             it->second->lastUsed = std::chrono::steady_clock::now();
             return it->second;
         }
+        // An agent that can't be looked at right now (being rebuilt, or taking a post) counts as waiting.
+        const auto eventsWaiting = [](Session& s) {
+            std::unique_lock<std::mutex> lock(s.agentMu, std::try_to_lock);
+            return !lock.owns_lock() || (s.agent && s.agent->eventInbox()->hasPending());
+        };
         while (sessions_.size() >= kMaxSessions) {
-            auto oldest = sessions_.end();
+            // The oldest idle chat with no event waiting goes first. Only when every idle chat
+            // holds one is the oldest of those forgotten, and its events with it.
+            auto oldest = sessions_.end(), oldestWaiting = sessions_.end();
             for (auto c = sessions_.begin(); c != sessions_.end(); ++c) {
                 if (c->second->busy.load()) continue;
-                if (oldest == sessions_.end() || c->second->lastUsed < oldest->second->lastUsed) oldest = c;
+                auto& pick = eventsWaiting(*c->second) ? oldestWaiting : oldest;
+                if (pick == sessions_.end() || c->second->lastUsed < pick->second->lastUsed) pick = c;
             }
+            if (oldest == sessions_.end()) oldest = oldestWaiting;
             if (oldest == sessions_.end()) break;  // every chat is mid-turn
             sessions_.erase(oldest);
         }
@@ -1132,7 +1142,7 @@ private:
             const std::string id = req.matches[1];
             auto run = findRun(id);
             if (!run) return sendDetail(res, 404, "No run " + id);
-            json body = json::parse(req.body, nullptr, false);
+            json body = parseBoundedJsonOrDiscarded(req.body);
             const std::string decision = body.is_object() ? body.value("decision", "") : "";
             const std::string confirmId = body.is_object() ? body.value("confirm_id", "") : "";
             if (decision != "allow" && decision != "deny" && decision != "always" && decision != "timeout") {
@@ -1168,7 +1178,7 @@ private:
         server_.Post(R"(/v1/gaia/query/([^/]+)/followup)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             const std::string id = req.matches[1];
-            const json body = json::parse(req.body, nullptr, false);
+            const json body = parseBoundedJsonOrDiscarded(req.body);
             if (!body.is_object() || !body.contains("text") || !body["text"].is_string()) {
                 return sendDetail(res, 422, "text must be a non-empty string");
             }
@@ -1203,7 +1213,7 @@ private:
         // Experimental. An event from the host for one chat; it never starts a turn.
         server_.Post("/v1/gaia/events", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
-            const json body = json::parse(req.body, nullptr, false);
+            const json body = parseBoundedJsonOrDiscarded(req.body);
             if (!body.is_object()) return sendDetail(res, 400, "Body must be a JSON object");
             for (const char* key : {"session_id", "source", "payload"}) {
                 if (!body.contains(key) || !body[key].is_string()) {
@@ -1233,6 +1243,15 @@ private:
                 return sendDetail(res, 409, std::to_string(EventInbox::kMaxPending) + " events are already waiting "
                                             "for session " + sid + ". Send it again once a turn has taken them.");
             }
+            {
+                // A post is a use of the chat. One forgotten since it was looked up took the event with it.
+                std::lock_guard<std::mutex> lock(sessionsMu_);
+                const auto it = sessions_.find(sid);
+                if (it == sessions_.end() || it->second != s) {
+                    return sendDetail(res, 404, "No session " + sid + ": it was closed before the event was queued.");
+                }
+                s->lastUsed = std::chrono::steady_clock::now();
+            }
             sendJson(res, 200,
                      {{"session_id", sid}, {"queued", true}, {"delivery", running ? "running" : "next_turn"}});
         });
@@ -1240,7 +1259,7 @@ private:
             if (!admit(req, res, true)) return;
             const std::string sid = req.matches[1];
             if (!validSessionId(sid)) return sendDetail(res, 400, "Invalid session id");
-            json body = json::parse(req.body, nullptr, false);
+            json body = parseBoundedJsonOrDiscarded(req.body);
             if (!body.is_object() || !body.contains("enabled") || !body["enabled"].is_boolean()) {
                 return sendDetail(res, 422, "enabled must be true or false");
             }
@@ -1256,7 +1275,7 @@ private:
             const std::string sid = req.matches[1];
             auto s = sessionFor(sid, res);
             if (!s) return;
-            json body = json::parse(req.body, nullptr, false);
+            json body = parseBoundedJsonOrDiscarded(req.body);
             if (!body.is_object() || !body.contains("internet_off") || !body["internet_off"].is_boolean()) {
                 return sendDetail(res, 422, "internet_off must be true or false");
             }
@@ -1403,7 +1422,7 @@ private:
     }
 
     static json memoryBody(const httplib::Request& req) {
-        json body = json::parse(req.body, nullptr, false);
+        json body = parseBoundedJsonOrDiscarded(req.body);
         if (!body.is_object()) throw BadRequest(422, "Body must be a JSON object");
         return body;
     }
@@ -1503,7 +1522,8 @@ private:
         if (!body[field].is_array()) throw BadRequest(422, std::string(field) + " must be a list of paths");
         for (const auto& p : body[field]) {
             if (!p.is_string() || p.get<std::string>().empty() || !fs::path(p.get<std::string>()).is_absolute()) {
-                throw BadRequest(422, std::string(field) + " must be absolute paths; got " + dumps(p));
+                throw BadRequest(422, std::string(field) + " must be absolute paths; got " +
+                                          (p.is_string() ? dumps(p) : std::string("a value of type ") + p.type_name()));
             }
             if (std::find(out.begin(), out.end(), p.get<std::string>()) == out.end()) out.push_back(p.get<std::string>());
         }
@@ -1511,7 +1531,7 @@ private:
     }
 
     void query(const httplib::Request& req, httplib::Response& res) {
-        json body = json::parse(req.body, nullptr, false);
+        json body = parseBoundedJsonOrDiscarded(req.body);
         if (!body.is_object()) throw BadRequest(422, "Body must be a JSON object");
         const std::string text = body.contains("query") && body["query"].is_string()
                                      ? body["query"].get<std::string>() : "";
