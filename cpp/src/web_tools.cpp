@@ -16,6 +16,7 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <shellapi.h>
 #else
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -24,12 +25,15 @@
 #endif
 
 #include "gaia/http_client.h"
+#include "gaia/process.h"
+#include "shell_quote.h"
 
 namespace gaia {
 
 namespace {
 
-// Split "https://host:port/path?q" into origin and path.
+// Split "https://host:port/path?q" into origin and path. A user:password@ part is refused:
+// the address check would see a different host than the request goes to.
 bool splitUrl(const std::string& url, std::string& origin, std::string& path) {
     const std::string l = detail::lowerAscii(url);
     if (l.rfind("http://", 0) != 0 && l.rfind("https://", 0) != 0) return false;
@@ -40,7 +44,7 @@ bool splitUrl(const std::string& url, std::string& origin, std::string& path) {
     const size_t hash = path.find('#');
     if (hash != std::string::npos) path.erase(hash);
     if (path.empty() || path[0] != '/') path = "/" + path;
-    return origin.size() > schemeEnd;
+    return origin.size() > schemeEnd && origin.find('@', schemeEnd) == std::string::npos;
 }
 
 constexpr int kMaxRedirects = 5;
@@ -552,6 +556,75 @@ void WebPageCache::clear() {
 void WebTools::registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache) {
     registry.registerTool(webFetch(std::move(cache)));
     registry.registerTool(webSearch());
+    registry.registerTool(openUrl());
+}
+
+namespace {
+
+bool openInBrowser(const std::string& url) {
+#ifdef _WIN32
+    // ShellExecute hands the URL to the browser whole: cmd.exe would read & and % in it.
+    const int wide = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
+    if (wide <= 0) return false;
+    std::wstring w(static_cast<size_t>(wide), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, w.data(), wide);
+    const auto started = reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+    return started > 32;
+#elif defined(__APPLE__)
+    return ProcessRunner::run("open " + detail::shellQuote(url), 10000).exitCode == 0;
+#else
+    // Output goes nowhere, so a browser that xdg-open starts holds no pipe open.
+    return ProcessRunner::run("xdg-open " + detail::shellQuote(url) + " >/dev/null 2>&1", 10000).exitCode == 0;
+#endif
+}
+
+}  // namespace
+
+ToolInfo WebTools::openUrl(UrlOpener opener) {
+    ToolInfo info;
+    info.name = "open_url";
+    info.description =
+        "Open a public URL in the system's default web browser. Private, loopback and link-local addresses "
+        "are refused. Call this tool for a URL the user supplied and report its result.";
+    info.parameters = {{"url", ToolParamType::STRING, true, "Public http:// or https:// URL to open"}};
+    if (!opener) opener = openInBrowser;
+    info.callback = [opener](const json& args) { return doOpenUrl(args, opener); };
+    info.policy = ToolPolicy::ALLOW;
+    return info;
+}
+
+json WebTools::doOpenUrl(const json& args, const UrlOpener& opener) {
+    const std::string url = trimAscii(args.value("url", ""));
+    std::string origin, path;
+    const bool plain = std::none_of(url.begin(), url.end(), [](unsigned char c) { return c <= ' ' || c == 0x7F; });
+    if (!plain || !splitUrl(url, origin, path)) {
+        return {{"status", "error"},
+                {"url", url},
+                {"error", "Not an http(s) URL: '" + url + "'. Give a full URL such as https://example.com/page."}};
+    }
+    if (getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") != "1") {
+        bool resolved = false;
+        std::string checkedAddress;
+        const std::string blocked = privateAddressOf(hostOf(origin), resolved, checkedAddress);
+        if (!resolved) {
+            return {{"status", "error"},
+                    {"url", url},
+                    {"error", "Could not look up " + hostOf(origin) + ". Check the host name and network connection."}};
+        }
+        if (!blocked.empty()) {
+            return {{"status", "error"},
+                    {"url", url},
+                    {"error", "Refused: " + hostOf(origin) + " resolves to " + blocked +
+                                  ", a local or private address. Only public sites can be opened."}};
+        }
+    }
+    // url reaches the opener unescaped: an opener must quote it, never pass it through a shell.
+    if (!opener(url)) {
+        return {{"status", "error"},
+                {"url", url},
+                {"error", "No web browser could be opened for " + url + ". Give the user the link to open themselves."}};
+    }
+    return {{"status", "success"}, {"message", "Opened " + url + " in the default browser"}};
 }
 
 ToolInfo WebTools::webSearch() {
@@ -857,8 +930,9 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
         std::string origin, path, host;
         if (!splitUrl(url, origin, path)) {
             return {{"status", "error"},
-                    {"error", "Not an http(s) URL: '" + url + "'. Give a full URL such as "
-                              "https://example.com/page."}};
+                    {"error", "Not an http(s) URL GAIA can open: '" + url +
+                                  "'. Give a full URL without a user:password@ part, such as "
+                                  "https://example.com/page."}};
         }
         if (hop > kMaxRedirects) {
             return {{"status", "error"}, {"url", url},

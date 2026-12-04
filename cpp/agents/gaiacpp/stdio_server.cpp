@@ -43,8 +43,6 @@ const std::string kClearQuery("\0gaia:clear_conversation\0", 25);
 const std::string kMemoryDumpQuery("\0gaia:memory_dump\0", 18);
 const std::string kWarmUpQuery("\0gaia:warm_up\0", 14);
 const char* const kLlmFailure = "Unable to complete task due to LLM error: ";
-// The TUI answers within its own 10 minutes; this only fires when nobody can.
-constexpr auto kOrphanedConfirmTimeout = std::chrono::minutes(15);
 constexpr int kStatusProbeSeconds = 3;
 constexpr auto kTokenBatch = std::chrono::milliseconds(30);
 constexpr size_t kMaxEventData = 20000;
@@ -666,6 +664,10 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       fullAccess_(options_.fullAccess),
       acceptEdits_(options_.acceptEdits) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
+    if (options_.confirmTimeout.count() <= 0) {
+        throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
+                                    std::to_string(options_.confirmTimeout.count()));
+    }
     // The terminal UI starts this program itself, so its user has no --max-tokens to pass.
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
@@ -735,7 +737,8 @@ void StdioServer::watchHost() {
 json StdioServer::statusEvent() {
     const AgentConfig cfg = agent_.config();
     const std::string provider = cloudProviderOf(cfg.modelId);
-    const std::string base = LemonadeClient(LemonadeClientConfig{cfg.baseUrl}).baseUrl();
+    const LemonadeClient lc(LemonadeClientConfig{cfg.baseUrl});
+    const std::string base = lc.displayUrl();
     json event = {{"type", "status"},
                   {"message", ""},
                   {"model_id", cfg.modelId},
@@ -752,7 +755,7 @@ json StdioServer::statusEvent() {
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
-        hc.baseUrl = base;
+        hc.baseUrl = lc.baseUrl();
         hc.timeoutSec = kStatusProbeSeconds;
         hc.connectTimeoutSec = kStatusProbeSeconds;
         if (!cfg.apiKey.empty()) hc.defaultHeaders["Authorization"] = "Bearer " + cfg.apiKey;
@@ -934,8 +937,11 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
         log() << "[gaiacpp] " << line << std::endl;
     };
     std::unique_lock<std::mutex> lock(mutex_);
-    // Full access here turns tool prompts off; it never opens another folder unasked.
-    if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool)) return ToolConfirmResult::ALLOW_ONCE;
+    // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
+    // can't check could reach one, so its card still shows.
+    if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    }
     if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
     if (cancelled_ || inputClosed_ || hostGone_) {
         note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
@@ -943,8 +949,10 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     }
     const std::string confirmId = randomHex(16);
     // The terminal UI shows the summary as the card's body, so the warning goes under the command.
-    const std::string summary =
-        promptSummary(tool, args) + (unchecked.empty() ? "" : "\n\n" + visible(unchecked, Shown::Line));
+    const std::string undelivered = agent_.automationDeliveryWarning(tool);
+    const std::string summary = promptSummary(tool, args) +
+                                (unchecked.empty() ? "" : "\n\n" + visible(unchecked, Shown::Line)) +
+                                (undelivered.empty() ? "" : "\n\n" + undelivered);
     json event = {{"type", "needs_confirmation"},
                   {"run_id", runId_},
                   {"action", tool},
@@ -959,7 +967,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     agent_.releaseNpu();
     write(event);
     lock.lock();
-    const bool answered = decisionCv_.wait_for(lock, kOrphanedConfirmTimeout, [this] {
+    const bool answered = decisionCv_.wait_for(lock, options_.confirmTimeout, [this] {
         return !decision_.empty() || cancelled_ || inputClosed_ || hostGone_;
     });
     const std::string decision = decision_;
@@ -973,7 +981,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     }
     if (decision.empty()) {
         note("denied " + tool + ": " +
-             (!answered ? "no answer to the approval request in 15 minutes"
+             (!answered ? "no answer to the approval request in " + wire::waitWords(options_.confirmTimeout)
                         : cancelled_ ? "the turn was cancelled" : "the host left before answering"));
     } else if (decision == "timeout") {
         note("denied " + tool + ": the host's approval prompt timed out");
@@ -1018,7 +1026,8 @@ json StdioServer::runModelCommand(const std::string& arg) {
     try {
         models = switchableModels();
     } catch (const std::exception& e) {
-        listError = "The model server at " + current.baseUrl + " did not list its models (" + e.what() + ").";
+        listError = "The model server at " + redactUrlCredentials(current.baseUrl) + " did not list its models (" +
+                    e.what() + ").";
     }
     if (arg.empty()) {
         std::string text;
@@ -1092,7 +1101,7 @@ json StdioServer::memoryDump() {
     int sensitive = 0;
     std::set<std::string> entities;
     for (const auto& e : entries) {
-        const std::string ctx = e.domain.empty() ? "global" : e.domain;
+        const std::string& ctx = e.context;
         json item = {{"id", e.id}, {"category", e.category}, {"content", e.content}, {"context", ctx},
                      {"sensitive", e.sensitive}, {"created_at", e.createdAt}, {"updated_at", e.updatedAt}};
         if (!e.entity.empty()) {
@@ -1124,8 +1133,8 @@ json StdioServer::runTurn(const std::string& query) {
     if (status == "cancelled") return {{"type", "final"}, {"answer", ""}};
     if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
         return {{"type", "error"},
-                {"detail", "The model server at " + agent_.config().baseUrl + " did not answer: " +
-                               answer.substr(std::string(kLlmFailure).size())}};
+                {"detail", "The model server at " + redactUrlCredentials(agent_.config().baseUrl) +
+                               " did not answer: " + answer.substr(std::string(kLlmFailure).size())}};
     }
     json terminal = {{"type", "final"}, {"answer", answer}};
     json usage = json::object();

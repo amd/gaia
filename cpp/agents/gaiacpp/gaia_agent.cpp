@@ -9,6 +9,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <algorithm>
 #include <iterator>
 #include <regex>
@@ -55,6 +56,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                                      "with --no-memory to work without one.");
         }
     }
+    if (skills_ && memory_) {
+        skills_->setBodyResolver([this](const Skill& authored) { return learnedSkillBody(authored); });
+    }
     if (options_.automations) {
         automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
     }
@@ -67,7 +71,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
             embed = [this](const std::vector<std::string>& texts) {
                 const AgentConfig c = this->config();
                 embedClient_->setBaseUrl(c.baseUrl);
-                embedClient_->setApiKey(c.apiKey);
+                embedClient_->setApiKey(resolveApiKey(c));
                 return embedClient_->embeddings(options_.embeddingModel, texts);
             };
         }
@@ -78,7 +82,57 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     init();
 }
 
-GaiaAgent::~GaiaAgent() = default;
+GaiaAgent::~GaiaAgent() {
+    // The resolver reads memory_, which is destroyed before skills_.
+    if (skills_) skills_->setBodyResolver({});
+}
+
+void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
+    if (!memory_ || memoryOff() || memoryPrivate()) return;
+    memory_->storeTurn(sessionId, "user", request);
+    memory_->storeTurn(sessionId, "assistant", answer);
+}
+
+const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
+    static const std::vector<std::string> scopes = {"installed:gaia", "GaiaAgent"};
+    return scopes;
+}
+
+bool GaiaAgent::learnedSkillsApply() const {
+    if (!options_.learnedSkills || !memory_ || memoryOff() || memoryPrivate()) return false;
+    std::string off = getEnvVar("GAIA_NO_LEARNED_SKILLS");
+    std::transform(off.begin(), off.end(), off.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const size_t a = off.find_first_not_of(" \t\r\n"), b = off.find_last_not_of(" \t\r\n");
+    off = a == std::string::npos ? "" : off.substr(a, b - a + 1);
+    return !(off == "1" || off == "true" || off == "yes" || off == "on");
+}
+
+ResolvedSkill GaiaAgent::learnedSkillBody(const Skill& authored) const {
+    ResolvedSkill plain;
+    plain.body = authored.body;
+    if (authored.body.empty() || !learnedSkillsApply()) return plain;
+    try {
+        ResolvedSkill resolved = resolveSkillBody(
+            authored.body, memory_->searchDeltas(authored.name, learnedSkillScopes(), SkillDelta::kActive));
+        std::lock_guard<std::mutex> lock(learnedNotesMu_);
+        for (const auto& note : resolved.notes) {
+            // Once per change: a skill held in the prompt is resolved on every prompt build.
+            if (note.outcome == "applied" || !learnedNotesSaid_.insert(note.deltaId + note.outcome).second) continue;
+            std::cerr << "gaiacpp: learned change " << note.deltaId << " on skill " << authored.name << "/"
+                      << note.section << " not applied (" << note.outcome << "): " << note.detail << std::endl;
+        }
+        return resolved;
+    } catch (const std::exception& e) {
+        // The skill still loads as written: losing its instructions would be worse than losing a correction.
+        std::lock_guard<std::mutex> lock(learnedNotesMu_);
+        if (learnedNotesSaid_.insert("unreadable:" + authored.name).second) {
+            std::cerr << "gaiacpp: learned changes to skill " << authored.name
+                      << " could not be read, so it runs as written: " << e.what() << std::endl;
+        }
+        return plain;
+    }
+}
 
 const char* GaiaAgent::documentsOffNotice() {
     return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
@@ -118,6 +172,8 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(BashTools::resetShellSession(options_.shell));
     } else {
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
+        // The prompt lists the folders the tools really accept.
+        if (envAllowedPaths()) options_.workspaceRoots = ws->roots();
         auto& reg = toolRegistry();
         reg.registerTool(Workspace::confine(FileIOTools::fileRead(), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
@@ -438,11 +494,11 @@ void GaiaAgent::registerTools() {
         m.chatEndpoint = [this] {
             const AgentConfig c = this->config();
             LemonadeClient normalize(LemonadeClientConfig{c.baseUrl});
-            return MediaEndpoint{normalize.baseUrl(), c.apiKey};
+            return MediaEndpoint{normalize.baseUrl(), resolveApiKey(c)};
         };
         if (!options_.audioBaseUrl.empty()) {
             const std::string url = options_.audioBaseUrl;
-            m.audioEndpoint = [this, url] { return MediaEndpoint{url, this->config().apiKey}; };
+            m.audioEndpoint = [this, url] { return MediaEndpoint{url, resolveApiKey(this->config())}; };
         }
         if (ws) m.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
         MediaTools::registerAll(toolRegistry(), std::move(m));
@@ -693,7 +749,7 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
         const std::string why = webFetchRefusal(tool, args, shellEnv, shellDir);
         if (!why.empty()) return refuse(why);
     }
-    static const std::set<std::string> reads = {"recall"};
+    static const std::set<std::string> reads = {"recall", "search_past_conversations"};
     static const std::set<std::string> writes = {"remember", "update_memory", "forget"};
     if (memoryOff() && (reads.count(tool.name) || writes.count(tool.name))) {
         return refuse("Memory is off for this chat: nothing is read from or saved to it.");
@@ -706,6 +762,12 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
 
 std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const json& args) const {
     return automations_ ? automations_->confirmSummaryNamed(tool, args) : AutomationStore::confirmSummary(tool, args);
+}
+
+std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
+    if (tool != "create_automation" || !automations_) return "";
+    if (automations_->delivers()) return "";
+    return kUndeliveredNote;
 }
 
 namespace {
@@ -1031,10 +1093,10 @@ void GaiaAgent::onTurnStart() {
     const bool memPrivate = memoryPrivate();
     const auto& withheld = compactWithheldTools();
     std::set<std::string> gated(withheld.begin(), withheld.end());
-    gated.insert({"recall", "remember", "update_memory", "forget"});
+    gated.insert({"recall", "search_past_conversations", "remember", "update_memory", "forget"});
     for (const auto& name : gated) {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
-        if (name == "recall") on = on && !memOff;
+        if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
         if (name == "remember" || name == "update_memory" || name == "forget") on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) toolRegistry().setEnabled(name, on);
@@ -1128,7 +1190,10 @@ std::string GaiaAgent::systemContext() const {
     out << "- Timezone: " << zone << " (UTC" << offset << ")\n";
     if (!options_.fullAccess) {
         out << "- Folders you may use:";
-        if (options_.workspaceRoots.empty()) out << " " << fs::current_path(ec).u8string();
+        if (options_.workspaceRoots.empty()) {
+            // Empty under GAIA_ALLOWED_PATHS means it left no folder, not the working one.
+            out << (envAllowedPaths() ? " none (GAIA_ALLOWED_PATHS leaves no folder)" : " " + fs::current_path(ec).u8string());
+        }
         for (const auto& r : options_.workspaceRoots) out << " " << r;
         {
             std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -1351,7 +1416,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             }
         }
         visionClient_->setBaseUrl(c.baseUrl);
-        visionClient_->setApiKey(c.apiKey);
+        visionClient_->setApiKey(resolveApiKey(c));
         Message m = Message::fromUser(args.value("question", ""), {*img});
         // A reasoning model thinks before it describes: 2048 tokens were all spent thinking about a
         // chess board in Terminal-Bench. Room up to the agent's own reply limit, capped so one

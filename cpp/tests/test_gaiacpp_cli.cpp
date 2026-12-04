@@ -299,6 +299,12 @@ TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
                    {"params", {{"name", "query_documents"}, {"arguments", {{"query", "units"}}}}}}
                   .dump()
            << "\n";
+        in << json{{"jsonrpc", "2.0"}, {"id", 4}, {"method", "tools/call"},
+                   {"params", {{"name", "file_write"},
+                               {"arguments", {{"path", (dir_ / "work" / "not-written.txt").string()},
+                                              {"content", "test"}}}}}}
+                  .dump()
+           << "\n";
     }
     std::string bin = GAIACPP_BIN;
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
@@ -315,7 +321,7 @@ TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
         const json j = json::parse(line, nullptr, false);
         if (j.is_object() && j.contains("id")) replies[j["id"].get<int>()] = j;
     }
-    ASSERT_EQ(replies.size(), 3u) << r.stdout_output;
+    ASSERT_EQ(replies.size(), 4u) << r.stdout_output;
     std::set<std::string> listed;
     for (const auto& t : replies[1]["result"]["tools"]) listed.insert(t["name"].get<std::string>());
     EXPECT_TRUE(listed.count("file_read")) << r.stdout_output.substr(0, 400);
@@ -330,6 +336,95 @@ TEST_F(GaiacppCli, TheMcpServerLeavesOutSwitchedOffToolsAndRefusesACall) {
     EXPECT_NE(replies[3]["result"]["content"][0]["text"].get<std::string>().find("Document search is turned off"),
               std::string::npos)
         << replies[3].dump();
+    ASSERT_EQ(replies[4]["result"]["isError"], true);
+    const std::string refusal = replies[4]["result"]["content"][0]["text"].get<std::string>();
+    EXPECT_NE(refusal.find("MCP client's own file tools"), std::string::npos) << refusal;
+    EXPECT_NE(refusal.find("configured gaiacpp manually"), std::string::npos) << refusal;
+    EXPECT_EQ(refusal.find("Run gaiacpp again"), std::string::npos) << refusal;
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "not-written.txt"));
+}
+
+TEST_F(GaiacppCli, AMissingKeyStopsAModelRunButNotTheMcpServer) {
+    const std::string unset = "GAIA_TEST_UNSET_KEY_9731";
+    std::map<std::string, std::string> env = isolated();
+    env[unset] = "";
+
+    bench::MockLlmServer mock;
+    const gaia::ProcessResult printRun = run(mock, "", " --api-key-env " + unset, {{unset, ""}});
+    EXPECT_NE(printRun.exitCode, 0);
+    EXPECT_NE(printRun.stderr_output.find(unset), std::string::npos) << printRun.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0) << "the key is checked before any request";
+
+    const fs::path script = dir_ / "mcp.jsonl";
+    {
+        std::ofstream in(script);
+        in << json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}}.dump() << "\n";
+        in << json{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/call"},
+                   {"params", {{"name", "file_read"}, {"arguments", {{"path", "note.txt"}}}}}}
+                  .dump()
+           << "\n";
+    }
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " --mcp --base-url http://127.0.0.1:9/api/v1 --api-key-env " + unset +
+                            " --no-memory --no-skills --no-web < \"" + script.string() + "\"";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    std::map<int, json> replies;
+    std::istringstream lines(r.stdout_output);
+    for (std::string line; std::getline(lines, line);) {
+        const json j = json::parse(line, nullptr, false);
+        if (j.is_object() && j.contains("id")) replies[j["id"].get<int>()] = j;
+    }
+    ASSERT_EQ(replies.size(), 2u) << r.stdout_output;
+    EXPECT_FALSE(replies[1]["result"]["tools"].empty());
+    EXPECT_NE(replies[2]["result"]["isError"], true) << replies[2].dump();
+    EXPECT_NE(replies[2].dump().find("hello"), std::string::npos) << replies[2].dump();
+}
+
+// The MCP server starts without the key; a tool that needs the model says the key is missing
+// and sends nothing, rather than an unauthenticated request.
+TEST_F(GaiacppCli, AnMcpToolThatNeedsTheMissingKeySaysSoAndSendsNothing) {
+    const std::string unset = "GAIA_TEST_UNSET_KEY_9731";
+    std::map<std::string, std::string> env = isolated();
+    env[unset] = "";
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", dir_ / "work" / "tiny.png");
+
+    const fs::path script = dir_ / "mcp-key.jsonl";
+    {
+        std::ofstream in(script);
+        in << json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/call"},
+                   {"params", {{"name", "analyze_image"},
+                               {"arguments", {{"path", "tiny.png"}, {"question", "What colour is it?"}}}}}}
+                  .dump()
+           << "\n";
+        in << json{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/call"},
+                   {"params", {{"name", "file_read"}, {"arguments", {{"path", "note.txt"}}}}}}
+                  .dump()
+           << "\n";
+    }
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " --mcp --base-url " + mock.baseUrl() + " --api-key-env " + unset +
+                            " --no-memory --no-skills --no-web < \"" + script.string() + "\"";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    std::map<int, json> replies;
+    std::istringstream lines(r.stdout_output);
+    for (std::string line; std::getline(lines, line);) {
+        const json j = json::parse(line, nullptr, false);
+        if (j.is_object() && j.contains("id")) replies[j["id"].get<int>()] = j;
+    }
+    ASSERT_EQ(replies.size(), 2u) << r.stdout_output;
+    EXPECT_EQ(replies[1]["result"]["isError"], true) << replies[1].dump();
+    EXPECT_NE(replies[1].dump().find("API key variable " + unset + " is not set"), std::string::npos)
+        << replies[1].dump();
+    EXPECT_EQ(mock.requestCount(), 0) << "nothing is sent to the model server without its key";
+    EXPECT_NE(replies[2]["result"]["isError"], true) << "the next call still works: " << replies[2].dump();
+    EXPECT_NE(replies[2].dump().find("hello"), std::string::npos) << replies[2].dump();
 }
 
 TEST_F(GaiacppCli, ATurnThatRanOutOfStepsWithAnAnswerIsIncompleteAndExitsOne) {
@@ -801,6 +896,103 @@ TEST_F(GaiacppCli, FlagsStillBeatGaiasSetup) {
     EXPECT_EQ(run(mock, "").exitCode, 0);
 }
 
+// gaia -p reopens on the last pick; the apps' --stdio child starts on the saved default.
+TEST_F(GaiacppCli, APrintRunFollowsTheLastPickAndTheStdioChildTheSavedDefault) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"saved-model","downloaded":true},{"id":"picked-model","downloaded":true}]})");
+    const fs::path home = dir_ / "gaia-home";
+    fs::create_directories(home);
+    std::ofstream(home / "config.json") << json{{"default_model", "saved-model"}, {"last_model", "picked-model"}}.dump();
+    auto env = isolated();
+    env["LEMONADE_BASE_URL"] = mock.baseUrl() + "/api/v1";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult p = gaia::ProcessRunner::run(
+        bin + " -p hi --native-tools always --no-memory --no-skills --no-web", 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(p.exitCode, 0) << p.stderr_output;
+    ASSERT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[0])["model"], "picked-model");
+
+    const fs::path script = dir_ / "stdio.jsonl";
+    std::ofstream(script) << json{{"gaia_query", "hi"}}.dump() << "\n";
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto s = gaia::ProcessRunner::run(
+        bin + " --stdio --native-tools always --no-memory --no-skills --no-web < \"" + script.string() + "\"", 60000,
+        (dir_ / "work").string(), env);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u) << s.stdout_output << s.stderr_output;
+    EXPECT_EQ(json::parse(bodies[1])["model"], "saved-model");
+}
+
+// A Lemonade the user named serves a Fireworks pick itself; the run doesn't go around it to Fireworks.
+TEST_F(GaiacppCli, AFireworksPickGoesThroughTheLemonadeTheUserNamed) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"fireworks.some-model","downloaded":true}]})");
+    const fs::path home = dir_ / "gaia-home";
+    fs::create_directories(home);
+    auto env = isolated();
+    env["FIREWORKS_API_KEY"] = "";
+    env["GAIA_VAULT_FILE"] = (dir_ / "no-vault.enc").string();
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " -p hi --no-memory --no-skills --no-web";
+
+    // LEMONADE_BASE_URL
+    std::ofstream(home / "config.json")
+        << json{{"default_model", "saved-model"}, {"last_model", "fireworks.some-model"}}.dump();
+    env["LEMONADE_BASE_URL"] = mock.baseUrl() + "/api/v1";
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto a = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(a.exitCode, 0) << a.stderr_output;
+    ASSERT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[0])["model"], "fireworks.some-model");
+
+    // `gaia lemonade connect`
+    env["LEMONADE_BASE_URL"] = "";
+    std::ofstream(home / "config.json") << json{{"default_model", "saved-model"},
+                                                {"last_model", "fireworks.some-model"},
+                                                {"lemonade_mode", "external"},
+                                                {"lemonade_base_url", mock.baseUrl()}}
+                                               .dump();
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto b = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(b.exitCode, 0) << b.stderr_output;
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[1])["model"], "fireworks.some-model");
+}
+
+// The Fireworks key saved in GAIA goes only to Fireworks; FIREWORKS_API_KEY goes where the user points it.
+TEST_F(GaiacppCli, TheSavedFireworksKeyGoesOnlyToFireworks) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const std::map<std::string, std::string> noKey = {{"FIREWORKS_API_KEY", ""},
+                                                      {"GAIA_VAULT_FILE", (dir_ / "no-vault.enc").string()}};
+    // run() passes --base-url <mock>.
+    const gaia::ProcessResult refused = run(mock, "", " --provider fireworks", noKey);
+    EXPECT_NE(refused.exitCode, 0);
+    const std::string said = refused.stdout_output + refused.stderr_output;
+    EXPECT_NE(said.find("sent only to https://api.fireworks.ai/"), std::string::npos) << said;
+    EXPECT_NE(said.find("FIREWORKS_API_KEY"), std::string::npos) << said;
+    EXPECT_EQ(mock.requestCount(), 0) << "no request without a key the user chose";
+    // The refusal names the other server without its sign-in part.
+    const gaia::ProcessResult signedIn =
+        run(mock, "", " --provider fireworks --base-url http://user:pw-example@127.0.0.1:1/api/v1", noKey);
+    EXPECT_NE(signedIn.exitCode, 0);
+    const std::string named = signedIn.stdout_output + signedIn.stderr_output;
+    EXPECT_NE(named.find("sent only to https://api.fireworks.ai/"), std::string::npos) << "the key guard refused it";
+    EXPECT_NE(named.find("127.0.0.1:1"), std::string::npos) << "names the other server";
+    EXPECT_EQ(named.find("pw-example"), std::string::npos) << "the refusal shows the sign-in part";
+
+    const gaia::ProcessResult own =
+        run(mock, "", " --provider fireworks", {{"FIREWORKS_API_KEY", "users-own-key"}});
+    ASSERT_EQ(own.exitCode, 0) << own.stderr_output;
+    ASSERT_FALSE(mock.receivedAuthorization().empty());
+    EXPECT_EQ(mock.receivedAuthorization().back(), "Bearer users-own-key");
+}
+
 TEST_F(GaiacppCli, MissingModelIsNotDownloadedWithoutAYes) {
     bench::MockLlmServer mock;
     mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":false,"size":6.2}]})");
@@ -1201,4 +1393,82 @@ TEST_F(GaiacppCli, AHeadlessRunRetriesAServerErrorSixTimes) {
     const gaia::ProcessResult chosen = run(again, "", " --config \"" + file.string() + "\"");
     EXPECT_NE((chosen.stderr_output + chosen.stdout_output).find("retry 1/1"), std::string::npos)
         << "the settings file's count wins: " << chosen.stderr_output;
+}
+
+// The run's own figures are read differently on each OS (GetProcessMemoryInfo, VmHWM, ru_maxrss in
+// bytes on macOS): whichever it is, they describe this small program, not its launcher.
+TEST_F(GaiacppCli, TheRunsMemoryAndCpuFiguresAreSaneOnThisOs) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("ok"), 100, 0, 5));
+    const gaia::ProcessResult r = run(mock, "");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const json out = json::parse(r.stdout_output);
+    const double rss = out.value("peak_rss_mb", -1.0);
+    EXPECT_GT(rss, 1.0) << out.dump();
+    EXPECT_LT(rss, 2048.0) << "megabytes, not kilobytes or bytes: " << out.dump();
+    EXPECT_GE(out.value("cpu_s", -1.0), 0.0) << out.dump();
+    EXPECT_LT(out.value("cpu_s", -1.0), 60.0) << out.dump();
+}
+
+// With no GAIACPP_CONFIG, the settings file is where this OS keeps settings.
+TEST_F(GaiacppCli, TheDefaultSettingsFileIsFoundWhereThisOsKeepsIt) {
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+                            " --native-tools always --output-format json --no-memory --no-skills --no-web";
+    const auto runWith = [&](const fs::path& file, double temperature, std::map<std::string, std::string> env) {
+        fs::create_directories(file.parent_path());
+        std::ofstream(file) << json{{"temperature", temperature}}.dump();
+        mock.pushResponse(withUsage(finalAnswer("ok"), 10, 0, 2));
+        const size_t before = mock.receivedBodies().size();
+        const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_GT(mock.receivedBodies().size(), before);
+        const json body = json::parse(mock.receivedBodies().at(before));
+        EXPECT_DOUBLE_EQ(body.value("temperature", -1.0), temperature) << file.string() << " was not read";
+    };
+    std::map<std::string, std::string> env = isolated();
+    env["GAIACPP_CONFIG"] = "";
+#ifdef _WIN32
+    env["APPDATA"] = (dir_ / "appdata").string();
+    runWith(dir_ / "appdata" / "gaiacpp" / "config.json", 1.25, env);
+#else
+    env["XDG_CONFIG_HOME"] = (dir_ / "xdg").string();
+    runWith(dir_ / "xdg" / "gaiacpp" / "config.json", 1.25, env);
+    // No XDG_CONFIG_HOME: ~/.config.
+    env["XDG_CONFIG_HOME"] = "";
+    env["HOME"] = (dir_ / "home").string();
+    runWith(dir_ / "home" / ".config" / "gaiacpp" / "config.json", 0.75, env);
+#endif
+}
+
+// A user:password@ part in the model-server address authenticates requests and never reaches output.
+TEST_F(GaiacppCli, TheModelServerAddressIsShownWithoutItsSignInPart) {
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " -p hi -m mock-model --base-url http://user:pw-example@127.0.0.1:1/api/v1"
+                                  " --output-format json --no-memory --no-skills --no-web";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    EXPECT_NE(r.exitCode, 0);
+    EXPECT_NE((r.stdout_output + r.stderr_output).find("127.0.0.1:1"), std::string::npos) << "names the address";
+    EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
+    EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
+}
+
+TEST_F(GaiacppCli, AModelServerAddressSignInPartIsSentAsBasicAuthorization) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("signed in")}}})}}.dump());
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string url = "http://user:pw-example@127.0.0.1:" + std::to_string(mock.port());
+    const std::string cmd = bin + " -p hi -m mock-model --base-url " + url +
+                            " --native-tools always --output-format json --no-memory --no-skills --no-web";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << "run failed";
+    EXPECT_EQ(json::parse(r.stdout_output)["result"], "signed in");
+    ASSERT_FALSE(mock.receivedAuthorization().empty());
+    EXPECT_EQ(mock.receivedAuthorization()[0], "Basic dXNlcjpwdy1leGFtcGxl");
+    EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
+    EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
 }

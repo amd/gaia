@@ -439,3 +439,11 @@ TEST(TypesTest, AToolResultWithNoCallIdIsSentAsAUserMessage) {
     msg.name.reset();
     EXPECT_EQ(msg.toJson()["content"], "[Result from tool]: {\"ok\":true}");
 }
+
+TEST(IsLoopbackUrlTest, AnAddressWithASignInPartIsNeverTreatedAsLoopback) {
+    EXPECT_TRUE(isLoopbackUrl("http://127.0.0.1:13305/api/v1"));
+    EXPECT_TRUE(isLoopbackUrl("http://localhost:13305/api/v1"));
+    EXPECT_FALSE(isLoopbackUrl("http://user:pw-example@127.0.0.1:13305/api/v1"));
+    EXPECT_FALSE(isLoopbackUrl("http://localhost:1@example.com/api/v1"));
+    EXPECT_FALSE(isLoopbackUrl("http://127.0.0.1@example.com/"));
+}

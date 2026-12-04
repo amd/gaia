@@ -31,9 +31,11 @@ Per PR
    why it isn't a bug.
 2. Is main already doing this? If yes, close as superseded with the evidence.
 3. Head repo: gh api repos/amd/gaia/pulls/N --jq '.head.repo.full_name + " " + .head.ref'.
-   amd/gaia -> push to origin. Otherwise push to that fork only if maintainerCanModify;
-   else comment the requested change. Confirm .head.sha moved. Never force-push; merge
-   origin/main in, resolving additively.
+   amd/gaia -> push to origin; a maintainer's fork -> push to that fork. An outside
+   contributor's fork: no code pushes unless the maintainer explicitly asked for that PR
+   (then credit the contributor in a comment); otherwise comment the requested change.
+   Merging origin/main in, resolving additively, is the one push allowed there. Confirm
+   .head.sha moved. Never rebase or force-push.
 4. Fork CI in action_required: read the diff for .github/, secrets, install scripts and
    dependency sources first; approve the runs only if clean, and again after every push.
 5. Root-cause every red check from the job log. Same failure on bare origin/main = not the
@@ -43,9 +45,16 @@ Per PR
    that fails without it. A flake fix must remove the race, not widen a timeout.
 7. LLM-affecting diff (prompt, tool docstring/schema, retry/grounding, error classification):
    do not hold on evals (they run on RC tags); list the categories to re-run in your report.
-   HOLD (comment the precise gap) when: the fix is incomplete; it is a security-sensitive permission/confirmation change (human
-   sign-off); it is >5k lines (get it green, do not merge); scope excludes it (leave without
-   comment).
+   Merge bar (pr-backlog-triage): the review approves, or every requested change is
+   confirmed fixed, and CI is green or every red is unrelated -> READY. An outside
+   contributor's PR always gets a line-by-line security review; report a vulnerability
+   privately to the maintainer, never in a PR comment.
+   HOLD (comment the precise gap) when: the fix is incomplete; a security-sensitive
+   permission/confirmation change fails its fail-closed trace (timeout, malformed or late
+   answer, grant wider than shown); scope excludes it (leave without comment). A large PR
+   (>5k lines, a subsystem rewrite) gets the full conflict and bug hunt first, then the same
+   bar; size alone doesn't hold it, but a PR that is massive and complex and carries real
+   risk is a HOLD even with green CI.
 8. Do not merge, and do not enqueue. Report READY with the head SHA; the orchestrating session
    merges after the independent verifier says enqueue.
 9. Make "Closes #N" match reality; confirm the linked issue closed.

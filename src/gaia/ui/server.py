@@ -54,7 +54,13 @@ from ._chat_helpers import _attach_chat_stream  # noqa: F401
 from ._chat_helpers import _get_chat_response  # noqa: F401
 from ._chat_helpers import _index_document  # noqa: F401
 from ._chat_helpers import _stream_chat_response  # noqa: F401
-from ._chat_helpers import _ui_cloud_provider, writing_tool_registry
+from ._chat_helpers import (
+    WORKING_DIR_ENV,
+    WorkingDirEnvError,
+    _ui_cloud_provider,
+    env_working_dir,
+    writing_tool_registry,
+)
 from .agent_loop import agent_loop
 from .csp import content_security_policy
 
@@ -101,6 +107,7 @@ from .routers import spending as spending_router_mod
 from .routers import system as system_router_mod
 from .routers import tunnel as tunnel_router_mod
 from .routers import usage as usage_router_mod
+from .routers import whats_new as whats_new_router_mod
 from .security import (
     TUNNEL_COOKIE_NAME,
     ApiTokenMiddleware,
@@ -439,8 +446,9 @@ def create_app(
     Returns:
         Configured FastAPI application.
     """
-    # A bad GAIA_ALLOWED_PATHS stops startup, not the first chat.
+    # A bad GAIA_ALLOWED_PATHS or GAIA_WORKING_DIR stops startup, not the first chat.
     env_allowed_paths()
+    env_working_dir()
 
     # Initialize database early so lifespan can access it
     db = ChatDatabase(db_path)
@@ -935,6 +943,7 @@ def create_app(
     app.include_router(setup_router_mod.router)
     app.include_router(gpu_memory_router_mod.router)
     app.include_router(harness_router_mod.router)
+    app.include_router(whats_new_router_mod.router)
     app.include_router(resources_router_mod.router)
     app.include_router(lemonade_router_mod.router)
     app.include_router(logs_router_mod.router)
@@ -1289,7 +1298,17 @@ def main():
         default=None,
         help="Path to pre-built Agent UI frontend dist directory",
     )
+    parser.add_argument(
+        "--working-dir",
+        default=None,
+        help=(
+            f"Folder a new chat works in (sets {WORKING_DIR_ENV}; default: the "
+            "folder the server is started in)"
+        ),
+    )
     args = parser.parse_args()
+    if args.working_dir:
+        os.environ[WORKING_DIR_ENV] = args.working_dir
 
     log_level = "debug" if args.debug else "info"
     print(f"Starting GAIA Agent UI server on http://{args.host}:{args.port}")
@@ -1301,10 +1320,15 @@ def main():
                 f"{launch_url(server_app, args.host, args.port)}",
                 flush=True,
             )
-    except (UnsafeGaiaHomeError, AllowedPathsEnvError, api_token.UITokenError) as exc:
-        # A bad GAIA_HOME, GAIA_ALLOWED_PATHS or token file is the user's to fix,
-        # so print the remedy rather than a traceback. 64 is EX_USAGE, as gaia
-        # uninstall uses.
+    except (
+        UnsafeGaiaHomeError,
+        AllowedPathsEnvError,
+        WorkingDirEnvError,
+        api_token.UITokenError,
+    ) as exc:
+        # A bad GAIA_HOME, GAIA_ALLOWED_PATHS, GAIA_WORKING_DIR or token file is
+        # the user's to fix, so print the remedy rather than a traceback. 64 is
+        # EX_USAGE, as gaia uninstall uses.
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(64) from exc
     if not lemonade_is_remote():

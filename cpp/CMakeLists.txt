@@ -279,6 +279,7 @@ add_library(gaia_core
     src/skill_yaml.cpp
     src/skill_sets.cpp
     src/skill_library.cpp
+    src/skill_overlay.cpp
     src/skill_signing.cpp
     src/database.cpp
     src/api_server.cpp
@@ -378,7 +379,7 @@ if(UNIX)
     target_link_libraries(gaia_core PRIVATE ${CMAKE_DL_LIBS})
 endif()
 if(WIN32)
-    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32)
+    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32 bcrypt shell32)
 endif()
 
 # FTXUI (TUI console — optional)
@@ -499,6 +500,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_agent_resilience.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
+        tests/test_skill_overlay.cpp
+        tests/test_learned_skills.cpp
         tests/test_workspace.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
@@ -570,11 +573,17 @@ if(GAIA_BUILD_TESTS)
     )
     target_include_directories(tests_mock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 
+    # A program that runs until killed, for the automation check runner's deadline.
+    add_executable(check_sleeper tests/support/check_sleeper.cpp)
+    add_dependencies(tests_mock check_sleeper)
+    target_compile_definitions(tests_mock PRIVATE CHECK_SLEEPER_BIN="$<TARGET_FILE:check_sleeper>")
+
     # Runs the built gaiacpp program end to end against the mock model server:
     # the CLI, and the sidecar HTTP + SSE API the Agent UI and the TUI use.
     if(GAIA_BUILD_GAIA_AGENT)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_cli.cpp tests/test_gaiacpp_sidecar.cpp)
-        target_sources(tests_mock PRIVATE tests/test_long_input.cpp tests/test_shell_confinement.cpp)
+        target_sources(tests_mock PRIVATE tests/test_long_input.cpp tests/test_shell_confinement.cpp
+                       tests/test_shell_confinement_windows.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
         target_compile_definitions(tests_mock PRIVATE GAIACPP_BIN="$<TARGET_FILE:gaiacpp>")

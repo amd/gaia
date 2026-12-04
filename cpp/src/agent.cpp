@@ -26,6 +26,19 @@
 
 namespace gaia {
 
+namespace {
+
+// A missing key fails the first request that needs it, so tools that use no model still run.
+std::string keyIfSet(const AgentConfig& config) {
+    try {
+        return resolveApiKey(config);
+    } catch (const std::invalid_argument&) {
+        return "";
+    }
+}
+
+}  // namespace
+
 std::string textForChecks(const std::string& text, size_t maxBytes, size_t maxRun) {
     const auto continues = [&text](size_t at) {
         return at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80;
@@ -264,7 +277,7 @@ Agent::Agent(const AgentConfig& config)
         else { std::cerr << "[GAIA] GAIA_REASONING_EFFORT='" << envEffort << "' is not one word such as low or high; ignoring\n"; }
     }
 
-    config_.apiKey = resolveApiKey(config_);
+    config_.apiKey = keyIfSet(config_);
     lemonade_.setApiKey(config_.apiKey);
     lemonade_.setAbortCheck([this] { return cancelRequested(); });
 
@@ -304,7 +317,7 @@ AgentConfig Agent::config() const {
 
 void Agent::setConfig(const AgentConfig& newConfig) {
     newConfig.validate();
-    const std::string key = resolveApiKey(newConfig);
+    const std::string key = keyIfSet(newConfig);
     {
         std::lock_guard<std::mutex> lock(configMutex_);
         config_ = newConfig;
@@ -1314,6 +1327,7 @@ std::string stripReasoning(const std::string& text) {
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          const std::string& sysPrompt, const AgentConfig& cfg,
                                          bool allowTools) {
+    (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
     int shrinkStage = 0;
     int attempt = 0;
     for (;;) {
@@ -2178,7 +2192,10 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
                 }
             }
         } catch (const std::exception& e) {
-            if (cfg.debug) std::cerr << "[agent] no model catalog at " << cfg.baseUrl << ": " << e.what() << "\n";
+            if (cfg.debug) {
+                std::cerr << "[agent] no model catalog at " << redactUrlCredentials(cfg.baseUrl) << ": " << e.what()
+                          << "\n";
+            }
         }
     }
     // A bare llama.cpp server labels nothing, but its chat template says whether it takes tools.
@@ -2186,7 +2203,9 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
         try {
             if (auto fromTemplate = propsToolCalling(lemonade_.serverProps())) answer = fromTemplate;
         } catch (const std::exception& e) {
-            if (cfg.debug) std::cerr << "[agent] no /props at " << cfg.baseUrl << ": " << e.what() << "\n";
+            if (cfg.debug) {
+                std::cerr << "[agent] no /props at " << redactUrlCredentials(cfg.baseUrl) << ": " << e.what() << "\n";
+            }
         }
     }
     // A server that says nothing either way keeps the text protocol every server accepts,
