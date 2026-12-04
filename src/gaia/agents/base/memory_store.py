@@ -4716,11 +4716,8 @@ class MemoryStore:
                 deleted_procs = 0
                 if not agent:
                     if skill:
-                        self._conn.execute(
-                            "UPDATE procedures SET superseded_by = NULL "
-                            "WHERE superseded_by IN (SELECT id FROM procedures WHERE name = ?)",
-                            (skill,),
-                        )
+                        # Leave predecessors' superseded_by dangling: they are matched
+                        # by meaning, can carry another name, and must stay retired.
                         deleted_procs = self._conn.execute(
                             "DELETE FROM procedures WHERE name = ?",
                             (skill,),

@@ -295,3 +295,47 @@ def test_cli_memory_forget_learned_unscoped_confirmation(tmp_path, monkeypatch, 
         assert verify.count_learned() == {"skill_deltas": 0, "procedures": 0}
     finally:
         verify.close()
+
+
+def test_forget_learned_skill_keeps_renamed_predecessor_retired(tmp_path):
+    store = MemoryStore(str(tmp_path / "memory.db"))
+    try:
+        emb = np.ones(4, dtype=np.float32).tobytes()
+        old_id = store.put_skill(
+            name="draft-brief",
+            when_to_use="summarize daily mail",
+            markdown_body="Old steps",
+            embedding=emb,
+        )
+        new_id = store.put_skill(
+            name="daily-brief",
+            when_to_use="summarize daily mail",
+            markdown_body="New steps",
+            embedding=emb,
+        )
+        assert store.supersede_skill(old_id, new_id)
+
+        class _ProcHost(ProceduralMemoryMixin):
+            def __init__(self, mem_store):
+                self._memory_store = mem_store
+                self._proc_faiss_index = None
+                self._proc_faiss_id_map = []
+                self._recalled_skill_prompt = ""
+
+            def _active_embedding_dim(self) -> int:
+                return 4
+
+        host = _ProcHost(store)
+        assert host.forget_learned(skill="daily-brief") == {
+            "skill_deltas": 0,
+            "procedures": 1,
+        }
+        # The predecessor carries another name, so it is not erased, but it
+        # must not come back into recall either.
+        assert store.search_skills(name="draft-brief") == []
+        assert (
+            len(store.search_skills(name="draft-brief", include_superseded=True)) == 1
+        )
+        assert host._proc_faiss_id_map == []
+    finally:
+        store.close()
