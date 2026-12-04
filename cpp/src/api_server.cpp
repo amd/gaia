@@ -920,20 +920,14 @@ struct ApiServer::Impl {
         try {
             result = agent.toolRegistry().executeTool(toolName, args);
         } catch (const std::exception& e) {
-            // Masked as command output: the message can quote a line the tool read from a credential file.
-            const auto why = detail::maskedOrWithheld([](json v) { return redactToolOutput(std::move(v)); },
-                                                      json(std::string(e.what())));
-            sendError(res, 500,
-                      why ? "Tool execution error: " + why->get<std::string>()
-                          : std::string("The tool failed, and its error could not be checked for secrets, so it is withheld."),
+            const auto why = detail::maskedToolError(e.what());
+            sendError(res, 500, why ? "Tool execution error: " + *why : std::string(detail::kToolErrorWithheld),
                       "server_error");
             return;
         }
-        const auto masked = detail::maskedOrWithheld(
-            [&toolName](json v) { return redactToolResult(toolName, std::move(v)); }, std::move(result));
+        const auto masked = detail::maskedToolResult(toolName, std::move(result));
         if (!masked) {
-            sendError(res, 500, "The tool ran, but its output could not be checked for secrets, so it is withheld.",
-                      "server_error");
+            sendError(res, 500, detail::kToolOutputWithheld, "server_error");
             return;
         }
         res.set_content(json({{"tool", toolName}, {"result", *masked}}).dump(-1, ' ', false, json::error_handler_t::replace),

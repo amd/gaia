@@ -174,7 +174,7 @@ This is a check of the command's text, not a sandbox. What it does not do:
 
 OS-level isolation, which would make the boundary hold for unchecked commands too, is tracked in [#4609](https://github.com/amd/gaia/issues/4609).
 
-Every tool result is masked before the model, the console and the step log see it, and before `POST /v1/tools/:name` returns it, error text included: provider tokens (GitHub, GitLab, AWS, Google, Slack, and `sk-` keys), the `user:password@` part of a URL and secret query values such as `?access_token=` become `[redacted]`, a PEM private key block becomes `[redacted private key]`, and a line a search printed from a credential file (`./.env:3:...`) keeps its file name and loses the rest. `file_read`, `file_write` and `file_edit` refuse a credential file by name (`.env`, `id_rsa`, `*.pem`, `*.key` and the like), `git_show` refuses one named in a `ref:path`, a content search skips those files, and a write that would put `[redacted]` where the file holds the real secret is refused. This is a backstop, not a guarantee: a shell command that prints a credential file is not refused, though a plain read of one (`cat .env`) asks first where other reads don't.
+Every tool result is masked before the model, the console and the step log see it, and before `POST /v1/tools/:name` or `gaiacpp --mcp` returns it, error text included: provider tokens (GitHub, GitLab, AWS, Google, Slack, and `sk-` keys), the `user:password@` part of a URL and secret query values such as `?access_token=` become `[redacted]`, a PEM private key block becomes `[redacted private key]`, and a line a search printed from a credential file (`./.env:3:...`) keeps its file name and loses the rest. `file_read`, `file_write` and `file_edit` refuse a credential file by name (`.env`, `id_rsa`, `*.pem`, `*.key` and the like), `git_show` refuses one named in a `ref:path`, a content search skips those files, and a write that would put `[redacted]` where the file holds the real secret is refused. This is a backstop, not a guarantee: a shell command that prints a credential file is not refused, though a plain read of one (`cat .env`) asks first where other reads don't.
 
 ### Documents
 
@@ -329,7 +329,7 @@ With `-p` and no prompt argument, the prompt is read from stdin until it closes.
 {"mcpServers": {"gaiacpp": {"command": "gaiacpp", "args": ["--mcp", "--cwd", "/path/to/project"]}}}
 ```
 
-The folder scope and the other options apply as in a headless run. Nobody can answer an approval card over MCP, so a tool that needs approval (a shell command that changes something, a file write) is refused unless the server was started with `--dangerously-skip-permissions`. A shell command GAIA can't check is refused even then, unless the server was started with `--full-access` (see [Where the agent may work](#where-the-agent-may-work)).
+The folder scope and the other options apply as in a headless run. Nobody can answer an approval card over MCP, so a tool that needs approval (a shell command that changes something, a file write) is refused unless the server was started with `--dangerously-skip-permissions`. A shell command GAIA can't check is refused even then, unless the server was started with `--full-access` (see [Where the agent may work](#where-the-agent-may-work)). A tool's result, and the text of an error, are masked for credentials before the calling program reads them, as in a chat.
 
 ## Server mode
 
