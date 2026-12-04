@@ -586,7 +586,9 @@ def handle(host: Any, message: Dict[str, Any]) -> Optional[dict]:
         # The caller began a new turn: what a tool keeps per turn starts over.
         host.agent._turn_seq += 1
         return _reply(request_id, {})
-    if method == "gaia/learning" and isinstance(getattr(host, "agent", None), _LearningAgent):
+    if method == "gaia/learning" and isinstance(
+        getattr(host, "agent", None), _LearningAgent
+    ):
         _take_learning_state(host.agent, params)
         return _reply(request_id, {})
     if method == "gaia/needs_confirmation":
