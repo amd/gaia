@@ -347,15 +347,25 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
         if (program != "cd" && program != "chdir") return false;
         return seg.size() == 1 ? lowerAscii(word) != "/d" : lowerAscii(seg[1]) == "/d";
     };
+    // cmd.exe also splits words at , ; = and the other blanks below.
+    static const std::string kCmdBlanks = " \t\v\f,;=";
     auto endWord = [&] {
-        if (inWord && cdRest()) word.erase(word.find_last_not_of(" \t") + 1);
+        if (inWord && cdRest()) {
+            word.erase(word.find_last_not_of(" \t") + 1);
+            // Where cmd's cd stops at a , ; or = is not settled, so such a folder is never proven.
+            if (word.find_first_of(",;=") != std::string::npos) return false;
+        }
         if (inWord) segments.back().push_back(word);
         word.clear();
         inWord = false;
+        return true;
     };
     for (size_t i = 0; i < line.size(); ++i) {
         const char c = line[i];
         if (c == '`' || c == '$' || c == '%' || c == '^' || c == '!' || c == '\n' || c == '\r') return false;
+        // cmd.exe reads some control and non-ASCII characters as blanks; only plain ASCII words are proven.
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (!posixShell && (u >= 0x7f || (u < 0x20 && c != '\t'))) return false;
         // bash removes a backslash everywhere but inside '...'; cmd.exe keeps it.
         if (posixShell && c == '\\' && quote != '\'') return false;
         if (quote) {
@@ -371,17 +381,17 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
             inWord = true;
             continue;
         }
-        if (c == ' ' || c == '\t') {
+        if (c == ' ' || c == '\t' || (!posixShell && kCmdBlanks.find(c) != std::string::npos)) {
             if (inWord && cdRest()) {
                 word += c;
                 continue;
             }
-            endWord();
+            if (!endWord()) return false;
             continue;
         }
         const bool dbl = i + 1 < line.size() && line[i + 1] == c;
         if (c == ';' || c == '|' || (c == '&' && dbl)) {
-            endWord();
+            if (!endWord()) return false;
             if (segments.back().empty()) return false;  // `ls ||`, `; ls`
             segments.emplace_back();
             if (dbl) ++i;
@@ -392,7 +402,7 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
         inWord = true;
     }
     if (quote) return false;
-    endWord();
+    if (!endWord()) return false;
     return !segments.back().empty();
 }
 
@@ -446,8 +456,8 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             for (size_t dots = a.find(".."); dots != std::string::npos; dots = a.find("..", dots + 1)) {
                 const size_t next = dots + 2;
                 if (next == a.size() || a[next] == '/' || a[next] == '\\') return false;
-                // cmd.exe also ends an argument at a comma, a semicolon or an equals sign.
-                if (!posixShell && (a[next] == ',' || a[next] == ';' || a[next] == '=')) return false;
+                // cmd.exe also ends an argument at a comma, a semicolon, an equals sign or any blank.
+                if (!posixShell && std::string(" \t\v\f,;=").find(a[next]) != std::string::npos) return false;
             }
             // cmd.exe finds \x (and /x/y) on the current drive's root and D:x in drive D's own current folder.
             if (!posixShell && program != "echo") {
