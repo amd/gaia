@@ -43,6 +43,8 @@ import subprocess
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
+from gaia.utils.process_tree import taskkill_exe
+
 logger = logging.getLogger(__name__)
 
 #: A timeout a caller may never exceed. Above this, ``run_shell_command``
@@ -683,20 +685,6 @@ _KILL_GRACE_SECONDS = 5.0
 _TREE_KILL_SECONDS = 15.0
 
 
-def _taskkill_exe() -> str:
-    """System32's taskkill by absolute path; a bare name would search the cwd first."""
-    root = os.environ.get("SystemRoot")
-    if not root:
-        raise FileNotFoundError(
-            "SystemRoot is not set, so taskkill.exe cannot be located; "
-            "only the direct child can be killed."
-        )
-    path = os.path.join(root, "System32", "taskkill.exe")
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"taskkill.exe not found at {path}")
-    return path
-
-
 def terminate_process_tree(
     process: "subprocess.Popen", read_output: bool = True
 ) -> Tuple[str, str]:
@@ -719,7 +707,7 @@ def terminate_process_tree(
         if os.name == "nt":
             # taskkill /T is the only way to reach a cmd.exe's children.
             subprocess.run(  # nosec B603 - absolute System32 path, pid from our Popen
-                [_taskkill_exe(), "/F", "/T", "/PID", str(process.pid)],
+                [taskkill_exe(), "/F", "/T", "/PID", str(process.pid)],
                 capture_output=True,
                 check=False,
                 timeout=_TREE_KILL_SECONDS,
