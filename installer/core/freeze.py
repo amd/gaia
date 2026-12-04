@@ -170,7 +170,9 @@ def _verify_freeze_env() -> None:
 
 def install_command() -> str:
     """How to set up the freeze environment, as build_core.yml runs it."""
-    return f'uv pip install -e ".[{",".join(FREEZE_EXTRAS)}]" pyinstaller'
+    return (
+        f'uv pip install -e ".[{",".join(FREEZE_EXTRAS)}]" "numpy>=2.5.5" pyinstaller'
+    )
 
 
 def filtered_submodules(collect=None) -> list[str]:
