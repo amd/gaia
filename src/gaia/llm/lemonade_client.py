@@ -1746,9 +1746,11 @@ def context_for_capacity(requirement: "ModelRequirement", capacity) -> int:
     models, from ``min_ctx_size`` up to its native maximum, in the memory it
     loads into. Any other model loads at ``min_ctx_size``. The default-model fit
     check and the load both call this, so they charge the same KV cache.
+    The user's ``max_context_tokens`` lowers that maximum, never the floor.
     """
     if not requirement.scales_with_memory:
         return requirement.min_ctx_size
+    from gaia.llm.context_choice import capped
     from gaia.llm.model_fit import largest_context, npu_capacity, with_app_headroom
 
     if runs_on_npu(requirement.model_id):
@@ -1762,7 +1764,7 @@ def context_for_capacity(requirement: "ModelRequirement", capacity) -> int:
         size_gb=requirement.size_gb,
         kv_bytes_per_token=requirement.kv_bytes_per_token,
         min_ctx=requirement.min_ctx_size,
-        max_ctx=requirement.max_ctx_size,
+        max_ctx=capped(requirement.max_ctx_size, requirement.min_ctx_size),
         capacity=capacity,
         reserve_gb=co_resident_reserve_gb(capacity),
     )
@@ -1843,6 +1845,10 @@ def _noted_stream(stream: Generator, noted: Dict[str, Any]) -> Generator:
     call_ledger.end(noted)
 
 
+#: (model, cap) pairs already warned about a cap below the model's floor.
+_CAP_BELOW_FLOOR_WARNED: set = set()
+
+
 def resolve_ctx_size(
     model: Optional[str] = None,
     device: Optional[str] = None,
@@ -1872,15 +1878,23 @@ def resolve_ctx_size(
             # The user's pick is not shrunk to free memory; the load refuses instead.
             ctx, how = chosen, "chosen in Settings"
         elif requirement is not None:
+            from gaia.llm.context_choice import cap_below_floor, context_cap
+
             sized = _model_ctx_size(requirement, base_url)
             ctx = fit_ctx_to_free_memory(model, sized, base_url)
             how = "sized to this PC's memory, then to memory free now"
+            cap = context_cap()
             inputs = {
                 "for_capacity": sized,
                 "after_free_memory": ctx,
                 "min_ctx_size": requirement.min_ctx_size,
                 "scales_with_memory": requirement.scales_with_memory,
+                "max_context_tokens": cap,
             }
+            below = cap_below_floor(cap, requirement.min_ctx_size, model)
+            if below and (model, cap) not in _CAP_BELOW_FLOOR_WARNED:
+                _CAP_BELOW_FLOOR_WARNED.add((model, cap))
+                get_logger(__name__).warning("%s", below)
         else:
             on_npu = runs_on_npu(model)
             ctx = NPU_CTX_SIZE if on_npu else GPU_CTX_SIZE
@@ -2258,12 +2272,9 @@ MODELS = {
         display_name="Kokoro TTS",
     ),
     # --- Primary model: Gemma 4 E4B (default for all roles) ---
-    # ctx_size = 65536 (64K): doubles the prior 32K default. Doc-Q&A flows
-    # (RAG retrieval results + history + tool result + system prompt)
-    # routinely cross 32K — `summarize_document` was hitting context
-    # overflow on 1–2 MB PDFs (#1030 follow-up). Gemma 4 E4B supports up
-    # to 128K natively; 64K is where the eval baseline was captured, so it
-    # never grows past it. With too little free memory the window shrinks
+    # Floor 64K: doc-Q&A (RAG results + history + tool result + system prompt)
+    # routinely crosses 32K (#1030). It grows toward its native 128K as memory
+    # allows; with too little free memory the window shrinks
     # (``fit_ctx_to_free_memory``); ``GAIA_CTX_SIZE`` pins it.
     "gemma-4-e4b": ModelRequirement(
         model_type=ModelType.LLM,
@@ -2275,7 +2286,9 @@ MODELS = {
         size_gb=5.97,
         # 24 of 42 layers keep their own KV (the last 18 reuse it); 4 of those
         # are full attention: 2 KV heads x 512 dims x K+V x f16 = 16 KiB/token,
-        # 1.1 GB at 64K. The sliding-window layers hold 512 tokens each.
+        # 1.1 GB at 64K, 2.1 GB at 128K. The sliding-window layers hold 512
+        # tokens each.
+        max_ctx_size=131072,
         kv_bytes_per_token=16384,
         feature_tier="compact",
     ),
@@ -2294,8 +2307,8 @@ MODELS = {
         # Weights 2.91 + vision projector 0.67 GB: the size Lemonade lists.
         size_gb=3.58,
         # 8 of 32 layers: 4 KV heads x 256 dims x K+V x f16 = 32 KiB/token,
-        # 2.1 GB at 64K. No max_ctx_size: it stays at the 64K its evals ran at
-        # rather than growing into the memory a small PC needs elsewhere.
+        # 2.1 GB at 64K, 8.6 GB at its native 256K.
+        max_ctx_size=262144,
         kv_bytes_per_token=32768,
         feature_tier="compact",
     ),
@@ -2311,7 +2324,8 @@ MODELS = {
         # Weights 1.34 + vision projector 0.67 GB: the size Lemonade lists.
         size_gb=2.01,
         # 6 of 24 layers: 2 KV heads x 256 dims x K+V x f16 = 12 KiB/token,
-        # 0.8 GB at 64K. Stays at 64K, like the 4B.
+        # 0.8 GB at 64K, 3.2 GB at its native 256K.
+        max_ctx_size=262144,
         kv_bytes_per_token=12288,
         feature_tier="compact",
     ),
@@ -2326,6 +2340,7 @@ MODELS = {
         checkpoint="unsloth/Qwen3.5-4B-GGUF:Qwen3.5-4B-UD-Q4_K_XL.gguf",
         recipe="llamacpp",
         size_gb=2.91,
+        max_ctx_size=262144,
         kv_bytes_per_token=32768,
         feature_tier="compact",
     ),
@@ -2341,6 +2356,7 @@ MODELS = {
         checkpoint="unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-UD-Q4_K_XL.gguf",
         recipe="llamacpp",
         size_gb=1.34,
+        max_ctx_size=262144,
         kv_bytes_per_token=12288,
         feature_tier="compact",
     ),
@@ -2367,7 +2383,8 @@ MODELS = {
         size_gb=82.86,
         # 12 of 48 layers are Sparse Attention; the rest are Gated DeltaNet, whose
         # state does not grow: 2 KV heads x 256 dims x K+V x f16 = 24 KiB/token,
-        # 1.6 GB at 64K. No max_ctx_size, so the window stays at the floor.
+        # 1.6 GB at 64K, 6.4 GB at its native 256K.
+        max_ctx_size=262144,
         kv_bytes_per_token=24576,
     ),
     # --- Qwen3.6 35B A3B: the default wherever a GPU holds it ---

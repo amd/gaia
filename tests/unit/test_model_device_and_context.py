@@ -401,8 +401,8 @@ def test_context_options_stop_at_what_fits():
 
 
 def test_a_model_without_a_window_range_offers_only_its_floor():
-    span = context_range(DEFAULT_MODEL_NAME, _cap(128))
-    assert span["options"] == [65536]
+    span = context_range("Qwen3-8B-GGUF", _cap(128))
+    assert span["options"] == [16384]
 
 
 def test_an_unknown_model_cannot_be_sized():

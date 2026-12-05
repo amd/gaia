@@ -3,7 +3,7 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView, UsageReport, HarnessUpdate, HarnessView } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextCap, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView, UsageReport, HarnessUpdate, HarnessView } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
@@ -447,6 +447,16 @@ export async function getContextChoice(model: string): Promise<ContextChoice> {
 /** Remember a context size for a model; null returns it to Automatic. */
 export async function setContextChoice(model: string, ctxSize: number | null): Promise<ContextChoice> {
     return apiFetch('PUT', '/providers/local/context', { model, ctx_size: ctxSize });
+}
+
+/** The context cap; *model* is the model shown, so the reply can say whether the cap reaches it. */
+export async function getContextCap(model: string | null): Promise<ContextCap> {
+    return apiFetch('GET', `/providers/context-cap${model ? `?model=${encodeURIComponent(model)}` : ''}`);
+}
+
+/** Save the context cap; null removes it. */
+export async function setContextCap(maxContextTokens: number | null, model: string | null): Promise<ContextCap> {
+    return apiFetch('PUT', '/providers/context-cap', { max_context_tokens: maxContextTokens, model });
 }
 
 export async function getLocalModelStatus(): Promise<LocalModelStatus> {

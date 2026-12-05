@@ -7018,6 +7018,11 @@ def handle_config_command(args):
         # saves True, and confirming "= yes" would leave the user guessing
         # whether the word was understood.
         print(f"✅ Set {args.key} = {cfg.get(args.key)}")
+        if args.key == "max_context_tokens":
+            from gaia.llm.context_choice import describe_cap
+
+            for line in describe_cap(cfg.max_context_tokens):
+                print(f"   {line}")
         print(f"   Saved to {config_file}")
         return
 

@@ -173,13 +173,18 @@ class TestFit:
         assert FLASH.kv_bytes_per_token == per_token
         assert FLASH_KV == pytest.approx(1.6, abs=0.05)
 
-    def test_flash_keeps_its_64k_window_on_every_machine(self):
-        # It declares no native maximum, so it does not opt in to memory sizing.
-        assert not FLASH.scales_with_memory
+    def test_flash_stays_at_its_floor_where_its_native_window_does_not_fit(self):
+        # It declares its native 256K, but its 82.86 GB of weights leave a
+        # 128 GB Strix Halo no room to grow the window past the 64K floor.
+        assert FLASH.scales_with_memory and FLASH.max_ctx_size == 262144
         for info in (STRIX_HALO_128, DGPU):
             cap = capacity_from_system_info(info)
             assert lc.context_for_capacity(FLASH, cap) == lc.GPU_CTX_SIZE
             assert lc.kv_cache_for(FLASH, cap) == pytest.approx(FLASH_KV)
+
+    def test_flash_grows_to_its_native_window_where_memory_holds_it(self):
+        cap = MachineCapacity(memory_gb=256, memory_source="GPU", disk_free_gb=None)
+        assert lc.context_for_capacity(FLASH, cap) == 262144
 
     def test_disk_is_part_of_fit(self):
         cap = MachineCapacity(memory_gb=112, memory_source="AMD iGPU", disk_free_gb=10)
@@ -331,13 +336,13 @@ class TestTiers:
         assert model_id == lc.DEFAULT_MODEL_NAME and cap is None
         assert lc.DEFAULT_MODEL_NAME not in dict(skipped)
 
-    def test_small_defaults_think_off_and_stay_at_64k(self):
+    def test_small_defaults_think_off_and_grow_to_their_native_window(self):
         for model_id in (lc.SMALL_DEFAULT_MODEL_NAME, lc.TINY_DEFAULT_MODEL_NAME):
             mr = lc.find_model_requirement(model_id)
             assert mr.thinking is False and mr.feature_tier == "compact"
-            assert not mr.scales_with_memory
+            assert mr.scales_with_memory and mr.max_ctx_size == 262144
             cap = capacity_from_system_info(STRIX_HALO_128)
-            assert lc.context_for_capacity(mr, cap) == lc.GPU_CTX_SIZE
+            assert lc.context_for_capacity(mr, cap) == 262144
             assert lc.no_thinking_kwargs(model_id) == {
                 "chat_template_kwargs": {"enable_thinking": False}
             }
@@ -1062,12 +1067,15 @@ class TestQwenWindowFollowsMemory:
         assert (QWEN.min_ctx_size, QWEN.max_ctx_size) == (lc.GPU_CTX_SIZE, 262144)
         assert QWEN.kv_bytes_per_token == 10 * 2 * 256 * 2 * 2
 
-    def test_gemma_does_not_opt_in(self):
+    def test_gemma_grows_to_its_native_window(self):
         gemma = lc.find_model_requirement(lc.DEFAULT_MODEL_NAME)
-        assert not gemma.scales_with_memory
+        assert gemma.scales_with_memory and gemma.max_ctx_size == 131072
         for info in (STRIX_HALO_128, DGPU, CPU_ONLY):
             cap = capacity_from_system_info(info)
-            assert lc.context_for_capacity(gemma, cap) == lc.GPU_CTX_SIZE
+            assert lc.context_for_capacity(gemma, cap) == 131072
+        # A 16 GB Mac keeps the RAM other apps need: Gemma stays at its floor.
+        cap = capacity_from_system_info(MAC_M4)
+        assert lc.context_for_capacity(gemma, cap) == lc.GPU_CTX_SIZE
 
     def test_default_pick_charges_the_window_the_load_requests(self, monkeypatch):
         """A 32 GB card still qualifies at the ~152K window it will load."""

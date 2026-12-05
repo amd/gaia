@@ -169,6 +169,23 @@ def check_read_aloud_voice(value: Any) -> Optional[str]:
     return voice
 
 
+#: ``max_context_tokens`` bounds: 0 is no cap; anything else lies between these.
+MAX_CONTEXT_TOKENS_MIN = 8192
+MAX_CONTEXT_TOKENS_MAX = 16_777_216
+
+
+def check_max_context_tokens(value: int, where: str = "gaia config") -> int:
+    """*value* when it is a context cap GAIA accepts (0 = no cap); raises otherwise."""
+    if value != 0 and not MAX_CONTEXT_TOKENS_MIN <= value <= MAX_CONTEXT_TOKENS_MAX:
+        raise GaiaConfigError(
+            f"{where}: max_context_tokens is a number of tokens from "
+            f"{MAX_CONTEXT_TOKENS_MIN:,} to {MAX_CONTEXT_TOKENS_MAX:,}, or 0 for no "
+            f"cap, but it is {value:,}. Run `gaia config set max_context_tokens 0` "
+            "to use each model's full window."
+        )
+    return value
+
+
 def check_read_aloud_speed(value: int) -> int:
     """*value* when it is a read-aloud speed GAIA accepts; raises otherwise."""
     if not READ_ALOUD_MIN_SPEED <= value <= READ_ALOUD_MAX_SPEED:
@@ -299,6 +316,12 @@ class GaiaConfig:
         context_sizes: Context window, in tokens, the user chose per local
             model in the Agent UI (model id -> tokens). Every load of that
             model uses it; a model not listed gets GAIA's automatic size.
+        max_context_tokens: The largest window GAIA gives any model on its
+            own: the automatic size of a local model and the window a cloud
+            turn's history is fitted to. 0 (the default) is no cap, so each
+            model gets its full window where memory allows. Never takes a
+            local model below its smallest window; a size chosen for one model
+            in ``context_sizes`` and ``GAIA_CTX_SIZE`` win over it.
         undo_retention_days: Keep the copies that let a turn's file changes be
             undone for this many days.
         undo_max_mb: Keep at most this many megabytes of those copies; the
@@ -385,6 +408,7 @@ class GaiaConfig:
     llamacpp_backend: Optional[str] = None
     cloud_reasoning_effort: str = "off"
     context_sizes: Dict[str, int] = field(default_factory=dict)
+    max_context_tokens: int = 0
     undo_retention_days: int = 7
     undo_max_mb: int = 500
     skipped_models: List[str] = field(default_factory=list)
@@ -468,6 +492,8 @@ class GaiaConfig:
             return check_read_aloud_voice(value)
         if key == "read_aloud_speed":
             return check_read_aloud_speed(cls._whole_number(key, value))
+        if key == "max_context_tokens":
+            return check_max_context_tokens(cls._whole_number(key, value))
         if key in HYBRID_MODEL_KEYS:
             return cls._check_hybrid_model(key, value, "gaia config")
         if key == "hybrid_classifier_timeout":
@@ -897,6 +923,8 @@ class GaiaConfig:
             kwargs["hybrid_classifier_timeout"] = cls._check_hybrid_timeout(
                 kwargs["hybrid_classifier_timeout"], where
             )
+        if "max_context_tokens" in kwargs:
+            check_max_context_tokens(kwargs["max_context_tokens"], where)
         if "hybrid_policy" in kwargs:
             kwargs["hybrid_policy"] = cls._check_hybrid_policy(
                 kwargs["hybrid_policy"], where
