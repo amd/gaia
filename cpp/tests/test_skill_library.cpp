@@ -14,6 +14,13 @@
 #include <random>
 #include <string>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using namespace gaia;
 namespace fs = std::filesystem;
 
@@ -300,3 +307,35 @@ TEST(SkillLibraryTest, InstallRefusesInvalidSkills) {
                                                  (t.path() / "dest").string()),
                  SkillError);
 }
+
+#ifdef _WIN32
+// The bundled skills ship beside gaiacpp.exe, so the root follows the running
+// executable's folder (GetModuleFileNameW), not the process's current folder.
+TEST(SkillLibraryTest, BundledRootIsBesideTheExecutableNotTheWorkingFolder) {
+    wchar_t exe[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    ASSERT_GT(n, 0u);
+    ASSERT_LT(n, static_cast<DWORD>(MAX_PATH));
+    const fs::path expected = fs::path(std::wstring(exe, n)).parent_path() / "skills";
+
+    const fs::path before = fs::current_path();
+    const fs::path elsewhere = fs::temp_directory_path() /
+                               ("gaia-skill-exe-cwd-" + std::to_string(GetCurrentProcessId()));
+    fs::create_directories(elsewhere);
+    fs::current_path(elsewhere);
+    const std::vector<SkillRoot> roots = SkillLibrary::defaultRoots();
+    fs::current_path(before);
+    std::error_code ec;
+    fs::remove_all(elsewhere, ec);
+
+    bool seen = false;
+    for (const auto& root : roots) {
+        if (root.label != "agent-bundled") continue;
+        seen = true;
+        EXPECT_EQ(fs::path(root.path), expected) << "the bundled root follows the executable, not the working folder";
+        EXPECT_TRUE(root.listed);
+        EXPECT_FALSE(root.readOnly);
+    }
+    EXPECT_TRUE(seen) << "defaultRoots has no agent-bundled root";
+}
+#endif

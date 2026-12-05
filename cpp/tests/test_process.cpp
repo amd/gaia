@@ -825,6 +825,33 @@ TEST_F(ShellSessionTest, CommandsRunWhenTheTempFolderNameHoldsAnAmpersand) {
 }
 
 #ifdef _WIN32
+// batchQuote doubles every % so cmd.exe leaves it alone. A folder name or value
+// holding a %NAME% pair is the case that matters: undoubled, the session's cd
+// line and an exported value would both be read as expansions of that variable.
+TEST_F(ShellSessionTest, CommandsRunWhenTheFolderOrValueHoldsAPercentPair) {
+    const fs::path odd = dirB_ / "100%TEMP%";
+    fs::create_directories(odd);
+    {
+        // The session's own folder holds the pair: the cd line has to keep it literal,
+        // and the state file beside the command has to come back.
+        ShellSession session(dirB_.string());
+        EXPECT_TRUE(session.setCwd(odd.u8string()));
+        const auto result = session.run("cd && set GAIA_PERCENT_VAR=absorbed", 30000);
+        EXPECT_EQ(result.exitCode, 0) << result.stderr_output;
+        EXPECT_NE(result.stdout_output.find("100%TEMP%"), std::string::npos) << result.stdout_output;
+        EXPECT_EQ(fs::path(session.cwd()).lexically_normal(), odd.lexically_normal()) << session.cwd();
+        EXPECT_EQ(session.environment().count("GAIA_PERCENT_VAR"), 1u) << "the state file was read back";
+    }
+    {
+        // An exported value holds the pair: set literally, not expanded when it is set.
+        ShellSession session(dirB_.string());
+        session.setEnv("GAIA_PERCENT_VALUE", "keep 100%TEMP% here");
+        const auto out = session.run("echo %GAIA_PERCENT_VALUE%", 30000);
+        EXPECT_EQ(out.exitCode, 0) << out.stderr_output;
+        EXPECT_NE(out.stdout_output.find("keep 100%TEMP% here"), std::string::npos) << out.stdout_output;
+    }
+}
+
 TEST_F(ShellSessionTest, AFolderGitBashRenamesIsReportedByItsWindowsPath) {
     for (const std::string& shell : sessionShells()) {
         if (!posixSyntax(shell)) continue;
