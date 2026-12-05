@@ -359,10 +359,14 @@
     max-width: calc(100% - 20px);
     margin-block: 0 4px;
     margin-inline-start: 20px;
-    padding-block: 3px;
-    padding-inline: 8px;
-    border-inline-start: 2px solid var(--border);
+    padding-block: 6px;
+    padding-inline: 10px;
+    border-radius: var(--radius-xs);
+    background: color-mix(in srgb, var(--text-muted) 7%, transparent);
     box-sizing: border-box;
+}
+.flow-live > .flow-tool-live {
+    margin-block: 0;
 }
 .flow-tool-live > pre {
     margin: 0;

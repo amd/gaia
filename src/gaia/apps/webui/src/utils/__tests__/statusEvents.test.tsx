@@ -167,6 +167,7 @@ it('marks a call Full access ran unasked on its own row, not with a second row',
     const steps = useChatStore.getState().agentSteps;
     expect(steps.map((s) => [s.type, s.autoApproved])).toEqual([['tool', 'full_access']]);
     render(<AgentActivity steps={steps} isActive />);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
     expect(screen.getByRole('img', { name: 'Ran without asking: Full access was on' })).toBeVisible();
     expect(screen.queryByText(unasked)).toBeNull();
 });
@@ -181,6 +182,7 @@ it('names the mark in the interface language', () => {
     useChatStore.setState({ locale: 'ar' });
 
     render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive />);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
     const mark = screen.getByRole('img', { name: /نُفّذ دون سؤال: كان قبول التعديلات مفعّلًا/ });
     expect(mark).toHaveAttribute('title', expect.stringContaining('نُفّذ دون سؤال'));
 });

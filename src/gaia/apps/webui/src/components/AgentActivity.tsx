@@ -1032,6 +1032,24 @@ function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, h
                 )}
                 <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
             </button>
+            {/* While the card is shut, a running command's output shows under the turn's line. */}
+            {!between && !open && current?.type === 'tool' && current.active && !waiting && <LiveOutput lines={current.liveOutput} />}
+        </div>
+    );
+}
+
+/** The last lines a running command printed, under its row. */
+function LiveOutput({ lines }: { lines?: string[] }) {
+    const t = useT();
+    if (!lines?.length) return null;
+    return (
+        <div className="flow-tool-live" role="group" aria-label={t('activity.liveOutput')}>
+            {/* Output is left-to-right code, in an Arabic page too. */}
+            <pre dir="ltr">
+                {lines.map((line, i) => (
+                    <div key={i} className="flow-tool-live-line">{line}</div>
+                ))}
+            </pre>
         </div>
     );
 }
@@ -1308,16 +1326,7 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 </div>
             </button>
 
-            {step.active && !waiting && !!step.liveOutput?.length && (
-                <div className="flow-tool-live" role="group" aria-label={t('activity.liveOutput')}>
-                    {/* Output is left-to-right code, in an Arabic page too. */}
-                    <pre dir="ltr">
-                        {step.liveOutput.map((line, i) => (
-                            <div key={i} className="flow-tool-live-line">{line}</div>
-                        ))}
-                    </pre>
-                </div>
-            )}
+            {step.active && !waiting && <LiveOutput lines={step.liveOutput} />}
 
             {step.needsModel === 'vision' && !step.active && <VisionOffer />}
 

@@ -3,7 +3,7 @@
 
 /** While a command runs, its row shows a timer and the last lines it printed. */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentActivity } from '../AgentActivity';
 import { stripIsolates } from '../../i18n/registry';
@@ -43,10 +43,17 @@ describe('a running command', () => {
         expect(selectToolStatus(state)).toBeNull();
         expect(state.liveStatus).toBeNull();
         render(<AgentActivity steps={state.agentSteps} isActive />);
-        expect(document.querySelector('.flow-tool-label')?.textContent).toBe('Running command');
-        expect(document.querySelector('.flow-tool-latency')?.textContent).toMatch(/^\d+s$/);
+        // The turn's one line names the command and its output sits right under it.
+        expect(document.querySelector('.flow-live-title')?.textContent).toBe('Running command');
+        expect(document.querySelector('.flow-live-row .flow-tool-latency')?.textContent).toMatch(/^\d+s$/);
         expect(liveLines()).toEqual(['step 1', 'step 2']);
         expect(screen.getByRole('group', { name: 'Output so far' })).toBeVisible();
+
+        // Opened, the card's running row carries the output instead, never both.
+        fireEvent.click(screen.getByRole('button', { expanded: false }));
+        expect(document.querySelector('.flow-card .flow-tool-label')?.textContent).toBe('Running command');
+        expect(document.querySelectorAll('.flow-tool-live')).toHaveLength(1);
+        expect(document.querySelector('.flow-card .flow-tool-live')).not.toBeNull();
     });
 
     it('shows just the timer while it has printed nothing', () => {
