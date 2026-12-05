@@ -16,6 +16,10 @@
 
 #include "gaia/types.h"
 
+#ifdef _WIN32
+#include "win_env.h"
+#endif
+
 namespace gaia {
 namespace paths {
 
@@ -57,7 +61,7 @@ inline bool isSet(const std::string& name) {
 /// The user's home folder: USERPROFILE on Windows, HOME elsewhere.
 inline std::string homeDir() {
 #ifdef _WIN32
-    return trim(getEnvVar("USERPROFILE"));
+    return trim(detail::userProfile());
 #else
     return trim(getEnvVar("HOME"));
 #endif
@@ -71,7 +75,7 @@ inline std::string expandUser(const std::string& value) {
     const std::string home = homeDir();
     if (home.empty()) return value;
     if (value.size() == 1) return home;
-    return (std::filesystem::path(home) / value.substr(2)).string();
+    return (std::filesystem::u8path(home) / std::filesystem::u8path(value.substr(2))).u8string();
 }
 
 /// Expand $VAR and ${VAR}, plus %VAR% on Windows, in one pass. A variable that
@@ -146,14 +150,14 @@ inline std::string gaiaHome() {
     const std::string chosen = normalize(getEnvVar("GAIA_HOME"));
     if (!chosen.empty()) return chosen;
     const std::string home = homeDir();
-    return home.empty() ? "" : (std::filesystem::path(home) / ".gaia").string();
+    return home.empty() ? "" : (std::filesystem::u8path(home) / ".gaia").u8string();
 }
 
 /// The user skill root: $GAIA_HOME/skills, else ~/.gaia/skills. Empty when no
 /// home can be found.
 inline std::string userSkills() {
     const std::string home = gaiaHome();
-    return home.empty() ? "" : (std::filesystem::path(home) / "skills").string();
+    return home.empty() ? "" : (std::filesystem::u8path(home) / "skills").u8string();
 }
 
 }  // namespace paths

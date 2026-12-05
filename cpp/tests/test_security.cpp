@@ -1087,6 +1087,22 @@ TEST(GaiaHomeTest, ExpandsTildeForApprovalsAndSessions) {
     fs::remove_all(fakeHome, ec);
 }
 
+#ifdef _WIN32
+TEST(GaiaHomeTest, HomeDirReadsANonAnsiUserProfile) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard profile("USERPROFILE");
+    gaia.clear();
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-perfil-\xC3\xA9");
+    std::error_code ec;
+    fs::remove_all(profilePath, ec);
+    fs::create_directories(profilePath, ec);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    EXPECT_NE(gaiaHome().find("\xC3\xA9"), std::string::npos) << gaiaHome();
+    EXPECT_EQ(fs::u8path(gaiaHome()), profilePath / ".gaia");
+    fs::remove_all(profilePath, ec);
+}
+#endif
+
 TEST(GaiaHomeTest, ApprovalsSessionsAndMemoryAllFollowGaiaHome) {
     const std::filesystem::path home =
         std::filesystem::temp_directory_path() /
