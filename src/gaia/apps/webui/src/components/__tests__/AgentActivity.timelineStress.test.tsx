@@ -37,7 +37,7 @@ describe('a long turn', () => {
         rerender(<AgentActivity steps={[...steps, call(601, { active: true, success: undefined })]} isActive={true} running={true} />);
         const elapsed = performance.now() - t0;
 
-        expect(container.querySelectorAll('.flow-steps').length).toBeGreaterThan(0);
+        expect(container.querySelector('.flow-live-row')).not.toBeNull();
         expect(elapsed).toBeLessThan(5000);
     });
 
@@ -45,9 +45,9 @@ describe('a long turn', () => {
         const steps = [...Array.from({ length: 400 }, (_, i) => call(i + 1)), note(401, 'Done reading.')];
         const { container } = render(<AgentActivity steps={steps} isActive={false} running={false} answer="All files read." />);
 
-        const group = container.querySelector('.flow-steps');
-        expect(group?.classList.contains('folded')).toBe(true);
-        expect(container.querySelectorAll('.flow-steps-rows').length).toBe(0);
+        expect(container.querySelector('.agent-activity')).toHaveClass('folded');
+        expect(container.querySelector('.agent-timeline')).toBeNull();
+        expect(screen.getByRole('button', { name: /^Read 400 files$/ })).toHaveAttribute('aria-expanded', 'false');
     });
 });
 
@@ -58,6 +58,7 @@ describe('streamed text cannot inject markup', () => {
         const { container } = render(
             <AgentActivity steps={[note(1, `Checking ${payload}`), call(2)]} isActive={false} running={false} />,
         );
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
         expect(container.textContent).toContain('Checking');
         expect(container.querySelector('img, script, iframe')).toBeNull();
         expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
@@ -78,6 +79,8 @@ describe('streamed text cannot inject markup', () => {
         const { container } = render(
             <AgentActivity steps={[note(1, '[open](javascript:alert(1))'), call(2)]} isActive={false} running={false} />,
         );
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
+        expect(container.querySelector('.flow-note')).toHaveTextContent('open');
         for (const a of container.querySelectorAll('a')) {
             expect(a.getAttribute('href') ?? '').not.toMatch(/^javascript:/i);
         }

@@ -1748,6 +1748,19 @@ class TestFormatToolArgs:
         assert "x" * 150 in result
         assert "x" * 151 not in result
 
+    def test_shell_command_kept_whole_up_to_its_own_cap(self):
+        command = "ls -la; " + "x" * 300
+        assert _format_tool_args("run_shell_command", {"command": command}) == (
+            f"command: {command}"
+        )
+        huge = _format_tool_args("run_shell_command", {"command": "y" * 5000})
+        assert huge == f"command: {'y' * 4000}..."
+        # Other arguments of the same call are still cut at 150.
+        cwd = _format_tool_args(
+            "run_shell_command", {"command": "ls", "working_directory": "z" * 200}
+        )
+        assert cwd.endswith("z" * 150 + "...")
+
     def test_two_or_fewer_parts_comma_joined(self):
         result = _format_tool_args("tool", {"a": "1", "b": "2"})
         assert result == "a: 1, b: 2"

@@ -738,10 +738,10 @@ describe('code surfaces stay on the code roles', () => {
      * Selector prefixes that only ever paint inside a pane whose canvas is
      * `--bg-code` — dark in both themes. Chrome *around* such a pane (the
      * terminal's header, toolbar and tabs; the file browser's preview header)
-     * sits on the page and is deliberately absent.
+     * sits on the page and is deliberately absent, and so is a step's command
+     * output, which sits on the page in the steps card.
      */
     const CODE_SURFACES = [
-        '.cmd-',
         '.code-block',
         '.code-header',
         '.code-lang',
@@ -946,6 +946,9 @@ describe('status hues stay on status', () => {
         '.mem-cat-badge.reminder': 'a reminder is the attention category',
         '.mem-priority-high': 'highest priority, ranked against the other tints',
         '.mem-success-rate.low': 'a failing success rate',
+        '.cmd-exit-code': 'a command that exited with an error',
+        '.cmd-stderr': 'what a command wrote to its error stream',
+        '.flow-io-reason': 'why a step failed',
     };
 
     // A `[data-theme]` override is the same control in the other theme, so it

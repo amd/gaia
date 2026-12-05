@@ -3,7 +3,7 @@
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { AgentActivity } from '../AgentActivity';
+import { AgentActivity, consolidateSteps, stepsSummary } from '../AgentActivity';
 import type { AgentStep } from '../../types';
 
 vi.mock('../../services/api');
@@ -16,7 +16,8 @@ it('shows a failed turn\'s error without a click', () => {
     ];
     render(<AgentActivity steps={[...steps, { ...steps[0], id: 2, type: 'thinking', detail: 'Retrying.' }]} isActive={false} />);
 
-    expect(screen.getByRole('button', { name: /Hit an error/ })).toHaveAttribute('aria-expanded', 'true');
+    // A failed turn stays open: no summary line stands between the user and the error.
+    expect(document.querySelector('.flow-steps-summary')).toBeNull();
     expect(screen.getByText(failure)).toBeVisible();
 });
 
@@ -36,17 +37,19 @@ it('keeps steps whose only failure is a tool result folded', () => {
     ];
     render(<AgentActivity steps={steps} isActive={false} />);
 
-    expect(screen.getByRole('button', { name: /Read file ×2/ })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: /Read 2 files/ })).toHaveAttribute('aria-expanded', 'false');
 });
 
-it('says a folded run with a policy block was blocked by policy', () => {
+it('keeps a turn with a policy block open, and names the block in a summary', () => {
     const steps: AgentStep[] = [
         { id: 1, type: 'policy_alert', label: 'Policy blocked run_shell_command', tool: 'run_shell_command', decision: 'BLOCK', reason: 'Not allowed here.', ruleIds: [], active: false, success: false, timestamp: 1 },
         { id: 2, type: 'thinking', label: 'Thinking', detail: 'Try another way.', active: false, timestamp: 2 },
     ];
     render(<AgentActivity steps={steps} isActive={false} />);
 
-    expect(screen.getByRole('button', { name: /^Blocked by policy$/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(document.querySelector('.flow-steps-summary')).toBeNull();
+    expect(screen.getByText('Not allowed here.')).toBeVisible();
+    expect(stepsSummary(consolidateSteps(steps, false))).toBe('Blocked by policy');
 });
 
 it('does not head a run whose only memory call failed "Saved to memory"', () => {
@@ -61,7 +64,7 @@ it('does not head a run whose only memory call failed "Saved to memory"', () => 
     expect(screen.queryByRole('button', { name: /Saved to memory/ })).toBeNull();
 });
 
-it('says a blocked page fetch in plain words and keeps the site name on the row', () => {
+it('says a blocked page fetch in plain words inside the step and keeps the site name on the row', () => {
     const steps: AgentStep[] = [
         {
             id: 1, type: 'tool', label: 'Using fetch_page', tool: 'fetch_page', active: false, success: false, timestamp: 1,
@@ -72,9 +75,9 @@ it('says a blocked page fetch in plain words and keeps the site name on the row'
     const { container } = render(<AgentActivity steps={steps} isActive={false} />);
     fireEvent.click(screen.getAllByRole('button')[0]);
 
-    expect(screen.getByText('Site blocked it (403)')).toBeVisible();
+    expect(screen.getByText('Site blocked it (403)')).toHaveClass('flow-io-reason');
     expect(screen.getByText('Fetching page: accuweather.com/…/paris/623')).toBeVisible();
-    expect(container.querySelector('.flow-tool-failure')).toHaveTextContent('Site blocked it (403)');
+    expect(container.querySelector('.flow-tool-failure')).toHaveTextContent(/^failed$/);
 });
 
 it('shows the friendly fetch-failed label on gaiacpp web_fetch failures and keeps the detail inside', () => {
@@ -89,7 +92,8 @@ it('shows the friendly fetch-failed label on gaiacpp web_fetch failures and keep
     const { container } = render(<AgentActivity steps={steps} isActive={false} />);
     fireEvent.click(screen.getAllByRole('button')[0]);
 
-    expect(container.querySelector('.flow-tool-failure')).toHaveTextContent("Couldn't be loaded");
+    expect(container.querySelector('.flow-tool-failure')).toHaveTextContent(/^failed$/);
+    expect(container.querySelector('.flow-io-reason')).toHaveTextContent("Couldn't be loaded");
     expect(screen.getByText(detail)).toBeVisible();
 });
 
@@ -104,5 +108,5 @@ it('recognizes HTTP 403 from gaiacpp web_fetch as site blocked', () => {
     const { container } = render(<AgentActivity steps={steps} isActive={false} />);
     fireEvent.click(screen.getAllByRole('button')[0]);
 
-    expect(container.querySelector('.flow-tool-failure')).toHaveTextContent('Site blocked it (403)');
+    expect(container.querySelector('.flow-io-reason')).toHaveTextContent('Site blocked it (403)');
 });

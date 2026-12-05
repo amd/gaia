@@ -1,6 +1,6 @@
 /* Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved. */
 /* SPDX-License-Identifier: MIT */
-/* Agent Activity - terminal-style flow layout with thinking + inline tool cards */
+/* Agent Activity: one quiet line per turn that opens to a card of its steps */
 
 .agent-activity {
     width: 100%;
@@ -12,13 +12,6 @@
 
 .agent-icon-error { color: var(--danger); }
 
-/* ── Timeline: notes in full, steps between them ───────────────── */
-.agent-timeline {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-
 /* A note the agent wrote mid-turn reads like the answer it leads to. */
 /* Motion marks what is arriving now; opening a saved turn or a folded run never replays it. */
 .agent-activity.active .flow-note {
@@ -27,56 +20,118 @@
 .flow-note > :first-child { margin-top: 0; }
 .flow-note > :last-child { margin-bottom: 0; }
 
-.flow-steps {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-}
-
-.flow-steps-summary {
+/* ── The turn's one quiet line: what it is doing, or what it did ── */
+.flow-steps-summary,
+.flow-live-row {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     max-width: 100%;
     padding-block: 3px;
-    padding-inline: 4px 8px;
+    padding-inline: 4px 6px;
     margin-inline-start: -4px;
     border-radius: var(--radius-xs);
     font-size: 13px;
     font-family: var(--font-sans);
-    color: var(--text-secondary);
+    color: var(--text-muted);
     text-align: start;
     cursor: pointer;
-    transition: background var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease);
+    transition: color var(--duration-fast) var(--ease);
 }
 .flow-steps-summary:hover,
-.flow-steps-summary:focus-visible {
-    background: var(--bg-tertiary);
+.flow-steps-summary:focus-visible,
+.flow-live-row:hover,
+.flow-live-row:focus-visible {
     color: var(--text-primary);
 }
+/* The line says what the turn did, so it wraps rather than hide the end. */
 .flow-steps-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.flow-steps-time {
+    flex-shrink: 0;
+    opacity: 0.75;
+}
+/* The icon slot holds GAIA's mood or the icon it left; with neither, it takes no room. */
+.flow-steps-summary .step-glyph:empty {
+    display: none;
+}
+.flow-steps-summary .flow-tool-chevron,
+.flow-live-row .flow-tool-chevron {
+    flex-shrink: 0;
+    color: inherit;
+}
+
+.flow-live {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.flow-live-row {
+    color: var(--text-secondary);
+}
+.flow-live-row .flow-tool-latency {
+    margin-inline-end: 0;
+}
+/* Between steps the line carries the model's status, sized like a step's title. */
+.flow-live-row .thinking-indicator {
+    font-size: inherit;
+    column-gap: 6px;
+}
+/* The step running now, cut at the end; a long command keeps its verb whole. */
+.flow-live-title {
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: clip;
     animation: fade-cut-inline both;
     animation-timeline: scroll(self inline);
-    min-width: 0;
 }
-.flow-steps-done { color: var(--accent-cyan); flex-shrink: 0; }
+.flow-live-title:has(.flow-tool-arg) {
+    display: flex;
+    gap: 0.3em;
+    animation: none;
+}
 
-.flow-steps-rows {
+/* ── The card a line opens to: one row per step, hairlines between ── */
+.flow-card {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    animation: fadeIn var(--duration-fast) var(--ease);
 }
-/* A run opened from its summary hangs off it, so it reads as that run's detail. */
-.flow-steps.open:not(.live) .flow-steps-rows {
-    margin-block: 2px;
-    margin-inline: 6px 0;
-    padding-inline-start: 10px;
-    border-inline-start: 1px solid var(--border);
+.flow-card > * + * {
+    border-top: 1px solid var(--border-light);
+}
+.flow-card > .flow-note,
+.flow-card > .flow-warning,
+.flow-card > .flow-done {
+    padding: 8px 12px;
+}
+.flow-card > .flow-error,
+.flow-card > .flow-policy-alert,
+.flow-card > .flow-plan {
+    margin: 8px 12px;
+}
+.flow-card .flow-tool-header,
+.flow-card .flow-reasoning-toggle {
+    width: 100%;
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: 0;
+}
+.flow-card .flow-reasoning-toggle:hover,
+.flow-card .flow-tool-header:hover {
+    background: var(--bg-hover);
+}
+.flow-card .flow-reasoning > .flow-thought-hacker {
+    margin: 0 12px 12px;
+}
+.flow-card .flow-tool-offer {
+    margin-inline: 32px 12px;
 }
 
 .flow-warning {
@@ -187,7 +242,7 @@
     width: 100%;
     border-radius: var(--radius-xs);
 }
-.flow-steps.live .flow-tool {
+.agent-activity.active .flow-card > .flow-tool {
     animation: toolSlideIn var(--duration) var(--ease) both;
 }
 
@@ -250,13 +305,7 @@
 
 .flow-tool-icon {
     flex-shrink: 0;
-    color: var(--accent-cyan);
-}
-.flow-tool-icon.is-muted {
     color: var(--text-muted);
-}
-.flow-tool-icon.is-error {
-    color: var(--danger);
 }
 
 .flow-tool-label {
@@ -291,28 +340,16 @@
     color: var(--text-primary);
 }
 
-/* ×N: identical calls merged into one row */
-.flow-tool-count {
+/* Identical calls merged into one row say how many times, in words. */
+.flow-tool-count,
+.flow-tool-failure {
     flex-shrink: 0;
     font-size: 12px;
-    font-weight: 500;
-    padding: 0 6px;
-    border-radius: 999px;
-    background: var(--bg-hover);
-    color: var(--text-secondary);
-}
-
-.flow-tool-failure {
-    font-size: 12px;
-    color: var(--danger);
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: clip;
-    animation: fade-cut-inline both;
-    animation-timeline: scroll(self inline);
-    /* Takes only what the label leaves, so the page's site name is never the part that gets cut. */
-    flex: 1 1 0;
-    min-width: 12ch;
+    color: var(--text-muted);
+}
+.flow-tool-failure {
+    color: color-mix(in srgb, var(--danger) 70%, var(--text-muted));
 }
 
 /* A running command's last lines, under its row until it ends. Only as wide as
@@ -451,19 +488,69 @@
     transform: rotate(-90deg);
 }
 
-/* Tool detail (expanded) */
+/* One step opened: what went in and what came out, each in its own block. */
 .flow-tool-detail {
-    margin-block: 2px 6px;
-    margin-inline: 20px 0;
-    padding: 4px 10px 8px;
+    padding-block: 0 12px;
+    padding-inline: 32px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    animation: fadeIn var(--duration-fast) var(--ease);
+}
+.flow-io {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-recessed);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.6;
+    text-align: start;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 300px;
+    overflow-y: auto;
+}
+.flow-io-in {
+    color: var(--text-primary);
+}
+.flow-io-out {
+    color: var(--text-secondary);
+}
+.flow-io-out.is-error {
+    color: color-mix(in srgb, var(--danger) 75%, var(--text-secondary));
+}
+.flow-io-label {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+.flow-io-reason {
+    margin: 0;
+    font-size: 13px;
+    color: color-mix(in srgb, var(--danger) 70%, var(--text-secondary));
+}
+.flow-details-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+    font-size: 12px;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+.flow-details-toggle:hover,
+.flow-details-toggle:focus-visible {
+    color: var(--text-secondary);
+}
+.flow-details {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    animation: fadeIn var(--duration-fast) var(--ease);
-    overflow: hidden;
-    border-radius: var(--radius-xs);
-    background: var(--bg-secondary);
-    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-muted);
+}
+.flow-details .flow-tool-raw {
+    padding-top: 0;
 }
 
 /* ── Flow: Plan ──────────────────────────────────────────────── */
@@ -563,8 +650,8 @@
     color: var(--danger);
 }
 
-.flow-steps.live .flow-error,
-.flow-steps.live .flow-policy-alert {
+.agent-activity.active .flow-error,
+.agent-activity.active .flow-policy-alert {
     animation: errorSlideIn var(--duration-slow) var(--ease);
 }
 
@@ -666,14 +753,6 @@
     margin-top: 6px;
 }
 
-/* Arguments display */
-.step-detail-args {
-    padding: 8px 10px 10px;
-    border-radius: var(--radius-xs);
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-light);
-}
-
 .detail-args-content {
     font-size: 12px;
     font-family: var(--font-mono);
@@ -716,38 +795,9 @@
     line-height: 1.6;
 }
 
-/* Result display */
-.step-detail-result {
-    padding: 8px 10px 10px;
-    border-radius: var(--radius-xs);
-    font-size: 12px;
-    line-height: 1.6;
-}
-
-.step-detail-result.result-success {
-    background: color-mix(in srgb, var(--accent-green) 3%, transparent);
-    border: 1px solid color-mix(in srgb, var(--accent-green) 10%, transparent);
-}
-
-.step-detail-result.result-error {
-    background: color-mix(in srgb, var(--danger) 4%, transparent);
-    border: 1px solid color-mix(in srgb, var(--danger) 12%, transparent);
-}
-
-[data-theme="dark"] .step-detail-result.result-success {
-    background: color-mix(in srgb, var(--accent-green) 4%, transparent);
-    border-color: color-mix(in srgb, var(--accent-green) 12%, transparent);
-}
-
-[data-theme="dark"] .step-detail-result.result-error {
-    background: color-mix(in srgb, var(--danger) 6%, transparent);
-    border-color: color-mix(in srgb, var(--danger) 15%, transparent);
-}
-
 .detail-result-content {
     font-family: var(--font-mono);
     font-size: 12px;
-    color: var(--text-primary);
     white-space: pre-wrap;
     word-break: break-word;
     line-height: 1.6;
@@ -925,52 +975,14 @@
     border-radius: 0;
 }
 
-/* ── Command Output (Terminal View) ───────────────────────────── */
+/* ── Command output: a quiet block, its copy button in the corner ── */
 .cmd-output {
-    border-radius: var(--radius-xs);
-    overflow: hidden;
-    border: 1px solid var(--border-code);
-    background: var(--bg-code);
-    font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 1.55;
-    margin-top: 6px;
-}
-
-.cmd-output.cmd-error {
-    border-color: color-mix(in srgb, var(--code-danger) 30%, var(--bg-code));
-}
-
-.cmd-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 5px 10px;
-    background: var(--bg-code-raised);
-    border-bottom: 1px solid var(--border-code);
-}
-
-.cmd-header-left {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-}
-
-.cmd-header-icon {
-    color: var(--text-code-dim);
-}
-
-.cmd-header-title {
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--text-code);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
+    position: relative;
+    padding-inline-end: 32px;
 }
 
 .cmd-cwd {
     font-size: 12px;
-    color: var(--text-code-dim);
     max-width: 200px;
     overflow: hidden;
     text-overflow: clip;
@@ -979,124 +991,66 @@
     white-space: nowrap;
 }
 
-.cmd-header-right {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
 .cmd-duration {
     font-size: 12px;
-    color: var(--text-code-dim);
 }
 
 .cmd-exit-code {
     font-size: 12px;
     font-weight: 500;
-    color: var(--code-danger);
-    padding: 0 4px;
-    border-radius: 2px;
-    background: color-mix(in srgb, var(--code-danger) 12%, var(--bg-code));
+    color: var(--danger);
 }
 
 /* An exit the tool named as an answer (grep's 1: no match), not a failure. */
 .cmd-exit-code.cmd-exit-expected {
-    color: var(--text-code-dim);
-    background: none;
+    color: var(--text-muted);
 }
 
 .cmd-copy {
+    position: absolute;
+    top: 8px;
+    inset-inline-end: 8px;
     display: flex;
     align-items: center;
-    padding: 2px 4px;
-    border-radius: 2px;
-    color: var(--text-code-dim);
-    transition: all var(--duration-fast) var(--ease);
+    padding: 3px;
+    border-radius: var(--radius-xs);
+    color: var(--text-muted);
+    transition: color var(--duration-fast) var(--ease);
     cursor: pointer;
 }
 .cmd-copy:hover {
-    background: var(--bg-code-raised);
-    color: var(--text-code);
+    color: var(--text-primary);
 }
 .cmd-copy.copied {
-    color: var(--code-success);
+    color: var(--accent-green);
 }
 .cmd-copy.failed {
-    color: var(--code-danger);
+    color: var(--danger);
 }
 
-.cmd-line {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    padding: 8px 10px 4px;
-    color: var(--text-code);
-}
-
-.cmd-prompt {
-    color: var(--code-accent);
-    font-weight: 500;
-    flex-shrink: 0;
-    user-select: none;
-}
-
-.cmd-text {
-    color: var(--text-code);
-    word-break: break-all;
-}
-
-.cmd-stdout {
-    padding-block: 4px 8px;
-    padding-inline: 22px 10px;
-    margin: 0;
-    color: var(--text-code);
-    white-space: pre-wrap;
-    word-break: break-word;
-    max-height: 300px;
-    overflow-y: auto;
-}
-
-.cmd-stdout::-webkit-scrollbar {
-    width: 4px;
-}
-.cmd-stdout::-webkit-scrollbar-track {
-    background: transparent;
-}
-.cmd-stdout::-webkit-scrollbar-thumb {
-    background: var(--border-code);
-    border-radius: 0;
-}
-.cmd-stdout::-webkit-scrollbar-thumb:hover {
-    background: var(--text-code-dim);
-}
-
+.cmd-stdout,
 .cmd-stderr {
-    padding-block: 4px 8px;
-    padding-inline: 22px 10px;
     margin: 0;
-    color: var(--code-danger);
+    font: inherit;
     white-space: pre-wrap;
     word-break: break-word;
-    max-height: 200px;
-    overflow-y: auto;
-    background: color-mix(in srgb, var(--code-danger) 6%, var(--bg-code));
-    border-top: 1px solid color-mix(in srgb, var(--code-danger) 14%, var(--bg-code));
+}
+.cmd-stderr {
+    color: color-mix(in srgb, var(--danger) 75%, var(--text-secondary));
+}
+.cmd-stdout + .cmd-stderr {
+    margin-top: 8px;
 }
 
-.cmd-truncated {
-    padding: 4px 10px;
-    font-size: 12px;
-    color: var(--code-warning);
-    text-align: center;
-    background: color-mix(in srgb, var(--code-warning) 7%, var(--bg-code));
-    border-top: 1px solid color-mix(in srgb, var(--code-warning) 14%, var(--bg-code));
-}
-
+.cmd-truncated,
 .cmd-empty {
-    padding-block: 6px 8px;
-    padding-inline: 22px 10px;
-    color: var(--text-code-dim);
-    font-style: italic;
+    margin-top: 6px;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    color: var(--text-muted);
+}
+.cmd-empty {
+    margin-top: 0;
 }
 
 /* ── Accessibility: reduced motion ────────────────────────────── */
@@ -1107,11 +1061,12 @@
 
     .agent-activity.active .flow-note,
     .flow-thought-hacker,
-    .flow-steps.live .flow-tool,
+    .flow-card,
+    .agent-activity.active .flow-card > .flow-tool,
     .flow-tool-detail,
     .flow-plan,
-    .flow-steps.live .flow-error,
-    .flow-steps.live .flow-policy-alert {
+    .agent-activity.active .flow-error,
+    .agent-activity.active .flow-policy-alert {
         animation: none;
     }
 
@@ -1119,7 +1074,9 @@
         transition: none;
     }
 
-    .flow-tool-chevron {
+    .flow-tool-chevron,
+    .flow-steps-summary,
+    .flow-live-row {
         transition: none;
     }
 }

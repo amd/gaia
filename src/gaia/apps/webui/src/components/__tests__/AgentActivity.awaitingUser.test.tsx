@@ -14,8 +14,9 @@ const runningShell: AgentStep = {
     active: true, timestamp: Date.now() - 30_000,
 };
 
-const row = () => document.querySelector('.flow-tool-label')?.textContent;
-const rowTimer = () => document.querySelector('.flow-tool-latency')?.textContent;
+// While the turn runs its steps sit behind one line, which names the step running now.
+const row = () => document.querySelector('.flow-live-title')?.textContent;
+const rowTimer = () => document.querySelector('.flow-live-row .flow-tool-latency')?.textContent;
 
 describe('AgentActivity tool row', () => {
     it('times a running tool on its own row', () => {
@@ -28,9 +29,9 @@ describe('AgentActivity tool row', () => {
         render(<AgentActivity steps={[runningShell]} isActive awaitingUser />);
         expect(row()).toBe('Waiting for you');
         expect(rowTimer()).toBeUndefined();
-        expect(document.querySelector('.flow-tool .flow-tool-spinner')).toBeNull();
+        expect(document.querySelector('.flow-live-row .flow-tool-spinner')).toBeNull();
         // Which call is held stays one hover away, narration or not.
-        expect(document.querySelector('.flow-tool-header')?.getAttribute('title')).toBe('Running command');
+        expect(document.querySelector('.flow-live-row')?.getAttribute('title')).toBe('Running command');
     });
 });
 

@@ -3,7 +3,7 @@
 
 /** A warning status the agent raises is a row of its own while the turn runs. */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AgentActivity } from '../../components/AgentActivity';
 import { stripIsolates } from '../../i18n/registry';
@@ -74,8 +74,9 @@ it('keeps the finished download as a step of the turn, above the call still runn
     ]);
     expect(useChatStore.getState().liveStatus).toBeNull();
 
-    const { container } = render(<AgentActivity steps={steps} isActive toolStatus="Transcribing 14s of audio" />);
-    const rows = [...container.querySelectorAll('.flow-done, .flow-tool')].map((el) => el.className);
+    const { container } = render(<AgentActivity steps={steps} isActive running toolStatus="Transcribing 14s of audio" />);
+    fireEvent.click(container.querySelector('.flow-live-row')!);
+    const rows = [...container.querySelectorAll('.flow-card .flow-done, .flow-card .flow-tool')].map((el) => el.className);
     expect(rows).toHaveLength(2);
     expect(rows[0]).toContain('flow-done');
     expect(rows[1]).toContain('flow-tool');
