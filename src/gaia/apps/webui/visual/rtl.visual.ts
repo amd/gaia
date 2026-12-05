@@ -7256,7 +7256,9 @@ async function withWhatsNew(page: Page): Promise<void> {
     await page.route('**/api/whats-new', (route) => route.fulfill({ json: {
         due: true,
         version: '0.28.0',
-        highlights: {
+        earlier: 0,
+        releases_url: 'https://amd-gaia.ai/docs/releases',
+        releases: [{
             version: '0.28.0',
             url: 'https://amd-gaia.ai/docs/releases/v0.28.0',
             new: [
@@ -7272,7 +7274,7 @@ async function withWhatsNew(page: Page): Promise<void> {
                 'A leftover %VAR% in a Windows PATH no longer gates every read-only command',
             ],
             more: 28,
-        },
+        }],
     } }));
     await page.route('**/api/whats-new/shown', (route) => route.fulfill({ json: { shown: true } }));
 }

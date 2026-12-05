@@ -837,6 +837,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 		} else if len(resumed) > 0 {
 			chatModel = chatModel.WithMessages(resumed)
 		}
+		chatModel = noteWhatsNew(chatModel)
 	}
 	chatModel = m.withStartupModel(agent, chatModel, m.gateChatModel)
 	m.gateChatModel = ""
