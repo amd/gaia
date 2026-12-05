@@ -41,7 +41,9 @@ def test_the_python_engine_names_the_call_it_ran_unasked():
     handler.auto_approve_gated_tools = True
     assert handler.confirm_tool_execution("run_shell_command", {"command": "ls"})
     [note] = [e for e in _drain(handler) if e.get("type") == "status"]
-    assert note["message"] == _FULL
+    assert note["message"] == (
+        "Full access is on, so GAIA didn't ask first. Listing files"
+    )
     assert note["auto_approved"] == {
         "action": "run_shell_command",
         "mode": "full_access",
