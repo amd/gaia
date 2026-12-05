@@ -10,6 +10,10 @@
 #include <string>
 #include <utility>
 
+#ifdef _WIN32
+#include <filesystem>
+#endif
+
 namespace testsupport {
 
 /// Set an environment variable, or remove it when `value` is nullptr.
@@ -30,6 +34,22 @@ inline void setEnv(const std::string& name, const std::string& value) {
 }
 
 inline void unsetEnv(const std::string& name) { setEnv(name.c_str(), nullptr); }
+
+#ifdef _WIN32
+/// Set a variable from UTF-8 through the wide environment, so a value the
+/// active ANSI code page cannot hold survives.
+inline void setEnvWide(const wchar_t* name, const std::string& utf8) {
+    const std::wstring wide = std::filesystem::u8path(utf8).wstring();
+#ifdef _MSC_VER
+    _wputenv_s(name, wide.c_str());
+#else
+    std::wstring assignment(name);
+    assignment += L"=";
+    assignment += wide;
+    _wputenv(assignment.c_str());
+#endif
+}
+#endif
 
 /// The user's home folder, for tests that expand a leading ~.
 inline std::string homeDir() {

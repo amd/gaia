@@ -19,6 +19,7 @@
 #include <bcrypt.h>
 #include <wincred.h>
 
+#include "win_env.h"
 #include "win_utf8.h"
 #else
 #include "gaia/process.h"
@@ -117,7 +118,7 @@ std::filesystem::path vaultPath() {
     const size_t b = override.find_first_not_of(" \t\r\n");
     override = b == std::string::npos ? "" : override.substr(b, override.find_last_not_of(" \t\r\n") - b + 1);
 #ifdef _WIN32
-    const std::string home = getEnvVar("USERPROFILE");
+    const std::string home = detail::userProfile();
 #else
     const std::string home = getEnvVar("HOME");
 #endif

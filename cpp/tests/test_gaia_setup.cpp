@@ -302,11 +302,12 @@ protected:
         setKeyringBackendForTesting({});
         GaiaSetup::TearDown();
     }
-    void writeVault(std::string hex) {
+    void writeVaultAt(const fs::path& path, const std::string& hex) {
         std::string bytes;
         for (size_t i = 0; i + 1 < hex.size(); i += 2) bytes += static_cast<char>(std::stoi(hex.substr(i, 2), nullptr, 16));
-        std::ofstream(home_ / "vault.enc", std::ios::binary) << bytes;
+        std::ofstream(path, std::ios::binary) << bytes;
     }
+    void writeVault(std::string hex) { writeVaultAt(home_ / "vault.enc", hex); }
     std::map<std::string, std::string> store_;
 };
 
@@ -315,6 +316,22 @@ TEST_F(SavedKey, ReadsTheKeyFromGaiasVault) {
     writeVault(kVaultHex);
     EXPECT_EQ(savedFireworksKey(), "fw-test-key-123");
 }
+
+#ifdef _WIN32
+TEST_F(SavedKey, ReadsTheVaultFromANonAnsiUserProfile) {
+    env_.set("GAIA_VAULT_FILE", std::nullopt);
+    testsupport::EnvGuard profile("USERPROFILE");
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-vault-\xC3\xA9");
+    std::error_code ec;
+    fs::remove_all(profilePath, ec);
+    fs::create_directories(profilePath / ".gaia" / "connectors", ec);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    store_["vault-master-key"] = kVaultMasterKey;
+    writeVaultAt(profilePath / ".gaia" / "connectors" / "vault.enc", kVaultHex);
+    EXPECT_EQ(savedFireworksKey(), "fw-test-key-123");
+    fs::remove_all(profilePath, ec);
+}
+#endif
 
 TEST_F(SavedKey, AKeySavedBeforeTheVaultIsStillRead) {
     store_["secret:fireworks_api_key"] = "fw-legacy\n";
