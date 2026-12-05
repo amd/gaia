@@ -855,6 +855,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             liveLine={isStreaming && (
                                 <ThinkingIndicator active={!!agentStepsActive || !cleanedContent} label={liveStatus} awaitingUser={awaitingUser} glyph={final} />
                             )}
+                            modelWorking={!!isStreaming && (!!agentStepsActive || !cleanedContent)}
                             // Only once the live line is gone: while it shows, it has the eyes.
                             moodHost={finalOnTimeline && (isStreaming ? !agentStepsActive && !!cleanedContent : latest)}
                             finalGlyph={final}

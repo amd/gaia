@@ -255,6 +255,15 @@ describe('the eyes in the live status line', () => {
         expect(container.querySelector('.flow-live-row .step-glyph.is-live')).not.toBeNull();
     });
 
+    it('show the model at work on the turn\'s one line between steps, even once its steps went idle', () => {
+        useChatStore.setState({ messages: [message({ content: 'read the notes' })] });
+        const done = { id: 1, type: 'tool' as const, label: 'read_file', tool: 'read_file', detail: 'Reading file: notes.txt', active: false, success: true, timestamp: Date.now() };
+        const { container } = render(<MessageBubble message={streaming} isStreaming agentSteps={[done]} liveStatus="Reading the tool results" />);
+        expect(container.querySelector('.flow-live-line')).toBeNull();
+        expect(container.querySelector('.flow-live-row')).toHaveTextContent('Reading the tool results');
+        expect(container.querySelectorAll('.step-glyph.is-live')).toHaveLength(1);
+    });
+
     it("keep one pair when GAIA's mood arrives with the answer while steps are still running", () => {
         useChatStore.setState({ messages: [message({ content: 'read the notes' })] });
         const done = { id: 1, type: 'tool' as const, label: 'read_file', tool: 'read_file', detail: 'Reading file: notes.txt', active: false, success: true, timestamp: Date.now() };
