@@ -595,7 +595,7 @@ A server's `"timeout"` in its config (seconds, at most 600) overrides the `timeo
 
 ### McpStdioServer
 
-Serves an agent's tools to an MCP client over a pair of streams (`#include <gaia/mcp_stdio_server.h>`). Calls go through the tool registry, so each tool's policy and the agent's confirm callback apply; with no callback set, a tool that needs approval is refused.
+Serves an agent's tools to an MCP client over a pair of streams (`#include <gaia/mcp_stdio_server.h>`). Calls go through the tool registry, so each tool's policy and the agent's confirm callback apply; with no callback set, a tool that needs approval is refused. Results and error text are masked for credentials, as in chat.
 
 ```cpp
 MyAgent agent(config);
