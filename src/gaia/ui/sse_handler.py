@@ -3085,9 +3085,13 @@ class SSEOutputHandler(OutputHandler):
         self._emit(None)  # Sentinel value
 
 
-def _format_tool_args(  # pylint: disable=unused-argument
-    tool_name: str, args: Dict[str, Any]
-) -> str:
+# The Agent UI reads a shell command whole to tell a look from a change.
+_WHOLE_ARGS = {("run_shell_command", "command")}
+_ARG_CHARS = 150
+_WHOLE_ARG_CHARS = 4000
+
+
+def _format_tool_args(tool_name: str, args: Dict[str, Any]) -> str:
     """Format tool arguments into a human-readable string."""
     if not args:
         return ""
@@ -3097,12 +3101,13 @@ def _format_tool_args(  # pylint: disable=unused-argument
     for key, value in args.items():
         if value is None or value == "" or value is False:
             continue
+        limit = _WHOLE_ARG_CHARS if (tool_name, key) in _WHOLE_ARGS else _ARG_CHARS
         if value is True:
             parts.append(key)
         elif isinstance(value, (list, tuple)):
             parts.append(f"{key}: {', '.join(str(v) for v in value)}")
-        elif isinstance(value, str) and len(value) > 150:
-            parts.append(f"{key}: {value[:150]}...".replace("\n", "\n  "))
+        elif isinstance(value, str) and len(value) > limit:
+            parts.append(f"{key}: {value[:limit]}...".replace("\n", "\n  "))
         else:
             parts.append(f"{key}: {value}".replace("\n", "\n  "))
 

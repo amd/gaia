@@ -44,6 +44,12 @@ sent message; hover it to read what the skill does. See [Skills](/guides/gaia#sk
   each step shows as one line with its own timer, and live reasoning scrolls
   by under **Thinking**. A line at the end says what the model is doing between
   steps. Picking up a skill gets its own highlighted line.
+- **Steps that only look around** (reading files, searching, listing folders,
+  read-only commands such as `ls` or `git log`, browsing the web) share one line
+  once three or more come in a row: "Exploring files · 12 steps", with the
+  newest step under it and a timer. Click it for every step. A step that failed,
+  is waiting for your answer, or changes something (a write, a delete, a
+  command GAIA can't tell is read-only) always keeps its own line.
 - **GAIA's eyes** sit in the icon spot of whatever is running: two small pixel
   eyes that look around while GAIA thinks, scan while it reads, strain while a
   tool runs, and look up at you when it needs an answer. When a step finishes,
@@ -66,15 +72,17 @@ sent message; hover it to read what the skill does. See [Skills](/guides/gaia#sk
   question mark when GAIA ends by asking you something, so you know it is
   your turn. Hover it, or listen with a
   screen reader, for what it means ("GAIA is sad"). It sits on the
-  thought that led to the answer, or on the folded line of steps; a reply
+  thought that led to the answer, or on the folded line of the turn; a reply
   with no steps gets it on a short line of its own, and only when it is not
   the brain. Each state plays a
   little differently every time. In Arabic the eyes are mirrored, so they read
   and glance from right to left. With reduced motion turned on in your system
   settings the eyes hold still.
-- **Once the answer is in**, the steps between two notes fold into one line
-  ("Read web page, read file") you can open for the detail, and reasoning
-  folds to "Thought for 8s".
+- **Once the answer is in**, the whole turn folds into one line above it
+  ("Worked for 2m 10s · ran command ×30, read file ×8") that you can open for
+  the notes and steps. Reopened chats show it folded too. A turn that failed,
+  was stopped or was cut off stays open, so you can see what happened.
+  Reasoning folds to "Thought for 8s".
 
 ## The line under an answer
 

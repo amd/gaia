@@ -46,7 +46,7 @@ import { CodeBlock } from './PermissionPrompt';
 import { log } from '../utils/logger';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { StepResult } from './LongContent';
-import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
+import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
 import { ensureModel } from '../stores/modelNeededStore';
@@ -54,6 +54,7 @@ import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
 import { eyesPhase, type EyesGlyph } from '../utils/gaiaEyes';
 import { visibleName, markStrayDirection } from './CalendarApproval';
+import { groupRuns, isAutoApprovalNotice, type GroupedRow, type StepKind } from './activityGroups';
 
 // ── Tool metadata: friendly names, icons, colors ──────────────────────────
 
@@ -560,8 +561,23 @@ function skillName(row: ActivityRow): string | undefined {
 /** Most kinds of step named in a folded run before "and N more". */
 const SUMMARY_KINDS = 3;
 
-/** The one line a folded run of steps shows: what it did, in order. */
+/** The one line a folded turn shows: what it did, in order. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
+    // Written once per language, so a bracketed locale brackets the whole line, not each piece.
+    return t.compose((sayIn) => summaryIn(rows, sayIn));
+}
+
+/**
+ * "Worked for 2m 10s · ran command ×3, read file"; without a time, the summary alone.
+ * In a right-to-left language the time is isolated, so it reads left to right.
+ */
+export function turnSummary(rows: ActivityRow[], t: Translate = tEn, workedMs?: number): string {
+    return t.compose((sayIn) => workedMs != null && workedMs >= 1000
+        ? sayIn('activity.workedFor', { time: formatElapsed(workedMs / 1000), summary: summaryIn(rows, sayIn, true) })
+        : summaryIn(rows, sayIn));
+}
+
+function summaryIn(rows: ActivityRow[], sayIn: Say, lead = false): string {
     const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number }[] = [];
     for (const row of rows) {
         let label: MessageRef;
@@ -592,37 +608,56 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         }
         else kinds.push({ label, failedLabel, allFailed: failed, failures: failed ? n : 0, id, count: n });
     }
-    // Written once per language, so a bracketed locale brackets the whole line, not each piece.
-    return t.compose((sayIn) => {
-        if (kinds.length === 0) return sayIn('activity.thoughtThrough');
-        const parts = kinds.slice(0, SUMMARY_KINDS).map((k, i) => {
-            // "Saved to memory" over calls that all failed would claim they worked.
-            const shown = k.allFailed && k.failedLabel ? k.failedLabel : k.label;
-            const label = sayIn(shown.ref, shown.params);
-            const text = i === 0 ? label : label.charAt(0).toLowerCase() + label.slice(1);
-            const counted = k.count > 1 ? `${text} ×${k.count}` : text;
-            // "Ran command ×3" over one that failed would hide the failure.
-            const some = k.failedLabel && !k.allFailed && k.failures > 0;
-            return some ? sayIn('activity.someFailed', { text: counted, n: k.failures }) : counted;
-        });
-        const list = parts.join(sayIn('activity.summarySep'));
-        const rest = kinds.length - parts.length;
-        return rest > 0 ? sayIn('activity.summaryMore', { list, n: rest }) : list;
+    const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+    if (kinds.length === 0) {
+        const thought = sayIn('activity.thoughtThrough');
+        return lead ? lower(thought) : thought;
+    }
+    const parts = kinds.slice(0, SUMMARY_KINDS).map((k, i) => {
+        // "Saved to memory" over calls that all failed would claim they worked.
+        const shown = k.allFailed && k.failedLabel ? k.failedLabel : k.label;
+        const label = sayIn(shown.ref, shown.params);
+        const text = i === 0 && !lead ? label : lower(label);
+        const counted = k.count > 1 ? `${text} ×${k.count}` : text;
+        // "Ran command ×3" over one that failed would hide the failure.
+        const some = k.failedLabel && !k.allFailed && k.failures > 0;
+        return some ? sayIn('activity.someFailed', { text: counted, n: k.failures }) : counted;
     });
+    const list = parts.join(sayIn('activity.summarySep'));
+    const rest = kinds.length - parts.length;
+    return rest > 0 ? sayIn('activity.summaryMore', { list, n: rest }) : list;
 }
 
-/** A failed call the agent recovered from stays folded; a turn-level error never hides behind a click. */
-/** The rows a finished timeline group shows, as the component draws them. */
+/** The rows a finished stretch of steps shows, as the component draws them. */
 function doneRows(rows: ActivityRow[]): ActivityRow[] {
     return foldThoughts(rows.filter((r) => shownWhenDone(r) || isWarning(r) || isKept(r)));
 }
 
+/** Every row a finished turn draws, notes left out. */
+function allDoneRows(timeline: TimelineItem[]): ActivityRow[] {
+    return timeline.flatMap((item) => (item.kind === 'steps' ? doneRows(item.rows) : []));
+}
+
+/**
+ * Whether a finished turn folds behind its one summary line. A turn that hit an
+ * error, or was stopped or cut off (`keepOpen`), stays open so the user sees what
+ * happened; a turn of one line has nothing to fold.
+ */
+export function foldsWhenDone(timeline: TimelineItem[], keepOpen = false): boolean {
+    if (keepOpen) return false;
+    const rows = allDoneRows(timeline);
+    if (rows.some(isTurnError)) return false;
+    return rows.length + timeline.filter((item) => item.kind === 'note').length >= 2;
+}
+
+const declinedCall = (r: ActivityRow) => r.type === 'tool' && !!(r.declined || r.refused || r.autoDeclined || r.skipped);
+
 /**
  * Where a turn's final icon shows: on the row of the thought that led to the
- * answer, or, once the turn is done and that thought is folded away, on its
- * group's summary line. Nowhere when the turn ended on something else.
+ * answer, or, once the turn is done and folded, on its summary line. Nowhere
+ * when the turn ended on something else.
  */
-export function finalGlyphSpot(rows: ActivityRow[], timeline: TimelineItem[], running: boolean): { rowId?: number; summary?: boolean } {
+export function finalGlyphSpot(rows: ActivityRow[], timeline: TimelineItem[], running: boolean, keepOpen = false): { rowId?: number; summary?: boolean } {
     const last = [...rows].reverse().find((r) => r.type === 'thinking' || r.type === 'tool');
     if (!last || last.type !== 'thinking') return {};
     if (running) return { rowId: last.id };
@@ -631,15 +666,16 @@ export function finalGlyphSpot(rows: ActivityRow[], timeline: TimelineItem[], ru
     const visible = doneRows(item.rows);
     const end = visible[visible.length - 1];
     if (!end || end.type !== 'thinking') return {};
-    if (visible.length === 1) return { rowId: end.id };
-    const quiet = !visible.some(isTurnError) && !visible.some((r) => r.type === 'tool' && (r.declined || r.refused || r.autoDeclined || r.skipped));
-    return quiet ? { summary: true } : {};
+    const all = allDoneRows(timeline);
+    if (all.some(isTurnError)) return {};
+    if (!foldsWhenDone(timeline, keepOpen)) return { rowId: end.id };
+    return all.some(declinedCall) ? {} : { summary: true };
 }
 
 /** Whether a finished turn's timeline shows its final icon, so no line of its own is needed. */
-export function timelineShowsFinalGlyph(steps: AgentStep[], answer = ''): boolean {
+export function timelineShowsFinalGlyph(steps: AgentStep[], answer = '', keepOpen = false): boolean {
     const rows = consolidateSteps(steps, false);
-    const spot = finalGlyphSpot(rows, toTimeline(rows, answer), false);
+    const spot = finalGlyphSpot(rows, toTimeline(rows, answer), false, keepOpen);
     return spot.rowId !== undefined || !!spot.summary;
 }
 
@@ -712,6 +748,10 @@ interface AgentActivityProps {
     toolStatus?: string | null;
     /** The turn's answer, so a note it repeats is not shown twice. */
     answer?: string;
+    /** How long the turn took; its folded line says "Worked for 2m 10s". */
+    workedMs?: number;
+    /** The turn was stopped, cut off or failed, so it stays open for the user to see what happened. */
+    keepOpen?: boolean;
 }
 
 const needsVision = (step: AgentStep) => step.type === 'tool' && step.needsModel === 'vision' && !step.active;
@@ -729,10 +769,13 @@ function VisionOffer() {
     );
 }
 
-/** The turn as a timeline: the agent's notes in full, the steps between them folded once done. */
-export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer }: AgentActivityProps) {
+/** The turn as a timeline: the agent's notes in full, look-only runs grouped, the whole turn folded to one line once done. */
+export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false }: AgentActivityProps) {
     const t = useT();
+    // Runs of look-only steps the user opened, by the run's first row.
     const [openGroups, setOpenGroups] = useState<Map<number, boolean>>(new Map());
+    // A finished turn opens to its steps on a click; saved chats reopen folded.
+    const [turnOpen, setTurnOpen] = useState(false);
     const [expandedTools, setExpandedTools] = useState<Set<number>>(new Set());
     const [toolNameFilter, setToolNameFilter] = useState('');
     const [statusFilter, setStatusFilter] = useState<'all' | 'success' | 'error'>('all');
@@ -809,72 +852,73 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
     const lastIndex = timeline.length - 1;
     const visibleRows = (rows: ActivityRow[]) =>
         foldThoughts(rows.filter((r) => (shownWhenDone(r) || isWarning(r) || isKept(r)) && !isPlanShownLive(r, livePlan)));
-    const spot = finalGlyphSpot(displaySteps, timeline, running);
-    // Calls in the runs that are open; folded runs and lone rows have nothing to sift.
-    const openCalls = timeline.reduce((n, item, i) => {
-        if (item.kind !== 'steps') return n;
-        const live = running && i === lastIndex;
-        const visible = visibleRows(item.rows);
-        if (visible.length < 2 && !live) return n;
-        const open = openGroups.get(item.id) ?? (live || visible.some(isTurnError));
-        return open ? n + visible.filter((r) => r.type === 'tool').length : n;
-    }, 0);
+    const spot = finalGlyphSpot(displaySteps, timeline, running, keepOpen);
+    const folds = !running && foldsWhenDone(timeline, keepOpen);
+    const allVisible = timeline.flatMap((item) => (item.kind === 'steps' ? visibleRows(item.rows) : []));
+    // Calls the user can see right now; a folded turn has nothing to sift.
+    const openCalls = folds && !turnOpen ? 0 : allVisible.filter((r) => r.type === 'tool').length;
+    const toggleGroup = (id: number) => setOpenGroups((prev) => new Map(prev).set(id, !prev.get(id)));
+
+    const renderGroup = (group: Extract<GroupedRow, { kind: 'group' }>, live: boolean) => {
+        const open = openGroups.get(group.id) ?? false;
+        return (
+            <FlowGroup
+                key={`group-${group.id}`}
+                group={group}
+                open={open}
+                live={live}
+                now={now}
+                host={!open && hostId !== undefined && group.rows.some((r) => r.id === hostId)}
+                onToggle={() => toggleGroup(group.id)}
+            >
+                {group.rows.map(renderRow)}
+            </FlowGroup>
+        );
+    };
+
+    const timelineView = (
+        <div className="agent-timeline">
+            {timeline.map((item, i) => {
+                if (item.kind === 'note') {
+                    return <FlowNote key={item.row.id} text={item.row.detail ?? ''} />;
+                }
+                const live = running && i === lastIndex;
+                const shown = visibleRows(item.rows).filter(keep);
+                if (shown.length === 0) return null;
+                // A filtered list shows each match; a group would hide it again.
+                const grouped: GroupedRow[] = filtering
+                    ? shown.map((row) => ({ kind: 'row', row }))
+                    : groupRuns(shown, running && awaitingUser);
+                // The run the agent is in keeps its clock going while it thinks about the next step.
+                let tail = grouped.length - 1;
+                while (tail >= 0 && grouped[tail].kind === 'row' && (grouped[tail] as { row: ActivityRow }).row.type === 'thinking') tail--;
+                return (
+                    <div key={item.id} className={`flow-steps ${live ? 'live' : ''}`}>
+                        {grouped.map((g, j) => (g.kind === 'row' ? renderRow(g.row) : renderGroup(g, live && j === tail)))}
+                    </div>
+                );
+            })}
+        </div>
+    );
 
     return (
         <MoodHostContext.Provider value={hostId !== undefined}>
-        <div className={`agent-activity ${running ? 'active' : 'done'}`}>
-            <div className="agent-timeline">
-                {timeline.map((item, i) => {
-                    if (item.kind === 'note') {
-                        return <FlowNote key={item.row.id} text={item.row.detail ?? ''} />;
-                    }
-                    const live = running && i === lastIndex;
-                    const visible = visibleRows(item.rows);
-                    if (visible.length === 0) return null;
-                    const failed = visible.some(isTurnError);
-                    // A lone row is already one line; folding it would only add a click.
-                    if (visible.length === 1 && !live) {
-                        return keep(visible[0])
-                            ? <div key={item.id} className="flow-steps single">{renderRow(visible[0])}</div>
-                            : null;
-                    }
-                    const open = openGroups.get(item.id) ?? (live || failed);
-                    const shown = visible.filter(keep);
-                    // The step playing GAIA's mood is folded away: its group's icon plays it instead.
-                    const hostsMood = !open && hostId !== undefined && visible.some((r) => r.id === hostId);
-                    const done = i === lastIndex && spot.summary && finalGlyph !== 'brain'
-                        ? finalGlyph
-                        : <CheckCircle2 size={13} className="flow-steps-done" />;
-                    return (
-                        <div key={item.id} className={`flow-steps ${open ? 'open' : 'folded'} ${live ? 'live' : ''}`}>
-                            {!live && (
-                                <button
-                                    className="flow-steps-summary"
-                                    onClick={() => setOpenGroups((prev) => new Map(prev).set(item.id, !open))}
-                                    aria-expanded={open}
-                                >
-                                    {failed
-                                        ? <AlertCircle size={13} className="agent-icon-error" />
-                                        : allCallsFailed(visible)
-                                            ? <AlertCircle size={13} className="flow-tool-icon is-error" />
-                                        : visible.some((r) => r.type === 'tool' && (r.declined || r.refused || r.autoDeclined || r.skipped))
-                                            ? <Ban size={13} className="flow-steps-done" />
-                                            : hostsMood || typeof done === 'string'
-                                                ? <StepGlyph live={false} phase="think" settled={done} host={hostsMood} />
-                                                : done}
-                                    <span className="flow-steps-text">{stepsSummary(visible, t)}</span>
-                                    <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
-                                </button>
-                            )}
-                            {open && <div className="flow-steps-rows">{shown.map(renderRow)}</div>}
-                            {/* A warning never hides behind the fold. */}
-                            {!open && visible.filter(isWarning).map(renderRow)}
-                            {/* Nor does the download an image step asked for. */}
-                            {!open && !live && visible.some(needsVision) && <VisionOffer />}
-                        </div>
-                    );
-                })}
-            </div>
+        <div className={`agent-activity ${running ? 'active' : 'done'}${folds ? ` folds ${turnOpen ? 'open' : 'folded'}` : ''}`}>
+            {folds && (
+                <TurnSummary
+                    rows={allVisible}
+                    open={turnOpen}
+                    workedMs={workedMs}
+                    glyph={spot.summary && finalGlyph !== 'brain' ? finalGlyph : undefined}
+                    hostsMood={!turnOpen && hostId !== undefined}
+                    onToggle={() => setTurnOpen((o) => !o)}
+                />
+            )}
+            {(!folds || turnOpen) && timelineView}
+            {/* A warning never hides behind the fold; the note on a call GAIA ran without asking goes with the call. */}
+            {folds && !turnOpen && allVisible.filter((r) => isWarning(r) && !isAutoApprovalNotice(r)).map(renderRow)}
+            {/* Nor does the download an image step asked for. */}
+            {folds && !turnOpen && allVisible.some(needsVision) && <VisionOffer />}
 
             {livePlan && <PlanChecklist step={livePlan} />}
             {running && !liveRow && liveLine && <div className="flow-live-line">{liveLine}</div>}
@@ -904,6 +948,82 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
             )}
         </div>
         </MoodHostContext.Provider>
+    );
+}
+
+/** The one line a finished turn folds to: how long it worked and what it did. */
+function TurnSummary({ rows, open, workedMs, glyph, hostsMood, onToggle }: {
+    rows: ActivityRow[];
+    open: boolean;
+    workedMs?: number;
+    /** GAIA's settled icon for the reply, when it lands on this line. */
+    glyph?: EyesGlyph;
+    /** The step playing GAIA's mood is folded away, so this line plays it. */
+    hostsMood: boolean;
+    onToggle: () => void;
+}) {
+    const t = useT();
+    return (
+        <button type="button" className="flow-steps-summary" onClick={onToggle} aria-expanded={open}>
+            {allCallsFailed(rows)
+                ? <AlertCircle size={13} className="flow-tool-icon is-error" />
+                : rows.some(declinedCall)
+                    ? <Ban size={13} className="flow-steps-done" />
+                    : hostsMood || glyph
+                        ? <StepGlyph live={false} phase="think" settled={glyph ?? <CheckCircle2 size={13} className="flow-steps-done" />} host={hostsMood} />
+                        : <CheckCircle2 size={13} className="flow-steps-done" />}
+            <span className="flow-steps-text">{turnSummary(rows, t, workedMs)}</span>
+            <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
+        </button>
+    );
+}
+
+const GROUP_ICON: Record<StepKind, LucideIcon> = { explore: FolderOpen, web: Globe, documents: BookOpen };
+
+/** A run of look-only steps as one row: what kind, how many, and while it runs, the newest step and a clock. */
+function FlowGroup({ group, open, live, now, host, onToggle, children }: {
+    group: Extract<GroupedRow, { kind: 'group' }>;
+    open: boolean;
+    /** The run the agent is in right now. */
+    live: boolean;
+    now: number;
+    host: boolean;
+    onToggle: () => void;
+    children: React.ReactNode;
+}) {
+    const t = useT();
+    const first = group.rows[0];
+    const calls = group.rows.filter((r) => r.type === 'tool');
+    const latest = calls[calls.length - 1];
+    const Icon = GROUP_ICON[group.stepKind];
+    const ms = live ? now - first.timestamp : latest.timestamp + (latest.latencyMs ?? 0) - first.timestamp;
+    const what = ref(`activity.group.${group.stepKind}.${live ? 'active' : 'done'}` as MessageKey);
+    return (
+        <div className={`flow-group ${live ? 'live' : ''} ${open ? 'open' : ''}`}>
+            <button type="button" className="flow-group-header" onClick={onToggle} aria-expanded={open}>
+                <div className="flow-tool-left">
+                    <StepGlyph
+                        live={live && !!latest.active}
+                        phase={eyesPhase(toolRowText(latest), false)}
+                        host={host}
+                        settled={<Icon size={13} className="flow-tool-icon" />}
+                    />
+                    <span className="flow-group-text">
+                        <span className="flow-group-title">{t('activity.group.title', { what, steps: ref('activity.group.steps.other', { n: group.calls }) })}</span>
+                        {live && !open && (
+                            <span className="flow-group-latest" dir="auto"><RowLine text={toolRowText(latest, t)} /></span>
+                        )}
+                    </span>
+                </div>
+                <div className="flow-tool-right">
+                    {ms >= 1000 && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed(ms / 1000)}</bdi>}
+                    <span className={`flow-tool-chevron ${open ? 'expanded' : ''}`}>
+                        <ChevronRight size={12} />
+                    </span>
+                </div>
+            </button>
+            {open && <div className="flow-group-rows">{children}</div>}
+        </div>
     );
 }
 
@@ -938,7 +1058,8 @@ function FlowDone({ step }: { step: AgentStep }) {
 
 function FlowNote({ text }: { text: string }) {
     return (
-        <div className="flow-note md-content">
+        // An English note in the Arabic UI keeps its full stop at its own end.
+        <div className="flow-note md-content" dir="auto">
             <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}

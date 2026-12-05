@@ -1442,6 +1442,8 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withFullAccessWrite);
         const answer = page.locator('.msg-assistant');
         await expect(answer.locator('.turn-changes-row')).toBeVisible();
+        // The finished turn folds to one line; the notice is inside it.
+        await answer.locator('.flow-steps-summary').click();
         await expect(answer.locator('.flow-warning')).toBeVisible();
         await shot(page, `full-access-write-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -2488,6 +2490,8 @@ for (const locale of ['ar', 'en'] as const) {
         await box.fill('Read the four files');
         await box.press('Enter');
         const live = page.locator('.flow-steps.live');
+        // Four reads share one row; it opens to the steps.
+        await live.locator('.flow-group-header').click();
         await expect(live.locator('.flow-tool')).toHaveCount(4);
         await expect(live.locator('.flow-tool-thought-mark')).toHaveCount(4);
         await expect(live.locator('.flow-reasoning')).toHaveCount(1);
@@ -7842,7 +7846,7 @@ for (const locale of ['ar', 'en'] as const) {
     test(`a reopened chat still offers the vision model, with its steps folded (${locale})`, async ({ page }, info) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withSavedVisionOffer);
         const reply = page.locator('.msg-assistant').last();
-        await expect(reply.locator('.flow-steps.folded')).toBeVisible();
+        await expect(reply.locator('.agent-activity.folded')).toBeVisible();
         await expect(reply.locator('.flow-tool-offer')).toHaveCount(1);
         await expect(reply.locator('.flow-tool-offer').getByRole('button')).toBeVisible();
         await expect(reply).not.toContainText('Gemma-4-E4B-it-GGUF');
@@ -7853,6 +7857,80 @@ for (const locale of ['ar', 'en'] as const) {
         await expect(reply.locator('.flow-tool-failure')).toHaveCount(0);
         expect(await audit(page)).toEqual([]);
         await reply.screenshot({ path: info.outputPath(`vision-offer-open-${locale}.png`) });
+    });
+}
+
+/** Look-only commands, then a fifth still running: the run shows as one live row. */
+const LOOK_COMMANDS = ['ls -la', 'git log --oneline -20', 'find . -name "*.py" | wc -l', 'cat README.md'];
+const shellEvents = (command: string, done = true) => [
+    { type: 'tool_start', tool: 'run_shell_command', narration: `Running command: ${command}` },
+    { type: 'tool_args', tool: 'run_shell_command', args: { command }, detail: `command: ${command}`, narration: `Running command: ${command}` },
+    ...(done ? [{ type: 'tool_result', success: true, summary: 'ok' }, { type: 'tool_end', success: true }] : []),
+];
+const LOOKING_AROUND = [...LOOK_COMMANDS.flatMap((command) => shellEvents(command)), ...shellEvents('cat src/app.py', false)];
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a run of look-only steps shows as one live row while the turn runs (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, LOOKING_AROUND);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('look around this project');
+        await page.keyboard.press('Enter');
+        const group = page.locator('.flow-group.live');
+        const header = group.locator('.flow-group-header');
+        await expect(group.locator('.flow-group-title')).toContainText(locale === 'ar' ? 'جارٍ استكشاف الملفات' : 'Exploring files · 5 steps');
+        await expect(group.locator('.flow-group-latest')).toContainText('cat src/app.py');
+        await expect(header).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.locator('.agent-activity .flow-tool')).toHaveCount(0);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.flow-group-header', 'bdi, code')).toEqual([]);
+        await shot(page, `steps-grouped-live-${locale}`);
+        await header.click();
+        await expect(header).toHaveAttribute('aria-expanded', 'true');
+        await expect(group.locator('.flow-group-rows .flow-tool')).toHaveCount(5);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `steps-grouped-live-open-${locale}`);
+    });
+}
+
+/** A finished turn reopened: four looks, one change, and the time it took. */
+async function withSavedLongTurn(page: Page): Promise<void> {
+    const shell = (id: number, command: string) => ({
+        id, type: 'tool', tool: 'run_shell_command', label: 'Using run_shell_command', detail: `command: ${command}`,
+        narration: `Running command: ${command}`, success: true, active: false, timestamp: NOW.getTime() + id * 1000, latencyMs: 300,
+    });
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, json({
+        messages: [
+            { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Look around this project and make an out folder', created_at: NOW.toISOString(), rag_sources: null },
+            {
+                id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null,
+                content: 'It is a small recipe app with four commits. I made the out folder.',
+                stats: { seconds: 130 },
+                agent_steps: [...LOOK_COMMANDS.map((command, i) => shell(i + 1, command)), shell(5, 'mkdir out')],
+            },
+        ],
+        total: 2,
+    }));
+}
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a finished turn folds to one line and opens to its grouped steps (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withSavedLongTurn);
+        const reply = page.locator('.msg-assistant').last();
+        const line = reply.locator('.flow-steps-summary');
+        await expect(reply.locator('.agent-activity.folded')).toBeVisible();
+        await expect(line).toContainText(locale === 'ar' ? 'عمل لمدة' : 'Worked for 2m 10s · ran command ×5');
+        await expect(line).toHaveAttribute('aria-expanded', 'false');
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.flow-steps-summary', 'bdi, code')).toEqual([]);
+        await reply.screenshot({ path: info.outputPath(`turn-folded-${locale}.png`) });
+        await line.click();
+        await expect(reply.locator('.agent-activity.open')).toBeVisible();
+        await expect(reply.locator('.flow-group')).toHaveCount(1);
+        await expect(reply.locator('.flow-group-header')).toHaveAttribute('aria-expanded', 'false');
+        await expect(reply.locator('.flow-tool')).toHaveCount(1);
+        await expect(reply.locator('.flow-tool')).toContainText('mkdir out');
+        expect(await audit(page)).toEqual([]);
+        await reply.screenshot({ path: info.outputPath(`turn-open-${locale}.png`) });
     });
 }
 

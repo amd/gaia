@@ -694,7 +694,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         : 'brain';
     // Where this turn's mood and icon live: on its last thought, or on a line of their own.
     // Decided once, so nothing appears or moves when the reply finishes.
-    const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent), [echo.steps, cleanedContent]);
+    // A turn that ended short stays open, so the user sees what happened.
+    const endedShort = message.role === 'assistant' && !isStreaming
+        && turnEnding(message.content, stopState, isError || Boolean(endedBy)) !== undefined;
+    const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent, endedShort), [echo.steps, cleanedContent, endedShort]);
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
     const summaryFiles = message.turnSummary?.files;
     const writtenFiles = useMemo(() => summaryFiles?.map((f) => f.path) ?? [], [summaryFiles]);
@@ -847,6 +850,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             awaitingUser={awaitingUser}
                             toolStatus={isStreaming ? toolStatus : null}
                             answer={isStreaming ? undefined : cleanedContent}
+                            workedMs={latencyMs}
+                            keepOpen={endedShort}
                             liveLine={isStreaming && (
                                 <ThinkingIndicator active={!!agentStepsActive || !cleanedContent} label={liveStatus} awaitingUser={awaitingUser} glyph={final} />
                             )}

@@ -55,7 +55,56 @@
     background: var(--bg-tertiary);
     color: var(--text-primary);
 }
+/* The turn's line names how long it worked and what it did, so it wraps rather than hide the end. */
 .flow-steps-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.flow-steps-done { color: var(--accent-cyan); flex-shrink: 0; }
+
+/* A finished turn opened from its summary line hangs off it, so it reads as that line's detail. */
+.agent-activity.folds.open > .agent-timeline,
+.flow-group-rows {
+    margin-block: 2px;
+    margin-inline: 6px 0;
+    padding-inline-start: 10px;
+    border-inline-start: 1px solid var(--border);
+}
+
+/* ── A run of look-only steps shown as one row ─────────────────── */
+.flow-group {
+    width: 100%;
+}
+.flow-steps.live .flow-group {
+    animation: toolSlideIn var(--duration) var(--ease) both;
+}
+.flow-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-block: 3px;
+    padding-inline: 4px 6px;
+    margin-inline-start: -4px;
+    width: calc(100% + 4px);
+    border-radius: var(--radius-xs);
+    font-size: 13px;
+    font-family: var(--font-sans);
+    color: var(--text-secondary);
+    text-align: start;
+    cursor: pointer;
+    transition: background var(--duration-fast) var(--ease);
+}
+.flow-group-header:hover,
+.flow-group-header:focus-visible {
+    background: var(--bg-hover);
+}
+.flow-group-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+.flow-group-title {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: clip;
@@ -63,20 +112,29 @@
     animation-timeline: scroll(self inline);
     min-width: 0;
 }
-.flow-steps-done { color: var(--accent-cyan); flex-shrink: 0; }
-
-.flow-steps-rows {
+.flow-group.live .flow-group-title {
+    color: var(--text-primary);
+}
+/* The newest step, so a long run still shows what it is doing now. */
+.flow-group-latest {
+    display: flex;
+    gap: 0.3em;
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    min-width: 0;
+}
+.flow-group-latest:has(.flow-tool-arg) {
+    animation: none;
+}
+.flow-group-rows {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    width: 100%;
-}
-/* A run opened from its summary hangs off it, so it reads as that run's detail. */
-.flow-steps.open:not(.live) .flow-steps-rows {
-    margin-block: 2px;
-    margin-inline: 6px 0;
-    padding-inline-start: 10px;
-    border-inline-start: 1px solid var(--border);
 }
 
 .flow-warning {
@@ -1075,6 +1133,7 @@
     .agent-activity.active .flow-note,
     .flow-thought-hacker,
     .flow-steps.live .flow-tool,
+    .flow-steps.live .flow-group,
     .flow-tool-detail,
     .flow-plan,
     .flow-steps.live .flow-error,

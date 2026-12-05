@@ -459,8 +459,7 @@ describe('expanded view order', () => {
         expect(screen.queryByLabelText('Filter by tool name')).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: /^Read file ×6$/ }));
         const activity = view.container.querySelector('.agent-activity')!;
-        expect(activity.firstElementChild).toHaveClass('agent-timeline');
-        expect(activity.lastElementChild).toHaveClass('activity-filter-bar');
+        expect([...activity.children].map((el) => el.className)).toEqual(['flow-steps-summary', 'agent-timeline', 'activity-filter-bar']);
     });
 });
 
@@ -502,7 +501,7 @@ describe('timeline', () => {
     const skill = (id: number, name: string): AgentStep =>
         call(id, `Loading skill: ${name}`, { tool: 'load_skill' });
 
-    it('shows the agent\'s notes in full, in order, with the steps between them folded', () => {
+    it('opens a finished turn to the agent\'s notes in full, in order, with the steps between them', () => {
         const steps = [
             note(1, 'Checking the forecast first.'),
             call(2, 'Reading web page: nps.gov', { tool: 'fetch_page' }),
@@ -511,24 +510,27 @@ describe('timeline', () => {
             call(5, 'Reading file: minutes.html'),
         ];
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
+        expect(container.querySelector('.agent-timeline')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: /^Read web page, read file ×2$/ }));
 
         const items = [...container.querySelector('.agent-timeline')!.children].map((el) => el.textContent);
         expect(items).toEqual([
             'Checking the forecast first.',
-            'Read web page, read file',
+            'Reading web page: nps.govReading file: a.txt',
             'Now the minutes.',
             'Reading file: minutes.html',
         ]);
     });
 
-    it('keeps the stretch that is running open, and folds it once a note follows', () => {
+    it('keeps every stretch in view while the turn runs, a note between them included', () => {
         const first = [note(1, 'Looking around.'), call(2, 'Reading file: a.txt'), call(3, 'Reading file: b.txt')];
         const { rerender } = render(<AgentActivity steps={first} isActive={false} running />);
         expect(screen.getByText('Reading file: a.txt')).toBeInTheDocument();
 
         rerender(<AgentActivity steps={[...first, note(4, 'Found it.')]} isActive={false} running />);
-        expect(screen.queryByText('Reading file: a.txt')).toBeNull();
-        expect(screen.getByRole('button', { name: /^Read file ×2$/ })).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.getByText('Reading file: a.txt')).toBeInTheDocument();
+        expect(screen.getByText('Found it.')).toBeInTheDocument();
+        expect(document.querySelector('.flow-steps-summary')).toBeNull();
     });
 
     it('leaves out a note the answer repeats', () => {
@@ -590,7 +592,7 @@ describe('timeline review fixes', () => {
     it('filters a lone call between notes like any other', () => {
         const many = [1, 2, 3, 4, 5, 6].map((i) => call(i, `Reading file: ${i}.txt`, i === 1 ? { success: false } : {}));
         render(<AgentActivity steps={[...many, note(7, 'One more.'), call(8, 'Reading file: last.txt')]} isActive={false} />);
-        fireEvent.click(screen.getByRole('button', { name: /^Read file ×6 \(1 failed\)$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Read file ×7 \(1 failed\)$/ }));
         expect(screen.getByText('Reading file: last.txt')).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'error' } });
@@ -642,6 +644,7 @@ describe('timeline review fixes', () => {
         const { container } = render(
             <AgentActivity steps={[note(1, 'Done.'), call(2, 'Reading file: a.txt')]} isActive={false} answer="Here it is. Done." />,
         );
+        fireEvent.click(screen.getByRole('button', { name: /^Read file$/ }));
 
         expect(container.querySelector('.flow-note')).toHaveTextContent('Done.');
     });
