@@ -71,7 +71,8 @@ _NON_CHAT_RECIPES = frozenset({"whispercpp", "sd-cpp", "kokoro"})
 
 _NETWORK_RE = re.compile(
     r"connection|connect|timed out|timeout|network|reset by peer|"
-    r"temporarily unavailable|name resolution|unreachable|remote end closed",
+    r"temporarily unavailable|name resolution|unreachable|remote end closed|"
+    r"curl error|resolve host|ssl|certificate|proxy|service unavailable",
     re.IGNORECASE,
 )
 # Windows' 260-character path limit; retrying can never get past it.
