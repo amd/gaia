@@ -2333,10 +2333,10 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         tool_rules = f"""
 **TOOL USAGE:**
 - Greetings, general knowledge, conversation → answer directly, no tools.
-{app_help_rule}{plan_rule}- Files / system info questions → use the matching tool. Always show `display_message` fields when present.
+{app_help_rule}- Files / system info questions → use the matching tool. Always show `display_message` fields when present.
 - The user ruled a step out ("don't use the shell", "don't change permissions") → never call it, not even to ask; say what it blocks and stop.
 
-**POST-INDEX QUERY RULE (mandatory):** After `index_document`, your next action MUST be `query_specific_file` or `query_documents`. Never answer from the filename. Never call `list_indexed_documents` and answer — it only returns filenames, not content.
+{plan_rule}**POST-INDEX QUERY RULE (mandatory):** After `index_document`, your next action MUST be `query_specific_file` or `query_documents`. Never answer from the filename. Never call `list_indexed_documents` and answer — it only returns filenames, not content.
 
 **FILE SEARCH:** Start with a quick search (no `deep_search`). Use `deep_search=true` only if the user asks again after a quick search returns nothing. Multiple matches → show numbered list and let the user pick.
 

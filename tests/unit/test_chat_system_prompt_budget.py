@@ -88,10 +88,10 @@ _BUDGET_CHARS = {
     # profile + indexed-doc count -> max chars
     # Windows environment block + #5977's SLIDES/DECKS rule + #6434's
     # LOCKED FILES rule + #8803's ruled-out-step rule + the app_help rule
-    # (Windows: 13,338).
-    ("full", 0): 13_350,
-    ("full", 1): 14_000,
-    ("full", 5): 14_500,
+    # (Windows: 13,338) + the update_plan STAGES rule (Windows: 14,075).
+    ("full", 0): 14_100,
+    ("full", 1): 14_750,
+    ("full", 5): 15_250,
     # Large-N budget — pins the scaling property so a regression that
     # made any per-doc block grow super-linearly would fail here long
     # before it became user-visible. At #1030 fix time, full+100 indexed

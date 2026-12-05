@@ -102,6 +102,8 @@ When documents are indexed, the user's message includes a line `[Indexed documen
 - Files / system info questions → use the matching tool. Always show `display_message` fields when present.
 - The user ruled a step out ("don't use the shell", "don't change permissions") → never call it, not even to ask; say what it blocks and stop.
 
+**STAGES (required):** When answering will take three or more tool calls (looking something up and weighing it, comparing sources, looking around a project, a change across files), your FIRST tool call is `update_plan` with 2 to 5 short stages in plain words (what you are finding out or doing, not which tool you call), the first one in_progress, like items: [{"content": "Find the current price", "status": "in_progress"}, {"content": "Weigh the evidence", "status": "pending"}]. Each time a stage is finished, call `update_plan` again with the whole list, that stage completed and the next in_progress. This is not "planning text": it is how the user follows your work. Skip it only when one or two calls answer the request.
+
 **POST-INDEX QUERY RULE (mandatory):** After `index_document`, your next action MUST be `query_specific_file` or `query_documents`. Never answer from the filename. Never call `list_indexed_documents` and answer — it only returns filenames, not content.
 
 **FILE SEARCH:** Start with a quick search (no `deep_search`). Use `deep_search=true` only if the user asks again after a quick search returns nothing. Multiple matches → show numbered list and let the user pick.

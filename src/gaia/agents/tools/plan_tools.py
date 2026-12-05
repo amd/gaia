@@ -20,7 +20,7 @@ MAX_STAGE_CHARS = 120
 #: The system-prompt rule. Measured on GAIA's full prompt: a plain bullet was never
 #: followed; this one was, once it showed what a stage list looks like.
 PLAN_RULE = (
-    "\n**STAGES (required):** When answering will take three or more tool calls (looking "
+    "**STAGES (required):** When answering will take three or more tool calls (looking "
     "something up and weighing it, comparing sources, looking around a project, a change "
     "across files), your FIRST tool call is `update_plan` with 2 to 5 short stages in plain "
     "words (what you are finding out or doing, not which tool you call), the first one "
