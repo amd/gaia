@@ -42,6 +42,12 @@ Built for GAIA 0.27.2; superseded by 0.3.10 before the core release.
 
 ### Fixed
 
+- **Transcribing a long recording no longer fails after the transcript is
+  done.** The binary separated voices in its own process, which froze the
+  agent for the whole step (minutes, on an hour-long video), so the stream
+  went silent past the relay's idle timeout and the turn was cancelled. Voice
+  separation now runs in a relaunch of the binary, as it already did from
+  source, and Stop still ends it at once.
 - **The published contract names `final.skipped_tools` and the `speed`
   event.** `final.skipped_tools`, which lists the gated tools denied on a
   `surface: "cli"` run that still reached an answer, is now documented in
