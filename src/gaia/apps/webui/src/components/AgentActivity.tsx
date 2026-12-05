@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { createContext, useState, useCallback, useEffect, useId, useMemo } from 'react';
+import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo } from 'react';
 import {
     ChevronRight,
     Wrench,
@@ -26,6 +26,7 @@ import {
     Brain,
     MessageCircleQuestionMark,
     Circle,
+    CircleDot,
     Sparkles,
     Link,
     AudioLines,
@@ -40,7 +41,7 @@ import {
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, safeUrlTransform } from '../utils/markdown';
-import type { AgentStep, CommandOutput, RetrievalChunk } from '../types';
+import type { AgentStep, CommandOutput, RetrievalChunk, StageStatus } from '../types';
 import * as api from '../services/api';
 import { CodeBlock } from './PermissionPrompt';
 import { log } from '../utils/logger';
@@ -452,6 +453,7 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
             if (lastPlan && samePlan(lastPlan.planSteps, step.planSteps)) {
                 if (step.currentStep != null) lastPlan.currentStep = step.currentStep;
                 if (step.planNarrations) lastPlan.planNarrations = step.planNarrations;
+                if (step.stageStatuses) lastPlan.stageStatuses = step.stageStatuses;
                 planSpan.get(lastPlan.id)!.anchor = rawIdx;
                 return;
             }
@@ -508,9 +510,63 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
         const callsSince = steps.slice(span.anchor + 1, span.end).filter((s) => s.type === 'tool');
         // A plan the agent replaced is no longer running, whatever the turn is doing.
         const running = isActive && row === lastPlan;
-        row.planStatuses = planStatuses(row.planSteps.length, row.currentStep, callsSince, running);
+        row.planStatuses = row.stageStatuses
+            ? stageItemStatuses(row.stageStatuses, running, !running && cutShort(callsSince))
+            : planStatuses(row.planSteps.length, row.currentStep, callsSince, running);
     }
     return result;
+}
+
+/** A call with no outcome once the turn ended was cut short (Stop, timeout). */
+function cutShort(calls: AgentStep[]): boolean {
+    const last = calls[calls.length - 1];
+    return !!last && !last.active && last.success == null && !last.result;
+}
+
+/**
+ * The model's stage list as the checklist shows it. A finished turn did every stage,
+ * even one the model never ticked off, unless it stopped short: then the stage it
+ * was on stopped and the rest never started.
+ */
+export function stageItemStatuses(statuses: StageStatus[], running: boolean, stoppedShort: boolean): PlanItemStatus[] {
+    const current = statuses.indexOf('in_progress');
+    return statuses.map((s, i) => {
+        if (s === 'completed') return 'done';
+        if (running) return s === 'in_progress' ? 'running' : 'pending';
+        if (!stoppedShort) return 'done';
+        return i === current ? 'stopped' : 'pending';
+    });
+}
+
+const isStageList = (s: AgentStep) => s.type === 'plan' && !!s.stageStatuses?.length && !!s.planSteps?.length;
+
+/** The model's stages (its latest list), each with the steps taken while it was the one in progress. */
+export interface StageView {
+    texts: string[];
+    statuses: PlanItemStatus[];
+    segments: AgentStep[][];
+    /** The stage the latest steps fall under: the one in progress, else the first not done. */
+    current: number;
+}
+
+export function stagesOf(steps: AgentStep[], running: boolean, stoppedShort: boolean): StageView | null {
+    const latest = [...steps].reverse().find(isStageList);
+    if (!latest) return null;
+    const texts = latest.planNarrations?.length === latest.planSteps!.length ? latest.planNarrations! : latest.planSteps!;
+    const segments: AgentStep[][] = texts.map(() => []);
+    let current = 0;
+    for (const step of steps) {
+        if (!isStageList(step)) {
+            segments[current].push(step);
+            continue;
+        }
+        // A list sent again after a replan may be longer or shorter: steps land on the nearest stage.
+        const marks = step.stageStatuses!;
+        const at = marks.indexOf('in_progress');
+        const next = at >= 0 ? at : marks.findIndex((m) => m !== 'completed');
+        current = Math.min(next >= 0 ? next : texts.length - 1, texts.length - 1);
+    }
+    return { texts, statuses: stageItemStatuses(latest.stageStatuses!, running, stoppedShort), segments, current };
 }
 
 /** `8` -> "8s", `125` -> "2m 05s". */
@@ -775,8 +831,135 @@ function VisionOffer() {
     );
 }
 
-/** The turn as a timeline: the agent's notes in full, look-only runs grouped, the whole turn folded to one line once done. */
-export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking = isActive, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false, livePhase = 'think' }: AgentActivityProps) {
+/** A turn's steps: under the model's stages when it listed them, else as one run. */
+export function AgentActivity(props: AgentActivityProps) {
+    const { steps, isActive, running = isActive, keepOpen = false } = props;
+    const stages = useMemo(() => stagesOf(steps, running, keepOpen), [steps, running, keepOpen]);
+    // While the turn runs, its live line keeps one place under the stages, so the eyes never move or remount.
+    const liveSteps = !stages ? steps : running ? stages.segments[stages.current] : null;
+    return (
+        <>
+            {stages && <StageList key="stages" {...props} running={running} stages={stages} />}
+            {liveSteps && (
+                <StepsActivity
+                    key="steps"
+                    {...props}
+                    steps={liveSteps}
+                    startedAt={stages ? steps[0]?.timestamp : undefined}
+                />
+            )}
+        </>
+    );
+}
+
+/** What a stage has to show once opened: its notes and the steps it took. */
+function stageHasRows(segment: AgentStep[], answer?: string): boolean {
+    return toTimeline(consolidateSteps(segment, false), answer).some((item) => item.kind === 'note' || doneRows(item.rows).length > 0);
+}
+
+/**
+ * The stages as a checklist. Each finished stage opens to the steps taken for it;
+ * the one under way has its steps on the live line below. A finished turn folds to one line.
+ */
+function StageList({ steps, stages, running, moodHost = false, finalGlyph = 'brain', answer, workedMs, keepOpen = false }: AgentActivityProps & { running: boolean; stages: StageView }) {
+    const t = useT();
+    const [open, setOpen] = useState(false);
+    const [toggled, setToggled] = useState<Set<number>>(() => new Set());
+    const listId = useId();
+    const rows = useMemo(() => consolidateSteps(steps.filter((s) => !isStageList(s)), running), [steps, running]);
+    const shown = useMemo(() => stages.segments.map((segment) => stageHasRows(segment, answer)), [stages, answer]);
+    const failed = useMemo(() => stages.segments.map((segment) => consolidateSteps(segment, false).some(isTurnError)), [stages]);
+    // A turn stopped short stays open, like a run of steps does.
+    const folds = !running && !keepOpen;
+    const endStage = stages.current;
+    // A turn stopped short opens where it stopped, and a stage that failed shows why.
+    const startsOpen = (i: number) => failed[i] || (!running && keepOpen && i === endStage);
+    const isOpen = (i: number) => toggled.has(i) !== startsOpen(i);
+    const toggle = (i: number) => setToggled((prev) => {
+        const next = new Set(prev);
+        if (next.has(i)) next.delete(i);
+        else next.add(i);
+        return next;
+    });
+    return (
+        <MoodHostContext.Provider value={moodHost}>
+        <div className={`agent-activity ${running ? 'active' : 'done'} staged ${folds && !open ? 'folded' : 'open'}`}>
+            {folds && (
+                <TurnSummary
+                    rows={rows}
+                    open={open}
+                    controls={listId}
+                    workedMs={workedMs}
+                    glyph={!open && finalGlyph !== 'brain' ? finalGlyph : undefined}
+                    hostsMood={!open && moodHost}
+                    onToggle={() => setOpen((o) => !o)}
+                />
+            )}
+            {(!folds || open) && (
+                <ol className="flow-stages" id={listId} aria-label={t('activity.plan')}>
+                    {stages.texts.map((text, i) => {
+                        const status = stages.statuses[i];
+                        // The stage under way shows its steps on the live line instead.
+                        const opens = shown[i] && !(running && i === endStage);
+                        const stageOpen = opens && isOpen(i);
+                        const stepsId = `${listId}-${i}`;
+                        const head = (
+                            <>
+                                {/* Keyed by status, so a stage being ticked off plays its change. */}
+                                <span key={status} role="img" className="flow-stage-icon" aria-label={t.bare(PLAN_STATUS_LABEL[status])}>
+                                    <StageIcon status={status} />
+                                </span>
+                                <span className="flow-stage-text" dir="auto">{text}</span>
+                                {opens && <ChevronRight size={12} className={`flow-tool-chevron ${stageOpen ? 'expanded' : ''}`} />}
+                            </>
+                        );
+                        return (
+                            <li key={i} className={`flow-stage ${status}`}>
+                                {opens ? (
+                                    <button type="button" className="flow-stage-head" aria-expanded={stageOpen} aria-controls={stepsId} onClick={() => toggle(i)}>
+                                        {head}
+                                    </button>
+                                ) : (
+                                    <div className="flow-stage-head">{head}</div>
+                                )}
+                                {stageOpen && (
+                                    <div className="flow-stage-steps" id={stepsId}>
+                                        <StepsActivity
+                                            steps={stages.segments[i]}
+                                            isActive={false}
+                                            running={false}
+                                            flat
+                                            answer={answer}
+                                            moodHost={moodHost && !running && i === endStage}
+                                            finalGlyph={!running && i === endStage ? finalGlyph : 'brain'}
+                                        />
+                                    </div>
+                                )}
+                            </li>
+                        );
+                    })}
+                </ol>
+            )}
+        </div>
+        </MoodHostContext.Provider>
+    );
+}
+
+/** A stage's mark: ticked, under way, stopped short or not started. */
+function StageIcon({ status }: { status: PlanItemStatus }) {
+    if (status === 'done') return <CheckCircle2 size={14} className="plan-icon-done" />;
+    if (status === 'running') return <CircleDot size={14} className="stage-icon-running" />;
+    if (status === 'failed') return <AlertCircle size={14} className="plan-icon-failed" />;
+    if (status === 'stopped') return <AlertCircle size={14} className="plan-icon-stopped" />;
+    return <Circle size={14} className="plan-icon-pending" />;
+}
+
+function StepsActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking = isActive, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false, livePhase = 'think', flat = false, startedAt }: AgentActivityProps & {
+    /** A stage the user opened: its steps show at once, with no line to fold behind. */
+    flat?: boolean;
+    /** When the turn began, for the live line's clock; else it counts from the run's first step. */
+    startedAt?: number;
+}) {
     const t = useT();
     // Each run of steps between the model's own words sits behind its own line; saved chats reopen folded.
     const [openGroups, setOpenGroups] = useState<Set<number>>(new Set());
@@ -891,7 +1074,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
         // Only the run still growing is live; the ones before it are done.
         const live = running && item === lastItem;
         // A run that failed, or a turn stopped short, has no line to fold behind: its steps stay in view.
-        const folds = !live && !keepOpen && !rows.some(isTurnError) && rows.length >= 2;
+        const folds = !flat && !live && !keepOpen && !rows.some(isTurnError) && rows.length >= 2;
         const cardOpen = !(live || folds) || openGroups.has(item.id);
         return { item, rows, live, folds, cardOpen };
     });
@@ -902,7 +1085,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
     const earlier = timeline.slice(0, foldEnd);
     const earlierRows = groups.filter((g) => earlier.includes(g.item)).flatMap((g) => g.rows);
     // A failed turn keeps its steps in view; a lone run before the first words folds on its own line.
-    const foldsEarlier = earlier.some((item) => item.kind === 'note') && earlierRows.length > 0 && !earlierRows.some(isTurnError);
+    const foldsEarlier = !flat && earlier.some((item) => item.kind === 'note') && earlierRows.length > 0 && !earlierRows.some(isTurnError);
     const hidden = (g: (typeof groups)[number]) => foldsEarlier && !earlierOpen && earlier.includes(g.item);
     // Calls the user can see right now; a folded run has nothing to sift.
     const openCalls = groups.filter((g) => g.cardOpen && !hidden(g)).flatMap((g) => g.rows).filter((r) => r.type === 'tool').length;
@@ -921,7 +1104,6 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                     <LiveRow
                         rows={rows}
                         now={now}
-                        durations={durations}
                         awaitingUser={awaitingUser}
                         status={toolStatus}
                         open={open}
@@ -930,6 +1112,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                         between={between}
                         pausing={eyesOn}
                         pausePhase={livePhase}
+                        startedAt={startedAt}
                         onToggle={() => toggleGroup(item.id)}
                     />
                 )}
@@ -945,7 +1128,12 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                     />
                 )}
                 {/* One finished step needs no box around it: it reads as a quiet line between the words. */}
-                {cardOpen && <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId}>{cardRows(rows.filter(keep))}</div>}
+                {/* The live line above already wears the eyes, so the steps in its card keep still. */}
+                {cardOpen && (
+                    <EyesOnLine.Provider value={live}>
+                        <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId}>{cardRows(rows.filter(keep))}</div>
+                    </EyesOnLine.Provider>
+                )}
                 {/* An error or warning never hides behind the line; the note on a call GAIA ran without asking goes with the call. */}
                 {!cardOpen && rows.filter((r) => isTurnError(r) || (isWarning(r) && !isAutoApprovalNotice(r))).map((r) => renderRow(r))}
                 {/* Nor does the download an image step asked for. */}
@@ -984,7 +1172,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                 // Before the first step, or after the model's words, the line the next run will grow from.
                 running && modelWorking && liveLine && lastItem?.kind !== 'steps' && (
                     <div key="live-group" className="flow-group">
-                        <LiveRow rows={[]} now={now} durations={durations} awaitingUser={awaitingUser} status={toolStatus} open={false} controls="" host={false} between={liveLine} pausing pausePhase={livePhase} onToggle={() => {}} />
+                        <LiveRow rows={[]} now={now} awaitingUser={awaitingUser} status={toolStatus} open={false} controls="" host={false} between={liveLine} pausing pausePhase={livePhase} startedAt={startedAt} onToggle={() => {}} />
                     </div>
                 ),
             ]}
@@ -1052,10 +1240,9 @@ function TurnSummary({ rows, open, controls, workedMs, glyph, hostsMood, onToggl
 }
 
 /** While the turn runs, one line: what it is doing now and for how long, opening to the steps so far. */
-function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, host, between, pausing = false, pausePhase = 'think', onToggle }: {
+function LiveRow({ rows, now, awaitingUser, status, open, controls, host, between, pausing = false, pausePhase = 'think', startedAt, onToggle }: {
     rows: ActivityRow[];
     now: number;
-    durations: Map<number, number>;
     awaitingUser: boolean;
     status: string | null;
     open: boolean;
@@ -1066,6 +1253,7 @@ function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, h
     /** No step runs but the model is still at work, so the eyes keep going. */
     pausing?: boolean;
     pausePhase?: EyesPhase;
+    startedAt?: number;
     onToggle: () => void;
 }) {
     const t = useT();
@@ -1074,13 +1262,14 @@ function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, h
     const waiting = !!current?.active && current.type === 'tool' && awaitingUser;
     let title: string;
     if (!current) title = t('activity.thinking');
-    else if (current.type === 'thinking') title = thoughtLabel(!!current.active, current.active ? now - current.timestamp : durations.get(current.id), t);
+    // The line's clock already counts, so the title never carries a second time.
+    else if (current.type === 'thinking') title = t('activity.thinking');
     else if (waiting) title = t('activity.waiting');
     else if (current.active && status) title = localizeLiveStatus(t, status);
     else title = toolRowText(current, t);
-    const first = rows[0];
+    const from = startedAt ?? rows[0]?.timestamp;
     // A call held for the user's answer hasn't started, so the turn's clock waits too.
-    const ms = first && !waiting ? now - first.timestamp : 0;
+    const ms = from != null && !waiting ? now - from : 0;
     const Icon = current?.type === 'tool' ? getToolMeta(current.tool, current).icon : undefined;
     return (
         <div className="flow-live">
@@ -1093,13 +1282,15 @@ function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, h
                 title={!between && current?.type === 'tool' && title !== toolRowText(current, t) ? toolRowText(current, t) : undefined}
             >
                 {/* One set of eyes for the whole run: they never leave the line between steps, so nothing blinks. */}
+                {/* The eyes stay on this line for the whole turn, the card open or shut. */}
                 <StepGlyph
-                    live={pausing || (!!current?.active && !waiting && !open)}
+                    live
                     phase={pausing ? pausePhase : waiting ? 'wait' : current?.type === 'tool' ? eyesPhase(toolRowText(current), false) : 'think'}
                     host={host}
                     settled={Icon ? <Icon size={13} className="flow-tool-icon" /> : 'brain'}
                 />
-                <span className="flow-live-title" dir="auto">
+                {/* Keyed by what runs, so the words fade over when the turn moves on. */}
+                <span key={between ? 'between' : current?.id ?? 'start'} className="flow-live-title" dir="auto">
                     {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : <RowLine text={title} />}
                 </span>
                 {ms >= 1000 && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed(ms / 1000)}</bdi>}
@@ -1110,6 +1301,9 @@ function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, h
         </div>
     );
 }
+
+/** Set inside the live run's card: the line above it wears the eyes, so its steps keep still. */
+const EyesOnLine = createContext(false);
 
 /** Set inside a run's live line, whose own eyes (and clock, once it shows one) stand in for the pause's. */
 export const InLiveRow = createContext<{ clock: boolean } | null>(null);
@@ -1212,6 +1406,7 @@ function FlowThought({ step, live, durationMs, now, host = false, settled = 'bra
     const t = useT();
     const text = (step.detail || '').trim();
     const [open, setOpen] = useState(false);
+    const onLine = useContext(EyesOnLine);
 
     if (!text) return null;
 
@@ -1222,7 +1417,7 @@ function FlowThought({ step, live, durationMs, now, host = false, settled = 'bra
                 onClick={() => setOpen((o) => !o)}
                 aria-expanded={open}
             >
-                <StepGlyph live={live} phase="think" settled={settled} host={host} />
+                <StepGlyph live={live && !onLine} phase="think" settled={live ? 'brain' : settled} host={host} watchMood={onLine} />
                 <span>{thoughtLabel(live, live ? now - step.timestamp : durationMs, t)}</span>
                 <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
             </button>
@@ -1361,6 +1556,7 @@ function RowLine({ text }: { text: string }) {
 function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, status = null, thoughtMs, host = false, autoNote }: FlowToolCardProps) {
     const t = useT();
     const Icon = getToolMeta(step.tool, step).icon;
+    const onLine = useContext(EyesOnLine);
     // A call held for the user's answer hasn't started, so it neither runs nor times.
     const waiting = !!step.active && awaitingUser;
     const live = !waiting && !!step.active && status ? localizeLiveStatus(t, status) : '';
@@ -1384,9 +1580,10 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
             >
                 <div className="flow-tool-left">
                     <StepGlyph
-                        live={!!step.active && !waiting}
+                        live={!!step.active && !waiting && !onLine}
                         phase={waiting ? 'wait' : eyesPhase(toolRowText(step), false)}
                         host={host}
+                        watchMood={onLine}
                         settled={notRun ? <Ban size={13} className="flow-tool-icon" /> : <Icon size={13} className="flow-tool-icon" />}
                     />
                     {/* A narration GAIA has no label for stays English; it truncates at its own end. */}

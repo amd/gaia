@@ -209,31 +209,36 @@ describe('plain step lines', () => {
         expect(screen.queryByText('Thinking')).toBeNull();
     });
 
-    it("puts GAIA's eyes in a running call's icon slot, and the call's blue icon there once it ends", () => {
+    it("keeps GAIA's eyes on the live line while a call runs, opened or not, and the call's own icon in the card", () => {
         const running = call(1, 'Reading file: notes.txt', { active: true, success: undefined, result: undefined });
         const { container, rerender } = render(<AgentActivity steps={[running]} isActive running />);
+        const lineEyes = () => container.querySelector('.flow-live-row .step-glyph .gaia-eyes');
+        expect(lineEyes()?.getAttribute('data-eyes')).toBe('read');
         openLive();
+        expect(lineEyes()?.getAttribute('data-eyes')).toBe('read');
 
-        const glyph = () => container.querySelector('.flow-tool .step-glyph')!;
-        expect(glyph().querySelector('.gaia-eyes')?.getAttribute('data-eyes')).toBe('read');
-        expect(container.querySelector('.flow-tool-spinner')).toBeNull();
-
-        rerender(<AgentActivity steps={[{ ...running, active: false, success: true }]} isActive running />);
+        const glyph = () => container.querySelector('.flow-card .flow-tool .step-glyph')!;
         expect(glyph().querySelector('.gaia-eyes')).toBeNull();
         expect(glyph().querySelector('svg.flow-tool-icon')).not.toBeNull();
-        expect(glyph().classList.contains('is-settling')).toBe(true);
+        expect(container.querySelectorAll('.step-glyph.is-live')).toHaveLength(1);
+
+        rerender(<AgentActivity steps={[{ ...running, active: false, success: true }]} isActive running />);
+        expect(lineEyes()).not.toBeNull();
+        expect(glyph().querySelector('svg.flow-tool-icon')).not.toBeNull();
     });
 
-    it('turns the eyes of a live thought into a brain once it ends', () => {
+    it('shows a live thought in the opened card as the brain, the eyes staying on the line', () => {
         const thought = { id: 1, type: 'thinking', label: 'Thinking', detail: 'Weigh it up.', active: true, timestamp: Date.now() } as const;
         const { container, rerender } = render(<AgentActivity steps={[thought]} isActive running />);
         openLive();
 
-        const eyes = () => container.querySelector('.flow-reasoning .step-glyph .gaia-eyes')!;
-        expect(eyes().getAttribute('data-eyes')).toBe('think');
+        const rowEyes = () => container.querySelector('.flow-reasoning .step-glyph .gaia-eyes')!;
+        expect(rowEyes().getAttribute('data-eyes')).toBe('brain');
+        expect(container.querySelector('.flow-live-row .gaia-eyes')!.getAttribute('data-eyes')).toBe('think');
 
         rerender(<AgentActivity steps={[{ ...thought, active: false }]} isActive running />);
-        expect(eyes().getAttribute('data-eyes')).toBe('brain');
+        expect(rowEyes().getAttribute('data-eyes')).toBe('brain');
+        expect(container.querySelectorAll('.step-glyph.is-live')).toHaveLength(1);
     });
 
     it('shows a finished thought from history as the brain, without playing it', () => {
@@ -257,16 +262,15 @@ describe('plain step lines', () => {
         expect(timelineShowsFinalGlyph([thought])).toBe(true);
     });
 
-    it("turns a live thought's eyes into the final icon when it ends", () => {
+    it('puts the final icon on the thought that led to the answer once it ends', () => {
         const thought = { id: 1, type: 'thinking', label: 'Thinking', detail: 'They were kind.', active: true, timestamp: Date.now() } as const;
         const { container, rerender } = render(<AgentActivity steps={[thought]} isActive running finalGlyph="heart" />);
         openLive();
-        expect(container.querySelector('.flow-reasoning .step-glyph .gaia-eyes')!.getAttribute('data-eyes')).toBe('think');
+        expect(container.querySelector('.flow-reasoning .step-glyph .gaia-eyes')!.getAttribute('data-eyes')).toBe('brain');
 
         rerender(<AgentActivity steps={[{ ...thought, active: false }]} isActive running finalGlyph="heart" />);
         const glyph = container.querySelector('.flow-reasoning .step-glyph')!;
         expect(glyph.querySelector('.final-glyph')!.getAttribute('data-glyph')).toBe('heart');
-        expect(glyph.classList.contains('is-settling')).toBe(true);
     });
 
     it("waits for GAIA's mood to finish before the eyes become the icon, so they are never in two places", () => {

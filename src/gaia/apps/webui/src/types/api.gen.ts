@@ -321,6 +321,7 @@ export interface AgentStepResponse {
   result?: string | null;
   ruleIds?: string[] | null;
   skipped?: boolean | null;
+  stageStatuses?: ("pending" | "in_progress" | "completed")[] | null;
   success?: boolean | null;
   timedOut?: boolean | null;
   timestamp?: number;

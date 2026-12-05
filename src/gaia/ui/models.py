@@ -745,6 +745,8 @@ class AgentStepResponse(BaseModel):
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None
     currentStep: Optional[int] = None
+    # An update_plan list: each stage's "pending", "in_progress" or "completed".
+    stageStatuses: Optional[List[Literal["pending", "in_progress", "completed"]]] = None
     narration: Optional[str] = None
     # The narration is the model's own words for the step, shown untranslated.
     modelTitle: Optional[bool] = None

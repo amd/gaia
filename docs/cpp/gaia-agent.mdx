@@ -228,6 +228,10 @@ A correction you gave the Python agent for a skill applies here too. The Python 
 
 Installing from the hub, or from a folder that has a `SIGNATURE.json`, needs a build with OpenSSL: it does the HTTPS download, the SHA-256 check and the signature check. A build without it stops the install and says so. The release binaries include it.
 
+### Stages
+
+`update_plan` shows the user the stages of a longer job and ticks them off. The prompt tells the model to call it first when answering will take three or more tool calls, with two to five stages in plain words, and to send the whole list again as each stage finishes. The Agent UI draws it as the turn's checklist, with each step under the stage it ran in, and never as a step of its own; the terminal UI shows it as "Updating the plan". A list with no stages or more than eight, a stage over 120 characters, a status other than `pending`, `in_progress` or `completed`, or two stages in progress at once is refused with what to fix, and nothing is shown.
+
 ### Helpers
 
 `delegate_task` lets the agent hand parts of a job to helpers: it gives each a task, they work side by side, each in its own context, and only their conclusions come back. That keeps the agent's own context small on jobs with a lot of reading, and finishes them sooner. The agent decides whether to split. Its instructions say to use helpers for independent reading or judgement, such as one question per file, and to do the work itself when one command or script covers it, when the job is small, or when it writes.

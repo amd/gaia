@@ -195,6 +195,7 @@ _NARRATION_OVERRIDES = {
     "answer_question_about_image": "Looking at the image",
     "analyze_image": "Looking at the image",
     "request_user_input": "Asking you a question",
+    "update_plan": "Updating the plan",
     "run_python": "Running Python",
     "execute_python_file": "Running a Python file",
     "bookmark": "Bookmarking a folder",

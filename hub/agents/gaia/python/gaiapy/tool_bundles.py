@@ -241,6 +241,9 @@ FULL_CORE_TOOLS = frozenset(
         "set_loop_state",
         "request_user_input",
         "sleep",
+        # the stages the user sees ticked off -- the prompt asks for it first,
+        # before retrieval could rank it in
+        "update_plan",
         # finds any tool or skill the list lacks
         "search_tools",
         "read_tool_output",
@@ -577,6 +580,11 @@ FULL_BUNDLES = [
             "something on or off, switching models, connecting an account, "
             "permissions, finding a chat, shortcuts, what a button means."
         ),
+    ),
+    ToolBundle(
+        name="plan",
+        members=frozenset({"update_plan"}),
+        description="Show the user the stages of a long task and tick them off.",
     ),
     # Split from "email" to stay under the per-bundle cap. Its own menu line
     # names the questions only these answer, so the loader can pick it alone.

@@ -52,6 +52,7 @@ from gaia.agents.tools.connect_card import (
     CONNECT_CARD_SUMMARY,
     connect_card_in,
 )
+from gaia.agents.tools.plan_tools import PLAN_TOOL, check_stages
 from gaia.llm.providers.lemonade import (
     NATIVE_TOOL_CALLS_PREFIX,
     TOOL_CALL_PROGRESS_INTERVAL_S,
@@ -834,10 +835,22 @@ class SSEOutputHandler(OutputHandler):
         # Live line for a draft answer a check is replacing; the draft is taken
         # back when the next reply or tool call starts. None when none is.
         self._superseded_answer: Optional[str] = None
+        # The call in flight is update_plan, whose events become the checklist.
+        self._stage_call = False
 
     def _emit(self, event: Dict[str, Any]):
         """Push an event to the queue for SSE delivery."""
         etype = event.get("type") if event else None
+        if etype in ("tool_start", "tool_args", "tool_result", "tool_end"):
+            if etype == "tool_start":
+                self._stage_call = event.get("tool") == PLAN_TOOL
+            if self._stage_call:
+                # The stage list is the turn's checklist, never a step of its own.
+                if etype == "tool_start":
+                    self._flush_commentary()
+                elif etype == "tool_args":
+                    self._emit_stages(event.get("args"))
+                return
         if self._superseded_answer is not None and etype in (
             "chunk",
             "tool_start",
@@ -862,11 +875,7 @@ class SSEOutputHandler(OutputHandler):
             )
             self._text_since_tool += event.get("content") or ""
         elif etype == "tool_start":
-            # Text written just before a call narrates the work; it is not the answer.
-            note = self._text_since_tool.strip()
-            if note:
-                self.event_queue.put({"type": "commentary", "content": note})
-            self._text_since_tool = ""
+            self._flush_commentary()
         elif etype == "answer":
             self._text_since_tool = ""
         elif etype in ("thinking", "status") and event.get("retracts_answer"):
@@ -875,6 +884,32 @@ class SSEOutputHandler(OutputHandler):
             self._text_since_tool = ""
             self._shown_fence, self._shown_line_start = None, True
         self.event_queue.put(event)
+
+    def _flush_commentary(self) -> None:
+        """Text written just before a call narrates the work; it is not the answer."""
+        note = self._text_since_tool.strip()
+        if note:
+            self.event_queue.put({"type": "commentary", "content": note})
+        self._text_since_tool = ""
+
+    def _emit_stages(self, args: Any) -> None:
+        """Send update_plan's list as the turn's checklist; a bad list waits for the model's retry."""
+        try:
+            stages = check_stages(
+                (args or {}).get("items") if isinstance(args, dict) else None
+            )
+        except ValueError as e:
+            logger.info("update_plan list not shown: %s", e)
+            return
+        texts = [s["content"] for s in stages]
+        self.event_queue.put(
+            {
+                "type": "plan",
+                "steps": texts,
+                "step_narrations": texts,
+                "stage_statuses": [s["status"] for s in stages],
+            }
+        )
 
     def _fence_at(self, unshown: str) -> "tuple[Optional[str], bool]":
         """Fence and line-start state at the end of *unshown*, after what was shown."""

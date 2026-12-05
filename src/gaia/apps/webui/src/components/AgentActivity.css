@@ -96,13 +96,18 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: clip;
-    animation: fade-cut-inline both;
-    animation-timeline: scroll(self inline);
+    /* The words fade over as the turn moves on; the cut at the end follows the scroll. */
+    animation: fade-cut-inline both, liveTitleIn var(--duration-fast) var(--ease);
+    animation-timeline: scroll(self inline), auto;
 }
 .flow-live-title:has(.flow-tool-arg) {
     display: flex;
     gap: 0.3em;
-    animation: none;
+    animation: liveTitleIn var(--duration-fast) var(--ease);
+}
+@keyframes liveTitleIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
 }
 
 /* ── The card a line opens to: one row per step, hairlines between ── */
@@ -638,6 +643,86 @@
 .plan-icon-stopped { color: var(--text-muted); }
 .plan-icon-pending { color: var(--text-muted); opacity: 0.6; }
 
+/* ── The model's stages, each holding the steps it took for them ── */
+.flow-stages {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.agent-activity.staged.active {
+    margin-bottom: 4px;
+}
+.agent-activity.staged.done .flow-stages {
+    padding-inline-start: 12px;
+    border-inline-start: 1px solid var(--border-light);
+}
+.flow-stage-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+}
+/* A finished stage opens to the steps it took. */
+button.flow-stage-head {
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 13px;
+    text-align: start;
+    cursor: pointer;
+}
+button.flow-stage-head:hover .flow-stage-text,
+button.flow-stage-head:focus-visible .flow-stage-text {
+    color: var(--text-primary);
+}
+.flow-stage-head .flow-tool-chevron {
+    flex-shrink: 0;
+    color: var(--text-muted);
+}
+.flow-stage-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+}
+.flow-stage-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    transition: color var(--duration) var(--ease);
+}
+/* A stage being ticked off, or starting, plays its change. */
+.agent-activity.active .flow-stage-icon {
+    animation: stageMark var(--duration) var(--ease);
+}
+@keyframes stageMark {
+    from { opacity: 0; transform: scale(0.6); }
+    to { opacity: 1; transform: scale(1); }
+}
+.flow-stage.running .flow-stage-text {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+.flow-stage.pending .flow-stage-text,
+.flow-stage.stopped .flow-stage-text {
+    color: var(--text-muted);
+}
+.stage-icon-running { color: var(--text-primary); }
+/* A stage's steps sit under its words, lined up with the text past the mark. */
+.flow-stage-steps {
+    margin-top: 4px;
+    padding-inline-start: 22px;
+    animation: fadeIn var(--duration-fast) var(--ease);
+}
+.flow-stage-steps > .agent-activity {
+    margin-bottom: 0;
+}
+
 /* The live checklist sits under the timeline while the turn runs. */
 .agent-activity > .flow-plan {
     margin-top: 2px;
@@ -1081,6 +1166,9 @@
     .agent-activity.active .flow-card > .flow-tool,
     .flow-tool-detail,
     .flow-plan,
+    .flow-live-title:has(.flow-tool-arg),
+    .agent-activity.active .flow-stage-icon,
+    .flow-stage-steps,
     .agent-activity.active .flow-error,
     .agent-activity.active .flow-policy-alert {
         animation: none;
@@ -1090,9 +1178,16 @@
         transition: none;
     }
 
+    /* Keep the cut at the end; drop only the fade between steps. */
+    .flow-live-title {
+        animation: fade-cut-inline both;
+        animation-timeline: scroll(self inline);
+    }
+
     .flow-tool-chevron,
     .flow-steps-summary,
-    .flow-live-row {
+    .flow-live-row,
+    .flow-stage-text {
         transition: none;
     }
 }

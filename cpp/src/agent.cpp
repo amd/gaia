@@ -660,10 +660,19 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
+    const std::string rule = toolCallRule();
     if (!willSendTools) {
-        oss << (cfg.responseMode == ResponseMode::Conversational
-                    ? CONVERSATIONAL_FORMAT_TEMPLATE
-                    : RESPONSE_FORMAT_TEMPLATE);
+        std::string format =
+            cfg.responseMode == ResponseMode::Conversational ? CONVERSATIONAL_FORMAT_TEMPLATE : RESPONSE_FORMAT_TEMPLATE;
+        if (!rule.empty()) {
+            // After the format's opening line, before how to call a tool.
+            const size_t header = format.find("====\n");
+            const size_t firstPara = format.find("\n\n", header);
+            format.insert(firstPara + 2, rule + "\n\n");
+        }
+        oss << format;
+    } else if (!rule.empty()) {
+        oss << "\n" << rule << "\n";
     }
 
     return oss.str();

@@ -1631,6 +1631,67 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+const STAGE_TEXTS = ['Get the price', 'Check market signals', 'Weigh the evidence'];
+
+/** A Bitcoin turn the model split into stages: finished, or stopped on the second stage. */
+function withStages(stopped: boolean) {
+    const step = (id: number, extra: Record<string, unknown>) => ({ id, active: false, timestamp: id * 1000, ...extra });
+    const stages = (id: number, marks: string[]) => step(id, {
+        type: 'plan', label: 'Created plan', planSteps: STAGE_TEXTS, planNarrations: STAGE_TEXTS, stageStatuses: marks, success: true,
+    });
+    const read = (id: number, page: string, done = true) => step(id, {
+        type: 'tool', label: 'Using fetch_page', tool: 'fetch_page', narration: `Reading web page: ${page}`,
+        ...(done ? { success: true, result: 'ok' } : {}),
+    });
+    return async (page: Page): Promise<void> => {
+        await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+            route.fulfill({
+                json: {
+                    messages: [
+                        { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Look up the BTC price and say whether it has bottomed', created_at: NOW.toISOString(), rag_sources: null },
+                        {
+                            id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null,
+                            content: stopped ? '' : 'Bitcoin is at **$42,400**, down 16.8% today. No bottom yet: it is still making lower lows.',
+                            ...(stopped ? { stopped: true } : {}),
+                            agent_steps: [
+                                stages(1, ['in_progress', 'pending', 'pending']),
+                                read(2, 'coingecko.com/en/coins/bitcoin'),
+                                stages(3, ['completed', 'in_progress', 'pending']),
+                                read(4, 'coindesk.com/markets/bitcoin-fear-and-greed', !stopped),
+                            ],
+                        },
+                    ],
+                    total: 2,
+                },
+            }),
+        );
+    };
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`a finished turn opens to its stages, all ticked off (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withStages(false));
+        await page.locator('.msg-assistant .flow-steps-summary').first().click();
+        await expect(page.locator('.flow-stage')).toHaveCount(3);
+        await expect(page.locator('.flow-stage.done')).toHaveCount(3);
+        // Each stage opens to its own steps.
+        await page.locator('.flow-stage').nth(1).locator('button.flow-stage-head').click();
+        await expect(page.locator('.flow-stage').nth(1).locator('.flow-stage-steps')).toContainText('coindesk.com');
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-done-${locale}.png`) });
+    });
+
+    test(`a stopped turn stays open on the stage it reached (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withStages(true));
+        await expect(page.locator('.flow-stage')).toHaveCount(3);
+        expect(await page.locator('.flow-stage').evaluateAll((els) => els.map((el) => el.className))).toEqual([
+            'flow-stage done', 'flow-stage stopped', 'flow-stage pending',
+        ]);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-stopped-${locale}.png`) });
+    });
+}
+
 async function withArabicTable(page: Page): Promise<void> {
     const table = '| الاسم | المبلغ |\n| --- | --- |\n| إيجار | 1200 |\n| طعام | 450 |';
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
@@ -2320,6 +2381,68 @@ for (const locale of ['en', 'ar']) {
         // Every label starts at the same edge, eyes or icon.
         expect(new Set(await edges()).size).toBe(1);
         await shot(page, `step-rows-done-${theme}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`a turn with stages keeps one live line, and the same eyes, under its list (${locale})`, async ({ page }, testInfo) => {
+        const theme = testInfo.project.name === 'dark' ? 'dark' : 'light';
+        await page.addInitScript(() => {
+            const real = window.fetch;
+            window.fetch = (input, init) => {
+                if (!String(input).includes('/chat/send')) return real(input, init);
+                const body = new ReadableStream({
+                    start(controller) {
+                        (window as unknown as { __send: (e: unknown) => void }).__send = (event) =>
+                            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+                    },
+                });
+                return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+            };
+        });
+        await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+        const send = (events: unknown[]) => page.evaluate((list) => {
+            for (const e of list) (window as unknown as { __send: (e: unknown) => void }).__send(e);
+        }, events);
+        const box = page.getByRole('textbox').first();
+        await box.fill('Look up the BTC price and say whether it has bottomed');
+        await box.press('Enter');
+        await page.waitForFunction(() => '__send' in window);
+        const stages = (marks: string[]) => ({ type: 'plan', steps: STAGE_TEXTS, step_narrations: STAGE_TEXTS, stage_statuses: marks });
+
+        await send([
+            stages(['in_progress', 'pending', 'pending']),
+            { type: 'tool_start', tool: 'fetch_page', narration: 'Reading web page: coingecko.com/en/coins/bitcoin' },
+        ]);
+        const line = page.locator('.flow-live-row');
+        await expect(line).toHaveCount(1);
+        await expect(line).toContainText('coingecko.com');
+        await page.evaluate(() => { (window as unknown as { __eyes: Element | null }).__eyes = document.querySelector('.flow-live-row .step-glyph'); });
+
+        await send([
+            { type: 'tool_end', success: true },
+            stages(['completed', 'in_progress', 'pending']),
+            { type: 'tool_start', tool: 'fetch_page', narration: 'Reading web page: coindesk.com/markets/bitcoin-fear-and-greed' },
+        ]);
+        await expect(line).toContainText('coindesk.com');
+        await expect(page.locator('.flow-stage.done')).toHaveCount(1);
+        // The line is under the list, not in a stage, and its eyes are the same ones: they never jumped.
+        await expect(page.locator('.flow-stages .flow-live-row')).toHaveCount(0);
+        expect(await page.evaluate(() => {
+            const kept = (window as unknown as { __eyes: Element | null }).__eyes;
+            return !!kept && kept.isConnected && kept === document.querySelector('.flow-live-row .step-glyph');
+        })).toBe(true);
+        await expect(line.locator('.step-glyph.is-live')).toHaveCount(1);
+        await shot(page, `stages-running-${theme}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        // A finished stage opens to the steps it took.
+        const first = page.locator('.flow-stage').first().locator('button.flow-stage-head');
+        await first.click();
+        await expect(first).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.locator('.flow-stage').first().locator('.flow-stage-steps')).toContainText('coingecko.com');
+        await shot(page, `stages-running-opened-${theme}-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
 }

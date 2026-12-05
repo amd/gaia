@@ -93,6 +93,7 @@ from gaia.agents.base.tool_grants import (
     SITE_ARG,
 )
 from gaia.agents.base.untrusted_text import strip_untrusted_field_markers
+from gaia.agents.tools.plan_tools import PLAN_TOOL
 from gaia.ui.event_narration import (
     DEBUG_CHANNEL,
     derive_narration,
@@ -466,6 +467,25 @@ class CanonicalTranslator:
         return self._user_status(content)
 
     def _on_plan(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
+        statuses = event.get("stage_statuses")
+        if isinstance(statuses, list):
+            # The stage list goes out as the call gaiacpp sends; the host draws it.
+            items = [
+                {"content": str(text), "status": status}
+                for text, status in zip(event.get("steps") or [], statuses)
+            ]
+            out = self._flush_pending()
+            out.append(self._emit_tool_call(PLAN_TOOL, {"items": items}))
+            self._result_seen_since_call = True
+            out.append(
+                {
+                    "type": "tool_result",
+                    "tool": PLAN_TOOL,
+                    "data": {"status": "success"},
+                    "preview": "",
+                }
+            )
+            return out
         steps = event.get("steps") or []
         joined = " → ".join(str(s) for s in steps)
         out = self._user_status(f"Plan: {joined}" if joined else "Plan")

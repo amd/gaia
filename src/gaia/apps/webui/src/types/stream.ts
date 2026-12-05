@@ -3,7 +3,7 @@
 
 /** Events streamed over SSE during a chat turn. */
 
-import type { AutoApprovalMode, Document, InferenceStats, MCPServerStatus, McpOutput, TurnSummary } from './index';
+import type { AutoApprovalMode, StageStatus, Document, InferenceStats, MCPServerStatus, McpOutput, TurnSummary } from './index';
 
 /** Extended SSE event types for agent communication. */
 export type StreamEventType =
@@ -107,6 +107,8 @@ export interface StreamEvent {
     /** One plain line per plan step, parallel to `steps` (for plan events). */
     step_narrations?: string[];
     current_step?: number;
+    /** On a `plan` from update_plan: each stage's state, parallel to `steps`. */
+    stage_statuses?: StageStatus[];
     /** What a tool call does, in plain words (for tool_start and tool_args). */
     narration?: string;
     /** The narration is the model's own words for the step (tool_start, tool_args): shown as written. */

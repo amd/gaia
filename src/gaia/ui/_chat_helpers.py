@@ -5947,9 +5947,12 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         ),
                         None,
                     )
+                    # A stage list keeps every update in place: the steps after
+                    # one belong to the stage it marks in progress.
                     same_plan = (
                         last_plan
                         if last_plan is not None
+                        and "stage_statuses" not in event
                         and last_plan.get("planSteps") == event.get("steps")
                         else None
                     )
@@ -5969,6 +5972,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                                 "planSteps": event.get("steps"),
                                 "planNarrations": event.get("step_narrations"),
                                 "currentStep": event.get("current_step"),
+                                "stageStatuses": event.get("stage_statuses"),
                                 "active": False,
                                 "success": True,
                                 "timestamp": int(

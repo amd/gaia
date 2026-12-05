@@ -906,6 +906,9 @@ export interface RetrievalChunk {
 /** The permission mode that let a call run without asking. */
 export type AutoApprovalMode = 'full_access' | 'accept_edits';
 
+/** A stage of the model's own plan (update_plan). */
+export type StageStatus = 'pending' | 'in_progress' | 'completed';
+
 export interface AgentStep {
     id: number;
     type: 'thinking' | 'commentary' | 'tool' | 'plan' | 'status' | 'error' | 'policy_alert';
@@ -951,6 +954,8 @@ export interface AgentStep {
     planNarrations?: string[];
     /** Zero-based index of the plan step being executed (for type='plan'). */
     currentStep?: number;
+    /** The model's own stage list (update_plan): each stage's state, parallel to planSteps. */
+    stageStatuses?: StageStatus[];
     /** What the tool call does, in plain words (for type='tool'). */
     narration?: string;
     /** The narration is the model's own words for the step, shown as written, untranslated. */
