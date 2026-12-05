@@ -20,6 +20,8 @@ namespace gaia {
 
 /// A lock shared by every process on this machine that names it, held until
 /// destroyed. Released by the OS if the holder dies, so a crash never wedges it.
+/// On POSIX it is `<temp>/gaia-<name>.lock`; a link, folder or file with a
+/// second name there is refused, and an existing file's mode is left alone.
 class GAIA_API MachineLock {
 public:
     /// name: letters, digits, '-' and '_' only.
@@ -160,7 +162,8 @@ public:
 ///     editor, `sudo`, `npm login`) returns immediately instead of sitting
 ///     until the timeout, because a tool call has no way to answer it.
 ///   - A timeout or a cancel (see CommandCancelScope) ends the command's whole
-///     tree, not just the shell: its process group on POSIX, its job on
+///     tree, not just the shell: every descendant on Linux, even one in a
+///     session of its own; its process group on macOS; its job on
 ///     Windows. A build or test command spawns children, and leaving them
 ///     running is what makes a timed-out build loop worse than useless.
 ///
