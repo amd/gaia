@@ -493,3 +493,28 @@ def test_an_unreadable_options_file_fails_loudly(tmp_path, not_macos):
 
     with pytest.raises(EmbeddedLemonadeError, match="not a JSON object"):
         manager.write_config()
+
+
+def test_embedded_lemonade_keeps_the_gpu_table_placement_with_vulkan(
+    tmp_path, not_macos
+):
+    saved = {
+        "llamacpp_backend": "vulkan",
+        "llamacpp_args": with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS),
+    }
+    options = _options_after_write_config(tmp_path, {DEFAULT_EMBEDDING_MODEL: saved})
+
+    assert options[DEFAULT_EMBEDDING_MODEL] == saved
+
+
+@pytest.mark.parametrize("backend", ["cpu", "rocm", None])
+def test_embedded_lemonade_drops_the_gpu_table_placement_without_vulkan(
+    tmp_path, not_macos, backend
+):
+    """Saved args load on whichever backend Lemonade picks next."""
+    saved = {"llamacpp_args": with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS)}
+    if backend:
+        saved["llamacpp_backend"] = backend
+    options = _options_after_write_config(tmp_path, {DEFAULT_EMBEDDING_MODEL: saved})
+
+    assert options[DEFAULT_EMBEDDING_MODEL]["llamacpp_args"] == EMBEDDER_LLAMACPP_ARGS

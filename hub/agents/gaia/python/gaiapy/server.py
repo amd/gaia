@@ -3122,7 +3122,7 @@ def _turn_model(request: "QueryRequest") -> Optional[str]:
 def _warmup_blocking() -> None:
     """Make the first real question cheap.
 
-    Three costs move off the first turn: importing the agent stack (faiss,
+    Three costs move off the first turn: importing the agent stack (numpy,
     RAG, tool mixins), loading the model into its Lemonade slot, and the
     first pass over the ~20K-token prompt prefix. The agent's own
     :meth:`warm_up` sends that prefix exactly as a turn would (composed system

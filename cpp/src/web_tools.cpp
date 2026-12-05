@@ -5,10 +5,15 @@
 #include "lower_ascii.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
+#include <exception>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 #include <vector>
@@ -39,7 +44,8 @@ bool splitUrl(const std::string& url, std::string& origin, std::string& path) {
     if (l.rfind("http://", 0) != 0 && l.rfind("https://", 0) != 0) return false;
     const size_t schemeEnd = url.find("://") + 3;
     const size_t slash = url.find_first_of("/?#", schemeEnd);
-    origin = url.substr(0, slash == std::string::npos ? url.size() : slash);
+    // Scheme and host are not case-sensitive; HttpClient and the address check read them lower-case.
+    origin = detail::lowerAscii(url.substr(0, slash == std::string::npos ? url.size() : slash));
     path = slash == std::string::npos ? "/" : url.substr(slash);
     const size_t hash = path.find('#');
     if (hash != std::string::npos) path.erase(hash);
@@ -73,10 +79,194 @@ bool isPrivateV4(uint32_t a) {  // host byte order
            (b0 == 100 && (b1 & 0xC0) == 64) || b0 >= 224;
 }
 
-// The first local/private address `host` resolves to, or "" when all are public.
-// `resolved` is false when the name could not be looked up at all. `first` gets the
-// first address found, for the request to connect to.
-std::string privateAddressOf(const std::string& host, bool& resolved, std::string& first) {
+uint32_t v4From(const uint8_t* b, int i0, int i1, int i2, int i3) {
+    return (uint32_t(b[i0]) << 24) | (uint32_t(b[i1]) << 16) | (uint32_t(b[i2]) << 8) | b[i3];
+}
+
+bool prefixIs(const uint8_t* b, std::initializer_list<uint8_t> prefix) {
+    int i = 0;
+    for (uint8_t p : prefix) {
+        if (b[i++] != p) return false;
+    }
+    return true;
+}
+
+// Local in itself, or carrying a local IPv4 address that a translator or tunnel would reach.
+bool isPrivateV6(const uint8_t* b) {
+    if (b[0] == 0xFE && (b[1] & 0x80) == 0x80) return true;  // link-local and site-local
+    if ((b[0] & 0xFE) == 0xFC || b[0] == 0xFF) return true;   // unique local, multicast
+    // ::a.b.c.d (:: and ::1 too), ::ffff:a.b.c.d, ::ffff:0:a.b.c.d and 64:ff9b::a.b.c.d.
+    if (prefixIs(b, {0, 0, 0, 0, 0, 0, 0, 0}) || prefixIs(b, {0x00, 0x64, 0xFF, 0x9B, 0, 0, 0, 0})) {
+        const bool zeroThenV4 = b[8] == 0 && b[9] == 0 &&
+                                ((b[10] == 0 && b[11] == 0) || (b[10] == 0xFF && b[11] == 0xFF));
+        const bool translated = b[8] == 0xFF && b[9] == 0xFF && b[10] == 0 && b[11] == 0;
+        if (zeroThenV4 || translated) return isPrivateV4(v4From(b, 12, 13, 14, 15));
+    }
+    // 64:ff9b:1::/48: the IPv4 address sits where the operator's prefix length puts it.
+    if (prefixIs(b, {0x00, 0x64, 0xFF, 0x9B, 0x00, 0x01})) {
+        return isPrivateV4(v4From(b, 6, 7, 9, 10)) || isPrivateV4(v4From(b, 7, 9, 10, 11)) ||
+               isPrivateV4(v4From(b, 9, 10, 11, 12)) || isPrivateV4(v4From(b, 12, 13, 14, 15));
+    }
+    if (prefixIs(b, {0x20, 0x02})) return isPrivateV4(v4From(b, 2, 3, 4, 5));                   // 6to4
+    if (prefixIs(b, {0x20, 0x01, 0x00, 0x00})) return isPrivateV4(~v4From(b, 12, 13, 14, 15));  // Teredo client
+    return false;
+}
+
+// An IPv4 address in any form the system resolver reads: one to four parts, each decimal,
+// 0-octal or 0x-hex, the last filling the bytes left. A host whose last part is a number is
+// an address or nothing, as a browser reads it: the outer optional is empty for a name, the
+// inner one for a malformed number.
+std::optional<std::optional<uint32_t>> numericV4(std::string host) {
+    if (!host.empty() && host.back() == '.') host.pop_back();
+    std::vector<std::string> parts;
+    for (size_t pos = 0;;) {
+        const size_t dot = host.find('.', pos);
+        parts.push_back(host.substr(pos, dot == std::string::npos ? std::string::npos : dot - pos));
+        if (dot == std::string::npos) break;
+        pos = dot + 1;
+    }
+    const auto isDigit = [](unsigned char c) { return std::isdigit(c) != 0; };
+    const auto isHex = [](unsigned char c) { return std::isxdigit(c) != 0; };
+    const std::string& last = parts.back();
+    const bool hexLast = last.size() >= 2 && last[0] == '0' && (last[1] == 'x' || last[1] == 'X');
+    const bool lastIsNumber = !last.empty() && (std::all_of(last.begin(), last.end(), isDigit) ||
+                                                (hexLast && std::all_of(last.begin() + 2, last.end(), isHex)));
+    if (!lastIsNumber) return std::nullopt;
+    const auto parse = [](const std::string& p) -> std::optional<uint64_t> {
+        if (p.empty()) return std::nullopt;
+        unsigned base = 10;
+        size_t i = 0;
+        if (p.size() >= 2 && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+            base = 16;
+            i = 2;
+        } else if (p.size() > 1 && p[0] == '0') {
+            base = 8;
+            i = 1;
+        }
+        uint64_t v = 0;
+        for (; i < p.size(); ++i) {
+            const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(p[i])));
+            unsigned d = 99;
+            if (c >= '0' && c <= '9') d = static_cast<unsigned>(c - '0');
+            else if (c >= 'a' && c <= 'f') d = 10u + static_cast<unsigned>(c - 'a');
+            if (d >= base) return std::nullopt;
+            v = v * base + d;
+            if (v > 0xFFFFFFFFull) return std::nullopt;
+        }
+        return v;
+    };
+    const std::optional<uint32_t> malformed;
+    if (parts.size() > 4) return malformed;
+    uint32_t addr = 0;
+    for (size_t i = 0; i + 1 < parts.size(); ++i) {
+        const auto v = parse(parts[i]);
+        if (!v || *v > 255) return malformed;
+        addr |= static_cast<uint32_t>(*v) << (24 - 8 * i);
+    }
+    const auto v = parse(last);
+    const unsigned lastBits = 8u * static_cast<unsigned>(5 - parts.size());
+    if (!v || (lastBits < 32 && *v >= (uint64_t(1) << lastBits))) return malformed;
+    return std::optional<uint32_t>(addr | static_cast<uint32_t>(*v));
+}
+
+std::mutex lookupObserverMu;
+std::function<void(const std::string&)> lookupObserver;
+
+std::atomic<long long> timeLimitOverrideMs{0};
+
+std::chrono::milliseconds fetchTimeLimit() {
+    const long long ms = timeLimitOverrideMs.load();
+    return ms > 0 ? std::chrono::milliseconds(ms) : std::chrono::milliseconds(WebTools::kTimeLimitSec * 1000LL);
+}
+
+std::string describeLimit(std::chrono::milliseconds limit) {
+    return limit.count() % 1000 == 0 ? std::to_string(limit.count() / 1000) + " s"
+                                     : std::to_string(limit.count()) + " ms";
+}
+
+// One web tool call's clock: every request it makes shares the deadline, and Stop ends any of them.
+struct CallClock {
+    std::chrono::milliseconds limit = fetchTimeLimit();
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + limit;
+
+    bool expired() const { return std::chrono::steady_clock::now() >= deadline; }
+    static bool stopped() { return CommandCancelScope::requested(); }
+    std::function<bool()> check() const {
+        return [d = deadline] { return std::chrono::steady_clock::now() >= d || CommandCancelScope::requested(); };
+    }
+    // The error for a call ended by Stop or by its limit, or "" when neither ended it.
+    std::string whyEnded(const std::string& url) const {
+        if (stopped()) return "Stopped before " + url + " finished downloading.";
+        if (expired()) {
+            return "Gave up on " + url + " after " + describeLimit(limit) +
+                   ", the time limit for one web request, redirects included. The site is too slow; try "
+                   "another source or a smaller page.";
+        }
+        return "";
+    }
+};
+
+}  // namespace
+
+void WebTools::setTimeLimitForTests(std::chrono::milliseconds limit) { timeLimitOverrideMs = limit.count(); }
+
+void WebTools::setLookupObserverForTests(std::function<void(const std::string& host)> observer) {
+    std::lock_guard<std::mutex> lock(lookupObserverMu);
+    lookupObserver = std::move(observer);
+}
+
+namespace {
+
+// The system resolver's answer for a host name, screened like an address.
+WebTools::HostCheck resolveName(const std::string& host) {
+    WebTools::HostCheck check;
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* res = nullptr;
+    check.resolved = getaddrinfo(host.c_str(), nullptr, &hints, &res) == 0 && res != nullptr;
+    if (!check.resolved) return check;
+    for (addrinfo* ai = res; ai != nullptr && check.blocked.empty(); ai = ai->ai_next) {
+        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) continue;
+        const void* raw = ai->ai_family == AF_INET
+                              ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr)
+                              : static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr);
+        char text[INET6_ADDRSTRLEN] = {};
+        if (inet_ntop(ai->ai_family, raw, text, sizeof text) == nullptr) continue;
+        if (check.address.empty()) check.address = text;
+        const bool local =
+            ai->ai_family == AF_INET
+                ? isPrivateV4(ntohl(reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr.s_addr))
+                : isPrivateV6(reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr.s6_addr);
+        if (local) check.blocked = text;
+    }
+    freeaddrinfo(res);
+    return check;
+}
+
+}  // namespace
+
+WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::function<bool()>& giveUp) {
+    HostCheck check;
+    if (host.find(':') != std::string::npos) {
+        in6_addr a6{};
+        if (inet_pton(AF_INET6, host.substr(0, host.find('%')).c_str(), &a6) != 1) return check;
+        char text[INET6_ADDRSTRLEN] = {};
+        if (inet_ntop(AF_INET6, &a6, text, sizeof text) == nullptr) return check;
+        check.resolved = true;
+        check.address = host;  // keeps a zone, which the request needs
+        if (isPrivateV6(a6.s6_addr)) check.blocked = text;
+        return check;
+    }
+    if (const auto numeric = numericV4(host)) {
+        if (!*numeric) return check;
+        const uint32_t a = **numeric;
+        check.resolved = true;
+        check.address = std::to_string(a >> 24) + "." + std::to_string((a >> 16) & 0xFF) + "." +
+                        std::to_string((a >> 8) & 0xFF) + "." + std::to_string(a & 0xFF);
+        if (isPrivateV4(a)) check.blocked = check.address;
+        return check;
+    }
 #ifdef _WIN32
     // Name lookup fails until Winsock is started, and a failed lookup is a refusal.
     static const int winsock = [] {
@@ -85,52 +275,59 @@ std::string privateAddressOf(const std::string& host, bool& resolved, std::strin
     }();
     (void)winsock;
 #endif
-    addrinfo hints{};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* res = nullptr;
-    resolved = getaddrinfo(host.c_str(), nullptr, &hints, &res) == 0 && res != nullptr;
-    if (!resolved) return "";
-    std::string found;
-    for (addrinfo* ai = res; ai != nullptr && found.empty(); ai = ai->ai_next) {
-        char buf[INET6_ADDRSTRLEN] = {};
-        if (first.empty() && (ai->ai_family == AF_INET || ai->ai_family == AF_INET6)) {
-            const void* raw = ai->ai_family == AF_INET
-                                  ? static_cast<const void*>(&reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr)
-                                  : static_cast<const void*>(&reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr);
-            char text[INET6_ADDRSTRLEN] = {};
-            if (inet_ntop(ai->ai_family, raw, text, sizeof text) != nullptr) first = text;
-        }
-        if (ai->ai_family == AF_INET) {
-            const auto* sin = reinterpret_cast<const sockaddr_in*>(ai->ai_addr);
-            if (isPrivateV4(ntohl(sin->sin_addr.s_addr))) {
-                inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof buf);
-                found = buf;
-            }
-        } else if (ai->ai_family == AF_INET6) {
-            const auto* sin6 = reinterpret_cast<const sockaddr_in6*>(ai->ai_addr);
-            const uint8_t* b = sin6->sin6_addr.s6_addr;
-            bool allZero = true;
-            for (int i = 0; i < 15; ++i) allZero = allZero && b[i] == 0;
-            const bool loop = allZero && b[15] == 1;
-            const bool unspecified = allZero && b[15] == 0;
-            const bool linkLocal = b[0] == 0xFE && (b[1] & 0xC0) == 0x80;
-            const bool uniqueLocal = (b[0] & 0xFE) == 0xFC;
-            const bool multicast = b[0] == 0xFF;
-            bool mapped = true;
-            for (int i = 0; i < 10; ++i) mapped = mapped && b[i] == 0;
-            mapped = mapped && b[10] == 0xFF && b[11] == 0xFF;
-            const bool mappedPrivate =
-                mapped && isPrivateV4((uint32_t(b[12]) << 24) | (uint32_t(b[13]) << 16) |
-                                      (uint32_t(b[14]) << 8) | b[15]);
-            if (loop || unspecified || linkLocal || uniqueLocal || multicast || mappedPrivate) {
-                inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof buf);
-                found = buf;
-            }
-        }
+    // getaddrinfo can't be cancelled, so it runs on its own thread and the caller waits only
+    // until giveUp says so. That thread owns everything it touches, so it may be left to
+    // finish on its own; the resolver's own timeout bounds how long it lives.
+    struct Lookup {
+        std::string host;
+        std::function<void(const std::string&)> observer;
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+        HostCheck result;
+        std::exception_ptr error;
+    };
+    auto lookup = std::make_shared<Lookup>();
+    lookup->host = host;
+    {
+        std::lock_guard<std::mutex> lock(lookupObserverMu);
+        lookup->observer = lookupObserver;
     }
-    freeaddrinfo(res);
-    return found;
+    std::thread([lookup] {
+        HostCheck found;
+        std::exception_ptr error;
+        try {
+            if (lookup->observer) lookup->observer(lookup->host);
+            found = resolveName(lookup->host);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        std::lock_guard<std::mutex> lock(lookup->mu);
+        lookup->result = std::move(found);
+        lookup->error = error;
+        lookup->done = true;
+        lookup->cv.notify_all();
+    }).detach();
+
+    std::unique_lock<std::mutex> lock(lookup->mu);
+    while (!lookup->done) {
+        if (giveUp && giveUp()) return check;
+        lookup->cv.wait_for(lock, std::chrono::milliseconds(50));
+    }
+    if (lookup->error) std::rethrow_exception(lookup->error);
+    return lookup->result;
+}
+
+namespace {
+
+// The first local/private address `host` resolves to, or "" when all are public.
+// `resolved` is false when the name could not be looked up, or the clock ran out first.
+// `first` gets the address for the request to connect to.
+std::string privateAddressOf(const std::string& host, const CallClock& clock, bool& resolved, std::string& first) {
+    const WebTools::HostCheck c = WebTools::checkHost(host, clock.check());
+    resolved = c.resolved;
+    first = c.address;
+    return c.blocked;
 }
 
 void replaceAll(std::string& s, const std::string& from, const std::string& to) {
@@ -603,9 +800,13 @@ json WebTools::doOpenUrl(const json& args, const UrlOpener& opener) {
                 {"error", "Not an http(s) URL: '" + url + "'. Give a full URL such as https://example.com/page."}};
     }
     if (getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") != "1") {
+        const CallClock clock;
         bool resolved = false;
         std::string checkedAddress;
-        const std::string blocked = privateAddressOf(hostOf(origin), resolved, checkedAddress);
+        const std::string blocked = privateAddressOf(hostOf(origin), clock, resolved, checkedAddress);
+        if (const std::string ended = clock.whyEnded(url); !resolved && !ended.empty()) {
+            return {{"status", "error"}, {"url", url}, {"error", ended}};
+        }
         if (!resolved) {
             return {{"status", "error"},
                     {"url", url},
@@ -762,8 +963,12 @@ json WebTools::doWebSearch(const json& args) {
 
     std::string lastBlockReason;
     int lastBlockStatus = 0;
+    const CallClock clock;
 
     for (const std::string& endpoint : searchEndpoints()) {
+        if (const std::string ended = clock.whyEnded(endpoint); !ended.empty()) {
+            return {{"status", "error"}, {"query", query}, {"error", ended}};
+        }
         std::string origin, path;
         if (!splitUrl(endpoint, origin, path)) {
             return {{"status", "error"},
@@ -774,7 +979,10 @@ json WebTools::doWebSearch(const json& args) {
         std::string checkedAddress;
         if (!allowPrivate) {
             bool resolved = false;
-            const std::string blocked = privateAddressOf(host, resolved, checkedAddress);
+            const std::string blocked = privateAddressOf(host, clock, resolved, checkedAddress);
+            if (const std::string ended = clock.whyEnded(endpoint); !resolved && !ended.empty()) {
+                return {{"status", "error"}, {"query", query}, {"error", ended}};
+            }
             if (!resolved) {
                 return {{"status", "error"},
                         {"query", query},
@@ -792,6 +1000,7 @@ json WebTools::doWebSearch(const json& args) {
         cfg.baseUrl = origin;
         cfg.timeoutSec = 30;
         cfg.connectTimeoutSec = 15;
+        cfg.cancelCheck = clock.check();
         if (!checkedAddress.empty()) cfg.hostAddresses[host] = checkedAddress;
         cfg.defaultHeaders = {
             {"User-Agent", "GAIA-Agent (https://github.com/amd/gaia)"},
@@ -804,6 +1013,9 @@ json WebTools::doWebSearch(const json& args) {
             HttpClient client(cfg);
             resp = client.post(path, formBody, {{"Content-Type", "application/x-www-form-urlencoded"}});
         } catch (const HttpError& e) {
+            if (const std::string ended = clock.whyEnded(endpoint); !ended.empty()) {
+                return {{"status", "error"}, {"query", query}, {"error", ended}};
+            }
             const int status = e.status();
             if (isSearchBlockStatus(status)) {
                 lastBlockReason = "HTTP " + std::to_string(status);
@@ -926,7 +1138,11 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     const bool allowPrivate = getEnvVar("GAIA_WEB_FETCH_ALLOW_PRIVATE") == "1";
 
     HttpResponse resp;
+    const CallClock clock;
     for (int hop = 0;; ++hop) {
+        if (const std::string ended = clock.whyEnded(url); !ended.empty()) {
+            return {{"status", "error"}, {"url", url}, {"error", ended}};
+        }
         std::string origin, path, host;
         if (!splitUrl(url, origin, path)) {
             return {{"status", "error"},
@@ -941,7 +1157,10 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
         std::string checkedAddress;
         if (!allowPrivate) {
             bool resolved = false;
-            const std::string blocked = privateAddressOf(hostOf(origin), resolved, checkedAddress);
+            const std::string blocked = privateAddressOf(hostOf(origin), clock, resolved, checkedAddress);
+            if (const std::string ended = clock.whyEnded(url); !resolved && !ended.empty()) {
+                return {{"status", "error"}, {"url", url}, {"error", ended}};
+            }
             if (!resolved) {
                 return {{"status", "error"}, {"url", url},
                         {"error", "Could not look up " + hostOf(origin) +
@@ -958,6 +1177,7 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
         cfg.timeoutSec = 30;
         cfg.connectTimeoutSec = 15;
         cfg.returnRedirects = true;
+        cfg.cancelCheck = clock.check();
         cfg.maxResponseBytes = kMaxBodyBytes;  // stops the download; a cut after it would come too late
         // A second lookup could answer with a different, private address than the one just checked.
         if (!checkedAddress.empty()) cfg.hostAddresses[hostOf(origin)] = checkedAddress;
@@ -967,6 +1187,9 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
             HttpClient client(cfg);
             resp = client.get(path);
         } catch (const HttpError& e) {
+            if (const std::string ended = clock.whyEnded(url); !ended.empty()) {
+                return {{"status", "error"}, {"url", url}, {"error", ended}};
+            }
             return {{"status", "error"}, {"url", url}, {"http_status", e.status()},
                     {"error", e.what()}};
         }

@@ -31,7 +31,7 @@ from pathlib import Path
 
 #: What the Agent UI backend imports to index documents and keep sign-ins.
 BUNDLED_MODULES = [
-    "faiss",
+    "numpy",
     "pypdf",
     "pypdfium2",
     "docx",

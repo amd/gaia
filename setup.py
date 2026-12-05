@@ -218,6 +218,8 @@ setup(
         ],
         "api": [
             "fastapi>=0.115.0",
+            # <1.46: it made get_logger args keyword-only; FastAPI 0.165.1 passes them positionally.
+            "opentelemetry-api<1.46",
             "uvicorn>=0.32.0",
             "python-multipart>=0.0.9",
             # Async client for the /v1/<agent>/* daemon relay (#2178): the API
@@ -234,6 +236,8 @@ setup(
         ],
         "ui": [
             "fastapi>=0.115.0",
+            # <1.46: it made get_logger args keyword-only; FastAPI 0.165.1 passes them positionally.
+            "opentelemetry-api<1.46",
             "uvicorn>=0.32.0",
             "python-multipart>=0.0.9",
             "httpx>=0.27.0,<1.0",
@@ -242,10 +246,9 @@ setup(
             # the OS credential store (macOS Keychain, Windows DPAPI, Linux
             # SecretService). Pinned upper bound per supply-chain advisory.
             "keyring>=24.0.0,<26.0.0",
-            # RAG runtime deps — gaia.rag.sdk uses faiss/pypdf/pypdfium2/numpy and
+            # RAG runtime deps — gaia.rag.sdk uses pypdf/pypdfium2/numpy and
             # embeds via Lemonade (NOT sentence-transformers). See #845.
             # Version specifiers match the standalone "rag" extra.
-            "faiss-cpu>=1.7.0",
             "numpy>=1.24.0",
             "pypdfium2>=5.0.0,<6",
             "pypdf>=6.21.0",
@@ -254,7 +257,7 @@ setup(
             "openpyxl>=3.1.0",
             "reportlab>=4.0.0",
             # No torch / sentence-transformers: every model the UI uses is
-            # served by Lemonade, and torch's libomp aborts faiss on macOS.
+            # served by Lemonade.
         ],
         # Speaker diarization. Its own extra: this is a
         # ~29 MB native wheel (Apache-2.0; the onnxruntime it vendors is MIT)
@@ -344,7 +347,8 @@ setup(
         ],
         "rag": [
             # RAG embeds via Lemonade, not sentence-transformers — do NOT add it.
-            "faiss-cpu>=1.7.0",
+            # Vector search is exact numpy (gaia.utils.vector_index): do not add
+            # faiss-cpu back, its Linux wheel vendors LGPL/GPL Fortran runtimes.
             "numpy>=1.24.0",
             # PDF rendering and image extraction (PDFium; Apache-2.0/BSD-3).
             # PyMuPDF is AGPL-3.0 and must not come back.

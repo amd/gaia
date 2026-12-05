@@ -37,7 +37,8 @@ Design notes / gotchas baked in (mirrors the email sidecar's freeze):
 - The agent's import graph reaches ``gaia.chat.sdk``, whose static graph reaches
   the ML stack (torch, transformers, ...). All inference is Lemonade over HTTP
   and never runs in-process, so the ML stack is EXCLUDED to keep the binary lean.
-  ``faiss`` stays collected: the memory/RAG working-context index needs it.
+  Vector search is plain numpy (``gaia.utils.vector_index``), so it needs no
+  collect target.
 - tiktoken finds ``cl100k_base`` through a plugin it discovers at runtime and
   downloads the encoding's data on first use -> hidden-import the plugin and
   bundle the data (``gaia.utils.tiktoken_bundle``), or every token count in the
@@ -110,8 +111,6 @@ COLLECT_SUBMODULES = [
     # pydantic v2 ships a compiled core; collect data to be safe.
     "pydantic",
 ]
-# FAISS backs the memory / RAG working-context index. faiss-cpu ships compiled
-# libs + swig submodules the static analyzer misses.
 # sherpa-onnx must be BUNDLED, not installed at runtime. The lazy
 # pip-install path cannot work inside a frozen app: sys.executable is the
 # .exe itself, not an interpreter, and a frozen app does not import from the
@@ -122,7 +121,7 @@ COLLECT_SUBMODULES = [
 # analysis cannot see. ~29 MB, Apache-2.0 (its vendored onnxruntime is MIT).
 # Its Linux wheel also vendors ALSA (LGPL), which the binary does not ship:
 # see system_alsa_only().
-COLLECT_ALL = ["faiss", "sherpa_onnx"]
+COLLECT_ALL = ["sherpa_onnx"]
 # Package data the analyzer can't see and no PyInstaller hook collects. pypdfium2
 # needs none: pyinstaller-hooks-contrib collects its pdfium library and data.
 COLLECT_DATA: list[str] = []
@@ -388,8 +387,8 @@ def _verify_collect_targets() -> None:
 
     PyInstaller downgrades an uncollectable ``--collect-all`` target to a
     WARNING and keeps going, so a missing dependency does not fail the freeze --
-    it ships a binary silently missing that capability. ``faiss`` is the live
-    example: the release workflow installs only ``.[api]``, which carries no RAG
+    it ships a binary silently missing that capability. ``faiss`` was the live
+    example: the release workflow installed only ``.[api]``, which carries no RAG
     deps, so the binary booted and passed the smoke test with vector search and
     document Q&A absent. A frozen binary has no interpreter for the
     "pip install" remedy those code paths advise, so the gap is unrecoverable on

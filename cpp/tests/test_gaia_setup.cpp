@@ -29,6 +29,7 @@
 
 #include "../agents/gaiacpp/gaia_setup.h"
 #include "gaia/keyring.h"
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 
 using namespace gaia;
@@ -200,6 +201,24 @@ TEST_F(GaiaSetup, ConfigDirOverridesHomeForConfigOnly) {
     EXPECT_EQ(gaiaConfigFile(), other / "config.json");
     EXPECT_EQ(resolveGaiaModel(), "Qwen3.5-4B-GGUF");
     EXPECT_EQ(gaiaLemonadeDir(), home_ / "lemonade");
+}
+
+TEST_F(GaiaSetup, EnvValuesExpandVariablesLikePython) {
+    const fs::path other = home_ / "expanded-home";
+    fs::create_directories(other);
+    env_.set("GAIA_CPP_9763_SETUP_HOME", other.string());
+    env_.set("GAIA_HOME", "  ${GAIA_CPP_9763_SETUP_HOME}  ");
+    EXPECT_EQ(gaiaLemonadeDir(), other / "lemonade");
+    EXPECT_EQ(gaiaConfigFile(), other / "config.json");
+    env_.set("GAIA_CONFIG_FILE", "  ${GAIA_CPP_9763_SETUP_HOME}/config.json  ");
+    EXPECT_EQ(gaiaConfigFile(), other / "config.json");
+}
+
+TEST_F(GaiaSetup, EnvValuesExpandTildeLikePython) {
+    const std::string userHome = testsupport::homeDir();
+    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    env_.set("GAIA_HOME", "  ~/gaia-9763-setup-home  ");
+    EXPECT_EQ(gaiaLemonadeDir(), fs::path(userHome) / "gaia-9763-setup-home" / "lemonade");
 }
 
 // gaia -p, the TUI and the Agent UI read last_model first (resolve_chat_model).
