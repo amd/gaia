@@ -1438,9 +1438,8 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withFullAccessWrite);
         const answer = page.locator('.msg-assistant');
         await expect(answer.locator('.turn-changes-row')).toBeVisible();
-        // The finished turn folds to one line; the step that ran unasked carries the mark.
-        await answer.locator('.flow-steps-summary').click();
-        await answer.locator('.flow-card .flow-tool-header').first().click();
+        // A step that changed something keeps its own row; opened, it says it ran unasked.
+        await answer.locator('.flow-tool-header').first().click();
         await expect(answer.locator('.flow-tool-unasked')).toBeVisible();
         await expect(answer.locator('.flow-warning')).toHaveCount(0);
         await shot(page, `full-access-write-${locale}`);
@@ -2780,6 +2779,9 @@ for (const locale of ['ar', 'en'] as const) {
     test(`a running command shows its last lines under its row (${locale})`, async ({ page }) => {
         const lines = ['step 1', 'step 2', `copying ${'build/output/'.repeat(20)}report.pdf`];
         await runCommandPrinting(page, locale, lines);
+        // Shut, the turn's one line carries the output; opened, the running row in the card does.
+        await expect(page.locator('.flow-live > .flow-tool-live .flow-tool-live-line')).toHaveCount(3);
+        await page.locator('.flow-live-row').last().click();
         const row = page.locator('.flow-tool.active').last();
         const live = row.locator('.flow-tool-live');
         await expect(live.locator('.flow-tool-live-line')).toHaveCount(3);
@@ -2822,6 +2824,7 @@ for (const locale of ['ar', 'en'] as const) {
 
     test(`a command's short output sits against its row's start edge (${locale})`, async ({ page }) => {
         await runCommandPrinting(page, locale, ['step 1', 'step 2']);
+        await page.locator('.flow-live-row').last().click();
         const block = page.locator('.flow-tool.active .flow-tool-live').last();
         await expect(block.locator('.flow-tool-live-line')).toHaveCount(2);
         const gap = await block.evaluate((el) => {
