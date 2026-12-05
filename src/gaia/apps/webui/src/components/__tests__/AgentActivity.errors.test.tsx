@@ -64,7 +64,7 @@ it('does not head a run whose only memory call failed "Saved to memory"', () => 
     expect(screen.queryByRole('button', { name: /Saved to memory/ })).toBeNull();
 });
 
-it('says a blocked page fetch in plain words and keeps the site name on the row', () => {
+it('says a blocked page fetch in plain words inside the step and keeps the site name on the row', () => {
     const steps: AgentStep[] = [
         {
             id: 1, type: 'tool', label: 'Using fetch_page', tool: 'fetch_page', active: false, success: false, timestamp: 1,
@@ -75,9 +75,9 @@ it('says a blocked page fetch in plain words and keeps the site name on the row'
     const { container } = render(<AgentActivity steps={steps} isActive={false} />);
     fireEvent.click(screen.getAllByRole('button')[0]);
 
-    expect(screen.getByText('Site blocked it (403)')).toBeVisible();
+    expect(screen.getByText('Site blocked it (403)')).toHaveClass('flow-io-reason');
     expect(screen.getByText('Fetching page: accuweather.com/…/paris/623')).toBeVisible();
-    expect(container.querySelector('.flow-tool-failure')).toHaveTextContent('Site blocked it (403)');
+    expect(container.querySelector('.flow-tool-failure')).toHaveTextContent(/^failed$/);
 });
 
 it('shows the friendly fetch-failed label on gaiacpp web_fetch failures and keeps the detail inside', () => {
@@ -92,7 +92,8 @@ it('shows the friendly fetch-failed label on gaiacpp web_fetch failures and keep
     const { container } = render(<AgentActivity steps={steps} isActive={false} />);
     fireEvent.click(screen.getAllByRole('button')[0]);
 
-    expect(container.querySelector('.flow-tool-failure')).toHaveTextContent("Couldn't be loaded");
+    expect(container.querySelector('.flow-tool-failure')).toHaveTextContent(/^failed$/);
+    expect(container.querySelector('.flow-io-reason')).toHaveTextContent("Couldn't be loaded");
     expect(screen.getByText(detail)).toBeVisible();
 });
 
@@ -107,5 +108,5 @@ it('recognizes HTTP 403 from gaiacpp web_fetch as site blocked', () => {
     const { container } = render(<AgentActivity steps={steps} isActive={false} />);
     fireEvent.click(screen.getAllByRole('button')[0]);
 
-    expect(container.querySelector('.flow-tool-failure')).toHaveTextContent('Site blocked it (403)');
+    expect(container.querySelector('.flow-io-reason')).toHaveTextContent('Site blocked it (403)');
 });

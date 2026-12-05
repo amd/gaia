@@ -108,12 +108,12 @@ async function driveSend() {
     expect(capturedCallbacks).not.toBeNull();
 }
 
-/** A running tool is named once, on its own row, with no live line repeating it. */
+/** A running tool is named once, on the turn's live line, with no second live line repeating it. */
 async function runningRow(text: string) {
-    await waitFor(() => expect(document.querySelector('.flow-tool.active .flow-tool-label')?.textContent).toBe(text));
-    // The row is the one readout, and GAIA's eyes sit in its icon slot.
+    await waitFor(() => expect(document.querySelector('.flow-live-title')?.textContent).toBe(text));
+    // The line is the one readout, and GAIA's eyes sit in its icon slot.
     expect(document.querySelector('.thinking-indicator')).toBeNull();
-    expect(document.querySelector('.flow-tool.active .step-glyph .gaia-eyes')).not.toBeNull();
+    expect(document.querySelector('.flow-live-row .step-glyph .gaia-eyes')).not.toBeNull();
 }
 
 /** The live line at the end of the timeline, saying what the model is doing between steps. */

@@ -37,7 +37,7 @@ describe('a long turn', () => {
         rerender(<AgentActivity steps={[...steps, call(601, { active: true, success: undefined })]} isActive={true} running={true} />);
         const elapsed = performance.now() - t0;
 
-        expect(container.querySelectorAll('.flow-steps').length).toBeGreaterThan(0);
+        expect(container.querySelector('.flow-live-row')).not.toBeNull();
         expect(elapsed).toBeLessThan(5000);
     });
 

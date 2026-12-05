@@ -125,7 +125,7 @@ test('content growing above a reader 40px from the bottom holds them', async ({ 
     await list(page).evaluate((el) => {
         const img = document.createElement('div');
         img.style.height = '320px';
-        el.querySelector('.flow-steps-summary')?.closest('.flow-steps')?.before(img);
+        el.querySelector('.flow-steps-summary')?.closest('.agent-activity')?.before(img);
     });
     await page.evaluate(() => { (window as unknown as { __pauseStream: boolean }).__pauseStream = false; });
     await page.waitForTimeout(1500);

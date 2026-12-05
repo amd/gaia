@@ -3085,7 +3085,7 @@ class SSEOutputHandler(OutputHandler):
         self._emit(None)  # Sentinel value
 
 
-# The Agent UI reads a shell command whole to tell a look from a change.
+# The Agent UI shows a shell command whole when its step is opened.
 _WHOLE_ARGS = {("run_shell_command", "command")}
 _ARG_CHARS = 150
 _WHOLE_ARG_CHARS = 4000

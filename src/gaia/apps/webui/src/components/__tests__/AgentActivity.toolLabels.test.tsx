@@ -154,8 +154,7 @@ it('names a call GAIA did not run in a folded summary, not as a decline', () => 
     ];
     render(<AgentActivity steps={steps} isActive={false} />);
 
-    const summary = screen.getByRole('button', { name: /^Read 1 file, a step was blocked by GAIA$/ });
-    expect(summary.querySelector('.lucide-ban')).not.toBeNull();
+    expect(screen.getByRole('button', { name: /^Read 1 file, a step was blocked by GAIA$/ })).toBeInTheDocument();
 });
 
 it('says how many of a folded run of calls failed, not only how many ran', () => {
@@ -166,7 +165,7 @@ it('says how many of a folded run of calls failed, not only how many ran', () =>
     ];
     render(<AgentActivity steps={steps} isActive={false} />);
 
-    expect(screen.getByRole('button', { name: /^Ran 3 commands \(1 failed\)$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Ran 3 commands, 1 failed$/ })).toBeInTheDocument();
 });
 
 it('says a call nobody answered timed out and never ran', () => {
@@ -222,8 +221,8 @@ it('names a declined call in a folded summary', () => {
     render(<AgentActivity steps={steps} isActive={false} />);
 
     const summary = screen.getByRole('button', { name: /^Read 1 file, you declined a step$/ });
-    expect(summary.querySelector('.lucide-ban')).not.toBeNull();
-    expect(summary.querySelector('.lucide-circle-check')).toBeNull();
+    // The words say it; the line carries no status icon.
+    expect(summary.querySelector('.lucide-circle-check, .lucide-ban')).toBeNull();
 });
 
 it('summarizes automation tools in past tense and gives completed rows past-tense labels with Clock/Bell icons', () => {
@@ -261,7 +260,7 @@ it('keeps an in-progress automation row in present tense until it finishes', () 
     expect(screen.getByText('Editing automation')).toBeInTheDocument();
 });
 
-it('shows short "Searching web failed" on a collapsed failed search_web row and full reason when expanded', () => {
+it('marks a failed search_web row short, and says why inside the step', () => {
     const reason = "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
     const failedSearch: AgentStep = {
         ...step('search_web', false, false),
@@ -272,10 +271,11 @@ it('shows short "Searching web failed" on a collapsed failed search_web row and 
 
     const rowBtn = screen.getByRole('button');
     expect(rowBtn).toHaveTextContent('Searching web: boiling point of water');
-    expect(rowBtn).toHaveTextContent('Searching web failed');
+    expect(rowBtn.querySelector('.flow-tool-failure')).toHaveTextContent(/^failed$/);
     expect(rowBtn).not.toHaveTextContent("didn't search the web");
 
     fireEvent.click(rowBtn);
+    expect(screen.getByText('Searching web failed')).toHaveClass('flow-io-reason');
     expect(screen.getByText(reason)).toBeInTheDocument();
 });
 

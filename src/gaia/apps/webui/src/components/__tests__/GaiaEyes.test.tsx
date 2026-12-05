@@ -341,9 +341,9 @@ describe('the eyes in the live status line', () => {
         expect(container.querySelector('.flow-steps-summary .gaia-eyes')!.getAttribute('data-eyes')).toBe('nod');
         expect(visiblePairs(container)).toBe(1);
         act(() => { vi.advanceTimersByTime(LONGEST_MOOD_MS + 100); });
-        // A quiet reply: back to the group's check.
+        // A quiet reply: the line goes back to bare words, with no check.
         expect(container.querySelector('.flow-steps-summary .gaia-eyes')).toBeNull();
-        expect(container.querySelector('.flow-steps-summary .lucide-circle-check')).not.toBeNull();
+        expect(container.querySelector('.flow-steps-summary .lucide-circle-check')).toBeNull();
     });
 });
 
@@ -352,7 +352,8 @@ describe('a step that ends', () => {
         const step = (active: boolean) => <AgentActivity steps={[{ id: 1, type: 'thinking', label: 'Thinking', detail: 'Hm.', active, timestamp: Date.now() }]} isActive={active} running />;
         const { container, rerender } = render(step(true));
         rerender(step(false));
-        const brain = container.querySelector('.flow-reasoning .gaia-eyes')!;
+        // The running turn's line names the thought, so its brain grows there.
+        const brain = container.querySelector('.flow-live-row .gaia-eyes')!;
         expect(brain.getAttribute('data-eyes')).toBe('brain');
         expect('playing' in (brain as HTMLElement).dataset).toBe(true);
     });

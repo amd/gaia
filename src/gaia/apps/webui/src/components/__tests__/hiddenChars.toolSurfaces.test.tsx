@@ -50,7 +50,7 @@ describe('activity rows', () => {
             tool: 'run_shell_command',
             commandOutput: { command: `cat ${NAME}`, stdout: `ok ${NAME}\nسلام`, stderr: `no ${NAME}`, returnCode: 0 },
         });
-        expect(container.querySelector('.cmd-text')!.textContent).toBe(`cat ${SHOWN}`);
+        expect(container.querySelector('.flow-io-in')!.textContent).toBe(`cat ${SHOWN}`);
         expect(container.querySelector('.cmd-stdout')!.textContent).toBe(`ok ${SHOWN}\nسلام`);
         expect(container.querySelector('.cmd-stderr')!.textContent).toBe(`no ${SHOWN}`);
     });
