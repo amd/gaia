@@ -1217,6 +1217,25 @@ TEST_F(GaiacppCli, ABadEffortIsRefusedBeforeAnyRequest) {
     EXPECT_EQ(mock.requestCount(), 0);
 }
 
+// A model's chat template decides which levels it takes, so the refusal only comes back with the
+// first request. The body is a real one, from Lemonade's llama-server.
+TEST_F(GaiacppCli, AnEffortTheModelRefusesEndsTheRunNamingTheLevelsItTakes) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        R"({"error":{"code":400,"details":{"backend":"llama-server","response":{"error":{"code":400,)"
+        R"("message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh",)"
+        R"("type":"invalid_request_error"}}},"message":"reasoning_effort \"medium\" is not supported by the chat template, )"
+        R"(supported levels: low, high, xhigh","status_code":400,"type":"invalid_request_error"}})",
+        400);
+    const gaia::ProcessResult r = run(mock, "", " --effort medium");
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    const std::string said = r.stdout_output + r.stderr_output;
+    EXPECT_NE(said.find("does not take reasoning effort \\\"medium\\\""), std::string::npos) << said;
+    EXPECT_NE(said.find("It takes: low, high, xhigh."), std::string::npos) << said;
+    EXPECT_NE(said.find("--effort or GAIA_REASONING_EFFORT"), std::string::npos) << said;
+    EXPECT_EQ(mock.requestCount(), 1) << "a refused setting is not retried";
+}
+
 // A plain OpenAI-compatible endpoint (not Lemonade) that logs every request it gets: with the
 // tools that reach other services switched off, and the tool protocol and reply limit named
 // (so nothing asks the server about its models or window), a headless run talks to nothing but
