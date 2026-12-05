@@ -861,6 +861,7 @@ export const enMessages = {
     'activity.unasked.full': 'Ran without asking: Full access was on',
     'activity.unasked.edits': 'Ran without asking: Accept edits was on',
     'activity.waiting': 'Waiting for you',
+    'activity.liveOutput': 'Output so far',
     'activity.usedSkill': 'Used {name} skill',
     'activity.skillFailed': 'Could not use {name} skill',
     'activity.usingSkill': 'Using skill: {name}',

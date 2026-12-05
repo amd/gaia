@@ -11,6 +11,7 @@ import binascii
 import contextlib
 import dataclasses
 import fnmatch
+import functools
 import ipaddress
 import logging
 import os
@@ -54,6 +55,7 @@ from gaia.agents.base.denied_effects import (
 )
 from gaia.agents.base.errors import exit_error
 from gaia.agents.base.file_snapshots import SnapshotError, before_change, note_untracked
+from gaia.agents.base.live_output import LiveOutput
 from gaia.agents.base.verification import (
     EXECUTED_KEY,
     NOT_EXECUTED,
@@ -8677,8 +8679,16 @@ class ShellToolsMixin:
             interrupt.wait(min(CANCEL_POLL_SECONDS, remaining))
         return True
 
+    def _live_output(self) -> Optional[LiveOutput]:
+        """Where a command's lines go while it runs, or None with no console."""
+        console = getattr(self, "console", None)
+        return LiveOutput(console) if console is not None else None
+
     def _communicate_or_cancel(
-        self, process: "subprocess.Popen", timeout: int
+        self,
+        process: "subprocess.Popen",
+        timeout: int,
+        live: Optional[LiveOutput] = None,
     ) -> Tuple[str, str, bool]:
         """Wait for *process*, checking for Stop while it runs.
 
@@ -8686,6 +8696,8 @@ class ShellToolsMixin:
         Stop during a 30-minute build would be honoured 30 minutes late. Waiting
         in short slices costs nothing (the call still blocks in select/reader
         threads) and lets the kill fire while the command is still running.
+        Each slice hands *live* what the command has printed so far; on
+        Windows the reader threads hold it until the end, so nothing shows.
 
         Returns:
             ``(stdout, stderr, cancelled)``.
@@ -8707,8 +8719,11 @@ class ShellToolsMixin:
                     timeout=min(CANCEL_POLL_SECONDS, remaining)
                 )
                 return stdout, stderr, False
-            except subprocess.TimeoutExpired:
-                continue  # slice expired, not the command's own deadline
+            except subprocess.TimeoutExpired as slice_end:
+                # A slice expired, not the command's own deadline.
+                if live is not None:
+                    live.update(slice_end.output, slice_end.stderr)
+                continue
 
     def _timeout_hint(self, timeout_class: str, cwd: str, command: str = "") -> str:
         """The next step after a kill: scope a check to what this turn changed.
@@ -9401,7 +9416,9 @@ class ShellToolsMixin:
         if not full_access:
             self._record_command_execution()
         try:
-            stdout, stderr, cancelled = self._communicate_or_cancel(process, timeout)
+            stdout, stderr, cancelled = self._communicate_or_cancel(
+                process, timeout, self._live_output()
+            )
         except subprocess.TimeoutExpired:
             stdout, stderr = terminate_process_tree(process)
             return {
@@ -9790,6 +9807,8 @@ class ShellToolsMixin:
                         "cwd": cwd,
                     }
 
+                # One tail for the whole line, so a later step adds to the earlier ones.
+                live = self._live_output()
                 for index, (step, step_cwd) in enumerate(zip(steps, step_cwds)):
                     if step.connector not in ("&&", "||"):
                         and_or_list += 1
@@ -9849,7 +9868,9 @@ class ShellToolsMixin:
                                 # Waiting in short slices is what lets a Stop
                                 # kill the command while it is still running,
                                 # not when its budget expires.
-                                self._communicate_or_cancel,
+                                functools.partial(
+                                    self._communicate_or_cancel, live=live
+                                ),
                                 bypass,
                                 **in_terminal,
                             )

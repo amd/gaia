@@ -2768,6 +2768,67 @@ test('a long running command in an Arabic step row shows the start of the comman
     await shot(page, 'running-command-ar-long');
 });
 
+for (const locale of ['ar', 'en'] as const) {
+    test(`a running command shows its last lines under its row (${locale})`, async ({ page }) => {
+        const lines = ['step 1', 'step 2', `copying ${'build/output/'.repeat(20)}report.pdf`];
+        await runCommandPrinting(page, locale, lines);
+        const row = page.locator('.flow-tool.active').last();
+        const live = row.locator('.flow-tool-live');
+        await expect(live.locator('.flow-tool-live-line')).toHaveCount(3);
+        // Output is left-to-right code even in an Arabic page, and sits under the row on its start side.
+        const layout = await row.evaluate((el) => {
+            const block = el.querySelector('.flow-tool-live') as HTMLElement;
+            const pre = block.querySelector('pre') as HTMLElement;
+            const first = block.querySelector('.flow-tool-live-line') as HTMLElement;
+            const label = el.querySelector('.flow-tool-label') as HTMLElement;
+            const r = block.getBoundingClientRect();
+            const l = label.getBoundingClientRect();
+            const t = document.createRange();
+            t.selectNodeContents(first);
+            const text = t.getBoundingClientRect();
+            const long = block.querySelectorAll('.flow-tool-live-line')[2] as HTMLElement;
+            const row = el.getBoundingClientRect();
+            const rtl = getComputedStyle(el).direction === 'rtl';
+            return {
+                startGap: rtl ? row.right - r.right : r.left - row.left,
+                labelGap: rtl ? row.right - l.right : l.left - row.left,
+                rowDir: getComputedStyle(el).direction,
+                preDir: getComputedStyle(pre).direction,
+                textLeft: text.left - first.getBoundingClientRect().left,
+                insideRow: r.left >= el.getBoundingClientRect().left - 1 && r.right <= el.getBoundingClientRect().right + 1,
+                longCut: long.scrollWidth > long.clientWidth,
+            };
+        });
+        expect(layout.rowDir).toBe(locale === 'ar' ? 'rtl' : 'ltr');
+        expect(layout.preDir).toBe('ltr');
+        expect(layout.textLeft).toBeLessThan(2);
+        // Indented from the row's start side, so it reads as the step's own output.
+        expect(layout.startGap).toBeGreaterThan(10);
+        expect(layout.startGap).toBeLessThanOrEqual(layout.labelGap + 1);
+        expect(layout.insideRow).toBe(true);
+        expect(layout.longCut).toBe(true);
+        expect(await live.getAttribute('aria-label')).toBeTruthy();
+        await shot(page, `running-command-output-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`a command's short output sits against its row's start edge (${locale})`, async ({ page }) => {
+        await runCommandPrinting(page, locale, ['step 1', 'step 2']);
+        const block = page.locator('.flow-tool.active .flow-tool-live').last();
+        await expect(block.locator('.flow-tool-live-line')).toHaveCount(2);
+        const gap = await block.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const t = document.createRange();
+            t.selectNodeContents(el.querySelector('.flow-tool-live-line') as HTMLElement);
+            const text = t.getBoundingClientRect();
+            // From the border on the start side to the nearest edge of the text.
+            return getComputedStyle(el).direction === 'rtl' ? r.right - text.right : text.left - r.left;
+        });
+        expect(gap).toBeLessThan(40);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 test('documents', async ({ page }) => {
     await open(page);
     await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
@@ -4145,6 +4206,30 @@ const leftoverEnglish = (root: Page) =>
 
 
 /** Saves what a test sees when GAIA_VISUAL_SHOTS names a folder, so a person can read it. */
+// Sends a message whose reply is a shell command still running, having printed `lines`.
+async function runCommandPrinting(page: Page, locale: string, lines: string[]): Promise<void> {
+    await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+        await p.addInitScript((shown) => {
+            const realFetch = window.fetch.bind(window);
+            window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+                if (!url.includes('/api/chat/send')) return realFetch(input, init);
+                const send = (e: object) => new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`);
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        controller.enqueue(send({ type: 'tool_start', tool: 'run_shell_command', detail: '', narration: 'Running command: ./build.sh' }));
+                        controller.enqueue(send({ type: 'status', phase: 'command_output', message: shown[shown.length - 1], lines: shown }));
+                    },
+                });
+                return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+            };
+        }, lines);
+    });
+    const box = page.getByRole('textbox').first();
+    await box.fill('Build it');
+    await box.press('Enter');
+}
+
 async function shot(page: Page, name: string): Promise<void> {
     await expectNoFixtureGap(page);
     const dir = process.env.GAIA_VISUAL_SHOTS;

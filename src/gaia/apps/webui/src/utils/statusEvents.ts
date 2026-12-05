@@ -10,6 +10,9 @@ import { agentEventToStep, isProgressTick, statusText } from './streamSteps';
 /** Same as SPEECH_MODEL_DOWNLOADED_PHASE in audio_tools.py. */
 const SPEECH_MODEL_DOWNLOADED = 'speech_model_downloaded';
 
+/** Same as COMMAND_OUTPUT_PHASE in live_output.py. */
+export const COMMAND_OUTPUT_PHASE = 'command_output';
+
 /** Live phases that are a call's own label or the client's wait notice, not the call's progress. */
 const CALL_LABEL_PHASES = new Set(['tool', 'waiting']);
 
@@ -31,6 +34,11 @@ function markRunningCallUnasked(mode: AutoApprovalMode): boolean {
 export function applyStatusEvent(event: StreamEvent, stepIdRef: { current: number }): void {
     const store = useChatStore.getState();
     const status = event.status;
+    // A command's latest lines belong in its own row, not on the live line.
+    if (event.phase === COMMAND_OUTPUT_PHASE) {
+        store.setRunningToolOutput(event.lines ?? []);
+        return;
+    }
     const msg = statusText(event);
     if (event.phase === 'recording_found' && event.section != null) {
         store.addRecordingSection({

@@ -529,6 +529,15 @@ before the new text or the check's next `tool_call`, and the client drops the
 `token` text since the last `tool_call`, so a turn shows one answer. A check
 that keeps the answer sends no retraction.
 
+While a shell command runs, a `status` with `"phase": "command_output"`
+carries `lines`: the command's last 5 lines that hold something, stdout and
+stderr as they arrived, escape sequences dropped, each cut to 200 characters,
+and masked as the finished result is. `message` is the last of them. One comes
+at most four times a second (twice on the Python agent), only when the lines
+change; each replaces the last, and the call's `tool_result` ends them. A
+command that prints nothing sends none, and neither does the Python agent on
+Windows, whose readers hand over output only at the end.
+
 ```json
 {
   "query": "What's in this directory?",

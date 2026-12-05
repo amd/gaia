@@ -1192,6 +1192,17 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 </div>
             </button>
 
+            {step.active && !waiting && !!step.liveOutput?.length && (
+                <div className="flow-tool-live" role="group" aria-label={t('activity.liveOutput')}>
+                    {/* Output is left-to-right code, in an Arabic page too. */}
+                    <pre dir="ltr">
+                        {step.liveOutput.map((line, i) => (
+                            <div key={i} className="flow-tool-live-line">{line}</div>
+                        ))}
+                    </pre>
+                </div>
+            )}
+
             {step.needsModel === 'vision' && !step.active && <VisionOffer />}
 
             {isExpanded && (

@@ -860,6 +860,7 @@ const messages: Messages = {
     'activity.unasked.full': 'نُفّذ دون سؤال: كان الوصول الكامل مفعّلًا',
     'activity.unasked.edits': 'نُفّذ دون سؤال: كان قبول التعديلات مفعّلًا',
     'activity.waiting': 'بانتظارك',
+    'activity.liveOutput': 'المخرجات حتى الآن',
     'activity.usedSkill': 'استخدم مهارة {name}',
     'activity.skillFailed': 'تعذّر استخدام مهارة {name}',
     'activity.usingSkill': 'يستخدم مهارة: {name}',

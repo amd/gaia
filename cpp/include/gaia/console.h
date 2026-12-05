@@ -60,6 +60,10 @@ public:
         printInfo(message);
     }
 
+    /// The last few lines the running tool's command has printed, masked as its result is,
+    /// at most four times a second while it runs. Default: nothing.
+    virtual void printToolOutput(const std::vector<std::string>& /*lines*/) {}
+
     /// The model is still reasoning and has written `words` words of it so far. Sent every
     /// few seconds, so a long think is not silence. Default: nothing.
     virtual void printReasoningProgress(size_t /*words*/) {}

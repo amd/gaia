@@ -67,6 +67,8 @@ export interface StreamEvent {
     message?: string;
     /** Model phase on a status event: reading, loading_tools, loading_model, reasoning, tool_call, … */
     phase?: string;
+    /** On a `command_output` phase: the last lines the running command printed. */
+    lines?: string[];
     /** On a `reasoning` phase: words of reasoning streamed so far. */
     words?: number;
     /** On `speed`: tokens written after the first, and milliseconds since it. */

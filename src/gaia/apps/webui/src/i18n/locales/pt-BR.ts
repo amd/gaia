@@ -825,6 +825,7 @@ const messages: Messages = {
     'activity.unasked.full': 'Executado sem perguntar: o acesso total estava ativo',
     'activity.unasked.edits': 'Executado sem perguntar: Aceitar edições estava ativo',
     'activity.waiting': 'Aguardando você',
+    'activity.liveOutput': 'Saída até agora',
     'activity.usedSkill': 'Usou a skill {name}',
     'activity.skillFailed': 'Não foi possível usar a skill {name}',
     'activity.usingSkill': 'Usando a skill: {name}',
