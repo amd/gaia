@@ -2162,32 +2162,69 @@ void Agent::setHistory(std::vector<Message> history) {
     conversationHistory_ = std::move(history);
 }
 
-bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
-    if (auto known = knownToolCalling(cfg.modelId)) return *known;
+namespace {
+
+bool hasCustomCloudPrefix(const std::string& modelId, std::string* prefixOut = nullptr) {
+    const size_t dot = modelId.find('.');
+    if (dot == std::string::npos || dot == 0 || dot + 1 >= modelId.size()) return false;
+    const std::string prefix = modelId.substr(0, dot);
+    if (prefix == "user") return false;
+    if (!std::islower(static_cast<unsigned char>(prefix[0])) &&
+        !std::isdigit(static_cast<unsigned char>(prefix[0]))) {
+        return false;
+    }
+    for (char c : prefix) {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        if (!std::islower(uc) && !std::isdigit(uc) && c != '_') return false;
+    }
+    if (prefixOut) *prefixOut = prefix;
+    return true;
+}
+
+}  // namespace
+
+std::optional<Agent::ServerModelInfo> Agent::lookupServerModel(const AgentConfig& cfg) {
     const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
-    if (auto it = serverToolCalling_.find(key); it != serverToolCalling_.end()) return it->second;
-    const auto toolCalling = [](const json& model) {
-        const auto labels = model.find("labels");
-        return labels != model.end() && labels->is_array() &&
-               std::find(labels->begin(), labels->end(), "tool-calling") != labels->end();
+    {
+        std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
+        if (auto it = serverModelInfo_.find(key); it != serverModelInfo_.end()) return it->second;
+    }
+    const auto parseEntry = [&](const json& model) {
+        const auto hasLabel = [&](const char* want) {
+            const auto labels = model.find("labels");
+            return labels != model.end() && labels->is_array() &&
+                   std::find(labels->begin(), labels->end(), want) != labels->end();
+        };
+        ServerModelInfo info;
+        info.cloud = model.value("recipe", "") == "cloud" || hasLabel("cloud");
+        if (info.cloud) {
+            info.cloudProvider = model.value("cloud_provider", "");
+            if (info.cloudProvider.empty()) {
+                std::string prefix;
+                if (hasCustomCloudPrefix(cfg.modelId, &prefix)) info.cloudProvider = prefix;
+                else info.cloudProvider = "cloud";
+            }
+        }
+        info.toolCalling = info.cloud || hasLabel("tool-calling");
+        return info;
     };
-    std::optional<bool> answer;
+    std::optional<ServerModelInfo> found;
     // One model's entry first: the server builds the whole catalog one request at a time,
     // which many agents starting together would queue on.
     try {
         const json model = lemonade_.getModelDetails(cfg.modelId);
-        if (model.is_object() && model.value("id", "") == cfg.modelId) answer = toolCalling(model);
+        if (model.is_object() && model.value("id", "") == cfg.modelId) found = parseEntry(model);
     } catch (const std::exception&) {
         // No such route on this server, or an id it cannot take in a path: the catalog answers instead.
     }
-    if (!answer) {
+    if (!found) {
         try {
             const json catalog = lemonade_.listModels(true);
             if (catalog.is_object() && catalog.contains("data") && catalog["data"].is_array()) {
-                answer = false;
+                found = ServerModelInfo{};
                 for (const auto& model : catalog["data"]) {
                     if (!model.is_object() || model.value("id", "") != cfg.modelId) continue;
-                    answer = toolCalling(model);
+                    found = parseEntry(model);
                     break;
                 }
             }
@@ -2198,6 +2235,43 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
             }
         }
     }
+    if (found) {
+        std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
+        serverModelInfo_[key] = *found;
+    }
+    return found;
+}
+
+std::string Agent::cachedCloudProvider(const AgentConfig& cfg) const {
+    const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
+    std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
+    const auto it = serverModelInfo_.find(key);
+    if (it != serverModelInfo_.end() && it->second.cloud) return it->second.cloudProvider;
+    return "";
+}
+
+std::string Agent::resolveCloudProvider(const AgentConfig& cfg) {
+    if (cfg.modelId.rfind("fireworks.", 0) == 0) return "fireworks";
+    if (cfg.modelId.rfind("amd.", 0) == 0) return "amd";
+    std::string prefix;
+    if (!hasCustomCloudPrefix(cfg.modelId, &prefix)) return "";
+    const auto info = lookupServerModel(cfg);
+    if (!info || !info->cloud) return "";
+    return info->cloudProvider.empty() ? prefix : info->cloudProvider;
+}
+
+bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
+    if (auto known = knownToolCalling(cfg.modelId)) return *known;
+    const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
+    {
+        std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
+        if (auto it = serverModelInfo_.find(key);
+            it != serverModelInfo_.end() && (it->second.toolCalling || it->second.propsChecked)) {
+            return it->second.toolCalling;
+        }
+    }
+    std::optional<ServerModelInfo> info = lookupServerModel(cfg);
+    std::optional<bool> answer = info ? std::optional<bool>(info->toolCalling) : std::nullopt;
     // A bare llama.cpp server labels nothing, but its chat template says whether it takes tools.
     if (!answer.value_or(false)) {
         try {
@@ -2211,7 +2285,13 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
     // A server that says nothing either way keeps the text protocol every server accepts,
     // and is asked again next turn.
     if (!answer) return false;
-    serverToolCalling_[key] = *answer;
+    {
+        std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
+        ServerModelInfo updated = info.value_or(ServerModelInfo{});
+        updated.toolCalling = *answer;
+        updated.propsChecked = true;
+        serverModelInfo_[key] = updated;
+    }
     return *answer;
 }
 
@@ -2294,6 +2374,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Settled once so the prompt and every request of the turn agree.
     if (cfg.nativeToolCalls == NativeToolCalls::Auto) {
         cfg.nativeToolCalls = autoNativeToolCalls(cfg) ? NativeToolCalls::Always : NativeToolCalls::Never;
+    } else {
+        resolveCloudProvider(cfg);
     }
 
     if (cfg.maxTokensFromWindow) {
@@ -3218,7 +3300,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         int window = cfg.contextSize;
         // A hosted model has its provider's window, not a local one.
-        if (cfg.modelId.rfind("fireworks.", 0) == 0 || cfg.modelId.rfind("amd.", 0) == 0) {
+        if (cfg.modelId.rfind("fireworks.", 0) == 0 || cfg.modelId.rfind("amd.", 0) == 0 ||
+            lemonade_.recipeOf(cfg.modelId) == "cloud" || !cachedCloudProvider(cfg).empty()) {
             window = std::max(window, 131072);
         }
         if (window > 0 && bytes > 0 && tokens > historyRoom(window, cfg.maxTokens)) {

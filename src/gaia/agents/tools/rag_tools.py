@@ -2497,7 +2497,7 @@ class RAGToolsMixin:
 
         @tool(
             # Indexing a large PDF (parse + chunk + embed) can run past the
-            # default per-tool cap; it also writes to the shared FAISS index, so
+            # default per-tool cap; it also writes to the shared vector index, so
             # abandoning it mid-write must not happen on a legitimate operation.
             timeout=600,
         )
@@ -3219,7 +3219,7 @@ references from the section summaries.
         @tool(
             atomic=True,
             # Bulk ingest of a whole directory (many files, each parsed + embedded
-            # into the shared FAISS index) routinely runs minutes; don't abandon a
+            # into the shared vector index) routinely runs minutes; don't abandon a
             # legitimate ingest mid-write at the default cap.
             timeout=900,
         )

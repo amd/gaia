@@ -12,8 +12,9 @@
  * The tree is read from the OS process table (`ps` on Linux and macOS,
  * Win32_Process on Windows), walked by parent pid, and every member is
  * signalled. GAIA's shared servers (the daemon and Lemonade) are left alone:
- * every GAIA client shares them, they outlive the app on purpose, and the
- * daemon unloads its models itself once the app is gone (GAIA_APP_PID).
+ * every GAIA client shares them, so the daemon decides when they stop. Once
+ * the last app is gone (GAIA_APP_PID) and nothing else uses it, the daemon
+ * exits, stopping its agents and Lemonade.
  */
 
 "use strict";

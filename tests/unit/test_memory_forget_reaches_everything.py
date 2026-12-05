@@ -282,7 +282,9 @@ def test_a_blocked_scrub_still_drops_the_erased_facts_from_the_agent(
     monkeypatch.setattr(
         host, "_refresh_stable_memory_prompt", lambda: refreshed.append("prompt")
     )
-    monkeypatch.setattr(host, "_rebuild_faiss_index", lambda: refreshed.append("index"))
+    monkeypatch.setattr(
+        host, "_rebuild_vector_index", lambda: refreshed.append("index")
+    )
     store.store(category="fact", content="User's bank PIN is 4821", sensitive=True)
     reader = MemoryStore(db_path=tmp_path / "memory.db")
     reader._conn.execute("PRAGMA busy_timeout=0")

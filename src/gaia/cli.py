@@ -1010,8 +1010,11 @@ def _launch_agent_ui(
         # Forward --base-url to the UI server via environment variable
         if base_url:
             os.environ["LEMONADE_BASE_URL"] = base_url
-            log.info(f"Using remote Lemonade server: {base_url}")
-            print(f"Remote Lemonade server: {base_url}")
+            from gaia.credential_shapes import redact_url_userinfo
+
+            shown_url = redact_url_userinfo(base_url)
+            log.info(f"Using remote Lemonade server: {shown_url}")
+            print(f"Remote Lemonade server: {shown_url}")
 
         # Advertise 127.0.0.1 to match the bind host below — on Windows
         # "localhost" can resolve to IPv6 ::1 and fail against this IPv4 listener.
@@ -3644,7 +3647,7 @@ afterwards (or `swebench <run_dir>` does, later).
     memory_forget_parser.add_argument(
         "--learned",
         action="store_true",
-        help="Hard-delete learned records, embeddings, and FAISS vector entries",
+        help="Hard-delete learned records, embeddings, and vector index entries",
     )
     memory_forget_parser.add_argument(
         "--agent",
@@ -7799,7 +7802,7 @@ def handle_memory_command(args):
 
 
 def _handle_memory_forget(args):
-    """Permanently delete learned records, embeddings, and FAISS index state."""
+    """Permanently delete learned records, embeddings, and vector index state."""
     from gaia.agents.base.memory_store import MemoryScrubError, MemoryStore
 
     if not getattr(args, "learned", False):

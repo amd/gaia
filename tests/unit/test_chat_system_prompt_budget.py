@@ -41,7 +41,6 @@ pytest.importorskip("gaiapy")
 # as encrypted" failure that only fired when this test ran first.
 _stubbed_modules: list[str] = []
 for _mod in (
-    "faiss",
     "numpy",
     "sentence_transformers",
     "pdfplumber",
@@ -59,7 +58,7 @@ for _mod in (
 
 _loaded_before_import = set(sys.modules)
 
-# Import once: ``gaiapy.chat_agent`` resolves its faiss/numpy/etc.
+# Import once: ``gaiapy.chat_agent`` resolves its numpy/pypdf/etc.
 # references at this point, so the cached module keeps working even after
 # we remove the stubs from ``sys.modules`` below.
 from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402

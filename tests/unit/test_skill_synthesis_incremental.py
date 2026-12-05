@@ -81,14 +81,14 @@ class _RecordingChat:
 class _SynthesisHost(ProceduralMemoryMixin):
     """The mixin's host surface: a store, an embedder, a chat SDK.
 
-    ``_proc_faiss_index`` stays None (the empty-index off-state), so these
-    tests exercise the driver without requiring faiss.
+    ``_proc_vector_index`` stays None (the empty-index off-state), so these
+    tests exercise the driver without a vector index.
     """
 
     def __init__(self, store, chat):
         self._memory_store = store
-        self._proc_faiss_index = None
-        self._proc_faiss_id_map = []
+        self._proc_vector_index = None
+        self._proc_vector_id_map = []
         self._memory_session_id = "live-session"
         self.chat = chat
         self._embed_text = _embed
@@ -513,7 +513,7 @@ class TestBackgroundExecution:
             patch.object(MemoryMixin, "_get_embedder", return_value=_mock_embedder()),
             patch.object(MemoryMixin, "_embed_text", return_value=_embed("fixed")),
             patch.object(MemoryMixin, "_backfill_embeddings", return_value=0),
-            patch.object(MemoryMixin, "_rebuild_faiss_index", return_value=None),
+            patch.object(MemoryMixin, "_rebuild_vector_index", return_value=None),
         ):
             host.init_memory(db_path=tmp_path / "memory.db", context="global")
         host._embed_text = _embed
@@ -680,12 +680,12 @@ class TestForgetEverythingMidPass:
             return _embed(text)
 
         host._embed_text = _embed_then_erase
-        host._proc_faiss_add = MagicMock()
+        host._proc_vector_add = MagicMock()
 
         result = host._synthesize_skills()
 
         _assert_pass_left_nothing(store, result)
-        host._proc_faiss_add.assert_not_called()
+        host._proc_vector_add.assert_not_called()
 
     def test_erase_after_the_last_check_is_still_refused_by_the_store(
         self, host, store

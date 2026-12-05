@@ -62,13 +62,15 @@ func TestDescribeKeepsLogRecordsOffTheScreen(t *testing.T) {
 }
 
 func TestDescribeNamesEachPhase(t *testing.T) {
+	// Any version: Describe drops it. Kept off the line so bumps never edit Go.
+	const anyVersion = "2026.1.0"
 	cases := []struct {
 		line  string
 		phase Phase
 		text  string
 	}{
 		{"Step 1/5: Starting Lemonade Server...", PhaseServer, "Starting the local model server"},
-		{"   Downloading Lemonade Server v2026.48.3...", PhaseServer, "Downloading the local model server"},
+		{"   Downloading Lemonade Server v" + anyVersion + "...", PhaseServer, "Downloading the local model server"},
 		{"Step 2/5: Downloading models for 'gaia' profile...", PhaseModels, "Downloading the models"},
 		{"   Downloading: user.embeddinggemma-300m-GGUF", PhaseModels, "Downloading user.embeddinggemma-300m-GGUF"},
 		{"Step 5/5: Verifying setup...", PhaseFinish, "Checking that the models load"},

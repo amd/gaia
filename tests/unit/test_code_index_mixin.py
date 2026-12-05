@@ -4,7 +4,7 @@
 Unit tests for CodeIndexToolsMixin.
 
 Tests cover: state initialisation, tool registration via a minimal composed
-Agent subclass, error paths when faiss / code_index is unavailable, and
+Agent subclass, error paths when code_index is unavailable, and
 lazy SDK construction behaviour. LLM / Lemonade dependencies are mocked.
 """
 
@@ -109,7 +109,7 @@ class TestToolRegistration:
 
 
 # ---------------------------------------------------------------------------
-# Tests: error paths when faiss/code_index unavailable
+# Tests: error paths when code_index is unavailable
 # ---------------------------------------------------------------------------
 
 

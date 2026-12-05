@@ -394,7 +394,7 @@ HTTPS support is compiled in automatically — no extra flags needed:
 cmake -B build -S cpp
 ```
 
-If OpenSSL isn't found, the build still succeeds but falls back to HTTP only.
+If OpenSSL isn't found, the build still succeeds but falls back to HTTP only. An OpenSSL older than 3.0 stops the configure step with a message naming the two ways out.
 
 <Tabs>
   <Tab title="OpenAI">
