@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <gaia/agent.h>
+#include <gaia/memory_store.h>
 #include <httplib.h>
 
 #include <chrono>
@@ -35,7 +36,10 @@
 #include <unistd.h>
 #endif
 
+#include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/cli_setup.h"
+#include "gaia/database.h"
+#include "gaia/memory_store.h"
 #include "gaia/types.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
@@ -309,6 +313,7 @@ protected:
                 {"GAIA_CPP_BASE_URL", std::nullopt},
                 {"GAIA_API_KEY", std::nullopt},
                 {"GAIA_MODEL_ID", std::string("mock-model")},
+                {"GAIA_CONFIRM_TIMEOUT_MS", std::nullopt},
                 // Memory, skills and the default folder all live under a throwaway home.
                 {"GAIA_HOME", home},
                 {"HOME", home},
@@ -499,19 +504,19 @@ TEST_F(GaiacppSidecar, HealthAndVersionNeedNoTokenButStillCheckHostAndOrigin) {
         EXPECT_EQ(r->status, 200) << path << ": " << r->body;
         EXPECT_NE(r->get_header_value("Content-Type").find("application/json"), std::string::npos) << path;
 
-        auto host = client().Get(path, {{"Host", "attacker.example:8200"}});
+        auto host = client().Get(path, httplib::Headers{{"Host", "attacker.example:8200"}});
         ASSERT_TRUE(host) << path;
         EXPECT_EQ(host->status, 400) << path << " must refuse a non-loopback Host (DNS rebinding)";
 
-        auto rebind = client().Get(path, {{"Host", "127.0.0.1.attacker.example"}});
+        auto rebind = client().Get(path, httplib::Headers{{"Host", "127.0.0.1.attacker.example"}});
         ASSERT_TRUE(rebind) << path;
         EXPECT_EQ(rebind->status, 400) << path;
 
-        auto origin = client().Get(path, {{"Origin", "http://evil.example"}});
+        auto origin = client().Get(path, httplib::Headers{{"Origin", "http://evil.example"}});
         ASSERT_TRUE(origin) << path;
         EXPECT_EQ(origin->status, 403) << path << " must refuse a foreign browser Origin";
 
-        auto local = client().Get(path, {{"Origin", "http://localhost:5174"}});
+        auto local = client().Get(path, httplib::Headers{{"Origin", "http://localhost:5174"}});
         ASSERT_TRUE(local) << path;
         EXPECT_EQ(local->status, 200) << path;
     }
@@ -520,7 +525,7 @@ TEST_F(GaiacppSidecar, HealthAndVersionNeedNoTokenButStillCheckHostAndOrigin) {
     EXPECT_EQ(health["service"], "gaia-agent-gaia");
 
     // A foreign Origin is refused on a token route even with the right token.
-    auto r = client().Get("/v1/gaia/skills", {{"Authorization", std::string("Bearer ") + kToken},
+    auto r = client().Get("/v1/gaia/skills", httplib::Headers{{"Authorization", std::string("Bearer ") + kToken},
                                               {"Origin", "https://evil.example"}});
     ASSERT_TRUE(r);
     EXPECT_EQ(r->status, 403);
@@ -874,6 +879,333 @@ TEST_F(GaiacppSidecar, LaunchFlagsTurnPartsOffInEveryChatAndARequestCannotTurnTh
         EXPECT_EQ(b.find("- remember("), std::string::npos);
         EXPECT_EQ(b.find("- list_skills("), std::string::npos);
     }
+}
+
+// A skill and one correction to it, saved the way the Python agent's memory store leaves them.
+void writeCorrectedSkill(const fs::path& home) {
+    const std::string body = "## Commands\n\nRun `gh issue list --limit 20` to read the backlog.";
+    fs::create_directories(home / "skills" / "morning-brief");
+    std::ofstream(home / "skills" / "morning-brief" / "SKILL.md", std::ios::binary)
+        << "---\nname: morning-brief\ndescription: Write the morning brief.\n---\n\n" << body << "\n";
+    const std::string db = (home / "memory.db").u8string();
+    { gaia::MemoryStore create(db); }
+    gaia::Database(db)
+        .prepare("INSERT INTO skill_deltas (id, base_name, scope, kind, anchor_section, anchor_digest, payload, "
+                 "provenance, status, created_at, approved_at) VALUES ('delta_e2e', 'morning-brief', 'installed:gaia', "
+                 "'replace_snippet', 'commands', ?, ?, ?, 'active', ?, ?)")
+        .bindAll(gaia::sectionDigest(body), R"({"old": "--limit 20", "new": "--limit 50 — newest first"})",
+                 R"({"source": "user_instruction"})", "2026-11-30T09:00:00.000000-08:00",
+                 "2026-11-30T09:00:00.000000-08:00")
+        .execute();
+}
+
+TEST_F(GaiacppSidecar, ASkillLoadsWithTheCorrectionSavedInMemory) {
+    writeCorrectedSkill(root_ / "home");
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("learned-on", "write my morning brief", {{"session_id", "chat-learned"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u) << t.describe();
+    EXPECT_NE(bodies[1].find("--limit 50 \xE2\x80\x94 newest first"), std::string::npos) << bodies[1];
+    EXPECT_NE(bodies[1].find("\\\"learned_changes\\\":1"), std::string::npos) << bodies[1];
+    EXPECT_EQ(bodies[1].find("--limit 20"), std::string::npos) << "the corrected text replaces the old";
+
+    // A chat with memory off runs the skill as written.
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    Turn off(port_, queryBody("learned-memory-off", "write my morning brief",
+                              {{"session_id", "chat-plain"}, {"memory", "off"}}));
+    ASSERT_TRUE(off.waitDone()) << off.describe();
+    const auto later = mock().receivedBodies();
+    ASSERT_EQ(later.size(), 4u) << off.describe();
+    EXPECT_NE(later[3].find("--limit 20"), std::string::npos) << later[3];
+    EXPECT_EQ(later[3].find("--limit 50"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, NoLearnedSkillsAtLaunchRunsEverySkillAsWritten) {
+    writeCorrectedSkill(root_ / "home");
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--no-learned-skills"}));
+
+    Turn t(port_, queryBody("learned-off", "write my morning brief", {{"session_id", "chat-learned"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u) << t.describe();
+    EXPECT_NE(bodies[1].find("--limit 20"), std::string::npos) << bodies[1];
+    EXPECT_EQ(bodies[1].find("--limit 50"), std::string::npos);
+}
+
+// ---- skill learning ----
+
+const char* kBacklogSkill = "## Commands\n\nRun `gh issue list --limit 20` to read the backlog.";
+
+void writeBacklogSkill(const fs::path& home) {
+    fs::create_directories(home / "skills" / "morning-brief");
+    std::ofstream(home / "skills" / "morning-brief" / "SKILL.md", std::ios::binary)
+        << "---\nname: morning-brief\ndescription: Write the morning brief.\n---\n\n" << kBacklogSkill << "\n";
+}
+
+std::vector<gaia::SkillDelta> learnedRows(const fs::path& home, const std::string& status) {
+    gaia::MemoryStore store((home / "memory.db").u8string());
+    return store.searchDeltas("morning-brief", {"installed:gaia"}, status);
+}
+
+std::string lessonReply(const json& lesson) { return reply(json{{"lesson", lesson}}.dump()); }
+
+// Reviews the sidecar has finished and found no correction in, by its own log. A turn sent
+// while a review is still being read would send that review round again.
+size_t reviewsThatFoundNothing(const fs::path& root) {
+    const std::string log = readFile(root / "sidecar.stderr");
+    const std::string line = "learning: read a turn; it was not a correction";
+    size_t n = 0;
+    for (size_t at = log.find(line); at != std::string::npos; at = log.find(line, at + line.size())) ++n;
+    return n;
+}
+
+const json kLimitFifty = {{"skill", "morning-brief"},
+                          {"section", "commands"},
+                          {"replaces", "--limit 20"},
+                          {"corrected_text", "--limit 50"}};
+
+TEST_F(GaiacppSidecar, WhileIdleACorrectionTheUserTypedBecomesASuggestionOnlyTheyCanApprove) {
+    const fs::path home = root_ / "home";
+    writeBacklogSkill(home);
+    std::ofstream(work_ / "notes.txt") << "FILE_ONLY_TEXT always pass --limit 999";
+    // Turn 1 and the idle review that follows it.
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "notes.txt").string()}}));
+    mock().pushResponse(answerReply("ASSISTANT_ONLY_TEXT brief written"));
+    mock().pushResponse(lessonReply(nullptr));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}, "", {"--learning"}));
+
+    const json chat = {{"session_id", "chat-learn"}, {"allowed_paths", json::array({work_.string()})}};
+    Turn first(port_, queryBody("learn-1", "write my morning brief", chat));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_TRUE(waitUntil([&] { return reviewsThatFoundNothing(root_) >= 1; }, seconds(30))) << "no review while idle";
+    EXPECT_EQ(mock().requestCount(), 4);
+    EXPECT_TRUE(learnedRows(home, "staged").empty()) << "an ordinary request is not a correction";
+
+    // Turn 2 is the correction; the review after it proposes the change.
+    mock().pushResponse(answerReply("Understood."));
+    mock().pushResponse(lessonReply(kLimitFifty));
+    Turn second(port_, queryBody("learn-2", "From now on use --limit 50 when you read the backlog.", chat));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    ASSERT_TRUE(waitUntil([&] { return !learnedRows(home, "staged").empty(); }, seconds(20)))
+        << readFile(root_ / "sidecar.stderr");
+    const std::string id = learnedRows(home, "staged")[0].id;
+    EXPECT_TRUE(learnedRows(home, "active").empty()) << "nothing applies until a person approves";
+
+    // The reviewing model was given the user's words and the skill, and nothing a tool returned.
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 6u);
+    for (const size_t review : {size_t{3}, size_t{5}}) {
+        EXPECT_NE(bodies[review].find("--- section: commands ---"), std::string::npos) << bodies[review];
+        EXPECT_EQ(bodies[review].find("FILE_ONLY_TEXT"), std::string::npos) << "a file's text reached the reviewer";
+        EXPECT_EQ(bodies[review].find("ASSISTANT_ONLY_TEXT"), std::string::npos) << "the answer reached the reviewer";
+        EXPECT_EQ(bodies[review].find("file_read"), std::string::npos);
+    }
+    EXPECT_NE(bodies[5].find("From now on use --limit 50 when you read the backlog."), std::string::npos);
+
+    // Turn 3: the user is told once, sees the exact change on a card, and says yes.
+    mock().pushResponse(toolReply("review_skill_suggestion", {{"id", id}}));
+    mock().pushResponse(answerReply("Applied."));
+    mock().pushResponse(lessonReply(nullptr));
+    Turn third(port_, queryBody("learn-3", "review skill suggestions", chat));
+    const auto card = third.waitType("needs_confirmation");
+    ASSERT_TRUE(card.has_value()) << third.describe();
+    EXPECT_EQ(card->value("action", ""), "review_skill_suggestion");
+    const std::string summary = card->value("summary", "");
+    EXPECT_NE(summary.find("replace \"--limit 20\" with \"--limit 50\"?"), std::string::npos) << summary;
+    EXPECT_EQ(summary.find('\n'), std::string::npos) << summary;
+    EXPECT_FALSE(card->contains("always_scope")) << "a learned change is approved one at a time";
+    EXPECT_TRUE(learnedRows(home, "active").empty());
+    auto decided = decide("learn-3", "allow", card->value("confirm_id", ""));
+    ASSERT_TRUE(decided && decided->status == 200);
+    ASSERT_TRUE(third.waitDone()) << third.describe();
+    bool told = false;
+    for (const auto& e : third.events()) {
+        told = told || (e.value("type", "") == "status" &&
+                        e.value("message", "").find("suggested correction") != std::string::npos);
+    }
+    EXPECT_TRUE(told) << third.describe();
+    ASSERT_EQ(learnedRows(home, "active").size(), 1u);
+    EXPECT_EQ(learnedRows(home, "active")[0].id, id);
+
+    // From here on the skill loads corrected, and the user is not told again.
+    ASSERT_TRUE(waitUntil([&] { return reviewsThatFoundNothing(root_) >= 2; }, seconds(30)));
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("done"));
+    mock().pushResponse(lessonReply(nullptr));
+    Turn fourth(port_, queryBody("learn-4", "write my morning brief", chat));
+    ASSERT_TRUE(fourth.waitDone()) << fourth.describe();
+    const auto later = mock().receivedBodies();
+    ASSERT_GE(later.size(), 11u);
+    EXPECT_NE(later[10].find("--limit 50"), std::string::npos) << later[10];
+    for (const auto& e : fourth.events()) {
+        EXPECT_EQ(e.value("message", "").find("suggested correction"), std::string::npos) << e.dump();
+    }
+}
+
+TEST_F(GaiacppSidecar, AChatTurnStopsAReviewAtOnceAndTheReviewRunsAgainWhenIdle) {
+    writeBacklogSkill(root_ / "home");
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    Hold& review = hold();  // the review of turn 1 hangs in the model server
+    // The environment switch, as the daemon would set it.
+    ASSERT_NO_FATAL_FAILURE(startSidecar(
+        {{"GAIA_LEARNING", std::string("1")}, {"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}));
+
+    const json chat = {{"session_id", "chat-busy"}};
+    Turn first(port_, queryBody("busy-1", "write my morning brief", chat));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 3; }, seconds(20))) << "the review never started";
+
+    // The user starts a task while the review is still waiting on the model.
+    mock().pushResponse(answerReply("hello again"));
+    Turn second(port_, queryBody("busy-2", "hello", chat));
+    // The review's reply is still held: the turn can only finish if the review let go.
+    ASSERT_TRUE(second.waitDone(seconds(30))) << "the turn waited for the review: " << second.describe();
+    EXPECT_EQ(second.events().back().value("answer", ""), "hello again") << second.describe();
+    EXPECT_TRUE(waitUntil(
+        [&] { return readFile(root_ / "sidecar.stderr").find("review paused for a chat turn") != std::string::npos; },
+        seconds(10)));
+
+    // Idle again: the paused turn is read first, then the one that interrupted it.
+    mock().pushResponse(lessonReply(nullptr));
+    mock().pushResponse(lessonReply(nullptr));
+    ASSERT_TRUE(waitUntil([&] { return reviewsThatFoundNothing(root_) >= 2; }, seconds(40)))
+        << readFile(root_ / "sidecar.stderr");
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 6u);
+    EXPECT_NE(bodies[2].find("write my morning brief"), std::string::npos) << "the review that was cut short";
+    EXPECT_NE(bodies[4].find("write my morning brief"), std::string::npos) << "and resumed";
+    EXPECT_NE(bodies[5].find("USER MESSAGE:\\n<<<\\nhello\\n>>>"), std::string::npos) << bodies[5];
+    review.release();
+}
+
+TEST_F(GaiacppSidecar, FullAccessAndSkippedPermissionsDoNotApproveALearnedChange) {
+    const fs::path home = root_ / "home";
+    writeBacklogSkill(home);
+    { gaia::MemoryStore create((home / "memory.db").u8string()); }
+    gaia::Database((home / "memory.db").u8string())
+        .prepare("INSERT INTO skill_deltas (id, base_name, scope, kind, anchor_section, anchor_digest, payload, "
+                 "provenance, status, created_at) VALUES ('delta_wait', 'morning-brief', 'installed:gaia', "
+                 "'replace_snippet', 'commands', ?, ?, ?, 'staged', ?)")
+        .bindAll(gaia::sectionDigest(kBacklogSkill), R"({"old": "--limit 20", "new": "--limit 50"})",
+                 R"({"source": "user_instruction", "via": "gaiacpp-learning", "session": "chat-full", "erase_count": 0})",
+                 "2026-11-30T09:00:00.000000-08:00")
+        .execute();
+    mock().pushResponse(answerReply("hi"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("600")}}, "", {"--learning"}));
+
+    const json chat = {{"session_id", "chat-full"}};
+    Turn hello(port_, queryBody("full-0", "hello", chat));
+    ASSERT_TRUE(hello.waitDone()) << hello.describe();
+    auto bypass = send("POST", "/v1/gaia/sessions/chat-full/bypass", bearer(), R"({"enabled":true})");
+    ASSERT_TRUE(bypass && bypass->status == 200) << (bypass ? bypass->body : "no reply");
+
+    // Full access is on, and the card still comes.
+    mock().pushResponse(toolReply("review_skill_suggestion", {{"id", "delta_wait"}}));
+    mock().pushResponse(answerReply("Left as it was."));
+    Turn asks(port_, queryBody("full-1", "apply the suggestion", chat));
+    const auto card = asks.waitType("needs_confirmation");
+    ASSERT_TRUE(card.has_value()) << "full access answered a learned change: " << asks.describe();
+    EXPECT_EQ(card->value("action", ""), "review_skill_suggestion");
+    auto denied = decide("full-1", "deny", card->value("confirm_id", ""));
+    ASSERT_TRUE(denied && denied->status == 200);
+    ASSERT_TRUE(asks.waitDone()) << asks.describe();
+    EXPECT_EQ(learnedRows(home, "staged").size(), 1u);
+    EXPECT_TRUE(learnedRows(home, "active").empty());
+
+    // Throwing it away is the person's call as well, full access or not.
+    mock().pushResponse(toolReply("dismiss_skill_suggestion", {{"id", "delta_wait"}}));
+    mock().pushResponse(answerReply("Kept."));
+    Turn throwsAway(port_, queryBody("full-1b", "throw the suggestion away", chat));
+    const auto dismissCard = throwsAway.waitType("needs_confirmation");
+    ASSERT_TRUE(dismissCard.has_value()) << throwsAway.describe();
+    EXPECT_NE(dismissCard->value("summary", "").find("Throw away the suggested change to the 'morning-brief' skill"),
+              std::string::npos)
+        << dismissCard->dump();
+    ASSERT_TRUE(decide("full-1b", "deny", dismissCard->value("confirm_id", "")));
+    ASSERT_TRUE(throwsAway.waitDone()) << throwsAway.describe();
+    EXPECT_EQ(learnedRows(home, "staged").size(), 1u);
+
+    // A one-shot run with every gated tool pre-approved has nobody to ask, so it is refused.
+    mock().pushResponse(toolReply("review_skill_suggestion", {{"id", "delta_wait"}}));
+    mock().pushResponse(answerReply("could not"));
+    Turn unattended(port_, queryBody("full-2", "apply the suggestion", {{"skip_permissions", true}}));
+    ASSERT_TRUE(unattended.waitDone()) << unattended.describe();
+    EXPECT_NE(unattended.events().back().value("answer", "").find("needs a person's approval"), std::string::npos)
+        << unattended.describe();
+    EXPECT_TRUE(learnedRows(home, "active").empty()) << unattended.describe();
+    EXPECT_EQ(learnedRows(home, "staged").size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, WithLearningOffNothingIsReviewedAndNoLearningToolExists) {
+    writeBacklogSkill(root_ / "home");
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    mock().pushResponse(answerReply("Understood."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}));
+
+    const json chat = {{"session_id", "chat-plain"}};
+    Turn first(port_, queryBody("plain-1", "write my morning brief", chat));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    Turn second(port_, queryBody("plain-2", "From now on use --limit 50 when you read the backlog.", chat));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    std::this_thread::sleep_for(milliseconds(2500));
+    EXPECT_EQ(mock().requestCount(), 3) << "a review ran with learning off";
+    auto tools = send("GET", "/v1/gaia/sessions/chat-plain/tools", bearer());
+    ASSERT_TRUE(tools && tools->status == 200);
+    const auto names = toolNames(json::parse(tools->body));
+    for (const char* name : {"list_skill_suggestions", "review_skill_suggestion", "dismiss_skill_suggestion",
+                             "undo_skill_changes"}) {
+        EXPECT_FALSE(names.count(name)) << name;
+    }
+    for (const auto& body : mock().receivedBodies()) {
+        EXPECT_EQ(body.find("skill_suggestion"), std::string::npos);
+    }
+}
+
+TEST_F(GaiacppSidecar, AChatWithMemoryOffIsNeverReviewed) {
+    writeBacklogSkill(root_ / "home");
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    mock().pushResponse(answerReply("Understood."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}}, "", {"--learning"}));
+
+    for (const char* mode : {"off", "private"}) {
+        const std::string chatId = std::string("chat-") + mode;
+        const json chat = {{"session_id", chatId}, {"memory", mode}};
+        if (std::string(mode) == "private") {
+            mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+            mock().pushResponse(answerReply("brief written"));
+            mock().pushResponse(answerReply("Understood."));
+        }
+        Turn first(port_, queryBody("mem-1-" + chatId, "write my morning brief", chat));
+        ASSERT_TRUE(first.waitDone()) << first.describe();
+        Turn second(port_, queryBody("mem-2-" + chatId, "From now on use --limit 50 when you read the backlog.", chat));
+        ASSERT_TRUE(second.waitDone()) << second.describe();
+    }
+    // A chat with memory on, after them: its review is the next request, so the queue held nothing before it.
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    mock().pushResponse(lessonReply(nullptr));
+    Turn kept(port_, queryBody("mem-kept", "MEMORY_ON_CHAT write my morning brief", {{"session_id", "chat-on"}}));
+    ASSERT_TRUE(kept.waitDone()) << kept.describe();
+    ASSERT_TRUE(waitUntil([&] { return reviewsThatFoundNothing(root_) >= 1; }, seconds(30)))
+        << readFile(root_ / "sidecar.stderr");
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 9u);
+    EXPECT_NE(bodies[8].find("USER MESSAGE:\\n<<<\\nMEMORY_ON_CHAT"), std::string::npos)
+        << "a chat that keeps nothing was reviewed first: " << bodies[8];
+    std::this_thread::sleep_for(milliseconds(1500));
+    EXPECT_EQ(mock().requestCount(), 9);
+    EXPECT_TRUE(learnedRows(root_ / "home", "staged").empty());
 }
 
 TEST_F(GaiacppSidecar, WithoutLaunchFlagsEveryPartStaysOnAsBefore) {
@@ -1483,6 +1815,29 @@ TEST_F(GaiacppSidecar, AnUncheckedShellCommandCarriesARiskNote) {
 }
 #endif
 
+// #9784: the desktop card says before approval that nothing delivers a reminder until Discord is paired.
+TEST_F(GaiacppSidecar, AnAutomationNothingCanDeliverCarriesARiskNote) {
+    const json call = {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}};
+    for (int i = 0; i < 2; ++i) {
+        mock().pushResponse(toolReply("create_automation", call));
+        mock().pushResponse(answerReply("ok"));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({work_.string()});
+
+    auto unpaired = runTurn(*this, port_, "run-auto1", "chat-auto", allowed, "deny");
+    ASSERT_TRUE(unpaired);
+    const std::string note = (*unpaired)["prompt_context"].value("risk_note", "");
+    EXPECT_NE(note.find("only through Discord, which isn't connected"), std::string::npos) << unpaired->dump();
+
+    fs::create_directories(root_ / "home" / "discord");
+    std::ofstream(root_ / "home" / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
+    auto paired = runTurn(*this, port_, "run-auto2", "chat-auto", allowed, "deny");
+    ASSERT_TRUE(paired);
+    EXPECT_FALSE(paired->contains("prompt_context") && (*paired)["prompt_context"].contains("risk_note"))
+        << paired->dump();
+}
+
 TEST_F(GaiacppSidecar, AlwaysOnAShellCommandCoversThatScopeInThatChatOnly) {
     // mkdir changes the disk, so it asks on every shell (bash, Git Bash, cmd.exe), and its grant is "mkdir commands".
     for (const char* command : {"mkdir sub1", "mkdir sub2", "rmdir sub1", "mkdir sub3", "mkdir sub4"}) {
@@ -1754,8 +2109,8 @@ TEST_F(GaiacppSidecar, RunIdEqualToAChatsIdDoesNotTakeOverThatChat) {
     EXPECT_EQ(still->status, 200) << "the chat was dropped with the one-off turn: " << still->body;
 }
 
-// The Memory page works on gaiacpp's own store: list, search, add, edit, forget.
-TEST_F(GaiacppSidecar, TheMemoryRoutesListSearchAddEditAndForgetInGaiacppsOwnStore) {
+// The memory routes list, search, add, edit and forget in the store both agents share.
+TEST_F(GaiacppSidecar, TheMemoryRoutesListSearchAddEditAndForgetInTheSharedStore) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
     auto empty = send("GET", "/v1/gaia/memory", bearer());
@@ -1782,8 +2137,8 @@ TEST_F(GaiacppSidecar, TheMemoryRoutesListSearchAddEditAndForgetInGaiacppsOwnSto
     EXPECT_EQ(lj["available"], true);
     EXPECT_EQ(lj["total"], 2);
     EXPECT_EQ(lj["store"]["agent"], "gaiacpp");
-    EXPECT_NE(fs::path(lj["store"]["path"].get<std::string>()).filename().string().find("memory-cpp"),
-              std::string::npos);
+    EXPECT_EQ(fs::path(lj["store"]["path"].get<std::string>()).filename().string(), "memory.db")
+        << "the Python agent's store: one memory for both agents";
 
     auto found = send("GET", "/v1/gaia/memory?q=Odalys", bearer());
     ASSERT_TRUE(found);
@@ -2018,6 +2373,76 @@ TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeakin
     for (const auto& body : mock().receivedBodies()) {
         EXPECT_EQ(body.find("outside secret 4471"), std::string::npos) << "the model must not see the refused file";
     }
+}
+
+// An unanswered card refuses the call once its wait runs out, and says so: nobody approved it.
+TEST_F(GaiacppSidecar, AnUnansweredApprovalCardRefusesTheCallWhenItsWaitRunsOut) {
+    const fs::path target = work_ / "unanswered.txt";
+    const fs::path secret = root_ / "outside" / "secret.txt";
+    mock().pushResponse(toolReply("file_write", writeArgs(target, "x")));
+    mock().pushResponse(answerReply("Nothing was written."));
+    mock().pushResponse(toolReply("file_read", {{"path", secret.string()}}));
+    mock().pushResponse(answerReply("I couldn't open it."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONFIRM_TIMEOUT_MS", std::string("200")}}));
+    const json extra = {{"session_id", "chat-unanswered"}, {"allowed_paths", json::array({work_.string()})}};
+
+    std::string confirmId;
+    {
+        const auto sent = std::chrono::steady_clock::now();
+        Turn t(port_, queryBody("run-u1", "write unanswered.txt", extra));
+        auto card = t.waitEvent([&](const json& e) { return isConfirmFor(e, target); });
+        ASSERT_TRUE(card) << t.describe();
+        confirmId = (*card)["confirm_id"].get<std::string>();
+        const std::string said = "No answer to the approval request in 200 ms, so file_write was not run.";
+        auto note = t.waitEvent([&](const json& e) { return e.value("message", "") == said; }, seconds(30));
+        ASSERT_TRUE(note) << "the card never timed out: " << t.describe();
+        EXPECT_GE(std::chrono::steady_clock::now() - sent, milliseconds(200)) << "the wait ended early";
+        ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        EXPECT_EQ(events.back()["answer"], "Nothing was written.");
+        const int result =
+            indexOf(events, "tool_result", 0, [](const json& e) { return e.value("tool", "") == "file_write"; });
+        ASSERT_GE(result, 0) << t.describe();
+        const json& data = events[result]["data"];
+        EXPECT_EQ(data.value("status", ""), "error") << data.dump();
+        EXPECT_EQ(data.value("not_executed", false), true) << data.dump();
+        EXPECT_NE(data.value("error", "").find("nobody could give it"), std::string::npos)
+            << "a timeout is nobody's no, not the user's: " << data.dump();
+        EXPECT_EQ(data.dump().find("denied by user"), std::string::npos) << data.dump();
+    }
+    EXPECT_FALSE(fs::exists(target)) << "an unanswered card must not run the tool";
+    auto late = decide("run-u1", "allow", confirmId);
+    ASSERT_TRUE(late);
+    EXPECT_NE(late->status, 200) << "a yes after the wait ran out must not count: " << late->body;
+
+    // The folder card fails closed the same way.
+    Turn t(port_, queryBody("run-u2", "read the secret", extra));
+    ASSERT_TRUE(t.waitEvent(isFolderCard)) << t.describe();
+    const std::string said = "No answer to the folder request in 200 ms, so " + secret.string() + " stays closed.";
+    ASSERT_TRUE(t.waitEvent([&](const json& e) { return e.value("message", "") == said; }, seconds(30)))
+        << t.describe();
+    ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    EXPECT_EQ(t.raw().find("outside secret 4471"), std::string::npos) << "the file's content must not leak";
+    for (const auto& body : mock().receivedBodies()) {
+        EXPECT_EQ(body.find("outside secret 4471"), std::string::npos) << "the model must not see the closed file";
+    }
+}
+
+TEST_F(GaiacppSidecar, AnApprovalWaitThatIsNotAWholeNumberStopsStartupAndNamesIt) {
+    for (const char* bad : {"soon", "0", "-5"}) {
+        auto env = baseEnv(mock().baseUrl());
+        env["GAIA_CONFIRM_TIMEOUT_MS"] = std::string(bad);
+        ASSERT_NO_THROW(spawn(env));
+        ASSERT_TRUE(child_->waitExit(30000)) << "gaiacpp served with GAIA_CONFIRM_TIMEOUT_MS=" << bad;
+        EXPECT_NE(child_->exitCode(), 0) << bad;
+        const std::string log = readFile(root_ / "sidecar.stderr");
+        EXPECT_NE(log.find("GAIA_CONFIRM_TIMEOUT_MS"), std::string::npos) << log;
+        EXPECT_NE(log.find(std::string("'") + bad + "'"), std::string::npos) << "names the value it refused: " << log;
+        EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
+    }
+    EXPECT_EQ(mock().requestCount(), 0);
 }
 
 // The folder card's question names the path as stdio mode does: joiners, direction marks and tabs as codes.
@@ -2527,6 +2952,10 @@ TEST_F(GaiacppSidecar, AModelServerThatDiesMidTurnIsNamedNotTheTransportsAdvice)
     EXPECT_EQ(answer.find("Check that the service is running"), std::string::npos) << answer;
     EXPECT_NE(answer.find("Press Start the model server below"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("gaia daemon start"), std::string::npos) << answer;
+    // The app's card says it plainly; the address and socket error go to the log.
+    EXPECT_NE(answer.find("GAIA's model server stopped, so this message wasn't answered."), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("http://"), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("connect"), std::string::npos) << answer;
 }
 
 // 0.0.0.0 reaches this PC's listeners on Linux and macOS without being a loopback
@@ -2641,6 +3070,10 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"provider":"openai"})", 400},
         {R"({"query":"hi","run_id":"r1","context":[],"allowed_paths":["relative/folder"]})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"memory":"sometimes"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"vision_model":""})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"vision_model":7})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"vision_unavailable":""})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"vision_model":"m","vision_unavailable":"none"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"session_id":"bad id!"})", 400},
     };
     for (const auto& [body, want] : queries) {
@@ -2698,7 +3131,71 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["apiVersion"], "2.27") << path;
         ASSERT_TRUE(v.contains("capabilities")) << path << " " << r->body;
         EXPECT_EQ(v["capabilities"]["one_shot_fields"].get<std::vector<std::string>>(), want) << path;
+        EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;
     }
+}
+
+TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChatModel) {
+    // A cloud chat model that can't take images: the Agent UI names the model that reads them.
+    const fs::path pic = work_ / "pic.png";
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", pic);
+    const json args = {{"path", pic.string()}, {"question", "What word is it?"}};
+    const json scope = {{"session_id", "chat-vision"}, {"allowed_paths", json::array({work_.string()})}};
+    mock().pushResponse(toolReply("analyze_image", args));
+    mock().pushResponse(reply("APPLE, on red."));
+    mock().pushResponse(answerReply("It says APPLE."));
+    mock().pushResponse(toolReply("analyze_image", args));
+    mock().pushResponse(reply("APPLE, on red."));
+    mock().pushResponse(answerReply("Still APPLE."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    json first = scope;
+    first["model"] = "cloud-chat-model";
+    first["vision_model"] = "local-reader";
+    {
+        Turn t(port_, queryBody("run-vision-1", "What does the picture say?", first));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    json second = scope;
+    second["model"] = "cloud-chat-model";
+    {
+        Turn t(port_, queryBody("run-vision-2", "And now?", second));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 6u);
+    EXPECT_EQ(sent[0]["model"], "cloud-chat-model");
+    EXPECT_EQ(sent[1]["model"], "local-reader") << "the picture is read by the model the user chose for images";
+    EXPECT_EQ(sent[4]["model"], "cloud-chat-model") << "a turn that names none reads with the chat's own model";
+}
+
+TEST_F(GaiacppSidecar, WithNoModelToReadImagesThePictureGoesNowhereAndTheUserIsToldWhy) {
+    const fs::path pic = work_ / "pic.png";
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", pic);
+    const std::string why =
+        "GAIA can't read this image yet: it reads images with Gemma-4-E4B-it-GGUF, which isn't downloaded. "
+        "Download it under Settings > Agent & model > Manage downloads and disk space, then ask again.";
+    mock().pushResponse(toolReply("analyze_image", {{"path", pic.string()}, {"question", "What is it?"}}));
+    mock().pushResponse(answerReply("I can't read it: the image model isn't downloaded."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    json body = {{"session_id", "chat-no-reader"},
+                 {"allowed_paths", json::array({work_.string()})},
+                 {"model", "cloud-chat-model"},
+                 {"vision_unavailable", why}};
+    Turn t(port_, queryBody("run-no-reader", "What does the picture show?", body));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u) << "no request carried the picture";
+    for (const auto& req : sent) EXPECT_EQ(req["model"], "cloud-chat-model");
+    const std::string said = sent[1]["messages"].back()["content"].dump();  // the tool's result
+    EXPECT_NE(said.find("isn't downloaded"), std::string::npos) << said;
+    EXPECT_NE(said.find("Manage downloads"), std::string::npos) << said;
+    EXPECT_NE(said.find("Tell the user this"), std::string::npos) << said;
 }
 
 TEST_F(GaiacppSidecar, OneShotFieldsBesideASessionOrOfTheWrongTypeAre422) {
@@ -2729,6 +3226,17 @@ TEST_F(GaiacppSidecar, OneShotFieldsBesideASessionOrOfTheWrongTypeAre422) {
         ASSERT_TRUE(r);
         EXPECT_EQ(r->status, 422) << field.dump() << " -> " << r->body;
     }
+    EXPECT_EQ(mock().requestCount(), 0) << "a refused request never reaches the model";
+}
+
+TEST_F(GaiacppSidecar, FullAccessIsRefusedWhileAllowedPathsNarrowsTheScope) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_ALLOWED_PATHS", work_.string()}}));
+    auto r = send("POST", "/v1/gaia/query", bearer(),
+                  queryBody("r-full", "hi", {{"full_access", true}}).dump());
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r->status, 422) << r->body;
+    const std::string detail = json::parse(r->body).value("detail", "");
+    EXPECT_NE(detail.find("GAIA_ALLOWED_PATHS"), std::string::npos) << detail;
     EXPECT_EQ(mock().requestCount(), 0) << "a refused request never reaches the model";
 }
 
@@ -2785,6 +3293,48 @@ TEST_F(GaiacppSidecar, SkipPermissionsStillRefusesAPathOutsideAndNamesFullAccess
     EXPECT_NE(answer.find("--full-access"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("gaia config set"), std::string::npos) << "the flag works here now: " << answer;
     EXPECT_EQ(t.raw().find("outside secret 4471"), std::string::npos);
+}
+
+// Skipping approvals keeps the folders: a program file GAIA can't look inside could leave them, so
+// it is not run unasked, and the refusal names --full-access. A checked command inside still runs.
+TEST_F(GaiacppSidecar, SkipPermissionsStillHoldsACommandGaiaCantCheck) {
+    const bool posix = !gaia::BashTools::detectShell().empty();
+    const fs::path made = root_ / "outside" / "made.txt";
+    if (posix) {
+        std::ofstream(work_ / "mk.sh", std::ios::binary) << "#!/bin/sh\necho x > ../outside/made.txt\n";
+        std::error_code ec;
+        fs::permissions(work_ / "mk.sh", fs::perms::owner_all, fs::perm_options::add, ec);
+    } else {
+        std::ofstream(work_ / "mk.cmd") << "@echo x> ..\\outside\\made.txt\r\n";
+    }
+    mock().pushResponse(toolReply("bash_execute", {{"command", posix ? "./mk.sh" : "mk.cmd"}}));
+    mock().pushResponse(toolReply("bash_execute", {{"command", posix ? "cat note.txt" : "type note.txt"}}));
+    mock().pushResponse(answerReply("Read it."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json extra = {{"surface", "cli"},
+                        {"can_answer_questions", false},
+                        {"skip_permissions", true},
+                        {"working_directory", work_.string()},
+                        {"allowed_paths", json::array({work_.string()})}};
+    {
+        Turn t(port_, queryBody("run-skip-unchecked", "run the script", extra));
+        ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+        const auto final = t.waitType("final");
+        ASSERT_TRUE(final) << t.describe();
+        EXPECT_EQ((*final)["failed"], true) << t.describe();
+        const std::string answer = (*final)["answer"].get<std::string>();
+        EXPECT_NE(answer.find("--full-access"), std::string::npos) << answer;
+        EXPECT_NE(answer.find("can't check where that command reads or writes"), std::string::npos) << answer;
+    }
+    EXPECT_FALSE(fs::exists(made)) << "a program GAIA can't check ran unasked";
+
+    Turn inside(port_, queryBody("run-skip-checked", "read the note", extra));
+    ASSERT_TRUE(inside.waitDone(seconds(30))) << inside.describe();
+    auto events = inside.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << inside.describe();
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << inside.describe();
+    EXPECT_FALSE(events.back().value("failed", false)) << inside.describe();
+    EXPECT_EQ(events.back()["answer"], "Read it.");
 }
 
 TEST_F(GaiacppSidecar, AnInstallNobodyCanApproveNamesTheCommandNotAFlag) {
@@ -3241,6 +3791,7 @@ TEST_F(GaiacppSidecar, DetachingADocumentRemovesItFromTheIndexAndWorkspace) {
                                  {"documents", json::array({docB.string()})}}));
         auto card = t.waitEvent(isFolderCard);
         ASSERT_TRUE(card) << "detached file must require a new access card: " << t.describe();
+        EXPECT_TRUE((*card)["args"].value("removed", false)) << "the card says the user removed it: " << card->dump();
         auto deny = decide("run-det-2", "deny", (*card)["confirm_id"].get<std::string>());
         ASSERT_TRUE(deny);
         ASSERT_EQ(deny->status, 200) << deny->body;
@@ -3386,6 +3937,95 @@ TEST_F(GaiacppSidecar, DetachingADocumentDropsItsDirectReadsFromEarlierTurns) {
     EXPECT_NE(request.find("No longer attached to this chat: plan.txt"), std::string::npos) << request;
 }
 
+TEST_F(GaiacppSidecar, SearchingAfterTheOnlyDocumentIsDetachedNeverSaysToIndexIt) {
+    const fs::path policy = root_ / "outside" / "policy.txt";
+    std::ofstream(policy) << "Refund contact code RF-5521.\n";
+
+    mock().pushResponse(toolReply("query_documents", {{"query", "contact code"}}));
+    mock().pushResponse(answerReply("RF-5521."));
+    mock().pushResponse(toolReply("query_documents", {{"query", "contact code"}}));
+    mock().pushResponse(answerReply("policy.txt isn't attached anymore; attach it again."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    json firstTurn;
+    {
+        Turn t(port_, queryBody("run-detach-1", "refund contact code?",
+                                {{"session_id", "chat-detach"},
+                                 {"turns", json::array()},
+                                 {"allowed_paths", json::array({work_.string(), policy.string()})},
+                                 {"documents", json::array({policy.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        firstTurn = events.back()["model_messages"];
+    }
+
+    const size_t sent = mock().receivedBodies().size();
+    {
+        Turn t(port_, queryBody("run-detach-2", "what was the refund contact code?",
+                                {{"session_id", "chat-detach"},
+                                 {"turns", json::array({firstTurn})},
+                                 {"allowed_paths", json::array({work_.string()})},
+                                 {"documents", json::array()}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto bodies = mock().receivedBodies();
+    ASSERT_GT(bodies.size(), sent + 1);
+    const std::string afterSearch = bodies.back();
+    EXPECT_EQ(afterSearch.find("Call index_document"), std::string::npos) << afterSearch;
+    EXPECT_NE(afterSearch.find("No documents are attached to this chat"), std::string::npos) << afterSearch;
+    EXPECT_NE(afterSearch.find("don't look for a copy on disk"), std::string::npos) << afterSearch;
+    EXPECT_NE(bodies[sent].find("The user removed these files from this chat: policy.txt"), std::string::npos)
+        << "the prompt names the removed file from the turn's first request";
+}
+
+// A file taken off the chat while its folder stays attached is still the user's to read: the prompt
+// names only files that are really gone.
+TEST_F(GaiacppSidecar, AFileRemovedFromAFolderStillAttachedIsNotCalledRemoved) {
+    const fs::path folder = root_ / "outside" / "proj";
+    fs::create_directories(folder);
+    const fs::path plan = folder / "plan.txt", lone = root_ / "outside" / "lone.txt";
+    std::ofstream(plan) << "Plan text 7731.\n";
+    std::ofstream(lone) << "Lone text 8842.\n";
+    mock().pushResponse(answerReply("Read both."));
+    mock().pushResponse(answerReply("Still here."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    json firstTurn;
+    {
+        Turn t(port_, queryBody("run-rmf-1", "read both",
+                                {{"session_id", "chat-rm-folder"},
+                                 {"turns", json::array()},
+                                 {"allowed_paths", json::array({work_.string(), folder.string(), lone.string()})},
+                                 {"documents", json::array({plan.string(), lone.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        firstTurn = events.back()["model_messages"];
+    }
+    const size_t sent = mock().receivedBodies().size();
+    {
+        Turn t(port_, queryBody("run-rmf-2", "what is left?",
+                                {{"session_id", "chat-rm-folder"},
+                                 {"turns", json::array({firstTurn})},
+                                 {"allowed_paths", json::array({work_.string(), folder.string()})},
+                                 {"documents", json::array()}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto bodies = mock().receivedBodies();
+    ASSERT_GT(bodies.size(), sent);
+    const std::string prompt =
+        json::parse(bodies[sent])["messages"][0]["content"].get<std::string>();
+    const std::string marker = "The user removed these files from this chat:";
+    const size_t at = prompt.find(marker);
+    ASSERT_NE(at, std::string::npos) << "lone.txt is gone and must be named: " << prompt.substr(0, 3000);
+    const std::string line = prompt.substr(at, prompt.find('\n', at) - at);
+    EXPECT_NE(line.find("lone.txt"), std::string::npos) << line;
+    EXPECT_EQ(line.find("plan.txt"), std::string::npos) << "plan.txt is still in an attached folder: " << line;
+}
+
 TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
     const fs::path doc = root_ / "outside" / "only.txt";
     std::ofstream(doc) << "Attached only 5512";
@@ -3409,6 +4049,7 @@ TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
                                 {{"session_id", "chat-only-doc"}, {"documents", json::array()}}));
         auto card = t.waitEvent(isFolderCard);
         ASSERT_TRUE(card) << "a chat that lost its only file must not fall back to home: " << t.describe();
+        EXPECT_FALSE((*card)["args"].value("removed", false)) << "only a removed file is flagged: " << card->dump();
         auto deny = decide("run-only-2", "deny", (*card)["confirm_id"].get<std::string>());
         ASSERT_TRUE(deny);
         ASSERT_EQ(deny->status, 200) << deny->body;
@@ -3973,4 +4614,323 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     EXPECT_NE(prompt.find("index_codebase", toolsPos), std::string::npos);
 }
 
+// The daemon hands the saved setting over in the environment, as the user's settings file wrote it.
+TEST_F(GaiacppSidecar, TheSavedToolTierIsReadWhateverItsCaseAndSpaces) {
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_FEATURE_TIER", std::string("  Compact ")}}));
+    Turn t(port_, queryBody("run-tier-spaced", "hi", {{"session_id", "chat-tier-spaced"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_GE(mock().requestCount(), 1);
+    const std::string prompt =
+        json::parse(mock().receivedBodies().back())["messages"][0]["content"].get<std::string>();
+    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
+    ASSERT_NE(toolsPos, std::string::npos);
+    EXPECT_EQ(prompt.find("env_inspect", toolsPos), std::string::npos) << "\"  Compact \" is compact";
+    EXPECT_EQ(prompt.find("index_codebase", toolsPos), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, AnUnknownSavedToolTierStopsStartupAndNamesIt) {
+    auto env = baseEnv(mock().baseUrl());
+    env["GAIA_FEATURE_TIER"] = std::string("tiny");
+    ASSERT_NO_THROW(spawn(env));
+    ASSERT_TRUE(child_->waitExit(30000)) << "gaiacpp served with a tool tier it doesn't know";
+    EXPECT_NE(child_->exitCode(), 0);
+    const std::string log = readFile(root_ / "sidecar.stderr");
+    EXPECT_NE(log.find("featureTier"), std::string::npos) << log;
+    EXPECT_NE(log.find("\"tiny\""), std::string::npos) << "the error names the value it refused: " << log;
+    EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+// Only a chat the user keeps, with memory on, is searchable later. A private chat, a chat with
+// memory off, a one-shot run and a stopped turn leave nothing behind, and what is kept is what
+// the user saw.
+TEST_F(GaiacppSidecar, OnlyASavedChatWithMemoryOnIsKeptForPastChatSearch) {
+    Hold& held = hold();  // the stopped turn's reply: first in the queue
+    const std::vector<std::string> answers = {"Book the Zion shuttle early.", "Pack layers for the canyon.",
+                                              "Noted for this private chat.", "Noted with memory off.",
+                                              "Noted for this one run."};
+    for (const auto& a : answers) mock().pushResponse(answerReply(a));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MEMORY_DB", std::nullopt}}));
+
+    {
+        Turn t(port_, queryBody("run-past-stop", "Question stopped-9901", {{"session_id", "chat-past-stop"}}));
+        ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << t.describe();
+        auto cancel = send("POST", "/v1/gaia/query/run-past-stop/cancel", bearer(), "{}");
+        ASSERT_TRUE(cancel);
+        EXPECT_EQ(cancel->status, 200) << cancel->body;
+        held.release();
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    ASSERT_EQ(mock().requestCount(), 1) << "a stopped turn asks the model nothing more";
+
+    struct Ask {
+        std::string run, text;
+        json extra;
+        std::string expected;
+    };
+    const std::vector<Ask> asks = {
+        {"run-past-kept", "Question kept-7731", {{"session_id", "chat-past-kept"}, {"memory", "on"}}, answers[0]},
+        {"run-past-default", "Question default-8812", {{"session_id", "chat-past-default"}}, answers[1]},
+        {"run-past-private", "Question private-4419", {{"session_id", "chat-past-private"}, {"memory", "private"}},
+         answers[2]},
+        {"run-past-off", "Question off-5523", {{"session_id", "chat-past-off"}, {"memory", "off"}}, answers[3]},
+        {"run-past-oneshot", "Question oneshot-6604", json::object(), answers[4]},
+    };
+    for (const auto& a : asks) {
+        Turn t(port_, queryBody(a.run, a.text, a.extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        ASSERT_EQ(events.back().value("answer", ""), a.expected) << a.run << ": " << t.describe();
+    }
+
+    auto mem = send("GET", "/v1/gaia/memory", bearer());
+    ASSERT_TRUE(mem);
+    ASSERT_EQ(mem->status, 200) << mem->body;
+    const fs::path db = fs::u8path(json::parse(mem->body)["store"]["path"].get<std::string>());
+    std::error_code ec;
+    ASSERT_TRUE(fs::equivalent(db.parent_path(), root_ / "home", ec)) << "not the test's own store: " << db.u8string();
+
+    std::map<std::string, std::set<std::pair<std::string, std::string>>> kept;  // session -> (role, text)
+    {
+        gaia::MemoryStore store(db.u8string());
+        for (const auto& turn : store.searchConversations("", 0, 50)) {
+            kept[turn.sessionId].insert({turn.role, turn.content});
+            for (const char* gone : {"stopped-9901", "private-4419", "off-5523", "oneshot-6604"}) {
+                EXPECT_EQ(turn.content.find(gone), std::string::npos)
+                    << "kept from chat " << turn.sessionId << ": " << turn.content;
+            }
+            for (size_t i = 2; i < answers.size(); ++i) {
+                EXPECT_NE(turn.content, answers[i]) << "kept from chat " << turn.sessionId;
+            }
+        }
+    }
+    const std::set<std::pair<std::string, std::string>> keptChat = {{"user", "Question kept-7731"},
+                                                                    {"assistant", answers[0]}};
+    const std::set<std::pair<std::string, std::string>> defaultChat = {{"user", "Question default-8812"},
+                                                                       {"assistant", answers[1]}};
+    EXPECT_EQ(kept["chat-past-kept"], keptChat);
+    EXPECT_EQ(kept["chat-past-default"], defaultChat) << "memory is on unless the chat says otherwise";
+    for (const char* chat : {"chat-past-stop", "chat-past-private", "chat-past-off"}) {
+        EXPECT_TRUE(kept[chat].empty()) << chat << " was kept";
+    }
+}
+
+// Shells and programs the agent starts inherit the sidecar's environment: the daemon's token and
+// GAIA's model key must not be in it, on any OS.
+TEST_F(GaiacppSidecar, ShellsTheAgentStartsNeverSeeTheSidecarsSecrets) {
+    const bool posixShell = !gaia::BashTools::detectShell().empty();
+    // Only names are printed, so masking a value can't hide a variable that got through.
+    const std::string listNames =
+        posixShell ? "env | grep -E '^(GAIA_GAIA_SIDECAR_TOKEN|LEMONADE_API_KEY|GAIA_HOST_CUSTODY_SECRET|"
+                     "GAIA_TEST_VISIBLE_SETTING)=' | cut -d= -f1"
+                   : "set | findstr /B /C:\"GAIA_GAIA_SIDECAR_TOKEN=\" /C:\"LEMONADE_API_KEY=\" "
+                     "/C:\"GAIA_HOST_CUSTODY_SECRET=\" /C:\"GAIA_TEST_VISIBLE_SETTING=\"";
+    mock().pushResponse(toolReply("bash_execute", {{"command", listNames}}));
+    mock().pushResponse(answerReply("Listed."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"LEMONADE_API_KEY", std::string("lemonade-key-value-5150")},
+                                          {"GAIA_HOST_CUSTODY_SECRET", std::string("custody-secret-value-6262")},
+                                          {"GAIA_TEST_VISIBLE_SETTING", std::string("plain-value-7373")}}));
+
+    Turn t(port_, queryBody("run-env-names", "which variables are set", {{"full_access", true}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int result = indexOf(events, "tool_result");
+    ASSERT_GE(result, 0) << t.describe();
+    EXPECT_EQ(events[result]["tool"], "bash_execute");
+    const json& data = events[result]["data"];
+    const std::string printed = data.is_object() ? data.value("stdout", "") : "";
+    EXPECT_NE(printed.find("GAIA_TEST_VISIBLE_SETTING"), std::string::npos)
+        << "the probe must see the environment it was started with: " << data.dump();
+    for (const char* secret : {"GAIA_GAIA_SIDECAR_TOKEN", "LEMONADE_API_KEY", "GAIA_HOST_CUSTODY_SECRET"}) {
+        EXPECT_EQ(printed.find(secret), std::string::npos) << secret << " reached the shell: " << printed;
+    }
+    for (const auto& body : mock().receivedBodies()) {
+        for (const std::string value : {std::string(kToken), std::string("lemonade-key-value-5150"),
+                                        std::string("custody-secret-value-6262")}) {
+            EXPECT_EQ(body.find(value), std::string::npos) << "a secret reached the model";
+        }
+    }
+}
+
 }  // namespace
+
+// ---- A user:password@ part in the model-server address ----
+
+TEST_F(GaiacppSidecar, InitShowsTheModelServerWithoutItsSignInPartAndTurnsStillSignIn) {
+    mock().pushResponse(answerReply("signed in"));
+    const std::string port = std::to_string(mock().port());
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "http://user:pw-example@127.0.0.1:" + port));
+
+    auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 200) << "init failed";
+    EXPECT_EQ(json::parse(init->body)["lemonade"]["base_url"], "http://***@127.0.0.1:" + port + "/api/v1");
+    EXPECT_EQ(init->body.find("pw-example"), std::string::npos) << "init shows the sign-in part";
+
+    Turn t(port_, queryBody("run-signin", "hello"));
+    ASSERT_TRUE(t.waitDone()) << "the turn did not finish";
+    EXPECT_EQ(t.events().back()["answer"], "signed in");
+    ASSERT_EQ(mock().requestCount(), 1);
+    EXPECT_EQ(mock().receivedAuthorization()[0], "Basic dXNlcjpwdy1leGFtcGxl");
+    EXPECT_EQ(readFile(root_ / "sidecar.stderr").find("pw-example"), std::string::npos) << "the log shows it";
+}
+
+TEST_F(GaiacppSidecar, AnUnreachableModelServerIsNamedWithoutItsSignInPart) {
+    int closedPort = 0;
+    {
+        bench::MockLlmServer gone;  // bound, then closed: nothing listens there now
+        closedPort = gone.port();
+    }
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar({}, "http://user:pw-example@127.0.0.1:" + std::to_string(closedPort)));
+
+    auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 503) << "init should report the server down";
+    EXPECT_NE(init->body.find(std::to_string(closedPort)), std::string::npos) << "names where it looked";
+    EXPECT_EQ(init->body.find("pw-example"), std::string::npos) << "init shows the sign-in part";
+
+    Turn t(port_, queryBody("run-signin-down", "hello?"));
+    ASSERT_TRUE(t.waitDone()) << "the turn hung on a dead model server";
+    for (const auto& e : t.events()) {
+        EXPECT_EQ(e.dump().find("pw-example"), std::string::npos) << "a turn event shows the sign-in part";
+    }
+    EXPECT_EQ(readFile(root_ / "sidecar.stderr").find("pw-example"), std::string::npos) << "the log shows it";
+}
+
+// ---- request size limit, and the token before the body ----
+
+namespace {
+
+constexpr size_t kSidecarBodyLimit = 64u * 1024 * 1024;
+
+/// `total` bytes of body sent with Transfer-Encoding: chunked, so no length is declared.
+httplib::Result postChunkedBody(httplib::Client cli, size_t total, const httplib::Headers& headers) {
+    cli.set_write_timeout(30);
+    const std::string piece(256 * 1024, ' ');
+    return cli.Post(
+        "/v1/gaia/query", headers,
+        [&piece, total](size_t offset, httplib::DataSink& sink) {
+            if (offset >= total) {
+                sink.done();
+                return true;
+            }
+            return sink.write(piece.data(), std::min(piece.size(), total - offset));
+        },
+        "application/json");
+}
+
+}  // namespace
+
+TEST_F(GaiacppSidecar, ABodySentInChunksPastTheSizeLimitIsNotReadWhole) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const size_t total = kSidecarBodyLimit + 8u * 1024 * 1024;
+    // The server may hang up on a body it stopped reading, so a lost connection is accepted too.
+    const auto noToken = postChunkedBody(client(), total, {});
+    if (noToken) EXPECT_EQ(noToken->status, 401) << noToken->body.substr(0, 300);
+    const auto withToken = postChunkedBody(client(), total, bearer());
+    if (withToken) EXPECT_EQ(withToken->status, 413) << withToken->body.substr(0, 300);
+    EXPECT_TRUE(child_->running());
+    auto health = client().Get("/health");
+    ASSERT_TRUE(health);
+    EXPECT_EQ(health->status, 200);
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppSidecar, ABodyThatDeclaresALengthPastTheSizeLimitIsRefused) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string body(kSidecarBodyLimit + 8u * 1024 * 1024, ' ');
+    auto cli = client();
+    cli.set_write_timeout(30);
+    const auto noToken = cli.Post("/v1/gaia/query", body, "application/json");
+    if (noToken) EXPECT_TRUE(noToken->status == 413 || noToken->status == 401) << noToken->status << " " << noToken->body.substr(0, 300);
+    auto second = client();
+    second.set_write_timeout(30);
+    const auto withToken = second.Post("/v1/gaia/query", bearer(), body, "application/json");
+    if (withToken) EXPECT_EQ(withToken->status, 413) << withToken->body.substr(0, 300);
+    auto health = client().Get("/health");
+    ASSERT_TRUE(health);
+    EXPECT_EQ(health->status, 200);
+}
+
+TEST_F(GaiacppSidecar, AChunkedBodyAtTheSizeLimitIsReadAndOnePastItIsNot) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    // Within the limit the body is read, and refused for what it holds: spaces are not a query.
+    const auto atLimit = postChunkedBody(client(), kSidecarBodyLimit, bearer());
+    ASSERT_TRUE(atLimit);
+    EXPECT_EQ(atLimit->status, 422) << atLimit->body.substr(0, 300);
+    const auto over = postChunkedBody(client(), kSidecarBodyLimit + 1, bearer());
+    if (over) EXPECT_EQ(over->status, 413) << over->body.substr(0, 300);
+    EXPECT_TRUE(child_->running());
+    auto health = client().Get("/health");
+    ASSERT_TRUE(health);
+    EXPECT_EQ(health->status, 200);
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppSidecar, ARequestWithoutTheTokenIsRefusedBeforeItsBodyArrives) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    struct Call {
+        std::string method, path;
+    };
+    const std::vector<Call> calls = {{"POST", "/v1/gaia/query"},
+                                     {"PUT", "/v1/gaia/memory/some-id"},
+                                     {"POST", "/v1/gaia/sessions/s1/bypass"},
+                                     {"GET", "/v1/gaia/skills"}};
+    std::vector<long long> spentMs(calls.size(), 0);
+    std::vector<int> statuses(calls.size(), 0);
+    std::vector<std::thread> callers;
+    for (size_t i = 0; i < calls.size(); ++i) {
+        callers.emplace_back([&, i] {
+            const auto start = std::chrono::steady_clock::now();
+            const auto spent = [&] {
+                return std::chrono::duration_cast<milliseconds>(std::chrono::steady_clock::now() - start);
+            };
+            // A megabyte declared, sent a byte every 200 ms: the body would take days to arrive.
+            httplib::Request req;
+            req.method = calls[i].method;
+            req.path = calls[i].path;
+            req.set_header("Content-Type", "application/json");
+            req.set_header("Content-Length", "1000000");
+            req.content_length_ = 1000000;
+            req.content_provider_ = [&](size_t, size_t, httplib::DataSink& sink) {
+                if (spent() > seconds(14)) return false;
+                std::this_thread::sleep_for(milliseconds(200));
+                return sink.write(" ", 1);
+            };
+            auto cli = client();
+            cli.set_write_timeout(30);
+            const auto r = cli.send(req);
+            spentMs[i] = spent().count();
+            if (r) statuses[i] = r->status;
+        });
+    }
+    for (auto& t : callers) t.join();
+    for (size_t i = 0; i < calls.size(); ++i) {
+        SCOPED_TRACE(calls[i].method + " " + calls[i].path);
+        EXPECT_LT(spentMs[i], 10000) << "the sidecar kept reading a body that came with no token";
+        // 0: the connection was closed before the client read the answer.
+        EXPECT_TRUE(statuses[i] == 401 || statuses[i] == 0) << statuses[i];
+    }
+    EXPECT_TRUE(child_->running());
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppSidecar, ARequestWithTheTokenStillHasItsBodyRead) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    mock().pushResponse(answerReply("Read."));
+    Turn t(port_, queryBody("r-body", "is the body read?"));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    EXPECT_EQ(t.events().back()["answer"], "Read.");
+    // A wrong token is refused the same way with a body as without one.
+    const auto wrong = send("POST", "/v1/gaia/query", bearer("not-the-token"), queryBody("r-wrong", "hello").dump());
+    ASSERT_TRUE(wrong);
+    EXPECT_EQ(wrong->status, 401) << wrong->body;
+    const json detail = json::parse(wrong->body, nullptr, false);
+    EXPECT_TRUE(detail.is_object() && detail["detail"].is_string()) << wrong->body;
+    EXPECT_EQ(mock().requestCount(), 1);
+}

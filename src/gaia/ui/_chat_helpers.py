@@ -34,6 +34,7 @@ from typing import Any, Callable, ContextManager, Optional, Tuple
 from fastapi import HTTPException
 
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
@@ -108,7 +109,7 @@ logger = logging.getLogger(__name__)
 def _register_agent_memory_ops(agent) -> None:
     """Register LLM-powered memory operations from a ChatAgent with the memory router.
 
-    Consolidation and reconciliation require a live LLM + FAISS index, so they
+    Consolidation and reconciliation require a live LLM + vector index, so they
     cannot run from the router's standalone MemoryStore.  This function wires
     the agent's methods into module-level callables that the router can invoke.
 
@@ -696,23 +697,32 @@ _GUARD_MODEL_NAME_PATTERNS = (
 _CLASSIFIER_VERDICT_RE = _re.compile(
     r"^(safe|unsafe|yes|no)([\s,:]+s\d+)*$", _re.IGNORECASE
 )
-_TITLE_INSTRUCTION = (
+_TITLE_FORM = (
     "Summarise the user's task in 3 to 6 plain words for a tab/window "
     "title, in the language the user wrote in.  Never translate it into "
     "another language, whatever the reply or file names use.  Reply with ONLY the "
     "title, no quotes, no trailing "
-    "punctuation, no leading verbs like 'Task:' or 'Title:'.  If the "
-    "user has not asked for anything yet (only a greeting or small "
+    "punctuation, no leading verbs like 'Task:' or 'Title:'.  "
+)
+#: The sidebar shows titles to anyone at the screen; a secret the user shared stays out.
+_TITLE_NO_SECRETS = (
+    "Never put a password, PIN, code, key or account number in the title: "
+    "name what it is instead.  "
+)
+_TITLE_NOTHING_YET = (
+    "If the user has not asked for anything yet (only a greeting or small "
     "talk), reply with only: none"
 )
+_TITLE_INSTRUCTION = _TITLE_FORM + _TITLE_NO_SECRETS + _TITLE_NOTHING_YET
 _WORD_RE = _re.compile(r"[^\W\d_]{4,}")
-#: Models echo "Summarise" in either spelling.
+#: Models echo "Summarise" in either spelling. The secrets rule's words
+#: ("password", "code") are ordinary title words, so they don't count as an echo.
 _TITLE_INSTRUCTION_WORDS = frozenset(
-    _WORD_RE.findall(_TITLE_INSTRUCTION.lower()) + ["summarize"]
+    _WORD_RE.findall((_TITLE_FORM + _TITLE_NOTHING_YET).lower()) + ["summarize"]
 )
 _QUESTION_TITLE_MAX_CHARS = 60
 #: A link or image the user typed: ``[text](target)`` / ``![alt](target)``.
-_MARKDOWN_LINK_RE = _re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_MARKDOWN_LINK_RE = _re.compile(r"!?\[([^\[\]]*)\]\([^\[)]*\)")
 #: The Research switch sends ``/research <topic>``; the topic is the title.
 _RESEARCH_COMMAND_RE = _re.compile(
     r"\A\s*/research(?:-report)?(?=\s|\Z)", _re.IGNORECASE
@@ -828,6 +838,7 @@ _OTHER_LATIN_WORDS = frozenset(
     "und ist nicht ich ein eine le les des et est une pour dans il che di het "
     "een en".split()
 )
+_LANGUAGE_HINT_CHARS = 2000
 #: Quoted text, links and paths or file names: none of it is the user's language.
 _NOT_USERS_WORDS_RE = _re.compile(
     r"(?<!\w)'[^']*'(?!\w)|\"[^\"]*\"|“[^”]*”|«[^»]*»|`[^`]*`|\S*\w[/\\._:]\w\S*"
@@ -840,7 +851,8 @@ def _wrote_english(text: str) -> bool:
     Only a hint for the title prompt: no English word, any other script, or a
     word of another Latin-script language leaves the language to the model.
     """
-    words = _NOT_USERS_WORDS_RE.sub(" ", text.lower())
+    # The opening is enough for a hint; the pattern is quadratic on long tokens.
+    words = _NOT_USERS_WORDS_RE.sub(" ", text[:_LANGUAGE_HINT_CHARS].lower())
     if _scripts(words) - {"LATIN"}:
         return False
     tokens = _re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", words)
@@ -864,6 +876,57 @@ def _foreign_words(title: str, source: str) -> set:
     }
 
 
+#: A word that names a secret, then a value with a digit: "PIN 4471", "locker code is copper-heron-58".
+_TITLE_SECRET_VALUE_RE = _re.compile(
+    r"\b(?:pin|otp|passcode|password|passwort|kennwort|contrase(?:ñ|n)a|senha"
+    r"|(?:locker|door|alarm|gate|safe|access|entry|lock|security|verification|"
+    r"otp|2fa|wifi|wi-fi)\s+code|(?:spind|t(?:ü|ue)r|tresor|zugangs|sicherheits|schloss|safe|alarm)code)s?"
+    r"(?:\s+(?:is|was|ist|lautet|es|est|é|era))?\s*[:=]?\s*"
+    r"(?P<value>[^\s,;!?()\"'`]*\d[^\s,;!?()\"'`]*)",
+    _re.IGNORECASE,
+)
+#: A card, account number or IBAN, whose value runs on across spaced or dashed groups.
+_TITLE_NUMBER_VALUE_RE = _re.compile(
+    r"\b(?:account\s+number|card\s+number|iban|kontonummer)s?"
+    r"(?:\s+(?:is|was|ist|lautet|es|est|é|era))?\s*[:=]?\s*"
+    r"(?P<value>[^\s,;!?()\"'`]*\d[^\s,;!?()\"'`]*"
+    r"(?:[ \t-][A-Za-z0-9]*\d[A-Za-z0-9]*)*)",
+    _re.IGNORECASE,
+)
+_TITLE_SECRET_MASK = "•••"
+
+
+def _title_secrets(text: str) -> list[str]:
+    """The secret values in *text*: a password after "is", or a code, PIN or account number."""
+    from gaia.agents.base.memory import _PASSWORD_VALUE_RE
+
+    values = [m.group("value") for m in _PASSWORD_VALUE_RE.finditer(text or "")]
+    values += [m.group("value") for m in _TITLE_SECRET_VALUE_RE.finditer(text or "")]
+    for m in _TITLE_NUMBER_VALUE_RE.finditer(text or ""):
+        # A model title may repeat only some of the groups.
+        values += [m.group("value"), *_re.split(r"[ \t-]", m.group("value"))]
+    stripped = (v.strip(".,;:!?\"'`()[]‘’“”") for v in values)
+    return sorted({v for v in stripped if len(v) >= 3}, key=len, reverse=True)
+
+
+def _mask_title_secrets(title: str, source: str) -> str:
+    """*title* with every secret from *source* or the title itself masked."""
+    from gaia.agents.base.memory import MemoryMixin
+
+    for value in _title_secrets(f"{source}\n{title}"):
+        title = _re.sub(
+            rf"(?<!\w){_re.escape(value)}(?!\w)",
+            _TITLE_SECRET_MASK,
+            title,
+            flags=_re.IGNORECASE,
+        )
+    # Key shapes ("sk-…", card numbers) with no word before them.
+    for start, end in reversed(MemoryMixin._credential_spans(title)):
+        if _TITLE_SECRET_MASK not in title[start:end]:
+            title = title[:start] + _TITLE_SECRET_MASK + title[end:]
+    return title
+
+
 def _title_from_question(user_msg: str) -> Optional[str]:
     """The first question itself, cut at a word boundary, as a title.
 
@@ -875,6 +938,7 @@ def _title_from_question(user_msg: str) -> Optional[str]:
     text = " ".join(_MARKDOWN_LINK_RE.sub(r"\1", words).split())
     if not text and (first := UPLOAD_LINK_RE.search(user_msg)):
         text = first.group("label").strip() or first.group("name")
+    text = _mask_title_secrets(text, text)
     if len(text) > _QUESTION_TITLE_MAX_CHARS:
         cut = text[:_QUESTION_TITLE_MAX_CHARS]
         text = (cut.rsplit(" ", 1)[0] or cut) + "…"
@@ -1083,7 +1147,7 @@ async def _generate_session_title(
             "/".join(sorted(foreign)).lower(),
         )
         return _title_from_question(user_msg)
-    return title[:64]
+    return _mask_title_secrets(title, source)[:64]
 
 
 async def _has_side_slot(base_url: str, model_id: str) -> bool:
@@ -2181,6 +2245,44 @@ def _unsafe_directory_grant_reason(directory: Path) -> str:
     return f"it is inside the protected directory '{blocked}'"
 
 
+#: Overrides the folder a chat with no folder of its own works in.
+WORKING_DIR_ENV = "GAIA_WORKING_DIR"
+
+
+class WorkingDirEnvError(ValueError):
+    """``GAIA_WORKING_DIR`` names a folder GAIA can't work in."""
+
+
+def env_working_dir() -> Optional[Path]:
+    """The folder ``GAIA_WORKING_DIR`` names, or ``None`` when it is unset.
+
+    Raises:
+        WorkingDirEnvError: When it is not a folder, or is too broad to grant.
+    """
+    raw = os.environ.get(WORKING_DIR_ENV, "").strip()
+    if not raw:
+        return None
+    path = Path(os.path.expanduser(raw)).resolve()
+    if not path.is_dir():
+        raise WorkingDirEnvError(
+            f"{WORKING_DIR_ENV}={raw!r} is not a folder on this PC. Point it (or "
+            "--working-dir) at an existing folder, or unset it to use the folder "
+            "GAIA was started in."
+        )
+    reason = _unsafe_directory_grant_reason(path)
+    if reason:
+        raise WorkingDirEnvError(
+            f"{WORKING_DIR_ENV}={raw!r} can't be GAIA's working folder: {reason}. "
+            "Pick a narrower folder, such as a project folder."
+        )
+    return path
+
+
+def default_working_dir() -> Path:
+    """The folder a chat with no folder of its own works in, before safety checks."""
+    return env_working_dir() or Path.cwd().resolve()
+
+
 def _session_working_directory(folders: Optional[list] = None) -> str:
     """The folder the chat's chip shows, used for bare relative paths.
 
@@ -2189,7 +2291,7 @@ def _session_working_directory(folders: Optional[list] = None) -> str:
     """
     if folders:
         return str(Path(folders[0]).expanduser().resolve())
-    cwd = Path.cwd().resolve()
+    cwd = default_working_dir()
     if _unsafe_directory_grant_reason(cwd):
         return str(_managed_documents_dir())
     return str(cwd)
@@ -2208,7 +2310,8 @@ def _compute_allowed_paths(rag_file_paths: list) -> list:
     somewhere to *write* — a bounded, GAIA-owned folder the Agent UI already
     surfaces, rather than whichever of the user's folders a document came from.
 
-    Falls back to the current working directory only when nothing is attached,
+    Falls back to the default working folder (``GAIA_WORKING_DIR``, else the
+    current working directory) only when nothing is attached,
     and refuses even that when the CWD is a root, ``$HOME``, or overlaps a
     protected directory — a scope that broad is not a scope. When
     ``GAIA_ALLOWED_PATHS`` shares nothing with that fallback, the folders it
@@ -2233,7 +2336,7 @@ def _compute_allowed_paths(rag_file_paths: list) -> list:
         allowed.add(managed)
         return sorted(allowed)
 
-    cwd = Path.cwd().resolve()
+    cwd = default_working_dir()
     reason = _unsafe_directory_grant_reason(cwd)
     fallback = [managed] if reason else sorted({managed, str(cwd)})
     env_scope = _env_scope_for_fallback(fallback)
@@ -2523,8 +2626,14 @@ def relayed_context_reason_code(profile, api_version) -> Optional[str]:
 
 
 def forget_relayed_context(session_id: str) -> None:
+    """Drop everything kept in memory for a chat that was deleted."""
     with _relayed_contexts_lock:
         _relayed_contexts.pop(session_id, None)
+    _history_cuts.pop(session_id, None)
+    _relay_clips.pop(session_id, None)
+    _AUTO_TITLE_FAILURES.pop(session_id, None)
+    _AUTO_TITLE_ATTEMPTS.pop(session_id, None)
+    _AUTO_TITLE_SETTLED.discard(session_id)
 
 
 def relayed_context(session_id: str) -> Optional[dict]:
@@ -2956,12 +3065,11 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
     """
     import requests
 
-    from gaia.llm.cloud_keys import PROVIDERS, CloudKeyError, reconnect_provider
+    from gaia.llm.cloud_keys import CloudKeyError, known_providers, reconnect_provider
     from gaia.llm.gateway import GatewayError
 
     provider, dot, _ = str(model_id or "").partition(".")
-    provider = provider.lower()
-    if not dot or provider not in PROVIDERS:
+    if not dot or provider not in known_providers():
         return True
     try:
         usable = reconnect_provider(provider)
@@ -3112,6 +3220,27 @@ def relay_one_prompt(
             raise ModelServerDownError(message)
         raise RuntimeError(message)
     return content
+
+
+def _relayed_vision_reader(
+    proxy, agent_type: str, model_id: str | None
+) -> tuple[str | None, str | None]:
+    """How gaiacpp reads pictures this turn: ``(model, None)``, ``(None, why)``
+    when nothing can, or ``(None, None)`` to leave it as launched.
+
+    gaiacpp has no model rules of its own, so the reader is picked here by the
+    Python agent's rule (:func:`vision_reader`). Nothing is sent to the Python
+    agent, which picks its own, or to a gaiacpp too old to take it.
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.lemonade_client import LemonadeClient, vision_reader
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None, None
+    if proxy.capabilities().get("vision_model") is not True:
+        return None, None
+    model, why = vision_reader(model_id, LemonadeClient(verbose=False))
+    return model, _agent_ui_wording(why) if why else None
 
 
 def _dispatch_sidecar_query(
@@ -3458,6 +3587,24 @@ def _dispatch_sidecar_query(
             )
             return
 
+    try:
+        vision_model, vision_unavailable = _relayed_vision_reader(
+            proxy, agent_type, model_id
+        )
+    except (SidecarError, requests.exceptions.RequestException) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Couldn't ask the {profile.display_name} agent which model "
+                    f"reads pictures, so this turn was stopped: {exc}. Send the "
+                    "message again; if it keeps failing, restart the agent from "
+                    "its card."
+                ),
+            }
+        )
+        return
+
     run_id = str(uuid.uuid4())
     inbox = None
     if (
@@ -3529,6 +3676,8 @@ def _dispatch_sidecar_query(
                 "agent_ui" if surface_supported(profile, handle.api_version) else None
             ),
             reasoning=reasoning_supported(profile, handle.api_version),
+            vision_model=vision_model,
+            vision_unavailable=vision_unavailable,
             max_steps=max_steps,
             turns=relayed_turns,
             on_followup_taken=inbox.mark_taken if inbox is not None else None,
@@ -4269,7 +4418,7 @@ def _restart_stopped_gaia_lemonade(model_id: str, sse_handler) -> bool:
         "Pre-flight for %s: GAIA's Lemonade Server at %s has stopped; asking "
         "the daemon to start it",
         model_id,
-        client.base_url,
+        redact_url_userinfo(client.base_url),
     )
 
     def on_status(message: str) -> None:
@@ -6171,7 +6320,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "Lemonade /stats returned %d at %s — perf telemetry "
                             "missing for this turn",
                             stats_resp.status_code,
-                            base_url,
+                            redact_url_userinfo(base_url),
                         )
                     if not turn_location.remote:
                         turn_place = await _local_place(
@@ -6216,6 +6365,17 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         request.session_id,
                         exc,
                     )
+            # Timed here, not from the rows: a follow-up added mid-turn is the last user row.
+            inference_stats = dict(inference_stats or {})
+            inference_stats["seconds"] = round(
+                max(
+                    _time.monotonic()
+                    - turn_started
+                    - (inference_stats.get("waiting_seconds") or 0),
+                    0.0,
+                ),
+                1,
+            )
             if turn_place:
                 inference_stats = {**(inference_stats or {}), "place": turn_place}
             if route:
@@ -6439,8 +6599,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
     except Exception as e:
         logger.error("Chat streaming error: %s", e, exc_info=True)
         await _cleanup_stream()
-        if isinstance(e, AwakeClockError):
-            # It names its fix (restart GAIA); a resend would fail the same way.
+        if isinstance(e, (AwakeClockError, WorkingDirEnvError)):
+            # Each names its fix; a resend would fail the same way.
             error_msg = str(e)
         else:
             error_msg = "Sorry, something went wrong on my end. This is usually a temporary issue — try sending your message again."

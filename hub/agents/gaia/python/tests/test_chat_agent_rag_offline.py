@@ -5,7 +5,7 @@
 The RAG SDK's two external boundaries are replaced: the Lemonade client that
 loads the embedder and computes embeddings (an autospec of the real class, so
 every call is checked against the real signature), and the chat SDK that turns
-retrieved chunks into an answer. Chunking, FAISS indexing and retrieval all run
+retrieved chunks into an answer. Chunking, vector indexing and retrieval all run
 for real.
 """
 
@@ -92,7 +92,7 @@ def agent(tmp_path, workdir, lemonade, monkeypatch):
         chat_agent = ChatAgent(config)
         chat_agent._rag_config.cache_dir = str(tmp_path / "rag_cache")
         rag = chat_agent.rag
-        assert rag is not None, "RAG SDK failed to build — is faiss installed?"
+        assert rag is not None, "RAG SDK failed to build — is pypdf installed?"
         rag.chat = MagicMock()
         rag.chat.send.return_value = MagicMock(text="mocked answer", stats={})
         yield chat_agent

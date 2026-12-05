@@ -51,6 +51,7 @@ from gaia.agents.install_hints import (
     gaia_extra_requirements,
     resolve_pip_frontend,
 )
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.frozen import is_frozen
 from gaia.installer import model_choice
 from gaia.installer._stdin import stdin_is_tty
@@ -845,7 +846,10 @@ def check_setup_status(
     except LemonadeClientError as e:
         return SetupStatus(
             ready=False,
-            reasons=[f"Lemonade Server at {base_url} is not reachable: {e}"],
+            reasons=[
+                f"Lemonade Server at {redact_url_userinfo(base_url)} "
+                f"is not reachable: {e}"
+            ],
             stage="server",
         )
     if configured:
@@ -859,7 +863,10 @@ def check_setup_status(
     except LemonadeClientError as e:
         return SetupStatus(
             ready=False,
-            reasons=[f"Could not read the model list from {base_url}: {e}"],
+            reasons=[
+                "Could not read the model list from "
+                f"{redact_url_userinfo(base_url)}: {e}"
+            ],
             stage="server",
             model_list_unread=isinstance(e, ModelListShapeError),
         )
@@ -2217,6 +2224,10 @@ class InitCommand:
 
         return external_mode_active()
 
+    def _on_users_server(self) -> bool:
+        """A Lemonade the user runs, where GAIA installs and changes nothing."""
+        return self._uses_saved_server() or bool(self._lemonade_base_url)
+
     def _ensure_lemonade_ready(self) -> bool:
         """Get a Lemonade Server answering: the configured one, or GAIA's own.
 
@@ -2456,6 +2467,13 @@ class InitCommand:
         if not (isinstance(npu, dict) and npu.get("available")):
             return
         self._print(f"   NPU detected: {npu.get('name', 'AMD NPU')}")
+        if self._on_users_server():
+            self._print(
+                "   Your Lemonade Server is yours to set up, so GAIA does not install "
+                "its NPU backend. To use the NPU models, install the 'flm:npu' "
+                "backend in Lemonade."
+            )
+            return
         if not self._install_backend("flm:npu", "flm"):
             self._print_warning(
                 "The NPU models will not be offered until Lemonade's NPU backend "
@@ -2547,7 +2565,7 @@ class InitCommand:
         from gaia.llm.lemonade_client import LemonadeClient
         from gaia.llm.model_server_info import available_llamacpp_backends
 
-        if self.skip_models or self._uses_saved_server() or self._lemonade_base_url:
+        if self.skip_models or self._on_users_server():
             return True
         client = LemonadeClient(verbose=self.verbose)
         # Vulkan is the GPU backend GAIA has tested: fetch it, and make it GAIA's choice.
@@ -3499,7 +3517,14 @@ class InitCommand:
                     # The local model set up above, even when default_model is cloud.
                     model=self._chat_model(client),
                 )
-                if success:
+                loaded_ctx = LemonadeManager.get_context_size()
+                if success and loaded_ctx and loaded_ctx < min_ctx:
+                    # ensure_ready accepts a model capped by its trained context.
+                    self._print_success(
+                        f"Context size: {loaded_ctx} tokens, the most this "
+                        f"model supports ({min_ctx} was asked for)"
+                    )
+                elif success:
                     self._print_success(f"Context size verified: {min_ctx} tokens")
                 else:
                     self._print_error(
@@ -3864,7 +3889,8 @@ class InitCommand:
             )
         return (
             f"No chat agent is installed: the '{self.profile}' profile sets up "
-            "models only. Install the GAIA agent with: gaia init"
+            "models only. Install the GAIA agent with: gaia init "
+            "(no --profile)"
         )
 
     def _ensure_hub_agent_installed(self) -> None:

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/amd/gaia/tui/internal/client"
+	"github.com/amd/gaia/tui/internal/lemonade"
 )
 
 // `/model` and `/model <id>` — live model switching. Unlike /full-access this
@@ -101,7 +102,7 @@ func (m ChatModel) refuseModelSwitch(arg string) string {
 	// attempt goes through to the agent, which probes live (_lemonade_models)
 	// and is the only authority on the answer.
 	if m.lemonadeKnown && !m.lemonadeUp && !m.lemonadeDownRefused {
-		where := m.lemonadeBaseURL
+		where := lemonade.DisplayURL(m.lemonadeBaseURL)
 		if where == "" {
 			where = "its configured address"
 		}

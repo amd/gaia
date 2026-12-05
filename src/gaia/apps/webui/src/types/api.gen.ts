@@ -9,6 +9,7 @@
 export interface ApiSchemas {
   AccountUpdateRequest: AccountUpdateRequest;
   ActivationRequest: ActivationRequest;
+  AddProviderRequest: AddProviderRequest;
   AdminClearRequest: AdminClearRequest;
   AdminSeedItem: AdminSeedItem;
   AdminSeedRequest: AdminSeedRequest;
@@ -186,6 +187,7 @@ export interface ApiSchemas {
   VisionModelRequest: VisionModelRequest;
   Voice: Voice;
   WarmUpStatus: WarmUpStatus;
+  WindowVisibility: WindowVisibility;
   WorkInProgress: WorkInProgress;
   gaia__ui__routers__setup__DownloadModelRequest: Gaia_Ui_Routers_Setup__DownloadModelRequest;
   gaia__ui__routers__system__DownloadModelRequest: Gaia_Ui_Routers_System__DownloadModelRequest;
@@ -208,6 +210,16 @@ export interface AccountUpdateRequest {
  */
 export interface ActivationRequest {
   scopes?: string[] | null;
+}
+/**
+ * An OpenAI-compatible provider to add: its name, API address and key.
+ */
+export interface AddProviderRequest {
+  api_key: string;
+  auth_header_name?: string | null;
+  auth_header_prefix?: string | null;
+  base_url: string;
+  name: string;
 }
 /**
  * Request body for the eval-only :func:`admin_clear` endpoint.
@@ -1965,6 +1977,12 @@ export interface UserInputRequest {
  */
 export interface VisionModelRequest {
   model_id?: string | null;
+}
+/**
+ * Whether the desktop app's window is out of sight.
+ */
+export interface WindowVisibility {
+  hidden: boolean;
 }
 /**
  * Work that quitting or unloading the model would cut short.

@@ -1,22 +1,58 @@
 ---
 title: 'MCP Server'
-description: 'HTTP-native bridge exposing GAIA AI agents through REST and JSON-RPC protocols'
+description: "Give Claude Code, Cursor, VS Code or any MCP client GAIA's tools with gaiacpp --mcp, a native MCP server that idles at about 10 MB, or expose GAIA's Python agents over HTTP with the gaia mcp bridge"
 icon: 'network-wired'
 ---
+
+GAIA has two MCP servers. Start with the first.
+
+| | `gaiacpp --mcp` | `gaia mcp start` |
+|---|---|---|
+| What it gives a client | GAIA's tools: files, shell, git, document and code search, web search with no API key, web fetch, memory | Whole Python agents, each answering a prompt with its own model |
+| Transport | MCP over stdio, the transport Claude Code, Cursor and VS Code start servers with | HTTP: REST and JSON-RPC on port 8765 |
+| Model | None; the client's model decides what to call | GAIA's model server |
+| Size | One 11 to 19 MB binary, about 10 MB of memory while idle | A Python install |
+
+## gaiacpp: GAIA's tools for any MCP client
+
+[Download `gaiacpp`](/guides/embed#get-gaiacpp), then add it to your client. In
+Claude Code:
+
+```bash
+claude mcp add gaia -- gaiacpp --mcp --cwd /path/to/project
+```
+
+In Cursor, VS Code or any client that reads an `mcp.json` (VS Code names the
+top-level key `servers`):
+
+```json
+{"mcpServers": {"gaia": {"command": "gaiacpp", "args": ["--mcp", "--cwd", "/path/to/project"]}}}
+```
+
+**What to know**
+
+- The tools stay inside the `--cwd` folder and any folder added with `--allow-dir`.
+- Nobody can answer an approval prompt over MCP, so a tool that changes something
+  (a shell command that changes something, a file write) is refused unless the
+  server was started with `--dangerously-skip-permissions`. A command GAIA cannot
+  check, such as `python` or `make`, also needs `--full-access`, which lifts the
+  folder limit too.
+- It answers `initialize`, `ping`, `tools/list` and `tools/call`; logs go to
+  stderr. See [MCP server mode](/cpp/gaia-agent#mcp-server-mode).
+
+## gaia mcp: Python agents over HTTP
 
 <Info>
   **Source Code:** [`src/gaia/mcp/`](https://github.com/amd/gaia/blob/main/src/gaia/mcp/)
 </Info>
 
-# GAIA MCP Server
-
 <Badge text="development" color="orange" />
 
-## Overview
+### Overview
 
 The GAIA MCP Server provides an HTTP-native bridge that exposes GAIA's AI agents to third-party applications through standard REST and JSON-RPC protocols. This enables external tools like n8n, Zapier, web applications, and custom integrations to leverage GAIA's AI capabilities without direct Python dependencies.
 
-## When to Use MCP
+### When to Use MCP
 
 <CardGroup cols={2}>
   <Card title="Use MCP Server When" icon="check" color="#16a34a">
@@ -34,7 +70,7 @@ The GAIA MCP Server provides an HTTP-native bridge that exposes GAIA's AI agents
   </Card>
 </CardGroup>
 
-## Quick Start
+### Quick Start
 
 <Steps>
   <Step title="Install GAIA">
@@ -65,9 +101,9 @@ The GAIA MCP Server provides an HTTP-native bridge that exposes GAIA's AI agents
   </Step>
 </Steps>
 
-## Setup
+### Setup
 
-### Prerequisites
+#### Prerequisites
 
 <Steps>
   <Step title="Install GAIA">
@@ -83,7 +119,7 @@ The GAIA MCP Server provides an HTTP-native bridge that exposes GAIA's AI agents
   </Step>
 </Steps>
 
-### Verify Installation
+#### Verify Installation
 
 Check server status:
 ```bash
@@ -95,7 +131,7 @@ Test with a simple query:
 gaia mcp test --query "Hello GAIA!"
 ```
 
-## Starting the MCP Server
+### Starting the MCP Server
 
 <Tabs>
   <Tab title="Foreground Mode">
@@ -135,7 +171,7 @@ gaia mcp test --query "Hello GAIA!"
   </Tab>
 </Tabs>
 
-### Managing the Server
+#### Managing the Server
 
 Check if server is running:
 ```bash
@@ -152,7 +188,7 @@ Stop the server:
 gaia mcp stop
 ```
 
-## Architecture
+### Architecture
 
 ```mermaid
 %%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#E2A33E', 'primaryTextColor':'#1a1a1a', 'primaryBorderColor':'#A87B2D', 'lineColor':'#EFC480', 'fontFamily': 'system-ui, -apple-system, sans-serif'}}}%%
@@ -171,9 +207,9 @@ graph LR
 
 The MCP Server acts as an HTTP bridge between external applications and GAIA's native Python agents.
 
-## API Endpoints
+### API Endpoints
 
-### REST Endpoints
+#### REST Endpoints
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -186,7 +222,7 @@ The MCP Server acts as an HTTP bridge between external applications and GAIA's n
 
 Calls take turns on the bridge. If a client disconnects or times out before its reply arrives, the bridge stops that call, so the next caller isn't kept waiting. A `/llm` reply stops mid-answer; a `/chat` call stops while it is still queued or waiting for the model.
 
-### JSON-RPC Methods
+#### JSON-RPC Methods
 
 `POST /` speaks MCP over JSON-RPC 2.0, so standard MCP clients (including the official SDKs) can connect to it directly.
 
@@ -198,7 +234,7 @@ Calls take turns on the bridge. If a client disconnects or times out before its 
 | `tools/list` | Each tool includes a JSON Schema `inputSchema` |
 | `tools/call` | Returns `content` plus `isError`; `isError: true` means the tool ran but failed (for example, Lemonade Server is unreachable). An unknown tool name is a JSON-RPC `-32602` error |
 
-### Example API Calls
+#### Example API Calls
 
 <Tabs>
   <Tab title="Health Check">
@@ -258,7 +294,7 @@ Calls take turns on the bridge. If a client disconnects or times out before its 
   </Tab>
 </Tabs>
 
-## Integration Examples
+### Integration Examples
 
 <Tabs>
   <Tab title="Python">
@@ -319,11 +355,11 @@ Calls take turns on the bridge. If a client disconnects or times out before its 
   </Tab>
 </Tabs>
 
-## n8n Integration
+### n8n Integration
 
 For detailed n8n workflow automation examples, see the [n8n Integration Guide](/integrations/n8n).
 
-### Quick n8n Setup
+#### Quick n8n Setup
 
 <Steps>
   <Step title="Start the MCP Server">
@@ -345,18 +381,18 @@ For detailed n8n workflow automation examples, see the [n8n Integration Guide](/
   </Step>
 </Steps>
 
-## Available Tools
+### Available Tools
 
 The MCP server exposes the following GAIA agents as tools:
 
-### Standard Tools (Port 8765)
+#### Standard Tools (Port 8765)
 
 | Tool | Description | Example Arguments |
 |------|-------------|-------------------|
 | `gaia.chat` | Conversational chat with context | `{"query": "Hello GAIA"}` |
 | `gaia.query` | Direct LLM queries (no context); optional `model` and `max_tokens` | `{"query": "What is AI?"}` |
 
-## Troubleshooting
+### Troubleshooting
 
 <AccordionGroup>
   <Accordion title="Connection Refused">
@@ -396,7 +432,7 @@ The MCP server exposes the following GAIA agents as tools:
   </Accordion>
 </AccordionGroup>
 
-### CLI Testing & Debugging
+#### CLI Testing & Debugging
 
 Use GAIA's built-in MCP commands:
 
@@ -420,7 +456,7 @@ Test specific host/port:
 gaia mcp test --host localhost --port 8765
 ```
 
-### Validation Scripts
+#### Validation Scripts
 
 GAIA provides test scripts in the `tests/mcp/` directory to validate the MCP bridge. Run from the project root directory:
 
@@ -447,7 +483,7 @@ The tests validate:
 - Error handling and CORS headers
 </Info>
 
-## Security Considerations
+### Security Considerations
 
 <Warning>
 For production deployments, always implement these security measures:
@@ -459,7 +495,7 @@ For production deployments, always implement these security measures:
 4. **Access Control**: Restrict access to specific IP addresses or networks
 5. **Audit Logging**: Enable logging for compliance and debugging
 
-## Architecture Notes
+### Architecture Notes
 
 <CardGroup cols={2}>
   <Card title="HTTP-Native" icon="globe">
@@ -476,30 +512,13 @@ For production deployments, always implement these security measures:
   </Card>
 </CardGroup>
 
-## VSCode Integration
+### VS Code
 
-GAIA MCP Server can be integrated with VSCode using MCP client capabilities. This provides an alternative integration approach to the VSCode Language Model Provider extension.
+VS Code's agent mode starts MCP servers over stdio, so it takes GAIA's tools from
+`gaiacpp --mcp` and needs no bridge. See
+[VS Code](/integrations/vscode#mcp-client-integration).
 
-For complete VSCode integration documentation, see [VSCode Integration Documentation](/integrations/vscode#mcp-client-integration).
-
-**Quick Setup:**
-<Steps>
-  <Step title="Start MCP Server">
-    ```bash
-    gaia mcp start
-    ```
-  </Step>
-
-  <Step title="Configure VSCode MCP Client">
-    Configure MCP client in VSCode to connect to `http://localhost:8765`
-  </Step>
-
-  <Step title="Access GAIA Tools">
-    Access GAIA tools via MCP client
-  </Step>
-</Steps>
-
-## See Also
+### See Also
 
 <CardGroup cols={2}>
   <Card title="VSCode Integration" icon="code" href="/integrations/vscode">

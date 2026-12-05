@@ -1422,7 +1422,10 @@ def _cli_denial_verdict(final: Dict[str, Any], handler: Any) -> Dict[str, Any]:
         {"status": status, "result": final.get("answer", "")}, handler
     )
     if judged["status"] == status:
-        return {**final, "answer": judged["result"]}
+        updated = {**final, "answer": judged["result"]}
+        if judged.get("skipped_tools"):
+            updated["skipped_tools"] = list(judged["skipped_tools"])
+        return updated
     return {**final, "failed": True, "answer": judged["result"]}
 
 
@@ -1977,14 +1980,14 @@ _QUERY_SSE_RESPONSES = {
             "level?, phase?, queue?, retracts_answer?} | token {delta} | "
             "reasoning {delta, retracts_answer?} | "
             "tool_call {tool, args} | tool_result {tool, data, render?} | "
-            "context_usage {window, used, ...} | "
+            "context_usage {window, used, ...} | speed {tokens, ms} | "
             "needs_confirmation {run_id, action, summary, confirm_id?, "
             "always_scope?, risk?, tool_label?, args?, args_truncated?, "
             "prompt_context?} | needs_input {run_id, request_id, question, "
             "options, allow_free_text, sensitive, respond_url, "
             "timeout_seconds?} | final {answer, usage?, failed?, failure?, "
             "performance?, context?, context_error?, model_messages?, route?, "
-            "time_limit_reached?, withheld_tools?} | "
+            "time_limit_reached?, withheld_tools?, skipped_tools?} | "
             "error {detail, status}. A needs_confirmation's `args` are exactly "
             "the arguments the model sent for the gated call, each value capped "
             "at 64,000 characters (`args_truncated: true` when one was cut); "
@@ -3119,7 +3122,7 @@ def _turn_model(request: "QueryRequest") -> Optional[str]:
 def _warmup_blocking() -> None:
     """Make the first real question cheap.
 
-    Three costs move off the first turn: importing the agent stack (faiss,
+    Three costs move off the first turn: importing the agent stack (numpy,
     RAG, tool mixins), loading the model into its Lemonade slot, and the
     first pass over the ~20K-token prompt prefix. The agent's own
     :meth:`warm_up` sends that prefix exactly as a turn would (composed system

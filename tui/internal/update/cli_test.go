@@ -24,9 +24,7 @@ func serveScript(t *testing.T, body string) *atomic.Int32 {
 		fmt.Fprint(w, body)
 	}))
 	t.Cleanup(srv.Close)
-	prevPS, prevSH := installPS1URL, installSHURL
-	installPS1URL, installSHURL = srv.URL+"/install.ps1", srv.URL+"/install.sh"
-	t.Cleanup(func() { installPS1URL, installSHURL = prevPS, prevSH })
+	withScriptURL(t, srv.URL+"/%s/%s")
 	return &hits
 }
 

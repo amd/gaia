@@ -56,8 +56,15 @@ var markFeaturesNoticeSeen = func() error {
 	return err
 }
 
-// noteAutomaticFeatures tells the user, once, that GAIA picked less than Full
-// for this PC. A notice that could not be saved as shown shows again next start.
+// recordHarnessLaunch saves the mode this launch runs. A var so tests can fail it.
+var recordHarnessLaunch = func(setup catalog.HarnessSetup) error {
+	_, err := preflight.RecordHarnessLaunch(setup)
+	return err
+}
+
+// noteAutomaticFeatures records the mode this launch runs and tells the user,
+// once, when GAIA now runs less than the Full an earlier launch ran. A record
+// or notice that could not be saved lets the notice show again next start.
 // A failure to check or to save is said in the transcript, not only logged, so
 // the user knows why the notice is missing or came back.
 func (m *FlagshipModel) noteAutomaticFeatures(agent catalog.Agent, c chat.ChatModel) chat.ChatModel {
@@ -68,6 +75,15 @@ func (m *FlagshipModel) noteAutomaticFeatures(agent catalog.Agent, c chat.ChatMo
 	if err != nil {
 		control.Logf("features: cannot tell whether the features notice is due: %v", err)
 		return c.WithNotice(fmt.Sprintf("GAIA couldn't check your Features setting: %v. Open /features to see what's on.", err))
+	}
+	if err := recordHarnessLaunch(setup); err != nil {
+		control.Logf("features: could not save %s, so the features notice may show again next time: %v",
+			catalog.HarnessLastModeKey, err)
+		// Said in the transcript too (#9639), and whether or not the notice is
+		// due: the launch record is what a later drop is told against, so a
+		// user whose disk is full should know it was not kept.
+		c = c.WithNotice(fmt.Sprintf(
+			"GAIA couldn't save which Features mode this start ran, so a later change may not be announced: %v. Check that ~/.gaia/config.json is writable.", err))
 	}
 	if !due {
 		return c

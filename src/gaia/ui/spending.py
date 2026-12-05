@@ -327,7 +327,9 @@ def limit_refusal(db, model_id: Optional[str]) -> Optional[str]:
     report = month_report(db)
     if report["state"] != "reached":
         return None
-    name = "Fireworks AI" if provider == "fireworks" else "the AMD LLM Gateway"
+    from gaia.llm.inference_location import provider_phrase
+
+    name = provider_phrase(provider)
     return (
         f"This month's cloud chats have cost about ${report['total_usd']:.2f} at "
         f"list price, which reaches your ${report['limit_usd']:.2f} monthly limit, "

@@ -3,7 +3,10 @@
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
 import type { Components, Options as MarkdownOptions } from 'react-markdown';
-import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings } from 'lucide-react';
+import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal } from 'lucide-react';
+import { useTerminalStore } from '../stores/terminalStore';
+import { offerCommand } from '../terminal/terminalActions';
+import { runnableCommand } from '../utils/shellCommand';
 import ReactMarkdown from 'react-markdown';
 import { SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
 import { AttachmentLink } from './AttachmentLink';
@@ -693,6 +696,13 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     // Decided once, so nothing appears or moves when the reply finishes.
     const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent), [echo.steps, cleanedContent]);
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
+    // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
+    const stoppedNotes = useMemo(
+        () => (stopState && !hasAnswerText && !isStreaming
+            ? (echo.steps ?? []).filter((s) => s.type === 'commentary').map((s) => s.detail?.trim() ?? '').filter(Boolean).join('\n\n')
+            : ''),
+        [stopState, hasAnswerText, isStreaming, echo.steps],
+    );
     const summaryFiles = message.turnSummary?.files;
     const writtenFiles = useMemo(() => summaryFiles?.map((f) => f.path) ?? [], [summaryFiles]);
     const readAloudId = `${message.session_id}:${message.id}`;
@@ -724,8 +734,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     }, []);
 
     const handleCopy = useCallback(() => {
-        copy(message.role === 'assistant' ? plainAnswerText(cleanedContent) : message.content);
-    }, [copy, cleanedContent, message.content, message.role]);
+        copy(message.role === 'assistant' ? plainAnswerText(hasAnswerText ? cleanedContent : stoppedNotes) : message.content);
+    }, [copy, cleanedContent, hasAnswerText, stoppedNotes, message.content, message.role]);
 
     const handleDelete = useCallback(() => {
         if (!confirmDelete) {
@@ -810,7 +820,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {message.role === 'assistant' && !isError && hasAnswerText && (
                                 <ReadAloudButton messageId={readAloudId} content={cleanedContent} />
                             )}
-                            {hasAnswerText && (
+                            {(hasAnswerText || stoppedNotes) && (
                                 <button
                                     className={`msg-copy ${copyState === 'idle' ? '' : copyState}`}
                                     onClick={handleCopy}
@@ -1054,21 +1064,36 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
     // While streaming, cap as soon as the preview fills so the block never grows and then shrinks.
     const collapsible = lines > (streaming ? CODE_PREVIEW_LINES : CODE_COLLAPSE_LINES);
     const collapsed = collapsible && !expanded;
+    const terminalAvailable = useTerminalStore((s) => s.available);
+    // Offered once the answer has finished, so a half-streamed command is never typed.
+    const command = terminalAvailable && !streaming ? runnableCommand(lang, code) : null;
 
     return (
         // Code reads left to right even inside an Arabic answer.
         <div className={`code-block${collapsed ? ' is-collapsed' : ''}`} dir="ltr">
             <div className="code-header">
                 <span className="code-lang">{lang || 'code'}</span>
-                <button
-                    className={`code-copy ${copyState === 'idle' ? '' : copyState}`}
-                    onClick={() => copy(code)}
-                    title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}
-                    aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copyAria')}
-                >
-                    {copyState === 'copied' ? <Check size={13} /> : copyState === 'failed' ? <AlertCircle size={13} /> : <Copy size={13} />}
-                    <span>{copyState === 'copied' ? t('code.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}</span>
-                </button>
+                <div className="code-actions">
+                    <button
+                        className={`code-copy ${copyState === 'idle' ? '' : copyState}`}
+                        onClick={() => copy(code)}
+                        title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}
+                        aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copyAria')}
+                    >
+                        {copyState === 'copied' ? <Check size={13} /> : copyState === 'failed' ? <AlertCircle size={13} /> : <Copy size={13} />}
+                        <span>{copyState === 'copied' ? t('code.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}</span>
+                    </button>
+                    {command && (
+                        <button
+                            className="code-copy code-run"
+                            onClick={() => offerCommand(command)}
+                            title={t('terminal.runTitle')}
+                        >
+                            <SquareTerminal size={13} aria-hidden="true" />
+                            <span>{t('terminal.run')}</span>
+                        </button>
+                    )}
+                </div>
             </div>
             <pre id={bodyId}><code>{code}</code></pre>
             {collapsible && (
