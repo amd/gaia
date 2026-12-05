@@ -318,10 +318,12 @@ describe('plain step lines', () => {
 
     it('shows the live line between steps, where the next one will appear', () => {
         const { container } = render(
-            <AgentActivity steps={[call(1, 'Reading file: notes.txt')]} isActive={false} running liveLine={<span>Thinking</span>} />,
+            <AgentActivity steps={[call(1, 'Reading file: notes.txt')]} isActive={false} running modelWorking liveLine={<span>Thinking</span>} />,
         );
 
-        expect(container.querySelector('.agent-activity')!.lastElementChild).toHaveTextContent('Thinking');
+        // One live line: the run's own line says what the model is doing.
+        expect(container.querySelector('.flow-live-row')).toHaveTextContent('Thinking');
+        expect(container.querySelector('.flow-live-line')).toBeNull();
     });
 
     it('marks a failed call on its row, and gives the reason inside it', () => {
@@ -477,7 +479,8 @@ describe('expanded view order', () => {
         expect(screen.queryByLabelText('Filter by tool name')).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: /^Read 6 files$/ }));
         const activity = view.container.querySelector('.agent-activity')!;
-        expect([...activity.children].map((el) => el.className)).toEqual(['flow-steps-summary', 'flow-card', 'activity-filter-bar']);
+        expect([...activity.children].map((el) => el.className)).toEqual(['flow-group', 'activity-filter-bar']);
+        expect([...activity.querySelector('.flow-group')!.children].map((el) => el.className)).toEqual(['flow-steps-summary', 'flow-card']);
     });
 });
 
@@ -528,18 +531,17 @@ describe('timeline', () => {
             call(5, 'Reading file: minutes.html'),
         ];
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
-        expect(container.querySelector('.flow-card')).toBeNull();
-        fireEvent.click(screen.getByRole('button', { name: /^Read 1 web page, read 2 files$/ }));
-
-        // One row per step or note, in order.
-        const items = [...container.querySelector('.flow-card')!.children].map((el) => el.textContent);
+        // The notes read in full between the runs; a run of two folds, a lone step shows as itself.
+        const items = [...container.querySelector('.agent-activity')!.children].map((el) => el.textContent);
         expect(items).toEqual([
             'Checking the forecast first.',
-            'Reading web page: nps.gov',
-            'Reading file: a.txt',
+            'Read 1 web page, read 1 file',
             'Now the minutes.',
             'Reading file: minutes.html',
         ]);
+        fireEvent.click(screen.getByRole('button', { name: /^Read 1 web page, read 1 file$/ }));
+        const opened = [...container.querySelector('.flow-card')!.children].map((el) => el.textContent);
+        expect(opened).toEqual(['Reading web page: nps.gov', 'Reading file: a.txt']);
     });
 
     it('lists every step so far once the running line is opened, a note between them included', () => {
@@ -548,10 +550,12 @@ describe('timeline', () => {
         openLive();
         expect(screen.getByText('Reading file: a.txt')).toBeInTheDocument();
 
+        // The model speaks again: the run before its words folds to its own line, still open as it was.
         rerender(<AgentActivity steps={[...first, note(4, 'Found it.')]} isActive={false} running />);
         expect(screen.getByText('Reading file: a.txt')).toBeInTheDocument();
         expect(screen.getByText('Found it.')).toBeInTheDocument();
-        expect(document.querySelector('.flow-steps-summary')).toBeNull();
+        expect(screen.getByText('Looking around.')).toBeInTheDocument();
+        expect(document.querySelector('.flow-steps-summary')).toHaveTextContent('Read 2 files');
     });
 
     it('leaves out a note the answer repeats', () => {
@@ -613,8 +617,8 @@ describe('timeline review fixes', () => {
     it('filters a lone call between notes like any other', () => {
         const many = [1, 2, 3, 4, 5, 6].map((i) => call(i, `Reading file: ${i}.txt`, i === 1 ? { success: false } : {}));
         render(<AgentActivity steps={[...many, note(7, 'One more.'), call(8, 'Reading file: last.txt')]} isActive={false} />);
-        fireEvent.click(screen.getByRole('button', { name: /^Read 7 files, 1 failed$/ }));
         expect(screen.getByText('Reading file: last.txt')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /^Read 6 files, 1 failed$/ }));
 
         fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'error' } });
         expect(screen.queryByText('Reading file: last.txt')).toBeNull();
@@ -665,7 +669,6 @@ describe('timeline review fixes', () => {
         const { container } = render(
             <AgentActivity steps={[note(1, 'Done.'), call(2, 'Reading file: a.txt')]} isActive={false} answer="Here it is. Done." />,
         );
-        fireEvent.click(screen.getByRole('button', { name: /^Read 1 file$/ }));
 
         expect(container.querySelector('.flow-note')).toHaveTextContent('Done.');
     });

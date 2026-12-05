@@ -773,9 +773,9 @@ function VisionOffer() {
 /** The turn as a timeline: the agent's notes in full, look-only runs grouped, the whole turn folded to one line once done. */
 export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking = isActive, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false }: AgentActivityProps) {
     const t = useT();
-    // The turn's steps sit behind one line, live or done; saved chats reopen folded.
-    const [open, setOpen] = useState(false);
-    const cardId = useId();
+    // Each run of steps between the model's own words sits behind its own line; saved chats reopen folded.
+    const [openGroups, setOpenGroups] = useState<Set<number>>(new Set());
+    const cardIdBase = useId();
     const [expandedTools, setExpandedTools] = useState<Set<number>>(new Set());
     const [toolNameFilter, setToolNameFilter] = useState('');
     const [statusFilter, setStatusFilter] = useState<'all' | 'success' | 'error'>('all');
@@ -865,61 +865,82 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
     const visibleRows = (rows: ActivityRow[]) =>
         foldThoughts(rows.filter((r) => (shownWhenDone(r) || isWarning(r) || isKept(r)) && !isPlanShownLive(r, livePlan)));
     const spot = finalGlyphSpot(displaySteps, timeline, running, keepOpen);
-    // A turn that failed or was stopped has no line to fold behind: its steps stay in view.
-    const folds = !running && foldsWhenDone(timeline, keepOpen);
-    const hasLine = running || folds;
-    const cardOpen = !hasLine || open;
-    const allVisible = timeline.flatMap((item) => (item.kind === 'steps' ? visibleRows(item.rows) : []));
-    // Calls the user can see right now; a folded turn has nothing to sift.
-    const openCalls = cardOpen ? allVisible.filter((r) => r.type === 'tool').length : 0;
+    const lastItem = timeline[timeline.length - 1];
+    const stepGroups = timeline.flatMap((item) => (item.kind === 'steps' ? [item] : []));
+    const toggleGroup = (id: number) => setOpenGroups((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+    });
+    // The model's words split the turn into runs of steps, as a person would tell it.
+    const groups = stepGroups.map((item) => {
+        const rows = visibleRows(item.rows);
+        // Only the run still growing is live; the ones before it are done.
+        const live = running && item === lastItem;
+        // A run that failed, or a turn stopped short, has no line to fold behind: its steps stay in view.
+        const folds = !live && !keepOpen && !rows.some(isTurnError) && rows.length >= 2;
+        const cardOpen = !(live || folds) || openGroups.has(item.id);
+        return { item, rows, live, folds, cardOpen };
+    });
+    // Calls the user can see right now; a folded run has nothing to sift.
+    const openCalls = groups.filter((g) => g.cardOpen).flatMap((g) => g.rows).filter((r) => r.type === 'tool').length;
     // Between steps the line says what the model is doing, so there is never a second live line.
     const between = running && modelWorking && !liveRow && liveLine ? liveLine : undefined;
+    const anyOpen = groups.some((g) => g.cardOpen);
+
+    const renderGroup = ({ item, rows, live, folds, cardOpen }: (typeof groups)[number]) => {
+        const cardId = `${cardIdBase}-${item.id}`;
+        const open = openGroups.has(item.id);
+        const hosts = !open && hostId !== undefined && rows.some((r) => r.id === hostId || r.thought?.id === hostId);
+        return (
+            <div key={`group-${item.id}`} className="flow-group">
+                {live && (
+                    <LiveRow
+                        rows={rows}
+                        now={now}
+                        durations={durations}
+                        awaitingUser={awaitingUser}
+                        status={toolStatus}
+                        open={open}
+                        controls={cardId}
+                        host={hosts}
+                        between={between}
+                        onToggle={() => toggleGroup(item.id)}
+                    />
+                )}
+                {folds && (
+                    <TurnSummary
+                        rows={rows}
+                        open={open}
+                        controls={cardId}
+                        workedMs={stepGroups.length === 1 ? workedMs : undefined}
+                        glyph={item === stepGroups[stepGroups.length - 1] && spot.summary && finalGlyph !== 'brain' ? finalGlyph : undefined}
+                        hostsMood={hosts}
+                        onToggle={() => toggleGroup(item.id)}
+                    />
+                )}
+                {cardOpen && <div className="flow-card" id={cardId}>{cardRows(rows.filter(keep))}</div>}
+                {/* An error or warning never hides behind the line; the note on a call GAIA ran without asking goes with the call. */}
+                {!cardOpen && rows.filter((r) => isTurnError(r) || (isWarning(r) && !isAutoApprovalNotice(r))).map((r) => renderRow(r))}
+                {/* Nor does the download an image step asked for. */}
+                {!cardOpen && rows.some(needsVision) && <VisionOffer />}
+            </div>
+        );
+    };
 
     return (
         <MoodHostContext.Provider value={hostId !== undefined}>
-        <div className={`agent-activity ${running ? 'active' : 'done'} ${cardOpen ? 'open' : 'folded'}`}>
-            {/* The agent's own words stay in view while it works; once it is done they fold with the steps. */}
-            {running && timeline.map((item) => (item.kind === 'note' ? <FlowNote key={`note-${item.row.id}`} text={item.row.detail ?? ''} /> : null))}
-            {running && (
-                <LiveRow
-                    rows={allVisible}
-                    now={now}
-                    durations={durations}
-                    awaitingUser={awaitingUser}
-                    status={toolStatus}
-                    open={open}
-                    controls={cardId}
-                    host={!open && hostId !== undefined}
-                    between={between}
-                    onToggle={() => setOpen((o) => !o)}
-                />
-            )}
-            {folds && (
-                <TurnSummary
-                    rows={allVisible}
-                    open={open}
-                    controls={cardId}
-                    workedMs={workedMs}
-                    glyph={spot.summary && finalGlyph !== 'brain' ? finalGlyph : undefined}
-                    hostsMood={!open && hostId !== undefined}
-                    onToggle={() => setOpen((o) => !o)}
-                />
-            )}
-            {cardOpen && (
-                <div className="flow-card" id={cardId}>
-                    {timeline.map((item) => {
-                        if (item.kind === 'steps') return cardRows(visibleRows(item.rows).filter(keep));
-                        return running ? null : <FlowNote key={`note-${item.row.id}`} text={item.row.detail ?? ''} />;
-                    })}
-                </div>
-            )}
-            {/* An error or warning never hides behind the line; the note on a call GAIA ran without asking goes with the call. */}
-            {!cardOpen && allVisible.filter((r) => isTurnError(r) || (isWarning(r) && !isAutoApprovalNotice(r))).map((r) => renderRow(r))}
-            {/* Nor does the download an image step asked for. */}
-            {!cardOpen && allVisible.some(needsVision) && <VisionOffer />}
+        <div className={`agent-activity ${running ? 'active' : 'done'} ${anyOpen ? 'open' : 'folded'}`}>
+            {timeline.map((item) => {
+                if (item.kind === 'note') return <FlowNote key={`note-${item.row.id}`} text={item.row.detail ?? ''} />;
+                const group = groups.find((g) => g.item === item);
+                return group ? renderGroup(group) : null;
+            })}
 
             {livePlan && <PlanChecklist step={livePlan} />}
-            {running && !liveRow && !between && liveLine && <div className="flow-live-line">{liveLine}</div>}
+            {/* The model is talking between runs: its live line sits under its words. One live line, never two. */}
+            {running && modelWorking && lastItem?.kind === 'note' && liveLine && <div className="flow-live-line">{liveLine}</div>}
 
             {/* Filter: after the steps, and only once there are enough open calls to sift */}
             {!running && openCalls >= FILTER_MIN_TOOL_ROWS && (
