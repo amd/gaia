@@ -3009,6 +3009,8 @@ const messages: Messages = {
     'whatsNew.notes': 'Ler as notas da versão',
     'whatsNew.moreNotes': 'Mais nas notas da versão',
     'whatsNew.close': 'Entendi',
+    'whatsNew.earlier.one': '{n} versão anterior está nas notas da versão',
+    'whatsNew.earlier.other': '{n} versões anteriores estão nas notas da versão',
     'settings.memory.embedder.label': 'Modelo de embedding',
     'settings.memory.embedder.checking': 'Verificando onde os embeddings de documentos e da memória são gerados…',
     'settings.memory.embedder.npu': 'NPU',

@@ -11,8 +11,9 @@ Two sources of truth, each edited by hand and nowhere else:
 Every other field in ``TARGETS`` follows one of them. The flagship agent keeps
 its own version until it joins core's (#5172).
 
-``--stamp`` also writes the Agent UI's What's new list from the release's notes
-(``util/release_highlights.py``), and ``--check`` fails when it is stale.
+``--stamp`` also adds the release to the What's new list (Agent UI and Terminal UI
+copies) from its notes (``util/release_highlights.py``), and ``--check`` fails
+when it is stale.
 
 Usage::
 
@@ -39,7 +40,7 @@ if _UTIL not in sys.path:
     sys.path.insert(0, _UTIL)
 
 from release_highlights import (  # noqa: E402  pylint: disable=wrong-import-position
-    HIGHLIGHTS_JSON,
+    HIGHLIGHTS_FILES,
     HighlightsError,
     expected_text,
 )
@@ -343,29 +344,30 @@ def _highlights(
     changed: set[Path],
     report: Report,
 ) -> None:
-    """The Agent UI's What's new list follows the release's notes."""
-    label = f"{HIGHLIGHTS_JSON} (What's new list)"
+    """The What's new list (Agent UI and Terminal UI copies) follows the notes."""
     try:
         want = expected_text(root, sources.core_base)
     except HighlightsError as e:
         report.errors.append(str(e))
         return
-    path = root / HIGHLIGHTS_JSON
-    try:
-        have = _read(root, HIGHLIGHTS_JSON)
-    except VersionError:
-        have = None
-    # An autocrlf checkout holds the same list with CRLF.
-    if have is not None and have.replace("\r\n", "\n") == want:
-        report.ok.append(label)
-        return
-    line = f"{label}: out of date (follows docs/releases/v{sources.core_base}.mdx)"
-    if stamp:
-        texts[path] = want
-        changed.add(path)
-        report.stamped.append(line)
-    else:
-        report.drift.append(line)
+    for rel in HIGHLIGHTS_FILES:
+        label = f"{rel} (What's new list)"
+        path = root / rel
+        try:
+            have = _read(root, rel)
+        except VersionError:
+            have = None
+        # An autocrlf checkout holds the same list with CRLF.
+        if have is not None and have.replace("\r\n", "\n") == want:
+            report.ok.append(label)
+            continue
+        line = f"{label}: out of date (follows docs/releases/v{sources.core_base}.mdx)"
+        if stamp:
+            texts[path] = want
+            changed.add(path)
+            report.stamped.append(line)
+        else:
+            report.drift.append(line)
 
 
 def stamp_rc(root: Path, tag: str, targets: tuple[Target, ...] = TARGETS) -> str:
