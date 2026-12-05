@@ -85,6 +85,8 @@ on:
       - 'data/pdf/**'
       - 'cpp/src/unicode_upper_ranges.inc'
       - 'website/src/scripts/download-target.ts'
+      # test_feedback.py checks the app's limits against the intake Worker's.
+      - 'workers/admin/src/feedback.ts'
       # tests/unit/test_doc_examples_runnable.py execs this guide's own code
       # blocks, so a docs-only change can still break the guard.
       - 'docs/guides/custom-agent.mdx'
@@ -176,6 +178,8 @@ on:
       - 'data/pdf/**'
       - 'cpp/src/unicode_upper_ranges.inc'
       - 'website/src/scripts/download-target.ts'
+      # test_feedback.py checks the app's limits against the intake Worker's.
+      - 'workers/admin/src/feedback.ts'
       # tests/unit/test_doc_examples_runnable.py execs this guide's own code
       # blocks, so a docs-only change can still break the guard.
       - 'docs/guides/custom-agent.mdx'

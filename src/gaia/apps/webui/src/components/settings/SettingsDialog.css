@@ -291,6 +291,20 @@
     align-items: center;
 }
 
+/* An ID or other machine value shown to be read or copied, never translated. */
+.settings-id {
+    font-family: var(--font-mono);
+    user-select: all;
+    overflow-wrap: anywhere;
+}
+
+.settings-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 8px;
+}
+
 .settings-row-between {
     justify-content: space-between;
 }

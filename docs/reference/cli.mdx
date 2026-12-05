@@ -884,6 +884,45 @@ On Windows, `--lemonade` also kills orphaned `llama-server.exe` and `lemonade-tr
 `--port` only targets a socket that is *listening* on exactly that port — clients connected to it, and servers on a port that merely shares a prefix, are left alone. Before killing, it checks the owning process: GAIA's servers run under a Python or Node interpreter, so a native service (a database, `svchost`, `nginx`) on a mistyped port gets a refusal message instead of a `kill -9`. Port-listing and forceful termination commands time out after five seconds and report inspection failures. If only some listeners are terminated, the command reports the killed, refused, and failed processes and exits 1. An empty port exits 0 because the requested stopped state already holds. `--lemonade` propagates failures from its port-based stop path. Both stop paths for the API server — `gaia api stop` and `python -m gaia.api.app stop` — use the same targeting.
 </Note>
 
+### Feedback Command
+
+Send a bug report, an idea or a comment to the GAIA team at amd-gaia.ai.
+
+```bash
+gaia feedback [MESSAGE] [OPTIONS]
+```
+
+The message goes with the GAIA version, OS and agent program; secrets and your home folder
+are taken out first. No chat or log is included; use **Send feedback** in the
+[Agent UI](/guides/agent-ui/desktop#send-feedback) to attach those. It prints exactly what it
+will send and asks before sending. Omit `MESSAGE` to read it from stdin.
+
+**Options:**
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `--kind` | `bug`, `idea` or `comment` | What it is |
+| `--email` | string | Where the team may reply |
+| `--system` | flag | Include this PC's specs (processor, memory, disk) and GAIA's settings (`config.json`), with secrets and your home folder taken out |
+| `-y`, `--yes` | flag | Send without asking first; needed when not run from a terminal (a script, or a message piped in) |
+| `--dry-run` | flag | Print exactly what would be sent, and send nothing |
+| `--show-id` | flag | Print this install's feedback ID |
+| `--reset-id` | flag | Replace the feedback ID with a new random one; reports already sent keep the old one |
+| `--forget-id` | flag | Delete the feedback ID from this PC; the next report makes a new one |
+| `--delete-my-reports` | flag | Delete every report sent under the current ID from amd-gaia.ai, after asking. With `--reset-id` or `--forget-id`, they go before the ID changes. Can't be undone |
+
+```bash
+gaia feedback --kind bug "Setup froze on Checking this PC"
+```
+
+Every report carries a random feedback ID, made on this PC the first time you send one, so
+the team can tell your reports belong together. It isn't made from anything about you or
+this PC, and only this PC holds the key that deletes the reports sent under it.
+
+Exits 2 when it would have to send unasked (no terminal and no `--yes`), and 1 with the reason when it can't be sent (no internet, too many in a short time, or GAIA
+set to Offline). For issues, feature ideas or working together, email
+[gaia@amd.com](mailto:gaia@amd.com).
+
 ### Agent Command
 
 Author, version, validate, and share GAIA agents.
@@ -4570,7 +4609,7 @@ API keys and tokens in GAIA's state files (`lemonade/state.json`, `host/instance
 Most commands support these options. They come from a shared parent parser, so
 despite the name they are **not** accepted by `gaia agent`, `gaia cache`,
 `gaia config`, `gaia connectors`, `gaia daemon`, `gaia diagnostics`, `gaia engineering`,
-`gaia gateway`, `gaia hub`, `gaia init`, `gaia knowledge`, `gaia lemonade`, `gaia memory`, `gaia model`,
+`gaia feedback`, `gaia gateway`, `gaia hub`, `gaia init`, `gaia knowledge`, `gaia lemonade`, `gaia memory`, `gaia model`,
 `gaia project`, `gaia skill` or `gaia trust` — passing one there fails with `unrecognized arguments`.
 
 | Option | Type | Default | Description |

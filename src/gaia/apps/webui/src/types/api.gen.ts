@@ -56,6 +56,12 @@ export interface ApiSchemas {
   EmbedderBody: EmbedderBody;
   EvalMailboxRequest: EvalMailboxRequest;
   FeaturesUpdate: FeaturesUpdate;
+  FeedbackIdentityChange: FeedbackIdentityChange;
+  FeedbackIdentityStatus: FeedbackIdentityStatus;
+  FeedbackPreview: FeedbackPreview;
+  FeedbackPromptStatus: FeedbackPromptStatus;
+  FeedbackRequest: FeedbackRequest;
+  FeedbackSent: FeedbackSent;
   FileEntry: FileEntry;
   FileListResponse: FileListResponse;
   FilePreviewResponse: FilePreviewResponse;
@@ -755,6 +761,62 @@ export interface FeaturesUpdate {
   overrides?: {
     [k: string]: boolean | undefined;
   };
+}
+/**
+ * New ID or Delete ID: optionally delete the reports sent under the old ID first.
+ */
+export interface FeedbackIdentityChange {
+  delete_reports?: boolean;
+}
+/**
+ * This install's random feedback ID, which groups its reports for the team.
+ */
+export interface FeedbackIdentityStatus {
+  deleted?: number | null;
+  id?: string | null;
+}
+/**
+ * Exactly what would be sent, so the user can check it first.
+ */
+export interface FeedbackPreview {
+  destination: string;
+  payload: {
+    [k: string]: unknown | undefined;
+  };
+  token?: string | null;
+}
+/**
+ * Whether the Agent UI should ask for feedback now: once per version, after real use of it.
+ */
+export interface FeedbackPromptStatus {
+  asked: boolean;
+  days: number;
+  due: boolean;
+  messages: number;
+  min_days: number;
+  min_messages: number;
+  since: string;
+  version: string;
+}
+/**
+ * What the Send feedback dialog sends; the backend adds system details.
+ */
+export interface FeedbackRequest {
+  email?: string | null;
+  error?: string | null;
+  include_logs?: boolean;
+  include_system?: boolean;
+  include_transcript?: boolean;
+  kind?: ("bug" | "idea" | "comment") | null;
+  locale?: string | null;
+  message: string;
+  preview_token?: string | null;
+  session_id?: string | null;
+  surface?: "desktop" | "browser" | "mobile";
+}
+export interface FeedbackSent {
+  duplicate?: boolean;
+  id: number;
 }
 /**
  * Response with file content preview.
