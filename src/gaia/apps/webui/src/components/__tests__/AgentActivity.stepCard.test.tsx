@@ -71,6 +71,12 @@ describe('while the turn runs', () => {
         expect(screen.getByRole('button', { name: /^Thinking/ })).toHaveAttribute('aria-expanded', 'false');
     });
 
+    it('says what the model is doing between steps on the same line, not a second one', () => {
+        const { container } = render(<AgentActivity steps={done.slice(0, 2)} isActive running liveLine={<span>Reading the results</span>} />);
+        expect(screen.getByRole('button', { name: /^Reading the results/ })).toHaveAttribute('aria-expanded', 'false');
+        expect(container.querySelector('.flow-live-line')).toBeNull();
+    });
+
     it('folds when the turn finishes', () => {
         const { rerender } = render(<AgentActivity steps={done} isActive running />);
         rerender(<AgentActivity steps={done} isActive={false} running={false} />);

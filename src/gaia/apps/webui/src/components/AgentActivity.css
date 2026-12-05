@@ -74,6 +74,11 @@
 .flow-live-row .flow-tool-latency {
     margin-inline-end: 0;
 }
+/* Between steps the line carries the model's status, sized like a step's title. */
+.flow-live-row .thinking-indicator {
+    font-size: inherit;
+    column-gap: 6px;
+}
 /* The step running now, cut at the end; a long command keeps its verb whole. */
 .flow-live-title {
     min-width: 0;

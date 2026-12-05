@@ -865,6 +865,8 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
     const allVisible = timeline.flatMap((item) => (item.kind === 'steps' ? visibleRows(item.rows) : []));
     // Calls the user can see right now; a folded turn has nothing to sift.
     const openCalls = cardOpen ? allVisible.filter((r) => r.type === 'tool').length : 0;
+    // Between steps the line says what the model is doing, so there is never a second live line.
+    const between = running && isActive && !liveRow && liveLine ? liveLine : undefined;
 
     return (
         <MoodHostContext.Provider value={hostId !== undefined}>
@@ -881,6 +883,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                     open={open}
                     controls={cardId}
                     host={!open && hostId !== undefined}
+                    between={between}
                     onToggle={() => setOpen((o) => !o)}
                 />
             )}
@@ -909,7 +912,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
             {!cardOpen && allVisible.some(needsVision) && <VisionOffer />}
 
             {livePlan && <PlanChecklist step={livePlan} />}
-            {running && !liveRow && liveLine && <div className="flow-live-line">{liveLine}</div>}
+            {running && !liveRow && !between && liveLine && <div className="flow-live-line">{liveLine}</div>}
 
             {/* Filter: after the steps, and only once there are enough open calls to sift */}
             {!running && openCalls >= FILTER_MIN_TOOL_ROWS && (
@@ -972,7 +975,7 @@ function TurnSummary({ rows, open, controls, workedMs, glyph, hostsMood, onToggl
 }
 
 /** While the turn runs, one line: what it is doing now and for how long, opening to the steps so far. */
-function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, host, onToggle }: {
+function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, host, between, onToggle }: {
     rows: ActivityRow[];
     now: number;
     durations: Map<number, number>;
@@ -981,6 +984,8 @@ function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, h
     open: boolean;
     controls: string;
     host: boolean;
+    /** What the model is doing while no step runs; it takes the line's place. */
+    between?: React.ReactNode;
     onToggle: () => void;
 }) {
     const t = useT();
@@ -1005,17 +1010,21 @@ function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, h
                 onClick={onToggle}
                 aria-expanded={open}
                 aria-controls={controls}
-                title={current?.type === 'tool' && title !== toolRowText(current, t) ? toolRowText(current, t) : undefined}
+                title={!between && current?.type === 'tool' && title !== toolRowText(current, t) ? toolRowText(current, t) : undefined}
             >
-                {/* While the card is open its running row plays the eyes, so they are never in two places. */}
-                <StepGlyph
-                    live={!!current?.active && !waiting && !open}
-                    phase={waiting ? 'wait' : current?.type === 'tool' ? eyesPhase(toolRowText(current), false) : 'think'}
-                    host={host}
-                    settled={Icon ? <Icon size={13} className="flow-tool-icon" /> : 'brain'}
-                />
-                <span className="flow-live-title" dir="auto"><RowLine text={title} /></span>
-                {ms >= 1000 && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed(ms / 1000)}</bdi>}
+                {between ?? (
+                    <>
+                        {/* While the card is open its running row plays the eyes, so they are never in two places. */}
+                        <StepGlyph
+                            live={!!current?.active && !waiting && !open}
+                            phase={waiting ? 'wait' : current?.type === 'tool' ? eyesPhase(toolRowText(current), false) : 'think'}
+                            host={host}
+                            settled={Icon ? <Icon size={13} className="flow-tool-icon" /> : 'brain'}
+                        />
+                        <span className="flow-live-title" dir="auto"><RowLine text={title} /></span>
+                        {ms >= 1000 && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed(ms / 1000)}</bdi>}
+                    </>
+                )}
                 <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
             </button>
         </div>

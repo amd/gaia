@@ -252,7 +252,7 @@ describe('the eyes in the live status line', () => {
         const { container, rerender } = render(bubble(true, 'Reading file: notes.txt'));
         rerender(bubble(false, 'Reading the tool results'));
         expect(container.querySelectorAll('.step-glyph.is-live')).toHaveLength(1);
-        expect(container.querySelector('.flow-live-line .step-glyph.is-live')).not.toBeNull();
+        expect(container.querySelector('.flow-live-row .step-glyph.is-live')).not.toBeNull();
     });
 
     it("keep one pair when GAIA's mood arrives with the answer while steps are still running", () => {
