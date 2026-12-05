@@ -413,6 +413,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/main.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
+        agents/gaiacpp/learning.cpp
         agents/gaiacpp/sidecar.cpp
         agents/gaiacpp/stdio_server.cpp
         agents/gaiacpp/bash_tools.cpp
@@ -504,6 +505,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_library.cpp
         tests/test_skill_overlay.cpp
         tests/test_learned_skills.cpp
+        tests/test_skill_learning.cpp
         tests/test_workspace.cpp
         tests/test_credential_read_guards.cpp
         tests/test_document_index.cpp
@@ -515,6 +517,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_media_tools.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
+        agents/gaiacpp/learning.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp

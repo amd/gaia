@@ -452,6 +452,7 @@
               "plans/skill-format",
               "plans/skill-synthesis",
               "plans/adaptive-skills",
+              "plans/gaiacpp-learning",
               "spec/harness-engineering-mode",
               "plans/adaptive-memory",
               "plans/adaptive-recovery"

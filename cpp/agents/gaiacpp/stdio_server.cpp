@@ -3,6 +3,8 @@
 
 #include "stdio_server.h"
 
+#include "learning.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -1142,6 +1144,7 @@ json StdioServer::runTurn(const std::string& query) {
         std::lock_guard<std::mutex> lock(mutex_);
         runId_ = "run-" + std::to_string(++turnCounter_);
     }
+    const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
     const json result = agent_.processQuery(query);
     const std::string answer = result.value("result", "");
     const std::string status = result.value("status", "success");
