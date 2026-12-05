@@ -805,6 +805,7 @@ def recommend_models(ram_gb: float, gpu_memory_mb: int = 0) -> Dict[str, Any]:
             "constraints": {
                 "available_ram_gb": ram_gb,
                 "available_gpu_mb": gpu_memory_mb,
+                "gpu_fit_checked": gpu_memory_mb > 0,
                 "max_model_size_gb": round(max_model_size_gb, 2),
                 "safety_margin_percent": 30,
             },
@@ -848,6 +849,7 @@ You: What size LLM can I run?
   "constraints": {
     "available_ram_gb": 32.0,
     "available_gpu_mb": 24576,
+    "gpu_fit_checked": true,
     "max_model_size_gb": 22.4,
     "safety_margin_percent": 30
   }
