@@ -274,6 +274,8 @@ interface ChatState {
     addSkillStep: (step: AgentStep | null) => void;
     /** Add a finished step before the running tool call it happened inside, so steps stay in time order. */
     addStepBeforeRunningCall: (step: AgentStep) => void;
+    /** The running tool call's command printed these last lines; none is running, nothing changes. */
+    setRunningToolOutput: (lines: string[]) => void;
     /** Counts skill_use events, so the session panel's Skills section re-reads mid-reply. */
     skillUses: number;
     clearAgentSteps: () => void;
@@ -669,6 +671,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }),
     addStepBeforeRunningCall: (step) =>
         set((state) => ({ agentSteps: beforeRunningCall(state.agentSteps, step) })),
+    setRunningToolOutput: (lines) =>
+        set((state) => {
+            for (let i = state.agentSteps.length - 1; i >= 0; i--) {
+                const step = state.agentSteps[i];
+                if (step.type !== 'tool') continue;
+                if (!step.active) return state;
+                const steps = [...state.agentSteps];
+                steps[i] = { ...step, liveOutput: lines };
+                return { agentSteps: steps };
+            }
+            return state;
+        }),
     skillUses: 0,
     clearAgentSteps: () => set({ agentSteps: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
     gaiaMood: null,

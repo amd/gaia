@@ -81,6 +81,7 @@ from gaia.agents.base.call_risk import (
     SCRIPT_ARG,
     plain_risk_note,
 )
+from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.person_approval import visible, visible_line, visible_strict
 from gaia.agents.base.tool_grants import (
     NAME_ARGS,
@@ -402,6 +403,17 @@ class CanonicalTranslator:
             # Never deduplicated: each one takes back the text since the last.
             self._last_status = message
             out = [{"type": "status", "message": message, "retracts_answer": True}]
+        elif event.get("phase") == COMMAND_OUTPUT_PHASE:
+            # Never deduplicated: the same last line can sit under new ones.
+            lines = event.get("lines")
+            if not isinstance(lines, list) or not all(
+                isinstance(x, str) for x in lines
+            ):
+                raise TypeError(
+                    f"a {COMMAND_OUTPUT_PHASE} status needs `lines`, a list of strings: {event!r}"
+                )
+            self._last_status = message
+            out = [{"type": "status", "message": message, "lines": list(lines)}]
         else:
             out = self._user_status(message)
         if out and event.get("status") == "warning":

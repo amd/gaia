@@ -42,6 +42,7 @@ import uuid
 from typing import Any, Callable, ContextManager, Dict, List, Optional
 
 from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
+from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
     PROJECT_TRUST_PROMPT_TOOL,
@@ -447,6 +448,16 @@ def _dispatch_one(
         for key in ("phase", "words", "chars", "queue"):
             if key in event:
                 status[key] = event[key]
+        if event.get("phase") == COMMAND_OUTPUT_PHASE:
+            lines = event.get("lines")
+            if not isinstance(lines, list) or not all(
+                isinstance(line, str) for line in lines
+            ):
+                raise TypeError(
+                    f"a {COMMAND_OUTPUT_PHASE} status needs `lines`, a list of "
+                    f"strings; the agent sent {lines!r}"
+                )
+            status["lines"] = lines
         if event.get("retracts_answer"):
             status["retracts_answer"] = True
         handler._emit(status)

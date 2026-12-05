@@ -18,6 +18,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <regex>
 #include <set>
@@ -1542,6 +1543,70 @@ std::string clippedArgs(const json& args) {
     while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
     return text.substr(0, cut) + "...";
 }
+
+// What a running tool's command prints, passed to the console as its last few lines.
+class LiveCommandOutput {
+public:
+    LiveCommandOutput(OutputHandler& console, std::string tool) : console_(console), tool_(std::move(tool)) {}
+
+    // A piece of output, or "" as a tick; sends what is new at most every kEvery.
+    void take(const std::string& piece) {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto now = std::chrono::steady_clock::now();
+        if (!piece.empty()) {
+            tail_ += piece;
+            if (tail_.size() > kKeepBytes) {
+                tail_.erase(0, tail_.size() - kKeepBytes);
+                cut_ = true;
+            }
+            dirty_ = true;
+            readAt_ = now;
+        }
+        if (!dirty_ || (sent_ && now - sentAt_ < kEvery)) return;
+        // A line cut by the trim could hide what masks a secret, so it goes.
+        const size_t start = cut_ ? tail_.find('\n') : 0;
+        if (start == std::string::npos) return;
+        // A line still arriving may hold half a token, which no longer looks like one;
+        // it shows once the command has paused on it.
+        size_t end = tail_.size();
+        const bool quiet = now - readAt_ >= kEvery;
+        if (!quiet && tail_.back() != '\n') {
+            end = tail_.rfind('\n');
+            if (end == std::string::npos || end < start) return;
+        } else {
+            dirty_ = false;
+        }
+        // Masked as the result is, over the whole window: a key's BEGIN line is what
+        // hides the lines under it.
+        const std::string masked = redactToolResult(tool_, json(tail_.substr(start, end - start))).get<std::string>();
+        std::vector<std::string> lines = lastOutputLines(masked, kLines);
+        for (auto& text : lines) {
+            if (text.size() > kLineBytes) text = text.substr(0, utf8Boundary(text, kLineBytes)) + "...";
+        }
+        if (lines.empty() || lines == shown_) return;
+        shown_ = lines;
+        sent_ = true;
+        sentAt_ = now;
+        console_.printToolOutput(lines);
+    }
+
+private:
+    static constexpr size_t kKeepBytes = 16384;  // past a whole private key
+    static constexpr size_t kLines = 5;
+    static constexpr size_t kLineBytes = 200;
+    static constexpr auto kEvery = std::chrono::milliseconds(250);
+
+    OutputHandler& console_;
+    const std::string tool_;
+    std::mutex mu_;
+    std::string tail_;
+    bool cut_ = false;
+    bool dirty_ = false;
+    bool sent_ = false;
+    std::chrono::steady_clock::time_point sentAt_;
+    std::chrono::steady_clock::time_point readAt_;
+    std::vector<std::string> shown_;
+};
 } // namespace
 
 json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
@@ -1552,6 +1617,9 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
     try {
+        const std::string shownAs = tools_.resolveName(toolName);
+        LiveCommandOutput live(console(), shownAs.empty() ? toolName : shownAs);
+        CommandOutputScope showOutput([&live](const std::string& piece) { live.take(piece); });
         result = tools_.executeTool(toolName, toolArgs);
     } catch (const std::exception& e) {
         result = json{{"status", "error"}, {"error", std::string("Tool '") + toolName + "' failed: " + e.what()}};

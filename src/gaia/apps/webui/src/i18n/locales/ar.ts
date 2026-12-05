@@ -858,6 +858,7 @@ const messages: Messages = {
     'activity.thinkingFor': 'جارٍ التفكير · {time}',
     'activity.thoughtFirst': 'فكّر أولًا؛ افتح الخطوة لقراءة تفكيره',
     'activity.waiting': 'بانتظارك',
+    'activity.liveOutput': 'المخرجات حتى الآن',
     'activity.usedSkill': 'استخدم مهارة {name}',
     'activity.skillFailed': 'تعذّر استخدام مهارة {name}',
     'activity.usingSkill': 'يستخدم مهارة: {name}',

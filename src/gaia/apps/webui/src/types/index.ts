@@ -952,6 +952,8 @@ export interface AgentStep {
     timestamp: number;
     /** Structured command output (for run_shell_command). */
     commandOutput?: CommandOutput;
+    /** The last lines its command has printed, while the call runs (for type='tool'). */
+    liveOutput?: string[];
     /** Retrieved document chunks (for RAG query tools). */
     retrievalChunks?: RetrievalChunk[];
     /** File list from file search tools. */

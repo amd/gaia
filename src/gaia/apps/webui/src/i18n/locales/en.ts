@@ -859,6 +859,7 @@ export const enMessages = {
     'activity.thinkingFor': 'Thinking · {time}',
     'activity.thoughtFirst': 'Thought first; open the step to read it',
     'activity.waiting': 'Waiting for you',
+    'activity.liveOutput': 'Output so far',
     'activity.usedSkill': 'Used {name} skill',
     'activity.skillFailed': 'Could not use {name} skill',
     'activity.usingSkill': 'Using skill: {name}',

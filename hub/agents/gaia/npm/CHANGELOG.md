@@ -6,6 +6,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A running command shows what it prints.** While a shell command runs, a
+  `status` with phase `command_output` carries its last few lines in `lines`,
+  masked like its result, so a client can show them on the call's row.
+
 ## [0.3.10]
 
 Released with GAIA 0.27.2, and requires the `gaia` Python CLI 0.27.2+ on `PATH`.

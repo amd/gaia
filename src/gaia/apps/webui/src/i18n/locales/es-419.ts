@@ -823,6 +823,7 @@ const messages: Messages = {
     'activity.thinkingFor': 'Pensando · {time}',
     'activity.thoughtFirst': 'Primero pensó; abre el paso para leerlo',
     'activity.waiting': 'Esperándote',
+    'activity.liveOutput': 'Salida hasta ahora',
     'activity.usedSkill': 'Usó la skill {name}',
     'activity.skillFailed': 'No pudo usar la skill {name}',
     'activity.usingSkill': 'Usando la skill: {name}',

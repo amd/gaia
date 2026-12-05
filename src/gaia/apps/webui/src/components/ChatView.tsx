@@ -953,7 +953,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     useChatStore.getState().setLiveStatus(null);
                 }
                 if (event.type === 'tool_end') {
-                    updateLastToolStep({ active: false, success: event.success !== false });
+                    updateLastToolStep({ active: false, success: event.success !== false, liveOutput: undefined });
                     return;
                 }
                 if (event.type === 'tool_result') {

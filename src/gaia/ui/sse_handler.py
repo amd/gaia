@@ -30,6 +30,7 @@ from gaia.agents.base.console import (
     timeout_denial_message,
     unattended_denial_message,
 )
+from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
 from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
@@ -1386,6 +1387,17 @@ class SSEOutputHandler(OutputHandler):
         if target:
             event["target"] = target
         self._emit(event)
+
+    def report_tool_output(self, lines: List[str]):
+        self._emit(
+            {
+                "type": "status",
+                "status": "working",
+                "message": lines[-1],
+                "phase": COMMAND_OUTPUT_PHASE,
+                "lines": list(lines),
+            }
+        )
 
     def report_speed(self, tokens: int, ms: int):
         self._emit({"type": "speed", "tokens": tokens, "ms": ms})

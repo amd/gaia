@@ -309,6 +309,33 @@
     min-width: 12ch;
 }
 
+/* A running command's last lines, under its row until it ends. Only as wide as
+ * the output, so short lines sit by the start border in RTL too. */
+.flow-tool-live {
+    width: fit-content;
+    max-width: calc(100% - 20px);
+    margin-block: 0 4px;
+    margin-inline-start: 20px;
+    padding-block: 3px;
+    padding-inline: 8px;
+    border-inline-start: 2px solid var(--border);
+    box-sizing: border-box;
+}
+.flow-tool-live > pre {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+.flow-tool-live-line {
+    white-space: pre;
+    overflow: hidden;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+
 /* A step that needs a model offers it right under the row. */
 .flow-tool-offer {
     display: flex;
