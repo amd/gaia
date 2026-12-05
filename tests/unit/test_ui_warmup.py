@@ -677,12 +677,14 @@ def ui_flagship(monkeypatch, tmp_path):
         _TOOL_REGISTRY.update(saved)
 
 
-def test_ui_warm_up_primes_a_new_chats_first_turn(ui_flagship):
+def test_ui_warm_up_primes_a_new_chats_first_turn(ui_flagship, monkeypatch):
     """The warm-up's prefix equals what a new chat's first turn sends.
 
     The new chat is built the way the streaming chat path builds a registered
-    agent on a cache miss, under its own session id.
+    agent on a cache miss, under its own session id. On the jump loader, which
+    also primes the full list it may move to.
     """
+    monkeypatch.setenv("GAIA_TOOL_LIST", "jump")
     chat, registry, requests, agents, db = ui_flagship
     from gaia.ui.database import resolved_default_model
 

@@ -10,6 +10,7 @@ import errno
 import functools
 import hashlib
 import importlib.util
+import json
 import os
 import platform
 import re
@@ -69,7 +70,7 @@ from gaiapy.python_runner import (
     python_command,
 )
 from gaiapy.session import SessionManager
-from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS
+from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS, SESSION_DOCUMENT_TOOLS
 from gaiapy.tool_requests import requested_tools
 
 from gaia.agents.base.agent import Agent, _withheld_skill_tools, default_max_steps
@@ -110,10 +111,12 @@ from gaia.agents.base.project_map import PROJECT_ROOT_ENV, resolve_project_root
 from gaia.agents.base.script_preview import changed_script_refusal
 from gaia.agents.base.tool_loader import dynamic_tools_env_override  # noqa: F401
 from gaia.agents.base.tool_loader import (
+    RETRIEVE_TOP_K,
     ToolLoader,
     format_tool_docs,
     is_mcp_tool,
     thin_tool_schema,
+    tool_list_mode,
 )
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.base.verification import (
@@ -828,7 +831,8 @@ class ChatAgentConfig:
     prompt_profile: str = "full"
 
     # Dynamic tool loading: a session starts on the core tools in thin form and
-    # moves to every tool at most once; search_tools finds what is missing.
+    # adds what each turn needs (GAIA_TOOL_LIST=jump: moves to every tool at most
+    # once); search_tools finds what is missing.
     # Default off here; the flagship turns it on. GAIA_DYNAMIC_TOOLS overrides it.
     dynamic_tools: bool = False
 
@@ -1698,6 +1702,8 @@ class ChatAgent(
             optional_tools=profile_config.optional,
             embed_fn=self._embed_text,
             embed_batch_fn=self._embed_texts_batch,
+            mode=tool_list_mode(),
+            triggers=profile_config.triggers,
         )
 
     def _workspace_core_tools(self) -> FrozenSet[str]:
@@ -1831,7 +1837,11 @@ class ChatAgent(
         self._validate_tool_config()
         # A rebuilt agent can't know what this chat's list was, and its slot is
         # most likely gone: one re-read now beats a second one at the next tool.
-        if self.tool_loader.turns == 0 and getattr(self, "conversation_history", None):
+        if (
+            self.tool_loader.mode == "jump"
+            and self.tool_loader.turns == 0
+            and getattr(self, "conversation_history", None)
+        ):
             self.tool_loader.jump("resumed")
         from gaia.ui.session_environment import without_folder_note
 
@@ -1847,8 +1857,28 @@ class ChatAgent(
             requested_tools=[
                 *requested_tools(words, self._tools_registry),
                 *self._recalled_skill_tools(),
+                *self._session_document_tools(),
             ],
         )
+
+    def _session_document_tools(self) -> List[str]:
+        """The indexing tools, on retrieval's list while the chat has documents.
+
+        The prompt tells the model to index a library document before searching
+        it, and a question about one ("what does my lease say?") need not score
+        the indexing tool or name it. Jump mode leaves them to its one jump.
+        """
+        if self.tool_loader.mode != "retrieval":
+            return []
+        rag = getattr(self, "rag", None)
+        if not (
+            getattr(self, "library_documents", None)
+            or getattr(self, "rag_documents", None)
+            or getattr(self, "attached_documents", None)
+            or (rag is not None and rag.indexed_files)
+        ):
+            return []
+        return [name for name in SESSION_DOCUMENT_TOOLS if name in self._tools_registry]
 
     def _apply_tool_filter(self, new_filter: Optional[List[str]]) -> None:
         """Swap the list, and note a re-read of a conversation the model has seen."""
@@ -1872,7 +1902,8 @@ class ChatAgent(
     def _before_model_call(self, messages: List[Dict[str, Any]]) -> None:
         """Free the idle prefix before a long conversation can lose its own."""
         self._model_called = True
-        if not self._local_loader():
+        # Only the jump loader primes a second prefix there is to release.
+        if not self._local_loader() or self.tool_loader.mode != "jump":
             return
         idle = CONVERSATION_SLOT if self.tool_loader.jumped else FULL_TOOLS_SLOT
         if idle in self._released_slots:
@@ -1911,9 +1942,19 @@ class ChatAgent(
         ):
             return super()._history_tool_schemas()
         schemas = self._build_openai_tool_schemas()
-        if not self._thin_tool_schemas():
+        if self._thin_tool_schemas():
+            schemas = [thin_tool_schema(schema) for schema in schemas]
+        if self.tool_loader.mode == "jump":
             return schemas
-        return [thin_tool_schema(schema) for schema in schemas]
+        # Retrieval adds at most a few a turn: budget for the largest of them.
+        offered = set(self.tool_loader.offered(self._tools_registry))
+        listed = [s for s in schemas if s["function"]["name"] in offered]
+        rest = sorted(
+            (s for s in schemas if s["function"]["name"] not in offered),
+            key=lambda s: len(json.dumps(s)),
+            reverse=True,
+        )
+        return listed + rest[:RETRIEVE_TOP_K]
 
     def _admit_skill_tools(self, names: List[str]) -> bool:
         """Put a just-loaded skill's tools on the list."""
@@ -1949,7 +1990,11 @@ class ChatAgent(
         Needs the third slot: anywhere else it would overwrite the prefix just
         primed, or a side job would overwrite it.
         """
-        if not self._dynamic_tools_active() or self.tool_loader.jumped:
+        if (
+            not self._dynamic_tools_active()
+            or self.tool_loader.jumped
+            or self.tool_loader.mode != "jump"
+        ):
             return
         backend = getattr(self.chat.llm_client, "_backend", None)
         slots = backend.slot_count(self.model_id) if backend is not None else 1
@@ -2083,7 +2128,10 @@ class ChatAgent(
             }
         current = self._active_tool_filter
         if current is not None and any(name not in current for name in tools):
-            loader.jump("search")
+            if loader.mode == "retrieval":
+                loader.admit_tools([n for n in tools if n not in current], registry)
+            else:
+                loader.jump("search")
             self._apply_tool_filter(loader.offered(registry))
         if not tools and not skills:
             return {
