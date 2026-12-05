@@ -10,6 +10,7 @@
 #include <fstream>
 #include <string>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <vector>
 #ifndef _WIN32
@@ -839,7 +840,12 @@ TEST_F(ShellSessionTest, CommandsRunWhenTheFolderOrValueHoldsAPercentPair) {
         const auto result = session.run("cd && set GAIA_PERCENT_VAR=absorbed", 30000);
         EXPECT_EQ(result.exitCode, 0) << result.stderr_output;
         EXPECT_NE(result.stdout_output.find("100%TEMP%"), std::string::npos) << result.stdout_output;
-        EXPECT_EQ(fs::path(session.cwd()).lexically_normal(), odd.lexically_normal()) << session.cwd();
+        // The runner's temp folder can arrive as an 8.3 short path (RUNNER~1)
+        // while the shell reports the long form (runneradmin). Compare the
+        // files, not the spellings.
+        std::error_code cwdEc;
+        EXPECT_TRUE(fs::equivalent(fs::u8path(session.cwd()), odd, cwdEc))
+            << session.cwd() << ": " << cwdEc.message();
         EXPECT_EQ(session.environment().count("GAIA_PERCENT_VAR"), 1u) << "the state file was read back";
     }
     {
