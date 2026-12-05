@@ -186,6 +186,23 @@ struct Run {
     }
 };
 
+// One whole line to stderr (the sidecar log), so lines from two chats never interleave.
+void logLine(const std::string& line) {
+    static std::mutex mu;
+    std::lock_guard<std::mutex> lock(mu);
+    std::cerr << line << std::endl;
+}
+
+// What a turn did, kept as it runs so a turn that is stopped still leaves a record.
+struct TurnTally {
+    std::mutex mu;
+    int modelCalls = 0;
+    int toolCalls = 0;
+    int toolFailures = 0;
+    long inputTokens = 0;
+    long outputTokens = 0;
+};
+
 // Agent console output -> the UI's canonical SSE events.
 class SidecarConsole : public OutputHandler {
 public:
@@ -1710,7 +1727,10 @@ private:
             std::cerr << "turn " << runId << " session " << s->id << " folders=" << dumps(folders)
                       << " cwd=" << dumps(workdir.empty() ? s->workingDirectory : workdir)
                       << " memory_off=" << s->memoryOff->load()
-                      << " internet_off=" << s->internetOff->load() << std::endl;
+                      << " internet_off=" << s->internetOff->load()
+                      << " model=" << dumps(model.empty() ? std::string("(chat default)") : model)
+                      << " max_steps=" << (maxSteps > 0 ? std::to_string(maxSteps) : std::string("default"))
+                      << std::endl;
         }
 
         try {
@@ -1735,6 +1755,7 @@ private:
             const bool started = turnLock.owns_lock();
             if (started) s->turnLock = &turnLock;
             const auto t0 = std::chrono::steady_clock::now();
+            auto tally = std::make_shared<TurnTally>();
             json terminal;
             std::vector<std::string> withheld;
             if (!started) {
@@ -1867,10 +1888,27 @@ private:
                     };
                     run->takeFollowups = [liveAgent]() { return liveAgent->takePendingFollowups(); };
                 }
+                // Every model and tool call of the turn, one line each, for whoever debugs it later.
+                liveAgent->setStepLogger([runId = run->id, tally](const json& step) {
+                    {
+                        std::lock_guard<std::mutex> lock(tally->mu);
+                        const std::string kind = step.value("kind", "");
+                        if (kind == "llm") {
+                            ++tally->modelCalls;
+                            tally->inputTokens += step.value("input_tokens", 0L);
+                            tally->outputTokens += step.value("output_tokens", 0L);
+                        } else if (kind == "tool") {
+                            ++tally->toolCalls;
+                            if (!step.value("ok", true)) ++tally->toolFailures;
+                        }
+                    }
+                    logLine("step " + runId + " " + step.dump(-1, ' ', false, json::error_handler_t::replace));
+                });
                 struct ClearFollowupHook {
                     Run& r;
                     GaiaAgent* agent;
                     ~ClearFollowupHook() {
+                        agent->setStepLogger(nullptr);
                         agent->setFollowupTakenCallback(nullptr);
                         agent->setFollowupReturnedCallback(nullptr);
                         std::vector<std::string> returned;
@@ -1961,6 +1999,34 @@ private:
             }
             if (!run->refusedAction.empty()) terminal = unattendedRefusal(*run);
             if (!withheld.empty() && terminal.value("type", "") == "final") terminal["withheld_tools"] = withheld;
+            {
+                std::string outcome = "answered";
+                std::string why;
+                if (!started) {
+                    outcome = "stopped_before_start";
+                } else if (run->timedOut) {
+                    outcome = "time_limit";
+                } else if (run->cancelled) {
+                    outcome = "cancelled";
+                } else if (!run->refusedAction.empty()) {
+                    outcome = "refused";
+                    why = run->refusedAction;
+                } else if (terminal.value("type", "") == "error") {
+                    outcome = "error";
+                    why = terminal.value("detail", "");
+                } else if (terminal.value("failed", false)) {
+                    outcome = "failed";
+                    why = terminal.value("failure", "");
+                }
+                const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                std::lock_guard<std::mutex> lock(tally->mu);
+                json end = {{"outcome", outcome},          {"seconds", std::round(secs * 10) / 10},
+                            {"model_calls", tally->modelCalls}, {"tool_calls", tally->toolCalls},
+                            {"tool_failures", tally->toolFailures}, {"input_tokens", tally->inputTokens},
+                            {"output_tokens", tally->outputTokens}};
+                if (!why.empty()) end["why"] = why.substr(0, 600);
+                logLine("turn " + run->id + " end " + end.dump(-1, ' ', false, json::error_handler_t::replace));
+            }
             if (s->console) s->console->detach();
             {
                 std::lock_guard<std::mutex> lock(s->currentMu);
