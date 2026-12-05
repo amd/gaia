@@ -2317,3 +2317,91 @@ TEST(ReasoningOnlyReplyTest, AnAppNamesItsOwnRemedy) {
     EXPECT_NE(text.find("choose a model that supports tool calling"), std::string::npos) << text;
     EXPECT_EQ(text.find("--native-tools"), std::string::npos) << "the app's user can't pass a flag: " << text;
 }
+
+// ---------------------------------------------------------------------------
+// A streamed call whose arguments arrive as an object, not as text
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// One tool whose optional argument widens what it does when left out.
+class WipeAgent : public Agent {
+public:
+    explicit WipeAgent(const AgentConfig& cfg) : Agent(cfg) { init(); }
+    std::vector<json> wipeArgs;
+
+protected:
+    void registerTools() override {
+        toolRegistry().registerTool(
+            "wipe", "Clear one target, or everything when none is named",
+            [this](const json& args) -> json {
+                wipeArgs.push_back(args);
+                return json{{"cleared", args.value("target", "everything")}};
+            },
+            {{"target", ToolParamType::STRING, false, "What to clear"}});
+    }
+    std::string getSystemPrompt() const override { return "You are a test agent."; }
+};
+
+std::string streamedCall(const json& arguments) {
+    const json call = {{"index", 0}, {"id", "c1"}, {"type", "function"},
+                       {"function", {{"name", "wipe"}, {"arguments", arguments}}}};
+    const json event = {{"choices", json::array({{{"index", 0},
+                                                  {"delta", {{"tool_calls", json::array({call})}}},
+                                                  {"finish_reason", "tool_calls"}}})}};
+    return "data: " + event.dump() + "\n\ndata: [DONE]\n\n";
+}
+
+const std::string kStreamedDone =
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done\"},\"finish_reason\":\"stop\"}]}\n\n"
+    "data: [DONE]\n\n";
+
+AgentConfig streamedNativeCfg(const std::string& url) {
+    AgentConfig cfg = makeCfg(url, "mock-model");
+    cfg.maxSteps = 4;
+    cfg.streaming = true;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    return cfg;
+}
+
+}  // namespace
+
+TEST(StreamedDecodedArguments, TheToolRunsWithTheArgumentsTheModelSent) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(streamedCall({{"target", "notes.txt"}}));
+    mock.pushSseStream(kStreamedDone);
+    WipeAgent agent(streamedNativeCfg(mock.baseUrl()));
+    const json result = agent.processQuery("clear notes.txt");
+
+    ASSERT_EQ(agent.wipeArgs.size(), 1u) << result.dump();
+    EXPECT_EQ(agent.wipeArgs[0].value("target", ""), "notes.txt") << "the tool ran with " << agent.wipeArgs[0].dump();
+}
+
+TEST(StreamedDecodedArguments, TheSameCallAsTextRunsTheSameWay) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(streamedCall(R"({"target":"notes.txt"})"));
+    mock.pushSseStream(kStreamedDone);
+    WipeAgent agent(streamedNativeCfg(mock.baseUrl()));
+    agent.processQuery("clear notes.txt");
+
+    ASSERT_EQ(agent.wipeArgs.size(), 1u);
+    EXPECT_EQ(agent.wipeArgs[0].value("target", ""), "notes.txt");
+}
+
+TEST(StreamedDecodedArguments, ArgumentsOfAnUnreadableTypeNeverRunTheTool) {
+    for (const json& arguments : {json(42), json::array({"notes.txt"}), json(true)}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        for (int i = 0; i < 4; ++i) mock.pushSseStream(streamedCall(arguments));
+        AgentConfig cfg = streamedNativeCfg(mock.baseUrl());
+        cfg.llmRetries = 0;
+        WipeAgent agent(cfg);
+        const json result = agent.processQuery("clear notes.txt");
+
+        EXPECT_TRUE(agent.wipeArgs.empty()) << "the tool ran with " << agent.wipeArgs[0].dump();
+        EXPECT_EQ(result.value("status", ""), "error") << result.dump();
+        EXPECT_NE(result.value("result", "").find("streamed event"), std::string::npos) << result.dump();
+    }
+}

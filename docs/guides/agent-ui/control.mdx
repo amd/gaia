@@ -130,10 +130,11 @@ this PC, and make no claim when it can't tell. Hover either for what is sent: th
 including anything read out of files, documents or memory, which themselves stay
 stored on your machine.
 
-For Fireworks, AMD gateway, and catalog-discovered cloud models, history admission uses a conservative 64K
-input budget, independent of local device settings and `GAIA_CTX_SIZE`; this is not
-a claim about the remote model’s actual context capacity. The answer is written into
-the provider's own window, so it takes nothing from those 64K. Claude uses its provider
+For Fireworks, AMD gateway, and other cloud models, earlier turns are kept up to half of the
+model's own context window as Lemonade's catalog lists it, capped at 256K tokens so each
+message doesn't grow too costly to resend. When the catalog lists no window for the model, GAIA
+uses 128K. Local device settings and `GAIA_CTX_SIZE` don't change this. The answer is written
+into the provider's own window, so it takes nothing from that history. Claude uses its provider
 budget.
 
 ## Cloud cost and limits

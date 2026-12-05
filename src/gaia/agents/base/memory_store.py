@@ -5319,6 +5319,8 @@ class MemoryStore:
                     self._conn.execute(f"INSERT INTO {fts}({fts}) VALUES('optimize')")
                 # No conversation is left to relearn from.
                 self._conn.execute("DELETE FROM forgotten")
+                # A suggestion nobody approved is still the user's own words.
+                self._conn.execute("DELETE FROM skill_deltas WHERE status = 'staged'")
                 # Session goals are the user's own first message; the marks
                 # stay so learned procedures are not distilled again.
                 self._conn.execute(
@@ -5404,6 +5406,13 @@ class MemoryStore:
                 tool_deleted = self._conn.execute(
                     "DELETE FROM tool_history WHERE session_id = ?", (session_id,)
                 ).rowcount
+                # A suggestion from this chat that nobody approved quotes it.
+                self._conn.execute(
+                    "DELETE FROM skill_deltas WHERE status = 'staged' AND "
+                    "CASE WHEN json_valid(provenance) "
+                    "THEN json_extract(provenance, '$.session') END = ?",
+                    (session_id,),
+                )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()

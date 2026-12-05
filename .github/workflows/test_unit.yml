@@ -50,6 +50,7 @@ on:
       - 'cpp/agents/gaiacpp/gaia_setup.h'
       - 'cpp/agents/gaiacpp/gaia_agent.cpp'
       - 'cpp/src/model_registry.cpp'
+      - 'cpp/src/visible_text.cpp'
       - 'cpp/src/memory_store.cpp'
       - 'cpp/include/gaia/automation_store.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
@@ -141,6 +142,7 @@ on:
       - 'cpp/agents/gaiacpp/gaia_setup.h'
       - 'cpp/agents/gaiacpp/gaia_agent.cpp'
       - 'cpp/src/model_registry.cpp'
+      - 'cpp/src/visible_text.cpp'
       - 'cpp/src/memory_store.cpp'
       - 'cpp/include/gaia/automation_store.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
@@ -888,13 +890,17 @@ jobs:
   # The check to require. A skipped job reads as passing to a required check,
   # so requiring the lanes themselves would let a failed selection through as
   # skipped lanes; this job runs whatever happened and judges each lane.
+  # Except a cancelled pull_request run: the run that replaced it reports, and
+  # judging its cancelled lanes posted a stale red result beside the real one.
+  # A lane that times out still fails here, because only the RUN is checked.
   unit-tests-result:
     name: Unit Tests Result
     needs: [select, unit-tests, import-floor-py310, offline-integration, unit-tests-macos, unit-tests-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: >-
-      always() &&
+      (github.event_name == 'pull_request' && !cancelled() ||
+       github.event_name != 'pull_request' && always()) &&
       (github.event_name != 'schedule' || github.repository == 'amd/gaia') &&
       (github.event_name != 'pull_request' || github.event.pull_request.draft == false ||
        contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))

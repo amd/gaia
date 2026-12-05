@@ -723,6 +723,55 @@ def downloaded_vision_model(
     return candidates[0]
 
 
+def vision_reader(
+    chat_model: Optional[str], client: "LemonadeClient"
+) -> Tuple[Optional[str], Optional[str]]:
+    """The model to read images with while *chat_model* chats, for a harness
+    that can't pick one itself (gaiacpp behind the Agent UI).
+
+    Returns ``(model, None)``, or ``(None, why)`` when no model can read them.
+    Same rule as the image tools: :func:`resolve_default_vision_model`, a loaded
+    tested model first (:func:`resident_vision_model`), and a downloaded one
+    when the pick isn't (:func:`downloaded_vision_model`). Only a catalog entry
+    that says ``downloaded: false`` refuses, as in the VLM client; a catalog
+    that can't be read leaves the request to report what fails.
+    """
+    from gaia.llm.surface_hints import AGENT_UI_VISION_DOWNLOAD_STEP
+
+    picked = resolve_default_vision_model(chat_model)
+    if picked is None:
+        return None, vision_off_reason(client.base_url)
+    picked = resident_vision_model(picked, client=client)
+    try:
+        catalog = client.list_models(show_all=True)
+    except LemonadeClientError as e:
+        log.warning("Could not check that %s is downloaded: %s", picked, e)
+        return picked, None
+    entries = catalog.get("data", []) if isinstance(catalog, dict) else []
+    entry = next(
+        (
+            m
+            for m in entries
+            if isinstance(m, dict) and _model_ids_match(m.get("id"), picked)
+        ),
+        None,
+    )
+    if (
+        entry is None
+        or entry.get("downloaded") is not False
+        or cloud_model_provider(picked, entry)
+    ):
+        return picked, None
+    substitute = downloaded_vision_model(picked, entries, client)
+    if substitute:
+        return substitute, None
+    return None, (
+        f"GAIA can't read this image yet: it reads images with {picked}, which "
+        f"isn't downloaded, and it won't send them to this chat model. "
+        f"{AGENT_UI_VISION_DOWNLOAD_STEP}"
+    )
+
+
 # Default embedding model: EmbeddingGemma 300M (768-dim). Not a Lemonade
 # built-in — registered as a ``user.`` custom model on first pull via
 # checkpoint + recipe + the ``embedding`` label (see MODELS entry).
@@ -4237,7 +4286,8 @@ ToolCallingProbeStopped = CloudProbeStopped
 
 
 class LemonadeAuthError(LemonadeClientError):
-    """Raised when Lemonade returns 401 Unauthorized (wrong or missing API key)."""
+    """Lemonade refused GAIA's API key: 401 (wrong or missing), or a 403
+    ``admin_required`` (the request needs the server's admin key)."""
 
 
 class ModelListShapeError(LemonadeClientError):
@@ -4620,6 +4670,25 @@ OWN_KEY_REFUSED = (
     "with a new key: restart GAIA so it picks the new one up. If you set "
     "LEMONADE_API_KEY yourself, update it to the server's current key."
 )
+
+
+#: Said when a server with its own admin key refuses GAIA's llama.cpp flags.
+ADMIN_KEY_REQUIRED = (
+    "Lemonade Server refused the llama.cpp settings GAIA starts models with "
+    "(HTTP 403, admin_required). The server has a separate admin key "
+    "(LEMONADE_ADMIN_API_KEY), and only that key may set them. Set GAIA's "
+    "LEMONADE_API_KEY to the server's admin key, which also works for every "
+    "other request. See https://lemonade-server.ai/docs/guide/configuration/"
+    "#admin-api-key"
+)
+
+
+def _admin_key_required(status: int, body: str) -> bool:
+    """Lemonade 2026.49+ answers backend args without its admin key this way."""
+    return status == 403 and any(
+        kind == "code" and value == "admin_required"
+        for kind, value in _error_body_fields(body)
+    )
 
 
 def _own_key_refused(body: Any) -> bool:
@@ -5255,6 +5324,10 @@ class LemonadeClient:
     #: retried only on a transient failure; see :mod:`gaia.llm.retry`.
     last_request_retries: int = 0
     total_request_retries: int = 0
+
+    #: Retry budget for this client's completions; ``None`` reads
+    #: ``GAIA_LLM_RETRY_*`` per request (:meth:`RetryPolicy.from_env`).
+    retry_policy: Optional[RetryPolicy] = None
 
     #: Injection points for tests; ``None`` means the real clock and sleep.
     _retry_sleep: Optional[Callable[[float], None]] = None
@@ -6624,7 +6697,7 @@ class LemonadeClient:
             return True
 
         return ModelCallRetrier(
-            RetryPolicy.from_env(),
+            self.retry_policy or RetryPolicy.from_env(),
             sleep=self._retry_sleep or time.sleep,
             # A request the PC slept through still has its retry budget.
             clock=self._retry_clock or awake_clock.monotonic,
@@ -11761,9 +11834,11 @@ class LemonadeClient:
                 )
 
             if response.status_code >= 400:
+                body = http_body_text(response)
+                if _admin_key_required(response.status_code, body):
+                    raise LemonadeAuthError(ADMIN_KEY_REQUIRED)
                 raise LemonadeClientError(
-                    f"Request failed with status {response.status_code}: "
-                    f"{http_body_text(response)}"
+                    f"Request failed with status {response.status_code}: {body}"
                 )
 
             return response.json()

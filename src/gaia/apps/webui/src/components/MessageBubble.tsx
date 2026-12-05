@@ -701,6 +701,13 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         && turnEnding(message.content, stopState, isError || Boolean(endedBy)) !== undefined;
     const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent, endedShort), [echo.steps, cleanedContent, endedShort]);
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
+    // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
+    const stoppedNotes = useMemo(
+        () => (stopState && !hasAnswerText && !isStreaming
+            ? (echo.steps ?? []).filter((s) => s.type === 'commentary').map((s) => s.detail?.trim() ?? '').filter(Boolean).join('\n\n')
+            : ''),
+        [stopState, hasAnswerText, isStreaming, echo.steps],
+    );
     const summaryFiles = message.turnSummary?.files;
     const writtenFiles = useMemo(() => summaryFiles?.map((f) => f.path) ?? [], [summaryFiles]);
     const readAloudId = `${message.session_id}:${message.id}`;
@@ -732,8 +739,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     }, []);
 
     const handleCopy = useCallback(() => {
-        copy(message.role === 'assistant' ? plainAnswerText(cleanedContent) : message.content);
-    }, [copy, cleanedContent, message.content, message.role]);
+        copy(message.role === 'assistant' ? plainAnswerText(hasAnswerText ? cleanedContent : stoppedNotes) : message.content);
+    }, [copy, cleanedContent, hasAnswerText, stoppedNotes, message.content, message.role]);
 
     const handleDelete = useCallback(() => {
         if (!confirmDelete) {
@@ -818,7 +825,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {message.role === 'assistant' && !isError && hasAnswerText && (
                                 <ReadAloudButton messageId={readAloudId} content={cleanedContent} />
                             )}
-                            {hasAnswerText && (
+                            {(hasAnswerText || stoppedNotes) && (
                                 <button
                                     className={`msg-copy ${copyState === 'idle' ? '' : copyState}`}
                                     onClick={handleCopy}

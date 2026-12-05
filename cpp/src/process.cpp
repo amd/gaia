@@ -43,6 +43,11 @@
 #   include <sys/types.h>
 #   include <sys/wait.h>
 #   include <unistd.h>
+#   include <dirent.h>
+#   include <sys/resource.h>
+#   ifdef __linux__
+#       include <sys/prctl.h>
+#   endif
 #   ifdef __APPLE__
 #       include <crt_externs.h>
 #   else
@@ -50,6 +55,7 @@ extern char** environ;
 #   endif
 #endif
 
+#include "process_tree.h"
 #include "win_utf8.h"
 
 namespace gaia {
@@ -622,8 +628,34 @@ ProcessResult runWithTimeout(const std::string& command,
         // The command gets stdin, stdout and stderr and nothing else this process has open.
         for (int fd = 3; fd < maxFd; ++fd) close(fd);
 
+#ifdef __linux__
+        // Stay as the shell's parent and adopt whatever it orphans, so a timeout can still find a
+        // program the command moved into a session or group of its own.
+        if (prctl(PR_SET_CHILD_SUBREAPER, 1) != 0) _exit(126);
+        const pid_t shell = fork();
+        if (shell < 0) _exit(126);
+        if (shell == 0) {
+            execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        for (;;) {
+            int status = 0;
+            const pid_t w = waitpid(-1, &status, 0);
+            if (w < 0 && errno == EINTR) continue;
+            if (w < 0) _exit(126);
+            if (w != shell) continue;
+            if (WIFEXITED(status)) _exit(WEXITSTATUS(status));
+            const int sig = WTERMSIG(status);
+            const struct rlimit noCore = {0, 0};
+            setrlimit(RLIMIT_CORE, &noCore);
+            signal(sig, SIG_DFL);
+            kill(getpid(), sig);
+            _exit(128 + sig);
+        }
+#else
         execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
         _exit(127);  // exec failed
+#endif
     }
 
     // Parent process
@@ -655,8 +687,7 @@ ProcessResult runWithTimeout(const std::string& command,
             result.cancelled = cancelled;
             result.timedOut = !cancelled;
             result.exitCode = -1;
-            kill(-pid, SIGKILL);  // the whole group, not just the shell
-            kill(pid, SIGKILL);   // backstop if setpgid did not take
+            killProcessTree(pid);
             waitpid(pid, nullptr, 0);
             break;
         }
@@ -790,6 +821,8 @@ std::vector<std::string> lastOutputLines(const std::string& text, size_t maxLine
     if (lines.size() > maxLines) lines.erase(lines.begin(), lines.end() - static_cast<std::ptrdiff_t>(maxLines));
     return lines;
 }
+
+bool CommandCancelScope::requested() { return cancelRequestedHere(); }
 
 // ---------------------------------------------------------------------------
 // ProcessRunner public API
@@ -1622,13 +1655,43 @@ MachineLock::MachineLock(const std::string& name) {
     }
     handle_ = h;
 #else
+    // Shared temp, not a per-user folder: another user's agent must wait on the same NPU.
     const std::string path = (std::filesystem::temp_directory_path() / ("gaia-" + name + ".lock")).string();
-    const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
-    if (fd < 0) {
-        throw std::runtime_error("Could not open the machine lock file " + path + ": " + std::strerror(errno));
+    const std::string fix = " Remove " + path + " (it holds no data) and try again.";
+    int fd = -1;
+    for (int attempt = 0; fd < 0 && attempt < 5; ++attempt) {
+        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+        if (fd >= 0) {
+            // Ours: open it to every user, or a second user's agent could not lock it.
+            if (::fchmod(fd, 0666) != 0) {
+                const std::string why = std::strerror(errno);
+                ::close(fd);
+                throw std::runtime_error("Could not share the machine lock file " + path + ": " + why);
+            }
+            break;
+        }
+        if (errno != EEXIST) {
+            throw std::runtime_error("Could not create the machine lock file " + path + ": " +
+                                     std::strerror(errno));
+        }
+        fd = ::open(path.c_str(), O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0 && errno == ENOENT) continue;  // removed between the two opens
+        if (fd < 0) {
+            const bool link = errno == ELOOP || errno == EMLINK;
+            throw std::runtime_error(std::string("Could not open the machine lock file ") + path + ": " +
+                                     (link ? "it is a link, and a lock is never opened through one."
+                                           : std::strerror(errno)) + fix);
+        }
+        struct stat st {};
+        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
+            ::close(fd);
+            throw std::runtime_error("The machine lock file " + path +
+                                     " is not a plain file with a single name, so it was not used." + fix);
+        }
     }
-    // Whoever creates it opens it to every user, or a second user's agent could not lock it.
-    ::fchmod(fd, 0666);
+    if (fd < 0) {
+        throw std::runtime_error("The machine lock file " + path + " kept disappearing while it was opened." + fix);
+    }
     handle_ = reinterpret_cast<void*>(static_cast<intptr_t>(fd) + 1);
 #endif
 }
@@ -1665,3 +1728,87 @@ MachineLock::~MachineLock() {
 }
 
 } // namespace gaia
+
+#ifndef _WIN32
+namespace gaia {
+
+namespace {
+
+struct ProcStat {
+    pid_t pid = 0;
+    pid_t ppid = 0;
+    unsigned long long startTime = 0;
+};
+
+bool readProcStat(pid_t pid, ProcStat& out) {
+    std::ifstream in("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (!std::getline(in, line)) return false;
+    const size_t close = line.rfind(')');
+    if (close == std::string::npos) return false;
+    std::istringstream rest(line.substr(close + 1));
+    std::string field;
+    long ppid = 0;
+    rest >> field >> ppid;  // state, ppid
+    for (int i = 0; i < 17 && (rest >> field); ++i) {}
+    unsigned long long start = 0;
+    if (!(rest >> start)) return false;
+    out = {pid, static_cast<pid_t>(ppid), start};
+    return true;
+}
+
+}  // namespace
+
+std::vector<ProcessId> processDescendants(pid_t root) {
+    std::vector<ProcStat> all;
+    if (DIR* dir = ::opendir("/proc")) {
+        while (const dirent* entry = ::readdir(dir)) {
+            char* end = nullptr;
+            const long pid = std::strtol(entry->d_name, &end, 10);
+            ProcStat ps;
+            if (pid > 0 && end && *end == '\0' && readProcStat(static_cast<pid_t>(pid), ps)) all.push_back(ps);
+        }
+        ::closedir(dir);
+    }
+    std::vector<ProcessId> found;
+    std::vector<pid_t> frontier{root};
+    while (!frontier.empty()) {
+        const pid_t parent = frontier.back();
+        frontier.pop_back();
+        for (const auto& ps : all) {
+            if (ps.ppid != parent || ps.pid == root) continue;
+            if (std::any_of(found.begin(), found.end(), [&](const ProcessId& p) { return p.pid == ps.pid; })) continue;
+            found.push_back({ps.pid, ps.startTime});
+            frontier.push_back(ps.pid);
+        }
+    }
+    return found;
+}
+
+void killProcesses(const std::vector<ProcessId>& processes) {
+    for (const auto& p : processes) {
+        ProcStat now;
+        if (readProcStat(p.pid, now) && now.startTime == p.startTime) ::kill(p.pid, SIGKILL);
+    }
+}
+
+void killProcessTree(pid_t root) {
+    // Stopped processes cannot fork, so repeat until a pass finds nothing new.
+    std::vector<ProcessId> seen;
+    for (int pass = 0; pass < 100; ++pass) {
+        bool grew = false;
+        for (const auto& p : processDescendants(root)) {
+            if (std::any_of(seen.begin(), seen.end(), [&](const ProcessId& s) { return s.pid == p.pid; })) continue;
+            ::kill(p.pid, SIGSTOP);
+            seen.push_back(p);
+            grew = true;
+        }
+        if (!grew) break;
+    }
+    killProcesses(seen);
+    ::kill(-root, SIGKILL);  // the whole group; all there is where /proc is missing
+    ::kill(root, SIGKILL);
+}
+
+}  // namespace gaia
+#endif

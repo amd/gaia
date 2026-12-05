@@ -31,6 +31,7 @@
 #include "cli_setup.h"
 #include "delegation.h"
 #include "plan_tool.h"
+#include "learning.h"
 #include "tool_search.h"
 #include "wait_condition.h"
 
@@ -133,6 +134,146 @@ ResolvedSkill GaiaAgent::learnedSkillBody(const Skill& authored) const {
         }
         return plain;
     }
+}
+
+bool GaiaAgent::learningAllowed() const {
+    return options_.learning && skills_ && learnedSkillsApply() && !config().compactFeatures();
+}
+
+std::vector<std::string> GaiaAgent::skillsInPlay() const {
+    std::set<std::string> names;
+    for (const auto& call : turnToolCalls()) {
+        if (call.name == "load_skill" && call.args.is_object() && call.args.contains("name") &&
+            call.args["name"].is_string()) {
+            names.insert(call.args["name"].get<std::string>());
+        }
+    }
+    std::vector<std::string> out;
+    if (!skills_) return out;
+    for (const auto& [name, skill] : skills_->skills()) {
+        // A project's own skills are not learned on: their text is whatever the open folder holds.
+        if (!SkillLearner::learnable(skill.root)) continue;
+        if (names.count(name) || skills_->isLoaded(name)) out.push_back(name);
+    }
+    return out;
+}
+
+std::string GaiaAgent::learningConfirmSummary(const std::string& tool, const json& args) const {
+    if (!memory_ || !changesLearnedSkills(tool) || !args.is_object()) return "";
+    const auto text = [&](const char* key) {
+        return args.contains(key) && args[key].is_string() ? args[key].get<std::string>() : std::string();
+    };
+    if (tool == "review_skill_suggestion") {
+        const std::string card = SkillLearner::describe(*memory_, SkillLearner::library(), text("id"));
+        // Kept so that approving applies this card and no other.
+        std::lock_guard<std::mutex> lock(shownCardsMu_);
+        shownCards_[text("id")] = card;
+        return card.empty() ? "No skill suggestion is waiting under that id. Allowing it changes nothing." : card;
+    }
+    if (tool == "dismiss_skill_suggestion") {
+        for (const SkillDelta& d : SkillLearner::pending(*memory_)) {
+            if (d.id != text("id")) continue;
+            return "Throw away the suggested change to the '" + SkillLearner::onCard(d.baseName) +
+                   "' skill, section '" + SkillLearner::onCard(d.anchorSection) + "'? It is deleted.";
+        }
+        return "No skill suggestion is waiting under that id. Allowing it changes nothing.";
+    }
+    const std::string skill = text("skill");
+    if (skill.find_first_not_of(" \t\r\n") == std::string::npos) {
+        return "No skill was named, so no learned change is undone. Allowing it changes nothing.";
+    }
+    const size_t n = memory_->searchDeltas(skill, learnedSkillScopes(), SkillDelta::kActive).size();
+    return "Return the '" + SkillLearner::onCard(skill) + "' skill to its instructions as written? " +
+           std::to_string(n) + (n == 1 ? " learned change stops" : " learned changes stop") +
+           " applying. They are kept, not deleted.";
+}
+
+void GaiaAgent::registerLearningTools() {
+    ToolInfo list;
+    list.name = "list_skill_suggestions";
+    list.description =
+        "List the skill corrections GAIA has suggested and the user has not yet decided on. Use it when the user "
+        "asks what GAIA learned or wants to review suggestions. It returns ids, not the suggested text: "
+        "review_skill_suggestion shows each one to the user.";
+    list.policy = ToolPolicy::ALLOW;
+    list.callback = [this](const json&) -> json {
+        json items = json::array();
+        for (const SkillDelta& d : SkillLearner::pending(*memory_)) {
+            items.push_back({{"id", d.id}, {"skill", d.baseName}, {"section", d.anchorSection},
+                             {"suggested_at", d.createdAt}});
+        }
+        return {{"status", "success"}, {"suggestions", items}, {"count", items.size()}};
+    };
+    toolRegistry().registerTool(std::move(list));
+
+    ToolInfo review;
+    review.name = "review_skill_suggestion";
+    review.description =
+        "Show the user one suggested skill correction (by id from list_skill_suggestions) and apply it if they "
+        "approve. The user sees the exact change and decides; you cannot approve for them.";
+    review.parameters = {{"id", ToolParamType::STRING, true, "Suggestion id, as listed."}};
+    review.atomic = true;
+    review.policy = ToolPolicy::CONFIRM;
+    review.allowAlways = false;
+    review.callback = [this](const json& args) -> json {
+        const std::string id = args.value("id", "");
+        const std::optional<SkillDelta> before = memory_->findDelta(id);
+        std::string card;
+        {
+            std::lock_guard<std::mutex> lock(shownCardsMu_);
+            auto shown = shownCards_.find(id);
+            if (shown != shownCards_.end()) {
+                card = shown->second;
+                shownCards_.erase(shown);
+            }
+        }
+        const std::string why = SkillLearner::approve(*memory_, SkillLearner::library(), id, card);
+        if (!why.empty()) return {{"status", "error"}, {"error", why}};
+        return {{"status", "success"},
+                {"applied", true},
+                {"skill", before ? before->baseName : ""},
+                {"section", before ? before->anchorSection : ""},
+                {"message", "The user approved it. It applies the next time the skill loads."}};
+    };
+    toolRegistry().registerTool(std::move(review));
+
+    ToolInfo dismiss;
+    dismiss.name = "dismiss_skill_suggestion";
+    dismiss.description =
+        "Throw away one suggested skill correction (by id) when the user says they do not want it. The user "
+        "confirms.";
+    dismiss.parameters = {{"id", ToolParamType::STRING, true, "Suggestion id, as listed."}};
+    dismiss.atomic = true;
+    dismiss.policy = ToolPolicy::CONFIRM;
+    dismiss.allowAlways = false;
+    dismiss.callback = [this](const json& args) -> json {
+        const std::string id = args.value("id", "");
+        if (!SkillLearner::dismiss(*memory_, id)) {
+            return {{"status", "error"}, {"error", "No skill suggestion with id '" + id + "' is waiting."}};
+        }
+        return {{"status", "success"}, {"dismissed", true}};
+    };
+    toolRegistry().registerTool(std::move(dismiss));
+
+    ToolInfo undo;
+    undo.name = "undo_skill_changes";
+    undo.description =
+        "Return a skill to its instructions as written, when the user asks to undo what GAIA learned about it. "
+        "The user confirms; the learned changes are kept on file, not deleted.";
+    undo.parameters = {{"skill", ToolParamType::STRING, true, "Skill name."}};
+    undo.atomic = true;
+    undo.policy = ToolPolicy::CONFIRM;
+    undo.allowAlways = false;
+    undo.callback = [this](const json& args) -> json {
+        const std::string skill = args.value("skill", "");
+        if (skill.find_first_not_of(" \t\r\n") == std::string::npos) {
+            return {{"status", "error"}, {"error", "Name the skill whose learned changes to undo."}};
+        }
+        const size_t n = SkillLearner::undoAll(*memory_, skill);
+        if (n == 0) return {{"status", "error"}, {"error", "The '" + skill + "' skill has no learned changes."}};
+        return {{"status", "success"}, {"skill", skill}, {"undone", n}};
+    };
+    toolRegistry().registerTool(std::move(undo));
 }
 
 const char* GaiaAgent::documentsOffNotice() {
@@ -251,6 +392,7 @@ void GaiaAgent::registerTools() {
         skillToolsRegistered_ = true;
     }
     if (memory_) memory_->registerTools(toolRegistry());
+    if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(checkCliSetupTool());
     {
         CliSetupHost host = realCliSetupHost();
@@ -304,8 +446,22 @@ void GaiaAgent::registerTools() {
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder](const ToolInfo& tool,
                                                                          const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
+            args["id"].is_string()) {
+            // A card from an earlier ask is not this ask's card.
+            std::lock_guard<std::mutex> lock(shownCardsMu_);
+            shownCards_.erase(args["id"].get<std::string>());
+        }
+        if (options_.unattended && changesLearnedSkills(tool.name)) {
+            return json{{"status", "error"},
+                        {"error", "Not run: changing what GAIA learned about a skill needs a person's approval, and "
+                                  "nobody can be asked in this run."},
+                        {"has_errors", true},
+                        {"executed", false},
+                        {"hint", "Tell the user to ask for it in a chat, where they can approve it."}};
+        }
         // Installing software is a person's call: a switch that answers every prompt does not stand in for one.
-        if (options_.unattended && needsPersonToApprove(tool.name)) {
+        if (options_.unattended && tool.name == "install_cli") {
             const std::string binary = args.value("binary", "");
             const std::string command = cliInstallCommand(binary, realCliSetupHost().platform);
             return json{{"status", "error"},
@@ -1121,6 +1277,14 @@ void GaiaAgent::onTurnStart() {
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) toolRegistry().setEnabled(name, on);
     }
+    // Learning follows the chat's memory switch and the model's tier, both of which can change between turns.
+    const bool learn = learningAllowed();
+    for (const char* name : {"list_skill_suggestions", "review_skill_suggestion", "dismiss_skill_suggestion",
+                             "undo_skill_changes"}) {
+        if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != learn) {
+            toolRegistry().setEnabled(name, learn);
+        }
+    }
     // A compact model gets helpers only when asked for by number: its evals have not earned them.
     if (toolRegistry().hasTool("delegate_task")) {
         const bool offer = !compact || options_.maxHelpers > 0;
@@ -1418,8 +1582,15 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
         }
+        if (!turnVisionUnavailable_.empty()) {
+            return {{"status", "error"},
+                    {"error", turnVisionUnavailable_ + " Tell the user this. Don't try to read the image another "
+                              "way: no shell commands, OCR tools or guesses."}};
+        }
         const AgentConfig c = this->config();
-        const std::string model = options_.visionModel.empty() ? c.modelId : options_.visionModel;
+        const std::string model = !turnVisionModel_.empty()      ? turnVisionModel_
+                                  : !options_.visionModel.empty() ? options_.visionModel
+                                                                  : c.modelId;
         {
             std::lock_guard<std::mutex> lock(visionOffMu_);
             if (visionStateModel_ != model) {
