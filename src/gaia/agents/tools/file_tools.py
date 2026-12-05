@@ -836,8 +836,10 @@ class FileSearchToolsMixin:
                     searched_locations.append(str(location))
                     walked.add(location)
                     logger.debug(f"Searching {location}...")
+                    location_candidates = 0
 
                     def search_recursive(current_path: Path, depth: int):
+                        nonlocal location_candidates
                         if depth > max_depth or len(matching_files) >= 20:
                             return
 
@@ -886,8 +888,9 @@ class FileSearchToolsMixin:
                                     if matches_pattern_and_type(item):
                                         matching_files.append(str(item.resolve()))
                                         logger.debug(f"Found: {item.name}")
-                                    elif not deep_search and len(candidate_files) < 500:
+                                    elif not deep_search and location_candidates < 200:
                                         candidate_files.append(item)
+                                        location_candidates += 1
                                 elif (
                                     item.is_dir()
                                     and depth < max_depth
