@@ -1334,7 +1334,7 @@ private:
                 {"context_error", kNoContextMeasure}};
     }
 
-    static json capabilities() { return {{"one_shot_fields", kOneShotFields}}; }
+    static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -1545,6 +1545,19 @@ private:
         if (undoRequested && sid.empty()) throw BadRequest(422, "changes_turn_id needs a session_id");
         const bool reasoning = body.value("reasoning", false);
         const std::string model = body.value("model", "");
+        // How analyze_image reads pictures this turn; both "" = as launched.
+        const auto textField = [&](const char* key, const char* what) -> std::string {
+            if (!body.contains(key) || body[key].is_null()) return "";
+            if (!body[key].is_string() || body[key].get<std::string>().empty()) {
+                throw BadRequest(422, std::string(key) + " must be " + what);
+            }
+            return body[key].get<std::string>();
+        };
+        const std::string visionModel = textField("vision_model", "a model id");
+        const std::string visionUnavailable = textField("vision_unavailable", "a reason for the user");
+        if (!visionModel.empty() && !visionUnavailable.empty()) {
+            throw BadRequest(422, "send vision_model or vision_unavailable, not both");
+        }
         int maxSteps = 0;
         if (body.contains("max_steps") && !body["max_steps"].is_null()) {
             const json& m = body["max_steps"];
@@ -1703,8 +1716,8 @@ private:
         try {
         std::vector<std::string> attachedFiles = documents;
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
-        std::thread([this, s, run, history = std::move(history), text, model, maxSteps, documents, hasDocuments,
-                     attachedFiles,
+        std::thread([this, s, run, history = std::move(history), text, model, visionModel, visionUnavailable, maxSteps,
+                     documents, hasDocuments, attachedFiles,
                      reasoning, undoRequested, hasTurns, workdir]() mutable {
             // One chat works at a time: the working folder is process-wide. A
             // chat waiting on its user lets go of it (see confirm()).
@@ -1804,6 +1817,7 @@ private:
                     if (!under(p, s->folderRoots) && !under(p, s->approved)) gone.insert(p);
                 }
                 s->agent->setRemovedDocuments({gone.begin(), gone.end()});
+                s->agent->setVisionReader(visionModel, visionUnavailable);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 if (DocumentIndex* docs = s->agent->documents()) dropRemovedPassages(history, docs->files());
                 dropDetachedReads(history, gone);
