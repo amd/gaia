@@ -2200,7 +2200,9 @@ for (const [locale, reading] of [['ar', 'جارٍ قراءة طلبك'], ['en', 
         await expect(seconds).toHaveText(/^\d+s$/);
         expect(await seconds.evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
         // GAIA's eyes lead the line: a drawn 16px square on the side the text starts from.
-        const eyes = line.locator('.gaia-eyes');
+        // They are the turn's line's own, so they stay put once the first step starts.
+        const row = page.locator('.flow-live-row').last();
+        const eyes = row.locator('.gaia-eyes');
         await expect(eyes).toHaveAttribute('data-eyes', 'read');
         const eyesBox = (await eyes.boundingBox())!;
         const textBox = (await line.locator('.thinking-indicator-text').boundingBox())!;
@@ -2212,7 +2214,7 @@ for (const [locale, reading] of [['ar', 'جارٍ قراءة طلبك'], ['en', 
         expect(await eyes.evaluate((el) => getComputedStyle(el).scale))
             .toBe(locale === 'ar' ? '-1 1' : 'none');
         // They sit in a fixed slot, the same as a step's icon, so the text beside them never moves.
-        const slot = (await line.locator('.step-glyph').boundingBox())!;
+        const slot = (await row.locator('.step-glyph').boundingBox())!;
         expect([slot.width, slot.height]).toEqual([16, 16]);
         await shot(page, `live-status-${locale}`);
         expect(await audit(page)).toEqual([]);

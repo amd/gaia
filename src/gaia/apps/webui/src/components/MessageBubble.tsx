@@ -23,7 +23,7 @@ import { namesASkill } from '../utils/skillCommand';
 import { SkillMention } from './SkillMention';
 import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
-import { AgentActivity, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
+import { AgentActivity, InLiveRow, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
@@ -122,6 +122,8 @@ function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain
     const waitingOnModel = active && !awaitingUser && isModelWaitLabel(label);
     const modelWaitElapsed = useElapsedSeconds(waitingOnModel);
     const place = useInferencePlace();
+    // On a run's live line, that line's eyes and clock already show.
+    const inRow = useContext(InLiveRow);
 
     // Her mood often arrives with the answer's first words: the eyes stay to play it, then fold away.
     if (!active) return <MoodEyes glyph={glyph} />;
@@ -130,10 +132,10 @@ function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain
 
     return (
         <span className={`thinking-indicator${!awaitingUser ? ' is-live' : ''}`}>
-            <span className="step-glyph is-live" aria-hidden="true"><LiveEyes phase={eyesPhase(label, awaitingUser)} /></span>
+            {!inRow && <span className="step-glyph is-live" aria-hidden="true"><LiveEyes phase={eyesPhase(label, awaitingUser)} /></span>}
             <span>
                 <span className="thinking-indicator-text">{text}</span>
-                {!awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
+                {!inRow?.clock && !awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
                     <span className="thinking-indicator-elapsed"> · <bdi dir="ltr">{elapsed}s</bdi></span>
                 )}
             </span>
@@ -856,6 +858,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                 <ThinkingIndicator active={!!agentStepsActive || !cleanedContent} label={liveStatus} awaitingUser={awaitingUser} glyph={final} />
                             )}
                             modelWorking={!!isStreaming && (!!agentStepsActive || !cleanedContent)}
+                            livePhase={eyesPhase(liveStatus, !!awaitingUser)}
                             // Only once the live line is gone: while it shows, it has the eyes.
                             moodHost={finalOnTimeline && (isStreaming ? !agentStepsActive && !!cleanedContent : latest)}
                             finalGlyph={final}

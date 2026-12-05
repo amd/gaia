@@ -873,6 +873,7 @@ const messages: Messages = {
     'activity.madePlan': 'وضع خطة',
     'activity.thoughtThrough': 'فكّر في الأمر',
     'activity.summarySep': '، ',
+    'activity.checkedGit': 'فحص مستودع git',
     'activity.summaryMore': '{list} و{n} أخرى',
     // Counted phrases for the line a finished turn folds to.
     'activity.summary.times.one': '{text}',

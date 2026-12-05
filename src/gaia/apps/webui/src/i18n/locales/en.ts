@@ -874,6 +874,7 @@ export const enMessages = {
     'activity.madePlan': 'Made a plan',
     'activity.thoughtThrough': 'Thought it through',
     'activity.summarySep': ', ',
+    'activity.checkedGit': 'Checked git',
     'activity.summaryMore': '{list} and {n} more',
     // Counted phrases for the line a finished turn folds to.
     'activity.summary.times.one': '{text}',

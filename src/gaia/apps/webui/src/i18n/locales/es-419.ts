@@ -838,6 +838,7 @@ const messages: Messages = {
     'activity.madePlan': 'Hizo un plan',
     'activity.thoughtThrough': 'Lo pensó bien',
     'activity.summarySep': ', ',
+    'activity.checkedGit': 'Revisó git',
     'activity.summaryMore': '{list} y {n} más',
     // Counted phrases for the line a finished turn folds to.
     'activity.summary.times.one': '{text}',

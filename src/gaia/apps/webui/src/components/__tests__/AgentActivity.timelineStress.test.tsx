@@ -58,6 +58,8 @@ describe('streamed text cannot inject markup', () => {
         const { container } = render(
             <AgentActivity steps={[note(1, `Checking ${payload}`), call(2)]} isActive={false} running={false} />,
         );
+        // The note sits behind the turn's folded line; open it.
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
         expect(container.textContent).toContain('Checking');
         expect(container.querySelector('img, script, iframe')).toBeNull();
         expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
@@ -79,6 +81,8 @@ describe('streamed text cannot inject markup', () => {
         const { container } = render(
             <AgentActivity steps={[note(1, '[open](javascript:alert(1))'), call(2)]} isActive={false} running={false} />,
         );
+        // The note sits behind the turn's folded line; open it.
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
         expect(container.querySelector('.flow-note')).toHaveTextContent('open');
         for (const a of container.querySelectorAll('a')) {
             expect(a.getAttribute('href') ?? '').not.toMatch(/^javascript:/i);

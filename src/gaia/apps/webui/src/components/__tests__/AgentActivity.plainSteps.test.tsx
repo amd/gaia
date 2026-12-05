@@ -317,13 +317,36 @@ describe('plain step lines', () => {
     });
 
     it('shows the live line between steps, where the next one will appear', () => {
+        vi.useFakeTimers();
         const { container } = render(
             <AgentActivity steps={[call(1, 'Reading file: notes.txt')]} isActive={false} running modelWorking liveLine={<span>Thinking</span>} />,
         );
 
-        // One live line: the run's own line says what the model is doing.
+        // A blink between two steps changes nothing: the eyes stay on the line, and its words stay put.
+        expect(container.querySelector('.flow-live-row')).toHaveTextContent('Reading file: notes.txt');
+        expect(container.querySelectorAll('.flow-live-row .step-glyph.is-live')).toHaveLength(1);
+        act(() => { vi.advanceTimersByTime(600); });
+        vi.useRealTimers();
+
+        // A pause that lasts: one live line, the run's own, says what the model is doing.
         expect(container.querySelector('.flow-live-row')).toHaveTextContent('Thinking');
         expect(container.querySelector('.flow-live-line')).toBeNull();
+    });
+
+    it('keeps one set of eyes on the line from the turn\'s start through every step, so nothing blinks', () => {
+        const live = (steps: AgentStep[]) => <AgentActivity steps={steps} isActive running modelWorking liveLine={<span>Thinking...</span>} />;
+        const { container, rerender } = render(live([]));
+        const eyes = container.querySelector('.flow-live-row .gaia-eyes');
+        expect(eyes).not.toBeNull();
+
+        const first = call(1, 'Reading file: a.txt', { active: true, success: undefined, result: undefined });
+        rerender(live([first]));
+        expect(container.querySelector('.flow-live-row .gaia-eyes')).toBe(eyes);
+        rerender(live([{ ...first, active: false, success: true, result: 'done' }]));
+        expect(container.querySelector('.flow-live-row .gaia-eyes')).toBe(eyes);
+        rerender(live([{ ...first, active: false, success: true, result: 'done' }, call(2, 'Reading file: b.txt', { active: true, success: undefined, result: undefined })]));
+        expect(container.querySelector('.flow-live-row .gaia-eyes')).toBe(eyes);
+        expect(container.querySelectorAll('.gaia-eyes')).toHaveLength(1);
     });
 
     it('marks a failed call on its row, and gives the reason inside it', () => {
@@ -531,8 +554,14 @@ describe('timeline', () => {
             call(5, 'Reading file: minutes.html'),
         ];
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
-        // The notes read in full between the runs; a run of two folds, a lone step shows as itself.
-        const items = [...container.querySelector('.agent-activity')!.children].map((el) => el.textContent);
+        // Done, the whole turn folds to one line, so a long task stays short.
+        const activity = container.querySelector('.agent-activity')!;
+        expect([...activity.children].map((el) => el.textContent)).toEqual(['Read 1 web page, read 2 files']);
+        expect(screen.queryByText('Checking the forecast first.')).toBeNull();
+
+        // Opened, the notes read in full between the runs; a run of two folds, a lone step shows as itself.
+        fireEvent.click(screen.getByRole('button', { name: /^Read 1 web page, read 2 files$/ }));
+        const items = [...container.querySelector('.flow-earlier')!.children].map((el) => el.textContent);
         expect(items).toEqual([
             'Checking the forecast first.',
             'Read 1 web page, read 1 file',
@@ -544,18 +573,49 @@ describe('timeline', () => {
         expect(opened).toEqual(['Reading web page: nps.gov', 'Reading file: a.txt']);
     });
 
+    it('shows a lone finished step as a quiet line, with no box around it', () => {
+        const steps = [note(1, 'First a look.'), call(2, 'Reading file: a.txt'), note(3, 'Then the rest.'), call(4, 'Reading file: b.txt'), call(5, 'Reading file: c.txt')];
+        const { container } = render(<AgentActivity steps={steps} isActive={false} />);
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
+        expect(container.querySelectorAll('.flow-card.lone')).toHaveLength(1);
+        expect(container.querySelector('.flow-card.lone')).toHaveTextContent('Reading file: a.txt');
+        expect(activityCss).toMatch(/\.flow-card\.lone \{\s*border-color: transparent;/);
+    });
+
+    it('says git\'s looks once, in plain words', () => {
+        const steps = [
+            call(1, 'Git log', { tool: 'git_log' }),
+            call(2, 'Git status', { tool: 'git_status' }),
+            call(3, 'Git diff', { tool: 'git_diff' }),
+        ];
+        render(<AgentActivity steps={steps} isActive={false} />);
+        expect(screen.getByRole('button', { name: /^Checked git$/ })).toBeInTheDocument();
+    });
+
+    it('draws no empty box for a run with nothing to show, while the turn goes on', () => {
+        const quiet: AgentStep = { id: 2, type: 'status', label: 'Reading your request', active: false, timestamp: 2 };
+        const { container } = render(<AgentActivity steps={[note(1, 'Starting.'), quiet, note(3, 'Now looking.')]} isActive={false} running />);
+        expect(container.querySelector('.flow-group')).toBeNull();
+        expect(container.querySelector('.flow-card')).toBeNull();
+    });
+
     it('lists every step so far once the running line is opened, a note between them included', () => {
         const first = [note(1, 'Looking around.'), call(2, 'Reading file: a.txt'), call(3, 'Reading file: b.txt')];
         const { rerender } = render(<AgentActivity steps={first} isActive={false} running />);
         openLive();
         expect(screen.getByText('Reading file: a.txt')).toBeInTheDocument();
 
-        // The model speaks again: the run before its words folds to its own line, still open as it was.
+        // The model speaks again: its earlier words and steps fold behind one line, and only the newest words stay out.
         rerender(<AgentActivity steps={[...first, note(4, 'Found it.')]} isActive={false} running />);
-        expect(screen.getByText('Reading file: a.txt')).toBeInTheDocument();
         expect(screen.getByText('Found it.')).toBeInTheDocument();
+        expect(screen.queryByText('Looking around.')).toBeNull();
+        const line = document.querySelector('.flow-steps-summary')!;
+        expect(line).toHaveTextContent('Read 2 files');
+
+        // Opened, the earlier run is still open as it was.
+        fireEvent.click(line);
         expect(screen.getByText('Looking around.')).toBeInTheDocument();
-        expect(document.querySelector('.flow-steps-summary')).toHaveTextContent('Read 2 files');
+        expect(screen.getByText('Reading file: a.txt')).toBeInTheDocument();
     });
 
     it('leaves out a note the answer repeats', () => {
@@ -617,6 +677,7 @@ describe('timeline review fixes', () => {
     it('filters a lone call between notes like any other', () => {
         const many = [1, 2, 3, 4, 5, 6].map((i) => call(i, `Reading file: ${i}.txt`, i === 1 ? { success: false } : {}));
         render(<AgentActivity steps={[...many, note(7, 'One more.'), call(8, 'Reading file: last.txt')]} isActive={false} />);
+        fireEvent.click(screen.getByRole('button', { name: /^Read 7 files, 1 failed$/ }));
         expect(screen.getByText('Reading file: last.txt')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: /^Read 6 files, 1 failed$/ }));
 
@@ -669,6 +730,7 @@ describe('timeline review fixes', () => {
         const { container } = render(
             <AgentActivity steps={[note(1, 'Done.'), call(2, 'Reading file: a.txt')]} isActive={false} answer="Here it is. Done." />,
         );
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
 
         expect(container.querySelector('.flow-note')).toHaveTextContent('Done.');
     });

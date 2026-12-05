@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useState, useCallback, useEffect, useId, useMemo } from 'react';
+import { createContext, useState, useCallback, useEffect, useId, useMemo } from 'react';
 import {
     ChevronRight,
     Wrench,
@@ -52,7 +52,7 @@ import { localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolA
 import { ensureModel } from '../stores/modelNeededStore';
 import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
-import { eyesPhase, type EyesGlyph } from '../utils/gaiaEyes';
+import { eyesPhase, type EyesGlyph, type EyesPhase } from '../utils/gaiaEyes';
 import { visibleName, markStrayDirection } from './CalendarApproval';
 
 // ── Tool metadata: friendly names, icons, colors ──────────────────────────
@@ -592,14 +592,17 @@ function summaryIn(rows: ActivityRow[], sayIn: Say): string {
         else if (row.type === 'tool') {
             const skill = skillName(row);
             const meta = getToolMeta(row.tool, row);
-            label = skill ? ref('activity.usedSkill', { name: skill }) : meta.label;
+            // Git's read tools (log, status, diff…) are one kind of looking: "Checked git", not "Used git log, used git status".
+            const gitLook = !skill && /^git_/.test((row.tool ?? '').slice((row.tool ?? '').lastIndexOf('/') + 1));
+            label = skill ? ref('activity.usedSkill', { name: skill }) : gitLook ? ref('activity.checkedGit') : meta.label;
             failedLabel = skill ? ref('activity.skillFailed', { name: skill }) : ref('tool.failed', { label: meta.activeLabel });
         }
         else if (row.type === 'policy_alert') label = ref('activity.blocked');
         else if (row.type === 'error') label = ref('activity.hitError');
         else if (row.type === 'plan') label = ref('activity.madePlan');
         else continue;
-        const n = row.count ?? 1;
+        // "Checked git" is said once however many looks it took.
+        const n = label.ref === 'activity.checkedGit' ? 0 : row.count ?? 1;
         const failures = row.type === 'tool' && row.success === false && !declinedCall(row) && !row.timedOut ? n : 0;
         const id = `${label.ref}:${JSON.stringify(label.params ?? {})}`;
         const seen = kinds.find((k) => k.id === id);
@@ -607,7 +610,7 @@ function summaryIn(rows: ActivityRow[], sayIn: Say): string {
             seen.count += n;
             seen.failures += failures;
         }
-        else kinds.push({ label, failedLabel, id, count: n, failures });
+        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures });
     }
     // "Saved 1 thing to memory, 1 failed" would claim it saved; a kind that only failed says so in its own words.
     const allFailed = (k: (typeof kinds)[number]) => !!k.failedLabel && k.failures === k.count;
@@ -731,6 +734,8 @@ export function thoughtDurations(steps: AgentStep[]): Map<number, number> {
 
 interface AgentActivityProps {
     steps: AgentStep[];
+    /** What the eyes show while the model works between steps: reading, searching, waiting on the user. */
+    livePhase?: EyesPhase;
     /** Whether a step is running right now. */
     isActive: boolean;
     /** Whether the turn is still in flight, between steps included. */
@@ -771,10 +776,11 @@ function VisionOffer() {
 }
 
 /** The turn as a timeline: the agent's notes in full, look-only runs grouped, the whole turn folded to one line once done. */
-export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking = isActive, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false }: AgentActivityProps) {
+export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking = isActive, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false, livePhase = 'think' }: AgentActivityProps) {
     const t = useT();
     // Each run of steps between the model's own words sits behind its own line; saved chats reopen folded.
     const [openGroups, setOpenGroups] = useState<Set<number>>(new Set());
+    const [earlierOpen, setEarlierOpen] = useState(false);
     const cardIdBase = useId();
     const [expandedTools, setExpandedTools] = useState<Set<number>>(new Set());
     const [toolNameFilter, setToolNameFilter] = useState('');
@@ -788,6 +794,11 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
     // While the turn runs, the latest plan stays in view as a live checklist.
     const livePlan = running ? [...displaySteps].reverse().find((s) => s.type === 'plan' && s.planSteps?.length) : undefined;
     const liveRow = running && displaySteps.some((s) => s.active && s.type !== 'status');
+    // A pause between two steps is usually a blink; the line only says so once it lasts.
+    const pausing = running && modelWorking && !liveRow && !!liveLine;
+    const pauseHeld = useHeld(pausing, PAUSE_SHOWN_MS);
+    // Until the turn ends the eyes keep going, through the model's words too: they can't yet tell a note from the answer.
+    const eyesOn = running && !liveRow;
     // The turn's last step plays GAIA's mood for the reply before it settles.
     const hostId = moodHost
         ? [...displaySteps].reverse().find((s) => s.type === 'thinking' || s.type === 'tool')?.id
@@ -858,7 +869,8 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
         return rows.filter((row) => !carried.has(row)).map((row) => renderRow(row, notes.get(row.id)));
     };
 
-    if (displaySteps.length === 0) {
+    // With no step yet, a turn that is only writing its answer keeps the plain line, where GAIA's mood plays out.
+    if (displaySteps.length === 0 && !pausing) {
         return liveLine ? <div className="agent-activity active"><div className="flow-live-line">{liveLine}</div></div> : null;
     }
 
@@ -883,18 +895,28 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
         const cardOpen = !(live || folds) || openGroups.has(item.id);
         return { item, rows, live, folds, cardOpen };
     });
+    // Earlier words and their steps fold behind one line so a long turn stays short:
+    // all of it once the turn is done, and while it runs, all but the newest words and what follows them.
+    const lastNote = timeline.map((item) => item.kind).lastIndexOf('note');
+    const foldEnd = lastNote < 0 || keepOpen ? 0 : running ? lastNote : timeline.length;
+    const earlier = timeline.slice(0, foldEnd);
+    const earlierRows = groups.filter((g) => earlier.includes(g.item)).flatMap((g) => g.rows);
+    // A failed turn keeps its steps in view; a lone run before the first words folds on its own line.
+    const foldsEarlier = earlier.some((item) => item.kind === 'note') && earlierRows.length > 0 && !earlierRows.some(isTurnError);
+    const hidden = (g: (typeof groups)[number]) => foldsEarlier && !earlierOpen && earlier.includes(g.item);
     // Calls the user can see right now; a folded run has nothing to sift.
-    const openCalls = groups.filter((g) => g.cardOpen).flatMap((g) => g.rows).filter((r) => r.type === 'tool').length;
+    const openCalls = groups.filter((g) => g.cardOpen && !hidden(g)).flatMap((g) => g.rows).filter((r) => r.type === 'tool').length;
     // Between steps the line says what the model is doing, so there is never a second live line.
-    const between = running && modelWorking && !liveRow && liveLine ? liveLine : undefined;
-    const anyOpen = groups.some((g) => g.cardOpen);
+    const between = pausing && pauseHeld ? liveLine : undefined;
+    const anyOpen = groups.some((g) => g.cardOpen && !hidden(g));
 
     const renderGroup = ({ item, rows, live, folds, cardOpen }: (typeof groups)[number]) => {
         const cardId = `${cardIdBase}-${item.id}`;
         const open = openGroups.has(item.id);
         const hosts = !open && hostId !== undefined && rows.some((r) => r.id === hostId || r.thought?.id === hostId);
         return (
-            <div key={`group-${item.id}`} className="flow-group">
+            // The live run keeps one key as the turn moves on, so its line, and its eyes, never remount.
+            <div key={live ? 'live-group' : `group-${item.id}`} className="flow-group">
                 {live && (
                     <LiveRow
                         rows={rows}
@@ -906,6 +928,8 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                         controls={cardId}
                         host={hosts}
                         between={between}
+                        pausing={eyesOn}
+                        pausePhase={livePhase}
                         onToggle={() => toggleGroup(item.id)}
                     />
                 )}
@@ -914,13 +938,14 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                         rows={rows}
                         open={open}
                         controls={cardId}
-                        workedMs={stepGroups.length === 1 ? workedMs : undefined}
+                        workedMs={stepGroups.length === 1 && !foldsEarlier ? workedMs : undefined}
                         glyph={item === stepGroups[stepGroups.length - 1] && spot.summary && finalGlyph !== 'brain' ? finalGlyph : undefined}
                         hostsMood={hosts}
                         onToggle={() => toggleGroup(item.id)}
                     />
                 )}
-                {cardOpen && <div className="flow-card" id={cardId}>{cardRows(rows.filter(keep))}</div>}
+                {/* One finished step needs no box around it: it reads as a quiet line between the words. */}
+                {cardOpen && <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId}>{cardRows(rows.filter(keep))}</div>}
                 {/* An error or warning never hides behind the line; the note on a call GAIA ran without asking goes with the call. */}
                 {!cardOpen && rows.filter((r) => isTurnError(r) || (isWarning(r) && !isAutoApprovalNotice(r))).map((r) => renderRow(r))}
                 {/* Nor does the download an image step asked for. */}
@@ -929,18 +954,42 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
         );
     };
 
+    const renderItem = (item: TimelineItem) => {
+        if (item.kind === 'note') return <FlowNote key={`note-${item.row.id}`} text={item.row.detail ?? ''} />;
+        const group = groups.find((g) => g.item === item);
+        // A finished run with nothing to show draws nothing, not an empty box.
+        return group && (group.live || group.rows.length > 0) ? renderGroup(group) : null;
+    };
+
     return (
         <MoodHostContext.Provider value={hostId !== undefined}>
         <div className={`agent-activity ${running ? 'active' : 'done'} ${anyOpen ? 'open' : 'folded'}`}>
-            {timeline.map((item) => {
-                if (item.kind === 'note') return <FlowNote key={`note-${item.row.id}`} text={item.row.detail ?? ''} />;
-                const group = groups.find((g) => g.item === item);
-                return group ? renderGroup(group) : null;
-            })}
+            {foldsEarlier && (
+                <TurnSummary
+                    rows={earlierRows}
+                    open={earlierOpen}
+                    controls={`${cardIdBase}-earlier`}
+                    workedMs={running ? undefined : workedMs}
+                    glyph={!running && !earlierOpen && spot.summary && finalGlyph !== 'brain' ? finalGlyph : undefined}
+                    hostsMood={!earlierOpen && hostId !== undefined && earlierRows.some((r) => r.id === hostId || r.thought?.id === hostId)}
+                    onToggle={() => setEarlierOpen((o) => !o)}
+                />
+            )}
+            {foldsEarlier && earlierOpen && <div className="flow-earlier" id={`${cardIdBase}-earlier`}>{earlier.map(renderItem)}</div>}
+            {/* An error or warning never hides behind the line. */}
+            {foldsEarlier && !earlierOpen && earlierRows.filter((r) => isWarning(r) && !isAutoApprovalNotice(r)).map((r) => renderRow(r))}
+            {foldsEarlier && !earlierOpen && earlierRows.some(needsVision) && <VisionOffer />}
+            {[
+                ...(foldsEarlier ? timeline.slice(foldEnd) : timeline).map(renderItem),
+                // Before the first step, or after the model's words, the line the next run will grow from.
+                running && modelWorking && liveLine && lastItem?.kind !== 'steps' && (
+                    <div key="live-group" className="flow-group">
+                        <LiveRow rows={[]} now={now} durations={durations} awaitingUser={awaitingUser} status={toolStatus} open={false} controls="" host={false} between={liveLine} pausing pausePhase={livePhase} onToggle={() => {}} />
+                    </div>
+                ),
+            ]}
 
             {livePlan && <PlanChecklist step={livePlan} />}
-            {/* The model is talking between runs: its live line sits under its words. One live line, never two. */}
-            {running && modelWorking && lastItem?.kind === 'note' && liveLine && <div className="flow-live-line">{liveLine}</div>}
 
             {/* Filter: after the steps, and only once there are enough open calls to sift */}
             {!running && openCalls >= FILTER_MIN_TOOL_ROWS && (
@@ -1003,7 +1052,7 @@ function TurnSummary({ rows, open, controls, workedMs, glyph, hostsMood, onToggl
 }
 
 /** While the turn runs, one line: what it is doing now and for how long, opening to the steps so far. */
-function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, host, between, onToggle }: {
+function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, host, between, pausing = false, pausePhase = 'think', onToggle }: {
     rows: ActivityRow[];
     now: number;
     durations: Map<number, number>;
@@ -1014,6 +1063,9 @@ function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, h
     host: boolean;
     /** What the model is doing while no step runs; it takes the line's place. */
     between?: React.ReactNode;
+    /** No step runs but the model is still at work, so the eyes keep going. */
+    pausing?: boolean;
+    pausePhase?: EyesPhase;
     onToggle: () => void;
 }) {
     const t = useT();
@@ -1036,29 +1088,47 @@ function LiveRow({ rows, now, durations, awaitingUser, status, open, controls, h
                 type="button"
                 className="flow-live-row"
                 onClick={onToggle}
-                aria-expanded={open}
-                aria-controls={controls}
+                aria-expanded={rows.length > 0 ? open : undefined}
+                aria-controls={rows.length > 0 ? controls : undefined}
                 title={!between && current?.type === 'tool' && title !== toolRowText(current, t) ? toolRowText(current, t) : undefined}
             >
-                {between ?? (
-                    <>
-                        {/* While the card is open its running row plays the eyes, so they are never in two places. */}
-                        <StepGlyph
-                            live={!!current?.active && !waiting && !open}
-                            phase={waiting ? 'wait' : current?.type === 'tool' ? eyesPhase(toolRowText(current), false) : 'think'}
-                            host={host}
-                            settled={Icon ? <Icon size={13} className="flow-tool-icon" /> : 'brain'}
-                        />
-                        <span className="flow-live-title" dir="auto"><RowLine text={title} /></span>
-                        {ms >= 1000 && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed(ms / 1000)}</bdi>}
-                    </>
-                )}
-                <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
+                {/* One set of eyes for the whole run: they never leave the line between steps, so nothing blinks. */}
+                <StepGlyph
+                    live={pausing || (!!current?.active && !waiting && !open)}
+                    phase={pausing ? pausePhase : waiting ? 'wait' : current?.type === 'tool' ? eyesPhase(toolRowText(current), false) : 'think'}
+                    host={host}
+                    settled={Icon ? <Icon size={13} className="flow-tool-icon" /> : 'brain'}
+                />
+                <span className="flow-live-title" dir="auto">
+                    {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : <RowLine text={title} />}
+                </span>
+                {ms >= 1000 && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed(ms / 1000)}</bdi>}
+                {rows.length > 0 && <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />}
             </button>
             {/* While the card is shut, a running command's output shows under the turn's line. */}
             {!between && !open && current?.type === 'tool' && current.active && !waiting && <LiveOutput lines={current.liveOutput} />}
         </div>
     );
+}
+
+/** Set inside a run's live line, whose own eyes (and clock, once it shows one) stand in for the pause's. */
+export const InLiveRow = createContext<{ clock: boolean } | null>(null);
+
+/** How long the model must sit between two steps before the line says what it is doing. */
+const PAUSE_SHOWN_MS = 500;
+
+/** True once `on` has held for `ms` without a break. */
+function useHeld(on: boolean, ms: number): boolean {
+    const [held, setHeld] = useState(false);
+    useEffect(() => {
+        if (!on) {
+            setHeld(false);
+            return;
+        }
+        const timer = setTimeout(() => setHeld(true), ms);
+        return () => clearTimeout(timer);
+    }, [on, ms]);
+    return on && held;
 }
 
 /** The last lines a running command printed, under its row. */

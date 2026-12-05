@@ -17,6 +17,17 @@
 .agent-activity.active .flow-note {
     animation: thoughtSlideIn var(--duration) var(--ease);
 }
+/* The earlier words and steps, opened from the line they fold behind. */
+.flow-earlier {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-inline-start: 12px;
+    border-inline-start: 1px solid var(--border-light);
+}
+.agent-activity.active .flow-earlier .flow-note {
+    animation: none;
+}
 .flow-note > :first-child { margin-top: 0; }
 .flow-note > :last-child { margin-bottom: 0; }
 
@@ -123,6 +134,15 @@
     padding: 8px 12px;
     border-radius: 0;
 }
+.flow-card.lone {
+    border-color: transparent;
+}
+.flow-card.lone .flow-tool-header,
+.flow-card.lone .flow-reasoning-toggle,
+.flow-card.lone > .flow-done {
+    padding-block: 4px;
+    padding-inline: 0;
+}
 .flow-card .flow-reasoning-toggle:hover,
 .flow-card .flow-tool-header:hover {
     background: var(--bg-hover);
@@ -159,6 +179,7 @@
     flex-shrink: 0;
     color: var(--accent-cyan);
 }
+
 
 .flow-live-line {
     padding: 2px 0;
