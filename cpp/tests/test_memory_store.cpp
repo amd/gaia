@@ -262,6 +262,24 @@ TEST(MemoryStoreTest, DefaultPathExpandsTildeInGaiaHome) {
               fs::path(userHome) / "gaia-9763-memory-home" / "memory.db");
 }
 
+TEST(MemoryStoreTest, DefaultPathIgnoresGaiaConfigDirLikePython) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard db("GAIA_MEMORY_DB");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    home.clear();
+    db.clear();
+    const std::string userHome = testsupport::homeDir();
+    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    const fs::path dir = freshDir();
+    config.set(dir.string());
+
+    // Python's resolve_memory_db_path() reads GAIA_MEMORY_DB and GAIA_HOME
+    // only, so a config-directory override must not move the database.
+    EXPECT_EQ(fs::path(MemoryStore::defaultPath()), fs::path(userHome) / ".gaia" / "memory.db");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST(MemoryStoreTest, DefaultPathRejectsBlankGaiaMemoryDb) {
     testsupport::EnvGuard db("GAIA_MEMORY_DB");
     testsupport::EnvGuard home("GAIA_HOME");

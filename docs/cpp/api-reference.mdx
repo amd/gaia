@@ -616,7 +616,7 @@ public:
     MCPRegistry();                                          // default search paths
     explicit MCPRegistry(std::vector<std::string> paths);   // explicit files
 
-    static std::string configDir();                         // $GAIA_CONFIG_DIR, else ~/.gaia
+    static std::string configDir();                         // $GAIA_HOME, $GAIA_CONFIG_DIR, else ~/.gaia
     static std::vector<std::string> defaultSearchPaths();
 
     std::optional<json> resolve(const std::string& id) const;  // nullopt if absent
@@ -651,10 +651,11 @@ gaia::Agent agent;
 agent.connectMcpServerById("mcp-memory");   // throws MCPRegistryError if unconfigured
 ```
 
-Search paths, lowest precedence first, under `$GAIA_CONFIG_DIR` (default `~/.gaia`):
-`mcp.json`, then `mcp_servers.json` — the file `gaia connectors` maintains and the
-Python runtime reads, which wins on conflicting ids. Unknown top-level keys are ignored,
-and `servers` is accepted as an alias for `mcpServers`.
+Search paths, lowest precedence first, under the GAIA home (`GAIA_HOME`, then
+`GAIA_CONFIG_DIR`, else `~/.gaia`): `mcp.json`, then `mcp_servers.json`, the file
+`gaia connectors` maintains and the Python runtime reads, which wins on conflicting ids.
+Unknown top-level keys are ignored, and `servers` is accepted as an alias for
+`mcpServers`.
 
 Everything that cannot produce a launchable config throws `MCPRegistryError` naming the
 id, the paths searched, and the ids that *are* available: a missing file, malformed JSON,
@@ -669,12 +670,9 @@ throw rather than launching the server with the reference string as the credenti
 Servers whose env values are literal — or empty — work from both runtimes.
 </Warning>
 
-Two behaviours to know about, both of which split the runtimes if you rely on them:
-
-- The Python MCP path always reads `~/.gaia/mcp_servers.json` and does **not** honor
-  `GAIA_CONFIG_DIR`. Pointing it elsewhere makes the C++ registry read a file Python won't.
-- Python does not read `mcp.json` from the config directory, so an id that lives only
-  there is invisible to it. Put anything both runtimes need in `mcp_servers.json`.
+One behaviour splits the runtimes if you rely on it: Python does not read `mcp.json` from
+the config directory, so an id that lives only there is invisible to it. Put anything
+both runtimes need in `mcp_servers.json`.
 
 Unlike the Python runtime, the C++ registry does **not** read an `mcp_servers.json` from
 the current working directory: this config names commands to spawn, and a native binary
