@@ -1628,6 +1628,52 @@ class TestDynamicToolsSetting:
         assert unlocked["dynamic_tools_locked"] is False
 
 
+class TestChatSummarySetting:
+    """/api/settings round-trip, env lock and Light-mode notice for chat summaries."""
+
+    @pytest.fixture(autouse=True)
+    def _private_config(self, monkeypatch, tmp_path):
+        monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", tmp_path / "config.json")
+        monkeypatch.delenv("GAIA_HISTORY_COMPACTION", raising=False)
+
+    def test_on_by_default_and_turned_off_by_a_put(self, client):
+        data = client.get("/api/settings").json()
+        assert data["history_compaction"] is True
+        assert data["history_compaction_locked"] is False
+        assert data["history_compaction_light"] is False
+        put = client.put("/api/settings", json={"history_compaction": False}).json()
+        assert put["history_compaction"] is False
+        from gaia.agents.base.history_compaction import compaction_enabled
+
+        assert compaction_enabled() is False, "the agent reads the same file"
+        client.put("/api/settings", json={"custom_model": ""})
+        assert client.get("/api/settings").json()["history_compaction"] is False
+
+    def test_light_mode_is_named_so_the_switch_can_say_it_does_not_apply(self, client):
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_key("harness_mode", "light")
+        data = client.get("/api/settings").json()
+        assert data["history_compaction"] is True
+        assert data["history_compaction_light"] is True
+
+    def test_env_var_wins_and_locks_but_the_choice_is_still_saved(
+        self, client, monkeypatch
+    ):
+        monkeypatch.setenv("GAIA_HISTORY_COMPACTION", "on")
+        put = client.put("/api/settings", json={"history_compaction": False}).json()
+        assert put["history_compaction"] is True
+        assert put["history_compaction_locked"] is True
+        monkeypatch.delenv("GAIA_HISTORY_COMPACTION")
+        assert client.get("/api/settings").json()["history_compaction"] is False
+
+    def test_a_malformed_env_var_is_an_error_not_a_guess(self, client, monkeypatch):
+        monkeypatch.setenv("GAIA_HISTORY_COMPACTION", "maybe")
+        response = client.get("/api/settings")
+        assert response.status_code == 500
+        assert "GAIA_HISTORY_COMPACTION" in response.json()["detail"]
+
+
 class TestNetworkPolicySetting:
     """The Agent UI writes the same Local only policy and cleanup as the CLI."""
 
