@@ -809,7 +809,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
         return true;
     };
 
-    const renderRow = (step: ActivityRow) => {
+    const renderRow = (step: ActivityRow, autoNote?: ActivityRow) => {
         if (step.type === 'thinking') {
             return <FlowThought key={step.id} step={step} live={running && !!step.active} durationMs={durations.get(step.id)} now={now} host={step.id === hostId} settled={step.id === spot.rowId ? finalGlyph : 'brain'} />;
         }
@@ -824,6 +824,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                     awaitingUser={running && awaitingUser}
                     status={step.id === statusRowId ? toolStatus : null}
                     host={step.id === hostId}
+                    autoNote={autoNote}
                     onToggle={() => toggleTool(step.id)}
                 />
             );
@@ -836,6 +837,18 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
         if (step.type === 'error') return <FlowError key={step.id} step={step} />;
         if (step.type === 'policy_alert') return <FlowPolicyAlert key={step.id} step={step} />;
         return null;
+    };
+
+    // A call GAIA ran without asking carries its note inside, so the card keeps one row per step.
+    const cardRows = (rows: ActivityRow[]) => {
+        const notes = new Map<number, ActivityRow>();
+        rows.forEach((row, i) => {
+            if (!isAutoApprovalNotice(row)) return;
+            const call = [rows[i - 1], rows[i + 1]].find((r) => r?.type === 'tool' && !notes.has(r.id));
+            if (call) notes.set(call.id, row);
+        });
+        const carried = new Set([...notes.values()]);
+        return rows.filter((row) => !carried.has(row)).map((row) => renderRow(row, notes.get(row.id)));
     };
 
     if (displaySteps.length === 0) {
@@ -885,13 +898,13 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
             {cardOpen && (
                 <div className="flow-card" id={cardId}>
                     {timeline.map((item) => {
-                        if (item.kind === 'steps') return visibleRows(item.rows).filter(keep).map(renderRow);
+                        if (item.kind === 'steps') return cardRows(visibleRows(item.rows).filter(keep));
                         return running ? null : <FlowNote key={`note-${item.row.id}`} text={item.row.detail ?? ''} />;
                     })}
                 </div>
             )}
             {/* An error or warning never hides behind the line; the note on a call GAIA ran without asking goes with the call. */}
-            {!cardOpen && allVisible.filter((r) => isTurnError(r) || (isWarning(r) && !isAutoApprovalNotice(r))).map(renderRow)}
+            {!cardOpen && allVisible.filter((r) => isTurnError(r) || (isWarning(r) && !isAutoApprovalNotice(r))).map((r) => renderRow(r))}
             {/* Nor does the download an image step asked for. */}
             {!cardOpen && allVisible.some(needsVision) && <VisionOffer />}
 
@@ -1201,6 +1214,8 @@ interface FlowToolCardProps {
     thoughtMs?: number;
     /** The turn's last step, which plays GAIA's mood before it settles. */
     host?: boolean;
+    /** The note that GAIA ran this call without asking; it shows when the step is opened. */
+    autoNote?: ActivityRow;
 }
 
 const RTL_LETTER = /[\u0590-\u08FF]/;
@@ -1218,7 +1233,7 @@ function RowLine({ text }: { text: string }) {
     );
 }
 
-function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, status = null, thoughtMs, host = false }: FlowToolCardProps) {
+function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, status = null, thoughtMs, host = false, autoNote }: FlowToolCardProps) {
     const t = useT();
     const Icon = getToolMeta(step.tool, step).icon;
     // A call held for the user's answer hasn't started, so it neither runs nor times.
@@ -1271,7 +1286,7 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
 
             {step.needsModel === 'vision' && !step.active && <VisionOffer />}
 
-            {isExpanded && <StepBody step={step} thoughtMs={thoughtMs} failed={failed} reason={failed && step.result ? failureText(step, t) : ''} />}
+            {isExpanded && <StepBody step={step} thoughtMs={thoughtMs} failed={failed} reason={failed && step.result ? failureText(step, t) : ''} autoNote={autoNote} />}
         </div>
     );
 }
@@ -1287,13 +1302,14 @@ function stepInput(step: ActivityRow): string | undefined {
 }
 
 /** An opened step: what it was asked, then what came back, and a quiet toggle for the rest. */
-function StepBody({ step, thoughtMs, failed, reason }: { step: ActivityRow; thoughtMs?: number; failed: boolean; reason: string }) {
+function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: ActivityRow; thoughtMs?: number; failed: boolean; reason: string; autoNote?: ActivityRow }) {
     const t = useT();
     const [details, setDetails] = useState(false);
     const input = stepInput(step);
     const output = step.commandOutput;
     return (
         <div className="flow-tool-detail">
+            {autoNote && <FlowWarning step={autoNote} />}
             {step.thought?.detail && (
                 <div className="flow-tool-thought">
                     <span className="flow-io-label">{thoughtLabel(false, thoughtMs, t)}</span>

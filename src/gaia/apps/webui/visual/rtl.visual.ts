@@ -1442,9 +1442,10 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withFullAccessWrite);
         const answer = page.locator('.msg-assistant');
         await expect(answer.locator('.turn-changes-row')).toBeVisible();
-        // The finished turn folds to one line; the notice is inside it.
+        // The finished turn folds to one line; the notice is inside the step it belongs to.
         await answer.locator('.flow-steps-summary').click();
-        await expect(answer.locator('.flow-warning')).toBeVisible();
+        await answer.locator('.flow-card .flow-tool-header').click();
+        await expect(answer.locator('.flow-tool-detail .flow-warning')).toBeVisible();
         await shot(page, `full-access-write-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.msg-assistant')).toEqual([]);

@@ -53,6 +53,10 @@
     flex-shrink: 0;
     opacity: 0.75;
 }
+/* The icon slot holds GAIA's mood or the icon it left; with neither, it takes no room. */
+.flow-steps-summary .step-glyph:empty {
+    display: none;
+}
 .flow-steps-summary .flow-tool-chevron,
 .flow-live-row .flow-tool-chevron {
     flex-shrink: 0;

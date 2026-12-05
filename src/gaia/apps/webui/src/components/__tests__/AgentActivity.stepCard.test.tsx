@@ -115,6 +115,31 @@ describe('once the turn ends', () => {
         expect(container.querySelector('.flow-card > .flow-reasoning')).toHaveTextContent('Thought');
     });
 
+    it('keeps the note that GAIA did not ask first inside its step', () => {
+        const note: AgentStep = {
+            id: 2, type: 'status', label: "Full access is on, so GAIA didn't ask first. Running command: ls", success: false, active: false, timestamp: 2000,
+        };
+        const { container } = render(<AgentActivity steps={[shell(1, 'ls'), note, shell(3, 'mkdir out')]} isActive={false} />);
+        fireEvent.click(screen.getByRole('button', { name: /^Ran 2 commands$/ }));
+        const card = container.querySelector('.flow-card')!;
+        expect(card.querySelectorAll(':scope > *')).toHaveLength(2);
+        expect(card.querySelector('.flow-warning')).toBeNull();
+
+        fireEvent.click(screen.getByRole('button', { name: /^Ran command: ls/ }));
+        expect(card.querySelector('.flow-tool-detail .flow-warning')).toHaveTextContent("Full access is on, so GAIA didn't ask first.");
+    });
+
+    it('finds that note before its step too', () => {
+        const note: AgentStep = {
+            id: 1, type: 'status', label: "Full access is on, so GAIA didn't ask first. Writing file: notes.txt", success: false, active: false, timestamp: 1000,
+        };
+        const { container } = render(<AgentActivity steps={[note, shell(2, 'ls'), shell(3, 'mkdir out')]} isActive={false} />);
+        fireEvent.click(screen.getByRole('button', { name: /^Ran 2 commands$/ }));
+        expect(container.querySelectorAll('.flow-card > *')).toHaveLength(2);
+        fireEvent.click(screen.getByRole('button', { name: /^Ran command: ls/ }));
+        expect(container.querySelector('.flow-tool-detail .flow-warning')).not.toBeNull();
+    });
+
     it('never shows ×N, even for identical calls', () => {
         const same = [...[1, 2, 3].map((id) => shell(id, 'ls')), shell(4, 'mkdir out')];
         const { container } = render(<AgentActivity steps={same} isActive={false} />);
