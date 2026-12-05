@@ -1664,6 +1664,9 @@ export interface SettingsResponse {
   feature_tier_locked?: boolean;
   flagship_agent?: string;
   gaiacpp_available?: boolean;
+  history_compaction?: boolean;
+  history_compaction_light?: boolean;
+  history_compaction_locked?: boolean;
   model_status?: ModelStatus | null;
   network_policy?: "cloud_allowed" | "local_ai_only";
   policy_notices?: PolicyNotice[];
@@ -1705,6 +1708,10 @@ export interface SettingsUpdateRequest {
    * Which program is the GAIA agent: gaiapy (the Python agent) or gaiacpp (the native C++ agent, beta). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.
    */
   flagship_agent?: ("gaiapy" | "gaiacpp") | null;
+  /**
+   * Summarize a chat's older turns into one note once they outgrow the model's context window, instead of dropping them. Never applies in Light mode. GAIA_HISTORY_COMPACTION overrides this when set. Omit the field to leave the saved value unchanged.
+   */
+  history_compaction?: boolean | null;
   /**
    * Whether GAIA may use cloud AI models. Setting local_ai_only blocks cloud models, clears saved cloud model choices, and removes cloud keys from GAIA's running Lemonade server. Omit to leave the policy unchanged.
    */

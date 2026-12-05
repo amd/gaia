@@ -329,8 +329,9 @@ Text-only `context` loses them, and the agent can't explain its own last turn.
 An empty `turns` list clears a retained session's history. Older binaries
 reject `turns` with `422`. To have older turns summarized instead of dropped
 once the chat outgrows the model's window, send every turn with
-`turns_complete: true` and a `session_id` (contract ≥ 2.34), and start the
-agent with `GAIA_HISTORY_COMPACTION=on`; it is off by default.
+`turns_complete: true` and a `session_id` (contract ≥ 2.34). Summaries are
+on by default, off in Light mode, and follow `history_compaction` in
+`~/.gaia/config.json`; `GAIA_HISTORY_COMPACTION=on|off` overrides both.
 
 An answer ends with one line such as `I haven't confirmed this works — the
 tests didn't pass.` when a check failed or was blocked, or a change went

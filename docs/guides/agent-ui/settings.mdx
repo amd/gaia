@@ -107,6 +107,8 @@ Reminders, summaries, alerts and triggers. See [Automations](/guides/agent-ui/ex
 
 Turn memory on or off. See [Memory](/guides/agent-ui/extend#memory).
 
+**Summarize long chats** is on by default: once a chat outgrows what the model can read at once, GAIA condenses its oldest messages into a short note instead of dropping them from the model's view. Turn it off to drop them as before. It doesn't apply in Light mode (Settings › Features), which always drops them, and the switch says so. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it. See [Long chats](/guides/agent-ui/chat#long-chats-are-summarized).
+
 ### Notifications
 
 A banner, a badge or nothing for each event, and keeping the PC awake. See [Notifications](/guides/agent-ui/control#notifications).

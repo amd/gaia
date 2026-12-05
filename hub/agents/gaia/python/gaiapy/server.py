@@ -126,7 +126,7 @@ AGENT_ID = "gaia"
 #: ``gaia -p`` flags), and ``final.time_limit_reached`` / ``withheld_tools``.
 #: 2.33 added the non-terminal ``speed`` event: how fast a local model writes.
 #: 2.34 added ``/query``'s ``turns_complete``: ``turns`` is the whole chat, so
-#: the agent may summarize its older turns (``GAIA_HISTORY_COMPACTION``).
+#: the agent may summarize its older turns (``history_compaction``).
 API_VERSION = "2.34"
 
 #: ``/query`` fields that apply to one run only, so a request with a
@@ -370,10 +370,10 @@ class QueryRequest(_Strict):
         default=False,
         description=(
             "`turns` is the whole chat, its first turn first, not a window of "
-            "it (contract >= 2.34). With `GAIA_HISTORY_COMPACTION=on`, the agent "
-            "then summarizes older turns that no longer fit instead of dropping "
-            "them, and keeps that summary for later turns. Needs `turns` and "
-            "`session_id`, else 422."
+            "it (contract >= 2.34). With chat summaries on (the default, never "
+            "in Light mode), the agent then summarizes older turns that no longer "
+            "fit instead of dropping them, and keeps that summary for later turns. "
+            "Needs `turns` and `session_id`, else 422."
         ),
     )
 

@@ -84,7 +84,37 @@ def test_with_compaction_on_every_turn_is_sent_and_flagged(monkeypatch):
 
 
 def test_with_compaction_off_the_window_is_fitted_as_before(monkeypatch):
+    monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "off")
+    turns = _turns(40)
+    body = _dispatch(monkeypatch, "2.34", turns)
+    assert "turns_complete" not in body
+    assert len(body["turns"]) < len(turns)
+
+
+@pytest.fixture
+def config_file(monkeypatch, tmp_path):
+    from gaia import config as config_mod
+    from gaia.config import GaiaConfig
+
+    monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", tmp_path / "config.json")
     monkeypatch.delenv(hc.COMPACTION_ENV_VAR, raising=False)
+    return GaiaConfig
+
+
+def test_by_default_every_turn_is_sent_and_flagged(monkeypatch, config_file):
+    turns = _turns(40)
+    body = _dispatch(monkeypatch, "2.34", turns)
+    assert body["turns_complete"] is True
+    assert body["turns"] == turns
+
+
+@pytest.mark.parametrize(
+    "saved", [{"history_compaction": False}, {"harness_mode": "light"}]
+)
+def test_settings_off_or_light_mode_fit_the_window_as_before(
+    monkeypatch, config_file, saved
+):
+    config_file.save_keys(saved)
     turns = _turns(40)
     body = _dispatch(monkeypatch, "2.34", turns)
     assert "turns_complete" not in body

@@ -317,6 +317,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Chatting with GAIA › Long chats › Long chats are summarized",
+        "Once a chat nears the model's history budget, GAIA folds its oldest turns into one\nsummary instead of dropping them: your questions quoted in your own words, then a\nshort account of what was found, decided and changed. The chat says \"Summarized N\nearlier turns so this conversation can keep going; the full messages are still\nsaved.\" The summary stays the same until the next fold, many turns later, so the\nturns in between stay fast. If a summary can't be written, the chat says why and\nthe oldest turns drop out of view as described above.\n\nThis is on by default. Turn it off under Settings › Memory (**Summarize long\nchats**). It never runs in Light mode, or when the history budget is under 4K\ntokens (a context window under about 8K), where the oldest turns drop as before.\nA smaller context window, including one you set, makes it fold sooner.",
+    ),
+    (
+        "agent_ui",
         "Chatting with GAIA › Long chats › See how full the context is",
         "Once the model's context window is more than half full, a meter beside the\nrun-mode chip shows how much of it the next message carries. Until then, and with\nan agent that doesn't report it, the figure is only in the session panel's\n**Context & performance** section. Click the meter for the breakdown: system prompt, tools,\ndocuments, conversation, and the room kept free for the reply. As the window\nfills, a one-line note above the message box says the oldest turns will soon\ndrop out of the model's view; **Details** names them by their question, and you\ncan dismiss the note until another turn reaches the edge. They stay saved, and\nyou can ask GAIA to recall them.\n\nFor more, choose **Details: context & performance** in the meter's breakdown.\nIt opens the **Context & performance** section of the session panel,\nwhich shows what fills the window (system prompt, tool definitions,\nskills, memory, documents, messages and free space), counted with the\nmodel's own tokenizer when it is loaded and marked **approx.** when not. Tools\nthat load only when a turn needs them are listed apart. Below that, the panel\nshows what is live in the window and, once GAIA has made room, how many older\ntool results it moved out of the prompt. They stay readable, and GAIA reads them\nagain when needed. When the window fills up, the oldest turns may drop out of\nthe model's view; they stay saved, and you can ask GAIA to recall them.",
     ),
@@ -838,7 +843,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Memory",
-        "Turn memory on or off. See Memory.",
+        "Turn memory on or off. See Memory.\n\n**Summarize long chats** is on by default: once a chat outgrows what the model can read at once, GAIA condenses its oldest messages into a short note instead of dropping them from the model's view. Turn it off to drop them as before. It doesn't apply in Light mode (Settings › Features), which always drops them, and the switch says so. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it. See Long chats.",
     ),
     (
         "agent_ui",

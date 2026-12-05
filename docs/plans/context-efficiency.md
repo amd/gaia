@@ -234,9 +234,11 @@ as today.
   is many turns away: on a 64K window, roughly every 14K tokens of new conversation.
   Between folds, turns are only appended. This is batched with hysteresis, not a
   rolling per-turn summary.
-- **Only where it pays.** A budget under 16K tokens keeps today's eviction. On a 32K
-  window the history budget is ~2.5K, so a fold would recur nearly every turn and pay
-  a full re-read each time.
+- **Only where it pays.** A history budget under 4K tokens (a window under about
+  8K) keeps today's eviction, with one warning: the summary and a turn or two would
+  already fill it, so a fold would recur every turn. The trigger is the history
+  budget every caller computes from the effective context window, so a user-set cap
+  on that window moves the fold point with it.
 - **Off the user's clock (sidecar).** In the sidecar, when the Agent UI sends the
   whole chat, the fold can run after a turn ends: if the next turn's view would pass
   80% of the budget, it folds then, in the background, and the next message finds it
@@ -247,8 +249,10 @@ as today.
   - A turn that arrives over budget with nothing prepared folds first,
     synchronously. That is always the case in the Agent UI's in-process path and
     the TUI's `SessionHistory`, which have no background fold.
-  - Stop ends a summary call the turn is waiting for: the turn ends quietly and
-    the next one summarizes. It does not end a wait behind a background fold.
+  - Stop ends a summary call the turn is waiting for, and a wait behind a
+    background fold: the turn ends quietly and the next one summarizes. A
+    background fold still running after 5 minutes fails the wait loudly, so a
+    hung summary call can't hang every later turn.
 - **One summary block, chained.** The new summary is written from the previous
   summary plus the newly folded turns, so it stays bounded, at
   `clamp(budget/8, 512, 2048)` tokens. It has two parts:
@@ -300,15 +304,18 @@ as today.
   keep going; the full messages are still saved". The context panel fills its
   existing `summarized` field (`context_state()`: turns folded, tokens before and
   after).
-- **Off by default.** It is turned on with `GAIA_HISTORY_COMPACTION=on`, an
-  environment switch only, not a setting, because it is not proven yet.
-  - Shipping it off needs only what is in this change: tests, reviews and the
-    real-model check. Agents that don't advertise contract 2.34 never get the whole
-    chat, so nothing changes for them.
-  - Turning it on by default needs a long-chat recall scenario in `gaia eval agent`
-    showing it beats eviction, with no regression in `context_retention` or
-    `memory`. The existing scenarios are 3–5 short turns and never reach a fold, so
-    they can't show that.
+- **On by default, except in Light mode.** It replaces dropping old turns. The
+  user turns it off under Settings › Memory (**Summarize long chats**), saved as
+  `history_compaction` in `~/.gaia/config.json`, which the Agent UI, the sidecar and
+  the TUI all read. Light mode (`harness_mode`) never summarizes, so a small PC
+  makes no extra model calls; the switch says so. `GAIA_HISTORY_COMPACTION`
+  (`on`/`off`) overrides both, for evals and debugging.
+  - Merging needs the flagship eval in CI with no regression in
+    `context_retention`, `memory` or `gaia_memory`. Those scenarios are 3–5 short
+    turns and rarely reach a fold, so a long-chat recall scenario is still owed to
+    show it beats eviction.
+  - Agents that don't advertise contract 2.34 never get the whole chat, so nothing
+    changes for them.
 - **Not covered yet:**
   - gaiacpp, the native C++ agent, still evicts. It never advertises contract 2.34,
     so the Agent UI never sends it the whole chat; porting it is its own C++ change.
@@ -370,6 +377,25 @@ each is fixed.
   - The meter limit was already fixed.
   - Requests are trimmed, not verbatim.
   - `turns_complete` needs a `session_id` too.
+
+**Review (round 4, merge readiness).** Rebased onto the cloud-window budgets
+(#9907) and reviewed again; each finding is fixed and has a test.
+- **Defaults:** the switch became a setting, on by default and off in Light mode
+  (above). The floor moved from a 16K to a 4K history budget, so a capped or small
+  window still summarizes.
+- **Defects:**
+  - A lone surrogate in a pasted message crashed the turn while hashing it; turns
+    and stored summaries now use ASCII escapes.
+  - A turn waiting behind a background fold ignored Stop and could wait forever.
+  - After the window shrank, a summary written for the larger one could crowd out
+    every later turn; it is now cut to the new size, once.
+  - The summary turn alone larger than the budget was replayed whole; it is now
+    shortened like any other oversized turn.
+  - Two finishing turns could start two background folds for one chat.
+- **Prompt injection:** the turns being summarized are fenced and named as a
+  record, not instructions, and a forged fence is broken up, so a fetched page
+  can't tell the summarizer to drop or invent notes. The user's requests are still
+  quoted by code.
 
 **Real-model check (Qwen3.6-35B, Strix Halo).**
 - **Through the sidecar.** A long chat went through `/query` exactly as the Agent UI

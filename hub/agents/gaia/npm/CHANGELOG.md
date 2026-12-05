@@ -8,15 +8,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Older turns can be summarized instead of dropped (contract 2.34, opt-in).**
-  A long chat used to lose its oldest turns once it outgrew the model's window.
-  With `GAIA_HISTORY_COMPACTION=on`, a `/query` that sends every turn with
-  `turns_complete: true` and a `session_id` gets them folded into one summary:
-  the user's questions quoted word for word, plus the model's notes on what
-  happened. The summary stays byte-identical until the next fold, so cached
-  turns stay fast, and a fold the agent sees coming runs after a turn instead
-  of before the next one. Off by default until long-chat evals show it beats
-  dropping turns.
+- **Older turns are summarized instead of dropped (contract 2.34).** A long
+  chat used to lose its oldest turns once it outgrew the model's window. A
+  `/query` that sends every turn with `turns_complete: true` and a `session_id`
+  now gets them folded into one summary: the user's questions quoted word for
+  word, plus the model's notes on what happened. The summary stays
+  byte-identical until the next fold, so cached turns stay fast, and a fold the
+  agent sees coming runs after a turn instead of before the next one. On by
+  default and never in Light mode; `history_compaction` in
+  `~/.gaia/config.json` (Settings › Memory in the Agent UI) turns it off, and
+  `GAIA_HISTORY_COMPACTION=on|off` overrides both.
 
 ## [0.3.10]
 
