@@ -1440,7 +1440,8 @@ for (const locale of ['ar', 'en']) {
         await expect(answer.locator('.turn-changes-row')).toBeVisible();
         // The finished turn folds to one line; the step that ran unasked carries the mark.
         await answer.locator('.flow-steps-summary').click();
-        await expect(answer.locator('.flow-tool-unasked-mark')).toBeVisible();
+        await answer.locator('.flow-card .flow-tool-header').first().click();
+        await expect(answer.locator('.flow-tool-unasked')).toBeVisible();
         await expect(answer.locator('.flow-warning')).toHaveCount(0);
         await shot(page, `full-access-write-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -2493,7 +2494,6 @@ for (const locale of ['ar', 'en'] as const) {
         await page.locator('.flow-live-row').click();
         const live = page.locator('.agent-activity.active .flow-card');
         await expect(live.locator('.flow-tool')).toHaveCount(4);
-        await expect(live.locator('.flow-tool-thought-mark')).toHaveCount(4);
         await expect(live.locator('.flow-reasoning')).toHaveCount(1);
         await expect(live.locator('.flow-thought-hacker')).toHaveCount(0);
         await shot(page, `thoughtful-steps-${locale}`);

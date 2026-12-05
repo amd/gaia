@@ -414,7 +414,8 @@ describe('reasoning', () => {
         openLive();
 
         expect(screen.queryByRole('button', { name: /Thought/ })).toBeNull();
-        expect(container.querySelectorAll('.flow-tool-thought-mark')).toHaveLength(2);
+        // No mark on the row; the reasoning opens with the call.
+        expect(container.querySelectorAll('.flow-tool')).toHaveLength(2);
 
         fireEvent.click(screen.getByRole('button', { name: /Reading file: a\.txt/ }));
         expect(container.querySelector('.flow-tool-thought')).toHaveTextContent('Consult the rules');

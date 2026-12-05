@@ -1306,21 +1306,6 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                     {failed && <span className="flow-tool-failure">{t('activity.rowFailed')}</span>}
                 </div>
                 <div className="flow-tool-right">
-                    {step.autoApproved && (
-                        <span
-                            className="flow-tool-unasked-mark"
-                            role="img"
-                            aria-label={t(step.autoApproved === 'accept_edits' ? 'activity.unasked.edits' : 'activity.unasked.full')}
-                            title={t(step.autoApproved === 'accept_edits' ? 'activity.unasked.edits' : 'activity.unasked.full')}
-                        >
-                            <ShieldAlert size={11} aria-hidden="true" />
-                        </span>
-                    )}
-                    {step.thought && (
-                        <span className="flow-tool-thought-mark" title={t('activity.thoughtFirst')} aria-hidden="true">
-                            <Brain size={11} />
-                        </span>
-                    )}
                     {step.active && !waiting && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed((now - step.timestamp) / 1000)}</bdi>}
                     <span className={`flow-tool-chevron ${isExpanded ? 'expanded' : ''}`}>
                         <ChevronRight size={12} />
@@ -1341,8 +1326,9 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
 function stepInput(step: ActivityRow): string | undefined {
     if (step.commandOutput?.command) return step.commandOutput.command;
     if (!step.detail) return undefined;
-    const rows = argRows(step.detail);
-    const command = rows.find((r) => r.key === 'command');
+    // The model's short reason is the row's title, never part of what ran.
+    const rows = splitArgs(step.detail).filter((r) => r.key !== 'description');
+    const command = rows.find((r) => r.key === 'command' || (!r.key && rows.length === 1));
     if (command && COMMAND_TOOLS.has((step.tool ?? '').slice((step.tool ?? '').lastIndexOf('/') + 1))) return command.value;
     return rows.length === 1 ? rows[0].value : step.detail;
 }
@@ -1356,6 +1342,12 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
     return (
         <div className="flow-tool-detail">
             {autoNote && <FlowWarning step={autoNote} />}
+            {step.autoApproved && (
+                <div className="flow-tool-unasked">
+                    <ShieldAlert size={12} aria-hidden="true" />
+                    <span>{t(step.autoApproved === 'accept_edits' ? 'activity.unasked.edits' : 'activity.unasked.full')}</span>
+                </div>
+            )}
             {step.thought?.detail && (
                 <div className="flow-tool-thought">
                     <span className="flow-io-label">{thoughtLabel(false, thoughtMs, t)}</span>
@@ -1634,14 +1626,18 @@ function argRows(detail: string): { key?: string; value: string }[] {
     return rows.map((r) => ({ key: r.key, value: r.lines.join('\n').trim() }));
 }
 
-export function formatArgsDisplay(detail: string): React.ReactNode {
+function splitArgs(detail: string): { key?: string; value: string }[] {
     // Split on ", " only where a new `key: ` starts, so a list value stays on one row.
-    const parts = detail.includes('\n')
+    return detail.includes('\n')
         ? argRows(detail)
         : detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean).map((part) => {
             const row = ARG_ROW_RE.exec(part.trim());
             return row ? { key: row[1], value: (row[2] ?? '').trim() } : { value: part };
         });
+}
+
+export function formatArgsDisplay(detail: string): React.ReactNode {
+    const parts = splitArgs(detail);
 
     if (parts.length <= 1 && !(detail.includes('\n') && parts[0]?.key)) {
         return <span className="arg-value">{markStrayDirection(detail)}</span>;

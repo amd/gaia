@@ -168,7 +168,8 @@ it('marks a call Full access ran unasked on its own row, not with a second row',
     expect(steps.map((s) => [s.type, s.autoApproved])).toEqual([['tool', 'full_access']]);
     render(<AgentActivity steps={steps} isActive />);
     fireEvent.click(screen.getByRole('button', { expanded: false }));
-    expect(screen.getByRole('img', { name: 'Ran without asking: Full access was on' })).toBeVisible();
+    fireEvent.click(document.querySelector('.flow-card .flow-tool-header')!);
+    expect(screen.getByText('Ran without asking: Full access was on')).toBeVisible();
     expect(screen.queryByText(unasked)).toBeNull();
 });
 
@@ -183,8 +184,8 @@ it('names the mark in the interface language', () => {
 
     render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive />);
     fireEvent.click(screen.getByRole('button', { expanded: false }));
-    const mark = screen.getByRole('img', { name: /نُفّذ دون سؤال: كان قبول التعديلات مفعّلًا/ });
-    expect(mark).toHaveAttribute('title', expect.stringContaining('نُفّذ دون سؤال'));
+    fireEvent.click(document.querySelector('.flow-card .flow-tool-header')!);
+    expect(document.querySelector('.flow-tool-unasked')?.textContent).toMatch(/نُفّذ دون سؤال: كان قبول التعديلات مفعّلًا/);
 });
 
 it('keeps the notice as a row when no call is running to carry it', () => {

@@ -218,18 +218,6 @@
     border: 1px solid var(--border-recessed);
 }
 
-/* A call the model reasoned before; the reasoning opens with the call's detail. */
-.flow-tool-thought-mark {
-    display: inline-flex;
-    margin-inline-end: 6px;
-    color: var(--accent-cyan);
-}
-/* Same shield as the composer's Full access chip. */
-.flow-tool-unasked-mark {
-    display: inline-flex;
-    margin-inline-end: 6px;
-    color: var(--text-muted);
-}
 .flow-tool-thought {
     display: flex;
     flex-direction: column;
@@ -1086,4 +1074,13 @@
     .flow-live-row {
         transition: none;
     }
+}
+
+/* Inside an opened step: it ran without asking because of the chat's mode. */
+.flow-tool-unasked {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
 }
