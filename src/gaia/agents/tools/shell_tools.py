@@ -11,6 +11,7 @@ import binascii
 import contextlib
 import dataclasses
 import fnmatch
+import functools
 import ipaddress
 import logging
 import os
@@ -54,6 +55,7 @@ from gaia.agents.base.denied_effects import (
 )
 from gaia.agents.base.errors import exit_error
 from gaia.agents.base.file_snapshots import SnapshotError, before_change, note_untracked
+from gaia.agents.base.live_output import LiveOutput
 from gaia.agents.base.verification import (
     EXECUTED_KEY,
     NOT_EXECUTED,
@@ -8721,8 +8723,16 @@ class ShellToolsMixin:
             interrupt.wait(min(CANCEL_POLL_SECONDS, remaining))
         return True
 
+    def _live_output(self) -> Optional[LiveOutput]:
+        """Where a command's lines go while it runs, or None with no console."""
+        console = getattr(self, "console", None)
+        return LiveOutput(console) if console is not None else None
+
     def _communicate_or_cancel(
-        self, process: "subprocess.Popen", timeout: int
+        self,
+        process: "subprocess.Popen",
+        timeout: int,
+        live: Optional[LiveOutput] = None,
     ) -> Tuple[str, str, bool]:
         """Wait for *process*, checking for Stop while it runs.
 
@@ -8730,6 +8740,8 @@ class ShellToolsMixin:
         Stop during a 30-minute build would be honoured 30 minutes late. Waiting
         in short slices costs nothing (the call still blocks in select/reader
         threads) and lets the kill fire while the command is still running.
+        Each slice hands *live* what the command has printed so far; on
+        Windows the reader threads hold it until the end, so nothing shows.
 
         Returns:
             ``(stdout, stderr, cancelled)``.
@@ -8751,8 +8763,11 @@ class ShellToolsMixin:
                     timeout=min(CANCEL_POLL_SECONDS, remaining)
                 )
                 return stdout, stderr, False
-            except subprocess.TimeoutExpired:
-                continue  # slice expired, not the command's own deadline
+            except subprocess.TimeoutExpired as slice_end:
+                # A slice expired, not the command's own deadline.
+                if live is not None:
+                    live.update(slice_end.output, slice_end.stderr)
+                continue
 
     def _timeout_hint(self, timeout_class: str, cwd: str, command: str = "") -> str:
         """The next step after a kill: scope a check to what this turn changed.
@@ -9445,7 +9460,9 @@ class ShellToolsMixin:
         if not full_access:
             self._record_command_execution()
         try:
-            stdout, stderr, cancelled = self._communicate_or_cancel(process, timeout)
+            stdout, stderr, cancelled = self._communicate_or_cancel(
+                process, timeout, self._live_output()
+            )
         except subprocess.TimeoutExpired:
             stdout, stderr = terminate_process_tree(process)
             return {
@@ -9548,6 +9565,8 @@ class ShellToolsMixin:
             # inside its own (correct) timeout.
             timeout=MAX_COMMAND_TIMEOUT + 60,
             model_view=lean_shell_result,
+            # A reworded description is the same command run again.
+            dedup_key=("command", "working_directory", "timeout"),
         )
         # The class table leads the docstring because the prompt renders a tool
         # by its FIRST LINE; anything below is seen only by models using native
@@ -9561,8 +9580,9 @@ class ShellToolsMixin:
             # read as a string, so Optional[int] would tell a tool-calling model
             # to send "60". None still means "use the class default".
             timeout: int = None,
+            description: str = "",
         ) -> Dict[str, Any]:
-            """Run a shell command. Leave timeout unset — it defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest.
+            """Run a shell command. Leave timeout unset — it defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest. Set description: what it's for, in plain words.
 
             Chain on one line: 'a && b', 'a || b', 'a; b', 'a | b'. One
             approval covers the line; each part is allowlist-checked. '2>&1'
@@ -9576,12 +9596,16 @@ class ShellToolsMixin:
                 timeout: Maximum execution time in seconds, for the whole
                     line. Omit it for the class default above. Above the 3600s
                     ceiling it is refused, not clamped.
+                description: What this is for, in 3-8 plain words in the
+                    user's language ("Listing files in src"). Shown as the
+                    step's title; never changes what runs.
 
             Returns:
                 status, output, the last exit code; several steps add
                 'steps' (each with its code); a kill at the limit adds
                 'timed_out', 'timeout' and 'timeout_class'.
             """
+            del description  # Only the step's title; never part of what runs.
             working_directory = _expand_home(working_directory)
             try:
                 bypass = self.full_access_active()
@@ -9827,6 +9851,8 @@ class ShellToolsMixin:
                         "cwd": cwd,
                     }
 
+                # One tail for the whole line, so a later step adds to the earlier ones.
+                live = self._live_output()
                 for index, (step, step_cwd) in enumerate(zip(steps, step_cwds)):
                     if step.connector not in ("&&", "||"):
                         and_or_list += 1
@@ -9886,7 +9912,9 @@ class ShellToolsMixin:
                                 # Waiting in short slices is what lets a Stop
                                 # kill the command while it is still running,
                                 # not when its budget expires.
-                                self._communicate_or_cancel,
+                                functools.partial(
+                                    self._communicate_or_cancel, live=live
+                                ),
                                 bypass,
                                 **in_terminal,
                             )

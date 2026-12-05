@@ -49,6 +49,7 @@
     "take_screenshot",
     "transcribe_audio",
     "update_memory",
+    "update_plan",
     "wait_for_condition",
     "web_fetch",
     "web_search"

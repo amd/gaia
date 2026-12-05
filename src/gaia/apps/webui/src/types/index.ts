@@ -903,6 +903,12 @@ export interface RetrievalChunk {
 }
 
 /** A single step in the agent's execution. */
+/** The permission mode that let a call run without asking. */
+export type AutoApprovalMode = 'full_access' | 'accept_edits';
+
+/** A stage of the model's own plan (update_plan). */
+export type StageStatus = 'pending' | 'in_progress' | 'completed';
+
 export interface AgentStep {
     id: number;
     type: 'thinking' | 'commentary' | 'tool' | 'plan' | 'status' | 'error' | 'policy_alert';
@@ -938,6 +944,8 @@ export interface AgentStep {
     autoDeclined?: boolean;
     /** A memory save was refused (private chat, memory off): nothing stored, and not a failure (for type='tool'). */
     skipped?: boolean;
+    /** It ran without asking because this mode was on (for type='tool'). */
+    autoApproved?: AutoApprovalMode;
     /** Whether this step is currently running. */
     active?: boolean;
     /** Plan steps (for type='plan'). */
@@ -946,12 +954,18 @@ export interface AgentStep {
     planNarrations?: string[];
     /** Zero-based index of the plan step being executed (for type='plan'). */
     currentStep?: number;
+    /** The model's own stage list (update_plan): each stage's state, parallel to planSteps. */
+    stageStatuses?: StageStatus[];
     /** What the tool call does, in plain words (for type='tool'). */
     narration?: string;
+    /** The narration is the model's own words for the step, shown as written, untranslated. */
+    modelTitle?: boolean;
     /** Timestamp when this step started. */
     timestamp: number;
     /** Structured command output (for run_shell_command). */
     commandOutput?: CommandOutput;
+    /** The last lines its command has printed, while the call runs (for type='tool'). */
+    liveOutput?: string[];
     /** Retrieved document chunks (for RAG query tools). */
     retrievalChunks?: RetrievalChunk[];
     /** File list from file search tools. */

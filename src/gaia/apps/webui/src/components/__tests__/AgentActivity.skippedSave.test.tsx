@@ -37,6 +37,6 @@ describe('a refused memory save', () => {
     });
 
     it('leaves a save that went through as saved', () => {
-        expect(stepsSummary([{ ...refused, skipped: undefined }])).toBe('Saved to memory');
+        expect(stepsSummary([{ ...refused, skipped: undefined }])).toBe('Saved 1 thing to memory');
     });
 });

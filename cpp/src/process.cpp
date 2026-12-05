@@ -71,14 +71,37 @@ thread_local const std::function<bool()>* t_cancelled = nullptr;
 
 bool cancelRequestedHere() { return t_cancelled && *t_cancelled && (*t_cancelled)(); }
 
+using OutputObserver = std::function<void(const std::string&)>;
+
+// The output observer of the CommandOutputScope alive on this thread, if any.
+thread_local const OutputObserver* t_output = nullptr;
+
+constexpr auto kOutputTick = std::chrono::milliseconds(100);
+
+void observe(const OutputObserver* observer, const char* data, size_t size) {
+    if (observer && *observer) (*observer)(std::string(data, size));
+}
+
 #ifdef _WIN32
 // Commands, folders and file names are UTF-8 strings; Windows takes them wide.
 using detail::narrow;
 using detail::widen;
 #endif
 
-/// Read up to maxBytes from a FILE*, returning the captured data.
-std::string readStream(FILE* stream, size_t maxBytes) {
+/// Up to `size` bytes from `stream`; 0 at its end or on a failed or cancelled read.
+size_t readSome(FILE* stream, char* data, size_t size) {
+#ifdef _WIN32
+    // Whatever the pipe holds now, where fread would wait for all `size` bytes.
+    const int got = _read(_fileno(stream), data, static_cast<unsigned>(size));
+    return got > 0 ? static_cast<size_t>(got) : 0;
+#else
+    return std::fread(data, 1, size, stream);
+#endif
+}
+
+/// Read up to maxBytes from a FILE*, returning the captured data. Each piece read,
+/// kept or not, goes to `observer` as it arrives.
+std::string readStream(FILE* stream, size_t maxBytes, const OutputObserver* observer = nullptr) {
     if (!stream) return "";
 
     std::string output;
@@ -89,11 +112,12 @@ std::string readStream(FILE* stream, size_t maxBytes) {
     while (totalRead < maxBytes) {
         size_t toRead = std::min(buffer.size(),
                                  maxBytes - totalRead);
-        size_t bytesRead = std::fread(buffer.data(), 1, toRead, stream);
+        size_t bytesRead = readSome(stream, buffer.data(), toRead);
         if (bytesRead == 0) {
             ended = true;
             break;
         }
+        observe(observer, buffer.data(), bytesRead);
         output.append(buffer.data(), bytesRead);
         totalRead += bytesRead;
     }
@@ -101,8 +125,10 @@ std::string readStream(FILE* stream, size_t maxBytes) {
     // Drain remaining data so the process doesn't block on a full pipe, but don't store it.
     // Never after the stream ended or a read was cancelled: one more read could wait for good
     // on a pipe a background process still holds.
-    while (!ended && std::fread(buffer.data(), 1, buffer.size(), stream) > 0) {
-        // discard
+    while (!ended) {
+        const size_t bytesRead = readSome(stream, buffer.data(), buffer.size());
+        if (bytesRead == 0) break;
+        observe(observer, buffer.data(), bytesRead);
     }
 
     return output;
@@ -461,23 +487,30 @@ ProcessResult runWithTimeout(const std::string& command,
     // open; waiting before reading loses output if pipe buffer fills.
     std::string capturedStdout, capturedStderr;
     std::atomic<int> readersDone{0};
+    // The readers are other threads, so they are handed this thread's observer.
+    const OutputObserver* observer = t_output;
 
     std::thread convergentStdout([&]() {
-        capturedStdout = foldCrLf(readStream(stdoutFile, maxOutputBytes));
+        capturedStdout = foldCrLf(readStream(stdoutFile, maxOutputBytes, observer));
         ++readersDone;
     });
     std::thread convergentStderr([&]() {
-        capturedStderr = foldCrLf(readStream(stderrFile, maxOutputBytes));
+        capturedStderr = foldCrLf(readStream(stderrFile, maxOutputBytes, observer));
         ++readersDone;
     });
 
     // Wait for the process in short slices, so a cancel is seen while it runs.
     const bool limited = timeoutMs >= 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(limited ? timeoutMs : 0);
+    auto lastTick = std::chrono::steady_clock::now();
     DWORD waitResult = WAIT_TIMEOUT;
     for (;;) {
         waitResult = WaitForSingleObject(pi.hProcess, 25);
         if (waitResult != WAIT_TIMEOUT) break;
+        if (std::chrono::steady_clock::now() - lastTick >= kOutputTick) {
+            lastTick = std::chrono::steady_clock::now();
+            observe(observer, "", 0);
+        }
         if (cancelRequestedHere()) {
             result.cancelled = true;
             break;
@@ -641,6 +674,8 @@ ProcessResult runWithTimeout(const std::string& command,
     std::string stdoutBuf;
     std::string stderrBuf;
     std::array<char, 4096> readBuf;
+    const OutputObserver* observer = t_output;
+    auto lastTick = startTime;
 
     while (!processFinished) {
         // Check timeout
@@ -663,6 +698,7 @@ ProcessResult runWithTimeout(const std::string& command,
             ssize_t n = read(stdoutPipe[0], readBuf.data(), readBuf.size());
             if (n > 0) {
                 readAny = true;
+                observe(observer, readBuf.data(), static_cast<size_t>(n));
                 if (stdoutBuf.size() < maxOutputBytes) {
                     stdoutBuf.append(readBuf.data(),
                                      std::min(static_cast<size_t>(n), maxOutputBytes - stdoutBuf.size()));
@@ -673,6 +709,7 @@ ProcessResult runWithTimeout(const std::string& command,
             ssize_t n = read(stderrPipe[0], readBuf.data(), readBuf.size());
             if (n > 0) {
                 readAny = true;
+                observe(observer, readBuf.data(), static_cast<size_t>(n));
                 if (stderrBuf.size() < maxOutputBytes) {
                     stderrBuf.append(readBuf.data(),
                                      std::min(static_cast<size_t>(n), maxOutputBytes - stderrBuf.size()));
@@ -693,6 +730,10 @@ ProcessResult runWithTimeout(const std::string& command,
         } else if (!readAny) {
             // Brief sleep to avoid busy-waiting
             usleep(1000);  // 1ms
+        }
+        if (!processFinished && std::chrono::steady_clock::now() - lastTick >= kOutputTick) {
+            lastTick = std::chrono::steady_clock::now();
+            observe(observer, "", 0);
         }
     }
 
@@ -735,6 +776,51 @@ CommandCancelScope::CommandCancelScope(std::function<bool()> cancelled)
 }
 
 CommandCancelScope::~CommandCancelScope() { t_cancelled = previous_; }
+
+CommandOutputScope::CommandOutputScope(std::function<void(const std::string&)> onOutput)
+    : onOutput_(std::move(onOutput)), previous_(t_output) {
+    t_output = &onOutput_;
+}
+
+CommandOutputScope::~CommandOutputScope() { t_output = previous_; }
+
+std::vector<std::string> lastOutputLines(const std::string& text, size_t maxLines) {
+    std::vector<std::string> lines;
+    if (maxLines == 0) return lines;
+    std::string line;
+    const auto endLine = [&] {
+        if (line.find_first_not_of(" \t") != std::string::npos) lines.push_back(line);
+        line.clear();
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == '\n') {
+            endLine();
+        } else if (c == '\r') {
+            if (i + 1 < text.size() && text[i + 1] == '\n') continue;
+            line.clear();  // a progress bar redrawing its line
+        } else if (c == 0x1b) {
+            // CSI (ESC [ ... final byte) or OSC (ESC ] ... BEL or ESC \); else ESC and one byte.
+            if (i + 1 < text.size() && text[i + 1] == '[') {
+                i += 2;
+                while (i < text.size() && !(text[i] >= 0x40 && text[i] <= 0x7e)) ++i;
+            } else if (i + 1 < text.size() && text[i + 1] == ']') {
+                i += 2;
+                while (i < text.size() && text[i] != '\a' && !(text[i] == 0x1b && i + 1 < text.size() && text[i + 1] == '\\')) ++i;
+                if (i < text.size() && text[i] == 0x1b) ++i;
+            } else {
+                ++i;
+            }
+        } else if (c == '\t') {
+            line += "    ";
+        } else if (c >= 0x20 && c != 0x7f) {
+            line += static_cast<char>(c);
+        }
+    }
+    endLine();
+    if (lines.size() > maxLines) lines.erase(lines.begin(), lines.end() - static_cast<std::ptrdiff_t>(maxLines));
+    return lines;
+}
 
 bool CommandCancelScope::requested() { return cancelRequestedHere(); }
 

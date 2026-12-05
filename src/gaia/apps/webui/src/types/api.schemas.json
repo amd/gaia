@@ -331,6 +331,21 @@
         "title": "Active",
         "type": "boolean"
       },
+      "autoApproved": {
+        "anyOf": [
+          {
+            "enum": [
+              "full_access",
+              "accept_edits"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Autoapproved"
+      },
       "autoDeclined": {
         "anyOf": [
           {
@@ -488,6 +503,17 @@
         ],
         "title": "Mcptool"
       },
+      "modelTitle": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Modeltitle"
+      },
       "narration": {
         "anyOf": [
           {
@@ -628,6 +654,25 @@
           }
         ],
         "title": "Skipped"
+      },
+      "stageStatuses": {
+        "anyOf": [
+          {
+            "items": {
+              "enum": [
+                "pending",
+                "in_progress",
+                "completed"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Stagestatuses"
       },
       "success": {
         "anyOf": [

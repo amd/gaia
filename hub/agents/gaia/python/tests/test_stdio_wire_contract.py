@@ -386,6 +386,24 @@ def test_answer_check_status_matches_the_fixture():
     )
 
 
+def test_command_output_status_matches_the_fixture():
+    from gaia.ui.sse_translation import CanonicalTranslator
+
+    (event,) = CanonicalTranslator(run_id=None, agent_id="gaia").translate(
+        {
+            "type": "status",
+            "status": "working",
+            "phase": "command_output",
+            "message": "step 2",
+            "lines": ["step 1", "step 2"],
+        }
+    )
+
+    assert set(event) - {"type"} == set(EVENTS["status"]["fields"]) | {"phase"} | set(
+        EVENTS["status"]["command_output_extension"]
+    )
+
+
 def test_context_usage_matches_the_fixture(tmp_path):
     from gaia.agents.base.history import SessionHistory
 

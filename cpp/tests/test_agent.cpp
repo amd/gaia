@@ -5,6 +5,7 @@
 
 #include <limits>
 #include <gaia/agent.h>
+#include <gaia/process.h>
 
 #include <chrono>
 #include <future>
@@ -435,6 +436,68 @@ TEST(AgentTest, FollowupQueuedDuringToolStepInjectedBeforeNextLlmCall) {
     const auto infos = consolePtr->infos();
     EXPECT_NE(std::find(infos.begin(), infos.end(), "Picked up your follow-up: also include totals"), infos.end());
     EXPECT_FALSE(agent.queueFollowup("after turn"));
+}
+
+namespace {
+class OutputConsole : public SilentConsole {
+public:
+    void printToolOutput(const std::vector<std::string>& lines) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        calls_.push_back(lines);
+    }
+    std::vector<std::vector<std::string>> calls() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return calls_;
+    }
+
+private:
+    mutable std::mutex mu_;
+    std::vector<std::vector<std::string>> calls_;
+};
+
+bool holds(const std::vector<std::string>& lines, const std::string& needle) {
+    for (const auto& line : lines) {
+        if (line.find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+}  // namespace
+
+TEST(AgentTest, ACommandsOutputReachesTheConsoleWhileItRunsMasked) {
+    bench::MockLlmServer mock;
+    MockAgent agent(mockLoopConfig(mock));
+    auto console = std::make_unique<OutputConsole>();
+    OutputConsole* consolePtr = console.get();
+    agent.setOutputHandler(std::move(console));
+    const std::string token = std::string("ghp_") + "abcdefghijklmnopqrstuvwxyz0123";
+#ifdef _WIN32
+    const std::string command = "cmd /c \"echo step 1& echo token " + token + "& ping -n 3 127.0.0.1 >nul& echo step 2\"";
+#else
+    const std::string command = "echo step 1; echo token " + token + "; sleep 2; echo step 2";
+#endif
+    agent.tools().registerTool("bash_execute", "Runs a command", [&](const json&) -> json {
+        return json{{"stdout", ProcessRunner::run(command, 20000).stdout_output}};
+    });
+    mock.pushResponse(
+        R"({"choices":[{"message":{"content":"{\"thought\":\"run\",\"goal\":\"run\",\"tool\":\"bash_execute\",\"tool_args\":{}}"}}]})");
+    mock.pushResponse(jsonAnswer("Done."));
+
+    const json res = agent.processQuery("run it");
+
+    EXPECT_EQ(res["status"], "success");
+    const auto calls = consolePtr->calls();
+    ASSERT_FALSE(calls.empty());
+    bool midRun = false;
+    bool masked = false;
+    for (const auto& lines : calls) {
+        EXPECT_LE(lines.size(), 5u);
+        EXPECT_FALSE(holds(lines, token)) << "a live line showed the token";
+        if (holds(lines, "step 1") && !holds(lines, "step 2")) midRun = true;
+        // cmd writes each echo on its own, so "step 1" may be shown before this line.
+        if (holds(lines, "token [redacted]")) masked = true;
+    }
+    EXPECT_TRUE(midRun) << "nothing was shown before the command ended";
+    EXPECT_TRUE(masked) << "the token's line was never shown masked";
 }
 
 TEST(AgentTest, FollowupQueuedDuringFinalAnswerTriggersExtraStep) {

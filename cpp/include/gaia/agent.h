@@ -371,6 +371,10 @@ protected:
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
 
+    /// A rule about how to call tools, kept next to the reply format where the model reads it
+    /// last; with native tool calls (no format section) it ends the prompt instead.
+    virtual std::string toolCallRule() const { return ""; }
+
     /// Selector hook: which skill set fits this launch's runtime state?
     ///
     /// Called only when no explicit set was requested — an explicit choice must

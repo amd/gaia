@@ -30,6 +30,7 @@ from gaia.agents.base.console import (
     timeout_denial_message,
     unattended_denial_message,
 )
+from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
 from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
@@ -51,6 +52,7 @@ from gaia.agents.tools.connect_card import (
     CONNECT_CARD_SUMMARY,
     connect_card_in,
 )
+from gaia.agents.tools.plan_tools import PLAN_TOOL, check_stages
 from gaia.llm.providers.lemonade import (
     NATIVE_TOOL_CALLS_PREFIX,
     TOOL_CALL_PROGRESS_INTERVAL_S,
@@ -66,7 +68,9 @@ from gaia.ui.event_narration import (
     is_private_memory_write,
     sanitize_memory_args,
     sanitize_memory_result,
+    step_reason,
     tool_phrase,
+    unasked_notice,
 )
 from gaia.ui.generated_media import is_remote_or_device_path
 from gaia.ui.turn_summary import TurnLedger, search_hits
@@ -831,10 +835,22 @@ class SSEOutputHandler(OutputHandler):
         # Live line for a draft answer a check is replacing; the draft is taken
         # back when the next reply or tool call starts. None when none is.
         self._superseded_answer: Optional[str] = None
+        # The call in flight is update_plan, whose events become the checklist.
+        self._stage_call = False
 
     def _emit(self, event: Dict[str, Any]):
         """Push an event to the queue for SSE delivery."""
         etype = event.get("type") if event else None
+        if etype in ("tool_start", "tool_args", "tool_result", "tool_end"):
+            if etype == "tool_start":
+                self._stage_call = event.get("tool") == PLAN_TOOL
+            if self._stage_call:
+                # The stage list is the turn's checklist, never a step of its own.
+                if etype == "tool_start":
+                    self._flush_commentary()
+                elif etype == "tool_args":
+                    self._emit_stages(event.get("args"))
+                return
         if self._superseded_answer is not None and etype in (
             "chunk",
             "tool_start",
@@ -859,11 +875,7 @@ class SSEOutputHandler(OutputHandler):
             )
             self._text_since_tool += event.get("content") or ""
         elif etype == "tool_start":
-            # Text written just before a call narrates the work; it is not the answer.
-            note = self._text_since_tool.strip()
-            if note:
-                self.event_queue.put({"type": "commentary", "content": note})
-            self._text_since_tool = ""
+            self._flush_commentary()
         elif etype == "answer":
             self._text_since_tool = ""
         elif etype in ("thinking", "status") and event.get("retracts_answer"):
@@ -872,6 +884,32 @@ class SSEOutputHandler(OutputHandler):
             self._text_since_tool = ""
             self._shown_fence, self._shown_line_start = None, True
         self.event_queue.put(event)
+
+    def _flush_commentary(self) -> None:
+        """Text written just before a call narrates the work; it is not the answer."""
+        note = self._text_since_tool.strip()
+        if note:
+            self.event_queue.put({"type": "commentary", "content": note})
+        self._text_since_tool = ""
+
+    def _emit_stages(self, args: Any) -> None:
+        """Send update_plan's list as the turn's checklist; a bad list waits for the model's retry."""
+        try:
+            stages = check_stages(
+                (args or {}).get("items") if isinstance(args, dict) else None
+            )
+        except ValueError as e:
+            logger.info("update_plan list not shown: %s", e)
+            return
+        texts = [s["content"] for s in stages]
+        self.event_queue.put(
+            {
+                "type": "plan",
+                "steps": texts,
+                "step_narrations": texts,
+                "stage_statuses": [s["status"] for s in stages],
+            }
+        )
 
     def _fence_at(self, unshown: str) -> "tuple[Optional[str], bool]":
         """Fence and line-start state at the end of *unshown*, after what was shown."""
@@ -1067,15 +1105,17 @@ class SSEOutputHandler(OutputHandler):
                 else self._last_tool_label
             )
             self.record_tool_args(safe_args)
-            self._emit(
-                {
-                    "type": "tool_args",
-                    "tool": self._last_tool_name,
-                    "args": safe_args,
-                    "detail": detail,
-                    "narration": derive_narration(self._last_tool_name, data),
-                }
-            )
+            event = {
+                "type": "tool_args",
+                "tool": self._last_tool_name,
+                "args": safe_args,
+                "detail": detail,
+                "narration": derive_narration(self._last_tool_name, data),
+            }
+            if step_reason(self._last_tool_name, data):
+                # The model's own words: the UI shows them as written, untranslated.
+                event["model_title"] = True
+            self._emit(event)
             return
 
         # Render-map fix (#2109): for tools registered in _RENDER_TOOL_TO_LANG,
@@ -1386,6 +1426,17 @@ class SSEOutputHandler(OutputHandler):
         if target:
             event["target"] = target
         self._emit(event)
+
+    def report_tool_output(self, lines: List[str]):
+        self._emit(
+            {
+                "type": "status",
+                "status": "working",
+                "message": lines[-1],
+                "phase": COMMAND_OUTPUT_PHASE,
+                "lines": list(lines),
+            }
+        )
 
     def report_speed(self, tokens: int, ms: int):
         self._emit({"type": "speed", "tokens": tokens, "ms": ms})
@@ -2387,10 +2438,9 @@ class SSEOutputHandler(OutputHandler):
                 {
                     "type": "status",
                     "status": "warning",
-                    "message": (
-                        "Full access is on, so GAIA didn't ask first. "
-                        f"{derive_narration(tool_name, tool_args)}"
-                    ),
+                    "message": unasked_notice("full_access", tool_name, tool_args),
+                    # A mark on the call's own step, not a row of its own.
+                    "auto_approved": {"action": tool_name, "mode": "full_access"},
                 }
             )
             return True
@@ -2402,10 +2452,8 @@ class SSEOutputHandler(OutputHandler):
                 {
                     "type": "status",
                     "status": "info",
-                    "message": (
-                        "Accept edits is on, so GAIA didn't ask first. "
-                        f"{derive_narration(tool_name, tool_args)}"
-                    ),
+                    "message": unasked_notice("accept_edits", tool_name, tool_args),
+                    "auto_approved": {"action": tool_name, "mode": "accept_edits"},
                 }
             )
             return True
@@ -3085,9 +3133,13 @@ class SSEOutputHandler(OutputHandler):
         self._emit(None)  # Sentinel value
 
 
-def _format_tool_args(  # pylint: disable=unused-argument
-    tool_name: str, args: Dict[str, Any]
-) -> str:
+# The Agent UI shows a shell command whole when its step is opened.
+_WHOLE_ARGS = {("run_shell_command", "command")}
+_ARG_CHARS = 150
+_WHOLE_ARG_CHARS = 4000
+
+
+def _format_tool_args(tool_name: str, args: Dict[str, Any]) -> str:
     """Format tool arguments into a human-readable string."""
     if not args:
         return ""
@@ -3097,12 +3149,13 @@ def _format_tool_args(  # pylint: disable=unused-argument
     for key, value in args.items():
         if value is None or value == "" or value is False:
             continue
+        limit = _WHOLE_ARG_CHARS if (tool_name, key) in _WHOLE_ARGS else _ARG_CHARS
         if value is True:
             parts.append(key)
         elif isinstance(value, (list, tuple)):
             parts.append(f"{key}: {', '.join(str(v) for v in value)}")
-        elif isinstance(value, str) and len(value) > 150:
-            parts.append(f"{key}: {value[:150]}...".replace("\n", "\n  "))
+        elif isinstance(value, str) and len(value) > limit:
+            parts.append(f"{key}: {value[:limit]}...".replace("\n", "\n  "))
         else:
             parts.append(f"{key}: {value}".replace("\n", "\n  "))
 

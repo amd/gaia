@@ -18,6 +18,7 @@ from .file_io_tools import FileIOToolsMixin
 from .file_monitor_tools import FileToolsMixin
 from .file_tools import FileSearchToolsMixin
 from .filesystem_tools import FileSystemToolsMixin
+from .plan_tools import PlanToolsMixin
 from .rag_tools import RAGToolsMixin
 from .reasoning_tools import ReasoningEffortToolsMixin
 from .scratchpad_tools import ScratchpadToolsMixin
@@ -38,6 +39,7 @@ __all__ = [
     "FileSearchToolsMixin",
     "FileToolsMixin",
     "FileSystemToolsMixin",
+    "PlanToolsMixin",
     "RAGToolsMixin",
     "ReasoningEffortToolsMixin",
     "ScratchpadToolsMixin",

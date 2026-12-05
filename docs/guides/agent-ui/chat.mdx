@@ -39,16 +39,30 @@ sent message; hover it to read what the skill does. See [Skills](/guides/gaia#sk
 
 ## While GAIA works
 
-- **While GAIA works** the reply builds up as a timeline. Short notes GAIA
-  writes before a tool call ("I'll check the forecast first") appear in full,
-  each step shows as one line with its own timer, and live reasoning scrolls
-  by under **Thinking**. A line at the end says what the model is doing between
-  steps. Picking up a skill gets its own highlighted line.
-- **GAIA's eyes** sit in the icon spot of whatever is running: two small pixel
-  eyes that look around while GAIA thinks, scan while it reads, strain while a
-  tool runs, and look up at you when it needs an answer. When a step finishes,
-  its icon takes their place, all in the same blue, and a finished thought's
-  eyes turn into a small pixel brain. The spot never changes size, so the text
+- **While GAIA works** one quiet line says what it is doing now and for how
+  long ("Running tests · 12s"). Short notes GAIA writes before a
+  tool call ("I'll check the forecast first") appear in full above it. Click
+  the line for a card of the steps so far, one row each, with the running one
+  last and thinking shown as "Thought for 3s". An error, a warning or an offer
+  to download a model never hides behind the line.
+- **On a longer job** GAIA first lists the stages it will go through, two to
+  five short lines in its own words ("Get the price", "Check market signals",
+  "Weigh the evidence"), and ticks each one off as it finishes. The list stays
+  put, and under it one line with GAIA's eyes says what it is doing now and how
+  long the turn has run; click it for the steps of the stage under way. Click a
+  finished stage to see the steps it took. A quick question gets no stages,
+  only its steps.
+- **Open a step** for what went in and what came out: the command or the file
+  name in one block and its output in another, with a note when GAIA ran it
+  without asking because Full access was on. A step that failed says
+  "failed" at the end of its row and why when you open it. **Details** under
+  the output shows the tool's name, its raw arguments and, for a command, the
+  folder it ran in and its exit code.
+- **GAIA's eyes** lead the turn's one live line, and stay there until the turn
+  ends: two small pixel eyes that look around while GAIA thinks, scan while it
+  reads, strain while a tool runs, and look up at you when it needs an answer.
+  In the card of steps each step shows its own icon, all in the same blue, and
+  a thought shows a small pixel brain. The spot never changes size, so the text
   beside it never moves. They first react for a couple of
   seconds to your message, as GAIA would: a small bow at a thank-you, sadness
   when you share bad news, a glare if you insult her, a determined look when
@@ -66,15 +80,19 @@ sent message; hover it to read what the skill does. See [Skills](/guides/gaia#sk
   question mark when GAIA ends by asking you something, so you know it is
   your turn. Hover it, or listen with a
   screen reader, for what it means ("GAIA is sad"). It sits on the
-  thought that led to the answer, or on the folded line of steps; a reply
+  thought that led to the answer, or on the folded line of the turn; a reply
   with no steps gets it on a short line of its own, and only when it is not
   the brain. Each state plays a
   little differently every time. In Arabic the eyes are mirrored, so they read
   and glance from right to left. With reduced motion turned on in your system
   settings the eyes hold still.
-- **Once the answer is in**, the steps between two notes fold into one line
-  ("Read web page, read file") you can open for the detail, and reasoning
-  folds to "Thought for 8s".
+- **Once the answer is in**, the whole turn folds into one muted line above it
+  ("Ran 30 commands, read 8 files, 1 failed · 2m 10s") that opens to the same
+  card, with the notes and steps. A turn with stages opens to its stages, all
+  ticked off. Reopened chats show it folded too. A turn that failed, was
+  stopped or was cut off stays open, so you can see what happened, and a
+  stopped turn marks the stage it reached and shows its steps.
+  Reasoning folds to "Thought for 8s".
 
 ## The line under an answer
 

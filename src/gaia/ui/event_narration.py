@@ -10,10 +10,11 @@ doing*, not the harness driving it:
 
     Checking your installed skills
     Loading skill: github-triage
-    Running command: git log --oneline -5
+    Checking git history
 
-This module derives those phrases. It is stdlib-only and free of ``gaia``
-imports, matching ``sse_translation``'s dependency-light contract, so it
+This module derives those phrases. It is stdlib-only, importing only its
+stdlib-only sibling :mod:`gaia.ui.command_titles`, matching
+``sse_translation``'s dependency-light contract, so it
 unit-tests without Lemonade, a registry, or a running agent.
 
 Two entry points:
@@ -42,6 +43,8 @@ import math
 import re
 from pathlib import PureWindowsPath
 from typing import Any, Dict, Mapping, Optional
+
+from gaia.ui.command_titles import command_title
 
 #: ``channel`` value marking an event as harness bookkeeping rather than a
 #: description of the user's work. Lives here because the layer that *tags*
@@ -192,6 +195,7 @@ _NARRATION_OVERRIDES = {
     "answer_question_about_image": "Looking at the image",
     "analyze_image": "Looking at the image",
     "request_user_input": "Asking you a question",
+    "update_plan": "Updating the plan",
     "run_python": "Running Python",
     "execute_python_file": "Running a Python file",
     "bookmark": "Bookmarking a folder",
@@ -251,6 +255,23 @@ _FILE_NAME_TOOLS = frozenset(
 )
 
 _WHITESPACE_RUN = re.compile(r"\s+")
+
+#: The optional argument a model fills with what a call is for, in a few plain
+#: words ("Reading Antigravity's saved chats"). It titles the step and nothing
+#: else: the tool ignores it, and the opened step still shows what ran.
+STEP_REASON_ARG = "description"
+
+#: Tools that take :data:`STEP_REASON_ARG`. Elsewhere ``description`` can be
+#: real content (an event's description), so it is never read as a title.
+STEP_REASON_TOOLS = frozenset({"run_shell_command", "run_python", "bash_execute"})
+
+#: Longest model-written title; past it the text is the model's, not a title.
+_REASON_MAX_CHARS = 60
+
+#: Control, zero-width and bidi characters: a title can't hide or reorder text.
+_HIDDEN_CHARS = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]"
+)
 
 #: Memory write tools whose narration and arguments carry privacy or UUID rules.
 MEMORY_WRITE_TOOLS = frozenset({"remember", "update_memory", "forget"})
@@ -410,6 +431,23 @@ def _seconds_phrase(value: Any) -> Optional[str]:
     return f"{value:g} s" if float(value).is_integer() else f"{value:.1f} s"
 
 
+def step_reason(tool: str, args: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """The model's few words on what this call is for, made safe to show; None without one.
+
+    Untrusted display text: hidden characters are dropped, whitespace
+    collapsed, and the length capped, so it can only ever be a short title.
+    """
+    if tool not in STEP_REASON_TOOLS or not isinstance(args, Mapping):
+        return None
+    raw = args.get(STEP_REASON_ARG)
+    if not isinstance(raw, str):
+        return None
+    text = _collapse(_HIDDEN_CHARS.sub(" ", raw)).rstrip(".").strip()
+    if not text:
+        return None
+    return _clip(text[:1].upper() + text[1:], _REASON_MAX_CHARS)
+
+
 def _audio_narration(tool: str, args: Mapping[str, Any]) -> Optional[str]:
     """Music/SFX generation reads as what is being made and how long."""
     if tool == "list_audio_generation_models":
@@ -429,6 +467,31 @@ def _audio_narration(tool: str, args: Mapping[str, Any]) -> Optional[str]:
     if isinstance(prompt, str) and _collapse(prompt):
         return f"{base}: {_clip(_collapse(prompt), _ARG_MAX_CHARS)}"
     return base
+
+
+# The line each engine sends when a gated call ran without asking; the Agent UI
+# marks that call's step instead of showing the line as a row.
+UNASKED_NOTICES = {
+    "full_access": "Full access is on, so GAIA didn't ask first.",
+    "accept_edits": "Accept edits is on, so GAIA didn't ask first.",
+}
+
+
+def unasked_notice(mode: str, tool: str, args: Optional[Mapping[str, Any]]) -> str:
+    """The line for a call ``mode`` let run without asking, with the call in plain words."""
+    return f"{UNASKED_NOTICES[mode]} {derive_narration(tool, args)}"
+
+
+def unasked_mode(message: str) -> Optional[str]:
+    """Which mode an unasked-call line names, or None for any other line."""
+    return next(
+        (
+            mode
+            for mode, notice in UNASKED_NOTICES.items()
+            if message.startswith(notice)
+        ),
+        None,
+    )
 
 
 def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str:
@@ -453,6 +516,10 @@ def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str
     if audio is not None:
         return audio
 
+    reason = step_reason(name, args)
+    if reason:
+        return reason
+
     if is_private_memory_write(name, args):
         detail = None
     else:
@@ -467,10 +534,17 @@ def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str
             detail = PureWindowsPath(detail).name or detail
 
     override = _NARRATION_OVERRIDES.get(name)
-    # A shell tool without its command is worse than useless — it hides the one
-    # thing the user needs to see. Say so rather than narrating a bare verb.
+    # What the command does in plain words; the opened step shows the command.
     if override is None and _is_shell_tool(name):
-        return f"Running command: {detail}" if detail else "Running a shell command"
+        command = next(
+            (
+                args[key]
+                for key in ("command", "cmd", "script", "shell_command")
+                if isinstance(args.get(key), str) and args[key].strip()
+            ),
+            None,
+        )
+        return command_title(command) if command else "Running a shell command"
 
     base = override or _humanize_tool(name)
     return f"{base}: {detail}" if detail else base
@@ -649,6 +723,8 @@ __all__ = [
     "DEBUG_CHANNEL",
     "MEMORY_WRITE_TOOLS",
     "PRIVATE_MEMORY_PLACEHOLDER",
+    "STEP_REASON_ARG",
+    "STEP_REASON_TOOLS",
     "derive_narration",
     "derive_preview",
     "format_count",
@@ -657,5 +733,6 @@ __all__ = [
     "is_sensitive_memory_args",
     "sanitize_memory_args",
     "sanitize_memory_result",
+    "step_reason",
     "tool_phrase",
 ]

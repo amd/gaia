@@ -197,3 +197,25 @@ def test_unset_or_on_keeps_the_recap(monkeypatch, value):
     else:
         monkeypatch.setenv("GAIA_AGENT_PLAN_RECAP", value)
     assert plan_recap_enabled() is True
+
+
+def test_after_a_plan_runs_the_live_line_says_it_reads_the_results(agent):
+    replies = [_plan(), _answer()]
+
+    def _stream(*_, **__):
+        chunk = SimpleNamespace(text=replies.pop(0), is_complete=False)
+        yield chunk
+
+    chat = _stub_chat(agent)
+    chat.send_messages_stream = MagicMock(side_effect=_stream)
+    agent.streaming = True
+    agent.console.report_phase = MagicMock()
+
+    agent.process_query(_TASK)
+
+    readings = [
+        c.args[1]
+        for c in agent.console.report_phase.call_args_list
+        if c.args[0] == "reading"
+    ]
+    assert readings == ["Reading your request", "Reading the tool results"]

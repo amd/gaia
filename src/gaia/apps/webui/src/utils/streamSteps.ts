@@ -58,6 +58,7 @@ export function agentEventToStep(event: StreamEvent, stepIdRef: { current: numbe
                 tool: event.tool,
                 detail: event.detail,
                 narration: event.narration,
+                ...(event.model_title ? { modelTitle: true } : {}),
                 active: true, timestamp: ts,
                 mcpServer: event.mcp_server,
                 mcpServerLabel: event.mcp_server_label,
@@ -74,6 +75,7 @@ export function agentEventToStep(event: StreamEvent, stepIdRef: { current: numbe
                 id, type: 'plan', label: 'Created plan',
                 planSteps: event.steps, planNarrations: event.step_narrations,
                 currentStep: event.current_step, active: false,
+                ...(event.stage_statuses ? { stageStatuses: event.stage_statuses } : {}),
                 success: true, timestamp: ts,
             };
         case 'step':

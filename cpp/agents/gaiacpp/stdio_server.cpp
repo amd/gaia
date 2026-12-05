@@ -360,6 +360,10 @@ public:
     void printToolProgress(const std::string& phase, const std::string& m) override {
         server_.write({{"type", "status"}, {"message", m}, {"phase", phase}});
     }
+    void printToolOutput(const std::vector<std::string>& lines) override {
+        if (lines.empty()) return;
+        server_.write({{"type", "status"}, {"phase", "command_output"}, {"message", lines.back()}, {"lines", lines}});
+    }
     void printReasoningProgress(size_t words) override {
         server_.write({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
                        {"message", "Reasoning - " + std::to_string(words) + " words so far"}});

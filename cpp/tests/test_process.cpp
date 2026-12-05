@@ -8,6 +8,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <stdexcept>
 #include <system_error>
@@ -1220,3 +1221,57 @@ TEST(BashToolsTest, EnvInspectNeverRunsProgramsPlantedInTheWorkingFolder) {
     EXPECT_NE(result.value("os", "").find("OS Name"), std::string::npos) << result.dump();
 }
 #endif
+
+// ---------------------------------------------------------------------------
+// Output while a command runs
+// ---------------------------------------------------------------------------
+
+namespace {
+#ifdef _WIN32
+// ping -n 3 waits about two seconds between the two lines.
+const char* kLineThenPause = "cmd /c \"echo first& ping -n 3 127.0.0.1 >nul& echo second\"";
+#else
+const char* kLineThenPause = "echo first; sleep 2; echo second";
+#endif
+}  // namespace
+
+TEST(ProcessRunnerTest, OutputReachesTheScopeWhileTheCommandRuns) {
+    std::mutex mu;
+    std::string seen;
+    std::chrono::steady_clock::time_point firstAt;
+    int ticks = 0;
+    const auto started = std::chrono::steady_clock::now();
+    ProcessResult result;
+    {
+        CommandOutputScope scope([&](const std::string& piece) {
+            std::lock_guard<std::mutex> lock(mu);
+            if (piece.empty()) {
+                ++ticks;
+                return;
+            }
+            if (seen.find("first") == std::string::npos) firstAt = std::chrono::steady_clock::now();
+            seen += piece;
+        });
+        result = ProcessRunner::run(kLineThenPause, 20000);
+    }
+    const auto ended = std::chrono::steady_clock::now();
+    ASSERT_EQ(result.exitCode, 0) << result.stderr_output;
+    std::lock_guard<std::mutex> lock(mu);
+    EXPECT_NE(seen.find("first"), std::string::npos);
+    EXPECT_NE(seen.find("second"), std::string::npos);
+    // The first line arrived before the pause, not with the rest at the end.
+    EXPECT_LT(firstAt - started, ended - started - std::chrono::milliseconds(1000));
+    EXPECT_GE(ticks, 5) << "no ticks while the command was quiet";
+    EXPECT_NE(result.stdout_output.find("second"), std::string::npos) << "the result still holds all of it";
+}
+
+TEST(LastOutputLines, ShowsTheEndOfTheOutputAsATerminalWould) {
+    EXPECT_EQ(lastOutputLines("a\nb\nc\nd\ne\nf\ng\n", 5), (std::vector<std::string>{"c", "d", "e", "f", "g"}));
+    EXPECT_EQ(lastOutputLines("one\n\n   \ntwo", 5), (std::vector<std::string>{"one", "two"}));
+    EXPECT_EQ(lastOutputLines("10%\r50%\r100%\r\ndone\r\n", 5), (std::vector<std::string>{"100%", "done"}));
+    EXPECT_EQ(lastOutputLines("\x1b[32mPASSED\x1b[0m test\n\x1b]0;title\x07next\n", 5),
+              (std::vector<std::string>{"PASSED test", "next"}));
+    EXPECT_EQ(lastOutputLines("a\tb\x01\n", 5), (std::vector<std::string>{"a    b"}));
+    EXPECT_TRUE(lastOutputLines("", 5).empty());
+    EXPECT_TRUE(lastOutputLines("x\n", 0).empty());
+}

@@ -18,6 +18,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <regex>
 #include <set>
@@ -659,10 +660,19 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
+    const std::string rule = toolCallRule();
     if (!willSendTools) {
-        oss << (cfg.responseMode == ResponseMode::Conversational
-                    ? CONVERSATIONAL_FORMAT_TEMPLATE
-                    : RESPONSE_FORMAT_TEMPLATE);
+        std::string format =
+            cfg.responseMode == ResponseMode::Conversational ? CONVERSATIONAL_FORMAT_TEMPLATE : RESPONSE_FORMAT_TEMPLATE;
+        if (!rule.empty()) {
+            // After the format's opening line, before how to call a tool.
+            const size_t header = format.find("====\n");
+            const size_t firstPara = format.find("\n\n", header);
+            format.insert(firstPara + 2, rule + "\n\n");
+        }
+        oss << format;
+    } else if (!rule.empty()) {
+        oss << "\n" << rule << "\n";
     }
 
     return oss.str();
@@ -1542,6 +1552,70 @@ std::string clippedArgs(const json& args) {
     while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
     return text.substr(0, cut) + "...";
 }
+
+// What a running tool's command prints, passed to the console as its last few lines.
+class LiveCommandOutput {
+public:
+    LiveCommandOutput(OutputHandler& console, std::string tool) : console_(console), tool_(std::move(tool)) {}
+
+    // A piece of output, or "" as a tick; sends what is new at most every kEvery.
+    void take(const std::string& piece) {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto now = std::chrono::steady_clock::now();
+        if (!piece.empty()) {
+            tail_ += piece;
+            if (tail_.size() > kKeepBytes) {
+                tail_.erase(0, tail_.size() - kKeepBytes);
+                cut_ = true;
+            }
+            dirty_ = true;
+            readAt_ = now;
+        }
+        if (!dirty_ || (sent_ && now - sentAt_ < kEvery)) return;
+        // A line cut by the trim could hide what masks a secret, so it goes.
+        const size_t start = cut_ ? tail_.find('\n') : 0;
+        if (start == std::string::npos) return;
+        // A line still arriving may hold half a token, which no longer looks like one;
+        // it shows once the command has paused on it.
+        size_t end = tail_.size();
+        const bool quiet = now - readAt_ >= kEvery;
+        if (!quiet && tail_.back() != '\n') {
+            end = tail_.rfind('\n');
+            if (end == std::string::npos || end < start) return;
+        } else {
+            dirty_ = false;
+        }
+        // Masked as the result is, over the whole window: a key's BEGIN line is what
+        // hides the lines under it.
+        const std::string masked = redactToolResult(tool_, json(tail_.substr(start, end - start))).get<std::string>();
+        std::vector<std::string> lines = lastOutputLines(masked, kLines);
+        for (auto& text : lines) {
+            if (text.size() > kLineBytes) text = text.substr(0, utf8Boundary(text, kLineBytes)) + "...";
+        }
+        if (lines.empty() || lines == shown_) return;
+        shown_ = lines;
+        sent_ = true;
+        sentAt_ = now;
+        console_.printToolOutput(lines);
+    }
+
+private:
+    static constexpr size_t kKeepBytes = 16384;  // past a whole private key
+    static constexpr size_t kLines = 5;
+    static constexpr size_t kLineBytes = 200;
+    static constexpr auto kEvery = std::chrono::milliseconds(250);
+
+    OutputHandler& console_;
+    const std::string tool_;
+    std::mutex mu_;
+    std::string tail_;
+    bool cut_ = false;
+    bool dirty_ = false;
+    bool sent_ = false;
+    std::chrono::steady_clock::time_point sentAt_;
+    std::chrono::steady_clock::time_point readAt_;
+    std::vector<std::string> shown_;
+};
 } // namespace
 
 json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
@@ -1552,6 +1626,9 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
     try {
+        const std::string shownAs = tools_.resolveName(toolName);
+        LiveCommandOutput live(console(), shownAs.empty() ? toolName : shownAs);
+        CommandOutputScope showOutput([&live](const std::string& piece) { live.take(piece); });
         result = tools_.executeTool(toolName, toolArgs);
     } catch (const std::exception& e) {
         result = json{{"status", "error"}, {"error", std::string("Tool '") + toolName + "' failed: " + e.what()}};
@@ -2840,8 +2917,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 if (cancelRequested()) break;
 
                 const json& toolArgs = decodedArgs[i];
+                // A reworded description is still the same call to the loop guard.
+                const json sameCall = tools_.callIdentity(tc.name, toolArgs);
 
-                if (const int period = loopPeriod(toolCallHistory, tc.name, toolArgs,
+                if (const int period = loopPeriod(toolCallHistory, tc.name, sameCall,
                                                   cfg.maxConsecutiveRepeats)) {
                     if (loopWarned) {
                         console_->printWarning("Detected repeated tool call loop. Breaking out.");
@@ -2858,7 +2937,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     reply.content = loopNudge(tc.name, cfg.maxConsecutiveRepeats, period);
                     messages.push_back(reply);
                     warnedLoop = toolCallHistory;
-                    warnedLoop.emplace_back(tc.name, toolArgs);
+                    warnedLoop.emplace_back(tc.name, sameCall);
                     toolCallHistory.clear();
                     continue;
                 }
@@ -2873,7 +2952,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->printToolComplete();
                 console_->prettyPrintJson(toolResult, "Tool Result");
 
-                recordToolCall(toolCallHistory, tc.name, toolArgs, cfg.maxConsecutiveRepeats);
+                recordToolCall(toolCallHistory, tc.name, sameCall, cfg.maxConsecutiveRepeats);
                 announcePushes = 0;  // narration that is followed by the work is progress
 
                 Message toolMsg;
@@ -2890,7 +2969,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     executionState_ = AgentState::ERROR_RECOVERY;
                     lastToolFailed = true;
                 } else {
-                    toolSucceeded(tc.name, toolArgs);
+                    toolSucceeded(tc.name, sameCall);
                 }
             }
 
@@ -3073,9 +3152,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (toolArgs.is_null()) toolArgs = json::object();
             if (parsed.toolArgsAreText) toolArgs = typeTextArgs(tools_, toolName, std::move(toolArgs));
             malformedStreak = 0;
+            const json sameCall = tools_.callIdentity(toolName, toolArgs);
 
             // Loop detection — a call, or a short cycle of calls, repeated maxConsecutiveRepeats times
-            if (const int period = loopPeriod(toolCallHistory, toolName, toolArgs,
+            if (const int period = loopPeriod(toolCallHistory, toolName, sameCall,
                                               cfg.maxConsecutiveRepeats)) {
                 if (loopWarned) {
                     console_->printWarning("Detected repeated tool call loop. Breaking out.");
@@ -3090,7 +3170,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 nudge.content = loopNudge(toolName, cfg.maxConsecutiveRepeats, period);
                 messages.push_back(nudge);
                 warnedLoop = toolCallHistory;
-                warnedLoop.emplace_back(toolName, toolArgs);
+                warnedLoop.emplace_back(toolName, sameCall);
                 toolCallHistory.clear();
                 continue;
             }
@@ -3105,7 +3185,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             console_->printToolComplete();
             console_->prettyPrintJson(toolResult, "Tool Result");
 
-            recordToolCall(toolCallHistory, toolName, toolArgs, cfg.maxConsecutiveRepeats);
+            recordToolCall(toolCallHistory, toolName, sameCall, cfg.maxConsecutiveRepeats);
             announcePushes = 0;  // narration that is followed by the work is progress
 
             // Add tool result to messages
@@ -3122,7 +3202,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 executionState_ = AgentState::ERROR_RECOVERY;
                 lastToolFailed = true;
             } else {
-                toolSucceeded(toolName, toolArgs);
+                toolSucceeded(toolName, sameCall);
             }
 
             if (parsed.droppedToolCalls > 0) {

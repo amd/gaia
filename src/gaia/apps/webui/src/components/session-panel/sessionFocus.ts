@@ -166,8 +166,8 @@ const SHELL_TOOL = 'run_shell_command';
  * ", " for one or two, by newlines for more, in whatever order the model sent.
  */
 const COMMAND_ARG = /(?:^|,[ \t]*|\n)[ \t]*command:[ \t]?/;
-/** Where the command's value ends: the next argument. A timeout (Fast and light's is in ms) is a number, so a script line about one is not it. */
-const NEXT_ARG = /(?:,[ \t]*|\n)[ \t]*(?:working_directory:[ \t]|timeout(?:_ms)?:[ \t]?\d+[ \t]*(?:,|\n|$))/;
+/** Where the command's value ends: the next argument (the model's short reason is one). A timeout (Fast and light's is in ms) is a number, so a script line about one is not it. */
+const NEXT_ARG = /(?:,[ \t]*|\n)[ \t]*(?:working_directory:[ \t]|description:[ \t]|timeout(?:_ms)?:[ \t]?\d+[ \t]*(?:,|\n|$))/;
 
 /** The command line of a shell step: its output's own record, else the argument the step was shown with. */
 function commandLine(step: AgentStep): string | null {

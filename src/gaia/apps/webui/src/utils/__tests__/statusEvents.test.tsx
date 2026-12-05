@@ -3,7 +3,7 @@
 
 /** A warning status the agent raises is a row of its own while the turn runs. */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AgentActivity } from '../../components/AgentActivity';
 import { stripIsolates } from '../../i18n/registry';
@@ -74,8 +74,9 @@ it('keeps the finished download as a step of the turn, above the call still runn
     ]);
     expect(useChatStore.getState().liveStatus).toBeNull();
 
-    const { container } = render(<AgentActivity steps={steps} isActive toolStatus="Transcribing 14s of audio" />);
-    const rows = [...container.querySelectorAll('.flow-done, .flow-tool')].map((el) => el.className);
+    const { container } = render(<AgentActivity steps={steps} isActive running toolStatus="Transcribing 14s of audio" />);
+    fireEvent.click(container.querySelector('.flow-live-row')!);
+    const rows = [...container.querySelectorAll('.flow-card .flow-done, .flow-card .flow-tool')].map((el) => el.className);
     expect(rows).toHaveLength(2);
     expect(rows[0]).toContain('flow-done');
     expect(rows[1]).toContain('flow-tool');
@@ -144,4 +145,56 @@ it('translates gaiacpp reasoning progress and uses singular for 1 word', () => {
     } as StreamEvent, { current: 0 });
     expect(stripIsolates(useChatStore.getState().liveStatus ?? ''))
         .toBe('جارٍ الاستدلال — الكلمات حتى الآن: 1,234 (Reasoning — 1,234 words so far)');
+});
+
+const unasked = "Full access is on, so GAIA didn't ask first. Running command: ls";
+
+function runningCommand(ids: { current: number }) {
+    useChatStore.getState().addAgentStep({
+        id: ++ids.current, type: 'tool', label: 'Using tool', tool: 'run_shell_command',
+        narration: 'Running command: ls', active: true, timestamp: 1,
+    });
+}
+
+it('marks a call Full access ran unasked on its own row, not with a second row', () => {
+    const ids = { current: 0 };
+    runningCommand(ids);
+    applyStatusEvent({
+        type: 'status', status: 'warning', message: unasked,
+        auto_approved: { action: 'run_shell_command', mode: 'full_access' },
+    } as StreamEvent, ids);
+
+    const steps = useChatStore.getState().agentSteps;
+    expect(steps.map((s) => [s.type, s.autoApproved])).toEqual([['tool', 'full_access']]);
+    render(<AgentActivity steps={steps} isActive />);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(document.querySelector('.flow-card .flow-tool-header')!);
+    expect(screen.getByText('Ran without asking: Full access was on')).toBeVisible();
+    expect(screen.queryByText(unasked)).toBeNull();
+});
+
+it('names the mark in the interface language', () => {
+    const ids = { current: 0 };
+    runningCommand(ids);
+    applyStatusEvent({
+        type: 'status', status: 'info', message: unasked,
+        auto_approved: { action: 'edit_file', mode: 'accept_edits' },
+    } as StreamEvent, ids);
+    useChatStore.setState({ locale: 'ar' });
+
+    render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive />);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(document.querySelector('.flow-card .flow-tool-header')!);
+    expect(document.querySelector('.flow-tool-unasked')?.textContent).toMatch(/نُفّذ دون سؤال: كان قبول التعديلات مفعّلًا/);
+});
+
+it('keeps the notice as a row when no call is running to carry it', () => {
+    const ids = { current: 0 };
+    applyStatusEvent({
+        type: 'status', status: 'warning', message: unasked,
+        auto_approved: { action: 'run_shell_command', mode: 'full_access' },
+    } as StreamEvent, ids);
+
+    const steps = useChatStore.getState().agentSteps;
+    expect(steps.map((s) => [s.type, s.label])).toEqual([['status', unasked]]);
 });
