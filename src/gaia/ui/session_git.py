@@ -253,7 +253,11 @@ def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
         ignored = _ignored(root, rel)
         files = [f for f, r in zip(files, rel) if r not in ignored]
         rel = [r for r in rel if r not in ignored]
-        status_unchecked = None if _git_repo_config_is_plain(root) else STATUS_UNCHECKED
+        status_unchecked = (
+            None
+            if _git_repo_config_is_plain(root, check_hooks=False)
+            else STATUS_UNCHECKED
+        )
         dirty = (
             _run(
                 _read_git_argv(

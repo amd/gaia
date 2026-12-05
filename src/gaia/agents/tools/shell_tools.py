@@ -5963,39 +5963,8 @@ _GIT_FALSE_VALUES = frozenset({"false", "no", "off", "0", ""})
 _GIT_SHELL_VALUE_KEY = re.compile(r"^(?:alias\..*|submodule\..*\.update)$")
 #: How long reading one config file may take before the repo counts as odd.
 _GIT_CONFIG_READ_SECONDS = 10
-#: Hook filenames that git itself executes (ignoring ``*.sample`` and docs).
-_GIT_HOOK_NAMES = frozenset(
-    {
-        "applypatch-msg",
-        "pre-applypatch",
-        "post-applypatch",
-        "pre-commit",
-        "pre-merge-commit",
-        "prepare-commit-msg",
-        "commit-msg",
-        "post-commit",
-        "pre-rebase",
-        "post-checkout",
-        "post-merge",
-        "pre-push",
-        "pre-receive",
-        "update",
-        "proc-receive",
-        "post-receive",
-        "post-update",
-        "reference-transaction",
-        "push-to-checkout",
-        "pre-auto-gc",
-        "post-rewrite",
-        "sendemail-validate",
-        "fsmonitor-watchman",
-        "p4-changelist",
-        "p4-prepare-changelist",
-        "p4-post-changelist",
-        "p4-pre-submit",
-        "post-index-change",
-    }
-)
+#: Hook filenames that a read-only git command can trigger (status rewrites the index).
+_GIT_READ_HOOK_NAMES = frozenset({"post-index-change", "fsmonitor-watchman"})
 
 
 def _git_config_runs_program(key: str, value: Optional[str]) -> bool:
@@ -6098,16 +6067,17 @@ def _git_dirs(start: str) -> Optional[List[Path]]:
 
 
 def _git_hooks_dir_has_hooks(hooks_dir: Path) -> bool:
-    """Whether *hooks_dir* contains any active git hook (true on OSError)."""
+    """Whether *hooks_dir* contains any read-triggered git hook (true on OSError)."""
     try:
         if not hooks_dir.exists():
             return False
         if not hooks_dir.is_dir():
             return True
         for entry in hooks_dir.iterdir():
-            if entry.name.lower() in _GIT_HOOK_NAMES and (
-                entry.is_file() or entry.is_symlink()
-            ):
+            name = entry.name.lower()
+            if name.endswith(".exe"):
+                name = name[:-4]
+            if name in _GIT_READ_HOOK_NAMES and (entry.is_file() or entry.is_symlink()):
                 return True
         return False
     except OSError:
@@ -6124,13 +6094,14 @@ def _git_worktree_root(start: str) -> Optional[Path]:
     return None
 
 
-def _git_repo_config_is_plain(start: str) -> bool:
+def _git_repo_config_is_plain(start: str, *, check_hooks: bool = True) -> bool:
     """Whether the repository around *start* configures no program for git.
 
     Ordinary settings (submodules, LFS, signing on commit...) keep a repo
     plain. A key in ``_GIT_PROGRAM_CONFIG_KEY`` set to anything but a false
-    value, an include, a config git can't read, or an active hook in
-    ``.git/hooks`` or ``core.hooksPath`` makes it ask.
+    value, an include, a config git can't read, or (when *check_hooks* is
+    true) a read-triggered hook in ``.git/hooks`` or ``core.hooksPath`` makes
+    it ask.
     """
     dirs = _git_dirs(start)
     if dirs is None:
@@ -6157,13 +6128,20 @@ def _git_repo_config_is_plain(start: str) -> bool:
             for k, v in entries:
                 if k.lower() == "core.hookspath":
                     hooks_path_value = v
+    if not check_hooks:
+        return True
     if hooks_path_value is not None:
         val = hooks_path_value.strip()
         if val and val.lower() not in ("/dev/null", "nul"):
-            root = _git_worktree_root(start)
-            if root is None:
-                return False
-            if _git_hooks_dir_has_hooks((root / val).resolve()):
+            expanded = Path(os.path.expanduser(val))
+            if expanded.is_absolute():
+                hooks_dir = expanded.resolve()
+            else:
+                root = _git_worktree_root(start)
+                if root is None:
+                    return False
+                hooks_dir = (root / expanded).resolve()
+            if _git_hooks_dir_has_hooks(hooks_dir):
                 return False
     else:
         for gitdir in dirs:
@@ -7892,7 +7870,7 @@ class ShellToolsMixin:
                         "status": "error",
                         "tier": TIER_CONFIRM,
                         "error": (
-                            "This repository's own git config names a program "
+                            "This repository's own git config or hooks name a program "
                             "git may run, so git here needs the user's approval."
                         ),
                         "has_errors": True,

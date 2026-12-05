@@ -676,7 +676,7 @@ def test_an_unchecked_repo_still_commits_when_the_user_confirms(
 
 
 @pytest.mark.parametrize("use_custom_hooks_path", [False, True])
-def test_a_repo_with_hook_is_skipped_and_never_runs_hook_on_describe(
+def test_a_repo_with_hook_never_runs_hook_and_still_reports_status_on_describe(
     client, session_id, repo, chat_edit, tmp_path, use_custom_hooks_path
 ):
     marker = tmp_path / "hook-ran"
@@ -693,8 +693,8 @@ def test_a_repo_with_hook_is_skipped_and_never_runs_hook_on_describe(
 
     r = _describe(client, session_id)
     assert not marker.exists()
-    assert r["status_unchecked"] == session_git.STATUS_UNCHECKED
-    assert r["uncommitted"] == []
+    assert r["status_unchecked"] is None
+    assert sorted(r["uncommitted"]) == ["app.py", "util.py"]
 
 
 def test_unasked_git_reads_disable_hooks_path(

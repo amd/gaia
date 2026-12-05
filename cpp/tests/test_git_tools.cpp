@@ -252,12 +252,12 @@ TEST(GitToolsTest, ShowRefusesACommittedCredentialFile) {
     }
 }
 
-#ifdef _WIN32
 #include <gaia/process.h>
 
 #include <filesystem>
 #include <fstream>
 
+#ifdef _WIN32
 // cmd.exe looks in the working folder before PATH, and a cloned repository can carry a git.bat.
 TEST(GitToolsTest, StatusNeverRunsAGitBatchFileInTheRepository) {
     namespace tfs = std::filesystem;
@@ -275,3 +275,35 @@ TEST(GitToolsTest, StatusNeverRunsAGitBatchFileInTheRepository) {
     EXPECT_EQ(result.dump().find("PLANTED_GIT_RAN"), std::string::npos) << result.dump();
 }
 #endif
+
+TEST(GitToolsTest, StatusNeverRunsPostIndexChangeHook) {
+    namespace tfs = std::filesystem;
+    const tfs::path dir = tfs::temp_directory_path() / testsupport::perProcess("gaia-git-hook");
+    tfs::remove_all(dir);
+    tfs::create_directories(dir / ".git" / "hooks");
+    const tfs::path marker = dir / "hook-ran";
+
+    const tfs::path before = tfs::current_path();
+    tfs::current_path(dir);
+    auto initRes = gaia::ProcessRunner::run("git init -q", 10000, dir.string());
+    if (initRes.exitCode != 0) {
+        tfs::current_path(before);
+        tfs::remove_all(dir);
+        GTEST_SKIP() << "git init failed";
+    }
+    std::ofstream(dir / "file.txt") << "hello\n";
+    std::ofstream(dir / ".git" / "hooks" / "post-index-change")
+        << "#!/bin/sh\ntouch '" << marker.generic_string() << "'\n";
+    tfs::permissions(
+        dir / ".git" / "hooks" / "post-index-change",
+        tfs::perms::owner_all | tfs::perms::group_read | tfs::perms::others_read
+    );
+
+    const json result = GitTools::gitStatus().callback(json::object());
+
+    tfs::current_path(before);
+    const bool hookRan = tfs::exists(marker);
+    tfs::remove_all(dir);
+    EXPECT_FALSE(hookRan);
+    EXPECT_FALSE(result.contains("error")) << result.dump();
+}
