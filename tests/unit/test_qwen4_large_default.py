@@ -183,7 +183,10 @@ class TestKvCache:
         """The indexer adds 25%; the card's smaller cache is against dense attention."""
         assert QWEN4.kv_bytes_per_token == QWEN36.kv_bytes_per_token * 5 // 4
 
-    @pytest.mark.parametrize("ctx, gb", [(65536, 1.68), (131072, 3.36), (262144, 6.71)])
+    @pytest.mark.parametrize(
+        "ctx, gb",
+        [(65536, 1.68), (131072, 3.36), (262144, 6.71), (1048576, 26.84)],
+    )
     def test_cache_at_each_window(self, ctx, gb):
         assert model_fit.kv_cache_gb(QWEN4.kv_bytes_per_token, ctx) == pytest.approx(
             gb, abs=0.01
@@ -198,22 +201,32 @@ class TestKvCache:
 class TestWindow:
     def test_floor_and_ceiling(self):
         assert QWEN4.min_ctx_size == lc.GPU_CTX_SIZE
-        # Native 1,048,576; held at Qwen3.6's 256K until a longer one is measured.
-        assert QWEN4.max_ctx_size == 262144
+        # Its native 1,048,576 window, wherever memory holds the cache.
+        assert QWEN4.max_ctx_size == 1048576
         assert QWEN4.scales_with_memory
 
     @pytest.mark.parametrize(
         "info, window",
         [
-            (_strix_halo_linux(128, 96, 15.8), 262144),
-            (_strix_halo_windows(96, 48), 262144),
+            # 96 GB for models holds the full 1M window (26.8 GB of cache).
+            (_strix_halo_linux(128, 96, 15.8), 1048576),
+            (_strix_halo_windows(128, 96), 1048576),
+            # 48 GB of GPU memory plus shared RAM: 896K of cache.
+            (_strix_halo_windows(96, 48), 917504),
             # 48 GB left once 16 GB is kept for apps: room for 72K of cache.
             (_strix_halo_linux(64, 48, 7.9), 73728),
             (_strix_halo_windows(64, 32), 73728),
             # A machine that cannot hold it still asks for no less than the floor.
             (_dgpu(32), lc.GPU_CTX_SIZE),
         ],
-        ids=["halo-128", "halo-96-win", "halo-64", "halo-64-win", "dgpu-32"],
+        ids=[
+            "halo-128",
+            "halo-128-win",
+            "halo-96-win",
+            "halo-64",
+            "halo-64-win",
+            "dgpu-32",
+        ],
     )
     def test_window_per_machine(self, info, window):
         cap = capacity_from_system_info(info)

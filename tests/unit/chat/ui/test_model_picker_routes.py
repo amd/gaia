@@ -367,7 +367,7 @@ def test_automatic_clears_the_choice(client, lemonade):
 def test_a_size_above_the_fit_is_refused(client, lemonade):
     resp = client.put(
         "/api/providers/local/context",
-        json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 1048576},
+        json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 2097152},
     )
     assert resp.status_code == 422
     assert "not offered" in resp.json()["detail"]

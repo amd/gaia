@@ -343,7 +343,7 @@ class TestStrixHaloUnchanged:
 
     def test_windows_strix_halo_128(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20))
-        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 262144
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
 
     def test_linux_strix_halo_128_with_qwen_resident(self, machine):
@@ -355,7 +355,7 @@ class TestStrixHaloUnchanged:
             _ram(32, 25, gpus=[card]),
             loaded={QWEN: 262144, EMBEDDER: 2048},
         )
-        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 262144
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
 
     def test_default_model_is_still_qwen(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20))

@@ -828,7 +828,7 @@ class TestRealLemonadeReports:
         monkeypatch.delenv("GAIA_CTX_SIZE", raising=False)
 
         url = "http://windows-strix-halo.test:13305/api/v1"
-        assert lc.resolve_ctx_size(lc.LARGE_DEFAULT_MODEL_NAME, base_url=url) == 262144
+        assert lc.resolve_ctx_size(lc.LARGE_DEFAULT_MODEL_NAME, base_url=url) == 1048576
 
     def test_windows_igpu_with_no_recorded_memory_still_fails_loudly(self, monkeypatch):
         monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 0.0)
@@ -1066,8 +1066,8 @@ class TestQwenWindowFollowsMemory:
     @pytest.mark.parametrize(
         "info,window",
         [
-            # 96 GB carve-out + 15.8 GB GTT: GAIA's 262144 ceiling.
-            (STRIX_HALO_128, 262144),
+            # 96 GB carve-out + 15.8 GB GTT: the full 1M window.
+            (STRIX_HALO_128, 1048576),
             # 48 GB once 16 GB is kept for apps: 43.2 GB usable - 40 GB weights
             # - 1.35 GB embedder leaves ~74K of KV.
             (STRIX_HALO_64, 73728),
@@ -1085,7 +1085,7 @@ class TestQwenWindowFollowsMemory:
         assert lc.context_for_capacity(QWEN, cap) == window
 
     def test_native_maximum_is_registered_next_to_the_floor(self):
-        assert (QWEN.min_ctx_size, QWEN.max_ctx_size) == (lc.GPU_CTX_SIZE, 262144)
+        assert (QWEN.min_ctx_size, QWEN.max_ctx_size) == (lc.GPU_CTX_SIZE, 1048576)
         assert QWEN.kv_bytes_per_token == 10 * (2 * 256 * 2 * 2 + 128 * 2 * 2)
 
     def test_gemma_does_not_opt_in(self):

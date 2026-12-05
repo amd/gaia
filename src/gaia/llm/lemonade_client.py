@@ -468,7 +468,7 @@ DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 
 # The default on a 64 GB+ Strix Halo, or any GPU that holds it — 37.1 GB of
 # weights and vision projector plus a ~1.7 GB KV cache at its 64K floor
-# (~42 GB), so a 48 GB GPU but not a 32 GB one, which gets Gemma. Its window then grows with memory, to 256K. A
+# (~42 GB), so a 48 GB GPU but not a 32 GB one, which gets Gemma. Its window then grows with memory, to its native 1M. A
 # CPU-only PC keeps Gemma: it could fit in RAM but decodes too slowly to be the
 # default. A Lemonade built-in MoE (3B active) since Lemonade 2026.50.3, whose
 # llama.cpp (b12969+) is the first to load it. ``gaia init`` picks it only when
@@ -2398,8 +2398,8 @@ MODELS = {
         thinking=True,
         # As Lemonade lists it: 24.72 + 11.52 GB of shards + 0.9 GB projector.
         size_gb=37.1,
-        # Native window is 1M; held at Qwen3.6's 256K until a longer one is measured.
-        max_ctx_size=262144,
+        # Its native 1M window, taken where memory holds the cache (26.8 GB at 1M).
+        max_ctx_size=1048576,
         # 10 of its 40 layers are sparse attention; the 30 Gated DeltaNet layers
         # keep a fixed-size state. Per token, llama.cpp caches on each sparse
         # layer 2 KV heads x 256 dims x K+V x f16 (2 KiB) plus one 128-dim
