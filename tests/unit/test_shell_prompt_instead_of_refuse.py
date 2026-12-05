@@ -721,7 +721,10 @@ def test_a_policy_refusal_becomes_a_one_time_prompt(repo, command, note):
     assert risk_line == note
 
     assert result["status"] == "denied"
-    assert result["hint"] == DECLINED_HINT
+    assert result["hint"].startswith(DECLINED_HINT)
+    # A no to a call outside the folder points back into it.
+    outside = "outside this chat's folder" in result["hint"]
+    assert outside == note.startswith("Reads or changes files outside")
 
 
 def test_an_outside_path_is_named_and_approved_before_the_run(repo, monkeypatch):
