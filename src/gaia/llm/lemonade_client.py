@@ -732,6 +732,55 @@ def downloaded_vision_model(
     return candidates[0]
 
 
+def vision_reader(
+    chat_model: Optional[str], client: "LemonadeClient"
+) -> Tuple[Optional[str], Optional[str]]:
+    """The model to read images with while *chat_model* chats, for a harness
+    that can't pick one itself (gaiacpp behind the Agent UI).
+
+    Returns ``(model, None)``, or ``(None, why)`` when no model can read them.
+    Same rule as the image tools: :func:`resolve_default_vision_model`, a loaded
+    tested model first (:func:`resident_vision_model`), and a downloaded one
+    when the pick isn't (:func:`downloaded_vision_model`). Only a catalog entry
+    that says ``downloaded: false`` refuses, as in the VLM client; a catalog
+    that can't be read leaves the request to report what fails.
+    """
+    from gaia.llm.surface_hints import AGENT_UI_VISION_DOWNLOAD_STEP
+
+    picked = resolve_default_vision_model(chat_model)
+    if picked is None:
+        return None, vision_off_reason(client.base_url)
+    picked = resident_vision_model(picked, client=client)
+    try:
+        catalog = client.list_models(show_all=True)
+    except LemonadeClientError as e:
+        log.warning("Could not check that %s is downloaded: %s", picked, e)
+        return picked, None
+    entries = catalog.get("data", []) if isinstance(catalog, dict) else []
+    entry = next(
+        (
+            m
+            for m in entries
+            if isinstance(m, dict) and _model_ids_match(m.get("id"), picked)
+        ),
+        None,
+    )
+    if (
+        entry is None
+        or entry.get("downloaded") is not False
+        or cloud_model_provider(picked, entry)
+    ):
+        return picked, None
+    substitute = downloaded_vision_model(picked, entries, client)
+    if substitute:
+        return substitute, None
+    return None, (
+        f"GAIA can't read this image yet: it reads images with {picked}, which "
+        f"isn't downloaded, and it won't send them to this chat model. "
+        f"{AGENT_UI_VISION_DOWNLOAD_STEP}"
+    )
+
+
 # Default embedding model: EmbeddingGemma 300M (768-dim). Not a Lemonade
 # built-in — registered as a ``user.`` custom model on first pull via
 # checkpoint + recipe + the ``embedding`` label (see MODELS entry).

@@ -17,7 +17,7 @@ import pytest
 
 from gaia.agents.base import history
 from gaia.config import GaiaConfigError
-from gaia.llm.lemonade_client import GPU_CTX_SIZE, LemonadeClientError
+from gaia.llm.lemonade_client import LemonadeClientError
 from gaia.llm.model_fit import ModelFitError
 from gaia.llm.providers.claude import CLAUDE_CTX_SIZE
 from gaia.ui import _chat_helpers as helpers
@@ -235,9 +235,11 @@ def test_relayed_budget_follows_the_in_process_window_policy(monkeypatch):
         history.relayed_history_budget("claude-opus-4", "q", cloud=False)
         == CLAUDE_CTX_SIZE // 2
     )
-    # Cloud: GAIA's 64K admission budget, with the reply outside it.
+    # Cloud with no window in the catalogue: GAIA's default, the reply outside it.
+    monkeypatch.setattr("gaia.llm.lemonade_client.cloud_model_info", lambda _m: None)
+    default = history.CLOUD_DEFAULT_CTX
     assert history.relayed_history_budget("fireworks.qwen3", "q", cloud=True) == min(
-        GPU_CTX_SIZE // 2, GPU_CTX_SIZE - 10 - 2048
+        default // 2, default - 10 - 2048
     )
     _window(monkeypatch, 16384)
     assert (

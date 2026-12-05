@@ -378,6 +378,7 @@ struct Start {
     bool shell = false;
     std::function<bool()> hostAlive;
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
+    NativeToolCalls nativeTools = NativeToolCalls::Always;
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -412,7 +413,7 @@ protected:
         c.streaming = s.streaming;
         c.maxSteps = 6;
         c.llmRetries = 0;
-        c.nativeToolCalls = NativeToolCalls::Always;
+        c.nativeToolCalls = s.nativeTools;
         GaiaAgent::Options o;
         o.skills = false;
         o.webTools = false;
@@ -432,7 +433,7 @@ protected:
         so.editRoots = {work_.string()};
         so.memory = s.memory;
         so.memoryPath = o.memoryPath;
-        so.nativeTools = NativeToolCalls::Always;
+        so.nativeTools = s.nativeTools;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
         so.confirmTimeout = s.confirmTimeout;
@@ -2114,6 +2115,28 @@ TEST_F(GaiacppStdio, WarmUpIsSkippedForACloudModel) {
     finish();
 }
 
+TEST_F(GaiacppStdio, CustomCloudProviderIsRemoteSkipsWarmUpAndUsesNativeTools) {
+    bench::MockLlmServer cold(/*reportModelLoaded=*/false);
+    cold.setModelsList(
+        R"({"data":[{"id":"venice.fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    Start s;
+    s.baseUrl = cold.baseUrl();
+    s.model = "venice.fast";
+    s.nativeTools = NativeToolCalls::Auto;
+    start(s);
+    const json status = waitFor("status");
+    EXPECT_EQ(status["model_backend"], "venice");
+    EXPECT_EQ(status["model_remote"], true);
+    EXPECT_EQ(agent_->config().nativeToolCalls, NativeToolCalls::Always);
+    EXPECT_TRUE(agent_->config().streaming);
+    ask(std::string("\0gaia:warm_up\0", 14));
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["answer"], "warm_up_skipped");
+    EXPECT_EQ(cold.loadRequestCount(), 0);
+    finish();
+}
+
 TEST_F(GaiacppStdio, WarmUpFailureIsAnErrorNotASilentSkip) {
     bench::MockLlmServer cold(/*reportModelLoaded=*/false);
     cold.setLoadStatus(500);
@@ -2187,6 +2210,31 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesListsAndRefuses) {
     const auto last = events();
     EXPECT_EQ(last[last.size() - 2]["model_backend"], "fireworks");
     EXPECT_EQ(last[last.size() - 2]["model_remote"], true);
+}
+
+TEST_F(GaiacppStdio, ModelCommandSwitchesToCustomCloudProvider) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"venice.fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    Start s;
+    s.nativeTools = NativeToolCalls::Auto;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model venice.fast");
+    const json switched = waitTerminal(queries_);
+    ASSERT_TRUE(switched.is_object());
+    EXPECT_EQ(switched["type"], "final") << switched.dump();
+    EXPECT_NE(switched["answer"].get<std::string>().find("cloud: chat is sent to venice"), std::string::npos)
+        << switched.dump();
+    const auto after = events();
+    const json& ping = after[after.size() - 2];
+    EXPECT_EQ(ping["model_id"], "venice.fast");
+    EXPECT_EQ(ping["model_backend"], "venice");
+    EXPECT_EQ(ping["model_remote"], true);
+    EXPECT_EQ(agent_->config().nativeToolCalls, NativeToolCalls::Always);
+    EXPECT_TRUE(agent_->config().streaming);
+    finish();
 }
 
 TEST_F(GaiacppStdio, ModelSwitchFailsLoudlyWhenTheServerIsGone) {
