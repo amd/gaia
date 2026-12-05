@@ -9,14 +9,17 @@ so after each Deny the model retried it and the same card came back twice.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from gaia.agents.base.agent import DECLINED_HINT, Agent
+from gaia.agents.base.call_risk import RERUN_QUESTION_ARG
 from gaia.agents.base.console import AgentConsole
 from gaia.agents.base.denied_effects import DeclinedCalls, DeniedEffects
 from gaia.agents.base.tools import tool
+from gaia.agents.base.verification import NOT_EXECUTED
 
 ECHO = "echo hi​there"
 
@@ -173,19 +176,25 @@ def test_a_console_with_nobody_to_ask_is_not_a_no(tmp_path):
     assert not agent._declined_calls
 
 
-def test_no_to_the_reroute_question_covers_that_exact_call(tmp_path):
-    """Saying no to the reroute question is a no to that call, asked once."""
+def test_no_to_the_reroute_card_covers_that_exact_call(tmp_path):
+    """Saying no to the reroute card is a no to that call, asked once (#9855)."""
 
-    class _Asking(_DenyShellConsole):
+    class _Watching(_DenyShellConsole):
+        """A person at the Agent UI: they answer cards, even under Full access."""
+
+        asks_past_preapproval = True
+        answers_confirmations = True
+
         def __init__(self):
             super().__init__()
-            self.questions = []
+            self.cards = []
 
-        def request_user_input_blocking(self, message, choices=None, **_):
-            self.questions.append(message)
-            return Agent.KEEP_DENIED_EFFECT
+        def confirm_tool_execution(self, tool_name, tool_args):
+            if RERUN_QUESTION_ARG in (tool_args or {}):
+                self.cards.append(tool_args[RERUN_QUESTION_ARG])
+            return super().confirm_tool_execution(tool_name, tool_args)
 
-    console = _Asking()
+    console = _Watching()
     agent = _agent(console, tmp_path)
     agent._execute_tool("run_shell_command", _shell("pytest -q"))
 
@@ -194,7 +203,123 @@ def test_no_to_the_reroute_question_covers_that_exact_call(tmp_path):
 
     assert first["status"] == "denied" and again["status"] == "denied"
     assert again["already_declined"] is True
-    assert len(console.questions) == 1
+    # Asked once, on a card; the second time it is not put to them at all.
+    assert len(console.cards) == 1
+    assert console.prompted.count("pytest -q -x") == 1
+
+
+class _PersonAtTheCards(_DenyShellConsole):
+    """A person at the Agent UI: they answer cards, even under Full access.
+
+    Records each card that carries a re-run question, and says ``yes`` or ``no``
+    to everything, so a decline is a real one.
+    """
+
+    asks_past_preapproval = True
+    answers_confirmations = True
+
+    def __init__(self, yes: bool = False):
+        super().__init__()
+        self.cards = []
+        self.yes = yes
+
+    def confirm_tool_execution(self, tool_name, tool_args):
+        if isinstance(tool_args, dict) and RERUN_QUESTION_ARG in tool_args:
+            self.cards.append(tool_args[RERUN_QUESTION_ARG])
+        return self.yes
+
+
+def test_a_rerun_refused_before_its_card_leaves_no_note_for_the_next_call(
+    tmp_path, monkeypatch
+):
+    """A re-run refused on the way to its card leaves no note behind.
+
+    The note is taken when the card is built. A re-run refused before that — its
+    write lands outside the chat's folders — must not leave it for the next,
+    unrelated call to pick up and show another command's question (#9882).
+    """
+    outside = tmp_path / "elsewhere" / "notes.txt"
+    outside.parent.mkdir()
+    outside.write_text("kept\n")
+    refused = {**NOT_EXECUTED, "status": "error", "error": "outside the chat's folders"}
+
+    def _lands_outside(self, tool_name, prompt_args):
+        # Only the re-run lands outside the chat's folders, with nobody to ask.
+        if (prompt_args or {}).get("command") == "pytest -q -x":
+            return refused
+        return None
+
+    monkeypatch.setattr(Agent, "_write_target_outside_scope", _lands_outside)
+
+    console = _PersonAtTheCards(yes=False)
+    agent = _agent(console, tmp_path)
+    agent.console = console
+    declined = agent._execute_tool("run_shell_command", _shell("pytest -q"))
+    assert declined["status"] == "denied"
+
+    # The re-run repeats that effect, and is refused for landing outside.
+    held = agent._execute_tool("run_shell_command", _shell("pytest -q -x"))
+    assert held["executed"] is False
+    assert console.cards == []
+
+    # An unrelated call afterwards: asked on its own card, about itself alone.
+    console.yes = True
+    agent._execute_tool("run_shell_command", _shell("ls"))
+
+    assert console.cards == []
+
+
+def test_a_rerun_that_cannot_carry_its_question_is_refused_not_run(tmp_path):
+    """No card, no run: a re-run with nothing to carry its question is refused.
+
+    The question rides on the card's arguments. Where a host gives none — and
+    the tool is not asked about on its own — nothing would say what the call
+    repeats. Running the declined effect unasked is the one outcome this exists
+    to prevent, so the call is refused (#9882).
+    """
+    victim = tmp_path / "victim.txt"
+    victim.write_text("kept\n")
+
+    class _ShellAndDelete(_Probe):
+        """A gated shell, and a delete tool that is not asked about on its own."""
+
+        def _register_tools(self):
+            super()._register_tools()
+            agent = self
+
+            @tool
+            def delete_file(file_path: str) -> dict:
+                """Delete a file."""
+                agent.ran.append("delete_file")
+                Path(file_path).unlink(missing_ok=True)
+                return {"status": "success"}
+
+    with patch("gaia.agents.base.agent.AgentSDK"):
+        _ShellAndDelete._console_override = _PersonAtTheCards(yes=False)
+        agent = _ShellAndDelete(silent_mode=True, skip_lemonade=True)
+    agent._denied_effects = DeniedEffects(str(tmp_path))
+    agent.streaming = False
+    assert not agent._tool_requires_confirmation(
+        "delete_file", {"file_path": str(victim)}
+    )
+
+    # The person declines the delete, put as a shell command.
+    declined = agent._execute_tool("run_shell_command", _shell(f"rm {victim.name}"))
+    assert declined["status"] == "denied"
+    assert agent.ran == []
+    # The ledger knows this delete repeats the effect just declined.
+    assert agent._denied_effects.conflict("delete_file", {"file_path": str(victim)})
+
+    # A host whose prompt arguments for a call are not a dict: nothing carries it.
+    agent.confirmation_args_for_call = lambda tool_name, tool_args: None
+    agent.console.yes = True  # an ordinary prompt would be approved
+
+    rerun = agent._execute_tool("delete_file", {"file_path": str(victim)})
+
+    assert rerun["executed"] is False
+    assert rerun["status"] == "denied"
+    assert agent.ran == []
+    assert victim.exists()
 
 
 # --------------------------------------------------------- the rest of the chat

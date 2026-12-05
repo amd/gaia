@@ -26,7 +26,11 @@ from unittest.mock import patch
 import pytest
 
 from gaia.agents.base.agent import DECLINED_HINT, Agent
-from gaia.agents.base.call_risk import RISK_NOTE_ARG
+from gaia.agents.base.call_risk import (
+    NEEDS_PERSON_ARG,
+    RERUN_QUESTION_ARG,
+    RISK_NOTE_ARG,
+)
 from gaia.agents.base.console import SilentConsole
 from gaia.agents.base.denied_effects import DeniedEffects
 from gaia.agents.tools.shell_tools import (
@@ -44,6 +48,11 @@ from gaia.ui.sse_translation import CanonicalTranslator
 pytestmark = pytest.mark.skipif(
     shutil.which("git") is None, reason="drives a real git repository"
 )
+
+#: How a reroute's permission card says what was declined, and that it is for a
+#: person (#9855). Top level of the event, like ``tool_label`` and ``risk``.
+REASK_QUESTION_KEY = "rerun_question"
+REASK_NEEDS_PERSON_KEY = "needs_person"
 
 #: Grant syntax a user cannot act on (#5086). Logs only.
 GRANT_JARGON = ("SKILL.md", "shell:execute", "skill grant", "load_skill")
@@ -142,6 +151,15 @@ def _answer(handler, *, approved=True, always=False):
     return lambda event: handler.resolve_tool_confirmation(
         approved=approved, always=always, confirm_id=event["confirm_id"]
     )
+
+
+def _watched_handler() -> SSEOutputHandler:
+    """A relayed Agent UI session with a person at it, as ``_chat_helpers``
+    configures one: the sidecar takes confirmation answers, so a call only a
+    person may approve is put to them rather than refused unanswered."""
+    handler = SSEOutputHandler()
+    handler.answers_confirmations = True
+    return handler
 
 
 # ---------------------------------------------------------------------------
@@ -254,9 +272,8 @@ def test_always_covers_only_the_family_that_was_shown(repo):
 
 
 def test_a_deny_is_final_for_the_turn_and_says_so(repo):
-    handler = SSEOutputHandler()
+    handler = _watched_handler()
     agent = _agent(handler)
-    questions = []
 
     denied, _ = _drive(
         agent,
@@ -265,25 +282,36 @@ def test_a_deny_is_final_for_the_turn_and_says_so(repo):
         on_prompt=_answer(handler, approved=False),
     )
 
-    def keep_refusing(event):
-        questions.append(event)
-        handler.resolve_user_input(event["request_id"], Agent.KEEP_DENIED_EFFECT)
-
-    # The same effect, spelled another way, in the same turn.
+    # The same effect, spelled another way, in the same turn. It is put to the
+    # user as a permission card (#9855), never as a question, and they say no.
     rephrased, events = _drive(
-        agent, handler, _shell("git add .", repo), on_question=keep_refusing
+        agent,
+        handler,
+        _shell("git add .", repo),
+        on_prompt=_answer(handler, approved=False),
     )
 
     assert denied["status"] == "denied"
     assert denied["hint"] == DECLINED_HINT
     assert "timed_out" not in denied
-    # The rephrasing is not offered as a fresh prompt; it is held to the "no".
-    assert _prompts(events) == []
-    assert len(questions) == 1
     assert rephrased["status"] == "denied"
     assert rephrased["executed"] is False
     assert "git add a.txt" in rephrased["error"]
     assert _staged(repo) == {"tracked.txt"}
+    # One card, about the rephrasing, and not a question anywhere.
+    [card] = _prompts(events)
+    assert [e for e in events if e.get("type") == "user_input_request"] == []
+    assert card["tool"] == "run_shell_command"
+    assert card["args"]["command"] == "git add ."
+    # It is not offered as a fresh prompt: it says what was declined...
+    assert "You declined `git add a.txt`" in card[REASK_QUESTION_KEY]
+    # ...and it is for a person, so a standing grant or Full access cannot
+    # answer it for the one who just said no.
+    assert card[REASK_NEEDS_PERSON_KEY] is True
+    assert "always_scope" not in card
+    # Neither marker is shown as an argument of the command.
+    assert NEEDS_PERSON_ARG not in card["args"]
+    assert RERUN_QUESTION_ARG not in card["args"]
 
 
 # ---------------------------------------------------------------------------
@@ -948,10 +976,10 @@ def test_a_granted_remote_cli_still_cannot_reach_a_credential_folder(repo):
     assert result["tier"] == TIER_REFUSE
 
 
-def test_allow_once_on_the_reroute_question_still_shows_the_one_time_prompt(repo):
-    """The reroute question carries no risk note, so a one-time line is put to
-    its own prompt as well — and runs only if that is approved."""
-    handler = SSEOutputHandler()
+def test_allow_once_on_the_reroute_card_runs_only_that_line(repo):
+    """One permission card decides the reroute (#9855), and it carries the risk
+    note the old two-step flow showed on a second prompt."""
+    handler = _watched_handler()
     agent = _agent(handler)
     _drive(
         agent,
@@ -960,20 +988,34 @@ def test_allow_once_on_the_reroute_question_still_shows_the_one_time_prompt(repo
         on_prompt=_answer(handler, approved=False),
     )
 
-    def allow(event):
-        handler.resolve_user_input(event["request_id"], Agent.ALLOW_DENIED_EFFECT)
-
+    # The user allows the reroute on its card...
     result, events = _drive(
         agent,
         handler,
         _shell("git fetch origin main", repo),
-        on_prompt=_answer(handler, approved=False),
-        on_question=allow,
+        on_prompt=_answer(handler, approved=True),
     )
 
-    [request] = _prompts(events)
-    assert request["args"][RISK_NOTE_ARG] == NOTE_UNINSPECTABLE
-    assert result["status"] == "denied"
+    # ...and no question, and no second prompt, is raised for it.
+    [card] = _prompts(events)
+    assert [e for e in events if e.get("type") == "user_input_request"] == []
+    assert card["args"]["command"] == "git fetch origin main"
+    assert card["args"][RISK_NOTE_ARG] == NOTE_UNINSPECTABLE
+    assert "You declined `git fetch origin`" in card[REASK_QUESTION_KEY]
+    assert card[REASK_NEEDS_PERSON_KEY] is True
+    assert NEEDS_PERSON_ARG not in card["args"]
+    assert RERUN_QUESTION_ARG not in card["args"]
+    assert result["status"] == "success"
+
+    # "Once" granted nothing: the next uninspectable line asks again.
+    again, later = _drive(
+        agent,
+        handler,
+        _shell("git fetch origin main", repo),
+        on_prompt=_answer(handler, approved=False),
+    )
+    assert again["status"] == "denied"
+    assert len(_prompts(later)) == 1
 
 
 def test_an_approval_left_by_a_failed_call_is_never_reused(repo):
