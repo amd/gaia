@@ -3133,6 +3133,7 @@ const messages: Messages = {
     'settings.skills.link.reading': 'Leyendo…',
     'settings.skills.link.featuredFailed': 'No se pudieron cargar las bibliotecas sugeridas: {error}',
     'settings.skills.link.notFound': 'No se encontró nada en {link}. Revisa el enlace: un repositorio privado no se puede leer sin iniciar sesión. Si tienes una copia de la skill, pon su carpeta en la carpeta skills dentro de .gaia en tu carpeta de usuario.',
+    'settings.skills.link.notFoundSlashedBranch': "Si el nombre de la rama en {link} contiene '/', el enlace no permite distinguirlo de la carpeta. Pega el enlace del repositorio o usa una rama sin '/'.",
     'settings.skills.link.trust': 'Agrega skills solo de personas en las que confíes.',
     'settings.skills.link.found': '{n} en {source}',
     'settings.skills.link.all': 'Todas',
