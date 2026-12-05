@@ -477,6 +477,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Models, control and privacy › Choose a model › The model in use",
+        "**Context cap** sets the largest window GAIA gives any model, local or cloud. It is\noff by default, so each model gets its full window where memory allows. A cap lowers\na local model's **Automatic** size and the window a cloud chat's history is fitted to,\nso it uses less memory and resends less with each message. It never takes a local\nmodel below its smallest window: the card says so when your cap is below it, and the\nmodel keeps that smallest window. A **Context size** you pick for one model wins over\nthe cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.",
+    ),
+    (
+        "agent_ui",
         "Models, control and privacy › Choose a model › Switching models",
         "The run-mode chip in the composer lists the same models under **Local** and\n**Cloud**, with setup's **Verified** or **Untested** tag on each local model and\nthe verified ones first among those to download. It fits the window and scrolls\ninside. While GAIA is answering, a mode or model you pick there applies to your\nnext message. On most PCs, a local\nmodel you pick starts loading right away, and a banner counts the seconds; you\ncan type meanwhile, and a message waits for the load. On a PC with under 24 GB\nof RAM, or when the GAIA agent runs as a Hub install, it loads with your first\nmessage instead. If the model can't load, for\nexample because other apps hold the memory it needs, the banner says why and\noffers **Try again**. The model pill\nat the bottom of the sidebar shows whether the model is loaded, warming up or\nstopped, where it runs, memory in use and free, and its context window, with a\n**Restart** button. On a Lemonade you run yourself, GAIA asks before Restart\nreloads its model and never starts that server for you.",
     ),
@@ -498,7 +503,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Where your chat goes",
-        "With a cloud model selected, the run-mode chip says **Cloud** and the sidebar's\nlocation line names the provider (for example **Fireworks AI**) instead of\n**Local**. They say **Local** only when GAIA confirms the chat is answered on\nthis PC, and make no claim when it can't tell. Hover either for what is sent: the whole conversation,\nincluding anything read out of files, documents or memory, which themselves stay\nstored on your machine.\n\nFor Fireworks, AMD gateway, and other cloud models, earlier turns are kept up to half of the\nmodel's own context window as Lemonade's catalog lists it, capped at 256K tokens so each\nmessage doesn't grow too costly to resend. When the catalog lists no window for the model, GAIA\nuses 128K. Local device settings and `GAIA_CTX_SIZE` don't change this. The answer is written\ninto the provider's own window, so it takes nothing from that history. Claude uses its provider\nbudget.",
+        "With a cloud model selected, the run-mode chip says **Cloud** and the sidebar's\nlocation line names the provider (for example **Fireworks AI**) instead of\n**Local**. They say **Local** only when GAIA confirms the chat is answered on\nthis PC, and make no claim when it can't tell. Hover either for what is sent: the whole conversation,\nincluding anything read out of files, documents or memory, which themselves stay\nstored on your machine.\n\nFor Fireworks, AMD gateway, and other cloud models, earlier turns are kept up to half of the\nmodel's own context window as Lemonade's catalog lists it, however large, or your **Context\ncap** if that is smaller. Each message resends those turns, so a long chat costs more per message\nas it grows. When the catalog lists no window for the model, GAIA uses 128K. Local device\nsettings and `GAIA_CTX_SIZE` don't change this. The answer is written into the provider's own\nwindow, so it takes nothing from that history. Claude uses its provider budget.",
     ),
     (
         "agent_ui",

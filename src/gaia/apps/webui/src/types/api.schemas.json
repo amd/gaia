@@ -1354,6 +1354,35 @@
     "title": "ConnectRequest",
     "type": "object"
   },
+  "ContextCapRequest": {
+    "description": "``max_context_tokens`` None or 0 removes the cap.",
+    "properties": {
+      "max_context_tokens": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Max Context Tokens"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      }
+    },
+    "title": "ContextCapRequest",
+    "type": "object"
+  },
   "ContextRequest": {
     "description": "``ctx_size`` None returns the model to GAIA's automatic size.",
     "properties": {
