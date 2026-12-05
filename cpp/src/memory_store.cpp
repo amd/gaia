@@ -218,6 +218,28 @@ std::string firstChars(const std::string& text, size_t n) {
     return text;
 }
 
+// `text` on one line: every break Python's str.splitlines() honours becomes a space.
+std::string oneLine(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        const auto at = [&](size_t k) { return i + k < text.size() ? static_cast<unsigned char>(text[i + k]) : 0; };
+        if (c == '\n' || c == '\r' || c == 0x0B || c == 0x0C || (c >= 0x1C && c <= 0x1E)) {
+            out.push_back(' ');
+        } else if (c == 0xC2 && at(1) == 0x85) {  // U+0085
+            out.push_back(' ');
+            i += 1;
+        } else if (c == 0xE2 && at(1) == 0x80 && (at(2) == 0xA8 || at(2) == 0xA9)) {  // U+2028, U+2029
+            out.push_back(' ');
+            i += 2;
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return out;
+}
+
 // FTS5 query from free text: each word quoted and joined, so punctuation in
 // the user's words can never be read as FTS syntax.
 std::string ftsQuery(const std::string& text, const char* joiner = " OR ") {
@@ -457,7 +479,12 @@ void MemoryStore::importOldStore(const std::string& path) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction txn(*db_, Transaction::Behavior::Immediate);
     if (imported()) return;  // another chat copied them while these were read
+    size_t dropped = 0;
     for (const auto& r : rows) {
+        if (!refusalFor(r.domain).empty() || !refusalFor(r.entity).empty()) {
+            ++dropped;
+            continue;
+        }
         auto dup = db_->prepare("SELECT 1 FROM knowledge WHERE content = ? AND category = ?");
         dup.bindAll(r.content, r.category);
         if (dup.step()) continue;
@@ -465,6 +492,9 @@ void MemoryStore::importOldStore(const std::string& path) {
     }
     db_->prepare("INSERT INTO meta (key, value) VALUES (?, ?)").bindAll(kImportedKey, nowIso()).execute();
     txn.commit();
+    if (dropped > 0) {
+        std::fprintf(stderr, "gaiacpp: skipped %zu old memory entries that looked like credentials\n", dropped);
+    }
 }
 
 std::string MemoryStore::remember(const std::string& rawContent, const std::string& category,
@@ -478,8 +508,10 @@ std::string MemoryStore::remember(const std::string& rawContent, const std::stri
         throw std::invalid_argument("Unknown category '" + category +
                                     "'. Use fact, preference, error, skill, note or reminder.");
     }
-    const std::string why = refusalFor(rawContent);
-    if (!why.empty()) throw std::invalid_argument(why);
+    for (const std::string* field : {&rawContent, &domain, &entity}) {
+        const std::string why = refusalFor(*field);
+        if (!why.empty()) throw std::invalid_argument(why);
+    }
     const std::string dueAt = rawDueAt.empty() ? "" : normalizeDueAt(rawDueAt);
     const std::string content = firstChars(rawContent, kMaxFact);
 
@@ -846,7 +878,7 @@ std::string MemoryStore::promptBlock(int limit) {
                            : "";
     }
     std::string out = "==== WHAT YOU KNOW ABOUT THE USER ====\n";
-    for (const auto& p : about) out += "- " + p.content + "\n";
+    for (const auto& p : about) out += "- " + oneLine(p.content) + "\n";
     return out + "Use recall to look up other remembered facts when they could matter.\n";
 }
 
