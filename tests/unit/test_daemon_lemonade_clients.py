@@ -386,6 +386,29 @@ class TestSidecarAgentsDoNotPinTheModels:
         assert clients.register("cli", [world.spawn(30)])["clients"] == 1
 
 
+class TestAppSeen:
+    """The daemon exits after the last app only if an app ever used it."""
+
+    def test_no_app_yet(self, world):
+        clients = world.clients()
+        clients.register("cli", [world.spawn(30)], "gaia llm")
+        assert clients.snapshot()["app_seen"] is False
+
+    def test_an_app_is_remembered_after_it_exits(self, world):
+        clients = world.clients()
+        clients.register("app", [world.spawn(10), world.spawn(11)], "agent-ui")
+        world.exit(11)
+        clients.sweep()
+        snap = clients.snapshot()
+        assert snap["clients"] == [] and snap["app_seen"] is True
+        assert snap["idle_seconds"] == 0.0
+
+    def test_an_app_lease_from_inside_a_sidecar_is_not_an_app(self, world):
+        clients = world.clients()
+        clients.register("app", [world.sidecar(500, child=501)], "gaia-agent")
+        assert clients.snapshot()["app_seen"] is False
+
+
 class TestAncestorPids:
     """Real processes: a one-file sidecar's worker is the child of its pid."""
 

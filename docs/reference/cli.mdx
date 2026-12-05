@@ -3890,8 +3890,8 @@ process that supervises agent **sidecars** (spawn, health, tree-kill; the flagsh
 `gaia` agent runs as one) and that later Agent UI v2 phases (`/host/v1/*` custody, the
 model-slot broker, the scheduler clock) mount into. The Agent UI backend is a
 daemon *client*: it asks the daemon to ensure a sidecar and talks to the
-sidecar directly, so **closing the UI leaves the sidecar running** — stopping
-is a daemon command.
+sidecar directly. Once the last GAIA app has closed and nothing else uses it,
+the daemon stops itself, its sidecars and GAIA's Lemonade Server (below).
 
 The daemon also serves a streaming **data plane**: `ANY /v1/<agent>/*` (e.g.
 `POST /v1/gaia/query`) is reverse-proxied to that agent's running sidecar,
@@ -3917,10 +3917,10 @@ server's memory when GAIA is not in use:
   or `npx @amd-gaia/agent-ui`) and `gaia-cli` register with the daemon while
   they run. When the last one exits, no `gaia` command is still using the
   server, and no turn is still running in a sidecar agent, the daemon stops
-  its idle sidecar agents and unloads all of its models. The server stays up,
-  so the next launch only reloads the model, and the next message starts the
-  agent again. An app that is killed rather than closed is noticed within
-  about five seconds.
+  its idle sidecar agents and unloads all of its models. 30 seconds later, if
+  nothing else uses it, the daemon itself exits and stops the server (see
+  below), so the next launch starts both again. An app that is killed rather
+  than closed is noticed within about five seconds.
 - **Every GAIA process holds a lease while it uses the server.** Each client
   of the server registers on its own: apps, `gaia` commands, and a process
   under another `GAIA_HOME` whose `LEMONADE_BASE_URL` names this server (it
@@ -4053,16 +4053,27 @@ gaia daemon stop-agent gaia               # stop one sidecar, daemon stays up
 | `stop-agent <id>` | — | Tree-kill one agent's sidecar; the daemon keeps running. Attach-only: no daemon running → clear error, exit 1. A sidecar surviving the kill is a loud failure, never silent. |
 
 A daemon also shuts down on its own, logging why, within a few seconds of its
-home folder or `instance.json` being deleted, since no GAIA command can reach it
-after that. A daemon the desktop app started does the same once the app is
+home folder or `instance.json` being deleted, or of `instance.json` naming
+another daemon, since no GAIA command can reach it after that. A second daemon
+started for a home that already has a live one exits at once, so a home never
+runs two. A daemon the desktop app started also shuts down once the app is
 deleted: the app passes its own path in `GAIA_APP_PATH` (on Linux, the
 `.AppImage` file), so moving it to the Trash or deleting the image stops the
-daemon and its agents. A daemon for any home other than `~/.gaia` (a scratch `GAIA_HOME`,
-say) also shuts down after 120 minutes with no client connected, no sidecar busy
-and no scheduled job pending, and the next GAIA command starts a fresh one. Set
+daemon and its agents.
+
+A daemon that has served a GAIA app (the desktop app, `npx @amd-gaia/agent-ui`
+or `gaia-cli`) shuts down, with its agents and GAIA's Lemonade Server, 30
+seconds after the last app has closed or been killed, unless something else
+still uses it: a `gaia` command, a turn in a sidecar agent, a scheduled job, an
+active automation, or the Discord bridge. The next app or command starts a
+fresh one. A daemon only `gaia` commands have used is not affected.
+
+A daemon for any home other than `~/.gaia` (a scratch `GAIA_HOME`, say) also
+shuts down after 120 minutes with no client connected, no sidecar busy and no
+scheduled job pending, and the next GAIA command starts a fresh one. Set
 `GAIA_DAEMON_IDLE_EXIT_MINUTES` to change that limit, or `0` to keep it running.
-The daemon for `~/.gaia` never idles out. `gaia kill --daemons` finds and stops
-any that are still left.
+The daemon for `~/.gaia` never idles out on this timer. `gaia kill --daemons`
+finds and stops any daemons that are still left.
 
 After an update replaces GAIA, the daemon still running the previous release is
 restarted, with its agents, by the next GAIA command or app launch that starts
