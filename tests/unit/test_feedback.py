@@ -18,7 +18,7 @@ import requests
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from gaia import feedback
+from gaia import feedback, feedback_identity
 from gaia.llm.local_only import NetworkPolicy
 from gaia.ui.database import ChatDatabase
 from gaia.ui.dependencies import get_db
@@ -28,6 +28,14 @@ WORKER_SRC = (
     Path(__file__).resolve().parents[2] / "workers" / "admin" / "src" / "feedback.ts"
 ).read_text(encoding="utf-8")
 UI = {"x-gaia-ui": "1"}
+
+
+@pytest.fixture(autouse=True)
+def _identity_file(tmp_path, monkeypatch):
+    """Every test keeps its feedback ID in its own folder, never the real GAIA home."""
+    path = tmp_path / "feedback_id.json"
+    monkeypatch.setattr(feedback_identity, "state_path", lambda: path)
+    return path
 
 
 def _ts_list(name: str) -> set:
@@ -68,7 +76,9 @@ class TestContractWithWorker:
             logs="l",
             system="s",
             meta=feedback.system_meta("desktop", locale="ar", model="m"),
+            identity=feedback_identity.ensure(),
         )
+        assert {"feedback_id", "feedback_key"} <= set(payload)
         assert set(payload) <= _ts_list("TOP_FIELDS")
         assert set(payload["meta"]) <= _ts_list("META_FIELDS")
 
@@ -663,6 +673,10 @@ class TestCli:
             "dry_run": False,
             "system": False,
             "yes": True,
+            "show_id": False,
+            "reset_id": False,
+            "forget_id": False,
+            "delete_my_reports": False,
         }
         base.update(kw)
         return argparse.Namespace(**base)

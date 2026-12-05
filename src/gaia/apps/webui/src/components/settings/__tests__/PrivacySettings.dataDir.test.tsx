@@ -15,6 +15,7 @@ vi.mock('../../../services/api', async (importActual) => ({
     openFileOrFolder: vi.fn().mockResolvedValue({ status: 'ok', path: '' }),
 }));
 vi.mock('../UndoHistorySettings', () => ({ UndoHistorySettings: () => null }));
+vi.mock('../FeedbackIdSettings', () => ({ FeedbackIdSettings: () => null }));
 
 describe('PrivacySettings data folder', () => {
     it('shows the folder the backend reports, not a guessed default', () => {

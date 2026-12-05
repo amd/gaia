@@ -642,6 +642,19 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         { key: 'skills', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
     ];
 
+    const feedbackButton = (
+        <button
+            type="button"
+            className={`sb-icon-btn${feedbackOpen ? ' is-active' : ''}`}
+            onClick={() => { showFeedback(); closeOnMobile(); }}
+            aria-label={t('feedback.open')}
+            aria-haspopup="dialog"
+            title={t('feedback.open')}
+        >
+            <MessageSquareText size={16} />
+        </button>
+    );
+
     return (
         <aside
             className={`sb${sidebarOpen ? ' is-open' : ''}${isCollapsed ? ' is-collapsed' : ''}${pane.resizing ? ' is-resizing' : ''}`}
@@ -655,6 +668,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     <img src={gaiaRobot} alt="" width={22} height={22} />
                     {!isCollapsed && <span>GAIA</span>}
                 </div>
+                {/* Up here, not in the footer, so the model pill there keeps its width. */}
+                {!isCollapsed && <span className="sb-top-actions">{feedbackButton}</span>}
                 <button
                     type="button"
                     className="sb-icon-btn"
@@ -813,16 +828,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             <Smartphone size={16} />
                         </button>
                     )}
-                    <button
-                        type="button"
-                        className={`sb-icon-btn${feedbackOpen ? ' is-active' : ''}`}
-                        onClick={() => { showFeedback(); closeOnMobile(); }}
-                        aria-label={t('feedback.open')}
-                        aria-haspopup="dialog"
-                        title={t('feedback.open')}
-                    >
-                        <MessageSquareText size={16} />
-                    </button>
+                    {isCollapsed && feedbackButton}
                     <button type="button" className="sb-icon-btn" onClick={() => openSettings()} aria-label={t('sidebar.settings')} title={t.hint(t('sidebar.settings'), formatShortcut('Mod+,'))}>
                         <Settings size={16} />
                     </button>

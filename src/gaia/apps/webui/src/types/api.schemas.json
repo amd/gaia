@@ -2054,6 +2054,47 @@
     "title": "FeaturesUpdate",
     "type": "object"
   },
+  "FeedbackIdentityChange": {
+    "description": "New ID or Delete ID: optionally delete the reports sent under the old ID first.",
+    "properties": {
+      "delete_reports": {
+        "default": false,
+        "title": "Delete Reports",
+        "type": "boolean"
+      }
+    },
+    "title": "FeedbackIdentityChange",
+    "type": "object"
+  },
+  "FeedbackIdentityStatus": {
+    "description": "This install's random feedback ID, which groups its reports for the team.",
+    "properties": {
+      "deleted": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Deleted"
+      },
+      "id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Id"
+      }
+    },
+    "title": "FeedbackIdentityStatus",
+    "type": "object"
+  },
   "FeedbackPreview": {
     "description": "Exactly what would be sent, so the user can check it first.",
     "properties": {

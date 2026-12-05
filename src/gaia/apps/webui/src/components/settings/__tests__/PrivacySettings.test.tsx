@@ -9,6 +9,7 @@ import * as api from '../../../services/api';
 import type { Session } from '../../../types';
 
 vi.mock('../../../services/api');
+vi.mock('../FeedbackIdSettings', () => ({ FeedbackIdSettings: () => null }));
 vi.mock('../UndoHistorySettings', () => ({ UndoHistorySettings: () => null }));
 
 const mockedApi = vi.mocked(api);

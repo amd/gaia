@@ -5,7 +5,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { DAILY_CHARS, LIMITS, RATE, TRANSCRIPT_DAYS, parseEdit, parseSubmission, removeOldTranscripts, senderKey } from "../src/feedback";
+import { createHash } from "node:crypto";
+import { DAILY_CHARS, DELETE_RATE, LIMITS, RATE, TRANSCRIPT_DAYS, parseEdit, parseSubmission, pruneDeletionLog, removeOldTranscripts, senderKey, timingSafeEqual } from "../src/feedback";
 import { memoryD1 } from "./d1";
 
 const NOW = new Date("2026-06-15T12:00:00.000Z");
@@ -314,5 +315,214 @@ describe("removeOldTranscripts", () => {
       { message: "old", transcript: null, logs: null, system: null, transcript_removed_at: NOW.toISOString() },
       { message: "new", transcript: "chat", logs: "log", system: "pc", transcript_removed_at: null },
     ]);
+  });
+});
+
+// ---- Feedback ID and an install deleting its own reports ----
+
+const ID_A = "3f2b8c1e-9d4a-4b6e-8f1a-2c3d4e5f6a7b";
+const ID_B = "0a1b2c3d-4e5f-4a6b-9c8d-7e6f5a4b3c2d";
+const SECRET_A = "a".repeat(20) + "_-" + "b".repeat(21);
+const SECRET_B = "Z9".repeat(22);
+const keyOf = (secret: string) => createHash("sha256").update(secret).digest("hex");
+const forget = (env: object, body: unknown, auth: string | null = `Bearer ${SECRET_A}`, ip = "203.0.113.7", contentType = "application/json") =>
+  worker.fetch(
+    new Request("https://amd-gaia.ai/api/feedback/delete", {
+      method: "POST",
+      headers: { "content-type": contentType, "cf-connecting-ip": ip, ...(auth ? { authorization: auth } : {}) },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }),
+    env as never,
+  );
+
+describe("feedback ID on the intake", () => {
+  it("stores the install's ID and the hash of its key, never the key", async () => {
+    const env = prodEnv();
+    const res = await send(env, { message: "hi", feedback_id: ID_A, feedback_key: keyOf(SECRET_A) });
+    expect(res.status).toBe(201);
+    const row = await env.DB.prepare("SELECT feedback_id, key_hash FROM feedback").first<Record<string, string>>();
+    expect(row).toEqual({ feedback_id: ID_A, key_hash: keyOf(SECRET_A) });
+    expect(JSON.stringify(row)).not.toContain(SECRET_A);
+  });
+
+  it.each([
+    [{ message: "x", feedback_id: ID_A }, /go together/],
+    [{ message: "x", feedback_key: keyOf(SECRET_A) }, /go together/],
+    [{ message: "x", feedback_id: ID_A.toUpperCase(), feedback_key: keyOf(SECRET_A) }, /UUIDv4/],
+    [{ message: "x", feedback_id: "3f2b8c1e-9d4a-1b6e-8f1a-2c3d4e5f6a7b", feedback_key: keyOf(SECRET_A) }, /UUIDv4/],
+    [{ message: "x", feedback_id: "<script>", feedback_key: keyOf(SECRET_A) }, /UUIDv4/],
+    [{ message: "x", feedback_id: ID_A, feedback_key: SECRET_A }, /64 lowercase hex/],
+    [{ message: "x", feedback_id: 5, feedback_key: keyOf(SECRET_A) }, /UUIDv4/],
+  ])("refuses %j", (body, msg) => {
+    expect(() => parseSubmission(body)).toThrow(msg);
+  });
+
+  it("answers a half-sent ID with 400 and the reason", async () => {
+    const res = await send(prodEnv(), { message: "x", feedback_id: ID_A });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/feedback_id and feedback_key/);
+  });
+});
+
+describe("POST /api/feedback/delete (public)", () => {
+  async function seeded() {
+    const env = devEnv();
+    await send(env, { message: "a1", feedback_id: ID_A, feedback_key: keyOf(SECRET_A) });
+    await send(env, { message: "a2", feedback_id: ID_A, feedback_key: keyOf(SECRET_A) }, {}, "198.51.100.4");
+    await send(env, { message: "b1", feedback_id: ID_B, feedback_key: keyOf(SECRET_B) });
+    // Someone who learned ID_A sends under it with their own key: it must neither block nor ride the owner's delete.
+    await send(env, { message: "spoof", feedback_id: ID_A, feedback_key: keyOf(SECRET_B) }, {}, "198.51.100.5");
+    await send(env, { message: "no id" });
+    return env;
+  }
+  const messages = async (env: { DB: D1Database }) =>
+    (await env.DB.prepare("SELECT message FROM feedback ORDER BY id").all<{ message: string }>()).results.map((r) => r.message);
+
+  it("deletes every report under the ID that the key matches, and the dashboard stops showing them", async () => {
+    const env = await seeded();
+    const res = await forget(env, { feedback_id: ID_A });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ deleted: 2 });
+    expect(await messages(env)).toEqual(["b1", "spoof", "no id"]);
+    const list = (await (await admin(env, `/api/feedback?status=all&sender=${ID_A}`)).json()) as { items: { message: string }[] };
+    expect(list.items.map((i) => i.message)).toEqual(["spoof"]);
+    expect((await admin(env, "/api/feedback/1")).status).toBe(404);
+  });
+
+  it("answers a wrong key exactly like an unknown ID, and deletes nothing", async () => {
+    const env = await seeded();
+    const wrong = await forget(env, { feedback_id: ID_B }, `Bearer ${SECRET_A}`);
+    const unknown = await forget(env, { feedback_id: "11111111-2222-4333-8444-555555555555" });
+    expect(wrong.status).toBe(200);
+    expect(unknown.status).toBe(200);
+    expect(await wrong.text()).toBe(await unknown.text());
+    expect(await messages(env)).toEqual(["a1", "a2", "b1", "spoof", "no id"]);
+  });
+
+  it("leaves another install's reports alone", async () => {
+    const env = await seeded();
+    expect(await (await forget(env, { feedback_id: ID_B }, `Bearer ${SECRET_B}`)).json()).toEqual({ deleted: 1 });
+    expect(await messages(env)).toEqual(["a1", "a2", "spoof", "no id"]);
+  });
+
+  it.each([
+    [null],
+    ["Bearer"],
+    ["Bearer short"],
+    ["Basic " + SECRET_A],
+    [`Bearer ${SECRET_A} extra`],
+    [`Bearer ${"x".repeat(129)}`],
+    [`Bearer ${"a".repeat(40)}%`],
+  ])("refuses authorization %j with 401", async (auth) => {
+    const env = await seeded();
+    const res = await forget(env, { feedback_id: ID_A }, auth);
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as { error: string }).error).toMatch(/Bearer/);
+    expect(await messages(env)).toHaveLength(5);
+  });
+
+  it.each([[{}], [{ feedback_id: "nope" }], [{ feedback_id: ID_A, extra: 1 }], [[ID_A]], ["{not json"]])("refuses body %j with 400", async (body) => {
+    expect((await forget(await seeded(), body)).status).toBe(400);
+  });
+
+  it("refuses a non-JSON request, another method, a body past a few KB, and an unconfigured server", async () => {
+    const env = await seeded();
+    expect((await forget(env, { feedback_id: ID_A }, `Bearer ${SECRET_A}`, "203.0.113.7", "text/plain")).status).toBe(415);
+    expect((await worker.fetch(new Request("https://amd-gaia.ai/api/feedback/delete"), env as never)).status).toBe(405);
+    expect((await forget(env, JSON.stringify({ feedback_id: ID_A, pad: "x".repeat(5000) }))).status).toBe(413);
+    expect((await forget({ ...env, FEEDBACK_SALT: "" }, { feedback_id: ID_A })).status).toBe(503);
+    expect(await messages(env)).toHaveLength(5);
+  });
+
+  it("is outside Access, like the intake", async () => {
+    expect((await forget(prodEnv(), { feedback_id: ID_A })).status).toBe(200);
+  });
+
+  it("rate-limits one address, with Retry-After, without blocking anyone else", async () => {
+    const env = await seeded();
+    for (let i = 0; i < DELETE_RATE; i++) expect((await forget(env, { feedback_id: ID_B })).status).toBe(200);
+    const limited = await forget(env, { feedback_id: ID_A });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("600");
+    expect(await messages(env)).toHaveLength(5);
+    expect((await forget(env, { feedback_id: ID_A }, `Bearer ${SECRET_A}`, "198.51.100.9")).status).toBe(200);
+  });
+
+  it("never deletes reports sent without a key", async () => {
+    const env = devEnv();
+    await env.DB.prepare("INSERT INTO feedback (created_at, message, ip_hash, feedback_id) VALUES (?, 'old app', 'h', ?)").bind(NOW.toISOString(), ID_A).run();
+    expect(await (await forget(env, { feedback_id: ID_A })).json()).toEqual({ deleted: 0 });
+  });
+
+  it("forgets rate-limit records after a day", async () => {
+    const env = devEnv();
+    const ins = env.DB.prepare("INSERT INTO feedback_deletions (ip_hash, created_at) VALUES ('h', ?)");
+    await ins.bind(new Date(NOW.getTime() - 2 * 86_400_000).toISOString()).run();
+    await ins.bind(NOW.toISOString()).run();
+    await pruneDeletionLog(env.DB, NOW);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback_deletions").first<{ n: number }>())!.n).toBe(1);
+  });
+
+  it("compares keys by value, refusing a different length", () => {
+    expect(timingSafeEqual("abc", "abc")).toBe(true);
+    expect(timingSafeEqual("abc", "abd")).toBe(false);
+    expect(timingSafeEqual("abc", "abcd")).toBe(false);
+  });
+});
+
+describe("feedback ID on the triage API", () => {
+  async function seeded() {
+    const env = devEnv();
+    await send(env, { message: "a1", feedback_id: ID_A, feedback_key: keyOf(SECRET_A) });
+    await send(env, { message: "a2", feedback_id: ID_A, feedback_key: keyOf(SECRET_A) });
+    await send(env, { message: "b1", feedback_id: ID_B, feedback_key: keyOf(SECRET_B) });
+    await send(env, { message: "none" });
+    return env;
+  }
+
+  it("lists each row's ID and filters by sender; search finds an ID too", async () => {
+    const env = await seeded();
+    const all = (await (await admin(env, "/api/feedback")).json()) as { items: Record<string, unknown>[] };
+    expect(all.items.map((i) => i.feedback_id)).toEqual([null, ID_B, ID_A, ID_A]);
+    expect(all.items[0]).not.toHaveProperty("key_hash");
+    const byA = (await (await admin(env, `/api/feedback?sender=${ID_A}`)).json()) as { items: { message: string }[] };
+    expect(byA.items.map((i) => i.message)).toEqual(["a2", "a1"]);
+    const q = (await (await admin(env, `/api/feedback?q=${ID_B.slice(0, 8)}`)).json()) as { items: { message: string }[] };
+    expect(q.items.map((i) => i.message)).toEqual(["b1"]);
+  });
+
+  it("refuses a sender filter that is not an ID", async () => {
+    const env = await seeded();
+    expect((await admin(env, "/api/feedback?sender=%3Cscript%3E")).status).toBe(400);
+    expect((await admin(env, `/api/feedback?sender=${ID_A.toUpperCase()}`)).status).toBe(400);
+  });
+
+  it("shows one item's ID and how many that install sent, never the key hash or address hash", async () => {
+    const env = await seeded();
+    const r = (await (await admin(env, "/api/feedback/1")).json()) as Record<string, unknown>;
+    expect(r).toMatchObject({ feedback_id: ID_A, from_id: 2 });
+    expect(r).not.toHaveProperty("key_hash");
+    expect(r).not.toHaveProperty("ip_hash");
+    expect(JSON.stringify(r)).not.toContain(keyOf(SECRET_A));
+    expect(await (await admin(env, "/api/feedback/4")).json()).toMatchObject({ feedback_id: null, from_id: 0 });
+  });
+});
+
+describe("adversarial intake", () => {
+  it("refuses a message one character past the limit, and takes RTL and emoji counted by code point", async () => {
+    const env = prodEnv();
+    expect((await send(env, { message: "x".repeat(LIMITS.message + 1) })).status).toBe(400);
+    const mixed = "مرحبا 👋 שלום ".repeat(50);
+    expect((await send(env, { message: mixed })).status).toBe(201);
+    const row = await env.DB.prepare("SELECT message FROM feedback").first<{ message: string }>();
+    expect(row!.message).toBe(mixed.trim());
+  });
+
+  it("strips binary control characters and stores markup as plain text", async () => {
+    const env = prodEnv();
+    const res = await send(env, { message: "a\u0000b\u0007c\u001b[31m\u009b<img src=x onerror=alert(1)>\"><script>alert(1)</script>" });
+    expect(res.status).toBe(201);
+    const row = await env.DB.prepare("SELECT message FROM feedback").first<{ message: string }>();
+    expect(row!.message).toBe("abc[31m<img src=x onerror=alert(1)>\"><script>alert(1)</script>");
   });
 });

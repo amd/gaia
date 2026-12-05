@@ -19,13 +19,15 @@ from typing import Any, Dict, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from gaia import feedback
+from gaia import feedback, feedback_identity
 from gaia.logger import get_logger
 
 from .. import feedback_prompt
 from ..database import ChatDatabase
 from ..dependencies import get_db
 from ..models import (
+    FeedbackIdentityChange,
+    FeedbackIdentityStatus,
     FeedbackPreview,
     FeedbackPromptStatus,
     FeedbackRequest,
@@ -85,6 +87,10 @@ def _assemble(
     """The exact submission for *body*; raises what the caller should answer with."""
     meta, transcript, logs, system = _gather(body, db)
     try:
+        identity = feedback_identity.ensure()
+    except feedback_identity.FeedbackIdentityError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    try:
         return feedback.build_payload(
             body.message,
             kind=body.kind,
@@ -93,6 +99,7 @@ def _assemble(
             logs=logs,
             system=system,
             meta=meta,
+            identity=identity,
             require_message=require_message,
         )
     except feedback.FeedbackError as e:
@@ -213,3 +220,87 @@ def feedback_prompt_asked(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
         return feedback_prompt.status(db)
     except feedback_prompt.FeedbackPromptError as e:
         raise _prompt_error(e) from e
+
+
+def _identity_error(e: feedback_identity.FeedbackIdentityError) -> HTTPException:
+    return HTTPException(status_code=500, detail=str(e))
+
+
+def _delete_reports_of(
+    identity: Optional[feedback_identity.Identity],
+) -> Optional[int]:
+    """Delete the reports sent under *identity*; None when there is no ID to delete them by."""
+    if identity is None:
+        return None
+    try:
+        deleted = feedback.delete_reports(identity)
+    except feedback.FeedbackError as e:
+        log.warning("Feedback reports not deleted: %s", e)
+        raise _refuse(e) from e
+    log.info("Deleted %d feedback report(s) sent from this install", deleted)
+    return deleted
+
+
+@router.get(
+    "/api/feedback/identity",
+    response_model=FeedbackIdentityStatus,
+    dependencies=[Depends(require_ui_header)],
+)
+def feedback_identity_status() -> Dict[str, Any]:
+    """This install's feedback ID, or none before the first report."""
+    try:
+        found = feedback_identity.current()
+    except feedback_identity.FeedbackIdentityError as e:
+        raise _identity_error(e) from e
+    return {"id": found.id if found else None}
+
+
+@router.post(
+    "/api/feedback/identity/renew",
+    response_model=FeedbackIdentityStatus,
+    dependencies=[Depends(require_ui_header)],
+)
+def feedback_identity_renew(body: FeedbackIdentityChange) -> Dict[str, Any]:
+    """Replace the ID with a fresh random one, deleting the old ID's reports first when asked."""
+    try:
+        old = feedback_identity.current()
+        deleted = _delete_reports_of(old) if body.delete_reports else None
+        made = feedback_identity.renew()
+    except feedback_identity.FeedbackIdentityError as e:
+        raise _identity_error(e) from e
+    return {"id": made.id, "deleted": deleted}
+
+
+@router.post(
+    "/api/feedback/identity/forget",
+    response_model=FeedbackIdentityStatus,
+    dependencies=[Depends(require_ui_header)],
+)
+def feedback_identity_forget(body: FeedbackIdentityChange) -> Dict[str, Any]:
+    """Remove the ID (the next report makes a new one), deleting its reports first when asked."""
+    try:
+        old = feedback_identity.current()
+        deleted = _delete_reports_of(old) if body.delete_reports else None
+        feedback_identity.forget()
+    except feedback_identity.FeedbackIdentityError as e:
+        raise _identity_error(e) from e
+    return {"id": None, "deleted": deleted}
+
+
+@router.post(
+    "/api/feedback/identity/delete-reports",
+    response_model=FeedbackIdentityStatus,
+    dependencies=[Depends(require_ui_header)],
+)
+def feedback_identity_delete_reports() -> Dict[str, Any]:
+    """Delete every report sent under the current ID from amd-gaia.ai; the ID stays."""
+    try:
+        found = feedback_identity.current()
+    except feedback_identity.FeedbackIdentityError as e:
+        raise _identity_error(e) from e
+    if found is None:
+        raise HTTPException(
+            status_code=409,
+            detail="There is no feedback ID on this PC, so there are no reports to delete by it.",
+        )
+    return {"id": found.id, "deleted": _delete_reports_of(found)}

@@ -28,3 +28,26 @@ describe("page scripts", () => {
     expect(html).not.toMatch(/__[A-Z_]+__/);
   });
 });
+
+describe("feedback page escaping", () => {
+  const script = scriptOf(renderFeedbackPage("amd/gaia"));
+  const esc = new Function(`${/function esc\(s\)\{[^\n]*/.exec(script)?.[0] ?? ""}; return esc;`)() as (s: string) => string;
+
+  it("escapes what a sender wrote before it reaches HTML or an attribute", () => {
+    for (const hostile of ['<img src=x onerror=alert(1)>', '"><script>alert(1)</script>', "3f2b8c1e\"onmouseover=\"alert(1)"]) {
+      const out = esc(hostile);
+      expect(out).not.toMatch(/[<>"]/);
+    }
+    expect(esc('"><script>')).toBe("&quot;&gt;&lt;script&gt;");
+  });
+
+  it("never puts a sender's text, email or ID into the page without esc()", () => {
+    for (const field of ["message", "email", "feedback_id", "note", "issue_url", "model", "harness", "surface", "locale", "app_version", "transcript", "logs", "system", "updated_by"]) {
+      expect(script, `r.${field} concatenated raw`).not.toMatch(new RegExp(`'\\+r\\.${field}\\b`));
+    }
+    expect(script).not.toMatch(/'\+P\.sender\b/);
+    expect(script).toContain("esc(r.feedback_id)");
+    expect(script).toContain("esc(P.sender)");
+    expect(script).toContain("'+esc(r.message)+'");
+  });
+});

@@ -563,7 +563,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Privacy",
-        "- **Local only.** **Settings → Privacy → Local only** refuses every cloud provider, so no chat can leave this PC. See Cloud providers and keys.\n- **Where your data is kept.** **Settings → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see Where things live.\n- **Private chats** aren't saved to memory; see Private chat.\n- **Deleting chats.** **Settings → Privacy → Delete all chats** removes every chat; see Delete a chat for what goes with them.\n- **Undo history.** **Settings → Privacy → Undo history** sets how long the copies behind Undo are kept.\n- **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see Logs.",
+        "- **Local only.** **Settings → Privacy → Local only** refuses every cloud provider, so no chat can leave this PC. See Cloud providers and keys.\n- **Where your data is kept.** **Settings → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see Where things live.\n- **Private chats** aren't saved to memory; see Private chat.\n- **Deleting chats.** **Settings → Privacy → Delete all chats** removes every chat; see Delete a chat for what goes with them.\n- **Undo history.** **Settings → Privacy → Undo history** sets how long the copies behind Undo are kept.\n- **Feedback ID.** **Settings → Privacy → Feedback ID** shows the random ID your feedback carries, with **New ID**, **Delete ID** and **Delete my reports**; see Send feedback.\n- **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see Logs.",
     ),
     (
         "agent_ui",
@@ -723,17 +723,17 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Send feedback",
-        "Tell the GAIA team about a bug or an idea, or just leave a comment. Select the speech-bubble\nbutton at the bottom of the sidebar (it is also at the top of every setup screen), write a\nline or two, and select **Send**. **Ctrl+Enter** sends too.",
+        "Tell the GAIA team about a bug or an idea, or just leave a comment. Select the speech-bubble\nbutton at the top of the sidebar, beside the collapse button (it is also at the top of every\nsetup screen), write a line or two, and select **Send**. **Ctrl+Enter** sends too.",
     ),
     (
         "agent_ui",
         "The desktop app › Send feedback",
-        "- **What is sent:** your message, the GAIA version, your system, the model and the agent\n  program. Nothing personal goes unless you tick it.\n- **See exactly what's sent:** this shows the whole submission before you send: your message\n  as it will arrive, the kind, your email, each detail and everything you attached. What it\n  shows is what **Send** transmits, and while it is open **Send** waits for it.\n- **Only if you tick it:** **Include this chat** adds the open chat, **Include recent logs**\n  adds the last lines GAIA wrote, and **Include PC specs and settings** adds your processor,\n  memory, GPU, NPU and free disk with GAIA's settings file (`config.json`). Secrets and your\n  home folder are taken out of all three on your PC first. In the settings, web addresses,\n  accounts and file paths show only as \"(set)\", and GAIA doesn't add your PC's or user name.\n  All three are deleted 90 days after they arrive.\n- **Report an error:** an answer that failed shows **Report this**. It opens the same\n  window marked as a bug. Say what you were doing, and tick **Include the full error and\n  logs** or the PC specs if you want to add them. Nothing from the chat is added unless you\n  tick it, and nothing is sent until you select **Send**.\n- **Once in a while, GAIA asks.** After you have used a version for a while (30 messages on\n  3 different days), GAIA asks once what you use it for and what would make it better. Each\n  update asks at most once, and never if you already sent feedback on that version, from the\n  app or `gaia feedback`.",
+        "- **What is sent:** your message, the GAIA version, your system, the model, the agent\n  program and your feedback ID. Nothing personal goes unless you tick it.\n- **See exactly what's sent:** this shows the whole submission before you send: your message\n  as it will arrive, the kind, your email, each detail and everything you attached. What it\n  shows is what **Send** transmits, and while it is open **Send** waits for it.\n- **Only if you tick it:** **Include this chat** adds the open chat, **Include recent logs**\n  adds the last lines GAIA wrote, and **Include PC specs and settings** adds your processor,\n  memory, GPU, NPU and free disk with GAIA's settings file (`config.json`). Secrets and your\n  home folder are taken out of all three on your PC first, and so are email addresses. In\n  the settings, web addresses, accounts and file paths show only as \"(set)\", and GAIA\n  doesn't add your PC's or user name.\n  All three are deleted 90 days after they arrive.\n- **Report an error:** an answer that failed shows **Report this**. It opens the same\n  window marked as a bug. Say what you were doing, and tick **Include the full error and\n  logs** or the PC specs if you want to add them. Nothing from the chat is added unless you\n  tick it, and nothing is sent until you select **Send**.\n- **Once in a while, GAIA asks.** After you have used a version for a while (30 messages on\n  3 different days), GAIA asks once what you use it for and what would make it better. Each\n  update asks at most once, and never if you already sent feedback on that version, from the\n  app or `gaia feedback`.",
     ),
     (
         "agent_ui",
         "The desktop app › Send feedback",
-        "- **Want a reply?** Add your email; it is kept with your feedback until the team deletes it.\n  For issues, feature ideas or working together, you can also email\n  gaia@amd.com.\n\nFeedback goes to amd-gaia.ai, so it needs an internet connection; the text you wrote stays in\nthe window if sending fails. From a terminal, use `gaia feedback`.",
+        "- **Your feedback ID:** a random ID, made on your PC the first time you send feedback, so the\n  team can tell your reports belong together. It isn't made from anything about you or your\n  PC. **Settings › Privacy › Feedback ID** shows it. **New ID** replaces it and **Delete ID**\n  removes it (the next report makes a new one); reports you already sent keep the old ID\n  unless you tick the box to delete them first. **Delete my reports** deletes every report\n  sent under your ID from amd-gaia.ai, so the team no longer sees them. That can't be undone,\n  and only your PC holds the key that allows it.\n- **Want a reply?** Add your email; it is kept with your feedback until the team deletes it.\n  For issues, feature ideas or working together, you can also email\n  gaia@amd.com.\n\nFeedback goes to amd-gaia.ai, so it needs an internet connection; the text you wrote stays in\nthe window if sending fails. From a terminal, use `gaia feedback`.",
     ),
     (
         "agent_ui",
@@ -868,7 +868,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Privacy",
-        "Local only, where your data is kept, **Delete all chats** and undo history. See Privacy.",
+        "Local only, where your data is kept, your feedback ID, **Delete all chats** and undo history. See Privacy.",
     ),
     (
         "agent_ui",

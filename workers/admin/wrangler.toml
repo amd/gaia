@@ -20,12 +20,13 @@ compatibility_date = "2025-01-29"
 # More specific than website-router's amd-gaia.ai/*, so Cloudflare sends /admin
 # here and everything else to the Railway site. No workers.dev hostname: it
 # would be a second way in that the Access policy does not cover.
-# /api/feedback is the one public route: the GAIA apps post feedback there, so it sits
-# outside the Access application (which covers /admin* only). It needs the
-# FEEDBACK_SALT secret: wrangler secret put FEEDBACK_SALT
+# /api/feedback and /api/feedback/delete are the public routes: the GAIA apps post
+# feedback there and delete their own, so they sit outside the Access application
+# (which covers /admin* only). They need the FEEDBACK_SALT secret: wrangler secret put FEEDBACK_SALT
 routes = [
   { pattern = "amd-gaia.ai/admin*", zone_name = "amd-gaia.ai" },
   { pattern = "amd-gaia.ai/api/feedback", zone_name = "amd-gaia.ai" },
+  { pattern = "amd-gaia.ai/api/feedback/delete", zone_name = "amd-gaia.ai" },
 ]
 workers_dev = false
 

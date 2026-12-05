@@ -906,10 +906,18 @@ will send and asks before sending. Omit `MESSAGE` to read it from stdin.
 | `--system` | flag | Include this PC's specs (processor, memory, disk) and GAIA's settings (`config.json`), with secrets and your home folder taken out |
 | `-y`, `--yes` | flag | Send without asking first; needed when not run from a terminal (a script, or a message piped in) |
 | `--dry-run` | flag | Print exactly what would be sent, and send nothing |
+| `--show-id` | flag | Print this install's feedback ID |
+| `--reset-id` | flag | Replace the feedback ID with a new random one; reports already sent keep the old one |
+| `--forget-id` | flag | Delete the feedback ID from this PC; the next report makes a new one |
+| `--delete-my-reports` | flag | Delete every report sent under the current ID from amd-gaia.ai, after asking. With `--reset-id` or `--forget-id`, they go before the ID changes. Can't be undone |
 
 ```bash
 gaia feedback --kind bug "Setup froze on Checking this PC"
 ```
+
+Every report carries a random feedback ID, made on this PC the first time you send one, so
+the team can tell your reports belong together. It isn't made from anything about you or
+this PC, and only this PC holds the key that deletes the reports sent under it.
 
 Exits 2 when it would have to send unasked (no terminal and no `--yes`), and 1 with the reason when it can't be sent (no internet, too many in a short time, or GAIA
 set to Offline). For issues, feature ideas or working together, email

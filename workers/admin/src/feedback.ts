@@ -55,6 +55,10 @@ export interface Submission {
   logs: string | null;
   system: string | null;
   meta: Record<MetaField, string | null>;
+  /** A random per-install ID, so one install's reports can be grouped. */
+  feedback_id: string | null;
+  /** SHA-256 (hex) of a secret only the sender's PC holds; lets that install delete its reports. */
+  key_hash: string | null;
 }
 
 export class FeedbackError extends Error {
@@ -67,7 +71,12 @@ export class FeedbackError extends Error {
   }
 }
 
-const TOP_FIELDS = ["message", "kind", "email", "transcript", "logs", "system", "meta"];
+const TOP_FIELDS = ["message", "kind", "email", "transcript", "logs", "system", "meta", "feedback_id", "feedback_key"];
+/** A lowercase UUIDv4: the only shape a feedback ID takes. */
+export const FEEDBACK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const KEY_HASH = /^[0-9a-f]{64}$/;
+/** The local secret a self-delete presents as its bearer token. */
+const SECRET = /^[A-Za-z0-9_-]{32,128}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // NUL and the C0/C1 controls other than tab and newlines never belong in feedback text.
 const CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
@@ -115,7 +124,12 @@ export function parseSubmission(raw: unknown): Submission {
     if (extra.length) throw bad(`Unknown meta field(s): ${extra.join(", ")}. Accepted: ${META_FIELDS.join(", ")}.`);
     for (const f of META_FIELDS) meta[f] = optionalText(m[f], `meta.${f}`, LIMITS.meta);
   }
-  return { kind, message, email, transcript, logs, system, meta };
+  const hasId = body.feedback_id !== undefined && body.feedback_id !== null;
+  const hasKey = body.feedback_key !== undefined && body.feedback_key !== null;
+  if (hasId !== hasKey) throw bad("feedback_id and feedback_key go together: send both or neither.");
+  if (hasId && (typeof body.feedback_id !== "string" || !FEEDBACK_ID.test(body.feedback_id))) throw bad("feedback_id must be a lowercase UUIDv4.");
+  if (hasKey && (typeof body.feedback_key !== "string" || !KEY_HASH.test(body.feedback_key))) throw bad("feedback_key must be 64 lowercase hex characters (a SHA-256).");
+  return { kind, message, email, transcript, logs, system, meta, feedback_id: hasId ? (body.feedback_id as string) : null, key_hash: hasKey ? (body.feedback_key as string) : null };
 }
 
 /** Who a sender is for rate limits: an IPv4 address, or an IPv6 address's /64 network (one machine can hold all of it). */
@@ -160,10 +174,10 @@ export async function storeSubmission(db: D1Database, s: Submission, sender: str
 
   const row = await db
     .prepare(
-      `INSERT INTO feedback (created_at, kind, message, email, transcript, logs, system, app_version, os, arch, model, harness, surface, locale, ip_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      `INSERT INTO feedback (created_at, kind, message, email, transcript, logs, system, app_version, os, arch, model, harness, surface, locale, ip_hash, feedback_id, key_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     )
-    .bind(now.toISOString(), s.kind, s.message, s.email, s.transcript, s.logs, s.system, ...META_FIELDS.map((f) => s.meta[f]), sender)
+    .bind(now.toISOString(), s.kind, s.message, s.email, s.transcript, s.logs, s.system, ...META_FIELDS.map((f) => s.meta[f]), sender, s.feedback_id, s.key_hash)
     .first<{ id: number }>();
   if (!row) throw new Error("Storing feedback returned no row id.");
   return { id: row.id, duplicate: false };
@@ -239,6 +253,83 @@ export async function handleIntake(req: Request, env: IntakeEnv, now = new Date(
   }
 }
 
+/** Self-deletes one sender may make in 10 minutes. */
+export const DELETE_RATE = 10;
+/** Largest self-delete body accepted; it only carries an ID. */
+const MAX_DELETE_BYTES = 4096;
+
+async function sha256Hex(s: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+  return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Equal strings, compared in time that does not depend on where they differ. */
+export function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/**
+ * POST /api/feedback/delete: an install deletes every report it sent under its ID.
+ * The ID alone (admins can see it) proves nothing: the bearer token is the install's local
+ * secret, matched against the hash stored with each report. An unknown ID and a wrong
+ * secret answer the same {"deleted": 0}, so nothing can be enumerated.
+ */
+export async function handleSelfDelete(req: Request, env: IntakeEnv, now = new Date()): Promise<Response> {
+  if (req.method !== "POST") return reply({ error: "Delete your feedback with POST." }, 405, { allow: "POST" });
+  try {
+    if (!env.FEEDBACK_SALT) {
+      console.error(JSON.stringify({ event: "feedback-intake-unconfigured" }));
+      throw new FeedbackError("Feedback is not configured on the server. Please report this at https://github.com/amd/gaia/issues.", 503);
+    }
+    if (!(req.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
+      throw new FeedbackError("Send the request as JSON (content-type: application/json).", 415);
+    }
+    const auth = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "");
+    const secret = auth?.[1];
+    if (!secret || !SECRET.test(secret)) throw new FeedbackError("Send this install's feedback key as 'Authorization: Bearer <key>'.", 401);
+    const ip = req.headers.get("cf-connecting-ip") ?? (isLocalhost(req) ? "localhost" : null);
+    if (!ip) throw new FeedbackError("The request carries no client address, so it cannot be rate-limited; refused.", 400);
+    const tooBig = new FeedbackError(`A delete request is at most ${MAX_DELETE_BYTES} bytes.`, 413);
+    if (Number(req.headers.get("content-length") ?? 0) > MAX_DELETE_BYTES) throw tooBig;
+    const text = await readCapped(req, MAX_DELETE_BYTES, tooBig);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw bad("The body is not valid JSON.");
+    }
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw bad('Send a JSON object: {"feedback_id": "..."}.');
+    const extra = Object.keys(raw).filter((k) => k !== "feedback_id");
+    if (extra.length) throw bad(`Unknown field(s): ${extra.join(", ")}. Accepted: feedback_id.`);
+    const id = (raw as { feedback_id?: unknown }).feedback_id;
+    if (typeof id !== "string" || !FEEDBACK_ID.test(id)) throw bad("feedback_id must be a lowercase UUIDv4.");
+
+    const sender = await senderHash(senderKey(ip), env.FEEDBACK_SALT);
+    const since = new Date(now.getTime() - 10 * 60_000).toISOString();
+    const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback_deletions WHERE ip_hash = ? AND created_at >= ?").bind(sender, since).first<{ n: number }>();
+    if ((recent?.n ?? 0) >= DELETE_RATE) throw new FeedbackError("Too many delete requests from this address in the last 10 minutes. Try again in a few minutes.", 429, 600);
+    await env.DB.prepare("INSERT INTO feedback_deletions (ip_hash, created_at) VALUES (?, ?)").bind(sender, now.toISOString()).run();
+
+    const hash = await sha256Hex(secret);
+    const rows = await env.DB.prepare("SELECT id, key_hash FROM feedback WHERE feedback_id = ? AND key_hash IS NOT NULL").bind(id).all<{ id: number; key_hash: string }>();
+    const mine = rows.results.filter((r) => timingSafeEqual(r.key_hash, hash)).map((r) => r.id);
+    if (mine.length) await env.DB.prepare(`DELETE FROM feedback WHERE id IN (${mine.map(() => "?").join(", ")})`).bind(...mine).run();
+    console.log(JSON.stringify({ event: "feedback-self-deleted", count: mine.length }));
+    return reply({ deleted: mine.length }, 200);
+  } catch (e) {
+    if (!(e instanceof FeedbackError)) throw e;
+    return reply({ error: e.message }, e.status, e.retryAfter ? { "retry-after": String(e.retryAfter) } : {});
+  }
+}
+
+/** Forgets self-delete rate-limit records older than a day. */
+export async function pruneDeletionLog(db: D1Database, now = new Date()): Promise<void> {
+  await db.prepare("DELETE FROM feedback_deletions WHERE created_at < ?").bind(new Date(now.getTime() - 86_400_000).toISOString()).run();
+}
+
 // ---- Triage (behind Access) ----
 
 export interface FeedbackRow {
@@ -263,6 +354,7 @@ export interface FeedbackRow {
   issue_url: string | null;
   updated_at: string | null;
   updated_by: string | null;
+  feedback_id: string | null;
 }
 
 /** Rows a list returns at most; the page says when there are more. */
@@ -270,7 +362,7 @@ export const LIST_MAX = 500;
 const PREVIEW = 300;
 const LIST_COLS =
   "id, created_at, kind, substr(message, 1, " + PREVIEW + ") AS message, length(message) AS message_length, email, transcript IS NOT NULL AS has_transcript, logs IS NOT NULL AS has_logs, system IS NOT NULL AS has_system, " +
-  "app_version, os, arch, model, harness, surface, locale, status, note, issue_url, updated_at, updated_by";
+  "app_version, os, arch, model, harness, surface, locale, status, note, issue_url, updated_at, updated_by, feedback_id";
 
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => "\\" + c);
 
@@ -285,6 +377,8 @@ export async function listFeedback(db: D1Database, url: URL, now = new Date()): 
   if (kind && kind !== "none" && !KINDS.includes(kind as Kind)) throw new RangeError(`kind must be none or one of ${KINDS.join(", ")} (got "${kind}").`);
   const q = (url.searchParams.get("q") ?? "").trim();
   if (q.length > 200) throw new RangeError("q is at most 200 characters.");
+  const sender = url.searchParams.get("sender") || "";
+  if (sender && !FEEDBACK_ID.test(sender)) throw new RangeError("sender must be a feedback ID (a lowercase UUIDv4).");
 
   const where = ["created_at >= ?"];
   const args: unknown[] = [since];
@@ -292,8 +386,9 @@ export async function listFeedback(db: D1Database, url: URL, now = new Date()): 
   else if (status !== "all") where.push("status = ?"), args.push(status);
   if (kind === "none") where.push("kind IS NULL");
   else if (kind) where.push("kind = ?"), args.push(kind);
+  if (sender) where.push("feedback_id = ?"), args.push(sender);
   if (q) {
-    const searched = ["message", "IFNULL(email, '')", "IFNULL(note, '')", "IFNULL(app_version, '')", "IFNULL(model, '')"];
+    const searched = ["message", "IFNULL(email, '')", "IFNULL(note, '')", "IFNULL(app_version, '')", "IFNULL(model, '')", "IFNULL(feedback_id, '')"];
     where.push(`(${searched.map((c) => `${c} LIKE ? ESCAPE '\\'`).join(" OR ")})`);
     args.push(...searched.map(() => `%${likeEscape(q)}%`));
   }
@@ -327,13 +422,14 @@ export async function listFeedback(db: D1Database, url: URL, now = new Date()): 
   };
 }
 
-/** One item in full, with how many items its sender has sent (never the sender's hash). */
-export async function getFeedback(db: D1Database, id: number): Promise<(FeedbackRow & { from_sender: number }) | null> {
+/** One item in full, with how many items its address and its install ID sent (never a hash). */
+export async function getFeedback(db: D1Database, id: number): Promise<(FeedbackRow & { from_sender: number; from_id: number }) | null> {
   return db
     .prepare(
       "SELECT f.id, f.created_at, f.kind, f.message, f.email, f.transcript, f.logs, f.system, f.transcript_removed_at, f.app_version, f.os, f.arch, f.model, f.harness, " +
-        "f.surface, f.locale, f.status, f.note, f.issue_url, f.updated_at, f.updated_by, " +
-        "(SELECT COUNT(*) FROM feedback g WHERE g.ip_hash = f.ip_hash) AS from_sender FROM feedback f WHERE f.id = ?",
+        "f.surface, f.locale, f.status, f.note, f.issue_url, f.updated_at, f.updated_by, f.feedback_id, " +
+        "(SELECT COUNT(*) FROM feedback g WHERE g.ip_hash = f.ip_hash) AS from_sender, " +
+        "(SELECT COUNT(*) FROM feedback g WHERE f.feedback_id IS NOT NULL AND g.feedback_id = f.feedback_id) AS from_id FROM feedback f WHERE f.id = ?",
     )
     .bind(id)
     .first();

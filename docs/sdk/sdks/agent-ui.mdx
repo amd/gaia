@@ -3840,6 +3840,30 @@ request asks for it, and everything is redacted on this PC first.
     Returns the same status as the GET.
     **409** when it was already recorded.
   </Accordion>
+
+  <Accordion title="GET /api/feedback/identity">
+    This install's random feedback ID: `{"id"}`, `null` until the first preview
+    or send makes one. Every submission carries it as `feedback_id`, with
+    `feedback_key`, the SHA-256 of a secret that stays in
+    `~/.gaia/feedback_id.json` and lets only this install delete its reports.
+  </Accordion>
+
+  <Accordion title="POST /api/feedback/identity/renew">
+    Replace the ID with a fresh random one. Body `{"delete_reports": false}`;
+    with `true`, the old ID's reports are deleted from amd-gaia.ai first and the
+    ID stays when that fails. Returns `{"id", "deleted"}`.
+  </Accordion>
+
+  <Accordion title="POST /api/feedback/identity/forget">
+    Remove the ID; the next report makes a new one. Same body and errors as
+    renew. Returns `{"id": null, "deleted"}`.
+  </Accordion>
+
+  <Accordion title="POST /api/feedback/identity/delete-reports">
+    Delete every report sent under the current ID from amd-gaia.ai; the ID
+    stays. Returns `{"id", "deleted"}`. **409** when there is no ID, **502**
+    when amd-gaia.ai could not be reached (nothing was deleted).
+  </Accordion>
 </AccordionGroup>
 
 ### Hub

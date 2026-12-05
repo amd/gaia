@@ -124,7 +124,9 @@ export function FeedbackDialog() {
     useDialogFocus(panel, open);
 
     const trimmed = draft.message.trim();
-    const tooLong = draft.message.length > MAX_FEEDBACK;
+    // Code points, as the intake counts them: an emoji is one character, not two.
+    const chars = [...draft.message].length;
+    const tooLong = chars > MAX_FEEDBACK;
     const shown = showDetails && preview?.key === requestKey ? preview.data : null;
     const shownError = showDetails && previewError?.key === requestKey ? previewError.text : null;
     const previewSettled = !showDetails || shown !== null || shownError !== null;
@@ -186,6 +188,8 @@ export function FeedbackDialog() {
         ...Object.entries((payload.meta ?? {}) as Record<string, string | null>)
             .filter(([, v]) => v)
             .map(([k, v]) => [META_LABELS[k] ? t(META_LABELS[k]) : k, String(v)] as [string, string]),
+        ...(typeof payload.feedback_id === 'string' ? [[t('feedback.preview.id'), payload.feedback_id] as [string, string]] : []),
+        ...(typeof payload.feedback_key === 'string' ? [[t('feedback.preview.key'), payload.feedback_key] as [string, string]] : []),
     ] : [];
 
     return createPortal(
@@ -225,9 +229,9 @@ export function FeedbackDialog() {
                     autoFocus
                     dir="auto"
                 />
-                {draft.message.length >= COUNT_FROM && (
+                {chars >= COUNT_FROM && (
                     <p className={`feedback-count${tooLong ? ' is-over' : ''}`} aria-live="polite">
-                        <bdi dir="ltr">{draft.message.length.toLocaleString()} / {MAX_FEEDBACK.toLocaleString()}</bdi>
+                        <bdi dir="ltr">{chars.toLocaleString()} / {MAX_FEEDBACK.toLocaleString()}</bdi>
                     </p>
                 )}
 

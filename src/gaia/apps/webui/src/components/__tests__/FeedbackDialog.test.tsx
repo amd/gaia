@@ -297,4 +297,63 @@ describe('FeedbackDialog', () => {
             expect(box()).toHaveValue('Half written');
         });
     });
+    describe('adversarial input', () => {
+        it('shows the feedback ID and the key hash that go with the report', async () => {
+            mocked.previewFeedback.mockResolvedValue(preview({
+                message: 'x',
+                meta: {},
+                feedback_id: '1b4e28ba-2fa1-41d2-883f-0016d3cca427',
+                feedback_key: 'a'.repeat(64),
+            }));
+            open();
+            type('x');
+            await seeWhatsSent();
+            expect(screen.getByText('Feedback ID')).toBeInTheDocument();
+            expect(screen.getByText('1b4e28ba-2fa1-41d2-883f-0016d3cca427')).toBeInTheDocument();
+            expect(screen.getByText('a'.repeat(64))).toBeInTheDocument();
+        });
+
+        it('shows markup in a message or an attachment as text, never as HTML', async () => {
+            const hostile = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
+            mocked.previewFeedback.mockResolvedValue(preview({ message: hostile, meta: {}, logs: hostile }));
+            const { container } = open();
+            type(hostile);
+            await seeWhatsSent();
+            expect(screen.getByRole('region', { name: 'Message' })).toHaveTextContent(hostile);
+            expect(document.querySelector('.feedback img, .feedback script')).toBeNull();
+            expect(container.ownerDocument.querySelectorAll('img[src="x"]')).toHaveLength(0);
+        });
+
+        it('shows the masked key the backend returns, not what was typed', async () => {
+            mocked.previewFeedback.mockResolvedValue(preview({ message: 'Key [redacted]', meta: {}, logs: 'auth [redacted] failed' }));
+            open();
+            type('Key sk-ant-api03-FAKEFAKEFAKEFAKEFAKE1234567890');
+            await seeWhatsSent();
+            expect(screen.getByRole('region', { name: 'Message' })).toHaveTextContent('Key [redacted]');
+            expect(screen.getByRole('region', { name: 'Message' })).not.toHaveTextContent('sk-ant-api03');
+            expect(screen.getByRole('region', { name: 'Logs' })).toHaveTextContent('auth [redacted] failed');
+        });
+
+        it('counts an emoji or an Arabic letter as one character, as the intake does', () => {
+            open();
+            type('😀'.repeat(MAX_FEEDBACK));
+            expect(sendBtn()).toBeEnabled();
+            type('😀'.repeat(MAX_FEEDBACK) + 'ب');
+            expect(sendBtn()).toBeDisabled();
+        });
+
+        it('keeps the text and says why when the server fails or the PC is offline', async () => {
+            mocked.sendFeedback.mockRejectedValue(new ApiError('x', 502, "Couldn't reach amd-gaia.ai to send feedback (ConnectionError). Check the internet connection and try again; nothing was sent.", null));
+            open();
+            type('مرحبا 🙂');
+            await act(async () => { fireEvent.click(sendBtn()); });
+            expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t reach the GAIA team');
+            expect(box()).toHaveValue('مرحبا 🙂');
+            const refused = 'amd-gaia.ai refused the feedback: message is required';
+            mocked.sendFeedback.mockRejectedValue(new ApiError(refused, 400, refused, null));
+            await act(async () => { fireEvent.click(sendBtn()); });
+            expect(await screen.findByRole('alert')).toHaveTextContent('message is required');
+            expect(box()).toHaveValue('مرحبا 🙂');
+        });
+    });
 });

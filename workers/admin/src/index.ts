@@ -5,7 +5,7 @@ import { handleApi } from "./api";
 import { authenticate, AuthError, type AuthEnv } from "./auth";
 import { collectAll, SOURCES, unknownSources, type CollectEnv } from "./collector";
 import { renderEvalsPage } from "./evalspage";
-import { deleteFeedback, getFeedback, handleIntake, listFeedback, parseEdit, removeOldTranscripts, updateFeedback, type IntakeEnv } from "./feedback";
+import { deleteFeedback, getFeedback, handleIntake, handleSelfDelete, listFeedback, parseEdit, pruneDeletionLog, removeOldTranscripts, updateFeedback, type IntakeEnv } from "./feedback";
 import { renderFeedbackPage } from "./feedbackpage";
 import { renderGrowthPage } from "./growthpage";
 import { renderCiPage, renderDevelopersPage, renderUsersPage } from "./page";
@@ -52,8 +52,9 @@ const text = (body: string, status: number, type = "text/plain"): Response =>
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    // The one public route: feedback from the GAIA apps. Everything else needs Access.
+    // The public routes: feedback from the GAIA apps, and an install deleting its own. Everything else needs Access.
     if (url.pathname === "/api/feedback") return handleIntake(req, env);
+    if (url.pathname === "/api/feedback/delete") return handleSelfDelete(req, env);
     if (url.pathname !== "/admin" && !url.pathname.startsWith("/admin/")) return text("Not found", 404);
     let who: string;
     try {
@@ -161,6 +162,7 @@ export default {
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
     const removed = await removeOldTranscripts(env.DB);
     if (removed) console.log(JSON.stringify({ event: "feedback-transcripts-removed", count: removed }));
+    await pruneDeletionLog(env.DB);
     await collectAll(env, { runDays: 3 });
   },
 };

@@ -56,6 +56,8 @@ export interface ApiSchemas {
   EmbedderBody: EmbedderBody;
   EvalMailboxRequest: EvalMailboxRequest;
   FeaturesUpdate: FeaturesUpdate;
+  FeedbackIdentityChange: FeedbackIdentityChange;
+  FeedbackIdentityStatus: FeedbackIdentityStatus;
   FeedbackPreview: FeedbackPreview;
   FeedbackPromptStatus: FeedbackPromptStatus;
   FeedbackRequest: FeedbackRequest;
@@ -759,6 +761,19 @@ export interface FeaturesUpdate {
   overrides?: {
     [k: string]: boolean | undefined;
   };
+}
+/**
+ * New ID or Delete ID: optionally delete the reports sent under the old ID first.
+ */
+export interface FeedbackIdentityChange {
+  delete_reports?: boolean;
+}
+/**
+ * This install's random feedback ID, which groups its reports for the team.
+ */
+export interface FeedbackIdentityStatus {
+  deleted?: number | null;
+  id?: string | null;
 }
 /**
  * Exactly what would be sent, so the user can check it first.

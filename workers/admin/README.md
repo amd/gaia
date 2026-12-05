@@ -32,9 +32,10 @@ feedback, which a person writes and sends on purpose.
 
 ### The feedback intake
 
-`POST amd-gaia.ai/api/feedback` is the only route outside Cloudflare Access. The GAIA backend
-sends it JSON: `{"message", "kind"?: "bug"|"idea"|"comment", "email"?, "transcript"?, "logs"?,
-"system"?, "meta"?: {app_version, os, arch, model, harness, surface, locale}}`. `transcript` is
+`POST amd-gaia.ai/api/feedback` and `POST amd-gaia.ai/api/feedback/delete` are the only routes
+outside Cloudflare Access. The GAIA backend sends the first JSON: `{"message", "kind"?:
+"bug"|"idea"|"comment", "email"?, "transcript"?, "logs"?, "system"?, "meta"?: {app_version, os,
+arch, model, harness, surface, locale}, "feedback_id"?, "feedback_key"?}`. `transcript` is
 the chat, `logs` the error being reported plus GAIA's newest log lines, and `system` the PC's
 specs (processor, memory, GPU, NPU, disk) with GAIA's `config.json`; the user ticks each, and
 all three are redacted on their PC first. It answers `201 {"id"}`, or
@@ -52,6 +53,11 @@ all three are redacted on their PC first. It answers `201 {"id"}`, or
   stopped at the edge before it reaches the Worker.
 - **Retention:** transcripts, logs and system details are deleted 90 days after they arrive, by the nightly
   job; the message stays until someone deletes it on the Feedback page.
+- **Feedback ID:** `feedback_id` is a random per-install UUIDv4, so the Feedback page can group one
+  install's reports; `feedback_key` is the SHA-256 of a secret that stays on the user's PC. Sending
+  that secret as `Authorization: Bearer <secret>` with `{"feedback_id"}` to `/api/feedback/delete`
+  deletes every report stored with that ID and key, and answers `{"deleted": n}`. A wrong key and
+  an unknown ID both answer `{"deleted": 0}`; 10 requests per sender per 10 minutes.
 
 ## Run it locally
 
@@ -192,7 +198,8 @@ dashboard unauthenticated. Neither value is a secret.
 npx wrangler deploy
 ```
 
-This creates the `amd-gaia.ai/admin*` and `amd-gaia.ai/api/feedback` routes and the
+Apply migrations `0013` and `0014` first (step 2's `migrations apply` does both). This creates
+the `amd-gaia.ai/admin*`, `amd-gaia.ai/api/feedback` and `amd-gaia.ai/api/feedback/delete` routes and the
 nightly 03:17 UTC collection.
 
 ### 6. Check the sign-in
@@ -266,7 +273,7 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
 | Collection fails with HTTP 403/429 from GitHub | `GITHUB_TOKEN` missing, expired, or lacking Actions read |
 | Apps say feedback is "not configured on the server" | `FEEDBACK_SALT` secret missing; step 3 |
 | `/api/feedback` returns the website's 404 page | The `amd-gaia.ai/api/feedback` route was not deployed with this Worker |
-| The Access sign-in page appears for `/api/feedback` | The Access application covers more than `admin` and `admin/*`; narrow it |
+| The Access sign-in page appears for `/api/feedback` or `/api/feedback/delete` | The Access application covers more than `admin` and `admin/*`; narrow it |
 
 ## Things to know
 

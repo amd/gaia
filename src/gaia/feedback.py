@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
+from gaia.feedback_identity import Identity
+
 FEEDBACK_URL = "https://amd-gaia.ai/api/feedback"
 #: Where people write about issues, collaboration or feature requests (as the README says).
 HELP_EMAIL = "gaia@amd.com"
@@ -41,6 +43,9 @@ TIMEOUT_S = 20
 
 _TRIMMED = "[earlier part of the chat left out to fit]\n\n"
 _EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+# An address inside a chat, a log or the settings: the reply email is the only one sent.
+_EMAIL_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
+_EMAIL_MASK = "[email]"
 # What the intake strips (CONTROLS in workers/admin/src/feedback.ts); done here
 # too, so the preview shows the text as the team will get it.
 _CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
@@ -93,6 +98,11 @@ def _redact(text: str) -> str:
     from gaia.llm.failure_record import redact
 
     return redact(text, _known_secrets())
+
+
+def _redact_attachment(text: str) -> str:
+    """An attachment (chat, logs, settings) without secrets, the home folder or email addresses."""
+    return _EMAIL_IN_TEXT.sub(_EMAIL_MASK, _redact(text))
 
 
 def _clean(text: str) -> str:
@@ -183,7 +193,7 @@ def format_transcript(
         parts.append(
             f"--- {role}{f' ({when})' if when else ''}\n{_message_text(msg)}\n"
         )
-    text = _redact("\n".join(parts)).strip()
+    text = _redact_attachment("\n".join(parts)).strip()
     if len(text) > MAX_TRANSCRIPT:
         text = _TRIMMED + text[-(MAX_TRANSCRIPT - len(_TRIMMED)) :]
     return text
@@ -213,7 +223,7 @@ def recent_logs(error: Optional[str] = None) -> str:
         parts.append(
             f"--- {source} log ({found.name}), last {len(read.lines)} lines\n{lines}"
         )
-    text = _redact("\n\n".join(parts)).strip()
+    text = _redact_attachment("\n\n".join(parts)).strip()
     if len(text) > MAX_LOGS:
         text = _TRIMMED_LOGS + text[-(MAX_LOGS - len(_TRIMMED_LOGS)) :]
     return text
@@ -300,7 +310,7 @@ def system_details(devices: Optional[Mapping[str, Any]] = None) -> str:
     else:
         safe = redact_value(_without_places(raw), _known_secrets())
         lines.append(json.dumps(safe, indent=2, ensure_ascii=False, sort_keys=True))
-    text = _redact("\n".join(lines)).strip()
+    text = _redact_attachment("\n".join(lines)).strip()
     return text[:MAX_SYSTEM]
 
 
@@ -336,6 +346,7 @@ def build_payload(
     logs: Optional[str] = None,
     system: Optional[str] = None,
     meta: Optional[Mapping[str, Optional[str]]] = None,
+    identity: Optional[Identity] = None,
     require_message: bool = True,
 ) -> Dict[str, Any]:
     """The JSON the intake accepts; raises FeedbackError (400) on what it would refuse.
@@ -370,6 +381,9 @@ def build_payload(
         payload["system"] = system[:MAX_SYSTEM]
     if meta:
         payload["meta"] = {k: v for k, v in meta.items() if v}
+    if identity is not None:
+        payload["feedback_id"] = identity.id
+        payload["feedback_key"] = identity.key_hash
     _fit(payload)
     return payload
 
@@ -378,16 +392,9 @@ def send(payload: Mapping[str, Any]) -> FeedbackResult:
     """Posts *payload* (from :func:`build_payload`); raises FeedbackError saying why it wasn't taken."""
     import requests
 
-    from gaia.llm.local_only import NetworkPolicy, effective_policy
     from gaia.version import __version__
 
-    if effective_policy() is NetworkPolicy.OFFLINE:
-        raise FeedbackError(
-            "GAIA is set to Offline, so it sends nothing off this PC, feedback included. "
-            "Change the network setting in Settings › Privacy, or report it at "
-            "https://github.com/amd/gaia/issues.",
-            status=409,
-        )
+    _require_online("feedback")
     url = feedback_url()
     host = urlparse(url).netloc
     try:
@@ -406,14 +413,10 @@ def send(payload: Mapping[str, Any]) -> FeedbackResult:
             "Check the internet connection and try again; nothing was sent.",
             status=502,
         ) from e
-    try:
-        body = resp.json()
-    except ValueError:
-        body = {}
+    body = _json_body(resp)
     if resp.status_code in (200, 201) and isinstance(body.get("id"), int):
         return FeedbackResult(id=body["id"], duplicate=bool(body.get("duplicate")))
-    reason = body.get("error") if isinstance(body, dict) else None
-    reason = reason or f"HTTP {resp.status_code} {resp.reason or ''}".strip()
+    reason = _reason(resp, body)
     if resp.status_code == 429:
         raise FeedbackError(f"Not sent: {reason}", status=429)
     if resp.status_code in (400, 413, 415):
@@ -424,5 +427,79 @@ def send(payload: Mapping[str, Any]) -> FeedbackResult:
     raise FeedbackError(
         f"{host} couldn't take the feedback right now ({reason}). Try again later, "
         "or report it at https://github.com/amd/gaia/issues.",
+        status=502,
+    )
+
+
+def _json_body(resp: Any) -> Dict[str, Any]:
+    try:
+        body = resp.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _reason(resp: Any, body: Mapping[str, Any]) -> str:
+    error = body.get("error")
+    if isinstance(error, str) and error.strip():
+        return error.strip()
+    return f"HTTP {resp.status_code} {resp.reason or ''}".strip()
+
+
+def _require_online(what: str) -> None:
+    from gaia.llm.local_only import NetworkPolicy, effective_policy
+
+    if effective_policy() is NetworkPolicy.OFFLINE:
+        raise FeedbackError(
+            f"GAIA is set to Offline, so it sends nothing off this PC, {what} included. "
+            "Change the network setting in Settings › Privacy, or report it at "
+            "https://github.com/amd/gaia/issues.",
+            status=409,
+        )
+
+
+def delete_reports(identity: Identity) -> int:
+    """Delete every report sent under *identity* from amd-gaia.ai; returns how many went.
+
+    Only the install holding the ID's secret can; the server answers 0 alike for
+    an unknown ID and a wrong key, so neither can be probed.
+    """
+    import requests
+
+    from gaia.version import __version__
+
+    _require_online("deleting your reports")
+    url = feedback_url().rstrip("/") + "/delete"
+    host = urlparse(url).netloc
+    try:
+        resp = requests.post(
+            url,
+            data=encode({"feedback_id": identity.id}),
+            timeout=TIMEOUT_S,
+            headers={
+                "authorization": f"Bearer {identity.secret}",
+                "content-type": "application/json; charset=utf-8",
+                "user-agent": f"gaia/{__version__}",
+            },
+        )
+    except requests.RequestException as e:
+        raise FeedbackError(
+            f"Couldn't reach {host} to delete your reports ({type(e).__name__}). "
+            "Check the internet connection and try again; nothing was deleted.",
+            status=502,
+        ) from e
+    body = _json_body(resp)
+    if resp.status_code == 200 and isinstance(body.get("deleted"), int):
+        return body["deleted"]
+    reason = _reason(resp, body)
+    if resp.status_code == 429:
+        raise FeedbackError(f"Not deleted: {reason}", status=429)
+    if resp.status_code in (400, 401, 413, 415):
+        raise FeedbackError(f"{host} refused to delete the reports: {reason}")
+    if resp.status_code == 503:
+        raise FeedbackError(f"Not deleted: {reason}", status=503)
+    raise FeedbackError(
+        f"{host} couldn't delete the reports right now ({reason}). Try again later; "
+        "nothing was deleted.",
         status=502,
     )

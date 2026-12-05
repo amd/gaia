@@ -273,6 +273,21 @@ class FeedbackSent(BaseModel):
     duplicate: bool = False
 
 
+class FeedbackIdentityStatus(BaseModel):
+    """This install's random feedback ID, which groups its reports for the team."""
+
+    #: None until a report makes one, or after it was deleted.
+    id: Optional[str] = None
+    #: Reports deleted from amd-gaia.ai by this request, when it asked for that.
+    deleted: Optional[int] = None
+
+
+class FeedbackIdentityChange(BaseModel):
+    """New ID or Delete ID: optionally delete the reports sent under the old ID first."""
+
+    delete_reports: bool = False
+
+
 class FeedbackPromptStatus(BaseModel):
     """Whether the Agent UI should ask for feedback now: once per version, after real use of it."""
 
