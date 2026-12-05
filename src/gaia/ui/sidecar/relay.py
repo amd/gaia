@@ -55,6 +55,7 @@ from gaia.ui.event_narration import (
     is_private_memory_write,
     sanitize_memory_args,
     sanitize_memory_result,
+    step_reason,
 )
 from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
@@ -512,6 +513,9 @@ def _dispatch_one(
                 narration = derived
             else:
                 narration = raw_narration
+        elif tool == "run_shell_command":
+            # gaiacpp narrates the raw command; GAIA titles it in plain words.
+            narration = derived
         else:
             narration = str(raw_narration or NATIVE_TOOL_LABELS.get(tool) or derived)
         start: Dict[str, Any] = {
@@ -521,16 +525,18 @@ def _dispatch_one(
             "narration": narration,
         }
         start.update({k: event[k] for k in MCP_TOOL_FIELDS if event.get(k)})
+        args_event: Dict[str, Any] = {
+            "type": "tool_args",
+            "tool": tool,
+            "args": safe_args,
+            "detail": _format_tool_args(tool, safe_args) or label,
+            "narration": narration,
+        }
+        if narration == step_reason(tool, args_dict):
+            # The model's own words: the UI shows them as written, untranslated.
+            start["model_title"] = args_event["model_title"] = True
         handler._emit(start)
-        handler._emit(
-            {
-                "type": "tool_args",
-                "tool": tool,
-                "args": safe_args,
-                "detail": _format_tool_args(tool, safe_args) or label,
-                "narration": narration,
-            }
-        )
+        handler._emit(args_event)
         if tool in profile.mutating_tools or sent_tool in NATIVE_MUTATING_TOOLS:
             handler._emit(
                 {

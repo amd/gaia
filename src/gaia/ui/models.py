@@ -744,6 +744,8 @@ class AgentStepResponse(BaseModel):
     planNarrations: Optional[List[str]] = None
     currentStep: Optional[int] = None
     narration: Optional[str] = None
+    # The narration is the model's own words for the step, shown untranslated.
+    modelTitle: Optional[bool] = None
     timestamp: int = 0
     commandOutput: Optional[CommandOutputResponse] = None
     fileList: Optional[FileListResponse] = None

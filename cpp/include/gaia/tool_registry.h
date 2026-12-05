@@ -65,6 +65,9 @@ public:
     /// @return Resolved name, or empty string if no unique match.
     std::string resolveName(const std::string& name) const;
 
+    /// *args* without the tool's display-only arguments: what makes two calls the same call.
+    json callIdentity(const std::string& name, const json& args) const;
+
     /// Check if a tool is registered.
     bool hasTool(const std::string& name) const;
 

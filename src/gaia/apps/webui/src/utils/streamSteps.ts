@@ -58,6 +58,7 @@ export function agentEventToStep(event: StreamEvent, stepIdRef: { current: numbe
                 tool: event.tool,
                 detail: event.detail,
                 narration: event.narration,
+                ...(event.model_title ? { modelTitle: true } : {}),
                 active: true, timestamp: ts,
                 mcpServer: event.mcp_server,
                 mcpServerLabel: event.mcp_server_label,

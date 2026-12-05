@@ -120,9 +120,10 @@ MAX_TOOL_PARAM_DESCRIPTION_CHARS = 160
 # Both are already trimmed to safety-relevant facts only (no examples, no
 # rationale) — the overage is what it costs to state which shell operators
 # run vs. refuse, and the exact skill-correction contract, without which the
-# model cannot use either tool safely.
+# model cannot use either tool safely. The shell's first line also asks for a
+# step title, the only line a model without native tool calls reads.
 TOOL_DESCRIPTION_ALLOWANCES = {
-    "run_shell_command": 600,
+    "run_shell_command": 650,
     "remember_skill_lesson": 450,
 }
 

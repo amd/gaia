@@ -948,6 +948,8 @@ export interface AgentStep {
     currentStep?: number;
     /** What the tool call does, in plain words (for type='tool'). */
     narration?: string;
+    /** The narration is the model's own words for the step, shown as written, untranslated. */
+    modelTitle?: boolean;
     /** Timestamp when this step started. */
     timestamp: number;
     /** Structured command output (for run_shell_command). */

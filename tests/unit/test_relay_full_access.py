@@ -210,7 +210,7 @@ def test_full_access_says_in_each_step_that_nobody_was_asked():
             "type": "status",
             "status": "warning",
             "message": "Full access is on, so GAIA didn't ask first. "
-            "Running command: rm full-note.txt",
+            "Deleting full-note.txt",
         },
     ]
 

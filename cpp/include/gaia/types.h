@@ -326,6 +326,10 @@ struct ToolInfo {
     /// The file a draft is for, from the string arguments written before it
     /// (absolute, UTF-8). "" or a throw leaves the draft unnamed. Needs draftArgument.
     std::function<std::string(const json& written)> draftTarget;
+
+    /// Arguments that only title the call for a person (a command's "description").
+    /// The tool ignores them, and an approval or a no is remembered without them.
+    std::vector<std::string> displayOnlyArgs;
 };
 
 // ---- LLM Usage Statistics ----

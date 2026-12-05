@@ -1131,7 +1131,7 @@ class TestPrintCommandExecuting:
             "type": "tool_start",
             "tool": "run_shell_command",
             "detail": "git status",
-            "narration": "Running command: git status",
+            "narration": "Checking git status",
         }
 
 
