@@ -68,7 +68,8 @@ def test_a_relayed_python_engine_is_marked_from_its_own_line():
     source.confirm_tool_execution("run_shell_command", {"command": "ls"})
     [event] = [e for e in _drain(source) if e.get("type") == "status"]
     [wire] = CanonicalTranslator(run_id="run-1", agent_id="gaia").translate(event)
-    assert wire == {"type": "status", "message": _FULL, "level": "warning"}
+    line = "Full access is on, so GAIA didn't ask first. Listing files"
+    assert wire == {"type": "status", "message": line, "level": "warning"}
 
     handler = SSEOutputHandler()
     relay._dispatch_one(handler, wire, GAIA_PROFILE)
@@ -76,7 +77,7 @@ def test_a_relayed_python_engine_is_marked_from_its_own_line():
         {
             "type": "status",
             "status": "warning",
-            "message": _FULL,
+            "message": line,
             "auto_approved": {"mode": "full_access"},
         }
     ]
