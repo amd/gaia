@@ -7918,7 +7918,8 @@ for (const locale of ['ar', 'en'] as const) {
         const reply = page.locator('.msg-assistant').last();
         const line = reply.locator('.flow-steps-summary');
         await expect(reply.locator('.agent-activity.folded')).toBeVisible();
-        await expect(line).toContainText(locale === 'ar' ? 'عمل لمدة' : 'Worked for 2m 10s · ran command ×5');
+        await expect(line).toContainText(locale === 'ar' ? 'نفّذ أوامر' : 'Worked for 2m 10s · ran 5 commands');
+        await expect(line).not.toContainText('×');
         await expect(line).toHaveAttribute('aria-expanded', 'false');
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.flow-steps-summary', 'bdi, code')).toEqual([]);

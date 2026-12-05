@@ -37,7 +37,7 @@ it('keeps steps whose only failure is a tool result folded', () => {
     ];
     render(<AgentActivity steps={steps} isActive={false} />);
 
-    expect(screen.getByRole('button', { name: /Read file ×2/ })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: /Read 2 files/ })).toHaveAttribute('aria-expanded', 'false');
 });
 
 it('keeps a turn with a policy block open, and names the block in a summary', () => {

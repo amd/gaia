@@ -6,9 +6,14 @@
 
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentActivity, consolidateSteps, finalGlyphSpot, toTimeline, type ActivityRow } from '../AgentActivity';
+import { AgentActivity, consolidateSteps, finalGlyphSpot, stepsSummary, toTimeline, turnSummary, type ActivityRow } from '../AgentActivity';
 import { groupRuns, isReadOnlyCommand } from '../activityGroups';
-import { stripIsolates } from '../../i18n/registry';
+import { isMessageKey, stripIsolates } from '../../i18n/registry';
+import { translator } from '../../i18n/useT';
+import { ar } from '../../i18n/locales/ar';
+import { en } from '../../i18n/locales/en';
+import { es419 } from '../../i18n/locales/es-419';
+import { ptBR } from '../../i18n/locales/pt-BR';
 import { useChatStore } from '../../stores/chatStore';
 import type { AgentStep } from '../../types';
 
@@ -151,7 +156,7 @@ describe('once the turn ends', () => {
     it('folds to one line with how long it worked, and opens to the grouped steps', () => {
         const { container } = render(<AgentActivity steps={done} isActive={false} workedMs={130_000} />);
 
-        const line = screen.getByRole('button', { name: /^Worked for 2m 10s · ran command ×5$/ });
+        const line = screen.getByRole('button', { name: /^Worked for 2m 10s · ran 5 commands$/ });
         expect(line).toHaveAttribute('aria-expanded', 'false');
         expect(container.querySelector('.agent-timeline')).toBeNull();
 
@@ -165,7 +170,7 @@ describe('once the turn ends', () => {
         const { rerender } = render(<AgentActivity steps={done} isActive running />);
         expect(document.querySelector('.flow-steps-summary')).toBeNull();
         rerender(<AgentActivity steps={done} isActive={false} running={false} />);
-        expect(screen.getByRole('button', { name: /^Ran command ×5$/ })).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.getByRole('button', { name: /^Ran 5 commands$/ })).toHaveAttribute('aria-expanded', 'false');
     });
 
     it('stays open when it was stopped or failed', () => {
@@ -186,10 +191,46 @@ describe('once the turn ends', () => {
         render(<AgentActivity steps={done} isActive={false} workedMs={130_000} />);
 
         const line = document.querySelector('.flow-steps-summary')!;
-        expect(stripIsolates(line.textContent ?? '')).toMatch(/^عمل لمدة 2m 10s · .+ \(Worked for 2m 10s · ran command ×5\)$/);
+        expect(stripIsolates(line.textContent ?? '')).toMatch(/^عمل لمدة 2m 10s · .+ \(Worked for 2m 10s · ran 5 commands\)$/);
         // The time is isolated, so "2m 10s" can't be turned around by the Arabic around it.
         expect(line.textContent).toContain('\u20682m 10s\u2069');
         fireEvent.click(line);
         expect(stripIsolates(document.querySelector('.flow-group-title')!.textContent ?? '')).toBe('استكشف الملفات · الخطوات: 4 (Explored files · 4 steps)');
+    });
+});
+
+describe('the folded line reads like plain speech', () => {
+    const call = (id: number, tool: string, opts: Partial<AgentStep> = {}): ActivityRow => ({
+        id, type: 'tool', label: 'Using tool', tool, active: false, success: true, result: 'ok', timestamp: id * 1000, ...opts,
+    });
+    const calls = (from: number, tool: string, n: number) => Array.from({ length: n }, (_, i) => call(from + i, tool));
+    const turn = [...calls(1, 'run_shell_command', 9), call(10, 'search_web')];
+
+    it('counts each kind of step in words, never with ×N', () => {
+        expect(turnSummary(turn, translator('en'), 48_000)).toBe('Worked for 48s · ran 9 commands, searched the web');
+        expect(stepsSummary([...calls(1, 'read_file', 3), ...calls(4, 'list_directory', 2), ...calls(6, 'search_web', 2)]))
+            .toBe('Read 3 files, listed 2 folders, searched the web 2 times');
+        expect(stepsSummary([call(1, 'edit_file'), call(2, 'fetch_page')])).toBe('Changed 1 file, read 1 web page');
+        // A kind with no counted phrase says how many times, in its own words.
+        expect(stepsSummary(calls(1, 'get_system_info', 2))).toBe('Checked this PC 2 times');
+        expect(stepsSummary([...calls(1, 'run_shell_command', 3).map((r, i) => (i === 0 ? { ...r, success: false } : r))]))
+            .toBe('Ran 3 commands (1 failed)');
+    });
+
+    it('says it in every language', () => {
+        expect(stripIsolates(stepsSummary(turn, translator('ar')))).toBe('نفّذ أوامر (9)، بحث في الويب (Ran 9 commands, searched the web)');
+        expect(stripIsolates(stepsSummary(turn, translator('es-419')))).toMatch(/^Ejecutó 9 comandos, buscó en la web/);
+        expect(stripIsolates(stepsSummary(turn, translator('pt-BR')))).toMatch(/^Executou 9 comandos, pesquisou na web/);
+    });
+
+    it('has both counted forms for every kind in every language, each for a step that has a label', () => {
+        for (const locale of [en, ar, es419, ptBR]) {
+            const keys = Object.keys(locale.messages);
+            for (const key of keys.filter((k) => /^tool\.\w+\.count\.other$/.test(k))) {
+                const tool = key.split('.')[1];
+                expect(keys, key).toContain(`tool.${tool}.count.one`);
+                expect(isMessageKey(`tool.${tool}.done`), key).toBe(true);
+            }
+        }
     });
 });

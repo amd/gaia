@@ -47,7 +47,7 @@ describe('a long turn', () => {
 
         expect(container.querySelector('.agent-activity')).toHaveClass('folded');
         expect(container.querySelector('.agent-timeline')).toBeNull();
-        expect(screen.getByRole('button', { name: /^Read file ×400$/ })).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.getByRole('button', { name: /^Read 400 files$/ })).toHaveAttribute('aria-expanded', 'false');
     });
 });
 

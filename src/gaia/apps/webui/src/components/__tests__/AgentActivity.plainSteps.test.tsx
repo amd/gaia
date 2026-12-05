@@ -139,7 +139,7 @@ describe('identical calls', () => {
         const steps = [failedRead(1), retryThought(2), failedRead(3), retryThought(4), failedRead(5)];
         render(<AgentActivity steps={steps} isActive={false} />);
         // All three failed, so the heading must not read as if a page was read.
-        fireEvent.click(screen.getByRole('button', { name: /^Reading web page failed ×3$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Reading web page failed 3 times$/ }));
 
         expect(screen.getAllByText('Reading web page: go.nps.gov/RainierWeather')).toHaveLength(1);
         expect(screen.getByLabelText('3 identical calls')).toHaveTextContent('×3');
@@ -148,7 +148,7 @@ describe('identical calls', () => {
     it('marks a group whose every call failed as failed, not done', () => {
         const steps = [failedRead(1), retryThought(2), failedRead(3)];
         render(<AgentActivity steps={steps} isActive={false} />);
-        const summary = screen.getByRole('button', { name: /^Reading web page failed ×2$/ });
+        const summary = screen.getByRole('button', { name: /^Reading web page failed 2 times$/ });
 
         expect(summary.querySelector('.is-error')).not.toBeNull();
         expect(summary.querySelector('.flow-steps-done')).toBeNull();
@@ -450,14 +450,14 @@ describe('expanded view order', () => {
     it('leads with the steps and puts the filter after them, only for busy turns', () => {
         const few = [1, 2, 3].map((i) => call(i, `Reading file: ${i}.txt`));
         const { unmount } = render(<AgentActivity steps={few} isActive={false} />);
-        fireEvent.click(screen.getByRole('button', { name: /^Read file ×3$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Read 3 files$/ }));
         expect(screen.queryByLabelText('Filter by tool name')).toBeNull();
         unmount();
 
         const many = [1, 2, 3, 4, 5, 6].map((i) => call(i, `Reading file: ${i}.txt`));
         const view = render(<AgentActivity steps={many} isActive={false} />);
         expect(screen.queryByLabelText('Filter by tool name')).toBeNull();
-        fireEvent.click(screen.getByRole('button', { name: /^Read file ×6$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Read 6 files$/ }));
         const activity = view.container.querySelector('.agent-activity')!;
         expect([...activity.children].map((el) => el.className)).toEqual(['flow-steps-summary', 'agent-timeline', 'activity-filter-bar']);
     });
@@ -511,7 +511,7 @@ describe('timeline', () => {
         ];
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
         expect(container.querySelector('.agent-timeline')).toBeNull();
-        fireEvent.click(screen.getByRole('button', { name: /^Read web page, read file ×2$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Read 1 web page, read 2 files$/ }));
 
         const items = [...container.querySelector('.agent-timeline')!.children].map((el) => el.textContent);
         expect(items).toEqual([
@@ -545,7 +545,7 @@ describe('timeline', () => {
     it('names the skill the agent picked up', () => {
         render(<AgentActivity steps={[skill(1, 'meeting-notes'), call(2, 'Reading file: a.txt')]} isActive={false} />);
 
-        expect(screen.getByRole('button', { name: /^Used meeting-notes skill, read file$/ })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /^Used meeting-notes skill, read 1 file$/ })).toBeInTheDocument();
     });
 
     it('marks a skill pickup apart from ordinary calls', () => {
@@ -592,7 +592,7 @@ describe('timeline review fixes', () => {
     it('filters a lone call between notes like any other', () => {
         const many = [1, 2, 3, 4, 5, 6].map((i) => call(i, `Reading file: ${i}.txt`, i === 1 ? { success: false } : {}));
         render(<AgentActivity steps={[...many, note(7, 'One more.'), call(8, 'Reading file: last.txt')]} isActive={false} />);
-        fireEvent.click(screen.getByRole('button', { name: /^Read file ×7 \(1 failed\)$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Read 7 files \(1 failed\)$/ }));
         expect(screen.getByText('Reading file: last.txt')).toBeInTheDocument();
 
         fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'error' } });
@@ -615,7 +615,7 @@ describe('timeline review fixes', () => {
         };
         render(<AgentActivity steps={[warning, call(2, 'Reading file: a.txt'), call(3, 'Reading file: b.txt')]} isActive={false} />);
 
-        const fold = screen.getByRole('button', { name: /^Read file ×2$/ });
+        const fold = screen.getByRole('button', { name: /^Read 2 files$/ });
         expect(fold).toHaveAttribute('aria-expanded', 'false');
         expect(screen.getByRole('status')).toHaveTextContent('weatherbox');
 
@@ -644,7 +644,7 @@ describe('timeline review fixes', () => {
         const { container } = render(
             <AgentActivity steps={[note(1, 'Done.'), call(2, 'Reading file: a.txt')]} isActive={false} answer="Here it is. Done." />,
         );
-        fireEvent.click(screen.getByRole('button', { name: /^Read file$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Read 1 file$/ }));
 
         expect(container.querySelector('.flow-note')).toHaveTextContent('Done.');
     });
@@ -666,7 +666,7 @@ describe('step icons', () => {
             call(2, 'Reading web page: nps.gov', { tool: 'fetch_page' }),
         ];
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
-        fireEvent.click(screen.getByRole('button', { name: /^Searched web, read web page$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Searched the web, read 1 web page$/ }));
 
         const icons = [...container.querySelectorAll('.flow-tool-left .step-glyph > svg')].map((svg) => svg.getAttribute('class'));
         expect(icons[0]).toContain('lucide-globe');

@@ -568,13 +568,21 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
 }
 
 /**
- * "Worked for 2m 10s · ran command ×3, read file"; without a time, the summary alone.
+ * "Worked for 2m 10s · ran 3 commands, read a file"; without a time, the summary alone.
  * In a right-to-left language the time is isolated, so it reads left to right.
  */
 export function turnSummary(rows: ActivityRow[], t: Translate = tEn, workedMs?: number): string {
     return t.compose((sayIn) => workedMs != null && workedMs >= 1000
         ? sayIn('activity.workedFor', { time: formatElapsed(workedMs / 1000), summary: summaryIn(rows, sayIn, true) })
         : summaryIn(rows, sayIn));
+}
+
+/** "Ran 3 commands" where a step has a counted phrase, else "Checked this PC 2 times". */
+function countedPhrase(label: MessageRef, n: number, sayIn: Say): string {
+    const done = /^tool\.(.+)\.done$/.exec(label.ref)?.[1];
+    const counted = done && `tool.${done}.count.other`;
+    if (counted && isMessageKey(counted)) return sayIn(counted, { n });
+    return sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n });
 }
 
 function summaryIn(rows: ActivityRow[], sayIn: Say, lead = false): string {
@@ -616,12 +624,11 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, lead = false): string {
     const parts = kinds.slice(0, SUMMARY_KINDS).map((k, i) => {
         // "Saved to memory" over calls that all failed would claim they worked.
         const shown = k.allFailed && k.failedLabel ? k.failedLabel : k.label;
-        const label = sayIn(shown.ref, shown.params);
-        const text = i === 0 && !lead ? label : lower(label);
-        const counted = k.count > 1 ? `${text} ×${k.count}` : text;
-        // "Ran command ×3" over one that failed would hide the failure.
+        const counted = countedPhrase(shown, k.count, sayIn);
+        const text = i === 0 && !lead ? counted : lower(counted);
+        // "Ran 3 commands" over one that failed would hide the failure.
         const some = k.failedLabel && !k.allFailed && k.failures > 0;
-        return some ? sayIn('activity.someFailed', { text: counted, n: k.failures }) : counted;
+        return some ? sayIn('activity.someFailed', { text, n: k.failures }) : text;
     });
     const list = parts.join(sayIn('activity.summarySep'));
     const rest = kinds.length - parts.length;
