@@ -114,7 +114,11 @@ public:
     /// nothing outside the roots and the system folders: every argument is
     /// resolved against `cwd` (the shell's folder; "" = the primary root),
     /// following `..`, `~` and links. From a folder outside the roots only
-    /// granted files may be read; nothing there is listed or matched.
+    /// granted files may be read; nothing there is listed or matched. Also
+    /// false when a program that prints file contents would reach a credential
+    /// file (isCredentialFileName()) through a wildcard, a recursive search or
+    /// another spelling of its name, or when that can't be told within a
+    /// bounded walk.
     bool readsStayInside(const std::vector<std::vector<std::string>>& segments,
                          const std::string& cwd) const;
 

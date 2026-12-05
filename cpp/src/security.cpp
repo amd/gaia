@@ -465,6 +465,8 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
                     const size_t stop = (std::min)(a.find_first_of(",;=", from), a.size());
                     const std::string piece = a.substr(from, stop - from);
                     from = stop + 1;
+                    // type a,b prints both, and only the last name is looked at below.
+                    if (stop < a.size()) return false;
                     if (piece.empty()) continue;
                     if (piece[0] == '\\') return false;
                     if (piece[0] == '/' && piece.find_first_of("/\\", 1) != std::string::npos) return false;
