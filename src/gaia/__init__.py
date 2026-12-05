@@ -15,7 +15,7 @@ import typing as _typing
 # The REAL process environment, captured before ``.env`` is merged in.
 _PRE_DOTENV_ENVIRON = dict(_os.environ)
 
-# Before anything can load numpy or faiss: their OpenBLAS sizes its pool at load.
+# Before anything can load numpy: its OpenBLAS sizes its pool at load.
 # pylint: disable-next=wrong-import-position
 from gaia.blas_threads import cap_blas_threads as _cap_blas_threads  # noqa: E402
 

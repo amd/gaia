@@ -24,7 +24,7 @@ The memory system has three layers:
 
 | Layer | Class | File | Purpose |
 |-------|-------|------|---------|
-| **Agent integration** | `MemoryMixin` | `memory.py` | Hooks memory into the Agent lifecycle — embedding pipeline, FAISS index, hybrid search orchestration, Mem0-style LLM extraction, consolidation, reconciliation |
+| **Agent integration** | `MemoryMixin` | `memory.py` | Hooks memory into the Agent lifecycle — embedding pipeline, vector index, hybrid search orchestration, Mem0-style LLM extraction, consolidation, reconciliation |
 | **Data layer** | `MemoryStore` | `memory_store.py` | Pure SQLite + FTS5 storage with schema v2 (embedding BLOB, `superseded_by`, `consolidated_at`), vector data retrieval, temporal filtering, consolidation queries, reconciliation queries. No agent dependencies. |
 | **Bootstrap** | `SystemDiscovery` | `discovery.py` | Local system scanner for day-zero onboarding. Returns facts for user review. |
 
@@ -32,7 +32,7 @@ The memory system has three layers:
 Agent
   ├── MemoryMixin (hooks into prompt, tool exec, post-query)
   │     ├── Embedding pipeline (Lemonade → user.embeddinggemma-300m-GGUF, 768-dim)
-  │     ├── FAISS index (IndexFlatIP, cosine similarity)
+  │     ├── Vector index (exact inner product, cosine similarity)
   │     └── MemoryStore (SQLite: ~/.gaia/memory.db)
   │           ├── conversations table (+ consolidated_at column)
   │           ├── knowledge table (FTS5 + embedding BLOB + superseded_by)
@@ -91,7 +91,7 @@ def init_memory(
 1. Open/create DB, apply schema migrations (v1 → v2: adds `embedding BLOB`, `superseded_by TEXT`, `consolidated_at TEXT`)
 2. Validate Lemonade embedding service connectivity — raises `RuntimeError` if unreachable
 3. Backfill embeddings for items missing them (up to 100 per startup)
-4. Rebuild FAISS index from stored embeddings
+4. Rebuild the vector index from stored embeddings
 5. `apply_confidence_decay()` — 30-day decay
 6. `reconcile_memory()` — Hindsight-inspired, max 20 pairs
 7. `consolidate_old_sessions()` — max 5 sessions, windowed (see [Consolidation](#consolidation))
@@ -329,7 +329,7 @@ Lazy-initializes a `LemonadeProvider` for embedding. Cached for the process life
 def _embed_text(self, text: str) -> np.ndarray
 ```
 
-Embeds a single text string into a 768-dimensional vector via `user.embeddinggemma-300m-GGUF`. Returns a normalized `numpy` array suitable for cosine similarity via FAISS `IndexFlatIP`.
+Embeds a single text string into a 768-dimensional vector via `user.embeddinggemma-300m-GGUF`. Returns a normalized `numpy` array suitable for cosine similarity via an inner-product `FlatIndex`.
 
 <Note>
 The store records which embedder produced its vectors. When that differs from the active embedder — or is missing, as in memory written before v0.22.0 with the retired `nomic-embed-text-v2-moe-GGUF` — the stored vectors are cleared and re-embedded on the next agent start (or dashboard rebuild), with a warning in the log. Vectors from two models are never mixed in one index.
@@ -357,10 +357,10 @@ def _hybrid_search(
 ) -> List[Dict]:
 ```
 
-Combines vector similarity (FAISS) and keyword matching (FTS5 BM25) via Reciprocal Rank Fusion (RRF). The full pipeline:
+Combines vector similarity and keyword matching (FTS5 BM25) via Reciprocal Rank Fusion (RRF). The full pipeline:
 
 1. Embed query via Lemonade (`user.embeddinggemma-300m-GGUF`, 768-dim)
-2. FAISS cosine search: top-K × 4 candidates (oversample)
+2. Vector cosine search: top-K × 4 candidates (oversample)
 3. FTS5 BM25 search: top-K × 4 candidates (oversample)
 4. Deduplicate by ID, apply RRF weights: `0.6 / (60 + rank_vector) + 0.4 / (60 + rank_bm25)`
 5. Return the top-K results by fused score
@@ -620,7 +620,7 @@ def store(
 
 **Validation:** `content` must be non-empty (raises `ValueError` otherwise). Content longer than 2000 characters is silently truncated. `due_at`, if provided, is normalized to timezone-aware ISO 8601.
 
-**Embedding:** After storage, `MemoryMixin` immediately embeds the new item via `_embed_text()` and writes the embedding BLOB back via `store_embedding()`. The FAISS index is incrementally updated.
+**Embedding:** After storage, `MemoryMixin` immediately embeds the new item via `_embed_text()` and writes the embedding BLOB back via `store_embedding()`. The vector index is incrementally updated.
 
 #### search()
 
@@ -867,7 +867,7 @@ def get_items_with_embeddings(
 ) -> List[Dict]
     # Returns knowledge items that have embeddings (embedding IS NOT NULL,
     # superseded_by IS NULL). Includes the embedding BLOB in each dict.
-    # Used to build/rebuild the FAISS index and for filtered vector retrieval.
+    # Used to build/rebuild the vector index and for filtered vector retrieval.
 
 def get_items_without_embeddings(self, limit: int = 100) -> List[Dict]
     # Returns knowledge items missing embeddings (embedding IS NULL).
@@ -1156,7 +1156,7 @@ These map to CRUD operations: `remember` = create, `recall` = read, `update_memo
 
 | Method | Description |
 |--------|-------------|
-| `init_memory(db_path, context)` | Initialize memory subsystem (v2: includes embedding validation, FAISS rebuild, reconciliation, consolidation) |
+| `init_memory(db_path, context)` | Initialize memory subsystem (v2: includes embedding validation, vector index rebuild, reconciliation, consolidation) |
 | `get_memory_system_prompt()` | Stable memory section, sent in the session context (includes Skills section) |
 | `get_memory_dynamic_context()` | Per-turn time + upcoming items |
 | `register_memory_tools()` | Register 5 LLM-facing tools |
@@ -1190,7 +1190,7 @@ These map to CRUD operations: `remember` = create, `recall` = read, `update_memo
 | `update_confidence(knowledge_id, delta)` | Adjust confidence by delta, clamped to [0.0, 1.0] |
 | `delete_by_source(source)` | Delete all knowledge entries with a given source |
 | `store_embedding(knowledge_id, embedding)` | Store float32 embedding BLOB for a knowledge item **(v2)** |
-| `get_items_with_embeddings(...)` | Get items that have embeddings for FAISS index **(v2)** |
+| `get_items_with_embeddings(...)` | Get items that have embeddings for the vector index **(v2)** |
 | `get_items_without_embeddings(limit)` | Get items missing embeddings for backfill **(v2)** |
 | `get_unconsolidated_sessions(...)` | Get session IDs eligible for consolidation **(v2)** |
 | `get_unconsolidated_turns(session_id, limit)` | Oldest unconsolidated turns of a session — one consolidation window |

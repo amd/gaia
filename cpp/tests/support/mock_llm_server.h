@@ -364,7 +364,7 @@ private:
         cli.set_read_timeout(1);
 
         for (int attempt = 0; attempt < 50; ++attempt) {
-            auto res = cli.Get("/api/v1/health", {{"X-Gaia-Mock-Ready", "1"}});
+            auto res = cli.Get("/api/v1/health", httplib::Headers{{"X-Gaia-Mock-Ready", "1"}});
             if (res && res->status == 200) {
                 return;
             }

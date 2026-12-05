@@ -115,9 +115,37 @@ TEST(GaiaAgentTest, EveryHostedProviderIsNamedAsCloud) {
             << c.model << ": " << where;
         EXPECT_EQ(where.find("on this machine, model"), std::string::npos) << c.model;
     }
+    const std::string venice =
+        GaiaAgent::inferenceLocation("venice.deepseek", "http://localhost:13305/api/v1", "venice");
+    EXPECT_NE(venice.find("runs on Venice via Lemonade — a cloud provider"), std::string::npos) << venice;
+    EXPECT_EQ(venice.find("not sending this conversation"), std::string::npos) << venice;
+
     const std::string local = GaiaAgent::inferenceLocation("Qwen3.5-4B-GGUF", "http://localhost:13305/api/v1");
     EXPECT_NE(local.find("runs through Lemonade on this machine"), std::string::npos) << local;
     EXPECT_EQ(local.find("cloud provider —"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, CustomCloudProviderGetsNativeToolsAndCloudPrompt) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"venice.deepseek-fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    mock.pushResponse(answer("Done."));
+
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "venice.deepseek-fast";
+    cfg.nativeToolCalls = NativeToolCalls::Auto;
+    GaiaAgent agent(cfg, optionsFor(w));
+    json r = agent.processQuery("hello");
+
+    EXPECT_EQ(r["result"], "Done.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const json req = json::parse(bodies[0]);
+    ASSERT_TRUE(req.contains("tools")) << "custom cloud models must receive native tools";
+    const std::string sys = req["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(sys.find("Venice via Lemonade — a cloud provider"), std::string::npos) << sys;
+    EXPECT_EQ(sys.find("not sending this conversation to any cloud provider"), std::string::npos) << sys;
 }
 
 TEST(GaiaAgentTest, MissingClaimedFileSendsTheAnswerBackOnce) {

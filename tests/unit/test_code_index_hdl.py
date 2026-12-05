@@ -395,7 +395,6 @@ class TestVhdl:
 class TestIndexing:
     def test_index_repository_indexes_hdl_files(self, tmp_path):
         np = pytest.importorskip("numpy")
-        pytest.importorskip("faiss")
         from gaia.code_index.sdk import CodeIndexConfig, CodeIndexSDK
 
         (tmp_path / "rtl").mkdir()

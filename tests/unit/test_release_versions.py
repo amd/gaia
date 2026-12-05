@@ -185,17 +185,17 @@ def test_a_flagship_target_behind_its_agent_fails(tree):
 
 
 def test_a_flagship_bump_drifts_only_flagship_fields(tree):
-    _set_source(tree, rv.FLAGSHIP_INIT, rv._PY_VERSION, "0.3.9")
+    _set_source(tree, rv.FLAGSHIP_INIT, rv._PY_VERSION, "9.9.9")
     report = rv.run(tree, stamp=False)
     assert {line.split(":")[0] for line in report.drift} == {
         f"{t.path} ({t.what})" for t in rv.TARGETS if t.source == "flagship"
     }
     rv.run(tree, stamp=True)
     lock = _raw(tree / "hub/agents/gaia/npm/binaries.lock.json")
-    assert '"agentVersion": "0.3.9"' in lock
-    assert "/agents/gaia/0.3.9" in lock
+    assert '"agentVersion": "9.9.9"' in lock
+    assert "/agents/gaia/9.9.9" in lock
     # The terminal UI lane in the same lock follows terminal-hub, not the agent.
-    assert "/agents/terminal-hub/0.3.9" not in lock
+    assert "/agents/terminal-hub/9.9.9" not in lock
 
 
 # -- Unreadable sources and targets ------------------------------------------

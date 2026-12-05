@@ -128,6 +128,32 @@ def test_the_placement_is_added_once_and_never_over_a_users_override():
     assert with_gpu_token_embd("-ot blk=CPU") == "-ot blk=CPU"
 
 
+def test_the_load_skips_llama_cpps_warm_up_run():
+    # The warm-up left ~250 MB of GPU memory allocated per chat model, and the
+    # first reply's first token came no sooner with it.
+    assert "--no-warmup" in CHAT_LLAMACPP_ARGS.split()
+
+
+def test_the_load_stores_the_kv_cache_at_8_bits():
+    # Half the GPU memory of llama.cpp's 16-bit default; the agent evals for
+    # context retention and tool selection scored the same with it.
+    flags = CHAT_LLAMACPP_ARGS.split()
+    assert flags[flags.index("--cache-type-k") + 1] == "q8_0"
+    assert flags[flags.index("--cache-type-v") + 1] == "q8_0"
+
+
+@pytest.mark.parametrize("placed", [False, True])
+def test_gaias_previous_chat_flags_are_not_the_users(placed):
+    # Saved by an older GAIA; read as the user's, they would pin the 16-bit cache.
+    previous = (
+        "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+        "--ctx-checkpoints 16"
+    )
+    if placed:
+        previous = with_gpu_token_embd(previous)
+    assert users_llamacpp_args({"recipe_options": {"llamacpp_args": previous}}) is None
+
+
 def test_the_load_has_a_slot_for_every_pinned_request():
     # llama.cpp defers a request for a slot it lacks until the caller gives up.
     flags = CHAT_LLAMACPP_ARGS.split()

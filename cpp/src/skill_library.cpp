@@ -17,6 +17,7 @@
 #include "gaia/process.h"
 #include "gaia/skill_signing.h"
 #include "gaia/types.h"
+#include "path_utils.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -59,14 +60,6 @@ std::string executableDir() {
     const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
     if (n <= 0) return "";
     return fs::path(std::string(buf, static_cast<size_t>(n))).parent_path().string();
-#endif
-}
-
-std::string homeDir() {
-#ifdef _WIN32
-    return getEnvVar("USERPROFILE");
-#else
-    return getEnvVar("HOME");
 #endif
 }
 
@@ -118,12 +111,10 @@ std::vector<SkillRoot> SkillLibrary::defaultRoots() {
     std::vector<SkillRoot> roots;
     const std::string exe = executableDir();
     if (!exe.empty()) roots.push_back({"agent-bundled", (fs::path(exe) / "skills").string(), true, false});
-    const std::string gaiaHome = getEnvVar("GAIA_HOME");
-    const std::string home = homeDir();
-    if (!gaiaHome.empty()) {
-        roots.push_back({"user", (fs::path(gaiaHome) / "skills").string(), true, false});
-    } else if (!home.empty()) {
-        roots.push_back({"user", (fs::path(home) / ".gaia" / "skills").string(), true, false});
+    const std::string home = paths::homeDir();
+    const std::string userSkills = paths::userSkills();
+    if (!userSkills.empty()) {
+        roots.push_back({"user", userSkills, true, false});
     }
     std::error_code ec;
     roots.push_back({"claude-project", (fs::current_path(ec) / ".claude" / "skills").string(), false, true});
@@ -287,11 +278,9 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
 }
 
 std::string SkillLibrary::userRoot() {
-    const std::string gaiaHome = getEnvVar("GAIA_HOME");
-    if (!gaiaHome.empty()) return (fs::path(gaiaHome) / "skills").string();
-    const std::string home = homeDir();
-    if (home.empty()) throw SkillError("Can't find the user skill folder: HOME is not set");
-    return (fs::path(home) / ".gaia" / "skills").string();
+    const std::string root = paths::userSkills();
+    if (root.empty()) throw SkillError("Can't find the user skill folder: HOME is not set");
+    return root;
 }
 
 std::string SkillLibrary::installFromFolder(const std::string& source, const std::string& destRoot,
