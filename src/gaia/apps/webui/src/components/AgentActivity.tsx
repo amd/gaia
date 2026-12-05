@@ -464,7 +464,7 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
             const prevTool = j >= 0 ? result[j] : undefined;
             if (prevTool && prevTool.type === 'tool' && !prevTool.active && sameCall(prevTool, step)
                 && (step.active || prevTool.success === step.success)) {
-                result[j] = { ...step, id: prevTool.id, count: (prevTool.count ?? 1) + 1 };
+                result[j] = { ...step, id: prevTool.id, count: (prevTool.count ?? 1) + 1, autoApproved: step.autoApproved ?? prevTool.autoApproved };
                 return;
             }
             result.push({ ...step });
@@ -1165,6 +1165,16 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                     {failure && <span className="flow-tool-failure" dir="auto">{failure}</span>}
                 </div>
                 <div className="flow-tool-right">
+                    {step.autoApproved && (
+                        <span
+                            className="flow-tool-unasked-mark"
+                            role="img"
+                            aria-label={t(step.autoApproved === 'accept_edits' ? 'activity.unasked.edits' : 'activity.unasked.full')}
+                            title={t(step.autoApproved === 'accept_edits' ? 'activity.unasked.edits' : 'activity.unasked.full')}
+                        >
+                            <ShieldAlert size={11} aria-hidden="true" />
+                        </span>
+                    )}
                     {step.thought && (
                         <span className="flow-tool-thought-mark" title={t('activity.thoughtFirst')} aria-hidden="true">
                             <Brain size={11} />

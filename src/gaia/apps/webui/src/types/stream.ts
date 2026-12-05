@@ -3,7 +3,7 @@
 
 /** Events streamed over SSE during a chat turn. */
 
-import type { Document, InferenceStats, MCPServerStatus, McpOutput, TurnSummary } from './index';
+import type { AutoApprovalMode, Document, InferenceStats, MCPServerStatus, McpOutput, TurnSummary } from './index';
 
 /** Extended SSE event types for agent communication. */
 export type StreamEventType =
@@ -88,6 +88,8 @@ export interface StreamEvent {
     /** Drop the answer text streamed since the last tool. On `thinking`: it was this reasoning.
      *  On `status`: the reply was cut off (the model server stopped) and starts over. */
     retracts_answer?: boolean;
+    /** On `status`: a gated call ran without asking; its step gets a mark, not a row. */
+    auto_approved?: { action?: string; mode?: AutoApprovalMode };
     step?: number;
     total?: number;
     tool?: string;

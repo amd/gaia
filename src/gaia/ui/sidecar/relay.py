@@ -55,6 +55,8 @@ from gaia.ui.event_narration import (
     is_private_memory_write,
     sanitize_memory_args,
     sanitize_memory_result,
+    unasked_mode,
+    unasked_notice,
 )
 from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
@@ -430,17 +432,21 @@ def _dispatch_one(
             "message": str(event.get("message", "")),
         }
         skipped = event.get("auto_approved")
+        unasked = unasked_mode(status["message"])
         if isinstance(skipped, dict):
-            # Full access ran a gated tool: word it as the in-process agent does.
+            # gaiacpp ran a gated tool unasked: word it as the Python engine does.
             raw_args = skipped.get("args")
             tool, args = as_flagship_call(
                 str(skipped.get("action", "")),
                 raw_args if isinstance(raw_args, dict) else {},
             )
-            status["message"] = (
-                "Full access is on, so GAIA didn't ask first. "
-                f"{derive_narration(tool, args if isinstance(args, dict) else {})}"
+            status["message"] = unasked_notice(
+                "full_access", tool, args if isinstance(args, dict) else {}
             )
+            status["auto_approved"] = {"action": tool, "mode": "full_access"}
+        elif unasked:
+            # The Python engine sends only the line; the UI marks the call's step from it.
+            status["auto_approved"] = {"mode": unasked}
         if event.get("level") == "warning":
             status["status"] = "warning"
         # The phase is what makes it the live line ("Reading your request").

@@ -822,6 +822,8 @@ const messages: Messages = {
     'activity.thoughtFor': 'Pensou por {time}',
     'activity.thinkingFor': 'Pensando · {time}',
     'activity.thoughtFirst': 'Pensou primeiro; abra a etapa para ler',
+    'activity.unasked.full': 'Executado sem perguntar: o acesso total estava ativo',
+    'activity.unasked.edits': 'Executado sem perguntar: Aceitar edições estava ativo',
     'activity.waiting': 'Aguardando você',
     'activity.usedSkill': 'Usou a skill {name}',
     'activity.skillFailed': 'Não foi possível usar a skill {name}',

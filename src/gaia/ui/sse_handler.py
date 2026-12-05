@@ -67,6 +67,7 @@ from gaia.ui.event_narration import (
     sanitize_memory_args,
     sanitize_memory_result,
     tool_phrase,
+    unasked_notice,
 )
 from gaia.ui.generated_media import is_remote_or_device_path
 from gaia.ui.turn_summary import TurnLedger, search_hits
@@ -2387,10 +2388,9 @@ class SSEOutputHandler(OutputHandler):
                 {
                     "type": "status",
                     "status": "warning",
-                    "message": (
-                        "Full access is on, so GAIA didn't ask first. "
-                        f"{derive_narration(tool_name, tool_args)}"
-                    ),
+                    "message": unasked_notice("full_access", tool_name, tool_args),
+                    # A mark on the call's own step, not a row of its own.
+                    "auto_approved": {"action": tool_name, "mode": "full_access"},
                 }
             )
             return True
@@ -2402,10 +2402,8 @@ class SSEOutputHandler(OutputHandler):
                 {
                     "type": "status",
                     "status": "info",
-                    "message": (
-                        "Accept edits is on, so GAIA didn't ask first. "
-                        f"{derive_narration(tool_name, tool_args)}"
-                    ),
+                    "message": unasked_notice("accept_edits", tool_name, tool_args),
+                    "auto_approved": {"action": tool_name, "mode": "accept_edits"},
                 }
             )
             return True

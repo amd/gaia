@@ -857,6 +857,8 @@ const messages: Messages = {
     'activity.thoughtFor': 'فكّر لمدة {time}',
     'activity.thinkingFor': 'جارٍ التفكير · {time}',
     'activity.thoughtFirst': 'فكّر أولًا؛ افتح الخطوة لقراءة تفكيره',
+    'activity.unasked.full': 'نُفّذ دون سؤال: كان الوصول الكامل مفعّلًا',
+    'activity.unasked.edits': 'نُفّذ دون سؤال: كان قبول التعديلات مفعّلًا',
     'activity.waiting': 'بانتظارك',
     'activity.usedSkill': 'استخدم مهارة {name}',
     'activity.skillFailed': 'تعذّر استخدام مهارة {name}',

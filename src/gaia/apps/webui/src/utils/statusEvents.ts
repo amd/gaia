@@ -4,7 +4,7 @@
 /** A `status` event's effect on the live line and the turn's timeline. */
 
 import { useChatStore } from '../stores/chatStore';
-import type { StreamEvent } from '../types';
+import type { AutoApprovalMode, StreamEvent } from '../types';
 import { agentEventToStep, isProgressTick, statusText } from './streamSteps';
 
 /** Same as SPEECH_MODEL_DOWNLOADED_PHASE in audio_tools.py. */
@@ -16,6 +16,15 @@ const CALL_LABEL_PHASES = new Set(['tool', 'waiting']);
 /** A phase sent while a call runs comes from that call's own model calls, not the turn's. */
 export function selectToolStatus(s: { livePhase: string | null; liveStatus: string | null }): string | null {
     return s.livePhase && !CALL_LABEL_PHASES.has(s.livePhase) ? s.liveStatus : null;
+}
+
+/** Mark the call still running as one that ran without asking; false when none is running. */
+function markRunningCallUnasked(mode: AutoApprovalMode): boolean {
+    const store = useChatStore.getState();
+    const call = [...store.agentSteps].reverse().find((s) => s.type === 'tool');
+    if (!call || call.success != null || call.result) return false;
+    store.updateLastToolStep({ autoApproved: mode });
+    return true;
 }
 
 /** Show a phased status on the live line, and fold consecutive progress lines into one timeline step. */
@@ -52,6 +61,7 @@ export function applyStatusEvent(event: StreamEvent, stepIdRef: { current: numbe
         store.setLiveStatus(null);
         return;
     }
+    if (event.auto_approved && markRunningCallUnasked(event.auto_approved.mode ?? 'full_access')) return;
     if (event.phase && msg) store.setLiveStatus(msg, event.phase);
     // The client's own wait notice is not a step of the turn.
     if (event.phase === 'waiting') return;

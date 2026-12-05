@@ -903,6 +903,9 @@ export interface RetrievalChunk {
 }
 
 /** A single step in the agent's execution. */
+/** The permission mode that let a call run without asking. */
+export type AutoApprovalMode = 'full_access' | 'accept_edits';
+
 export interface AgentStep {
     id: number;
     type: 'thinking' | 'commentary' | 'tool' | 'plan' | 'status' | 'error' | 'policy_alert';
@@ -938,6 +941,8 @@ export interface AgentStep {
     autoDeclined?: boolean;
     /** A memory save was refused (private chat, memory off): nothing stored, and not a failure (for type='tool'). */
     skipped?: boolean;
+    /** It ran without asking because this mode was on (for type='tool'). */
+    autoApproved?: AutoApprovalMode;
     /** Whether this step is currently running. */
     active?: boolean;
     /** Plan steps (for type='plan'). */

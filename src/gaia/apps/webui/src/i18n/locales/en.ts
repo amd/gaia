@@ -858,6 +858,8 @@ export const enMessages = {
     'activity.thoughtFor': 'Thought for {time}',
     'activity.thinkingFor': 'Thinking · {time}',
     'activity.thoughtFirst': 'Thought first; open the step to read it',
+    'activity.unasked.full': 'Ran without asking: Full access was on',
+    'activity.unasked.edits': 'Ran without asking: Accept edits was on',
     'activity.waiting': 'Waiting for you',
     'activity.usedSkill': 'Used {name} skill',
     'activity.skillFailed': 'Could not use {name} skill',

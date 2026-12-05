@@ -431,6 +431,31 @@ def _audio_narration(tool: str, args: Mapping[str, Any]) -> Optional[str]:
     return base
 
 
+# The line each engine sends when a gated call ran without asking; the Agent UI
+# marks that call's step instead of showing the line as a row.
+UNASKED_NOTICES = {
+    "full_access": "Full access is on, so GAIA didn't ask first.",
+    "accept_edits": "Accept edits is on, so GAIA didn't ask first.",
+}
+
+
+def unasked_notice(mode: str, tool: str, args: Optional[Mapping[str, Any]]) -> str:
+    """The line for a call ``mode`` let run without asking, with the call in plain words."""
+    return f"{UNASKED_NOTICES[mode]} {derive_narration(tool, args)}"
+
+
+def unasked_mode(message: str) -> Optional[str]:
+    """Which mode an unasked-call line names, or None for any other line."""
+    return next(
+        (
+            mode
+            for mode, notice in UNASKED_NOTICES.items()
+            if message.startswith(notice)
+        ),
+        None,
+    )
+
+
 def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str:
     """Return the present-tense phrase for a ``tool_call``.
 

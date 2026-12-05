@@ -99,6 +99,7 @@ from .utils import (
     UPLOAD_LINK_RE,
     attached_upload_paths,
     managed_documents_dir,
+    mark_running_call_auto_approved,
     resolve_upload_links,
 )
 from .warmup import turn_ended, wait_for_warm_up
@@ -5971,6 +5972,14 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                                 ),
                             }
                         )
+                elif (
+                    event_type == "status"
+                    and isinstance(event.get("auto_approved"), dict)
+                    and mark_running_call_auto_approved(
+                        captured_steps, event["auto_approved"]
+                    )
+                ):
+                    pass  # The call's own step carries it.
                 elif (
                     event_type == "status"
                     and event.get("status") == "warning"

@@ -331,6 +331,21 @@
         "title": "Active",
         "type": "boolean"
       },
+      "autoApproved": {
+        "anyOf": [
+          {
+            "enum": [
+              "full_access",
+              "accept_edits"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Autoapproved"
+      },
       "autoDeclined": {
         "anyOf": [
           {

@@ -169,6 +169,12 @@
     margin-inline-end: 6px;
     color: var(--accent-cyan);
 }
+/* Same shield as the composer's Full access chip. */
+.flow-tool-unasked-mark {
+    display: inline-flex;
+    margin-inline-end: 6px;
+    color: var(--text-muted);
+}
 .flow-tool-thought {
     display: flex;
     flex-direction: column;

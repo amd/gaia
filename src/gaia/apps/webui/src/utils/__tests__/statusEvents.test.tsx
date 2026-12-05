@@ -145,3 +145,52 @@ it('translates gaiacpp reasoning progress and uses singular for 1 word', () => {
     expect(stripIsolates(useChatStore.getState().liveStatus ?? ''))
         .toBe('جارٍ الاستدلال — الكلمات حتى الآن: 1,234 (Reasoning — 1,234 words so far)');
 });
+
+const unasked = "Full access is on, so GAIA didn't ask first. Running command: ls";
+
+function runningCommand(ids: { current: number }) {
+    useChatStore.getState().addAgentStep({
+        id: ++ids.current, type: 'tool', label: 'Using tool', tool: 'run_shell_command',
+        narration: 'Running command: ls', active: true, timestamp: 1,
+    });
+}
+
+it('marks a call Full access ran unasked on its own row, not with a second row', () => {
+    const ids = { current: 0 };
+    runningCommand(ids);
+    applyStatusEvent({
+        type: 'status', status: 'warning', message: unasked,
+        auto_approved: { action: 'run_shell_command', mode: 'full_access' },
+    } as StreamEvent, ids);
+
+    const steps = useChatStore.getState().agentSteps;
+    expect(steps.map((s) => [s.type, s.autoApproved])).toEqual([['tool', 'full_access']]);
+    render(<AgentActivity steps={steps} isActive />);
+    expect(screen.getByRole('img', { name: 'Ran without asking: Full access was on' })).toBeVisible();
+    expect(screen.queryByText(unasked)).toBeNull();
+});
+
+it('names the mark in the interface language', () => {
+    const ids = { current: 0 };
+    runningCommand(ids);
+    applyStatusEvent({
+        type: 'status', status: 'info', message: unasked,
+        auto_approved: { action: 'edit_file', mode: 'accept_edits' },
+    } as StreamEvent, ids);
+    useChatStore.setState({ locale: 'ar' });
+
+    render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive />);
+    const mark = screen.getByRole('img', { name: /نُفّذ دون سؤال: كان قبول التعديلات مفعّلًا/ });
+    expect(mark).toHaveAttribute('title', expect.stringContaining('نُفّذ دون سؤال'));
+});
+
+it('keeps the notice as a row when no call is running to carry it', () => {
+    const ids = { current: 0 };
+    applyStatusEvent({
+        type: 'status', status: 'warning', message: unasked,
+        auto_approved: { action: 'run_shell_command', mode: 'full_access' },
+    } as StreamEvent, ids);
+
+    const steps = useChatStore.getState().agentSteps;
+    expect(steps.map((s) => [s.type, s.label])).toEqual([['status', unasked]]);
+});
