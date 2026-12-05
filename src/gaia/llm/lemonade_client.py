@@ -475,10 +475,9 @@ DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 # gaia.llm.model_fit says it fits, and records the pick as ``default_model``.
 LARGE_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-GGUF"
 
-# The large default before Qwen4. Out of the ladder; still registered so a PC
-# that runs it keeps its window, sampling and tool calls. `gaia init` moves a
-# saved ``default_model`` of it to Qwen4 where Qwen4 is the pick
-# (``gaia.installer.init_command._retired_default_upgrade``).
+# The large default before Qwen4: out of the ladder, still offered as an
+# option. `gaia init` moves a saved ``default_model`` of it to Qwen4 once, where
+# Qwen4 is the pick (``gaia.installer.init_command._retired_default_upgrade``).
 RETIRED_LARGE_DEFAULT_MODEL_NAME = "Qwen3.6-35B-A3B-GGUF"
 
 # The default where Gemma does not fit the memory left once other apps get
@@ -3163,7 +3162,12 @@ NPU_MODEL_LADDER = (NPU_DEFAULT_MODEL_NAME,)
 
 #: Models GAIA's evals cover; setup labels every other chat or vision model Untested.
 VERIFIED_MODELS = frozenset(
-    {*DEFAULT_MODEL_LADDER, *NPU_MODEL_LADDER, DEFAULT_EMBEDDING_MODEL}
+    {
+        *DEFAULT_MODEL_LADDER,
+        *NPU_MODEL_LADDER,
+        DEFAULT_EMBEDDING_MODEL,
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+    }
 )
 
 #: A GPU default's NPU twin: the same model, built for FastFlowLM.
@@ -3172,6 +3176,7 @@ NPU_TWINS = {DEFAULT_MODEL_NAME: NPU_DEFAULT_MODEL_NAME}
 #: Supported chat models the pickers offer for download beside the defaults,
 #: on machines they fit. Never picked as a default.
 OPTIONAL_CHAT_MODELS = (
+    RETIRED_LARGE_DEFAULT_MODEL_NAME,
     GPT_OSS_20B_MODEL_NAME,
     MUSE_GLIMMER_MODEL_NAME,
     "gpt-oss-120b-mxfp-GGUF",

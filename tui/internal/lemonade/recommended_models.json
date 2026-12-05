@@ -72,6 +72,15 @@
       "kv_bytes_per_token": 22528
     },
     {
+      "id": "Qwen3.6-35B-A3B-GGUF",
+      "provider": "local",
+      "label": "Qwen3.6 35B A3B",
+      "note": "optional: the default before Qwen4; smaller (~27 GB for models), with vision",
+      "size_gb": 23.3,
+      "min_ctx_size": 65536,
+      "kv_bytes_per_token": 20480
+    },
+    {
       "id": "Muse-Glimmer-30B-GGUF",
       "provider": "local",
       "label": "Muse Glimmer 30B",

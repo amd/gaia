@@ -150,15 +150,26 @@ class TestRegistration:
         shards_and_projector = (24_719_106_144 + 11_520_258_240 + 899_283_200) / 1e9
         assert QWEN4.size_gb == pytest.approx(shards_and_projector, abs=0.05)
 
-    def test_the_retired_default_stays_registered_but_never_offered(self):
-        """A PC still on Qwen3.6 keeps its window, sampling and tool calls, but
-        no ladder, verified list or picker offers it."""
+    def test_the_previous_default_stays_an_option_but_is_never_the_pick(self):
+        """Qwen3.6 keeps its window, sampling and tool calls, and the pickers
+        still offer it, but no ladder picks it as the default."""
         assert QWEN36 is not None and QWEN36.model_id == "Qwen3.6-35B-A3B-GGUF"
         assert QWEN36.pull_kwargs() == {}
         assert lc.is_tool_calling_model(lc.RETIRED_LARGE_DEFAULT_MODEL_NAME)
         assert lc.RETIRED_LARGE_DEFAULT_MODEL_NAME not in lc.DEFAULT_MODEL_LADDER
-        assert lc.RETIRED_LARGE_DEFAULT_MODEL_NAME not in lc.VERIFIED_MODELS
-        assert lc.RETIRED_LARGE_DEFAULT_MODEL_NAME not in lc.OPTIONAL_CHAT_MODELS
+        assert lc.RETIRED_LARGE_DEFAULT_MODEL_NAME in lc.VERIFIED_MODELS
+        assert lc.RETIRED_LARGE_DEFAULT_MODEL_NAME in lc.OPTIONAL_CHAT_MODELS
+
+    def test_the_tui_picker_still_lists_the_previous_default(self):
+        doc = json.loads(
+            (
+                REPO_ROOT / "tui" / "internal" / "lemonade" / "recommended_models.json"
+            ).read_text(encoding="utf-8")
+        )
+        entry = next(m for m in doc["models"] if m["id"] == QWEN36.model_id)
+        assert entry["note"].startswith("optional:")
+        assert entry["size_gb"] == QWEN36.size_gb
+        assert entry["kv_bytes_per_token"] == QWEN36.kv_bytes_per_token
 
 
 class TestKvCache:

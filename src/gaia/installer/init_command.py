@@ -453,7 +453,8 @@ def _retired_default_upgrade(client, configured: str) -> Optional[ChatModelChoic
 
     GAIA records nothing about who set ``default_model``, and `gaia init` saved
     Qwen3.6 there on every PC it picked it for, so it reads as the hardware's
-    pick. A PC Qwen4 does not fit keeps Qwen3.6, which already runs there.
+    pick. A PC Qwen4 does not fit keeps Qwen3.6, which already runs there. Once
+    Qwen4 is downloaded the move has happened, so a Qwen3.6 picked after it stays.
     """
     from gaia.llm.lemonade_client import (
         LARGE_DEFAULT_MODEL_NAME,
@@ -462,6 +463,8 @@ def _retired_default_upgrade(client, configured: str) -> Optional[ChatModelChoic
     )
 
     if not model_choice.ids_match(configured, RETIRED_LARGE_DEFAULT_MODEL_NAME):
+        return None
+    if client.check_model_available(LARGE_DEFAULT_MODEL_NAME):
         return None
     model_id, skipped, capacity = recommend_default_chat_model(client)
     if model_id != LARGE_DEFAULT_MODEL_NAME:

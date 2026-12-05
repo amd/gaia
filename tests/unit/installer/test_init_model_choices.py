@@ -922,6 +922,35 @@ def test_a_saved_retired_default_stays_where_qwen4_does_not_fit(lemonade, home):
     assert config.default_model == RETIRED_LARGE_DEFAULT_MODEL_NAME
 
 
+def test_qwen36_picked_again_after_the_move_stays_the_default(lemonade, home):
+    """The move happens once: with Qwen4 already downloaded, a saved Qwen3.6 is
+    the user's own choice of the option they kept."""
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(
+        vram_gb=64,
+        extra=[RETIRED],
+        downloaded=[
+            RETIRED_LARGE_DEFAULT_MODEL_NAME,
+            LARGE_DEFAULT_MODEL_NAME,
+            DEFAULT_MODEL_NAME,
+            EMBEDDER,
+        ],
+    )
+    _saved(home, default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=True)
+    assert (choice.model_id, choice.user_set, choice.replaces) == (
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        True,
+        None,
+    )
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    config = gaia.config.GaiaConfig.load()
+    cmd._record_chat_choice(config)
+    assert config.default_model == RETIRED_LARGE_DEFAULT_MODEL_NAME
+
+
 def test_a_user_prefixed_retired_default_moves_too(lemonade, home):
     from gaia.installer.init_command import resolve_init_chat_model
 

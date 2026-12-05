@@ -729,9 +729,9 @@ class TestTuiDrift:
         for field in ("register_as", "checkpoint", "recipe", "mmproj"):
             assert field not in entry, field
 
-    def test_the_retired_default_is_not_recommended(self, doc):
+    def test_the_previous_default_is_an_option_not_the_first_pick(self, doc):
         local = [m["id"] for m in doc["models"] if m["provider"] == "local"]
-        assert lc.RETIRED_LARGE_DEFAULT_MODEL_NAME not in local
+        assert lc.RETIRED_LARGE_DEFAULT_MODEL_NAME in local[1:]
 
     def test_the_multimodal_alternative_is_recommended_and_known(self, doc):
         """Switchable to by name, and sized so the fit check can judge it."""
