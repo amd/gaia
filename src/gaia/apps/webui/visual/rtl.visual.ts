@@ -8025,6 +8025,15 @@ for (const locale of ['ar', 'en'] as const) {
         await expect(card.locator('.flow-io-in')).toHaveText('cat README.md');
         await expect(card.locator('.flow-io-in')).toHaveCSS('direction', 'ltr');
         await expect(card.locator('.flow-io-out')).toContainText('ran cat README.md');
+        // English output keeps its own order and starts at the left, even in Arabic.
+        const out = card.locator('.flow-io-out .detail-result-content');
+        await expect(out).toHaveCSS('unicode-bidi', 'plaintext');
+        const [textLeft, boxLeft] = await out.evaluate((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return [range.getBoundingClientRect().left, el.getBoundingClientRect().left];
+        });
+        expect(textLeft - boxLeft).toBeLessThan(4);
         await expect(card.locator('.flow-details-toggle')).toHaveAttribute('aria-expanded', 'false');
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.flow-card', 'bdi, code, pre, .flow-io')).toEqual([]);

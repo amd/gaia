@@ -799,9 +799,12 @@
     line-height: 1.6;
 }
 
+/* Each line of output takes its own direction, so English output keeps its order in Arabic. */
 .detail-result-content {
     font-family: var(--font-mono);
     font-size: 12px;
+    unicode-bidi: plaintext;
+    text-align: start;
     white-space: pre-wrap;
     word-break: break-word;
     line-height: 1.6;
