@@ -115,7 +115,7 @@ class PlanToolsMixin:
             """Show the user the stages of a task that will take several tool calls, and tick them off.
 
             Args:
-                items: The whole list each time: 2 to 5 short stages in plain words (what you are finding out or doing, not which tool you call), each {"content": "...", "status": "pending" | "in_progress" | "completed"}.
+                items: The whole list each time: 2 to 5 short stages in plain words, not tool names, each {"content": "...", "status": "pending" | "in_progress" | "completed"}.
             """
             try:
                 check_stages(items)

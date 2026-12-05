@@ -30,8 +30,8 @@
 #include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
-#include "plan_tool.h"
 #include "learning.h"
+#include "plan_tool.h"
 #include "tool_search.h"
 #include "wait_condition.h"
 
