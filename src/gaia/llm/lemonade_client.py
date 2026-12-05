@@ -1030,6 +1030,9 @@ def full_model_server_on() -> bool:
 #: llama.cpp also holds token-embedding tables in host RAM (2.2 GB for Gemma-4-E4B);
 #: on Vulkan they live on the GPU alone, which the fit check already charges.
 GPU_TOKEN_EMBD_ARGS = "--override-tensor token_embd=Vulkan0"
+#: Models whose per-layer token table is a single tensor larger than one Vulkan
+#: buffer may be (Qwen4's is 11.5 GB); llama-server can't start with it on the GPU.
+CPU_TOKEN_EMBD_MODELS = frozenset({"qwen4-35b-a3b-gguf"})
 
 
 def with_gpu_token_embd(args: str) -> str:
@@ -10799,8 +10802,11 @@ class LemonadeClient:
             gaia_chat_args or llamacpp_args == EMBEDDER_LLAMACPP_ARGS
         ):
             backend = request_data.get("llamacpp_backend")
-            if (backend is None or backend == "vulkan") and (
-                self._token_tables_go_on_gpu(backend)
+            if (
+                (backend is None or backend == "vulkan")
+                and model_name.lower().removeprefix("user.")
+                not in CPU_TOKEN_EMBD_MODELS
+                and self._token_tables_go_on_gpu(backend)
             ):
                 llamacpp_args = with_gpu_token_embd(llamacpp_args)
         if llamacpp_args:
