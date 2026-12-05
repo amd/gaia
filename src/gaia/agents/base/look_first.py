@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import List
+from typing import List, Set
 
 from gaia.agents.base.text_task import instruction_part
 
@@ -30,6 +30,21 @@ LOOK_FIRST_PROMPT = (
 )
 
 
+def _without_root(text: str, roots: Set[str]) -> str:
+    """*text* with the bare working folder dropped, so a space can't split it.
+
+    Only the folder on its own goes; a path under it is left whole.
+    """
+    forms = sorted(
+        {r.rstrip("\\/") for r in roots if r.rstrip("\\/")}, key=len, reverse=True
+    )
+    if not forms:
+        return text
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    root_re = r"(?<![\w.\-\\/])(?:" + "|".join(re.escape(f) for f in forms) + ")"
+    return re.sub(rf"{root_re}[\\/]?(?![\w\-]|\.\w|[\\/])", " ", text, flags=flags)
+
+
 def named_workspace_paths(request: str, root: str) -> List[str]:
     """Paths *request* names that are, or sit in a folder that is, on disk.
 
@@ -37,8 +52,9 @@ def named_workspace_paths(request: str, root: str) -> List[str]:
     not what to look at.
     """
     root_real = os.path.realpath(root)
+    text = _without_root(instruction_part(request), {root, root_real})
     found: List[str] = []
-    for token in _PATH_TOKEN.findall(instruction_part(request)):
+    for token in _PATH_TOKEN.findall(text):
         token = token.rstrip(".")
         if not token or token in found:
             continue
