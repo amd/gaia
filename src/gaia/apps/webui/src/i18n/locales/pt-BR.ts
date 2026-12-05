@@ -2225,6 +2225,7 @@ const messages: Messages = {
     'setup.get.on': 'Ativado',
     'setup.get.voice': 'Voz',
     'setup.get.notAvailable': 'Não disponível com este modelo de conversa',
+    'setup.key.another': 'Usar outro provedor (Venice ou qualquer API compatível com OpenAI)',
     'setup.key.title': 'Conectar um provedor de nuvem',
     'setup.key.provider': 'Provedor de nuvem',
     'setup.key.gatewayOff': 'Indisponível: precisa da rede ou VPN da AMD.',

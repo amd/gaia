@@ -2272,6 +2272,7 @@ export const enMessages = {
     'setup.get.on': 'On',
     'setup.get.voice': 'Voice',
     'setup.get.notAvailable': 'Not available with this chat model',
+    'setup.key.another': 'Use another provider (Venice or any OpenAI-compatible API)',
     'setup.key.title': 'Connect a cloud provider',
     'setup.key.provider': 'Cloud provider',
     'setup.key.gatewayOff': "Unavailable: needs AMD's network or VPN.",
