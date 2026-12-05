@@ -272,6 +272,7 @@ add_library(gaia_core
     src/tool_draft.cpp
     src/console.cpp
     src/clean_console.cpp
+    src/visible_text.cpp
     src/json_utils.cpp
     src/http_client.cpp
     src/lemonade_client.cpp
@@ -548,6 +549,7 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/cli_setup.cpp
         tests/test_cli_setup.cpp
         tests/test_console.cpp
+        tests/test_console_and_card_text.cpp
         tests/test_http_client.cpp
         tests/test_lemonade_client.cpp
         tests/test_clean_console.cpp
