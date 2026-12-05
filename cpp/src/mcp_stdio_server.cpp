@@ -5,6 +5,7 @@
 
 #include "gaia/agent.h"
 #include "gaia/tool_registry.h"
+#include "masked_or_withheld.h"
 
 #include <iostream>
 #include <string>
@@ -79,7 +80,8 @@ json McpStdioServer::handleMessage(const json& message) {
         }
         return json{{"jsonrpc", "2.0"}, {"id", id}, {"result", result}};
     } catch (const std::exception& e) {
-        return rpcError(id, -32603, std::string("Internal error: ") + e.what());
+        const auto why = detail::maskedToolError(e.what());
+        return rpcError(id, -32603, why ? "Internal error: " + *why : std::string(detail::kToolErrorWithheld));
     }
 }
 
@@ -101,7 +103,15 @@ json McpStdioServer::handleToolsCall(const json& params) {
                                                                                           : json::object();
     std::cerr << "[" << name_ << "] tools/call: " << name << std::endl;
 
-    const json result = agent_.toolRegistry().executeTool(name, arguments);
+    // Masked as on every other way out of the agent: the calling program's model reads this.
+    const std::string resolved = agent_.tools().hasTool(name) ? name : agent_.tools().resolveName(name);
+    const auto masked =
+        detail::maskedToolResult(resolved.empty() ? name : resolved, agent_.toolRegistry().executeTool(name, arguments));
+    if (!masked) {
+        return json{{"content", json::array({json{{"type", "text"}, {"text", detail::kToolOutputWithheld}}})},
+                    {"isError", true}};
+    }
+    const json& result = *masked;
 
     // Two error shapes: {"status":"error"} or {"error":"..."} without "success".
     const bool isError = result.is_object() && ((result.contains("status") && result["status"] == "error") ||

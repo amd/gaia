@@ -4,6 +4,8 @@
 #include "gaia/security.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +20,7 @@
 #include "gaia/clean_console.h"
 #include "gaia/secrets.h"
 #include "lower_ascii.h"
+#include "path_utils.h"
 
 #ifdef _WIN32
 #   include <windows.h>
@@ -170,17 +173,55 @@ ToolConfirmCallback makeStdinConfirmCallback() {
 // AllowedToolsStore
 // ---------------------------------------------------------------------------
 
-std::string gaiaHome() {
-    const std::string chosen = getEnvVar("GAIA_HOME");
-    if (!chosen.empty()) return chosen;
+std::string gaiaHome() { return paths::gaiaHome(); }
+
+std::optional<std::vector<std::string>> envAllowedPaths() {
+    namespace fs = std::filesystem;
 #ifdef _WIN32
-    const std::string home = getEnvVar("USERPROFILE");
-    const char* sep = "\\";
+    const wchar_t* raw = _wgetenv(L"GAIA_ALLOWED_PATHS");
+    if (!raw) return std::nullopt;
+    const std::wstring value = raw;
+    const wchar_t sepChar = L';';
+    const char* sepName = ";";
 #else
-    const std::string home = getEnvVar("HOME");
-    const char* sep = "/";
+    const char* raw = std::getenv("GAIA_ALLOWED_PATHS");
+    if (!raw) return std::nullopt;
+    const std::string value = raw;
+    const char sepChar = ':';
+    const char* sepName = ":";
 #endif
-    return home.empty() ? "" : home + sep + ".gaia";
+    std::vector<std::string> roots, problems;
+    size_t start = 0;
+    for (int position = 1;; ++position) {
+        const size_t end = value.find(sepChar, start);
+        auto entry = value.substr(start, end == value.npos ? value.npos : end - start);
+        while (!entry.empty() && (entry.back() == ' ' || entry.back() == '\t')) entry.pop_back();
+        while (!entry.empty() && (entry.front() == ' ' || entry.front() == '\t')) entry.erase(0, 1);
+        const fs::path p(entry);
+        std::error_code ec;
+        if (entry.empty()) {
+            problems.push_back("entry " + std::to_string(position) + " is empty");
+        } else if (!p.is_absolute()) {
+            problems.push_back("'" + p.u8string() + "' is not an absolute path");
+        } else if (!fs::exists(p, ec) || ec) {
+            problems.push_back("'" + p.u8string() + "' does not exist");
+        } else {
+            const fs::path real = fs::weakly_canonical(p, ec);
+            if (ec) problems.push_back("'" + p.u8string() + "' cannot be resolved: " + ec.message());
+            else roots.push_back(real.u8string());
+        }
+        if (end == value.npos) break;
+        start = end + 1;
+    }
+    if (!problems.empty()) {
+        std::string why;
+        for (const auto& p : problems) why += (why.empty() ? "" : "; ") + p;
+        throw std::invalid_argument("GAIA_ALLOWED_PATHS cannot be used: " + why +
+                                    ". Set it to existing absolute folders separated by '" + sepName +
+                                    "', or unset it to use the agent's default scope. See "
+                                    "https://amd-gaia.ai/docs/reference/cli#narrowing-file-access");
+    }
+    return roots;
 }
 
 std::string AllowedToolsStore::defaultConfigDir() {
@@ -298,14 +339,33 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
     std::string word;
     bool inWord = false;
     char quote = 0;
+    // cmd.exe's cd and chdir, after an optional /d, take the rest of their command as one path, spaces and all.
+    const auto cdRest = [&] {
+        const auto& seg = segments.back();
+        if (posixShell || seg.empty() || seg.size() > 2) return false;
+        const std::string program = lowerAscii(seg[0]);
+        if (program != "cd" && program != "chdir") return false;
+        return seg.size() == 1 ? lowerAscii(word) != "/d" : lowerAscii(seg[1]) == "/d";
+    };
+    // cmd.exe also splits words at , ; = and the other blanks below.
+    static const std::string kCmdBlanks = " \t\v\f,;=";
     auto endWord = [&] {
+        if (inWord && cdRest()) {
+            word.erase(word.find_last_not_of(" \t") + 1);
+            // Where cmd's cd stops at a , ; or = is not settled, so such a folder is never proven.
+            if (word.find_first_of(",;=") != std::string::npos) return false;
+        }
         if (inWord) segments.back().push_back(word);
         word.clear();
         inWord = false;
+        return true;
     };
     for (size_t i = 0; i < line.size(); ++i) {
         const char c = line[i];
         if (c == '`' || c == '$' || c == '%' || c == '^' || c == '!' || c == '\n' || c == '\r') return false;
+        // cmd.exe reads some control and non-ASCII characters as blanks; only plain ASCII words are proven.
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (!posixShell && (u >= 0x7f || (u < 0x20 && c != '\t'))) return false;
         // bash removes a backslash everywhere but inside '...'; cmd.exe keeps it.
         if (posixShell && c == '\\' && quote != '\'') return false;
         if (quote) {
@@ -321,13 +381,17 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
             inWord = true;
             continue;
         }
-        if (c == ' ' || c == '\t') {
-            endWord();
+        if (c == ' ' || c == '\t' || (!posixShell && kCmdBlanks.find(c) != std::string::npos)) {
+            if (inWord && cdRest()) {
+                word += c;
+                continue;
+            }
+            if (!endWord()) return false;
             continue;
         }
         const bool dbl = i + 1 < line.size() && line[i + 1] == c;
         if (c == ';' || c == '|' || (c == '&' && dbl)) {
-            endWord();
+            if (!endWord()) return false;
             if (segments.back().empty()) return false;  // `ls ||`, `; ls`
             segments.emplace_back();
             if (dbl) ++i;
@@ -338,7 +402,7 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
         inWord = true;
     }
     if (quote) return false;
-    endWord();
+    if (!endWord()) return false;
     return !segments.back().empty();
 }
 
@@ -355,6 +419,22 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
     }
     std::vector<std::vector<std::string>> segments;
     if (!splitShellCommand(cmd, posixShell, segments)) return false;
+    // bash expands an unquoted * ? or [ into folder entries, so a file named
+    // -delete becomes a find action after this check has run.
+    bool unquotedGlob = false;
+    if (posixShell) {
+        char q = 0;
+        for (const char c : cmd) {
+            if (q) {
+                if (c == q) q = 0;
+            } else if (c == '"' || c == '\'') {
+                q = c;
+            } else if (c == '*' || c == '?' || c == '[') {
+                unquotedGlob = true;
+                break;
+            }
+        }
+    }
     // Only programs with no flag that writes, deletes or runs code. Under
     // cmd.exe only built-ins: cmd runs a find.bat in the current folder before
     // the real find.
@@ -376,14 +456,31 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             for (size_t dots = a.find(".."); dots != std::string::npos; dots = a.find("..", dots + 1)) {
                 const size_t next = dots + 2;
                 if (next == a.size() || a[next] == '/' || a[next] == '\\') return false;
-                // cmd.exe also ends an argument at a comma, a semicolon or an equals sign.
-                if (!posixShell && (a[next] == ',' || a[next] == ';' || a[next] == '=')) return false;
+                // cmd.exe also ends an argument at a comma, a semicolon, an equals sign or any blank.
+                if (!posixShell && std::string(" \t\v\f,;=").find(a[next]) != std::string::npos) return false;
+            }
+            // cmd.exe finds \x (and /x/y) on the current drive's root and D:x in drive D's own current folder.
+            if (!posixShell && program != "echo") {
+                for (size_t from = 0; from <= a.size();) {
+                    const size_t stop = (std::min)(a.find_first_of(",;=", from), a.size());
+                    const std::string piece = a.substr(from, stop - from);
+                    from = stop + 1;
+                    // type a,b prints both, and only the last name is looked at below.
+                    if (stop < a.size()) return false;
+                    if (piece.empty()) continue;
+                    if (piece[0] == '\\') return false;
+                    if (piece[0] == '/' && piece.find_first_of("/\\", 1) != std::string::npos) return false;
+                    const bool drive = piece.size() >= 2 && std::isalpha(static_cast<unsigned char>(piece[0])) &&
+                                       piece[1] == ':';
+                    if (drive && (piece.size() == 2 || (piece[2] != '\\' && piece[2] != '/'))) return false;
+                }
             }
             // file_read refuses a key or .env file; reading one through the shell at least asks.
             if (a[0] != '-' && isCredentialFileName(a.substr(a.find_last_of("/\\") + 1))) return false;
             // hostname with a name sets it.
             if (program == "hostname" && a[0] != '-') return false;
             if (program != "find") continue;
+            if (unquotedGlob) return false;
             for (const char* bad : {"-exec", "-ok", "-delete", "-fprint", "-fls"}) {
                 if (a.rfind(bad, 0) == 0) return false;
             }

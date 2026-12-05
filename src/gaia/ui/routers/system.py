@@ -1792,6 +1792,7 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     ``custom_model`` is the user's chat model override, if any.
     """
     from gaia.config import GaiaConfig
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_client import (
         LemonadeClient,
         LemonadeClientError,
@@ -1806,11 +1807,12 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     try:
         health = client.health_check(timeout=5)
     except LemonadeClientError as exc:
-        logger.info("model server: %s did not answer: %s", base_url, exc)
+        shown = redact_url_userinfo(base_url)
+        logger.info("model server: %s did not answer: %s", shown, exc)
         return ModelServerInfo(
             reachable=False,
-            error=f"Lemonade is not answering at {base_url}.",
-            base_url=base_url,
+            error=f"Lemonade is not answering at {shown}.",
+            base_url=shown,
             owner=owner,
             preferred_backend=preferred,
         )
@@ -2006,6 +2008,34 @@ def _running_index_ids(request: Request) -> List[str]:
     if monitor is not None:
         ids.extend(d for d in monitor.reindexing_docs if d not in ids)
     return ids
+
+
+class WindowVisibility(BaseModel):
+    """Whether the desktop app's window is out of sight."""
+
+    hidden: bool
+
+
+@router.post(
+    "/api/system/window-visibility",
+    response_model=WindowVisibility,
+    dependencies=[
+        Depends(security.require_ui_header),
+        Depends(security.require_local_pc),
+    ],
+)
+def window_visibility(body: WindowVisibility) -> WindowVisibility:
+    """The desktop app's window went to the tray or was minimised, or came back.
+
+    GAIA's daemon unloads the models of an app that has sat hidden and unused
+    (``hidden_idle_unload_minutes``); the next message loads them again. Only
+    the desktop app calls this: a browser tab never reports, so it always
+    counts as showing.
+    """
+    from gaia.llm.lemonade_service import set_window_hidden
+
+    set_window_hidden(body.hidden)
+    return body
 
 
 @router.get("/api/system/work-in-progress", response_model=WorkInProgress)

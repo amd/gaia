@@ -562,7 +562,9 @@ async def open_file_or_folder(
                 subprocess.Popen(["open", "-R", str(resolved)])
             else:
                 target = resolved if resolved.is_dir() else resolved.parent
-                subprocess.Popen(["open", str(target)])
+                # `open` launches a bundle (an .app is a folder), so show it instead.
+                flag = ["-R"] if _may_be_macos_bundle(target) else []
+                subprocess.Popen(["open", *flag, str(target)])
         else:
             target = resolved if resolved.is_dir() else resolved.parent
             subprocess.Popen(["xdg-open", str(target)], env=child_env())
@@ -574,6 +576,44 @@ async def open_file_or_folder(
             status_code=500,
             detail="Failed to open file or folder. Check server logs for details.",
         )
+
+
+#: Bundle extensions macOS runs or loads code from when one is opened.
+_MACOS_CODE_BUNDLES = frozenset(
+    {
+        ".app",
+        ".action",
+        ".appex",
+        ".bundle",
+        ".component",
+        ".framework",
+        ".kext",
+        ".mdimporter",
+        ".osax",
+        ".plugin",
+        ".prefpane",
+        ".qlgenerator",
+        ".saver",
+        ".scptd",
+        ".service",
+        ".vst",
+        ".vst3",
+        ".wdgt",
+        ".workflow",
+        ".xpc",
+    }
+)
+
+
+def _may_be_macos_bundle(folder: Path) -> bool:
+    """Whether ``open`` could launch *folder* rather than show it in Finder.
+
+    A bundle is known by its extension or by the ``Contents`` / ``Info.plist``
+    every app carries; any one of them is enough to only reveal it.
+    """
+    if folder.suffix.lower() in _MACOS_CODE_BUNDLES:
+        return True
+    return (folder / "Contents").exists() or (folder / "Info.plist").exists()
 
 
 async def _within_chat_scope(

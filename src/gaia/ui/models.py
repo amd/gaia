@@ -19,10 +19,11 @@ def _lemonade_web_origin() -> str:
     """Origin (``scheme://host:port``) of the Lemonade server GAIA talks to."""
     from urllib.parse import urlparse
 
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_client import resolve_lemonade_base_url
 
     parsed = urlparse(resolve_lemonade_base_url())
-    return f"{parsed.scheme}://{parsed.netloc}"
+    return redact_url_userinfo(f"{parsed.scheme}://{parsed.netloc}")
 
 
 class DownloadProgress(BaseModel):

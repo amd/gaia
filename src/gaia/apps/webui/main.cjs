@@ -123,6 +123,7 @@ const { createEngineInstall } = require("./services/engine-install.cjs");
 const autoUpdater = require("./services/auto-updater.cjs");
 const agentSeeder = require("./services/agent-seeder.cjs");
 const folderDialog = require("./services/folder-dialog.cjs");
+const { startTerminalService } = require("./services/terminal-manager.cjs");
 const {
   isAllowedExternalUrl,
   isInAppNavigation,
@@ -134,6 +135,7 @@ const {
 const { installWindowKeys } = require("./services/window-keys.cjs");
 const { installContextMenu } = require("./services/context-menu.cjs");
 const { installQuitCleanup } = require("./services/quit-cleanup.cjs");
+const { createWindowVisibility } = require("./services/window-visibility.cjs");
 const { chromiumSwitches } = require("./services/chromium-switches.cjs");
 const { titleBarKind, titleBarOptions } = require("./services/window-frame.cjs");
 const { installBackendAuth } = require("./services/ui-token.cjs");
@@ -279,6 +281,8 @@ let shutdownStarted = false;
 // Set once an update install starts quitting the app.
 let updateQuitStarted = false;
 let backendPort = DEFAULT_BACKEND_PORT;
+// The backend answered its health check and has not exited since.
+let backendAnswering = false;
 // The port of the backend this app spawned; only it is sent the API token.
 let spawnedBackendPort = null;
 let healthCheckUrl = `http://localhost:${backendPort}/api/health`;
@@ -319,6 +323,8 @@ let devServers = null;
 function paneDiscoveryFile() {
   return paneDiscoveryPath({ devQa: Boolean(devQa), userDataDir: app.getPath("userData"), gaiaDir: _GAIA_DIR });
 }
+/** @type {ReturnType<typeof startTerminalService>} */
+let terminalManager = null;
 
 /** @type {PortManager} */
 const portManager = new PortManager({
@@ -335,6 +341,14 @@ let isQuitting = false;
 function quitStarted() {
   return shutdownStarted || isQuitting || updateQuitStarted;
 }
+
+// Tells the backend when the window is in the tray or minimised, so GAIA can
+// give the models' memory back while nobody is looking at it.
+const windowVisibility = createWindowVisibility({
+  getPort: () => (backendAnswering ? backendPort : null),
+  getWindows: () => (mainWindow && !mainWindow.isDestroyed() ? [mainWindow] : []),
+  quitting: quitStarted,
+});
 
 // ── Backend Process ────────────────────────────────────────────────────────
 
@@ -483,6 +497,7 @@ async function startBackend() {
       console.error(`Backend exited with code ${code} (signal=${signal}, pid=${child.pid})`);
     }
     if (backendProcess === child) backendProcess = null;
+    if (!backendProcess) backendAnswering = false;
     // Whatever binds the port next is not ours, so it gets no token.
     if (spawnedBackendPort === childPort) spawnedBackendPort = null;
     if (trayManager && !isQuitting) trayManager.setBackendAlive(false);
@@ -565,6 +580,8 @@ async function restartBackend() {
   }
   enableBackendHealthMonitoring();
   console.log(`[main] Backend restarted on port ${backendPort} (pid=${child.pid})`);
+  backendAnswering = true;
+  windowVisibility.backendStarted();
   if (trayManager) {
     trayManager.setBackendPort(backendPort);
     trayManager.setBackendAlive(true);
@@ -904,6 +921,7 @@ function createWindow() {
     mainWindow = null;
     if (trayManager) trayManager.windowClosed();
   });
+  windowVisibility.watch(mainWindow);
 
   // Show window when ready (unless --minimized or startMinimized config)
   revealWhenReady(mainWindow, (via) => {
@@ -1015,6 +1033,19 @@ function reopenWindow() {
   return mainWindow;
 }
 
+function startTerminal() {
+  return startTerminalService({
+    ipcMain,
+    loadPty: () => require("node-pty"),
+    loadHeadless: () => require("@xterm/headless").Terminal,
+    log: (message) => console.error(`[main] ${message}`),
+    isTrustedSender: (sender) =>
+      Boolean(mainWindow) && !mainWindow.isDestroyed() && sender === mainWindow.webContents,
+    hookDir: path.join(app.getPath("userData"), "terminal"),
+    windowContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
+  });
+}
+
 function initializeServices() {
   console.log("[main] Initializing services...");
 
@@ -1079,16 +1110,24 @@ function initializeServices() {
   });
   browserPane.attach(mainWindow);
 
-  // The agent reaches the pane through this loopback bridge, in-process or from a sidecar.
+  // Before the bridge: the agent runs its commands in the terminal through it.
+  terminalManager = startTerminal();
+
+  // The agent reaches the pane and the terminal through this loopback bridge, in-process or from a sidecar.
   startPaneBridge({
     discoveryFile: paneDiscoveryFile(),
-    handlers: createPaneBridgeHandlers({ getHost: () => browserPane.getHost(), devServers, appVersion: app.getVersion() }),
+    handlers: createPaneBridgeHandlers({
+      getHost: () => browserPane.getHost(),
+      devServers,
+      appVersion: app.getVersion(),
+      getTerminals: () => (terminalManager ? terminalManager.agent : null),
+    }),
   })
     .then((bridge) => {
       paneBridge = bridge;
     })
     .catch((err) => {
-      console.error(`[main] The browser pane bridge did not start, so the agent can't use the pane: ${err.message}`);
+      console.error(`[main] The desktop bridge did not start, so the agent can't use the pane or the terminal: ${err.message}`);
     });
 
   console.log("[main] Services initialized");
@@ -1346,6 +1385,8 @@ app.whenReady().then(async () => {
     backendReady = await waitForBackend(STARTUP_TIMEOUT, () => !quitStarted());
     if (backendReady) {
       console.log("Backend API is ready on port", backendPort);
+      backendAnswering = true;
+      windowVisibility.backendStarted();
       enableBackendHealthMonitoring();
     } else {
       console.warn("Backend did not respond within timeout.");
@@ -1413,11 +1454,21 @@ function workCanBeLost() {
   return Boolean(trayManager && backendProcess);
 }
 
+function busyTerminals() {
+  return terminalManager ? terminalManager.busyCount() : 0;
+}
+
+/** The backend's running work, plus terminal tabs with a command still running. */
+async function workInProgress() {
+  const work = workCanBeLost() ? await fetchWorkInProgress(backendPort) : { answers: [], indexing: [] };
+  return { ...work, terminals: busyTerminals() };
+}
+
 /** Ask about losing work in front of the window, even when it was hidden or minimized. */
 function askAboutRunningWork(action) {
   return confirmQuit({
     action,
-    getWork: () => fetchWorkInProgress(backendPort),
+    getWork: workInProgress,
     showMessageBox: (opts) => {
       if (!mainWindow || mainWindow.isDestroyed()) return dialog.showMessageBox(opts);
       const wasMinimized = mainWindow.isMinimized();
@@ -1434,7 +1485,9 @@ function askAboutRunningWork(action) {
 
 /** Restarting into an update: the installer starts at once, so ask first. */
 function confirmUpdateRestart() {
-  return workCanBeLost() ? askAboutRunningWork(RESTART_FOR_UPDATE) : Promise.resolve(true);
+  return workCanBeLost() || busyTerminals() > 0
+    ? askAboutRunningWork(RESTART_FOR_UPDATE)
+    : Promise.resolve(true);
 }
 
 // Every quit asks first while an answer or index job would be lost; an
@@ -1442,7 +1495,7 @@ function confirmUpdateRestart() {
 const quitGuard = installQuitGuard({
   app,
   updater: electronAutoUpdater,
-  shouldAsk: () => !fatalQuitting && workCanBeLost(),
+  shouldAsk: () => !fatalQuitting && (workCanBeLost() || busyTerminals() > 0),
   confirm: () => askAboutRunningWork(QUIT),
   onQuitting: () => {
     isQuitting = true;
@@ -1499,6 +1552,11 @@ async function cleanup() {
   if (keepAwake) {
     keepAwake.destroy();
     keepAwake = null;
+  }
+
+  if (terminalManager) {
+    terminalManager.destroy();
+    terminalManager = null;
   }
 
   if (paneBridge) {

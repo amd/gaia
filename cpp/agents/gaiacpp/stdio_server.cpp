@@ -3,6 +3,8 @@
 
 #include "stdio_server.h"
 
+#include "learning.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -43,8 +45,6 @@ const std::string kClearQuery("\0gaia:clear_conversation\0", 25);
 const std::string kMemoryDumpQuery("\0gaia:memory_dump\0", 18);
 const std::string kWarmUpQuery("\0gaia:warm_up\0", 14);
 const char* const kLlmFailure = "Unable to complete task due to LLM error: ";
-// The TUI answers within its own 10 minutes; this only fires when nobody can.
-constexpr auto kOrphanedConfirmTimeout = std::chrono::minutes(15);
 constexpr int kStatusProbeSeconds = 3;
 constexpr auto kTokenBatch = std::chrono::milliseconds(30);
 constexpr size_t kMaxEventData = 20000;
@@ -606,10 +606,14 @@ std::string cloudProviderOf(const std::string& modelId) {
     return provider == "fireworks" || provider == "amd" ? provider : "";
 }
 
-void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode) {
+void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud) {
     cfg.modelId = modelId;
     // Cloud models behind Lemonade speak native tool calls.
-    cfg.nativeToolCalls = modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : launchMode;
+    if (modelId.rfind("fireworks.", 0) == 0 || (cloud && launchMode != NativeToolCalls::Never)) {
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+    } else {
+        cfg.nativeToolCalls = launchMode;
+    }
     // A prompt-JSON model streams its tool calls as text, which is not an answer.
     cfg.streaming = cfg.useNativeToolCalls();
 }
@@ -666,6 +670,10 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       fullAccess_(options_.fullAccess),
       acceptEdits_(options_.acceptEdits) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
+    if (options_.confirmTimeout.count() <= 0) {
+        throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
+                                    std::to_string(options_.confirmTimeout.count()));
+    }
     // The terminal UI starts this program itself, so its user has no --max-tokens to pass.
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
@@ -735,7 +743,8 @@ void StdioServer::watchHost() {
 json StdioServer::statusEvent() {
     const AgentConfig cfg = agent_.config();
     const std::string provider = cloudProviderOf(cfg.modelId);
-    const std::string base = LemonadeClient(LemonadeClientConfig{cfg.baseUrl}).baseUrl();
+    const LemonadeClient lc(LemonadeClientConfig{cfg.baseUrl});
+    const std::string base = lc.displayUrl();
     json event = {{"type", "status"},
                   {"message", ""},
                   {"model_id", cfg.modelId},
@@ -752,7 +761,7 @@ json StdioServer::statusEvent() {
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
-        hc.baseUrl = base;
+        hc.baseUrl = lc.baseUrl();
         hc.timeoutSec = kStatusProbeSeconds;
         hc.connectTimeoutSec = kStatusProbeSeconds;
         if (!cfg.apiKey.empty()) hc.defaultHeaders["Authorization"] = "Bearer " + cfg.apiKey;
@@ -760,6 +769,13 @@ json StdioServer::statusEvent() {
         const bool lemonade = base.size() >= 7 && base.compare(base.size() - 7, 7, "/api/v1") == 0;
         const json health = json::parse(http.get(lemonade ? "/health" : "/models").body, nullptr, false);
         event["lemonade_reachable"] = true;
+        if (provider.empty()) {
+            const std::string resolved = agent_.resolveCloudProvider(cfg);
+            if (!resolved.empty()) {
+                event["model_backend"] = resolved;
+                event["model_remote"] = true;
+            }
+        }
         if (health.is_object() && health.contains("version") && health["version"].is_string()) {
             event["lemonade_version"] = health["version"];
         }
@@ -934,8 +950,11 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
         log() << "[gaiacpp] " << line << std::endl;
     };
     std::unique_lock<std::mutex> lock(mutex_);
-    // Full access here turns tool prompts off; it never opens another folder unasked.
-    if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool)) return ToolConfirmResult::ALLOW_ONCE;
+    // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
+    // can't check could reach one, so its card still shows.
+    if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    }
     if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
     if (cancelled_ || inputClosed_ || hostGone_) {
         note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
@@ -943,8 +962,10 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     }
     const std::string confirmId = randomHex(16);
     // The terminal UI shows the summary as the card's body, so the warning goes under the command.
-    const std::string summary =
-        promptSummary(tool, args) + (unchecked.empty() ? "" : "\n\n" + visible(unchecked, Shown::Line));
+    const std::string undelivered = agent_.automationDeliveryWarning(tool);
+    const std::string summary = promptSummary(tool, args) +
+                                (unchecked.empty() ? "" : "\n\n" + visible(unchecked, Shown::Line)) +
+                                (undelivered.empty() ? "" : "\n\n" + undelivered);
     json event = {{"type", "needs_confirmation"},
                   {"run_id", runId_},
                   {"action", tool},
@@ -959,7 +980,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     agent_.releaseNpu();
     write(event);
     lock.lock();
-    const bool answered = decisionCv_.wait_for(lock, kOrphanedConfirmTimeout, [this] {
+    const bool answered = decisionCv_.wait_for(lock, options_.confirmTimeout, [this] {
         return !decision_.empty() || cancelled_ || inputClosed_ || hostGone_;
     });
     const std::string decision = decision_;
@@ -973,7 +994,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     }
     if (decision.empty()) {
         note("denied " + tool + ": " +
-             (!answered ? "no answer to the approval request in 15 minutes"
+             (!answered ? "no answer to the approval request in " + wire::waitWords(options_.confirmTimeout)
                         : cancelled_ ? "the turn was cancelled" : "the host left before answering"));
     } else if (decision == "timeout") {
         note("denied " + tool + ": the host's approval prompt timed out");
@@ -1018,7 +1039,8 @@ json StdioServer::runModelCommand(const std::string& arg) {
     try {
         models = switchableModels();
     } catch (const std::exception& e) {
-        listError = "The model server at " + current.baseUrl + " did not list its models (" + e.what() + ").";
+        listError = "The model server at " + redactUrlCredentials(current.baseUrl) + " did not list its models (" +
+                    e.what() + ").";
     }
     if (arg.empty()) {
         std::string text;
@@ -1053,11 +1075,13 @@ json StdioServer::runModelCommand(const std::string& arg) {
                                (names.empty() ? std::string("(none downloaded)") : names) + "."}};
     }
     AgentConfig cfg = current;
-    applyStdioModel(cfg, target, options_.nativeTools);
+    cfg.modelId = target;
+    const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
+                                                                  : agent_.resolveCloudProvider(cfg);
+    applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
     agent_.setConfig(cfg);
     agent_.rebuildSystemPrompt();
     write(statusEvent());
-    const std::string provider = cloudProviderOf(target);
     return {{"type", "final"},
             {"answer", "Switched to **" + target + "** " +
                            (provider.empty() ? "(runs on this PC)." : "(cloud: chat is sent to " + provider + ").")}};
@@ -1065,7 +1089,9 @@ json StdioServer::runModelCommand(const std::string& arg) {
 
 json StdioServer::warmUp() {
     const AgentConfig cfg = agent_.config();
-    if (!cloudProviderOf(cfg.modelId).empty()) return {{"type", "final"}, {"answer", "warm_up_skipped"}};
+    const std::string provider = !cloudProviderOf(cfg.modelId).empty() ? cloudProviderOf(cfg.modelId)
+                                                                       : agent_.resolveCloudProvider(cfg);
+    if (!provider.empty()) return {{"type", "final"}, {"answer", "warm_up_skipped"}};
     try {
         write({{"type", "status"}, {"message", "Getting " + cfg.modelId + " ready"}});
         agent_.lemonade().ensureModelLoaded();
@@ -1118,14 +1144,15 @@ json StdioServer::runTurn(const std::string& query) {
         std::lock_guard<std::mutex> lock(mutex_);
         runId_ = "run-" + std::to_string(++turnCounter_);
     }
+    const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
     const json result = agent_.processQuery(query);
     const std::string answer = result.value("result", "");
     const std::string status = result.value("status", "success");
     if (status == "cancelled") return {{"type", "final"}, {"answer", ""}};
     if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
         return {{"type", "error"},
-                {"detail", "The model server at " + agent_.config().baseUrl + " did not answer: " +
-                               answer.substr(std::string(kLlmFailure).size())}};
+                {"detail", "The model server at " + redactUrlCredentials(agent_.config().baseUrl) +
+                               " did not answer: " + answer.substr(std::string(kLlmFailure).size())}};
     }
     json terminal = {{"type", "final"}, {"answer", answer}};
     json usage = json::object();
@@ -1202,7 +1229,15 @@ int StdioServer::run() {
             std::lock_guard<std::mutex> lock(logMutex_);
             log() << "[gaiacpp] full access ENABLED at launch: approval prompts are off" << std::endl;
         }
-        write(statusEvent());
+        const json status = statusEvent();
+        if (status.value("model_remote", false)) {
+            AgentConfig cfg = agent_.config();
+            if (cfg.nativeToolCalls == NativeToolCalls::Auto) {
+                applyStdioModel(cfg, cfg.modelId, options_.nativeTools, /*cloud=*/true);
+                agent_.setConfig(cfg);
+            }
+        }
+        write(status);
         reader_ = std::thread([this] { pumpStdin(); });
         for (;;) {
             Item item;

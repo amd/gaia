@@ -54,6 +54,22 @@ def redact_credentials(text: str) -> str:
     return text
 
 
+def redact_url_userinfo(url: Optional[str]) -> Optional[str]:
+    """*url* with its ``user:password@`` part shown as ``***@``, for messages and logs."""
+    if not url:
+        return url
+    text = str(url)
+    scheme = text.find("://")
+    if scheme < 0:
+        return text
+    start = scheme + 3
+    ends = [i for i in (text.find(c, start) for c in "/?#") if i >= 0]
+    at = text.rfind("@", start, min(ends, default=len(text)))
+    if at < 0:
+        return text
+    return text[:start] + "***" + text[at:]
+
+
 #: What replaces a line that came from a credential file.
 HIDDEN_LINE = "[credential file content hidden]"
 

@@ -14,6 +14,7 @@
 
 #include "gaia/secrets.h"
 #include "gaia/types.h"
+#include "path_utils.h"
 
 namespace fs = std::filesystem;
 
@@ -70,6 +71,32 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE TABLE IF NOT EXISTS skill_deltas (
+    id             TEXT PRIMARY KEY,
+    base_name      TEXT NOT NULL,
+    base_root      TEXT,
+    base_version   TEXT,
+    scope          TEXT NOT NULL,
+    kind           TEXT NOT NULL,
+    learn_tier     INTEGER NOT NULL DEFAULT 3,
+    anchor_section TEXT NOT NULL,
+    anchor_digest  TEXT NOT NULL,
+    payload        TEXT NOT NULL,
+    provenance     TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'staged',
+    success_count  INTEGER NOT NULL DEFAULT 0,
+    attempt_count  INTEGER NOT NULL DEFAULT 0,
+    embedding      BLOB,
+    superseded_by  TEXT,
+    created_at     TEXT NOT NULL,
+    approved_at    TEXT,
+    last_used_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_delta_base ON skill_deltas(base_name, scope);
+CREATE INDEX IF NOT EXISTS idx_delta_active ON skill_deltas(status)
+    WHERE status = 'active';
+CREATE INDEX IF NOT EXISTS idx_delta_superseded ON skill_deltas(superseded_by)
+    WHERE superseded_by IS NOT NULL;
 CREATE TABLE IF NOT EXISTS forgotten (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     content      TEXT NOT NULL,
@@ -279,7 +306,7 @@ void ensureSchema(Database& db) {
     }
     bool complete = true;
     for (const char* t : {"schema_version", "conversations", "conversations_fts", "knowledge", "knowledge_fts",
-                          "meta", "forgotten", "deleted_sessions"}) {
+                          "meta", "skill_deltas", "forgotten", "deleted_sessions"}) {
         complete = complete && db.tableExists(t);
     }
     if (complete) return;  // opening never takes the write lock once the tables are there
@@ -296,18 +323,32 @@ void ensureSchema(Database& db) {
 }  // namespace
 
 std::string MemoryStore::defaultPath() {
-    const std::string explicitPath = getEnvVar("GAIA_MEMORY_DB");
-    if (!explicitPath.empty()) return explicitPath;
-    std::string base = getEnvVar("GAIA_HOME");
-    if (base.empty()) {
-#ifdef _WIN32
-        const std::string home = getEnvVar("USERPROFILE");
-#else
-        const std::string home = getEnvVar("HOME");
-#endif
-        if (home.empty()) throw std::runtime_error("Can't place the memory store: HOME is not set");
-        base = (fs::path(home) / ".gaia").string();
+    // A blank override is an error, not a fallback, the way Python's
+    // resolve_memory_db_path treats it: falling back would write to the user's
+    // real store while a harness believes it is isolated. GAIA_HOME is checked
+    // the same way because it relocates the store, though gaiaHome() (approvals
+    // and skills) skips a blank value like Python's gaia_home() does.
+    const auto override = [](const char* var) {
+        if (!paths::isSet(var)) return std::string();
+        const std::string value = paths::normalize(getEnvVar(var));
+        if (value.empty()) {
+            const std::string example = std::string(var) == "GAIA_MEMORY_DB"
+                                            ? std::string(var) + "=/tmp/gaia-test/memory.db"
+                                            : std::string(var) + "=/tmp/gaia-test";
+            throw std::invalid_argument(std::string(var) +
+                                        " is set but empty. Point it at a writable path, for example " + example +
+                                        ", or unset it to use the default ~/.gaia/memory.db.");
+        }
+        return value;
+    };
+    if (const std::string db = override("GAIA_MEMORY_DB"); !db.empty()) return db;
+    if (const std::string home = override("GAIA_HOME"); !home.empty()) {
+        return (fs::path(home) / "memory.db").string();
     }
+    // Python's resolve_memory_db_path() does not read GAIA_CONFIG_DIR, so the
+    // fallback is ~/.gaia even when gaiaHome() would follow that override.
+    const std::string base = paths::defaultGaiaHome();
+    if (base.empty()) throw std::runtime_error("Can't place the memory store: HOME is not set");
     return (fs::path(base) / "memory.db").string();
 }
 
@@ -625,6 +666,176 @@ std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string
         if (!out.empty()) break;
     }
     return out;
+}
+
+namespace {
+
+const char* kDeltaCols =
+    "id, base_name, scope, kind, anchor_section, anchor_digest, payload, provenance, status, "
+    "superseded_by, created_at, approved_at";
+
+// A JSON column: empty is {}. Text that is not JSON throws, as the Python store's read of the row does.
+json jsonColumn(Statement& s, int col, const std::string& id) {
+    if (s.isNull(col)) return json::object();
+    const std::string text = s.columnText(col);
+    if (text.empty()) return json::object();
+    json parsed = json::parse(text, nullptr, false);
+    if (parsed.is_discarded()) throw std::runtime_error("learned change " + id + " holds text that is not JSON");
+    return parsed;
+}
+
+SkillDelta rowToDelta(Statement& s) {
+    SkillDelta d;
+    d.id = s.columnText(0);
+    d.baseName = s.columnText(1);
+    d.scope = s.columnText(2);
+    d.kind = s.columnText(3);
+    d.anchorSection = s.columnText(4);
+    d.anchorDigest = s.columnText(5);
+    d.payload = jsonColumn(s, 6, d.id);
+    d.provenance = jsonColumn(s, 7, d.id);
+    d.status = s.columnText(8);
+    d.supersededBy = textOrEmpty(s, 9);
+    d.createdAt = s.columnText(10);
+    d.approvedAt = textOrEmpty(s, 11);
+    return d;
+}
+
+}  // namespace
+
+namespace {
+
+// How many times all of memory has been erased, as the Python store counts it in meta.
+std::int64_t eraseCountOf(Database& db) {
+    auto s = db.prepare("SELECT value FROM meta WHERE key = 'erase_count'");
+    if (!s.step() || s.isNull(0)) return 0;
+    try {
+        return std::stoll(s.columnText(0));
+    } catch (const std::exception&) {
+        throw std::runtime_error("memory's erase counter is not a number: '" + s.columnText(0) + "'");
+    }
+}
+
+}  // namespace
+
+std::int64_t MemoryStore::eraseCount() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return eraseCountOf(*db_);
+}
+
+bool MemoryStore::sessionDeleted(const std::string& sessionId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto s = db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id = ?");
+    s.bindText(1, sessionId);
+    return s.step();
+}
+
+std::string MemoryStore::putDelta(const SkillDelta& delta, const std::string& baseRoot,
+                                  const std::string& baseVersion, std::optional<std::int64_t> eraseCount) {
+    auto require = [](const std::string& value, const char* name) {
+        if (value.find_first_not_of(" \t\r\n") == std::string::npos) {
+            throw std::invalid_argument(std::string("A learned skill change needs a ") + name + ".");
+        }
+    };
+    require(delta.baseName, "skill name");
+    require(delta.scope, "scope");
+    require(delta.anchorSection, "section");
+    std::string id = "delta_" + newId();
+    id.erase(std::remove(id.begin(), id.end(), '-'), id.end());
+    std::lock_guard<std::mutex> lock(mutex_);
+    // The write lock first: an erase still committing on another connection is seen before the insert.
+    Transaction txn(*db_, Transaction::Behavior::Immediate);
+    if (eraseCount && eraseCountOf(*db_) != *eraseCount) return "";
+    if (delta.provenance.is_object() && delta.provenance.contains("session") &&
+        delta.provenance["session"].is_string()) {
+        // A chat deleted while this was being worked out leaves nothing that quotes it.
+        auto gone = db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id = ?");
+        gone.bindText(1, delta.provenance["session"].get<std::string>());
+        if (gone.step()) return "";
+    }
+    auto ins = db_->prepare(
+        "INSERT INTO skill_deltas (id, base_name, base_root, base_version, scope, kind, learn_tier, "
+        "anchor_section, anchor_digest, payload, provenance, status, success_count, attempt_count, "
+        "created_at) VALUES (?, ?, ?, ?, ?, ?, 3, ?, ?, ?, ?, 'staged', 0, 0, ?)");
+    ins.bindText(1, id).bindText(2, delta.baseName);
+    bindTextOrNull(ins, 3, baseRoot);
+    bindTextOrNull(ins, 4, baseVersion);
+    ins.bindText(5, delta.scope).bindText(6, delta.kind).bindText(7, delta.anchorSection);
+    ins.bindText(8, delta.anchorDigest);
+    ins.bindText(9, delta.payload.dump(-1, ' ', true, json::error_handler_t::replace));
+    ins.bindText(10, delta.provenance.dump(-1, ' ', true, json::error_handler_t::replace));
+    ins.bindText(11, nowIso());
+    ins.execute();
+    txn.commit();
+    return id;
+}
+
+std::vector<SkillDelta> MemoryStore::searchDeltas(const std::string& baseName,
+                                                  const std::vector<std::string>& scopes,
+                                                  const std::string& status, bool includeSuperseded) {
+    std::string where = "1=1";
+    if (!baseName.empty()) where += " AND base_name = ?";
+    if (!scopes.empty()) {
+        where += " AND scope IN (";
+        for (size_t i = 0; i < scopes.size(); ++i) where += i ? ", ?" : "?";
+        where += ")";
+    }
+    if (!status.empty()) where += " AND status = ?";
+    if (!includeSuperseded) where += " AND superseded_by IS NULL";
+    std::lock_guard<std::mutex> lock(mutex_);
+    // rowid breaks ties: writes in one clock tick share created_at.
+    auto s = db_->prepare(std::string("SELECT ") + kDeltaCols + " FROM skill_deltas WHERE " + where +
+                          " ORDER BY created_at ASC, rowid ASC");
+    int i = 1;
+    if (!baseName.empty()) s.bindText(i++, baseName);
+    for (const auto& scope : scopes) s.bindText(i++, scope);
+    if (!status.empty()) s.bindText(i++, status);
+    std::vector<SkillDelta> out;
+    while (s.step()) out.push_back(rowToDelta(s));
+    return out;
+}
+
+std::optional<SkillDelta> MemoryStore::findDelta(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto s = db_->prepare(std::string("SELECT ") + kDeltaCols + " FROM skill_deltas WHERE id = ?");
+    s.bindText(1, id);
+    if (!s.step()) return std::nullopt;
+    return rowToDelta(s);
+}
+
+bool MemoryStore::approveDelta(const std::string& id, const std::vector<std::string>& revises) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // One transaction: two live corrections to the same words would leave the newer one never applying.
+    Transaction txn(*db_, Transaction::Behavior::Immediate);
+    // A superseded row can never resolve, so it is never activated.
+    db_->prepare("UPDATE skill_deltas SET status = 'active', approved_at = ? "
+                 "WHERE id = ? AND status = 'staged' AND superseded_by IS NULL")
+        .bindAll(nowIso(), id)
+        .execute();
+    if (db_->changes() == 0) return false;
+    for (const std::string& old : revises) {
+        db_->prepare("UPDATE skill_deltas SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL")
+            .bindAll(id, old)
+            .execute();
+    }
+    txn.commit();
+    return true;
+}
+
+bool MemoryStore::deleteStagedDelta(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    db_->prepare("DELETE FROM skill_deltas WHERE id = ? AND status = 'staged'").bindAll(id).execute();
+    return db_->changes() > 0;
+}
+
+bool MemoryStore::archiveDelta(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Archived, never deleted: the row stays for the record and stops applying.
+    db_->prepare("UPDATE skill_deltas SET status = 'archived' "
+                 "WHERE id = ? AND status != 'archived' AND superseded_by IS NULL")
+        .bindAll(id)
+        .execute();
+    return db_->changes() > 0;
 }
 
 std::string MemoryStore::promptBlock(int limit) {

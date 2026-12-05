@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -41,6 +42,11 @@ struct GAIA_API Automation {
 
     bool repeats() const { return everySeconds > 0; }
 };
+
+/// The approval card's note on a reminder while Discord isn't paired; the Agent UI
+/// translates it by this exact text (webui components/riskNote.ts).
+inline constexpr const char* kUndeliveredNote =
+    "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
 
 class GAIA_API AutomationStore {
 public:
@@ -105,8 +111,10 @@ public:
     /// Validates a trigger's read-only check command; throws std::invalid_argument on refusal.
     static void validateCheckCommand(const std::string& command);
 
-    /// Validates and runs a trigger's check command once (argv only, no shell, 60s timeout).
-    static CheckResult runCheck(const std::string& command);
+    /// Validates and runs a trigger's check command once (argv only, no shell). Past `timeout`
+    /// (60 s by default) its whole process group is killed and the check fails, naming the wait.
+    static CheckResult runCheck(const std::string& command,
+                                std::chrono::milliseconds timeout = std::chrono::seconds(kCheckTimeoutSeconds));
 
     /// Override how trigger trial checks run (used in unit tests).
     void setCheckRunner(CheckRunner runner);
@@ -135,6 +143,9 @@ public:
     /// Registers list_automations, create_automation, edit_automation,
     /// pause_automation, resume_automation, remove_automation.
     void registerTools(ToolRegistry& registry);
+
+    /// Whether anything can deliver an automation now: Discord is paired.
+    bool delivers() const;
 
 private:
     std::string resolvePath() const;

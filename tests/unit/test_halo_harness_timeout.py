@@ -8,6 +8,7 @@ everything it had printed, so nothing showed which step it was on.
 
 import os
 import sys
+import time
 from pathlib import Path
 
 import psutil
@@ -45,11 +46,18 @@ def test_a_timeout_leaves_no_process_behind(tmp_path):
     before = {p.pid for p in psutil.Process().children(recursive=True)}
     with pytest.raises(AssertionError):
         _scenario(tmp_path).run([sys.executable, "-c", STALLS], timeout=5)
-    left = [
-        p
-        for p in psutil.Process().children(recursive=True)
-        if p.pid not in before and p.is_running()
-    ]
+    # Windows can keep a killed process in its table for a moment, where it still
+    # reports as running; wait for the entry to go instead of failing on it.
+    deadline = time.monotonic() + 10
+    while True:
+        left = [
+            p.pid
+            for p in psutil.Process().children(recursive=True)
+            if p.pid not in before and p.is_running()
+        ]
+        if not left or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
     assert left == []
 
 

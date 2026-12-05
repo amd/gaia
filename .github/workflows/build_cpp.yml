@@ -22,6 +22,8 @@ on:
       # this workflow and main goes red on the next unrelated push (#2693).
       - 'tests/fixtures/skills/**'
       - 'tests/fixtures/*_skills/**'
+      # test_skill_overlay.cpp is held to this file, which the Python overlay writes.
+      - 'tests/fixtures/skill_overlay_cases.json'
       - '.github/workflows/build_cpp.yml'
       - '.github/workflows/benchmark_cpp.yml'
       - '.github/actions/setup-venv/**'
@@ -37,6 +39,7 @@ on:
       - 'cpp/**'
       - 'tests/fixtures/skills/**'
       - 'tests/fixtures/*_skills/**'
+      - 'tests/fixtures/skill_overlay_cases.json'
       - '.github/workflows/build_cpp.yml'
       - '.github/workflows/benchmark_cpp.yml'
       - '.github/actions/setup-venv/**'
@@ -482,9 +485,9 @@ jobs:
     name: C++ Build Summary
     runs-on: ubuntu-latest
     needs: [toolchain-script-tests, build-and-test, install-test, shared-lib-test, integration-test, benchmark, binary-size]
-    if: >-
-      ${{ always() && !cancelled() &&
-          needs.build-and-test.result != 'cancelled' }}
+    # Skip only a cancelled run (its replacement reports). A build cancelled or timed
+    # out inside a live run must fail here, not leave this check skipped.
+    if: ${{ !cancelled() }}
     steps:
       - name: Check build results
         run: |

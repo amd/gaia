@@ -258,6 +258,7 @@
                       "sdk/packaging",
                       "sdk/configuration",
                       "sdk/testing",
+                      "sdk/embedding",
                       "sdk/performance-analysis-plotter",
                       "sdk/security",
                       "sdk/best-practices"
@@ -429,6 +430,7 @@
               "plans/gaia-ui-redesign",
               "plans/session-panel-context",
               "plans/app-help-in-chat",
+              "plans/desktop-terminal",
               "plans/voice",
               "plans/phone-calls",
               "plans/security-model",
@@ -450,6 +452,7 @@
               "plans/skill-format",
               "plans/skill-synthesis",
               "plans/adaptive-skills",
+              "plans/gaiacpp-learning",
               "spec/harness-engineering-mode",
               "plans/adaptive-memory",
               "plans/adaptive-recovery"
@@ -564,7 +567,7 @@
   "navbar": {
     "links": [
       {
-        "label": "v0.27.2 \u00b7 Lemonade 2026.48.3",
+        "label": "v0.27.2 \u00b7 Lemonade 2026.50.3",
         "href": "https://github.com/amd/gaia/releases"
       },
       {

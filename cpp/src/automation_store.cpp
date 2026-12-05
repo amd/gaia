@@ -3,6 +3,7 @@
 
 #include "gaia/automation_store.h"
 #include "gaia/process.h"
+#include "path_utils.h"
 
 #include <algorithm>
 #include <array>
@@ -70,26 +71,6 @@ std::string toLower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
-}
-
-fs::path userHomeDir() {
-#ifdef _WIN32
-    const wchar_t* profile = _wgetenv(L"USERPROFILE");
-    if (profile && *profile) return fs::path(profile);
-    const std::string fallback = getEnvVar("USERPROFILE");
-    return fallback.empty() ? fs::path() : fs::u8path(fallback);
-#else
-    const std::string home = getEnvVar("HOME");
-    return home.empty() ? fs::path() : fs::u8path(home);
-#endif
-}
-
-fs::path expandUserPath(const std::string& raw) {
-    if (raw == "~" || raw.rfind("~/", 0) == 0 || raw.rfind("~\\", 0) == 0) {
-        const fs::path home = userHomeDir();
-        if (!home.empty()) return raw.size() <= 2 ? home : home / fs::u8path(raw.substr(2));
-    }
-    return fs::u8path(raw);
 }
 
 std::string randomHex(size_t chars) {
@@ -480,10 +461,10 @@ AutomationStore::AutomationStore(std::string path) : path_(std::move(path)) {}
 
 std::string AutomationStore::defaultPath() {
     for (const char* var : {"GAIA_HOME", "GAIA_CONFIG_DIR"}) {
-        const std::string raw = trim(getEnvVar(var));
-        if (!raw.empty()) return (expandUserPath(raw) / "automations" / "automations.json").u8string();
+        const std::string resolved = paths::normalize(getEnvVar(var));
+        if (!resolved.empty()) return (fs::path(resolved) / "automations" / "automations.json").u8string();
     }
-    const fs::path home = userHomeDir();
+    const fs::path home = paths::homeDir();
     if (home.empty()) {
         throw std::runtime_error("Can't locate automations store: neither GAIA_HOME nor HOME is set.");
     }
@@ -715,6 +696,12 @@ std::string clipCheckOutput(const std::string& text) {
            std::to_string(text.size() - AutomationStore::kMaxCheckOutputChars) + " more chars)";
 }
 
+AutomationStore::CheckResult checkTimedOut(const std::string& command, std::chrono::milliseconds timeout) {
+    const long long ms = timeout.count();
+    const std::string wait = ms % 1000 == 0 ? std::to_string(ms / 1000) + "s" : std::to_string(ms) + "ms";
+    return {false, "`" + command + "` did not finish within " + wait + "."};
+}
+
 bool flagMatchesDenied(const std::string& token, const std::set<std::string>& denied) {
     if (denied.count(token) > 0) return true;
     const size_t eq = token.find('=');
@@ -899,7 +886,8 @@ std::string readWinPipe(HANDLE h, size_t maxBytes) {
     return out;
 }
 
-AutomationStore::CheckResult runCheckArgv(const std::string& command, const std::vector<std::string>& argv) {
+AutomationStore::CheckResult runCheckArgv(const std::string& command, const std::vector<std::string>& argv,
+                                          std::chrono::milliseconds timeout) {
     const std::string program = findProgramOnPath(argv[0]);
     const std::string lowered = toLower(program);
     if (program.empty() || lowered.size() < 4 || lowered.substr(lowered.size() - 4) != ".exe") {
@@ -987,7 +975,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     std::thread tOut([&]() { outBuf = readWinPipe(outR, kCap); });
     std::thread tErr([&]() { errBuf = readWinPipe(errR, kCap); });
 
-    const DWORD waitRes = WaitForSingleObject(pi.hProcess, AutomationStore::kCheckTimeoutSeconds * 1000);
+    const DWORD waitRes = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(timeout.count()));
     bool timedOut = false;
     int exitCode = -1;
     if (waitRes == WAIT_TIMEOUT) {
@@ -1008,8 +996,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     CloseHandle(pi.hThread);
 
     if (timedOut) {
-        return {false, "`" + command + "` did not finish within " +
-                           std::to_string(AutomationStore::kCheckTimeoutSeconds) + "s."};
+        return checkTimedOut(command, timeout);
     }
     const std::string output = trim(outBuf);
     if (exitCode != 0 && output.empty()) {
@@ -1041,7 +1028,8 @@ std::string findExecutableOnPath(const std::string& bin) {
     return "";
 }
 
-AutomationStore::CheckResult runCheckArgv(const std::string& command, const std::vector<std::string>& argv) {
+AutomationStore::CheckResult runCheckArgv(const std::string& command, const std::vector<std::string>& argv,
+                                          std::chrono::milliseconds timeout) {
     const std::string program = findExecutableOnPath(argv[0]);
     if (program.empty()) {
         return {false, "`" + argv[0] + "` is not installed on this PC as a program."};
@@ -1120,7 +1108,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
         return any;
     };
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(AutomationStore::kCheckTimeoutSeconds);
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
     bool finished = false;
     bool timedOut = false;
     int status = 0;
@@ -1148,8 +1136,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     ::close(errPipe[0]);
 
     if (timedOut) {
-        return {false, "`" + command + "` did not finish within " +
-                           std::to_string(AutomationStore::kCheckTimeoutSeconds) + "s."};
+        return checkTimedOut(command, timeout);
     }
     const int exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     const std::string output = trim(outBuf);
@@ -1166,10 +1153,13 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
 
 void AutomationStore::validateCheckCommand(const std::string& raw) { (void)parseAndValidateCheckArgv(raw); }
 
-AutomationStore::CheckResult AutomationStore::runCheck(const std::string& raw) {
+AutomationStore::CheckResult AutomationStore::runCheck(const std::string& raw, std::chrono::milliseconds timeout) {
+    if (timeout.count() <= 0) {
+        throw std::invalid_argument("check timeout must be above 0 ms, got " + std::to_string(timeout.count()));
+    }
     try {
         const std::vector<std::string> argv = parseAndValidateCheckArgv(raw);
-        return runCheckArgv(trim(raw), argv);
+        return runCheckArgv(trim(raw), argv, timeout);
     } catch (const std::invalid_argument& e) {
         return {false, e.what()};
     }
@@ -1180,7 +1170,7 @@ void AutomationStore::setCheckRunner(CheckRunner runner) { checkRunner_ = std::m
 AutomationStore::CheckResult AutomationStore::executeTrialCheck(const std::string& raw) const {
     const std::vector<std::string> argv = parseAndValidateCheckArgv(raw);
     if (checkRunner_) return checkRunner_(trim(raw), argv);
-    return runCheckArgv(trim(raw), argv);
+    return runCheckArgv(trim(raw), argv, std::chrono::seconds(kCheckTimeoutSeconds));
 }
 
 std::string AutomationStore::formatInterval(std::int64_t seconds) {
@@ -1272,6 +1262,8 @@ std::string AutomationStore::confirmSummaryNamed(const std::string& tool, const 
     }
     return confirmSummary(tool, shown);
 }
+
+bool AutomationStore::delivers() const { return discordPaired(resolvePath()); }
 
 bool AutomationStore::discordPaired(const std::string& storePath) const {
     const fs::path bridge = fs::u8path(storePath).parent_path().parent_path() / "discord" / "bridge.json";

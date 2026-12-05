@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/security.h>
@@ -386,6 +387,21 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
                            "cat ../../../home/u/.ssh/id_rsa", "grep -r key ..", "cd .. && ls", "ls src/../..",
                            "head 'a/../../b'", "cat ..\\x"}) {
         EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
+    }
+}
+
+TEST(ReadOnlyShellCommandTest, FindAsksWhenBashWouldExpandAGlob) {
+    // A file named -delete or -exec in the folder becomes a find action once
+    // bash expands the glob, so an unquoted glob in a find line always asks.
+    for (const char* no : {"find *", "find * -name x", "find . *", "find ./* -type f", "find . -name *.md",
+                           "find ?elete", "find [-]delete", "find . -name x | find *", "ls | find *",
+                           "find \"a\"* -name x", "find 'a'?", "find . -name '*.md' *"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, true)) << no;
+    }
+    // Quoted globs reach find as patterns; other readers have no action flag a name could turn on.
+    for (const char* ok : {"find . -name '*.md'", "find . -name \"*.py\" -type f", "find . -path '[a]?'",
+                           "ls *.md", "cat *.txt", "grep -n foo *.py", "wc -l src/*"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok, true)) << ok;
     }
 }
 
@@ -1027,6 +1043,50 @@ TEST(ReadOnlyShellCommandTest, NeedsConfirmSkipsTheQuestion) {
 }
 
 // GAIA_HOME moves every per-user file, not only some of them.
+TEST(GaiaHomeTest, TrimsAndExpandsVariablesForApprovalsAndSessions) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard root("GAIA_CPP_9763_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9763-security-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    root.set(dir.string());
+    home.set("  ${GAIA_CPP_9763_SECURITY_HOME}  ");
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+    {
+        AllowedToolsStore store;
+        store.addAlwaysAllowed("some_tool");
+        EXPECT_TRUE(fs::exists(dir / "security" / "allowed_tools.json"));
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(dir / "sessions") && !fs::is_empty(dir / "sessions"));
+    }
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, ExpandsTildeForApprovalsAndSessions) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard homeVar("HOME");
+    testsupport::EnvGuard profileVar("USERPROFILE");
+    const fs::path fakeHome = fs::temp_directory_path() / "gaia-9763-fake-home";
+    std::error_code ec;
+    fs::remove_all(fakeHome, ec);
+    fs::create_directories(fakeHome, ec);
+    homeVar.set(fakeHome.string());
+    profileVar.set(fakeHome.string());
+    home.set("  ~/gaia-9763-security-home  ");
+    const fs::path expected = fakeHome / "gaia-9763-security-home";
+    EXPECT_EQ(fs::path(gaiaHome()), expected);
+    {
+        AllowedToolsStore store;
+        store.addAlwaysAllowed("some_tool");
+        EXPECT_TRUE(fs::exists(expected / "security" / "allowed_tools.json"));
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(expected / "sessions") && !fs::is_empty(expected / "sessions"));
+    }
+    fs::remove_all(fakeHome, ec);
+}
+
 TEST(GaiaHomeTest, ApprovalsSessionsAndMemoryAllFollowGaiaHome) {
     const std::filesystem::path home =
         std::filesystem::temp_directory_path() /
@@ -1065,6 +1125,55 @@ TEST(GaiaHomeTest, ApprovalsSessionsAndMemoryAllFollowGaiaHome) {
     std::error_code ec;
     std::filesystem::remove_all(home, ec);
 }
+
+TEST(GaiaHomeTest, GaiaConfigDirIsTheSecondChoice) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard root("GAIA_CPP_9921_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9921-security-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    root.set(dir.string());
+    config.set("  ${GAIA_CPP_9921_SECURITY_HOME}  ");
+
+    home.clear();
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+    home.set("  \t ");
+    EXPECT_EQ(fs::path(gaiaHome()), dir) << "a blank GAIA_HOME falls through";
+    home.set((dir / "home").string());
+    EXPECT_EQ(fs::path(gaiaHome()), dir / "home") << "GAIA_HOME wins when set";
+
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, BlankOverridesFallBackToHomeDotGaia) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    const std::string userHome = testsupport::homeDir();
+    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    home.set(" \t ");
+    config.set("\n");
+
+    EXPECT_EQ(fs::path(gaiaHome()), fs::path(userHome) / ".gaia");
+}
+
+#ifdef _WIN32
+TEST(GaiaHomeTest, ExpandsPercentVariablesInGaiaConfigDir) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard root("GAIA_CPP_9921_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9921-percent-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    home.clear();
+    root.set(dir.string());
+    config.set("  %GAIA_CPP_9921_SECURITY_HOME%  ");
+
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+
+    fs::remove_all(dir, ec);
+}
+#endif
 
 TEST(ShellCommandScopeTest, AFlagThatRunsOrWritesIsApprovedOnlyAsWritten) {
     for (const char* line : {"rg --pre ./run.sh needle", "rg --pre=./run.sh needle", "sort -o /etc/hosts in.txt",
@@ -1163,6 +1272,90 @@ TEST(ReadOnlyShellCommandTest, CmdExeEndsAnArgumentAtACommaToo) {
     EXPECT_FALSE(isReadOnlyShellCommand("dir ..,", false));
     EXPECT_FALSE(isReadOnlyShellCommand("dir ..;sub", false));
     EXPECT_TRUE(isReadOnlyShellCommand("dir sub", false));
+}
+
+// cmd.exe finds \x on the current drive's root and D:x in drive D's own current folder, so
+// neither is a plain read of the working folder; the folder check decides where they lead.
+TEST(ReadOnlyShellCommandTest, CmdExeDriveRootAndDriveRelativePathsAreNotPlainReads) {
+    for (const char* no : {"dir \\", "dir /b \\", "cd \\", "type \\Users\\x\\notes.txt", "type \"\\Users\\x\\notes.txt\"",
+                           "type /Users/x/notes.txt", "type \"/Users/x/notes.txt\"", "dir D:", "type D:notes.txt",
+                           "type d:notes.txt", "type D:sub\\notes.txt", "dir C:..", "type notes.txt,\\x\\notes.txt",
+                           "type notes.txt;D:notes.txt", "dir sub=\\x", "type %HOMEDRIVE%%HOMEPATH%\\notes.txt",
+                           "type \\\\?\\C:\\x\\notes.txt", "type \\\\server\\share\\notes.txt"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, false)) << no;
+    }
+    for (const char* ok : {"type file.txt", "dir sub", "type sub\\a.txt", "dir /s /b", "dir /a:d sub",
+                           "type C:\\x\\notes.txt", "echo a \\ b", "echo D:x"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok, false)) << ok;
+    }
+    // bash has no drive letters: its checks are unchanged.
+    EXPECT_TRUE(isReadOnlyShellCommand("ls /usr/share", true));
+}
+
+// cmd.exe's cd and chdir take the rest of their command as one folder, and D:"\x" is the word D:\x.
+TEST(ReadOnlyShellCommandTest, CmdExeWordsFollowCmdQuotingAndCd) {
+    using Words = std::vector<std::string>;
+    std::vector<std::vector<std::string>> s;
+    ASSERT_TRUE(splitShellCommand("cd /d C:\\Some Folder && type x.txt", false, s));
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0], (Words{"cd", "/d", "C:\\Some Folder"}));
+    EXPECT_EQ(s[1], (Words{"type", "x.txt"}));
+    ASSERT_TRUE(splitShellCommand("CHDIR sub dir ", false, s));
+    EXPECT_EQ(s[0], (Words{"CHDIR", "sub dir"}));
+    ASSERT_TRUE(splitShellCommand("cd \"sub dir\" && type a.txt", false, s));
+    EXPECT_EQ(s[0], (Words{"cd", "sub dir"}));
+    ASSERT_TRUE(splitShellCommand("type D:\"\\dir\\x.txt\" \"C:\\Some Folder\\y.txt\"", false, s));
+    EXPECT_EQ(s[0], (Words{"type", "D:\\dir\\x.txt", "C:\\Some Folder\\y.txt"}));
+    // Other programs and bash still split at every space.
+    ASSERT_TRUE(splitShellCommand("dir sub dir", false, s));
+    EXPECT_EQ(s[0], (Words{"dir", "sub", "dir"}));
+    ASSERT_TRUE(splitShellCommand("cd a b", true, s));
+    EXPECT_EQ(s[0], (Words{"cd", "a", "b"}));
+    EXPECT_TRUE(isReadOnlyShellCommand("cd sub dir && type a.txt", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("cd sub dir\\..\\.. && type a.txt", false));
+}
+
+// cmd.exe ends a word at , ; = as well as a space, and cd drops those before its folder. Control and
+// non-ASCII blanks are never proven a plain read, since cmd may split there too.
+TEST(ReadOnlyShellCommandTest, CmdExeSplitsWordsAtEverySeparatorCmdUses) {
+    using Words = std::vector<std::string>;
+    std::vector<std::vector<std::string>> s;
+    for (const char* line : {"type a.txt,C:\\x\\note.txt", "type a.txt;C:\\x\\note.txt", "type a.txt=C:\\x\\note.txt",
+                             "type a.txt , C:\\x\\note.txt"}) {
+        ASSERT_TRUE(splitShellCommand(line, false, s)) << line;
+        ASSERT_EQ(s.size(), 1u) << line;
+        EXPECT_EQ(s[0], (Words{"type", "a.txt", "C:\\x\\note.txt"})) << line;
+    }
+    ASSERT_TRUE(splitShellCommand("cd ,C:\\x && type note.txt", false, s));
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0], (Words{"cd", "C:\\x"}));
+    ASSERT_TRUE(splitShellCommand("cd ;=, sub && type a.txt", false, s));
+    EXPECT_EQ(s[0], (Words{"cd", "sub"}));
+    ASSERT_TRUE(splitShellCommand("cd /d,sub", false, s));
+    EXPECT_EQ(s[0], (Words{"cd", "/d", "sub"}));
+    EXPECT_FALSE(isReadOnlyShellCommand("cd ,.. && type x\\note.txt", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("cd ..\t && type x\\note.txt", false));
+    const std::vector<std::string> unproven = {
+        "type a.txt\vC:\\x\\note.txt",  "type a.txt\fC:\\x\\note.txt",
+        "type a.txt\xC2\xA0" "C:\\x\\note.txt", "type a.txt\xFF" "C:\\x\\note.txt",
+        "cd ..\v && type x\\note.txt",  "cd ..\f && type x\\note.txt",
+        "cd ..\xC2\xA0 && type x\\note.txt", "cd ..\xE3\x80\x80 && type x\\note.txt",
+        "cd sub,x && type a.txt",       "cd \"a;b\" && type a.txt"};
+    for (size_t i = 0; i < unproven.size(); ++i) {
+        EXPECT_FALSE(splitShellCommand(unproven[i], false, s)) << "case " << i;
+        EXPECT_FALSE(isReadOnlyShellCommand(unproven[i], false)) << "case " << i;
+    }
+    // Controls: two names in the folder joined by a comma, and a cd into a subfolder, stay plain reads.
+    ASSERT_TRUE(splitShellCommand("type a.txt,b.txt", false, s));
+    EXPECT_EQ(s[0], (Words{"type", "a.txt", "b.txt"}));
+    EXPECT_TRUE(isReadOnlyShellCommand("type a.txt,b.txt", false));
+    EXPECT_TRUE(isReadOnlyShellCommand("cd sub && type a.txt", false));
+    // bash keeps , and = in a word, splits at ; and leaves other bytes to its own checks.
+    ASSERT_TRUE(splitShellCommand("cat a,b=c", true, s));
+    EXPECT_EQ(s[0], (Words{"cat", "a,b=c"}));
+    ASSERT_TRUE(splitShellCommand("ls a;ls b", true, s));
+    EXPECT_EQ(s.size(), 2u);
+    EXPECT_TRUE(splitShellCommand("cat caf\xC3\xA9.txt", true, s));
 }
 
 // ---- --no-web: comments ----------------------------------------------------------------------

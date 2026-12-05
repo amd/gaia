@@ -48,7 +48,8 @@ GAIA_API bool isCredentialFileName(const std::string& name);
 /// cut after its file-name prefix and ended with "[credential file content hidden]".
 GAIA_API std::string maskCredentialFileLines(const std::string& text);
 
-/// Command output: maskCredentialFileLines() then redactCredentials() on every string in @p value.
+/// Command output: maskCredentialFileLines(), a .netrc line's password and account, then redactCredentials()
+/// on every string in @p value.
 GAIA_API json redactToolOutput(json value);
 
 /// File content: redactFileText() on every string in @p value; lines are never hidden.

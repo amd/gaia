@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include <gtest/gtest.h>
 #include <gaia/agent.h>
 #include <gaia/mcp_client.h>
@@ -56,6 +57,8 @@ protected:
     fs::path dir;
     std::string savedConfigDir;
     bool hadConfigDir = false;
+    std::string savedGaiaHome;
+    bool hadGaiaHome = false;
 
     void SetUp() override {
         // Per-test directory: ctest runs these as concurrent processes, and a
@@ -70,13 +73,19 @@ protected:
             hadConfigDir = true;
             savedConfigDir = existing;
         }
+        if (const char* existing = std::getenv("GAIA_HOME")) {
+            hadGaiaHome = true;
+            savedGaiaHome = existing;
+        }
         // Start from a clean slate so a developer who exports GAIA_CONFIG_DIR
-        // does not run a different suite from CI.
+        // or GAIA_HOME does not run a different suite from CI.
         setEnvVar("GAIA_CONFIG_DIR", nullptr);
+        setEnvVar("GAIA_HOME", nullptr);
     }
 
     void TearDown() override {
         setEnvVar("GAIA_CONFIG_DIR", hadConfigDir ? savedConfigDir.c_str() : nullptr);
+        setEnvVar("GAIA_HOME", hadGaiaHome ? savedGaiaHome.c_str() : nullptr);
         fs::remove_all(dir);
     }
 
@@ -472,10 +481,66 @@ TEST_F(MCPRegistryTest, GaiaConfigDirOverrideIsHonored) {
     EXPECT_EQ(registry.require("github")["command"], "npx");
 }
 
-TEST_F(MCPRegistryTest, EmptyGaiaConfigDirFallsBackToHomeDotGaia) {
-    setEnvVar("GAIA_CONFIG_DIR", "");
-    EXPECT_TRUE(contains(MCPRegistry::configDir(), ".gaia"));
+TEST_F(MCPRegistryTest, ConfigDirTrimsAndExpandsTheOverride) {
+    testsupport::EnvGuard root("GAIA_CPP_9921_CONFIG_DIR");
+    root.set((dir / "nested").string());
+    setEnvVar("GAIA_CONFIG_DIR", "  ${GAIA_CPP_9921_CONFIG_DIR}  ");
+
+    EXPECT_EQ(MCPRegistry::configDir(), (dir / "nested").string());
 }
+
+TEST_F(MCPRegistryTest, ConfigDirExpandsTilde) {
+    testsupport::EnvGuard homeVar("HOME");
+    testsupport::EnvGuard profileVar("USERPROFILE");
+    const fs::path fakeHome = fs::temp_directory_path() / "gaia-9921-mcp-home";
+    fs::create_directories(fakeHome);
+    homeVar.set(fakeHome.string());
+    profileVar.set(fakeHome.string());
+    setEnvVar("GAIA_CONFIG_DIR", "  ~/gaia-9921-config  ");
+
+    EXPECT_EQ(MCPRegistry::configDir(), (fakeHome / "gaia-9921-config").string());
+    std::error_code ec;
+    fs::remove_all(fakeHome, ec);
+}
+
+TEST_F(MCPRegistryTest, ConfigDirFollowsGaiaHomeWhenTheOverrideIsUnset) {
+    setEnvVar("GAIA_CONFIG_DIR", nullptr);
+    setEnvVar("GAIA_HOME", dir.string().c_str());
+
+    EXPECT_EQ(MCPRegistry::configDir(), dir.string());
+    EXPECT_EQ(MCPRegistry::defaultSearchPaths().back(), (dir / "mcp_servers.json").string());
+}
+
+TEST_F(MCPRegistryTest, GaiaHomeWinsOverGaiaConfigDir) {
+    setEnvVar("GAIA_HOME", (dir / "home").string().c_str());
+    setEnvVar("GAIA_CONFIG_DIR", (dir / "config").string().c_str());
+
+    EXPECT_EQ(MCPRegistry::configDir(), (dir / "home").string());
+}
+
+TEST_F(MCPRegistryTest, WhitespaceOnlyGaiaConfigDirFallsThroughToGaiaHome) {
+    setEnvVar("GAIA_HOME", dir.string().c_str());
+    setEnvVar("GAIA_CONFIG_DIR", " \t ");
+
+    EXPECT_EQ(MCPRegistry::configDir(), dir.string());
+}
+
+TEST_F(MCPRegistryTest, EmptyGaiaConfigDirFallsBackToHomeDotGaia) {
+    for (const char* value : {"", "  \t "}) {
+        setEnvVar("GAIA_CONFIG_DIR", value);
+        EXPECT_TRUE(contains(MCPRegistry::configDir(), ".gaia")) << value;
+    }
+}
+
+#ifdef _WIN32
+TEST_F(MCPRegistryTest, ConfigDirExpandsPercentVariablesOnWindows) {
+    testsupport::EnvGuard root("GAIA_CPP_9921_CONFIG_DIR");
+    root.set(dir.string());
+    setEnvVar("GAIA_CONFIG_DIR", "  %GAIA_CPP_9921_CONFIG_DIR%  ");
+
+    EXPECT_EQ(MCPRegistry::configDir(), dir.string());
+}
+#endif
 
 TEST_F(MCPRegistryTest, McpServersJsonWinsOverMcpJson) {
     writeFile("mcp.json",

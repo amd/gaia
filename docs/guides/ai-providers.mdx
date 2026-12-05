@@ -212,7 +212,9 @@ if it was your saved model the next launch uses the default.
   Added models have a **Remove** button.
 - **TUI:** in `/provider` › Local, press **Ctrl+A**, paste the link, and press
   **Enter** to check it, **Tab** for another quantization, **Enter** again to add.
-  On an added model, **Ctrl+X** removes it.
+  On an added model, **Ctrl+X** removes it. Checking a link needs GAIA's full
+  install; with only the terminal UI and `gaiacpp`, **Ctrl+A** offers GAIA's
+  install page instead, and removing still works.
 - **CLI:** `gaia model add <link>`, `gaia model remove <id>`, `gaia model list`;
   `gaia model check <link>` runs the checks without saving. See
   [Model Command](/reference/cli#model-command).

@@ -61,6 +61,34 @@ def test_every_table_gaiacpp_creates_matches_the_python_one(tmp_path):
         python.close()
 
 
+def _indexes(conn: sqlite3.Connection) -> dict:
+    return {
+        name: " ".join(sql.split())
+        for name, sql in conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"
+        )
+    }
+
+
+def test_every_index_gaiacpp_creates_matches_the_python_one(tmp_path):
+    cpp = sqlite3.connect(tmp_path / "cpp.db")
+    cpp.executescript(_cpp_schema())
+    python = MemoryStore(db_path=tmp_path / "py.db")
+    py = sqlite3.connect(tmp_path / "py.db")
+    try:
+        cpp_indexes, py_indexes = _indexes(cpp), _indexes(py)
+        assert cpp_indexes, "the C++ schema created no indexes"
+        for name, sql in cpp_indexes.items():
+            assert (
+                name in py_indexes
+            ), f"gaiacpp creates {name}, Python has no such index"
+            assert sql == py_indexes[name], f"{name} differs from the Python store"
+    finally:
+        cpp.close()
+        py.close()
+        python.close()
+
+
 def test_python_opens_a_memory_file_gaiacpp_created_first(tmp_path):
     """A user on Fast and light first, then Full-featured: the file has only gaiacpp's tables."""
     db = tmp_path / "memory.db"

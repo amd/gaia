@@ -8,6 +8,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <random>
 #include <sstream>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "gaia/process.h"
 #include "gaia/skill_signing.h"
 #include "gaia/types.h"
+#include "path_utils.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -58,14 +60,6 @@ std::string executableDir() {
     const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
     if (n <= 0) return "";
     return fs::path(std::string(buf, static_cast<size_t>(n))).parent_path().string();
-#endif
-}
-
-std::string homeDir() {
-#ifdef _WIN32
-    return getEnvVar("USERPROFILE");
-#else
-    return getEnvVar("HOME");
 #endif
 }
 
@@ -117,12 +111,10 @@ std::vector<SkillRoot> SkillLibrary::defaultRoots() {
     std::vector<SkillRoot> roots;
     const std::string exe = executableDir();
     if (!exe.empty()) roots.push_back({"agent-bundled", (fs::path(exe) / "skills").string(), true, false});
-    const std::string gaiaHome = getEnvVar("GAIA_HOME");
-    const std::string home = homeDir();
-    if (!gaiaHome.empty()) {
-        roots.push_back({"user", (fs::path(gaiaHome) / "skills").string(), true, false});
-    } else if (!home.empty()) {
-        roots.push_back({"user", (fs::path(home) / ".gaia" / "skills").string(), true, false});
+    const std::string home = paths::homeDir();
+    const std::string userSkills = paths::userSkills();
+    if (!userSkills.empty()) {
+        roots.push_back({"user", userSkills, true, false});
     }
     std::error_code ec;
     roots.push_back({"claude-project", (fs::current_path(ec) / ".claude" / "skills").string(), false, true});
@@ -191,7 +183,7 @@ std::string SkillLibrary::renderPrompt() const {
             out << "Skill directory: " << skill.directory()
                 << " (resolve relative paths in these instructions against it)\n";
         }
-        out << skill.body << "\n";
+        out << learnedBody(skill, nullptr) << "\n";
     }
     return out.str();
 }
@@ -207,6 +199,27 @@ Skill SkillLibrary::loadFull(const std::string& name) const {
     const Skill& s = it->second;
     return isClaudeRoot(s.root) ? parseProjectSkillFile(s.directory(), s.root, s.readOnly)
                                 : parseSkillFile(s.directory(), s.root, s.readOnly);
+}
+
+std::string SkillLibrary::learnedBody(const Skill& authored, size_t* applied) const {
+    if (applied) *applied = 0;
+    if (!resolver_) return authored.body;
+    try {
+        ResolvedSkill resolved = resolver_(authored);
+        if (applied) *applied = resolved.applied.size();
+        return resolved.body;
+    } catch (const std::exception& e) {
+        // The skill still loads as written: losing its instructions would be worse than losing a correction.
+        std::cerr << "gaia: learned changes to skill '" << authored.name << "' were not applied: " << e.what()
+                  << std::endl;
+        return authored.body;
+    }
+}
+
+Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) const {
+    Skill s = loadFull(name);
+    s.body = learnedBody(s, applied);
+    return s;
 }
 
 void SkillLibrary::registerTools(ToolRegistry& registry) {
@@ -241,8 +254,9 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     load.callback = [this](const json& args) -> json {
         const std::string name = args.value("name", "");
         Skill s;
+        size_t learned = 0;
         try {
-            s = loadFull(name);
+            s = loadEffective(name, &learned);
         } catch (const std::exception& e) {
             return json{{"status", "error"}, {"error", e.what()}};
         }
@@ -251,6 +265,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                     {"directory", s.directory()},
                     {"tier", s.securityTier()},
                     {"instructions", s.body}};
+        if (learned) out["learned_changes"] = learned;
         if (!s.isInstructionOnly()) {
             out["note"] = "This skill also ships Python tools (" +
                           json(s.toolNames()).dump() +
@@ -263,11 +278,9 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
 }
 
 std::string SkillLibrary::userRoot() {
-    const std::string gaiaHome = getEnvVar("GAIA_HOME");
-    if (!gaiaHome.empty()) return (fs::path(gaiaHome) / "skills").string();
-    const std::string home = homeDir();
-    if (home.empty()) throw SkillError("Can't find the user skill folder: HOME is not set");
-    return (fs::path(home) / ".gaia" / "skills").string();
+    const std::string root = paths::userSkills();
+    if (root.empty()) throw SkillError("Can't find the user skill folder: HOME is not set");
+    return root;
 }
 
 std::string SkillLibrary::installFromFolder(const std::string& source, const std::string& destRoot,
