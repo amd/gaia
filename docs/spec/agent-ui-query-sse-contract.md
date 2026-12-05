@@ -91,6 +91,7 @@ net-new agent instrumentation.
 | `working_directory` | string (absolute path) | no | **Flagship (`gaia`) only, contract ≥ 2.24** — chat workspace for resolving relative file paths. It is separate from `allowed_paths`, which controls access. Relative paths are rejected with 422. |
 | `turns` | array of arrays of objects | no | **Flagship (`gaia`) only, contract ≥ 2.25**: earlier turns as the model saw them, including tool calls and results. Send `turns` instead of `context`; `context` must then be `[]`. `turns: []` clears retained history and enables `final.model_messages` and the pre-answer `context_usage` event (contract ≥ 2.28). |
 | `time_limit`, `disallowed_tools`, `no_web`, `no_skills`, `skip_permissions`, `full_access` | integer ≥ 1, array of strings, booleans | no | **Flagship (`gaia`) only, contract ≥ 2.32** — the `gaia -p` flags, for a one-shot run: beside a `session_id` they are a 422, so no session inherits them. `skip_permissions` / `full_access` need an authenticated caller (403 otherwise). A `disallowed_tools` glob matching no tool is a 400. `final` reports `time_limit_reached` and `withheld_tools`. `gaiacpp` reports 2.27 but applies them, listing them on `/version` as `capabilities.one_shot_fields`: detect them by that or by 2.32. On `gaiacpp` an unmatched glob is an in-stream `error` of `status` 400. |
+| `vision_model`, `vision_unavailable` | string (model id), string | no | **`gaiacpp` only**, listed on `/version` as `capabilities.vision_model: true`; the Python flagship picks its own and 422s the fields. `vision_model` is the model `analyze_image` reads pictures with this turn, on the same model server as the chat; `vision_unavailable` says why no model can, and `analyze_image` then answers with it and sends the picture nowhere. The Agent UI picks by the Python agent's rule (`vision_reader` in `lemonade_client.py`). Both omitted ⇒ `--vision-model`, else the chat's own model. An empty string, a non-string, or both at once is a 422. |
 
 ```jsonc
 // JSON Schema (draft 2020-12) — request body
@@ -144,7 +145,9 @@ net-new agent instrumentation.
     "no_web": { "type": "boolean", "default": false },
     "no_skills": { "type": "boolean", "default": false },
     "skip_permissions": { "type": "boolean", "default": false },
-    "full_access": { "type": "boolean", "default": false }
+    "full_access": { "type": "boolean", "default": false },
+    "vision_model": { "type": "string", "minLength": 1 },  // gaiacpp only
+    "vision_unavailable": { "type": "string", "minLength": 1 }  // gaiacpp only; not with vision_model
   },
   "dependentRequired": {
     "changes_turn_id": ["session_id"]

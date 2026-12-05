@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -39,6 +40,8 @@ public:
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
         bool learnedSkills = true;
+        // The tools to review, dismiss and undo skill corrections suggested while idle. Off unless asked for.
+        bool learning = false;
         // Folders the tools may touch; empty = the working directory. Ignored
         // with fullAccess, which lets the tools reach anywhere the user can.
         std::vector<std::string> workspaceRoots;
@@ -86,6 +89,14 @@ public:
     /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
     void setGoalRunCheck(std::function<bool()> mayBeGoalRun) { goalRunCheck_ = std::move(mayBeGoalRun); }
 
+    /// How analyze_image reads pictures from now on, set between turns by a host that picked the
+    /// reader (the Agent UI). `model`: the model to read with; "" = --vision-model, else the agent's
+    /// own. `unavailable`: why no model can read them, said instead of sending the picture anywhere.
+    void setVisionReader(std::string model, std::string unavailable) {
+        turnVisionModel_ = std::move(model);
+        turnVisionUnavailable_ = std::move(unavailable);
+    }
+
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
@@ -119,6 +130,16 @@ public:
 
     /// `authored` with this agent's learned changes composed in. Never throws.
     ResolvedSkill learnedSkillBody(const Skill& authored) const;
+
+    /// Whether this chat may learn right now: learning on, memory on and not private, and a
+    /// model whose tier has it. Read per turn, as the chat's switches and model can change.
+    bool learningAllowed() const;
+
+    /// The skills whose instructions the turn in progress was given.
+    std::vector<std::string> skillsInPlay() const;
+
+    /// The approval card's text for a call that changes learned skills; "" for any other tool.
+    std::string learningConfirmSummary(const std::string& tool, const json& args) const;
 
     /// What the user is told when document search or image reading is needed while switched off.
     static const char* documentsOffNotice();
@@ -164,7 +185,8 @@ public:
 
     /// Where chat for `modelId` at `baseUrl` is answered, as the prompt states it: this
     /// machine, or the named cloud provider and what is sent there.
-    static std::string inferenceLocation(const std::string& modelId, const std::string& baseUrl);
+    static std::string inferenceLocation(const std::string& modelId, const std::string& baseUrl,
+                                         const std::string& cloudProvider = "");
 
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
@@ -336,6 +358,8 @@ private:
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
+    mutable std::mutex shownCardsMu_;
+    mutable std::map<std::string, std::string> shownCards_;  // suggestion id -> the approval card last built for it
     mutable std::mutex learnedNotesMu_;
     mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged
     bool skillToolsRegistered_ = false;
@@ -345,9 +369,12 @@ private:
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
     void registerLoopControlTools();
+    void registerLearningTools();
     std::unique_ptr<MemoryStore> memory_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
+    std::string turnVisionModel_;        // see setVisionReader
+    std::string turnVisionUnavailable_;
     // analyze_image off for the rest of the run, and why: the model can't take images, or every
     // try so far failed. Later calls answer at once instead of spending another request.
     // All of it is for one vision model: another model (a /model switch, --vision-model) starts over.

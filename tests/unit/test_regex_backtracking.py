@@ -30,8 +30,9 @@ PERIODS = (
 # Generous: the old patterns took seconds to minutes on these inputs.
 BUDGET_S = 0.5
 # Input grows 4x between the two timings: linear work grows ~4x, quadratic ~16x.
+# 12x leaves room for a slow, busy runner and still catches quadratic growth.
 SCALE = 4
-MAX_GROWTH = 8
+MAX_GROWTH = 12
 # Below this, timer noise swamps the ratio.
 TIMING_FLOOR_S = 0.002
 

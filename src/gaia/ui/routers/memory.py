@@ -3,7 +3,6 @@
 
 """Memory Dashboard REST API for GAIA Agent UI."""
 
-import importlib
 import json
 import logging
 import os
@@ -237,7 +236,7 @@ _store_lock = threading.Lock()
 # ---------------------------------------------------------------------------
 # Agent-provided operation callbacks
 # ---------------------------------------------------------------------------
-# Operations that require a live LLM + FAISS (consolidation, reconciliation)
+# Operations that require a live LLM + vector index (consolidation, reconciliation)
 # cannot run from the standalone MemoryStore.  When a ChatAgent with
 # MemoryMixin is active it registers its methods here so the dashboard can
 # trigger them.  Set to None when no agent is running (→ 503).
@@ -794,13 +793,13 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
     """Manually trigger background memory reconciliation.
 
     Compares knowledge entries for contradictions and reinforcements using
-    FAISS similarity search + LLM classification.  Works standalone — no
+    vector similarity search + LLM classification.  Works standalone — no
     active ChatAgent session required. Both paths run
     ``gaia.agents.base.memory.reconcile_memories``, so they agree.
 
     Returns ``{pairs_checked, reinforced, contradicted, weakened, neutral}``.
     """
-    # If an active agent session is available, prefer it (uses cached FAISS index)
+    # If an active agent session is available, prefer it (uses its cached index)
     if _reconcile_fn is not None:
         try:
             return _reconcile_fn(max_pairs=max_pairs)
@@ -811,11 +810,6 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
                 f"Agent reconciliation failed: {type(exc).__name__}: {exc}. "
                 "Check the GAIA server log for the traceback.",
             ) from exc
-
-    try:
-        importlib.import_module("faiss")
-    except ImportError:
-        raise HTTPException(503, "faiss not installed — run: pip install faiss-cpu")
 
     try:
         from gaia.agents.base.memory import (

@@ -92,7 +92,7 @@ def test_incognito_suppresses_delta_writes_honestly(tmp_path):
         store.close()
 
 
-def test_forget_learned_deletes_rows_embeddings_and_purges_faiss(tmp_path):
+def test_forget_learned_deletes_rows_embeddings_and_purges_the_vector_index(tmp_path):
     store = MemoryStore(str(tmp_path / "memory.db"))
     try:
         skill = _sample_skill()
@@ -127,30 +127,30 @@ def test_forget_learned_deletes_rows_embeddings_and_purges_faiss(tmp_path):
         class _ProcHost(ProceduralMemoryMixin):
             def __init__(self, mem_store):
                 self._memory_store = mem_store
-                self._proc_faiss_index = None
-                self._proc_faiss_id_map = []
+                self._proc_vector_index = None
+                self._proc_vector_id_map = []
                 self._recalled_skill_prompt = "stale"
 
             def _active_embedding_dim(self) -> int:
                 return 4
 
         host = _ProcHost(store)
-        host._rebuild_proc_faiss_index()
-        assert host._proc_faiss_id_map == [proc_id]
+        host._rebuild_proc_vector_index()
+        assert host._proc_vector_id_map == [proc_id]
 
         # Scoped delete removes only agent-a's delta and leaves agent-b + proc_id.
         scoped = host.forget_learned(agent="agent-a", skill="daily-brief")
         assert scoped == {"skill_deltas": 1, "procedures": 0}
         assert len(store.search_deltas(scope="agent-a")) == 0
         assert len(store.search_deltas(scope="agent-b")) == 1
-        assert host._proc_faiss_id_map == [proc_id]
+        assert host._proc_vector_id_map == [proc_id]
 
-        # Unscoped skill delete removes agent-b's delta + proc-1 and purges FAISS.
+        # Unscoped skill delete removes agent-b's delta + proc-1 and purges the vector index.
         unscoped = host.forget_learned(skill="daily-brief")
         assert unscoped == {"skill_deltas": 1, "procedures": 1}
         assert store.search_deltas(base_name="daily-brief") == []
-        assert host._proc_faiss_index.ntotal == 0
-        assert host._proc_faiss_id_map == []
+        assert host._proc_vector_index.ntotal == 0
+        assert host._proc_vector_id_map == []
         assert host._recalled_skill_prompt == ""
     finally:
         store.close()
@@ -318,8 +318,8 @@ def test_forget_learned_skill_keeps_renamed_predecessor_retired(tmp_path):
         class _ProcHost(ProceduralMemoryMixin):
             def __init__(self, mem_store):
                 self._memory_store = mem_store
-                self._proc_faiss_index = None
-                self._proc_faiss_id_map = []
+                self._proc_vector_index = None
+                self._proc_vector_id_map = []
                 self._recalled_skill_prompt = ""
 
             def _active_embedding_dim(self) -> int:
@@ -336,7 +336,7 @@ def test_forget_learned_skill_keeps_renamed_predecessor_retired(tmp_path):
         assert (
             len(store.search_skills(name="draft-brief", include_superseded=True)) == 1
         )
-        assert host._proc_faiss_id_map == []
+        assert host._proc_vector_id_map == []
     finally:
         store.close()
 

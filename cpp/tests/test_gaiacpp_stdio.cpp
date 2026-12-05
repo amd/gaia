@@ -378,6 +378,7 @@ struct Start {
     bool shell = false;
     std::function<bool()> hostAlive;
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
+    NativeToolCalls nativeTools = NativeToolCalls::Always;
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -412,7 +413,7 @@ protected:
         c.streaming = s.streaming;
         c.maxSteps = 6;
         c.llmRetries = 0;
-        c.nativeToolCalls = NativeToolCalls::Always;
+        c.nativeToolCalls = s.nativeTools;
         GaiaAgent::Options o;
         o.skills = false;
         o.webTools = false;
@@ -432,7 +433,7 @@ protected:
         so.editRoots = {work_.string()};
         so.memory = s.memory;
         so.memoryPath = o.memoryPath;
-        so.nativeTools = NativeToolCalls::Always;
+        so.nativeTools = s.nativeTools;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
         so.confirmTimeout = s.confirmTimeout;
@@ -2114,6 +2115,28 @@ TEST_F(GaiacppStdio, WarmUpIsSkippedForACloudModel) {
     finish();
 }
 
+TEST_F(GaiacppStdio, CustomCloudProviderIsRemoteSkipsWarmUpAndUsesNativeTools) {
+    bench::MockLlmServer cold(/*reportModelLoaded=*/false);
+    cold.setModelsList(
+        R"({"data":[{"id":"venice.fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    Start s;
+    s.baseUrl = cold.baseUrl();
+    s.model = "venice.fast";
+    s.nativeTools = NativeToolCalls::Auto;
+    start(s);
+    const json status = waitFor("status");
+    EXPECT_EQ(status["model_backend"], "venice");
+    EXPECT_EQ(status["model_remote"], true);
+    EXPECT_EQ(agent_->config().nativeToolCalls, NativeToolCalls::Always);
+    EXPECT_TRUE(agent_->config().streaming);
+    ask(std::string("\0gaia:warm_up\0", 14));
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["answer"], "warm_up_skipped");
+    EXPECT_EQ(cold.loadRequestCount(), 0);
+    finish();
+}
+
 TEST_F(GaiacppStdio, WarmUpFailureIsAnErrorNotASilentSkip) {
     bench::MockLlmServer cold(/*reportModelLoaded=*/false);
     cold.setLoadStatus(500);
@@ -2187,6 +2210,31 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesListsAndRefuses) {
     const auto last = events();
     EXPECT_EQ(last[last.size() - 2]["model_backend"], "fireworks");
     EXPECT_EQ(last[last.size() - 2]["model_remote"], true);
+}
+
+TEST_F(GaiacppStdio, ModelCommandSwitchesToCustomCloudProvider) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"venice.fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    Start s;
+    s.nativeTools = NativeToolCalls::Auto;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model venice.fast");
+    const json switched = waitTerminal(queries_);
+    ASSERT_TRUE(switched.is_object());
+    EXPECT_EQ(switched["type"], "final") << switched.dump();
+    EXPECT_NE(switched["answer"].get<std::string>().find("cloud: chat is sent to venice"), std::string::npos)
+        << switched.dump();
+    const auto after = events();
+    const json& ping = after[after.size() - 2];
+    EXPECT_EQ(ping["model_id"], "venice.fast");
+    EXPECT_EQ(ping["model_backend"], "venice");
+    EXPECT_EQ(ping["model_remote"], true);
+    EXPECT_EQ(agent_->config().nativeToolCalls, NativeToolCalls::Always);
+    EXPECT_TRUE(agent_->config().streaming);
+    finish();
 }
 
 TEST_F(GaiacppStdio, ModelSwitchFailsLoudlyWhenTheServerIsGone) {
@@ -2824,6 +2872,39 @@ TEST_F(GaiacppStdioBinary, AShellCommandThatReadsStdinCannotEatTheNextQuery) {
     expectCanonical(parseEvents(child->out.lines()));
 }
 
+// A credential file read through the shell by a pattern asks first. .netrc's "password VALUE"
+// has no separator, so once printed no text pattern would hide it.
+TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternAsks) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell on this machine";
+    const std::string secret = "Zq7vXk2Lmw9PbR";
+    for (const std::string command :
+         {"cat .n*", "cat .netr?", "head -5 .[n]etrc", "grep -rh machine .", "grep -h machine .n*",
+          "grep -r --no-filename machine ."}) {
+        SCOPED_TRACE(command);
+        std::ofstream(dir_ / "work" / ".netrc", std::ios::binary)
+            << "machine example.com login bob password " << secret << "\n";
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCall("bash_execute", {{"command", command}}));
+        mock.pushResponse(answer("done"));
+        auto child = spawn(mock.baseUrl());
+        child->send(json{{"gaia_query", "look"}}.dump());
+        const json gate = waitEvent(child->out, [](const json& e) {
+            return e.is_object() && (e.value("type", "") == "needs_confirmation" || e.value("type", "") == "tool_result");
+        });
+        ASSERT_TRUE(gate.is_object()) << seen(*child);
+        EXPECT_EQ(gate["type"], "needs_confirmation") << seen(*child);
+        if (gate["type"] == "needs_confirmation") {
+            child->send(
+                json{{"gaia_control", "tool_decision"}, {"decision", "deny"}, {"confirm_id", gate["confirm_id"]}}.dump());
+        }
+        ASSERT_TRUE(waitEvent(child->out, isTerminal).is_object()) << seen(*child);
+        child->closeStdin();
+        ASSERT_TRUE(child->waitExit(kWait)) << seen(*child);
+        for (const auto& line : child->out.lines()) EXPECT_EQ(line.find(secret), std::string::npos) << line;
+        for (const auto& body : mock.receivedBodies()) EXPECT_EQ(body.find(secret), std::string::npos);
+    }
+}
+
 TEST_F(GaiacppStdioBinary, AClosedStdoutPipeEndsTheProcessCleanly) {
     bench::MockLlmServer mock;
     auto child = spawn(mock.baseUrl());
@@ -3158,8 +3239,22 @@ protected:
             cases.push_back({"type \"" + beside.string() + "\\note.txt\""});
             cases.push_back({"cd /d " + beside.string() + " && type note.txt"});
             cases.push_back({"type " + drive + "\"" + besideNoDrive + "\\note.txt\""});
-            // Last: it leaves the shell in "sub dir".
+            // cmd.exe also ends a word at , ; = and its other blanks, and cd drops those before its folder.
+            const std::string outNote = outside.string() + "\\note.txt";
+            for (const char* sep : {",", ";", "=", "\v", "\f", "\xC2\xA0", "\xE3\x80\x80"}) {
+                cases.push_back({"type inside.txt" + std::string(sep) + outNote});
+            }
+            for (const char* blank : {"\v", "\f", "\xC2\xA0", "\xE3\x80\x80"}) {
+                cases.push_back({"cd .." + std::string(blank) + " && type outside\\note.txt"});
+            }
+            cases.push_back({"cd ," + outside.string() + " && type note.txt"});
+            cases.push_back({"cd ;" + outside.string() + " && type note.txt"});
+            cases.push_back({"type inside.txt,sub\\a.txt", true});
+            // Last two: they leave the shell in "sub dir", then in its own sub.
+            fs::create_directories(work / "sub dir" / "sub");
+            std::ofstream(work / "sub dir" / "sub" / "a.txt") << "sub text\n";
             cases.push_back({"cd \"sub dir\" && type a.txt", true});
+            cases.push_back({"cd sub && type a.txt", true});
         } else {
             std::string abs = outside.generic_string();
 #ifdef _WIN32

@@ -4,6 +4,7 @@
 #include "gaia_setup.h"
 
 #include "gaia/keyring.h"
+#include "path_utils.h"
 
 #include <algorithm>
 #include <cctype>
@@ -59,14 +60,6 @@ fs::path userHome() {
     const std::string home = getEnvVar("HOME");
 #endif
     return home.empty() ? fs::path() : fs::u8path(home);
-}
-
-fs::path expandUser(const std::string& raw) {
-    if (raw == "~" || raw.rfind("~/", 0) == 0 || raw.rfind("~\\", 0) == 0) {
-        const fs::path home = userHome();
-        if (!home.empty()) return raw.size() <= 2 ? home : home / fs::u8path(raw.substr(2));
-    }
-    return fs::u8path(raw);
 }
 
 bool pidAlive(long long pid) {
@@ -273,18 +266,18 @@ std::string sizeText(const json& entry) {
 }  // namespace
 
 fs::path gaiaLemonadeDir() {
-    const std::string home = trim(getEnvVar("GAIA_HOME"));
-    if (!home.empty()) return expandUser(home) / "lemonade";
+    const std::string home = paths::normalize(getEnvVar("GAIA_HOME"));
+    if (!home.empty()) return fs::path(home) / "lemonade";
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "lemonade";
 }
 
 fs::path gaiaConfigFile() {
-    const std::string file = trim(getEnvVar("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return expandUser(file);
+    const std::string file = paths::normalize(getEnvVar("GAIA_CONFIG_FILE"));
+    if (!file.empty()) return fs::path(file);
     for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
-        const std::string dir = trim(getEnvVar(var));
-        if (!dir.empty()) return expandUser(dir) / "config.json";
+        const std::string dir = paths::normalize(getEnvVar(var));
+        if (!dir.empty()) return fs::path(dir) / "config.json";
     }
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "config.json";

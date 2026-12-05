@@ -98,19 +98,34 @@ else()
 endif()
 
 # cpp-httplib (private dependency -- implementation detail)
-find_package(httplib QUIET)
+# The version is required: the servers rely on this release applying the request
+# size limit to chunked bodies and bounding request headers. An installed copy of
+# any other release is passed over for the pinned one.
+find_package(httplib 0.67 QUIET)
 if(NOT httplib_FOUND)
-    message(STATUS "cpp-httplib not found -- fetching via FetchContent")
+    message(STATUS "cpp-httplib 0.67 not found -- fetching via FetchContent")
     FetchContent_Declare(
         httplib
-        URL      https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.15.3.tar.gz
-        URL_HASH SHA256=2121bbf38871bb2aafb5f7f2b9b94705366170909f434428352187cb0216124e
+        URL      https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.67.0.tar.gz
+        URL_HASH SHA256=be711ddaf7a3655d8f23aa5655709250b24d247aedd4b2629989d18b6164e5be
     )
     FetchContent_MakeAvailable(httplib)
 endif()
-# httplib's default listen backlog of 5 drops connections when many chats open at once.
-# Set for every target so each translation unit sees the same httplib::Server.
-add_compile_definitions(CPPHTTPLIB_LISTEN_BACKLOG=128)
+# Set for every target so each translation unit sees the same httplib classes.
+# A request or response may carry at most 100 header lines of 8 KiB each.
+# EXPECT_100_THRESHOLD=0: the client sends a request body at once, with no
+# "Expect: 100-continue" round trip (and up to a second's wait) before each model call.
+# The two DISABLE switches keep HTTPS trust where it was, in OpenSSL's own store,
+# instead of this release's new defaults (Schannel on Windows; the Keychain on
+# macOS, which also needs the Security and CoreFoundation frameworks linked).
+add_compile_definitions(
+    CPPHTTPLIB_LISTEN_BACKLOG=128
+    CPPHTTPLIB_HEADER_MAX_LENGTH=8192
+    CPPHTTPLIB_HEADER_MAX_COUNT=100
+    CPPHTTPLIB_EXPECT_100_THRESHOLD=0
+    CPPHTTPLIB_DISABLE_WINDOWS_AUTOMATIC_ROOT_CERTIFICATES_UPDATE
+    CPPHTTPLIB_DISABLE_MACOSX_AUTOMATIC_ROOT_CERTIFICATES
+)
 
 # yaml-cpp (private dependency -- SKILL.md frontmatter parsing).
 # Kept out of the public headers: skill.h exposes nlohmann::json blobs, never
@@ -394,6 +409,12 @@ endif()
 
 # HTTPS support — auto-detected. No flags required; OpenSSL is used when available.
 find_package(OpenSSL QUIET)
+if(OpenSSL_FOUND AND OPENSSL_VERSION VERSION_LESS 3.0)
+    message(FATAL_ERROR
+        "GAIA's HTTPS support needs OpenSSL 3.0 or newer; CMake found ${OPENSSL_VERSION}. "
+        "Install OpenSSL 3 and point OPENSSL_ROOT_DIR at it, or build without HTTPS: "
+        "-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON.")
+endif()
 if(OpenSSL_FOUND)
     target_compile_definitions(gaia_core PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
     target_link_libraries(gaia_core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
@@ -413,6 +434,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/main.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
+        agents/gaiacpp/learning.cpp
         agents/gaiacpp/sidecar.cpp
         agents/gaiacpp/stdio_server.cpp
         agents/gaiacpp/bash_tools.cpp
@@ -421,6 +443,8 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
     )
+    # The environment-path helper is shared with gaia_core but stays internal.
+    target_include_directories(gaiacpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
     # and the release checks read it back from `gaiacpp --version`.
     set(GAIACPP_VERSION "${PROJECT_VERSION}" CACHE STRING "Version gaiacpp reports")
@@ -502,7 +526,9 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_library.cpp
         tests/test_skill_overlay.cpp
         tests/test_learned_skills.cpp
+        tests/test_skill_learning.cpp
         tests/test_workspace.cpp
+        tests/test_credential_read_guards.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
         tests/test_delegation.cpp
@@ -512,6 +538,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_media_tools.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
+        agents/gaiacpp/learning.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
@@ -529,6 +556,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_security.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp
+        tests/test_process_posix.cpp
         tests/test_file_tools.cpp
         tests/test_ignore.cpp
         tests/test_git_tools.cpp
@@ -541,6 +569,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_sets.cpp
         tests/test_database.cpp
         tests/test_api_server.cpp
+        tests/test_web_fetch_limits.cpp
     )
 
     target_link_libraries(tests_mock PRIVATE
@@ -571,7 +600,9 @@ if(GAIA_BUILD_TESTS)
         # real shipped manifest that declares no skills stays empty and falsy.
         GAIA_CPP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     )
-    target_include_directories(tests_mock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_include_directories(tests_mock PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
     # A program that runs until killed, for the automation check runner's deadline.
     add_executable(check_sleeper tests/support/check_sleeper.cpp)
