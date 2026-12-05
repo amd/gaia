@@ -58,6 +58,9 @@ public:
     explicit CommandCancelScope(std::function<bool()> cancelled);
     ~CommandCancelScope();
 
+    /// True when a scope alive on this thread says to stop.
+    static bool requested();
+
     CommandCancelScope(const CommandCancelScope&) = delete;
     CommandCancelScope& operator=(const CommandCancelScope&) = delete;
 
