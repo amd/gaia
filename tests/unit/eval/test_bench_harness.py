@@ -401,6 +401,7 @@ def _gaiacpp_run(tmp_path, monkeypatch, events, timed_out=False, code=0):
 
     def fake_launch(cmd, *, stdout_path, stdin_path, **kwargs):
         seen.update(cmd=cmd, stdin=stdin_path.read_text(), env=kwargs["env"])
+        seen["respond"] = kwargs.get("respond")
         stdout_path.write_text("\n".join(json.dumps(e) for e in events))
         return code, timed_out
 
@@ -438,6 +439,48 @@ def test_gaiacpp_is_run_through_its_event_stream_and_the_gateway(tmp_path, monke
     # Kept for reading why a run stopped, under a key that still reads as GAIA's.
     assert [e["type"] for e in run.transcript["agent_events"]] == ["final"]
     assert not harness.transcripts.is_claude_code(run.transcript)
+
+
+def _decision(event):
+    return json.loads(harness.answer_gaiacpp(json.dumps(event)))
+
+
+def test_gaiacpp_shell_cards_are_approved_so_it_can_run_the_tests(
+    tmp_path, monkeypatch
+):
+    _, seen = _gaiacpp_run(tmp_path, monkeypatch, GAIACPP_EVENTS)
+    assert seen["respond"] is harness.answer_gaiacpp
+    card = {
+        "type": "needs_confirmation",
+        "action": "bash_execute",
+        "confirm_id": "ab12",
+    }
+    assert _decision(card) == {
+        "gaia_control": "tool_decision",
+        "decision": "allow",
+        "confirm_id": "ab12",
+    }
+
+
+def test_gaiacpp_is_not_let_out_of_the_working_directory():
+    card = {
+        "type": "needs_confirmation",
+        "action": "allow_path_access",
+        "confirm_id": "c3",
+    }
+    assert _decision(card)["decision"] == "timeout"
+
+
+@pytest.mark.parametrize("kind", ["final", "error"])
+def test_gaiacpp_input_closes_when_the_turn_ends(kind):
+    assert harness.answer_gaiacpp(json.dumps({"type": kind})) is harness.CLOSE_STDIN
+
+
+@pytest.mark.parametrize(
+    "line", ["", "Thinking...", '{"type": "tool_call"}', '{"type": "needs_conf', "[1]"]
+)
+def test_gaiacpp_other_output_gets_no_answer(line):
+    assert harness.answer_gaiacpp(line) is None
 
 
 def test_gaiacpp_tool_calls_read_like_the_python_agents(tmp_path, monkeypatch):

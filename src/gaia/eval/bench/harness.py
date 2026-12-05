@@ -35,7 +35,7 @@ from gaia.eval.bench import sandbox, transcripts
 from gaia.eval.bench.leaks import agent_env
 from gaia.llm.local_only import assert_provider_permitted
 from gaia.logger import get_logger
-from gaia.utils.process_tree import launch
+from gaia.utils.process_tree import CLOSE_STDIN, launch
 
 log = get_logger(__name__)
 
@@ -324,7 +324,8 @@ def gaiacpp_command(model: str, max_steps: int, workdir: Path) -> List[str]:
 
     ``--full-access`` there turns approval prompts off and nothing else: the
     file tools stay inside the working directory, whatever the run's own
-    full-access setting.
+    full-access setting. A shell command it can't check still asks, and
+    :func:`answer_gaiacpp` is who answers.
     """
     return [
         gaiacpp_binary(),
@@ -338,6 +339,40 @@ def gaiacpp_command(model: str, max_steps: int, workdir: Path) -> List[str]:
         str(max_steps),
         "--no-memory",
     ]
+
+
+#: The card gaiacpp shows before a tool leaves the working directory.
+GAIACPP_PATH_PROMPT = "allow_path_access"
+
+
+def answer_gaiacpp(line: str) -> Any:
+    """The host's side of a ``gaiacpp --stdio`` run: approve its shell cards, then hang up.
+
+    gaiacpp asks before a command it can't check (``python -m pytest``, ``gh``),
+    full access or not. The other harnesses run those unasked, so with nobody
+    answering it alone could not run a project's tests. A request to leave the
+    working directory is left unanswered, as it was.
+    """
+    if not line.lstrip().startswith("{"):
+        return None
+    try:
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        return None  # not an event; the stream is parsed again once the run ends
+    if not isinstance(event, dict):
+        return None
+    if event.get("type") in ("final", "error"):
+        return CLOSE_STDIN
+    if event.get("type") != "needs_confirmation":
+        return None
+    leaves = event.get("action") == GAIACPP_PATH_PROMPT
+    return json.dumps(
+        {
+            "gaia_control": "tool_decision",
+            "decision": "timeout" if leaves else "allow",
+            "confirm_id": event.get("confirm_id"),
+        }
+    )
 
 
 def gaiacpp_conversation(events: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -391,6 +426,7 @@ def run_gaiacpp(
         stdout_path=stdout_path,
         stderr_path=harness_dir / "gaiacpp-stderr.log",
         stdin_path=stdin_path,
+        respond=answer_gaiacpp,
     )
     run = AgentRun(wall_seconds=round(time.time() - started, 1), timed_out=timed_out)
     events = parse_stream(stdout_path.read_text(encoding="utf-8", errors="replace"))
