@@ -5,7 +5,8 @@
 Electron's "Test Summary" only failed on a child result of `failure`, so 11 of 12
 sampled cancelled runs showed it green while the Agent UI Vitest job never
 finished. The MCP and C++ summaries skipped themselves when a child was cancelled,
-and a skipped check reads as passing. Each now skips only when the whole run was
+and the MCPAgent summary also passed on a failed matrix. A skipped check reads
+as passing. Each now skips only when the whole run was
 cancelled (a newer run reports) and otherwise fails on anything but success or an
 expected skip.
 """
@@ -26,6 +27,7 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 SUMMARIES = {
     "test_electron.yml": "test-summary",
     "test_mcp.yml": "mcp-test-summary",
+    "test_agent_mcp_server.yml": "test-summary",
     "build_cpp.yml": "cpp-build-summary",
 }
 
@@ -90,6 +92,10 @@ def _exit_code(workflow: str, results: dict[str, str]) -> int:
             {"test-mcp-windows": "skipped", "test-mcp-linux": "skipped"},
             True,
         ),
+        ("test_agent_mcp_server.yml", {}, True),
+        ("test_agent_mcp_server.yml", {"test-mcp-agent": "skipped"}, True),
+        ("test_agent_mcp_server.yml", {"test-mcp-agent": "failure"}, False),
+        ("test_agent_mcp_server.yml", {"test-mcp-agent": "cancelled"}, False),
         ("build_cpp.yml", {}, True),
         (
             "build_cpp.yml",
