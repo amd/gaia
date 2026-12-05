@@ -488,13 +488,16 @@ TEST(AgentTest, ACommandsOutputReachesTheConsoleWhileItRunsMasked) {
     const auto calls = consolePtr->calls();
     ASSERT_FALSE(calls.empty());
     bool midRun = false;
+    bool masked = false;
     for (const auto& lines : calls) {
         EXPECT_LE(lines.size(), 5u);
         EXPECT_FALSE(holds(lines, token)) << "a live line showed the token";
         if (holds(lines, "step 1") && !holds(lines, "step 2")) midRun = true;
+        // cmd writes each echo on its own, so "step 1" may be shown before this line.
+        if (holds(lines, "token [redacted]")) masked = true;
     }
     EXPECT_TRUE(midRun) << "nothing was shown before the command ended";
-    EXPECT_TRUE(holds(calls.front(), "token [redacted]"));
+    EXPECT_TRUE(masked) << "the token's line was never shown masked";
 }
 
 TEST(AgentTest, FollowupQueuedDuringFinalAnswerTriggersExtraStep) {
