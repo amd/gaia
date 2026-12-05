@@ -739,6 +739,8 @@ interface AgentActivityProps {
     awaitingUser?: boolean;
     /** What the model is doing between steps; drawn at the end of the timeline while no row is live. */
     liveLine?: React.ReactNode;
+    /** The model is still working on this turn, so between steps the line names what it is doing. */
+    modelWorking?: boolean;
     /** This turn may show GAIA's mood (streaming, or the chat's latest answer): its last step plays it. */
     moodHost?: boolean;
     /** What GAIA's eyes settle on for this reply, shown where the thought that led to it is. */
@@ -769,7 +771,7 @@ function VisionOffer() {
 }
 
 /** The turn as a timeline: the agent's notes in full, look-only runs grouped, the whole turn folded to one line once done. */
-export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false }: AgentActivityProps) {
+export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking = isActive, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false }: AgentActivityProps) {
     const t = useT();
     // The turn's steps sit behind one line, live or done; saved chats reopen folded.
     const [open, setOpen] = useState(false);
@@ -871,7 +873,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
     // Calls the user can see right now; a folded turn has nothing to sift.
     const openCalls = cardOpen ? allVisible.filter((r) => r.type === 'tool').length : 0;
     // Between steps the line says what the model is doing, so there is never a second live line.
-    const between = running && isActive && !liveRow && liveLine ? liveLine : undefined;
+    const between = running && modelWorking && !liveRow && liveLine ? liveLine : undefined;
 
     return (
         <MoodHostContext.Provider value={hostId !== undefined}>
