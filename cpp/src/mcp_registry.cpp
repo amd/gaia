@@ -3,8 +3,8 @@
 
 #include "gaia/mcp_registry.h"
 #include "gaia/keyring.h"
+#include "path_utils.h"
 
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -106,16 +106,15 @@ json normalizeHttpEntry(const std::string& id, const json& entry, const std::str
 // ---------------------------------------------------------------------------
 
 std::string MCPRegistry::configDir() {
-    const char* configured = std::getenv("GAIA_CONFIG_DIR");  // NOLINT(concurrency-mt-unsafe)
-    if (configured && *configured) return configured;
+    // Python's mcp_servers_path() lives under gaia_home(): GAIA_HOME, then
+    // GAIA_CONFIG_DIR, then ~/.gaia. The shared resolver trims whitespace and
+    // expands ~, $VAR / ${VAR} and %VAR% the same way everywhere else does.
+    const std::string home = paths::gaiaHome();
+    if (!home.empty()) return home;
 #ifdef _WIN32
-    const char* profile = std::getenv("USERPROFILE");  // NOLINT(concurrency-mt-unsafe)
-    std::string home = profile ? profile : "C:\\Users\\Default";
-    return home + "\\.gaia";
+    return "C:\\Users\\Default\\.gaia";
 #else
-    const char* home = std::getenv("HOME");  // NOLINT(concurrency-mt-unsafe)
-    std::string h = home ? home : "/tmp";
-    return h + "/.gaia";
+    return "/tmp/.gaia";
 #endif
 }
 

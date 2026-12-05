@@ -345,7 +345,9 @@ std::string MemoryStore::defaultPath() {
     if (const std::string home = override("GAIA_HOME"); !home.empty()) {
         return (fs::path(home) / "memory.db").string();
     }
-    const std::string base = paths::gaiaHome();
+    // Python's resolve_memory_db_path() does not read GAIA_CONFIG_DIR, so the
+    // fallback is ~/.gaia even when gaiaHome() would follow that override.
+    const std::string base = paths::defaultGaiaHome();
     if (base.empty()) throw std::runtime_error("Can't place the memory store: HOME is not set");
     return (fs::path(base) / "memory.db").string();
 }
