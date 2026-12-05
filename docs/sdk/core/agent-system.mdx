@@ -526,6 +526,44 @@ the NPU budget. A cloud model reached through Lemonade gets the conservative
 30,000/20,000 without reading the local device profile. The Claude path uses its existing larger window. These are
 per-result character budgets, not measured remaining tokens.
 
+### Summarized and saved results
+
+A chunk index still costs a large share of a small window, so the largest
+results are handled in two further tiers, sized against the same context window
+(tokens estimated as characters / 3.6):
+
+| Result size | What the model sees |
+|-------------|---------------------|
+| Up to a quarter of the window (at least 4,096 tokens) | The result, or its chunk index as above |
+| Over a quarter of the window | A summary written by the agent's own model, plus the `artifact` handle and index of the whole text |
+| Over half the window (at least 16,384 tokens) | Saved whole to a file in the agent's scratch folder; the model gets the path, size, the first 2,000 characters, and the `search_file_content` / `read_file` calls that search and page it |
+
+On a 32K window the two cut-offs are 8K and 16K tokens; on a 256K window, 64K and 128K. A
+summarized result carries `summarized: true`, `summary`, a `note` saying it is a
+summary and how to read the exact text, plus `artifact`, `index` and `fetch`.
+The summary call has no tools, thinking off, a 512-token reply, and the result
+fenced as data the model is told not to follow; a result that addresses an AI
+assistant keeps its `planted_instructions` flag. A saved result carries
+`saved_to_file`, `total_chars`, `lines`, `note` and `head`. The half-window
+tier exists because one summary call could not read more than that.
+
+These tools always keep the existing behaviour, because the model works from
+their exact text: `read_file`, `dump_document`, `generate_diff`, `edit_file`,
+`edit_python_file`, `replace_function`, `write_file`, `write_python_file`,
+`write_markdown_file`, `load_skill`, `delegate_task` and `read_tool_output`.
+Error results and refusals are never summarized either.
+
+When a tier can't be applied — the summary call failed or was cut off, the
+agent has no scratch folder or no `search_file_content` tool, or the file write
+failed — the result is the chunk index above wrapped as
+`{"notice": "This result could not be summarized (reason)...", "result": ...}`,
+and the reason is logged at error level. Nothing is dropped: every byte stays
+readable through `read_tool_output`.
+
+Summaries are **on by default**. Pass `tool_result_summaries=False` to the
+agent, or set `GAIA_TOOL_RESULT_SUMMARIES=off` (`on` forces them on; any other
+value is an error at construction), to keep the chunk index for every result.
+
 ## Evicting stale tool results
 
 On a large repository the context an agent re-sends each step grows to
