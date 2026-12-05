@@ -752,6 +752,44 @@ def test_an_outside_path_is_named_and_approved_before_the_run(repo, monkeypatch)
     assert result["approved_once"] is True
 
 
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "{python} -c \"exec(open(r'{script}').read())\"",
+        'PYTHONPATH={folder} {python} -c "import buildwb"',
+    ],
+)
+def test_python_c_still_names_the_outside_path(repo, monkeypatch, shape):
+    """A `python -c` prompt names an outside path in its code or its PYTHONPATH."""
+    from gaia.security import PathValidator
+
+    monkeypatch.setattr("gaia.security._system_temp_roots", lambda: set())
+    project = repo / "project"
+    project.mkdir()
+    scratch = repo / "gaia-scratch-1234"
+    scratch.mkdir()
+    (scratch / "buildwb.py").write_text("print('ran')\n")
+    folder = str(scratch.resolve())
+    script = str(scratch.resolve() / "buildwb.py")
+    command = shape.format(python=_python(), script=script, folder=folder)
+    handler = SSEOutputHandler()
+    agent = _agent(handler)
+    agent.path_validator = PathValidator(allowed_paths=[str(project)])
+
+    result, events = _drive(
+        agent,
+        handler,
+        {"command": command, "working_directory": str(project)},
+        on_prompt=_answer(handler, approved=False),
+    )
+
+    [request] = _prompts(events)
+    note = request["args"][RISK_NOTE_ARG]
+    assert note.startswith(NOTE_UNINSPECTABLE)
+    assert note.endswith(outside_note(script if "exec" in shape else folder))
+    assert result["status"] == "denied"
+
+
 def test_approve_once_runs_the_exact_line_once(repo):
     python = _python()
     command = f"{python} -c \"open('ran.txt', 'a').write('x')\""
