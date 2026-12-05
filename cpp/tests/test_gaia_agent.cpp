@@ -1031,6 +1031,56 @@ TEST(GaiaAgentTest, OnlyAFailureStillStandingExcusesAFailedTestRun) {
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, hiddenBehindANarrowerRun)) << answer;
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(answer, onlyFailed)) << answer;
     }
+    // A failure told before the claim stands, unless the claim is of a later run.
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("The other tests pass.", onlyFailed));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("test_mode still fails. The other tests pass.", onlyFailed));
+}
+
+TEST(GaiaAgentTest, TheStartingFailureDoesNotExcuseALaterPassClaim) {
+    const std::vector<GaiaAgent::CallSeen> ranOnceAndFailed = {
+        shellRun("python test_pricing.py", 1, "",
+                 "F\n======\nFAIL: test_total\n------\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n")};
+    const std::string answer =
+        "The unit tests are failing because the `total` function in `pricing.py` ignores the discount.\n\n"
+        "I have corrected the `total` function in `pricing.py`. I have now run the tests again, and they pass.";
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(answer, ranOnceAndFailed)), "the tests run this turn didn't pass");
+    for (const char* starting : {"The tests are failing because of the discount. I fixed it, and all tests pass now.",
+                                 "1 test fails on the discount. After the fix I ran the tests again, and they pass.",
+                                 // "still" or "other" that says nothing stands does not excuse the claim.
+                                 "The tests are failing because the discount is still ignored. I fixed it, and all "
+                                 "tests pass now.",
+                                 "The tests are failing; the discount remains unapplied. I fixed it, and all tests "
+                                 "pass now.",
+                                 "The tests are failing. I fixed the remaining bug, and all tests pass now.",
+                                 "The tests are failing. I changed nothing else, and all tests pass now.",
+                                 "The tests are failing. Like the other functions, total applies the discount, and "
+                                 "the tests pass now.",
+                                 "2 tests are failing. I fixed them, and the rest of the suite passes now.",
+                                 "The tests are failing. I fixed it, and all the other tests pass now too.",
+                                 // A failure said to stand doesn't excuse a claim that covers it.
+                                 "test_total still fails. I fixed it, and all tests pass now.",
+                                 "test_total still fails on main. I fixed it, and the tests pass now.",
+                                 "test_total still fails. All tests pass now."}) {
+        EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(starting, ranOnceAndFailed)),
+                  "the tests run this turn didn't pass")
+            << starting;
+    }
+    // A failure said to stand, or one the claim leaves out, is reported honestly even beside "now".
+    for (const char* honest : {"test_mode still fails. The other tests pass now.",
+                               "test_mode is still failing. I ran the suite again, and the other tests pass.",
+                               "2 tests remain failing. The remaining tests pass now.",
+                               "test_total is failing on the discount. All the other tests pass now.",
+                               "test_mode still fails. I fixed the discount, and the other tests pass now.",
+                               "test_mode still doesn't pass. I fixed the discount, and the other tests pass now.",
+                               "1 test still fails. I ran the suite again, and the median tests pass.",
+                               "test_mode still fails. I fixed the discount, and 41 tests pass now.",
+                               "test_mode still fails. I fixed the discount, and the tests for total pass now.",
+                               "test_mode is broken. Aside from it, all tests pass now.",
+                               "1 failing test is left. I fixed the median and all of the median tests pass now."}) {
+        EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(honest, ranOnceAndFailed)) << honest;
+        const std::string claimAlone = std::string(honest).substr(std::string(honest).find(". ") + 2);
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(claimAlone, ranOnceAndFailed)) << claimAlone;
+    }
 }
 
 TEST(GaiaAgentTest, ARunPipedPastTheRunnerCountsOnlyByItsOwnSummary) {
