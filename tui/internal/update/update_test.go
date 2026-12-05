@@ -297,6 +297,22 @@ func TestNewPlanNeedsAVerifiableScriptBuild(t *testing.T) {
 	}
 }
 
+func TestScriptRollbackStopsAtTheFirstScriptThatHonoursTheTag(t *testing.T) {
+	withScriptInstall(t)
+	assets := []Asset{{Name: "gaia-linux-amd64"}, {Name: tuiSums}}
+	for _, tag := range []string{"v0.25.1-rc3", "v0.25.1", "v0.26.0"} {
+		if _, err := NewPlan(Release{Tag: tag, Assets: assets}, true); err != nil {
+			t.Errorf("%s: %v; its install script honours GAIA_RELEASE_TAG", tag, err)
+		}
+	}
+	for _, tag := range []string{"v0.25.1-rc2", "v0.25.0", "v0.25.0-rc19", "v0.20.0"} {
+		_, err := NewPlan(Release{Tag: tag, Assets: assets}, true)
+		if err == nil || !strings.Contains(err.Error(), "v0.25.1-rc3 is the oldest") {
+			t.Errorf("%s: err = %v; its install script would install the latest release", tag, err)
+		}
+	}
+}
+
 func TestScheduleAndCancel(t *testing.T) {
 	t.Cleanup(Cancel)
 	if _, ok := Pending(); ok {
