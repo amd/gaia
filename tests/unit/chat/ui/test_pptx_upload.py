@@ -13,6 +13,8 @@ pytest.importorskip("pptx")
 
 
 pytest.importorskip("pypdf", reason="needs the [rag] extra")
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     from starlette.testclient import TestClient
