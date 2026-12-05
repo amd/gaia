@@ -354,16 +354,14 @@ class TestGpuStaysTheDefault:
         assert (cfg.default_model, cfg.last_model) == (None, lc.DEFAULT_MODEL_NAME)
 
     def test_profile_npu_replaces_a_gpu_default(self):
-        assert self._record("npu", "Qwen3.6-35B-A3B-GGUF") == lc.NPU_DEFAULT_MODEL_NAME
+        assert self._record("npu", "Qwen4-35B-A3B-GGUF") == lc.NPU_DEFAULT_MODEL_NAME
 
     def test_profile_npu_leaves_a_cloud_default(self):
         assert self._record("npu", "claude-sonnet-5") == "claude-sonnet-5"
 
     def test_plain_init_never_replaces_a_users_model(self):
         assert (
-            self._record(
-                "gaia", lc.NPU_DEFAULT_MODEL_NAME, picked="Qwen3.6-35B-A3B-GGUF"
-            )
+            self._record("gaia", lc.NPU_DEFAULT_MODEL_NAME, picked="Qwen4-35B-A3B-GGUF")
             == lc.NPU_DEFAULT_MODEL_NAME
         )
 

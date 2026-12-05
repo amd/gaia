@@ -6,6 +6,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **SKILL.md names Qwen4-35B-A3B as the large default.** `gaia init` now picks
+  `Qwen4-35B-A3B-GGUF`, replacing Qwen3.6-35B-A3B, on a 64 GB+ Strix Halo or a
+  48 GB GPU (Lemonade 2026.50.3+).
+
+## [0.3.9]
 ## [0.3.10]
 
 Released with GAIA 0.27.2, and requires the `gaia` Python CLI 0.27.2+ on `PATH`.

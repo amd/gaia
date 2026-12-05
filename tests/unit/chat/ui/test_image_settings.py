@@ -155,9 +155,7 @@ def db():
 def catalog(monkeypatch):
     listed = MagicMock(return_value={"data": CATALOG})
     monkeypatch.setattr(lc.LemonadeClient, "list_models", listed)
-    monkeypatch.setattr(
-        lc, "resolve_default_chat_model", lambda: "Qwen3.6-35B-A3B-GGUF"
-    )
+    monkeypatch.setattr(lc, "resolve_default_chat_model", lambda: "Qwen4-35B-A3B-GGUF")
     return listed
 
 

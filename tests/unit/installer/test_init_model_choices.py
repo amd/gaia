@@ -28,6 +28,7 @@ from gaia.llm.lemonade_client import (
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
     NPU_DEFAULT_MODEL_NAME,
+    RETIRED_LARGE_DEFAULT_MODEL_NAME,
     SMALL_DEFAULT_MODEL_NAME,
     TINY_DEFAULT_MODEL_NAME,
     LemonadeClient,
@@ -65,7 +66,7 @@ class FakeLemonade(LemonadeClient):
                 "checkpoint": f"org/{m}:Q4",
             }
             for m, size, labels, recipe in (
-                (LARGE_DEFAULT_MODEL_NAME, 23.3, [], "llamacpp"),
+                (LARGE_DEFAULT_MODEL_NAME, 37.1, [], "llamacpp"),
                 (DEFAULT_MODEL_NAME, 5.97, ["vision"], "llamacpp"),
                 (SMALL_DEFAULT_MODEL_NAME, 3.58, ["vision"], "llamacpp"),
                 (TINY_DEFAULT_MODEL_NAME, 2.01, ["vision"], "llamacpp"),
@@ -838,3 +839,162 @@ def test_a_voice_downloaded_before_it_was_withheld_stays_listed(lemonade, monkey
         if e["id"] == "kokoro-v1"
     )
     assert entry["downloaded"] is True and entry["planned"] is False
+
+
+# ── the retired large default (Qwen3.6 -> Qwen4) ───────────────────────────
+
+RETIRED = (RETIRED_LARGE_DEFAULT_MODEL_NAME, 23.3, ["vision"], "llamacpp")
+
+
+def _saved(home, **fields):
+    home.write_text(json.dumps(fields))
+
+
+def test_a_saved_retired_default_moves_to_qwen4_where_it_fits(lemonade, home):
+    """`gaia init` saved Qwen3.6 on every PC it picked it for; it reads as that pick."""
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(
+        vram_gb=64,
+        extra=[RETIRED],
+        downloaded=[RETIRED_LARGE_DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME, EMBEDDER],
+    )
+    _saved(
+        home,
+        default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        last_model=RETIRED_LARGE_DEFAULT_MODEL_NAME,
+    )
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=True)
+    assert (choice.model_id, choice.user_set, choice.replaces) == (
+        LARGE_DEFAULT_MODEL_NAME,
+        False,
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+    )
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    # A built-in, pulled by name alone (#1655).
+    assert fake.pulls == [(LARGE_DEFAULT_MODEL_NAME, {})]
+    config = gaia.config.GaiaConfig.load()
+    cmd._record_chat_choice(config)
+    assert config.default_model == LARGE_DEFAULT_MODEL_NAME
+    assert config.last_model == LARGE_DEFAULT_MODEL_NAME
+    # The old weights are the user's to delete.
+    assert fake.deleted == []
+
+
+def test_an_undownloaded_qwen4_never_replaces_the_saved_default(lemonade, home):
+    """A failed pull must leave the PC on the model it can still run."""
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(vram_gb=64, extra=[RETIRED])
+    _saved(home, default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    cmd = InitCommand(profile="gaia", yes=True)
+    cmd._chat_choice = resolve_init_chat_model(
+        fake, reset_corrupt=False, enforce_fit=False
+    )
+    cmd._chat_model_ready = False
+    config = gaia.config.GaiaConfig.load()
+    cmd._record_chat_choice(config)
+    assert config.default_model == RETIRED_LARGE_DEFAULT_MODEL_NAME
+
+
+def test_a_saved_retired_default_stays_where_qwen4_does_not_fit(lemonade, home):
+    """A 32 GB GPU already runs Qwen3.6; moving it would only shrink the model."""
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(
+        vram_gb=32,
+        extra=[RETIRED],
+        downloaded=[RETIRED_LARGE_DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME, EMBEDDER],
+    )
+    _saved(home, default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=True)
+    assert (choice.model_id, choice.user_set, choice.replaces) == (
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        True,
+        None,
+    )
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    assert LARGE_DEFAULT_MODEL_NAME not in _pulled(fake)
+    config = gaia.config.GaiaConfig.load()
+    cmd._record_chat_choice(config)
+    assert config.default_model == RETIRED_LARGE_DEFAULT_MODEL_NAME
+
+
+def test_qwen36_picked_again_after_the_move_stays_the_default(lemonade, home):
+    """The move happens once: with Qwen4 already downloaded, a saved Qwen3.6 is
+    the user's own choice of the option they kept."""
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(
+        vram_gb=64,
+        extra=[RETIRED],
+        downloaded=[
+            RETIRED_LARGE_DEFAULT_MODEL_NAME,
+            LARGE_DEFAULT_MODEL_NAME,
+            DEFAULT_MODEL_NAME,
+            EMBEDDER,
+        ],
+    )
+    _saved(home, default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=True)
+    assert (choice.model_id, choice.user_set, choice.replaces) == (
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        True,
+        None,
+    )
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    config = gaia.config.GaiaConfig.load()
+    cmd._record_chat_choice(config)
+    assert config.default_model == RETIRED_LARGE_DEFAULT_MODEL_NAME
+
+
+def test_a_user_prefixed_retired_default_moves_too(lemonade, home):
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(vram_gb=64, extra=[RETIRED])
+    _saved(home, default_model="user." + RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=False)
+    assert choice.model_id == LARGE_DEFAULT_MODEL_NAME and not choice.user_set
+
+
+@pytest.mark.parametrize(
+    "saved", [DEFAULT_MODEL_NAME, SMALL_DEFAULT_MODEL_NAME, "Qwen3.6-35B-A3B-MTP-GGUF"]
+)
+def test_any_other_saved_model_is_never_moved(lemonade, home, saved):
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    fake = lemonade(vram_gb=64, extra=[RETIRED, (saved, 23.3, [], "llamacpp")])
+    _saved(home, default_model=saved)
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=False)
+    assert (choice.model_id, choice.user_set) == (saved, True)
+
+
+def test_last_model_alone_is_the_users_pick_and_stays(lemonade, home):
+    """Only a saved default reads as the hardware's; a chat pick is the user's."""
+    fake = lemonade(
+        vram_gb=64,
+        extra=[RETIRED],
+        downloaded=[RETIRED_LARGE_DEFAULT_MODEL_NAME, EMBEDDER],
+    )
+    _saved(home, last_model=RETIRED_LARGE_DEFAULT_MODEL_NAME, last_provider="local")
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    assert LARGE_DEFAULT_MODEL_NAME not in _pulled(fake)
+    config = gaia.config.GaiaConfig.load()
+    cmd._record_chat_choice(config)
+    assert config.last_model == RETIRED_LARGE_DEFAULT_MODEL_NAME
+
+
+def test_the_setup_plan_offers_the_move_as_the_hardwares_pick(lemonade, home):
+    lemonade(
+        vram_gb=64,
+        extra=[RETIRED],
+        downloaded=[RETIRED_LARGE_DEFAULT_MODEL_NAME, EMBEDDER],
+    )
+    _saved(home, default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    plan = sp.build_plan(skip_chat_model=False)
+    assert plan["chat_model"]["id"] == LARGE_DEFAULT_MODEL_NAME
+    assert plan["chat_model"]["user_set"] is False
