@@ -81,9 +81,25 @@ def _run(
     return proc.stdout.rstrip()
 
 
+def _read_git_argv(git: str, *args: str) -> List[str]:
+    """Git read argv with repo hooks and fsmonitor disabled for unasked calls."""
+    return [
+        git,
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        f"core.hooksPath={os.devnull}",
+        *args,
+    ]
+
+
 def _toplevel(folder: str) -> Optional[str]:
     try:
-        return str(Path(_run([_git_exe(), "rev-parse", "--show-toplevel"], folder)))
+        return str(
+            Path(
+                _run(_read_git_argv(_git_exe(), "rev-parse", "--show-toplevel"), folder)
+            )
+        )
     except GitActionError:
         return None
 
@@ -105,8 +121,8 @@ def _ignored(root: str, rel: List[str]) -> List[str]:
     # check-ignore reads plain names, not pathspecs, and rejects the literal
     # flag. Exit 1 means none of them are ignored.
     out = _run(
-        # check-ignore starts the repo's fsmonitor otherwise; it runs unasked.
-        [_git_exe(), "-c", "core.fsmonitor=false", "check-ignore", "-z", "--stdin"],
+        # check-ignore starts the repo's fsmonitor or hooks otherwise; it runs unasked.
+        _read_git_argv(_git_exe(), "check-ignore", "-z", "--stdin"),
         root,
         stdin=_NUL.join(posix) + _NUL,
         ok_codes=(0, 1),
@@ -176,15 +192,22 @@ def _repo_state(root: str) -> Dict[str, Any]:
     git = _git_exe()
     # Names the branch before its first commit too; "HEAD" means detached.
     branch = (
-        _run([git, "symbolic-ref", "--short", "-q", "HEAD"], root, ok_codes=(0, 1))
+        _run(
+            _read_git_argv(git, "symbolic-ref", "--short", "-q", "HEAD"),
+            root,
+            ok_codes=(0, 1),
+        )
         or "HEAD"
     )
-    remotes = _run([git, "remote"], root).split()
+    remotes = _run(_read_git_argv(git, "remote"), root).split()
     default = None
     if "origin" in remotes:
         try:
             ref = _run(
-                [git, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], root
+                _read_git_argv(
+                    git, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"
+                ),
+                root,
             )
             default = ref.split("/", 1)[1] if "/" in ref else ref
         except GitActionError:
@@ -230,17 +253,21 @@ def describe(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
         ignored = _ignored(root, rel)
         files = [f for f, r in zip(files, rel) if r not in ignored]
         rel = [r for r in rel if r not in ignored]
-        status_unchecked = None if _git_repo_config_is_plain(root) else STATUS_UNCHECKED
+        status_unchecked = (
+            None
+            if _git_repo_config_is_plain(root, check_hooks=False)
+            else STATUS_UNCHECKED
+        )
         dirty = (
             _run(
-                [
+                _read_git_argv(
                     _git_exe(),
                     "status",
                     "--porcelain",
                     "--untracked-files=all",
                     "--",
                     *rel,
-                ],
+                ),
                 root,
             )
             if rel and status_unchecked is None
