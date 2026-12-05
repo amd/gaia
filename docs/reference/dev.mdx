@@ -152,6 +152,14 @@ cannot do it. On a local machine and in CI it exits immediately without output â
 it is gated on `CLAUDE_CODE_REMOTE` and `CI`.
 </Note>
 
+<Note>
+It also denies a short list of actions to Claude Code in this repo: `git reset --hard` and
+`git clean -fdx`, which throw away uncommitted work, and reads of credential files
+(`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gh`, `~/.git-credentials`,
+`~/.docker/config.json`, `~/.kube`, `~/.npmrc`, `~/.pypirc` and GAIA's own connector vault).
+Your own `~/.claude/settings.json` can add to the list but cannot remove from it.
+</Note>
+
 
 GAIA ships a `.claude/settings.json` that declares two recommended Claude Code plugins from the official Anthropic marketplace:
 
