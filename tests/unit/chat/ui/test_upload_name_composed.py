@@ -5,9 +5,8 @@ matches the one the model writes."""
 
 import unicodedata
 
-from fastapi.testclient import TestClient
-
 import pytest
+from fastapi.testclient import TestClient
 
 pytest.importorskip("pypdf", reason="needs the [rag] extra")
 
