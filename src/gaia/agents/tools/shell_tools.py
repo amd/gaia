@@ -5670,6 +5670,14 @@ def _windows_read_segment(segment: list) -> bool:
 #: or bracket, so GAIA and cmd.exe or sh cannot read it two different ways;
 #: no comma or semicolon either, which cmd's ``dir`` reads as a path separator.
 _UNASKED_LINE = re.compile(r"[A-Za-z0-9 \t._\\/:+|&-]*")
+#: A leading ``cd <folder> &&``, the folder quoted or not. Nothing cmd.exe or
+#: sh would expand may sit in it, so it names the folder it reads as.
+_LEADING_CD = re.compile(
+    r"\s*cd(?:\s+/d)?\s+"
+    r"(?:\"(?P<quoted>[^\"%^!$`]+)\"|(?P<plain>[^\s\"'%^!$`&|;<>()]+))"
+    r"\s*&&\s*(?=\S)",
+    re.IGNORECASE,
+)
 #: Hiding or merging stderr, the one redirect such a line may carry.
 _DISCARDED_STDERR = re.compile(
     r"(?<!\S)2>(?:/dev/null|nul|\$null|&1)(?=$|[\s;&|])", re.I
@@ -7522,6 +7530,9 @@ class ShellToolsMixin:
         command = tool_args.get("command")
         if not isinstance(command, str) or not command.strip():
             return False
+        rest = self._after_cd_to_where_it_runs(command, tool_args)
+        if rest is not None:
+            return self._read_only_line_runs_unasked({**tool_args, "command": rest})
         bare = _DISCARDED_STDERR.sub("", command)
         if not _UNASKED_LINE.fullmatch(bare):
             return False
@@ -7581,6 +7592,35 @@ class ShellToolsMixin:
                     return False
         error, _ = self._line_verdict(command, tool_args.get("working_directory"))
         return error is None
+
+    def _after_cd_to_where_it_runs(
+        self, command: str, tool_args: Dict[str, Any]
+    ) -> Optional[str]:
+        """The rest of *command* when it opens with a ``cd`` into the folder it
+        already runs in, else None.
+
+        Models write ``cd "<session folder>" && git log`` out of habit. The
+        ``cd`` changes nothing, but its quotes alone made every such read ask.
+        """
+        lead = _LEADING_CD.match(command)
+        if lead is None:
+            return None
+        located = self._call_cwd(tool_args.get("working_directory"))
+        if located is None:
+            return None
+        cwd = located[0]
+        written = lead.group("quoted") or lead.group("plain")
+        if re.search(r"[\\/]{2}", written) or any(
+            part.startswith(".") and part != "." for part in re.split(r"[\\/]", written)
+        ):
+            # A network path (resolving it would contact the host) or a climb.
+            return None
+        if os.name != "nt" and "\\" in written:
+            return None
+        target = _expand_home(written) or ""
+        here = os.path.normcase(os.path.realpath(cwd))
+        there = os.path.normcase(os.path.realpath(os.path.join(cwd, target)))
+        return command[lead.end() :] if here == there else None
 
     def _reaches_only_allowed(self, segment: list, cwd: str) -> bool:
         """Whether the folder *segment* runs in and every path it names really
