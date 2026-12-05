@@ -474,3 +474,45 @@ def test_a_git_planted_in_the_working_folder_is_not_the_one_run(tmp_path, monkey
     monkeypatch.chdir(repo)
     monkeypatch.setenv("PATH", str(repo) + os.pathsep + "." + os.pathsep + "bin")
     assert not st._git_repo_config_is_plain(str(repo))
+
+
+@pytest.mark.parametrize("hook_name", ["post-index-change", "pre-commit"])
+def test_repo_with_active_git_hook_asks(tmp_path, hook_name):
+    repo = _repo(tmp_path, _PLAIN)
+    hooks_dir = repo / ".git" / "hooks"
+    hooks_dir.mkdir(exist_ok=True)
+    (hooks_dir / hook_name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+    assert not st._git_repo_config_is_plain(str(repo))
+    host = _Host(repo, granted={"git"})
+    args = {"command": "git status", "working_directory": str(repo)}
+    assert host.skill_grant_covers_call("run_shell_command", args) is False
+    error, _ = host._line_verdict("git status", str(repo))
+    assert error is not None and error["tier"] == TIER_CONFIRM
+
+
+def test_repo_with_hooks_path_pointing_to_active_hook_asks(tmp_path):
+    repo = _repo(tmp_path, _PLAIN + "\thooksPath = tools/hooks\n")
+    hooks_dir = repo / "tools" / "hooks"
+    hooks_dir.mkdir(parents=True)
+    (hooks_dir / "post-index-change").write_text(
+        "#!/bin/sh\nexit 0\n", encoding="utf-8"
+    )
+
+    assert not st._git_repo_config_is_plain(str(repo))
+    host = _Host(repo, granted={"git"})
+    args = {"command": "git status", "working_directory": str(repo)}
+    assert host.skill_grant_covers_call("run_shell_command", args) is False
+    error, _ = host._line_verdict("git status", str(repo))
+    assert error is not None and error["tier"] == TIER_CONFIRM
+
+
+def test_repo_with_only_sample_hooks_and_docs_stays_plain(tmp_path):
+    repo = _repo(tmp_path, _PLAIN + "\thooksPath = tools/hooks\n")
+    (repo / ".git" / "hooks").mkdir(exist_ok=True)
+    (repo / ".git" / "hooks" / "post-index-change.sample").write_text("#!/bin/sh\n")
+    hooks_dir = repo / "tools" / "hooks"
+    hooks_dir.mkdir(parents=True)
+    (hooks_dir / "README.md").write_text("Put git hooks here.\n", encoding="utf-8")
+
+    assert st._git_repo_config_is_plain(str(repo))

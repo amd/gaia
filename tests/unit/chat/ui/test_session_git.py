@@ -181,7 +181,7 @@ def test_confirmed_pr_pushes_without_force_then_opens_it(
         joined = " ".join(argv)
         if joined.endswith("symbolic-ref --short -q HEAD"):
             return "feature"
-        if argv[1:] == ["remote"]:
+        if argv[-1] == "remote":
             return "origin"
         if "refs/remotes/origin/HEAD" in joined:
             return "origin/main"
@@ -268,7 +268,7 @@ def test_pr_never_runs_a_gh_planted_in_the_start_folder(
         joined = " ".join(argv)
         if joined.endswith("symbolic-ref --short -q HEAD"):
             return "feature"
-        if argv[1:] == ["remote"]:
+        if argv[-1] == "remote":
             return "origin"
         return ""
 
@@ -673,3 +673,42 @@ def test_an_unchecked_repo_still_commits_when_the_user_confirms(
     )
     assert resp.status_code == 200, resp.text
     assert sorted(resp.json()["files"]) == ["app.py", "util.py"]
+
+
+@pytest.mark.parametrize("use_custom_hooks_path", [False, True])
+def test_a_repo_with_hook_is_skipped_and_never_runs_hook_on_describe(
+    client, session_id, repo, chat_edit, tmp_path, use_custom_hooks_path
+):
+    marker = tmp_path / "hook-ran"
+    if use_custom_hooks_path:
+        hooks_dir = repo / "tools" / "hooks"
+        hooks_dir.mkdir(parents=True)
+        _git(repo, "config", "core.hooksPath", "tools/hooks")
+    else:
+        hooks_dir = repo / ".git" / "hooks"
+        hooks_dir.mkdir(exist_ok=True)
+    hook = hooks_dir / "post-index-change"
+    hook.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\n", encoding="utf-8")
+    hook.chmod(0o755)
+
+    r = _describe(client, session_id)
+    assert not marker.exists()
+    assert r["status_unchecked"] == session_git.STATUS_UNCHECKED
+    assert r["uncommitted"] == []
+
+
+def test_unasked_git_reads_disable_hooks_path(
+    client, session_id, repo, chat_edit, monkeypatch
+):
+    seen = []
+    real_run = session_git._run
+
+    def spy_run(argv, cwd, stdin=None, ok_codes=(0,), literal=True):
+        seen.append(list(argv))
+        return real_run(argv, cwd, stdin=stdin, ok_codes=ok_codes, literal=literal)
+
+    monkeypatch.setattr(session_git, "_run", spy_run)
+    _describe(client, session_id)
+    assert seen, "expected unasked git read calls during describe()"
+    for argv in seen:
+        assert "core.hooksPath=" + os.devnull in argv
