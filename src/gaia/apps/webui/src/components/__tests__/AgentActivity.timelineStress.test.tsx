@@ -71,6 +71,7 @@ describe('streamed text cannot inject markup', () => {
         for (const btn of screen.getAllByRole('button')) fireEvent.click(btn);
         // The thought folds into the call it led to, and opens with that call.
         for (const btn of screen.getAllByRole('button', { name: /reading file/i })) fireEvent.click(btn);
+        for (const btn of screen.getAllByRole('button', { name: /thought/i })) fireEvent.click(btn);
         expect(container.textContent).toContain('<script>');
         expect(container.querySelector('img, script, iframe')).toBeNull();
     });

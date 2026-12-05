@@ -418,6 +418,9 @@ describe('reasoning', () => {
         expect(container.querySelectorAll('.flow-tool')).toHaveLength(2);
 
         fireEvent.click(screen.getByRole('button', { name: /Reading file: a\.txt/ }));
+        // The reasoning waits behind its own toggle, so the step leads with what ran.
+        expect(container.querySelector('.flow-thought-hacker')).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: /Thought/ }));
         expect(container.querySelector('.flow-tool-thought')).toHaveTextContent('Consult the rules');
     });
 

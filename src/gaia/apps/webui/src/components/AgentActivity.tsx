@@ -1337,6 +1337,7 @@ function stepInput(step: ActivityRow): string | undefined {
 function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: ActivityRow; thoughtMs?: number; failed: boolean; reason: string; autoNote?: ActivityRow }) {
     const t = useT();
     const [details, setDetails] = useState(false);
+    const [thoughtOpen, setThoughtOpen] = useState(false);
     const input = stepInput(step);
     const output = step.commandOutput;
     return (
@@ -1350,8 +1351,12 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
             )}
             {step.thought?.detail && (
                 <div className="flow-tool-thought">
-                    <span className="flow-io-label">{thoughtLabel(false, thoughtMs, t)}</span>
-                    <div className="flow-thought-hacker">{step.thought.detail.trim()}</div>
+                    {/* The reasoning stays shut until asked for, so the step leads with what ran. */}
+                    <button type="button" className="flow-details-toggle" aria-expanded={thoughtOpen} onClick={() => setThoughtOpen((o) => !o)}>
+                        {thoughtLabel(false, thoughtMs, t)}
+                        <ChevronRight size={11} className={`flow-tool-chevron ${thoughtOpen ? 'expanded' : ''}`} />
+                    </button>
+                    {thoughtOpen && <div className="flow-thought-hacker">{step.thought.detail.trim()}</div>}
                 </div>
             )}
             {/* Why it failed, in plain words, before the raw output. */}
