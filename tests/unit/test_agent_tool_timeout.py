@@ -168,7 +168,7 @@ class TestPerToolOverride:
     def test_long_running_tools_opt_out_of_global_cap(self):
         """Heavy index/summarize tools keep generous timeouts, not the 180s cap.
 
-        These write to shared FAISS/DB state and can legitimately run minutes;
+        These write to shared vector-index/DB state and can legitimately run minutes;
         the default cap would abandon a valid operation mid-write.
         """
         from gaia.agents.tools.code_index_tools import CodeIndexToolsMixin

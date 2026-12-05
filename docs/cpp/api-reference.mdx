@@ -83,8 +83,10 @@ cfg.toolChoice = "auto";  // or "required"
    table in `src/gaia/llm/lemonade_client.py`, decides for every model it lists.
 2. For a model it does not list, the agent reads the server's catalog
    (`GET /models`) and uses native tool calls when the model carries the
-   `tool-calling` label. This covers cloud models served through Lemonade and
-   models added after this build.
+   `tool-calling` label or is served as a cloud model (`recipe: "cloud"` or a
+   `cloud` label). This covers built-in and custom cloud providers served
+   through Lemonade (Fireworks AI, AMD LLM Gateway, Venice, and other
+   OpenAI-compatible APIs) as well as local models added after this build.
 
 A model that is in neither, or a server with no catalog, keeps the prompt-JSON
 path: an unknown id on an arbitrary OpenAI-compatible server says nothing about
@@ -704,6 +706,10 @@ public:
     HttpResponse post(const std::string& path, const std::string& body,
                       const HttpHeaders& headers = {}, int timeoutSec = 0,
                       int connectTimeoutSec = 0);
+    HttpResponse postWithLimits(const std::string& path, const std::string& body,
+                                const HttpReplyLimits& limits,   // totalTimeoutSec, maxBytes
+                                const HttpHeaders& headers = {}, int timeoutSec = 0,
+                                int connectTimeoutSec = 0);
     HttpResponse postStreaming(const std::string& path, const std::string& body,
                                HttpChunkCallback onChunk,
                                const HttpHeaders& headers = {}, int timeoutSec = 0,
@@ -747,11 +753,23 @@ request is in flight; once it returns true the request is dropped and
 the wait for a first token. `maxResponseBytes` stops a GET at a byte limit and
 returns what arrived.
 
+`timeoutSec` is a read timeout: it restarts with every byte, so it never ends a
+reply from a server that keeps sending. `postWithLimits` does: it throws
+`HttpError` when the reply is still arriving `HttpReplyLimits::totalTimeoutSec`
+after the request started, or is larger than `maxBytes`. The time is checked as
+data arrives and silence is left to the read timeout, so with both set to the
+same value a reply ends within twice that. `LemonadeClient::chatCompletions`
+uses it with its `timeoutSec` and `maxReplyBytes()` (64 MB unless
+`setMaxReplyBytes` changes it). `chatCompletionsStreaming` applies the same size
+limit, and takes its `timeoutSec` as the longest wait for new output: answer or
+reasoning text, a piece of a tool call, or a token count higher than any before it. Keep-alive
+comments, empty events and token counts that repeat or go back don't count, and a stream that keeps producing is never cut off.
+
 ### VectorIndex
 
 Flat (brute-force) vector search over `float32` embeddings, with save/load
 persistence. Exhaustive scan on every query — no approximate index — so it
-returns exactly what the Python SDK's `faiss.IndexFlatL2` / `IndexFlatIP` return,
+returns exactly what the Python SDK's `FlatIndex` (L2 or inner product) returns,
 with no extra dependency to build.
 
 ```cpp
@@ -793,7 +811,7 @@ Scores are the Python convention, higher-is-better, sorted best-first:
 
 | Metric | Score |
 |---|---|
-| `Metric::L2` | `1 / (1 + d²)`, where `d²` is the **squared** Euclidean distance (what FAISS reports) |
+| `Metric::L2` | `1 / (1 + d²)`, where `d²` is the **squared** Euclidean distance (what the Python `FlatIndex` reports) |
 | `Metric::InnerProduct` | the raw dot product — cosine similarity when `normalizeOnAdd` is set |
 
 Ties keep insertion order, so rankings are reproducible across runs and platforms.
@@ -816,7 +834,7 @@ index.save("cache/index.vec");
 
 The `.vec` file is a documented little-endian binary format (magic, version,
 metric, dimension, count, then float32 payload) — see `cpp/include/gaia/vector_index.h`.
-It is **not** interchangeable with Python's `index.faiss`; the two runtimes use
+It is **not** interchangeable with Python's `index.npy`; the two runtimes use
 separate cache directories and share only `metadata.json`.
 
 ---

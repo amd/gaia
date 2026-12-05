@@ -550,6 +550,28 @@ def _is_cloud(agent: Any) -> bool:
 #: Reply room reserved when the answering agent's own setting is not known.
 DEFAULT_REPLY_TOKENS = 8192
 
+#: Window a cloud turn is admitted with when Lemonade's catalogue lists none.
+CLOUD_DEFAULT_CTX = 131_072
+
+#: The largest cloud window history is fitted to: every turn resends its
+#: history, so a larger window would make each message cost more for little gain.
+CLOUD_MAX_CTX = 262_144
+
+
+def cloud_context_window(model: Optional[str]) -> int:
+    """The window a turn on cloud *model* is admitted with.
+
+    The provider's own window from Lemonade's catalogue, up to
+    :data:`CLOUD_MAX_CTX`; :data:`CLOUD_DEFAULT_CTX` when the catalogue lists
+    none (Lemonade leaves ``max_context_window`` out for some provider models).
+    """
+    from gaia.llm.lemonade_client import cloud_model_info
+
+    listed = (cloud_model_info(model) or {}).get("ctx_size")
+    if isinstance(listed, int) and not isinstance(listed, bool) and listed > 0:
+        return min(listed, CLOUD_MAX_CTX)
+    return CLOUD_DEFAULT_CTX
+
 
 def model_context_window(
     model: Optional[str],
@@ -559,15 +581,14 @@ def model_context_window(
     cloud: bool = False,
 ) -> int:
     """The context window, in tokens, a turn on *model* is admitted with."""
-    from gaia.llm.lemonade_client import GPU_CTX_SIZE, resolve_ctx_size
+    from gaia.llm.lemonade_client import resolve_ctx_size
 
     if claude:
         from gaia.llm.providers.claude import CLAUDE_CTX_SIZE
 
         return CLAUDE_CTX_SIZE
     if cloud:
-        # Remote admission policy, not a claim about the provider's context ceiling.
-        return GPU_CTX_SIZE
+        return cloud_context_window(model)
     return resolve_ctx_size(model=model, device=device)
 
 
@@ -606,8 +627,7 @@ def context_window(agent: Any) -> int:
 
 
 def _reply_reserve(agent: Any) -> int:
-    # A cloud model's 64K is an input budget: the reply is written into the
-    # provider's own, far larger window, so it takes nothing from history here.
+    # History takes at most half a cloud window, so the reply needs no reserve here.
     if _is_cloud(agent) and not getattr(agent, "_use_claude", False):
         return 0
     # The cap actually sent per reply, which grows with a large local window.

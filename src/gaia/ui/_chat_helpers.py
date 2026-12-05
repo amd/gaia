@@ -109,7 +109,7 @@ logger = logging.getLogger(__name__)
 def _register_agent_memory_ops(agent) -> None:
     """Register LLM-powered memory operations from a ChatAgent with the memory router.
 
-    Consolidation and reconciliation require a live LLM + FAISS index, so they
+    Consolidation and reconciliation require a live LLM + vector index, so they
     cannot run from the router's standalone MemoryStore.  This function wires
     the agent's methods into module-level callables that the router can invoke.
 
@@ -2629,8 +2629,14 @@ def relayed_context_reason_code(profile, api_version) -> Optional[str]:
 
 
 def forget_relayed_context(session_id: str) -> None:
+    """Drop everything kept in memory for a chat that was deleted."""
     with _relayed_contexts_lock:
         _relayed_contexts.pop(session_id, None)
+    _history_cuts.pop(session_id, None)
+    _relay_clips.pop(session_id, None)
+    _AUTO_TITLE_FAILURES.pop(session_id, None)
+    _AUTO_TITLE_ATTEMPTS.pop(session_id, None)
+    _AUTO_TITLE_SETTLED.discard(session_id)
 
 
 def relayed_context(session_id: str) -> Optional[dict]:
@@ -3219,6 +3225,27 @@ def relay_one_prompt(
     return content
 
 
+def _relayed_vision_reader(
+    proxy, agent_type: str, model_id: str | None
+) -> tuple[str | None, str | None]:
+    """How gaiacpp reads pictures this turn: ``(model, None)``, ``(None, why)``
+    when nothing can, or ``(None, None)`` to leave it as launched.
+
+    gaiacpp has no model rules of its own, so the reader is picked here by the
+    Python agent's rule (:func:`vision_reader`). Nothing is sent to the Python
+    agent, which picks its own, or to a gaiacpp too old to take it.
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.lemonade_client import LemonadeClient, vision_reader
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None, None
+    if proxy.capabilities().get("vision_model") is not True:
+        return None, None
+    model, why = vision_reader(model_id, LemonadeClient(verbose=False))
+    return model, _agent_ui_wording(why) if why else None
+
+
 def _dispatch_sidecar_query(
     sse_handler,
     request: ChatRequest,
@@ -3563,6 +3590,24 @@ def _dispatch_sidecar_query(
             )
             return
 
+    try:
+        vision_model, vision_unavailable = _relayed_vision_reader(
+            proxy, agent_type, model_id
+        )
+    except (SidecarError, requests.exceptions.RequestException) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Couldn't ask the {profile.display_name} agent which model "
+                    f"reads pictures, so this turn was stopped: {exc}. Send the "
+                    "message again; if it keeps failing, restart the agent from "
+                    "its card."
+                ),
+            }
+        )
+        return
+
     run_id = str(uuid.uuid4())
     inbox = None
     if (
@@ -3634,6 +3679,8 @@ def _dispatch_sidecar_query(
                 "agent_ui" if surface_supported(profile, handle.api_version) else None
             ),
             reasoning=reasoning_supported(profile, handle.api_version),
+            vision_model=vision_model,
+            vision_unavailable=vision_unavailable,
             max_steps=max_steps,
             turns=relayed_turns,
             on_followup_taken=inbox.mark_taken if inbox is not None else None,

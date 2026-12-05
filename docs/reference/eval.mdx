@@ -1009,7 +1009,7 @@ Indexing throughput bounds every suite. That is why the suites are sized by repo
 ### Incremental re-index and robustness
 
 - **Incremental:** the suite replays real commits, re-indexing after each, then compares the result with a fresh index of the last commit. "Correct" means no stale or missing chunks and every vector within cosine 0.999 of the fresh one.
-- **Damaged cache:** each scenario damages a copy of a real index, then searches and re-indexes. The cases are a truncated, empty, garbage or missing `index.faiss`; a truncated, empty or missing `metadata.json`; a dropped chunk; an old schema; another embedding model; leftover temp files; and a crash between the two renames of a save. A scenario fails when the index answers with no error but returns no results or wrong ones. "Recovers" says whether re-indexing alone fixed it.
+- **Damaged cache:** each scenario damages a copy of a real index, then searches and re-indexes. The cases are a truncated, empty, garbage or missing `index.npy` (still named `faiss-*` in the report, to match the baseline); a truncated, empty or missing `metadata.json`; a dropped chunk; an old schema; another embedding model; leftover temp files; and a crash between the two renames of a save. A scenario fails when the index answers with no error but returns no results or wrong ones. "Recovers" says whether re-indexing alone fixed it.
 - **Hostile trees:** binary files with code extensions, a NUL past the 8 KB binary sniff, an oversized file, Latin-1 text, links out of the repository, a directory loop and a dangling link. A hazard the machine cannot build (file symlinks need Developer Mode on Windows) is reported `not-run`, never passed.
 
 ### The gate

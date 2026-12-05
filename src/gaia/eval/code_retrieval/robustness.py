@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from gaia.code_index.sdk import INDEX_FILE
 from gaia.eval.code_retrieval.common import (
     cache_path,
     make_sdk,
@@ -95,22 +96,24 @@ def _edit_meta(edit: Callable[[Dict[str, Any]], None]) -> Callable[[Path], None]
 
 
 def _leftover_temps(cache: Path) -> None:
-    (cache / "index.tmp.faiss").write_bytes(b"\x00" * 64)
+    (cache / "index.tmp.npy").write_bytes(b"\x00" * 64)
     (cache / "metadata.tmp.json").write_text('{"version": ', encoding="utf-8")
 
 
+# The "faiss-*" names predate index.npy; they stay because the gate matches
+# scenarios to the committed baseline by name.
 DAMAGE: Tuple[Damage, ...] = (
     Damage(
-        "faiss-truncated", "index.faiss cut to half its size", _truncate("index.faiss")
+        "faiss-truncated", f"{INDEX_FILE} cut to half its size", _truncate(INDEX_FILE)
     ),
-    Damage("faiss-empty", "index.faiss is zero bytes", _empty("index.faiss")),
+    Damage("faiss-empty", f"{INDEX_FILE} is zero bytes", _empty(INDEX_FILE)),
     Damage(
         "faiss-garbage",
-        "index.faiss overwritten with random bytes",
-        _garbage("index.faiss"),
+        f"{INDEX_FILE} overwritten with random bytes",
+        _garbage(INDEX_FILE),
     ),
     Damage(
-        "faiss-missing", "index.faiss deleted, metadata kept", _missing("index.faiss")
+        "faiss-missing", f"{INDEX_FILE} deleted, metadata kept", _missing(INDEX_FILE)
     ),
     Damage(
         "metadata-truncated",
@@ -184,7 +187,7 @@ def _interrupted_save(repo: Path, base: Path) -> Dict[str, Any]:
 
     A copy of the tree is indexed, one function is edited (the chunk count
     stays the same), and the tree is re-indexed; then the metadata.json from
-    before the edit is put back next to the new index.faiss.
+    before the edit is put back next to the new index.npy.
     """
     tree, root = base / "interrupted-tree", base / "interrupted-save"
     shutil.copytree(repo, tree)
@@ -216,7 +219,7 @@ def _interrupted_save(repo: Path, base: Path) -> Dict[str, Any]:
     }
     return {
         "name": "interrupted-save",
-        "damage": "index.faiss from a newer save next to the older metadata.json",
+        "damage": f"{INDEX_FILE} from a newer save next to the older metadata.json",
         **phases,
         **_verdict(phases),
     }

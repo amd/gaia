@@ -73,7 +73,7 @@ std::string cloudProviderOf(const std::string& modelId);
 
 /// Point `cfg` at `modelId` the way this transport runs it: cloud models call
 /// tools natively, and the answer streams only when tool calls are native.
-void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode);
+void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud = false);
 
 /// The working directory in UTF-8, the spelling editIsInside() reads.
 std::string workingFolderUtf8();

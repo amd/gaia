@@ -2801,6 +2801,10 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"provider":"openai"})", 400},
         {R"({"query":"hi","run_id":"r1","context":[],"allowed_paths":["relative/folder"]})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"memory":"sometimes"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"vision_model":""})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"vision_model":7})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"vision_unavailable":""})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"vision_model":"m","vision_unavailable":"none"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"session_id":"bad id!"})", 400},
     };
     for (const auto& [body, want] : queries) {
@@ -2858,7 +2862,71 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["apiVersion"], "2.27") << path;
         ASSERT_TRUE(v.contains("capabilities")) << path << " " << r->body;
         EXPECT_EQ(v["capabilities"]["one_shot_fields"].get<std::vector<std::string>>(), want) << path;
+        EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;
     }
+}
+
+TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChatModel) {
+    // A cloud chat model that can't take images: the Agent UI names the model that reads them.
+    const fs::path pic = work_ / "pic.png";
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", pic);
+    const json args = {{"path", pic.string()}, {"question", "What word is it?"}};
+    const json scope = {{"session_id", "chat-vision"}, {"allowed_paths", json::array({work_.string()})}};
+    mock().pushResponse(toolReply("analyze_image", args));
+    mock().pushResponse(reply("APPLE, on red."));
+    mock().pushResponse(answerReply("It says APPLE."));
+    mock().pushResponse(toolReply("analyze_image", args));
+    mock().pushResponse(reply("APPLE, on red."));
+    mock().pushResponse(answerReply("Still APPLE."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    json first = scope;
+    first["model"] = "cloud-chat-model";
+    first["vision_model"] = "local-reader";
+    {
+        Turn t(port_, queryBody("run-vision-1", "What does the picture say?", first));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    json second = scope;
+    second["model"] = "cloud-chat-model";
+    {
+        Turn t(port_, queryBody("run-vision-2", "And now?", second));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 6u);
+    EXPECT_EQ(sent[0]["model"], "cloud-chat-model");
+    EXPECT_EQ(sent[1]["model"], "local-reader") << "the picture is read by the model the user chose for images";
+    EXPECT_EQ(sent[4]["model"], "cloud-chat-model") << "a turn that names none reads with the chat's own model";
+}
+
+TEST_F(GaiacppSidecar, WithNoModelToReadImagesThePictureGoesNowhereAndTheUserIsToldWhy) {
+    const fs::path pic = work_ / "pic.png";
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", pic);
+    const std::string why =
+        "GAIA can't read this image yet: it reads images with Gemma-4-E4B-it-GGUF, which isn't downloaded. "
+        "Download it under Settings > Agent & model > Manage downloads and disk space, then ask again.";
+    mock().pushResponse(toolReply("analyze_image", {{"path", pic.string()}, {"question", "What is it?"}}));
+    mock().pushResponse(answerReply("I can't read it: the image model isn't downloaded."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    json body = {{"session_id", "chat-no-reader"},
+                 {"allowed_paths", json::array({work_.string()})},
+                 {"model", "cloud-chat-model"},
+                 {"vision_unavailable", why}};
+    Turn t(port_, queryBody("run-no-reader", "What does the picture show?", body));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u) << "no request carried the picture";
+    for (const auto& req : sent) EXPECT_EQ(req["model"], "cloud-chat-model");
+    const std::string said = sent[1]["messages"].back()["content"].dump();  // the tool's result
+    EXPECT_NE(said.find("isn't downloaded"), std::string::npos) << said;
+    EXPECT_NE(said.find("Manage downloads"), std::string::npos) << said;
+    EXPECT_NE(said.find("Tell the user this"), std::string::npos) << said;
 }
 
 TEST_F(GaiacppSidecar, OneShotFieldsBesideASessionOrOfTheWrongTypeAre422) {

@@ -604,10 +604,14 @@ std::string cloudProviderOf(const std::string& modelId) {
     return provider == "fireworks" || provider == "amd" ? provider : "";
 }
 
-void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode) {
+void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud) {
     cfg.modelId = modelId;
     // Cloud models behind Lemonade speak native tool calls.
-    cfg.nativeToolCalls = modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : launchMode;
+    if (modelId.rfind("fireworks.", 0) == 0 || (cloud && launchMode != NativeToolCalls::Never)) {
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+    } else {
+        cfg.nativeToolCalls = launchMode;
+    }
     // A prompt-JSON model streams its tool calls as text, which is not an answer.
     cfg.streaming = cfg.useNativeToolCalls();
 }
@@ -763,6 +767,13 @@ json StdioServer::statusEvent() {
         const bool lemonade = base.size() >= 7 && base.compare(base.size() - 7, 7, "/api/v1") == 0;
         const json health = json::parse(http.get(lemonade ? "/health" : "/models").body, nullptr, false);
         event["lemonade_reachable"] = true;
+        if (provider.empty()) {
+            const std::string resolved = agent_.resolveCloudProvider(cfg);
+            if (!resolved.empty()) {
+                event["model_backend"] = resolved;
+                event["model_remote"] = true;
+            }
+        }
         if (health.is_object() && health.contains("version") && health["version"].is_string()) {
             event["lemonade_version"] = health["version"];
         }
@@ -1062,11 +1073,13 @@ json StdioServer::runModelCommand(const std::string& arg) {
                                (names.empty() ? std::string("(none downloaded)") : names) + "."}};
     }
     AgentConfig cfg = current;
-    applyStdioModel(cfg, target, options_.nativeTools);
+    cfg.modelId = target;
+    const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
+                                                                  : agent_.resolveCloudProvider(cfg);
+    applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
     agent_.setConfig(cfg);
     agent_.rebuildSystemPrompt();
     write(statusEvent());
-    const std::string provider = cloudProviderOf(target);
     return {{"type", "final"},
             {"answer", "Switched to **" + target + "** " +
                            (provider.empty() ? "(runs on this PC)." : "(cloud: chat is sent to " + provider + ").")}};
@@ -1074,7 +1087,9 @@ json StdioServer::runModelCommand(const std::string& arg) {
 
 json StdioServer::warmUp() {
     const AgentConfig cfg = agent_.config();
-    if (!cloudProviderOf(cfg.modelId).empty()) return {{"type", "final"}, {"answer", "warm_up_skipped"}};
+    const std::string provider = !cloudProviderOf(cfg.modelId).empty() ? cloudProviderOf(cfg.modelId)
+                                                                       : agent_.resolveCloudProvider(cfg);
+    if (!provider.empty()) return {{"type", "final"}, {"answer", "warm_up_skipped"}};
     try {
         write({{"type", "status"}, {"message", "Getting " + cfg.modelId + " ready"}});
         agent_.lemonade().ensureModelLoaded();
@@ -1211,7 +1226,15 @@ int StdioServer::run() {
             std::lock_guard<std::mutex> lock(logMutex_);
             log() << "[gaiacpp] full access ENABLED at launch: approval prompts are off" << std::endl;
         }
-        write(statusEvent());
+        const json status = statusEvent();
+        if (status.value("model_remote", false)) {
+            AgentConfig cfg = agent_.config();
+            if (cfg.nativeToolCalls == NativeToolCalls::Auto) {
+                applyStdioModel(cfg, cfg.modelId, options_.nativeTools, /*cloud=*/true);
+                agent_.setConfig(cfg);
+            }
+        }
+        write(status);
         reader_ = std::thread([this] { pumpStdin(); });
         for (;;) {
             Item item;

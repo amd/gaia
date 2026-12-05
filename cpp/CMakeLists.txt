@@ -421,6 +421,8 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
     )
+    # The environment-path helper is shared with gaia_core but stays internal.
+    target_include_directories(gaiacpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
     # and the release checks read it back from `gaiacpp --version`.
     set(GAIACPP_VERSION "${PROJECT_VERSION}" CACHE STRING "Version gaiacpp reports")
@@ -503,6 +505,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_overlay.cpp
         tests/test_learned_skills.cpp
         tests/test_workspace.cpp
+        tests/test_credential_read_guards.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
         tests/test_delegation.cpp
@@ -529,6 +532,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_security.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp
+        tests/test_process_posix.cpp
         tests/test_file_tools.cpp
         tests/test_ignore.cpp
         tests/test_git_tools.cpp
@@ -541,6 +545,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_skill_sets.cpp
         tests/test_database.cpp
         tests/test_api_server.cpp
+        tests/test_web_fetch_limits.cpp
     )
 
     target_link_libraries(tests_mock PRIVATE
@@ -571,7 +576,9 @@ if(GAIA_BUILD_TESTS)
         # real shipped manifest that declares no skills stays empty and falsy.
         GAIA_CPP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     )
-    target_include_directories(tests_mock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_include_directories(tests_mock PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
     # A program that runs until killed, for the automation check runner's deadline.
     add_executable(check_sleeper tests/support/check_sleeper.cpp)

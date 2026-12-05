@@ -164,3 +164,32 @@ def test_model_server_panel_unreachable_hides_the_sign_in_part(signed_in_env, ca
     assert "127.0.0.1:9" in info.error
     assert "pw-example" not in info.error
     assert "pw-example" not in caplog.text
+
+
+def test_audio_service_messages_hide_the_sign_in_part(monkeypatch):
+    from gaia.audio.lemonade_service import LemonadeAudioService
+
+    service = LemonadeAudioService(ADDRESS, "no-such-model", api_key="", timeout=1)
+    unreachable = str(service._unreachable(OSError("refused")))
+    assert "127.0.0.1:13305" in unreachable
+    assert "pw-example" not in unreachable
+
+    monkeypatch.setattr(service, "catalog", lambda: [])
+    with pytest.raises(RuntimeError) as missing:
+        service.ensure_model_pulled("tts")
+    assert "127.0.0.1:13305" in str(missing.value)
+    assert "pw-example" not in str(missing.value)
+
+
+def test_model_switch_unreachable_hides_the_sign_in_part(monkeypatch):
+    from gaia.agents.base import model_switch
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    def refuse(self, **_kwargs):
+        raise LemonadeClientError("refused")
+
+    monkeypatch.setattr(LemonadeClient, "list_models", refuse)
+    with pytest.raises(RuntimeError) as err:
+        model_switch._lemonade_models(ADDRESS)
+    assert "127.0.0.1:13305" in str(err.value)
+    assert "pw-example" not in str(err.value)

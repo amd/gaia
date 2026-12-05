@@ -431,8 +431,8 @@ function appImageCoreDir() {
 
 /**
  * The shipped `gaia` as the app runs it, or null until it can run. An
- * AppImage's files vanish when the app quits, and the daemon outlives the app,
- * so an AppImage runs a copy under ~/.gaia once ensureBundledCore has made it.
+ * AppImage's files vanish when the app quits, and the daemon outlives the app
+ * for a while (and for good while a scheduled job needs it), so an AppImage runs a copy under ~/.gaia once ensureBundledCore has made it.
  */
 function bundledGaiaBin() {
   const shipped = shippedGaiaBin();
@@ -787,7 +787,7 @@ function removeMovedLaunchers() {
 /**
  * Detect a transient network failure in `uv pip install` output so the
  * install stage can retry instead of failing the whole bootstrap. The
- * install stage downloads transitive deps (numpy, faiss, pypdfium2, …) from
+ * install stage downloads transitive deps (numpy, pypdfium2, …) from
  * PyPI; a single mid-stream hiccup ("stream closed because of a broken pipe")
  * otherwise fails the entire backend install — and, in the release pipeline,
  * the whole AppImage smoke test that gates publishing.
@@ -1497,7 +1497,7 @@ async function installBackend(opts = {}) {
     GAIA_PYTHON_BIN,
   ];
   // Retry the install on transient PyPI/network failures. The transitive
-  // deps (numpy, faiss, pypdfium2, …) are fetched live from PyPI even
+  // deps (numpy, pypdfium2, …) are fetched live from PyPI even
   // when the gaia wheel itself is local, so a single broken-pipe mid-download
   // would otherwise fail the whole bootstrap (and block a release). File-lock
   // failures (Windows os-error-32) get their own single retry after this loop.

@@ -3,12 +3,14 @@
 
 #include <gtest/gtest.h>
 
+#include "support/env.h"
 #include <gaia/memory_store.h>
 #include <gaia/tool_registry.h>
 
 #include <ctime>
 #include <filesystem>
 #include <random>
+#include <stdexcept>
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -204,6 +206,87 @@ fs::path freshDir() {
 }
 
 }  // namespace
+
+TEST(MemoryStoreTest, DefaultPathTrimsWhitespaceAroundGaiaMemoryDb) {
+    testsupport::EnvGuard db("GAIA_MEMORY_DB");
+    const fs::path dir = freshDir();
+    const fs::path file = dir / "memory.db";
+    db.set("  " + file.string() + "  ");
+    EXPECT_EQ(fs::path(MemoryStore::defaultPath()), file);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(MemoryStoreTest, DefaultPathExpandsVariablesInGaiaMemoryDb) {
+    testsupport::EnvGuard db("GAIA_MEMORY_DB");
+    testsupport::EnvGuard root("GAIA_CPP_9763_MEMORY_DB");
+    const fs::path dir = freshDir();
+    const fs::path file = dir / "memory.db";
+    root.set(file.string());
+    db.set("  ${GAIA_CPP_9763_MEMORY_DB}  ");
+    EXPECT_EQ(fs::path(MemoryStore::defaultPath()), file);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(MemoryStoreTest, DefaultPathExpandsTildeInGaiaMemoryDb) {
+    testsupport::EnvGuard db("GAIA_MEMORY_DB");
+    const std::string userHome = testsupport::homeDir();
+    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    db.set("  ~/gaia-9763-memory-db/memory.db  ");
+    EXPECT_EQ(fs::path(MemoryStore::defaultPath()),
+              fs::path(userHome) / "gaia-9763-memory-db" / "memory.db");
+}
+
+TEST(MemoryStoreTest, DefaultPathExpandsVariablesInGaiaHome) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard db("GAIA_MEMORY_DB");
+    testsupport::EnvGuard root("GAIA_CPP_9763_MEMORY_HOME");
+    db.clear();
+    const fs::path dir = freshDir();
+    root.set(dir.string());
+    home.set("  ${GAIA_CPP_9763_MEMORY_HOME}  ");
+    EXPECT_EQ(fs::path(MemoryStore::defaultPath()), dir / "memory.db");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(MemoryStoreTest, DefaultPathExpandsTildeInGaiaHome) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard db("GAIA_MEMORY_DB");
+    db.clear();
+    const std::string userHome = testsupport::homeDir();
+    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    home.set("  ~/gaia-9763-memory-home  ");
+    EXPECT_EQ(fs::path(MemoryStore::defaultPath()),
+              fs::path(userHome) / "gaia-9763-memory-home" / "memory.db");
+}
+
+TEST(MemoryStoreTest, DefaultPathRejectsBlankGaiaMemoryDb) {
+    testsupport::EnvGuard db("GAIA_MEMORY_DB");
+    testsupport::EnvGuard home("GAIA_HOME");
+    home.clear();
+    db.set("   ");
+    try {
+        (void)MemoryStore::defaultPath();
+        FAIL() << "a blank GAIA_MEMORY_DB fell back to the real store";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_NE(std::string(e.what()).find("GAIA_MEMORY_DB"), std::string::npos) << e.what();
+    }
+}
+
+TEST(MemoryStoreTest, DefaultPathRejectsBlankGaiaHome) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard db("GAIA_MEMORY_DB");
+    db.clear();
+    home.set("\t \n");
+    try {
+        (void)MemoryStore::defaultPath();
+        FAIL() << "a blank GAIA_HOME fell back to the real store";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_NE(std::string(e.what()).find("GAIA_HOME"), std::string::npos) << e.what();
+    }
+}
 
 // Both agents use one memory: a fact gaiacpp keeps is a row the Python store reads as its own.
 TEST(MemoryStoreTest, AFactIsWrittenAsThePythonStoreWritesOne) {

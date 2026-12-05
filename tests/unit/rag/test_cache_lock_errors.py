@@ -41,7 +41,6 @@ def _tool(name, **kwargs):
 
 @pytest.fixture
 def make_sdk(tmp_path):
-    pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
 
     def make(cache_dir):
         with patch("gaia.rag.sdk.AgentSDK"):
