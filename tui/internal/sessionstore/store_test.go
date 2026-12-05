@@ -304,3 +304,203 @@ func sorted(s []string) string {
 	sort.Strings(c)
 	return strings.Join(c, ",")
 }
+
+func TestParentAndTitleCustomAreRead(t *testing.T) {
+	dir := t.TempDir()
+	writeIndex(t, dir, indexFile{ID: "aaaaaaaa", Status: "done", Turns: 1})
+	writeIndex(t, dir, indexFile{ID: "bbbbbbbb", Status: "done", Turns: 1, Parent: "aaaaaaaa", TitleCustom: true})
+	// An index written before child sessions existed has neither field.
+	old := `{"version":1,"id":"cccccccc","title":"Old","kind":"chat","status":"done","created_at":1,"updated_at":1,"pid":0,"turns":1}`
+	if err := os.WriteFile(filepath.Join(dir, "cccccccc.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]Session{
+		"aaaaaaaa": {},
+		"bbbbbbbb": {Parent: "aaaaaaaa", TitleCustom: true},
+		"cccccccc": {},
+	} {
+		got, err := Get(dir, id, noneHeld)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Parent != want.Parent || got.TitleCustom != want.TitleCustom {
+			t.Errorf("%s: parent %q custom %v, want %q %v", id, got.Parent, got.TitleCustom, want.Parent, want.TitleCustom)
+		}
+	}
+}
+
+// A session with no finished turn has nothing to reopen, unless another
+// session started it: then it stays under its parent in every state.
+func TestAChildWithNoFinishedTurnIsStillListed(t *testing.T) {
+	dir := t.TempDir()
+	writeIndex(t, dir, indexFile{ID: "aaaaaaaa", Status: "done", Turns: 1})
+	writeIndex(t, dir, indexFile{ID: "bbbbbbbb", Status: "running", PID: 5, Parent: "aaaaaaaa"})
+	writeIndex(t, dir, indexFile{ID: "cccccccc", Status: "done", Parent: "aaaaaaaa"})
+	writeIndex(t, dir, indexFile{ID: "dddddddd", Status: "running", PID: 6, Parent: "aaaaaaaa"})
+	writeIndex(t, dir, indexFile{ID: "eeeeeeee", Status: "done"})
+	got, err := List(dir, ListOptions{Held: heldIDs("bbbbbbbb")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "bbbbbbbb,aaaaaaaa,cccccccc,dddddddd"; ids(got.Sessions) != want {
+		t.Fatalf("listed %s, want %s", ids(got.Sessions), want)
+	}
+	for _, s := range got.Sessions {
+		if working := s.ID == "bbbbbbbb"; s.Working() != working {
+			t.Errorf("%s Working() = %v", s.ID, s.Working())
+		}
+	}
+}
+
+func TestTreePutsEachChildUnderItsParentOldestFirst(t *testing.T) {
+	s := func(id, parent string, born time.Duration) Session {
+		return Session{ID: id, Parent: parent, CreatedAt: epoch.Add(born)}
+	}
+	rows := func(rs []Row) string {
+		var out []string
+		for _, r := range rs {
+			out = append(out, fmt.Sprintf("%s:%d", r.ID, r.Depth))
+		}
+		return strings.Join(out, " ")
+	}
+	for _, tc := range []struct {
+		name string
+		in   []Session
+		want string
+	}{
+		{"nothing", nil, ""},
+		{"no children keeps the order", []Session{s("b", "", 0), s("a", "", 0)}, "b:0 a:0"},
+		{
+			"children follow their parent, oldest first, wherever they were listed",
+			[]Session{s("k2", "p", 2), s("x", "", 0), s("k1", "p", 1), s("p", "", 0), s("k3", "p", 3)},
+			"x:0 p:0 k1:1 k2:1 k3:1",
+		},
+		{
+			"siblings created together are ordered by id",
+			[]Session{s("p", "", 0), s("kb", "p", 1), s("ka", "p", 1)},
+			"p:0 ka:1 kb:1",
+		},
+		{
+			"a child whose parent is not listed is top-level, in place",
+			[]Session{s("a", "", 0), s("orphan", "gone", 0), s("b", "", 0)},
+			"a:0 orphan:0 b:0",
+		},
+		{
+			"two parents keep their own children",
+			[]Session{s("p2", "", 0), s("c1", "p1", 1), s("p1", "", 0), s("c2", "p2", 1)},
+			"p2:0 c2:1 p1:0 c1:1",
+		},
+		{"a grandchild nests one deeper", []Session{s("g", "c", 2), s("c", "p", 1), s("p", "", 0)}, "p:0 c:1 g:2"},
+		{"a session naming itself is top-level", []Session{s("a", "a", 0)}, "a:0"},
+		{"sessions naming each other are both kept", []Session{s("a", "b", 0), s("b", "a", 1)}, "a:0 b:1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rows(Tree(tc.in)); got != tc.want {
+				t.Fatalf("tree = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGroupAndPinnedAreRead(t *testing.T) {
+	dir := t.TempDir()
+	writeIndex(t, dir, indexFile{ID: "aaaaaaaa", Status: "done", Turns: 1, Group: "رحلات العائلة", Pinned: true})
+	writeIndex(t, dir, indexFile{ID: "bbbbbbbb", Status: "done", Turns: 1, Group: "Work"})
+	// An index written before groups and pins existed has neither field.
+	old := `{"version":1,"id":"cccccccc","title":"Old","kind":"chat","status":"done","created_at":1,"updated_at":1,"pid":0,"turns":1,"parent":"","title_custom":false}`
+	if err := os.WriteFile(filepath.Join(dir, "cccccccc.json"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]Session{
+		"aaaaaaaa": {Group: "رحلات العائلة", Pinned: true},
+		"bbbbbbbb": {Group: "Work"},
+		"cccccccc": {},
+	} {
+		got, err := Get(dir, id, noneHeld)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Group != want.Group || got.Pinned != want.Pinned {
+			t.Errorf("%s: group %q pinned %v, want %q %v", id, got.Group, got.Pinned, want.Group, want.Pinned)
+		}
+	}
+	listed, err := List(dir, ListOptions{Held: noneHeld})
+	if err != nil || len(listed.Problems) != 0 || len(listed.Sessions) != 3 {
+		t.Fatalf("listed %d sessions, problems %v, err %v", len(listed.Sessions), listed.Problems, err)
+	}
+}
+
+func TestTreeListsPinnedThenGroupsByNameThenTheRest(t *testing.T) {
+	type in struct {
+		id, parent, group string
+		pinned            bool
+	}
+	build := func(rows ...in) []Session {
+		var out []Session
+		for i, r := range rows {
+			out = append(out, Session{
+				ID: r.id, Parent: r.parent, Group: r.group, Pinned: r.pinned,
+				CreatedAt: epoch.Add(time.Duration(i) * time.Second),
+			})
+		}
+		return out
+	}
+	show := func(rs []Row) string {
+		var out []string
+		for _, r := range rs {
+			sec := "-"
+			switch {
+			case r.Section.Pinned:
+				sec = "PIN"
+			case r.Section.Group != "":
+				sec = r.Section.Group
+			}
+			out = append(out, fmt.Sprintf("%s:%d:%s", r.ID, r.Depth, sec))
+		}
+		return strings.Join(out, " ")
+	}
+	for _, tc := range []struct {
+		name string
+		in   []Session
+		want string
+	}{
+		{
+			"pinned, then groups by name, then the rest, each in the order it came",
+			build(in{id: "r1"}, in{id: "w1", group: "Work"}, in{id: "p1", pinned: true}, in{id: "a1", group: "Admin"},
+				in{id: "r2"}, in{id: "w2", group: "Work"}, in{id: "p2", pinned: true}),
+			"p1:0:PIN p2:0:PIN a1:0:Admin w1:0:Work w2:0:Work r1:0:- r2:0:-",
+		},
+		{
+			"a pin wins over a group",
+			build(in{id: "w1", group: "Work"}, in{id: "pw", group: "Work", pinned: true}),
+			"pw:0:PIN w1:0:Work",
+		},
+		{
+			"group names sort without regard to case, and differently cased names stay apart",
+			build(in{id: "z", group: "zeta"}, in{id: "b", group: "Beta"}, in{id: "a", group: "alpha"}, in{id: "b2", group: "beta"}),
+			"a:0:alpha b:0:Beta b2:0:beta z:0:zeta",
+		},
+		{
+			"children follow their parent into its section; their own group and pin are ignored",
+			build(in{id: "r"}, in{id: "k2", parent: "p", group: "Else"}, in{id: "p", pinned: true},
+				in{id: "k1", parent: "g", pinned: true}, in{id: "g", group: "Work"}, in{id: "gk", parent: "k1"}),
+			"p:0:PIN k2:1:PIN g:0:Work k1:1:Work gk:2:Work r:0:-",
+		},
+		{
+			"a started session whose parent is not listed is in the rest",
+			build(in{id: "orphan", parent: "gone", group: "Work", pinned: true}, in{id: "w", group: "Work"}),
+			"w:0:Work orphan:0:-",
+		},
+		{
+			"sessions naming each other are kept, unfiled",
+			build(in{id: "a", parent: "b", pinned: true}, in{id: "b", parent: "a", group: "Work"}, in{id: "w", group: "Work"}),
+			"w:0:Work a:0:- b:1:-",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := show(Tree(tc.in)); got != tc.want {
+				t.Fatalf("tree = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

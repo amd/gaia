@@ -134,6 +134,14 @@ func TestEveryControlLineTheClientWritesMatchesTheSharedFixture(t *testing.T) {
 		"full_access":  func(c *SubprocessClient) error { return c.SetFullAccess(true) },
 		"accept_edits": func(c *SubprocessClient) error { return c.SetAcceptEdits(true) },
 		"cancel":       func(c *SubprocessClient) error { return c.Cancel(context.Background()) },
+		"rename_session": func(c *SubprocessClient) error {
+			return c.RenameSession("abcdef01", "Compare CSV parsers")
+		},
+		"stop_session": func(c *SubprocessClient) error { return c.StopSession("abcdef01") },
+		"group_session": func(c *SubprocessClient) error {
+			return c.GroupSession("abcdef01", "Q3 planning")
+		},
+		"pin_session": func(c *SubprocessClient) error { return c.PinSession("abcdef01", true) },
 	}
 
 	for verb, spec := range f.Stdin.ControlVerbs {
@@ -165,5 +173,73 @@ func TestEveryControlLineTheClientWritesMatchesTheSharedFixture(t *testing.T) {
 				t.Errorf("%q carries fields %v, fixture says %v", verb, got, want)
 			}
 		})
+	}
+}
+
+// gaiacpp reads neither verb, so nothing is written to it and the caller is told.
+func TestTheNativeAgentIsNeverSentSessionControl(t *testing.T) {
+	c, stdin := startedWithRecorder()
+	c.native = true
+	if supported, known := c.Supports(CapabilitySessionControl); supported || !known {
+		t.Fatalf("native Supports = %t, %t; want a known no", supported, known)
+	}
+	for name, err := range map[string]error{
+		"rename": c.RenameSession("abcdef01", "New title"),
+		"stop":   c.StopSession("abcdef01"),
+		"group":  c.GroupSession("abcdef01", "Q3 planning"),
+		"pin":    c.PinSession("abcdef01", true),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "gaiacpp") {
+			t.Errorf("%s on the native agent returned %v", name, err)
+		}
+	}
+	if stdin.Len() != 0 {
+		t.Fatalf("wrote %q to an agent that cannot read it", stdin.String())
+	}
+	py, _ := startedWithRecorder()
+	if supported, known := py.Supports(CapabilitySessionControl); !supported || !known {
+		t.Fatalf("flagship Supports = %t, %t; want a known yes", supported, known)
+	}
+}
+
+// The exact lines, value types included: the agent refuses a pinned that is
+// not a JSON boolean, and an empty group is how a session leaves its group.
+func TestGroupAndPinWriteExactlyTheLinesTheAgentReads(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		send func(*SubprocessClient) error
+		want string
+	}{
+		{"group", func(c *SubprocessClient) error { return c.GroupSession("abcdef01", "خطة الربع") },
+			`{"gaia_control":"group_session","group":"خطة الربع","session_id":"abcdef01"}`},
+		{"ungroup", func(c *SubprocessClient) error { return c.GroupSession("abcdef01", "") },
+			`{"gaia_control":"group_session","group":"","session_id":"abcdef01"}`},
+		{"pin", func(c *SubprocessClient) error { return c.PinSession("abcdef01", true) },
+			`{"gaia_control":"pin_session","pinned":true,"session_id":"abcdef01"}`},
+		{"unpin", func(c *SubprocessClient) error { return c.PinSession("abcdef01", false) },
+			`{"gaia_control":"pin_session","pinned":false,"session_id":"abcdef01"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, stdin := startedWithRecorder()
+			if err := tc.send(c); err != nil {
+				t.Fatal(err)
+			}
+			if got := stdin.String(); got != tc.want+"\n" {
+				t.Fatalf("wrote %q, want %q and a newline", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSessionControlWithNoAgentRunningIsAnError(t *testing.T) {
+	c := NewSubprocessClient("agent", nil, false)
+	if err := c.StopSession("abcdef01"); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("stop with no agent returned %v", err)
+	}
+	if err := c.GroupSession("abcdef01", "Work"); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("group with no agent returned %v", err)
+	}
+	if err := c.PinSession("abcdef01", true); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("pin with no agent returned %v", err)
 	}
 }

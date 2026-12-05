@@ -11,12 +11,20 @@ from gaiapy import stdio
 from gaiapy.agent import GaiaAgent, GaiaAgentConfig
 
 from gaia.agents.base import model_switch  # noqa: E402
-from gaia.agents.base.model_features import COMPACT, FULL, TIER_ENV, withheld_tools
+from gaia.agents.base.model_features import (
+    COMPACT,
+    FEATURE_TOOLS,
+    FULL,
+    TIER_ENV,
+    withheld_tools,
+)
 from gaia.agents.base.tools import _TOOL_REGISTRY
+from gaia.agents.tools.session_tools import ORGANIZE_TOOL_NAMES
 from gaia.llm.lemonade_client import (
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
     NPU_DEFAULT_MODEL_NAME,
+    TINY_DEFAULT_MODEL_NAME,
 )
 from gaia.skills.errors import SkillUnavailableError
 
@@ -165,6 +173,7 @@ def test_a_larger_model_switched_to_gemma_loses_the_features(full_tools):
 
 def test_a_failed_switch_keeps_the_old_features(gemma):
     before = set(gemma._tools_registry)
+    features = gemma.model_features
 
     def _boom():
         raise RuntimeError("prompt composition bug")
@@ -172,7 +181,7 @@ def test_a_failed_switch_keeps_the_old_features(gemma):
     gemma.rebuild_system_prompt = _boom
     with pytest.raises(RuntimeError, match="rolled back"):
         _switch(gemma, LARGE_DEFAULT_MODEL_NAME)
-    assert gemma.model_features is COMPACT
+    assert gemma.model_features == features
     assert set(gemma._tools_registry) == before
 
 
@@ -232,3 +241,56 @@ def test_a_session_started_on_claude_keeps_every_feature(monkeypatch, full_tools
         assert agent.model_features is FULL
         assert "create_table" in agent._tools_registry
         assert set(agent._tools_registry) == full_tools
+
+
+def test_session_tools_need_a_host_and_a_model_that_passed_their_eval():
+    """They register only with a session host; Gemma passed their eval, the 2B didn't."""
+
+    class _Host:
+        """Never called: registration only checks that a host is present."""
+
+    class _FilingHost(_Host):
+        def chats(self):
+            return []
+
+    sessions = set(FEATURE_TOOLS["sessions"])
+    with _agent(LARGE_DEFAULT_MODEL_NAME, session_host=_FilingHost()) as large:
+        assert sessions <= set(large._tools_registry)
+    with _agent(LARGE_DEFAULT_MODEL_NAME, session_host=_Host()) as plain:
+        assert sessions - set(plain._tools_registry) == set(ORGANIZE_TOOL_NAMES)
+    with _agent(DEFAULT_MODEL_NAME, session_host=_FilingHost()) as gemma:
+        assert sessions <= set(gemma._tools_registry)
+    with _agent(TINY_DEFAULT_MODEL_NAME, session_host=_FilingHost()) as tiny:
+        assert not sessions & set(tiny._tools_registry)
+    with _agent(LARGE_DEFAULT_MODEL_NAME) as hostless:
+        assert not sessions & set(hostless._tools_registry)
+
+
+@pytest.mark.parametrize("dynamic_tools", [False, True])
+def test_a_model_without_side_chats_reads_the_same_prompt_and_tools_with_a_host(
+    dynamic_tools,
+):
+    """A session host adds nothing for a model that withholds side chats."""
+
+    class _FilingHost:
+        def chats(self):
+            return []
+
+    with _agent(TINY_DEFAULT_MODEL_NAME, dynamic_tools) as without:
+        prompt, tools = without._compose_system_prompt(), set(without._tools_registry)
+    with _agent(
+        TINY_DEFAULT_MODEL_NAME, dynamic_tools, session_host=_FilingHost()
+    ) as with_host:
+        assert with_host._compose_system_prompt() == prompt
+        assert set(with_host._tools_registry) == tools
+        assert "Side sessions" not in prompt
+
+
+def test_gemma_with_a_session_host_is_told_about_side_sessions():
+    class _FilingHost:
+        def chats(self):
+            return []
+
+    with _agent(DEFAULT_MODEL_NAME, session_host=_FilingHost()) as gemma:
+        assert "Side sessions" in gemma._compose_system_prompt()
+        assert {"start_session", "wait_for_sessions"} <= set(gemma._tools_registry)

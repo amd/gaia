@@ -348,6 +348,62 @@
     background: var(--danger);
 }
 
+/* Collapsed, the rail still says how many chats work or wait; it opens the list. */
+.sb-activity {
+    flex-direction: column;
+    gap: 3px;
+    margin-block-start: 6px;
+    padding-block-start: 8px;
+    border-block-start: 1px solid var(--border);
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+.sb-activity-part,
+.sb-activity-line button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+/* Over a list that scrolls: what is working or waiting, each a jump to its first row. */
+.sb-activity-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 4px;
+    padding: 2px 8px 4px;
+    color: var(--text-muted);
+    font-size: 11.5px;
+}
+.sb-activity-line button {
+    padding-block: 2px;
+    padding-inline: 4px;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+}
+.sb-activity-line button:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+/* One width for every state, so titles line up whether the mark is a dot or a glyph. */
+.sb-state {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
+}
+
+/* Finished and not yet read: the mark carries the accent the unread dot had. */
+.sb-row.is-unread .sb-state .state-mark.is-done {
+    color: var(--accent);
+}
+
 @keyframes sb-dot-pulse {
     50% { opacity: 0.35; }
 }
@@ -422,8 +478,159 @@
     color: inherit;
 }
 
+/* A chat another chat started, under its parent. */
+.sb-row.is-child {
+    margin-inline-start: 14px;
+}
+
+.sb-row.is-child .sb-row-main {
+    font-size: 13px;
+}
+
+.sb-row-origin {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    color: var(--text-muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+.sb-row-origin > span {
+    flex: none;
+}
+
+/* Its own direction, so a Latin title in an Arabic row is cut at its own end. */
+.sb-row-origin > bdi {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+
 .sb-group.is-needs-you .sb-group-label {
     color: var(--accent-yellow);
+}
+
+/* ── The user's groups ── */
+.sb-group-head {
+    position: relative;
+    display: flex;
+    align-items: center;
+    border-radius: var(--radius-md);
+}
+
+.sb-group-head:hover,
+.sb-group-head:focus-within {
+    background: var(--bg-hover);
+}
+
+.sb-group-head:hover .sb-row-actions,
+.sb-group-head:focus-within .sb-row-actions {
+    position: static;
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.sb-group-head:hover .sb-row-rename,
+.sb-group-head:focus-within .sb-row-rename {
+    opacity: 1;
+}
+
+.sb-group-title {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+}
+
+.sb-group-toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    min-height: 28px;
+    padding: 6px 8px 4px;
+    border-radius: var(--radius-md);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+}
+
+.sb-group-toggle:hover {
+    color: var(--text-primary);
+}
+
+.sb-group-chevron {
+    flex-shrink: 0;
+    transition: transform var(--duration) var(--ease);
+}
+
+.sb-group-toggle[aria-expanded="false"] .sb-group-chevron {
+    transform: rotate(-90deg);
+}
+
+.sb-group-toggle[aria-expanded="false"]:dir(rtl) .sb-group-chevron {
+    transform: rotate(90deg);
+}
+
+/* User text: cut at its own end, whichever script it is in. */
+.sb-group-name {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+
+.sb-group-count {
+    position: relative;
+    flex-shrink: 0;
+    margin-inline-start: 2px;
+    font-weight: 400;
+}
+
+.sb-group-toggle .sb-state {
+    margin-inline-start: 4px;
+}
+
+.sb-group-edit {
+    min-height: 28px;
+    margin-block: 2px;
+    font-size: 12.5px;
+}
+
+.sb-group-menu .sb-group-new {
+    width: calc(100% - 6px);
+    margin-block: 2px;
+}
+
+.sb-group-menu-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.sb-group-menu .popover-item[aria-current="true"] {
+    font-weight: 500;
+}
+
+/* "Show more" under a parent with many started chats. */
+.sb-more-kids {
+    flex-wrap: wrap;
+    color: var(--text-muted);
+    font-size: 12.5px;
+}
+
+.sb-more-kids:hover {
+    color: var(--text-primary);
+}
+
+@media (max-width: 768px) {
+    .sb-group-toggle,
+    .sb-more-kids {
+        min-height: 44px;
+    }
 }
 
 .sb-filter {
@@ -443,6 +650,8 @@
 }
 
 .sb-row-rename,
+.sb-row-move,
+.sb-row-stop,
 .sb-row-pin,
 .sb-row-delete {
     display: inline-flex;
@@ -458,12 +667,18 @@
 }
 
 .sb-row-rename,
+.sb-row-move,
+.sb-row-stop,
 .sb-row-pin {
     margin-inline-end: 0;
 }
 
 .sb-row:hover .sb-row-rename,
+.sb-row:hover .sb-row-move,
 .sb-row:focus-within .sb-row-rename,
+.sb-row:focus-within .sb-row-move,
+.sb-row:hover .sb-row-stop,
+.sb-row:focus-within .sb-row-stop,
 .sb-row:hover .sb-row-pin,
 .sb-row:focus-within .sb-row-pin,
 .sb-row:hover .sb-row-delete,
@@ -473,6 +688,8 @@
 }
 
 .sb-row-rename:hover,
+.sb-row-move:hover,
+.sb-row-stop:hover,
 .sb-row-pin:hover {
     color: var(--text-primary);
 }
@@ -496,6 +713,7 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    -webkit-tap-highlight-color: transparent;
     width: 44px;
     height: 44px;
     border-radius: var(--radius-md);
@@ -637,6 +855,41 @@ html[dir='rtl'] .sb-row-menu-id {
 
 .sb-error {
     color: var(--danger);
+}
+
+/* Stays in view at the foot of a long list while Undo is on offer. */
+.sb-notice {
+    position: sticky;
+    inset-block-end: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-block-start: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    font-size: 12.5px;
+}
+
+.sb-notice > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.sb-notice-undo {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 500;
+}
+
+.sb-notice-undo:hover {
+    background: var(--bg-hover);
 }
 
 .sb-bottom {

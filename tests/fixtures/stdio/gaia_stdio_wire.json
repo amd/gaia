@@ -8,7 +8,11 @@
       "full_access": { "fields": ["enabled"], "sent_by_tui": true },
       "accept_edits": { "fields": ["enabled"], "sent_by_tui": true },
       "cancel": { "fields": [], "sent_by_tui": true },
-      "clear_history": { "fields": [], "sent_by_tui": false }
+      "clear_history": { "fields": [], "sent_by_tui": false },
+      "rename_session": { "fields": ["session_id", "title"], "sent_by_tui": true },
+      "stop_session": { "fields": ["session_id"], "sent_by_tui": true },
+      "group_session": { "fields": ["session_id", "group"], "sent_by_tui": true },
+      "pin_session": { "fields": ["session_id", "pinned"], "sent_by_tui": true }
     },
     "decisions": ["allow", "deny", "always", "timeout"],
     "query_sentinels": {
@@ -84,12 +88,12 @@
     "speed": { "fields": ["tokens", "ms"] }
   },
   "session_index": {
-    "_doc": "Opt-in listing the agent writes beside --history-file (<id>.sqlite3): <id>.json is replaced atomically on every status change, <id>.jsonl gains one line per finished turn, and <id>.lock is held for the life of the process. Read by tui/internal/sessionstore.",
-    "argv": ["--history-file", "--session-kind"],
+    "_doc": "Opt-in listing the agent writes beside --history-file (<id>.sqlite3): <id>.json is replaced atomically on every status change, <id>.jsonl gains one line per finished turn, and <id>.lock is held for the life of the process. parent is the id of the session that started this one (empty for a session the user started) and title_custom marks a title that was given, not taken from the first question. group is the name the session list files it under (empty for none) and pinned keeps it at the top; both are set through group_session and pin_session, never by a turn. folder is the folder a started session works in (empty for the launch folder), so a later message runs it there again. Read by tui/internal/sessionstore.",
+    "argv": ["--history-file", "--session-kind", "--parent-session", "--session-title"],
     "version": 1,
     "default_kind": "chat",
     "statuses": ["running", "waiting", "done", "failed"],
-    "meta_fields": ["version", "id", "title", "kind", "status", "created_at", "updated_at", "pid", "turns"],
+    "meta_fields": ["version", "id", "title", "kind", "status", "created_at", "updated_at", "pid", "turns", "parent", "title_custom", "group", "pinned", "folder"],
     "transcript_fields": ["user", "answer", "error"]
   }
 }

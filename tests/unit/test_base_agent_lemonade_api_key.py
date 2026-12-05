@@ -335,7 +335,9 @@ def test_known_dotted_local_model_starts_before_catalog_classification(monkeypat
     )
     monkeypatch.setattr(
         "gaia.llm.lemonade_client.find_model_requirement",
-        lambda _model: SimpleNamespace(feature_tier="full"),
+        lambda _model: SimpleNamespace(
+            feature_tier="full", withheld_features=frozenset()
+        ),
     )
     record_cloud_models({"data": []})
     try:

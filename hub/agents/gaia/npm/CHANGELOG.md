@@ -174,6 +174,13 @@ GAIA; finished work is no longer reported as untested, unsaved or unsourced; a
 conversation can't read another's documents; and the agent can turn a document
 into audio and drive the GAIA desktop browser pane.
 
+- **Side sessions inside GAIA's apps.** In the Agent UI and the terminal UI, on
+  any model but Qwen3.5 2B and Gemma 4 E2B, the agent
+  gets ten more tools (117 in all): seven to start a side session on a task,
+  message it, wait for its report and stop it, and three to group, pin and
+  rename the user's sessions. They need a session host, so they are never
+  registered over `/query` and this surface still has 107. Those models go
+  without them until they pass the side-session eval.
 - **Developer mode is a saved switch, runs on DeepSeek only, and can start a
   fix.** It is on with `developer_mode: true` in `~/.gaia/config.json` (the
   switch in both apps) as well as `--developer-mode`; `GAIA_DEVELOPER_MODE`

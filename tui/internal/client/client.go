@@ -167,6 +167,22 @@ type AcceptEditsSetter interface {
 	SetAcceptEdits(enabled bool) error
 }
 
+// SessionController is implemented by transports that can ask the chat's agent
+// to rename, group or pin a listed session or stop one it started. No call is
+// acknowledged: the effect shows in the session's index file. Whether the peer
+// handles them is CapabilitySessionControl.
+type SessionController interface {
+	// RenameSession gives session id a new title.
+	RenameSession(id, title string) error
+	// GroupSession files session id under group; an empty group takes it out
+	// of the one it is in.
+	GroupSession(id, group string) error
+	// PinSession keeps session id at the top of the list, or lets it go.
+	PinSession(id string, pinned bool) error
+	// StopSession stops the running turn of a session this agent started.
+	StopSession(id string) error
+}
+
 // Capability names one optional thing a session can do, so the UI can offer
 // or refuse a command without hard-coding transport type switches.
 type Capability string
@@ -174,6 +190,11 @@ type Capability string
 // CapabilityMemory gates the /memory command: whether this session can fetch
 // the agent's stored memory dump.
 const CapabilityMemory Capability = "memory"
+
+// CapabilitySessionControl gates renaming, grouping, pinning and stopping
+// sessions from /sessions: whether the agent reads the rename_session,
+// group_session, pin_session and stop_session control messages.
+const CapabilitySessionControl Capability = "session_control"
 
 // CapabilityReporter is implemented by transports that can answer, WITHOUT
 // blocking or probing, which optional commands this session supports right

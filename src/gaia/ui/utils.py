@@ -195,9 +195,12 @@ def session_to_response(
         # reach the frontend as null so the selector shows no phantom pick.
         mail_provider=session.get("mail_provider"),
         pinned=bool(session.get("pinned", 0)),
+        group=session.get("group_name") or None,
         unread=bool(session.get("unread", 0)),
         last_run_status=session.get("last_run_status"),
         kind=session.get("kind") or "chat",
+        parent_session_id=session.get("parent_session_id"),
+        report_pending=bool(session.get("report_pending", 0)),
     )
 
 

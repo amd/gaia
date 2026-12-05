@@ -1,0 +1,25 @@
+
+  Sessions
+  Your sessions only. Press a to include eval and scheduled runs.
+
+  Pinned
+    ✓ done              Plan the offsite                                                    1d ago
+    ✓ done              Find every contract that renews in November                  Work · 2d ago
+
+  Work
+    ● running           Draft the release notes for v0.25.0                this session · just now
+    ✓ done              └ Compare CSV parsers                                               2m ago
+  › ✓ done              Summarise the Q3 board pack into five bullets                       3h ago
+                        Group: Work
+
+  رحلات العائلة
+    ✓ done              ترتيب رحلة الصيف إلى عمّان                                           5h ago
+
+  Other sessions
+    ✓ done              Clean up ~/Downloads and archive old installers                    12m ago
+    ✗ failed            Triage my inbox                                                     1d ago
+
+  Your groups: Work, رحلات العائلة
+
+  enter save · empty removes it from its group · esc cancel
+

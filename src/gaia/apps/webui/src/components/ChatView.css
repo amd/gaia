@@ -57,6 +57,91 @@
 }
 
 .task-header-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.task-header-left.has-origin,
+.task-header-left:has(> .task-started) { flex-direction: column; align-items: flex-start; gap: 0; }
+.task-origin {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
+    max-width: 100%;
+    min-width: 0;
+    padding-inline: 8px;
+    color: var(--text-muted);
+    font-size: 12px;
+    white-space: nowrap;
+}
+.task-origin > span { flex: none; }
+.task-origin-link {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-secondary);
+    font: inherit;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    text-decoration: underline;
+    text-decoration-color: var(--border);
+    text-underline-offset: 2px;
+}
+.task-origin-link:hover { color: var(--text-primary); text-decoration-color: currentColor; }
+
+/* The chats this one started: one row that wraps, each title cut with the fade. */
+.task-started {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-width: 100%;
+    min-width: 0;
+    padding-inline: 8px;
+    font-size: 12px;
+}
+.task-started-alert {
+    color: var(--accent-yellow);
+    font-weight: 500;
+}
+/* One line at any width: the titles give way, the state marks and "+N more" never do. */
+.task-started-row {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    color: var(--text-muted);
+}
+.task-started-label,
+.task-started-more { flex: none; margin-inline-end: 2px; }
+.task-started-chat { flex: 0 1 auto; }
+/* Asked for all of them: they take as many lines as they need. */
+.task-started-row.is-all { flex-wrap: wrap; }
+.task-started-chat,
+.task-started-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    min-width: 0;
+    padding-block: 2px;
+    padding-inline: 6px;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font: inherit;
+}
+.task-started-chat:hover,
+.task-started-more:hover { background: var(--bg-hover); color: var(--text-primary); }
+.task-started-title {
+    min-width: 0;
+    max-width: 12em;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+.task-started-needs {
+    flex: none;
+    color: var(--accent-yellow);
+    font-weight: 500;
+}
 .task-header-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .task-header-right .task-header-private[data-private="true"] {
     background: var(--accent-fill);
@@ -609,3 +694,9 @@
     font-size: 12px;
     overflow-wrap: anywhere;
 }
+
+.state-mark { flex: none; }
+.state-mark.is-waiting { color: var(--accent-yellow); }
+.state-mark.is-failed { color: var(--danger); }
+.state-mark.is-done,
+.state-mark.is-stopped { color: var(--text-muted); }

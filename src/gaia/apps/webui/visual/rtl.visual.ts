@@ -12,7 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState, withChildSessions, withStartedChats, CHILD_TITLES, withChatGroups, CHAT_GROUPS, withManyChildSessions, MANY_CHILD_TITLES } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
@@ -5129,8 +5129,11 @@ for (const locale of ['en', 'ar']) {
         expect(box.y + box.height).toBeLessThanOrEqual(800);
         const last = menu.locator('button').last();
         await expect(last).toBeInViewport();
-        const row = (await last.boundingBox())!;
-        expect(row.y + row.height).toBeLessThanOrEqual(box.y + box.height + 1);
+        // Measured once the scroll has settled: on a loaded machine it lands a frame late.
+        await expect.poll(async () => {
+            const row = (await last.boundingBox())!;
+            return row.y + row.height - (box.y + box.height);
+        }, 'the last row ends inside the menu').toBeLessThanOrEqual(1);
         // Verified rows to download come before untested ones.
         const tags = await menu.locator('.popover-subheading ~ .popover-row .mc-chip').evaluateAll((chips) => chips.map((c) => c.classList.contains('is-verified')));
         expect(tags[0]).toBe(true);
@@ -9334,6 +9337,335 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+for (const locale of ['ar', 'en']) {
+    test(`chats another chat started sit under it, inset on the reading side (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withChildSessions(p, 'parent'));
+        const rows = page.locator('.sb-list .sb-row');
+        const parent = rows.filter({ hasText: CHILD_TITLES.parent });
+        await expect(parent).toBeVisible();
+        const titles = await rows.locator('.sb-row-title').allTextContents();
+        const at = titles.indexOf(CHILD_TITLES.parent);
+        expect(titles.slice(at, at + 4), 'children follow their parent, oldest first').toEqual([
+            CHILD_TITLES.parent, CHILD_TITLES.running, CHILD_TITLES.long, CHILD_TITLES.arabic,
+        ]);
+        const children = page.locator('.sb-row.is-child');
+        await expect(children).toHaveCount(3);
+        await expect(children.nth(0)).toHaveAttribute('data-status', 'running');
+        await expect(children.nth(1)).toHaveAttribute('data-status', 'done');
+        await expect(children.nth(1)).toHaveClass(/is-unread/);
+        await expect(children.nth(2)).toHaveAttribute('data-status', 'failed');
+
+        const p = (await parent.boundingBox())!;
+        for (const box of await children.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect))) {
+            const startGap = locale === 'ar' ? p.x + p.width - (box.x + box.width) : box.x - p.x;
+            const endGap = locale === 'ar' ? box.x - p.x : p.x + p.width - (box.x + box.width);
+            expect(startGap, 'a child is inset on the inline-start side').toBeGreaterThanOrEqual(10);
+            expect(Math.abs(endGap), 'a child ends where its parent ends').toBeLessThanOrEqual(1);
+        }
+
+        // A Latin title in an Arabic row keeps its start in view and fades at its own end.
+        const long = await children.nth(1).locator('.sb-row-title').evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const range = document.createRange();
+            range.setStart(el.firstChild!, 0);
+            range.setEnd(el.firstChild!, 1);
+            const first = range.getBoundingClientRect();
+            return { direction: getComputedStyle(el).direction, firstShown: first.left >= box.left - 1 && first.right <= box.right + 1 };
+        });
+        expect(long).toEqual({ direction: 'ltr', firstShown: true });
+
+        // Only the working chat's title sweeps. Every title still fades where it is cut.
+        const sweep = (row: typeof parent) => row.locator('.sb-row-title').evaluate((el) => {
+            const style = getComputedStyle(el);
+            return { sweeps: style.animationName.includes('statusShimmer'), fades: /fade-cut-inline|sbTitleFade/.test(style.animationName) };
+        });
+        expect(await sweep(children.nth(0)), 'nothing sweeps with reduced motion').toEqual({ sweeps: false, fades: true });
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        expect(await sweep(children.nth(0))).toEqual({ sweeps: true, fades: true });
+        expect(await children.nth(0).locator('.sb-row-title').evaluate((el) => getComputedStyle(el).maskImage)).toContain('gradient');
+        for (const still of [parent, children.nth(1), children.nth(2)]) expect(await sweep(still)).toEqual({ sweeps: false, fades: true });
+        await shot(page, `child-sessions-sweep-${locale}`);
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+
+        // Stop sits with the row's other actions, and a child has no pin.
+        const running = children.nth(0);
+        await running.hover();
+        const stop = running.locator('.sb-row-stop');
+        await expect(stop).toBeVisible();
+        await expect(running.locator('.sb-row-pin')).toHaveCount(0);
+        await expect(parent.locator('.sb-row-pin')).toHaveCount(1);
+        await expect(children.nth(1).locator('.sb-row-stop')).toHaveCount(0);
+        await shot(page, `child-sessions-sidebar-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-list', '.sb-row-title, bdi')).toEqual([]);
+    });
+
+    test(`a child waiting on the user is listed in Needs you, naming its parent (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withChildSessions(p, 'parent', { waiting: true }));
+        const needsYou = page.locator('.sb-group.is-needs-you');
+        const row = needsYou.locator('.sb-row');
+        await expect(row).toHaveCount(1);
+        await expect(row).not.toHaveClass(/is-child/);
+        await expect(row.locator('.sb-row-origin bdi')).toHaveText(CHILD_TITLES.parent);
+        await expect(page.locator('.sb-row.is-child')).toHaveCount(2);
+        await row.hover();
+        await expect(row.locator('.sb-row-stop')).toBeVisible();
+        await shot(page, `child-session-needs-you-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-group.is-needs-you', '.sb-row-title, bdi')).toEqual([]);
+    });
+
+    test(`a chat another chat started shows its brief as a note and names its parent (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withChildSessions(p, 'child'));
+        const origin = page.locator('.task-origin');
+        await expect(origin).toBeVisible();
+        await expect(origin.locator('.task-origin-link')).toHaveText(CHILD_TITLES.parent);
+        const note = page.locator('.msg-session-note');
+        await expect(note).toHaveCount(1);
+        await expect(note.locator('.msg-session-note-label')).toContainText(locale === 'ar' ? 'من المحادثة التي بدأت هذه المحادثة' : 'From the chat that started this one');
+        await expect(page.locator('.messages-column')).not.toContainText('[session-brief]');
+        await expect(note.locator('.msg-action-btn:has(.lucide-pencil), .msg-action-btn:has(.lucide-refresh-cw)'), 'no Edit or Resend on a note').toHaveCount(0);
+        // A note reads from the inline-start edge, unlike the user's own bubble at the end.
+        const column = (await page.locator('.messages-column').boundingBox())!;
+        const inner = (await note.locator('.msg-inner').boundingBox())!;
+        const startGap = locale === 'ar' ? column.x + column.width - (inner.x + inner.width) : inner.x - column.x;
+        expect(startGap, 'the note sits at the start of the column').toBeLessThanOrEqual(24);
+        await shot(page, `child-session-brief-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') {
+            expect(await untranslated(page, '.task-header-left', '.task-title, bdi')).toEqual([]);
+            expect(await untranslated(page, '.msg-session-note-label')).toEqual([]);
+        }
+        await origin.locator('.task-origin-link').click();
+        await expect(page.locator('.sb-row.is-active')).toContainText(CHILD_TITLES.parent);
+    });
+
+    test(`a parent chat shows a report as a note, not as something the user typed (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withChildSessions(p, 'parent'));
+        const note = page.locator('.msg-session-note');
+        await expect(note).toHaveCount(1);
+        await expect(note.locator('.msg-session-note-label')).toContainText(locale === 'ar' ? 'تقرير من محادثة بدأتها هذه المحادثة' : 'Report from a chat this one started');
+        await expect(page.locator('.messages-column')).not.toContainText('[session-report]');
+        await expect(page.locator('.task-origin')).toHaveCount(0);
+        await shot(page, `parent-session-report-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.msg-session-note-label')).toEqual([]);
+    });
+
+    test(`a parent chat lists the chats it started with their state, and reads their reports as one block each (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withStartedChats);
+        const started = page.locator('.task-started');
+        await expect(started).toBeVisible();
+        const chats = started.locator('.task-started-chat');
+        await expect(chats).toHaveCount(3);
+        await expect(chats.locator('.task-started-title')).toHaveText([CHILD_TITLES.running, CHILD_TITLES.long, CHILD_TITLES.arabic]);
+        await expect(chats.nth(0)).toHaveAttribute('data-status', 'running');
+        await expect(chats.nth(1)).toHaveAttribute('data-status', 'done');
+        await expect(chats.nth(2)).toHaveAttribute('data-status', 'waiting');
+        await expect(chats.nth(0)).toHaveAttribute('aria-label', locale === 'ar' ? /تعمل/ : `${CHILD_TITLES.running}, Working`);
+        await expect(chats.nth(2).locator('.task-started-needs')).toHaveText(locale === 'ar' ? 'بانتظارك' : 'Needs you');
+        await expect(started.locator('.task-started-alert')).toContainText(locale === 'ar' ? 'محادثة بدأتها هذه المحادثة بانتظارك' : 'A chat this one started needs you');
+        await expect(page.locator('.task-origin')).toHaveCount(0);
+
+        // Two reports, one block each, with nothing written for the model left in.
+        const note = page.locator('.msg-session-note');
+        await expect(note).toHaveCount(1);
+        await expect(note.locator('.msg-session-note-label')).toContainText(locale === 'ar' ? 'تقارير من محادثات بدأتها هذه المحادثة' : 'Reports from chats this one started');
+        const reports = note.locator('.msg-session-report');
+        await expect(reports).toHaveCount(2);
+        await expect(reports.nth(0).locator('button.msg-session-report-title')).toHaveText(CHILD_TITLES.long);
+        await expect(reports.nth(0).locator('.msg-session-report-state')).toContainText(locale === 'ar' ? 'اكتملت' : 'Done');
+        await expect(reports.nth(1).locator('button.msg-session-report-title')).toHaveText(CHILD_TITLES.arabic);
+        await expect(reports.nth(1).locator('.msg-session-report-state')).toContainText(locale === 'ar' ? 'بانتظارك' : 'Needs you');
+        await expect(page.locator('.messages-column')).not.toContainText('Report from session');
+        await expect(page.locator('.messages-column')).not.toContainText('These reports were written');
+
+        // At full width and in a narrow window, the row stays one line inside the header: titles give way, marks don't.
+        for (const width of [1280, 900]) {
+            await page.setViewportSize({ width, height: 900 });
+            await nextFrames(page);
+            const layout = await page.locator('.task-header-left').evaluate((left) => {
+                const box = left.getBoundingClientRect();
+                const row = left.querySelector('.task-started-row')!;
+                const items = [...row.querySelectorAll('.task-started-label, .task-started-chat, .task-started-more')];
+                const outside = items.filter((el) => {
+                    const r = el.getBoundingClientRect();
+                    return r.left < box.left - 1 || r.right > box.right + 1 || r.left < 0 || r.right > innerWidth;
+                }).map((el) => el.textContent);
+                const cut = [...left.querySelectorAll('.task-started-needs, .task-started-label, .task-started-alert')]
+                    .filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent);
+                // One line: every item overlaps every other vertically, whatever its own height.
+                const boxes = items.map((el) => el.getBoundingClientRect());
+                const lines = Math.max(...boxes.map((r) => r.top)) < Math.min(...boxes.map((r) => r.bottom)) ? 1 : 2;
+                const squeezed = [...row.querySelectorAll('.task-started-chat')].filter((el) => { const title = el.querySelector('.task-started-title')!; return title.scrollWidth > title.clientWidth + 1 && el.getBoundingClientRect().width < 110; }).map((el) => el.textContent);
+                return { outside, cut, overflows: row.scrollWidth > row.clientWidth + 1, lines, squeezed };
+            });
+            expect(layout, `the started row at ${width}px`).toEqual({ outside: [], cut: [], overflows: false, lines: 1, squeezed: [] });
+            // A narrow header shows fewer chats at a readable width, the rest behind "+N more"; the one that needs you stays.
+            if (width === 900) {
+                await expect(page.locator('.task-started-more')).toBeVisible();
+                await expect(page.locator('.task-started-chat[data-status="waiting"]')).toBeVisible();
+            }
+            const cards = await reports.evaluateAll((els) => els.map((el) => {
+                const r = el.getBoundingClientRect();
+                const column = el.closest('.messages-column')!.getBoundingClientRect();
+                return r.left >= column.left - 1 && r.right <= column.right + 1 && el.scrollWidth <= el.clientWidth + 1;
+            }));
+            expect(cards, `each report fits the column at ${width}px`).toEqual([true, true]);
+            await shot(page, `parent-started-chats-${width}-${locale}`);
+            expect(await audit(page)).toEqual([]);
+        }
+        if (locale === 'ar') {
+            expect(await untranslated(page, '.task-started', 'bdi')).toEqual([]);
+            expect(await untranslated(page, '.msg-session-note', '.msg-session-report-title, bdi, .md-content')).toEqual([]);
+        }
+
+        // A title opens that chat. Back at full width, where all three are listed.
+        await page.setViewportSize({ width: 1400, height: 900 });
+        await expect(chats).toHaveCount(3);
+        await chats.filter({ hasText: CHILD_TITLES.long }).click();
+        await expect(page.locator('.sb-row.is-active')).toContainText(CHILD_TITLES.long);
+    });
+
+    test(`the collapsed sidebar still shows chats working and waiting, and opens the list (${locale})`, async ({ page }) => {
+        await page.addInitScript(() => window.localStorage.setItem('gaia-chat-sidebar-collapsed', 'true'));
+        await open(page, `#${ANSWER_SESSION}`, locale, withStartedChats);
+        const rail = page.locator('.sb.is-collapsed');
+        await expect(rail).toBeVisible();
+        await expect(page.locator('.sb-list')).toHaveCount(0);
+        const activity = rail.locator('.sb-activity');
+        await expect(activity).toBeVisible();
+        await expect(activity.locator('.sb-activity-part')).toHaveText(['1', '1']);
+        await expect(activity.locator('.sb-dot.is-running')).toHaveCount(1);
+        await expect(activity.locator('.state-mark.is-waiting')).toHaveCount(1);
+        await expect(activity).toHaveAttribute('aria-label', locale === 'ar' ? /عرض قائمة المحادثات/ : '1 chat working, 1 needs you. Show the chat list');
+        const r = (await rail.boundingBox())!;
+        const a = (await activity.boundingBox())!;
+        expect(a.x >= r.x - 1 && a.x + a.width <= r.x + r.width + 1, 'the indicator sits inside the rail').toBe(true);
+        expect(a.y + a.height, 'the indicator ends inside the window').toBeLessThanOrEqual(page.viewportSize()!.height);
+        await shot(page, `collapsed-sidebar-activity-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-actions')).toEqual([]);
+        await activity.click();
+        await expect(page.locator('.sb')).not.toHaveClass(/is-collapsed/);
+        await expect(page.locator('.sb-list')).toBeVisible();
+    });
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`the user's groups list under their names, one folded with a chat running inside (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withChatGroups);
+        const named = page.locator('.sb-group.is-named');
+        await expect(named).toHaveCount(2);
+        const latin = named.filter({ has: page.locator('.sb-group-name', { hasText: CHAT_GROUPS.latin }) });
+        const arabic = named.filter({ has: page.locator('.sb-group-name', { hasText: CHAT_GROUPS.arabic }) });
+        await expect(latin.locator('.sb-group-toggle')).toHaveAttribute('aria-expanded', 'true');
+        await expect(latin.locator('.sb-row')).toHaveCount(2);
+        await expect(arabic.locator('.sb-group-toggle')).toHaveAttribute('aria-expanded', 'false');
+        await expect(arabic.locator('.sb-row')).toHaveCount(0);
+
+        // Groups sit between Pinned and the recency groups.
+        const labels = await page.locator('.sb-list .sb-group').evaluateAll((els) => els.map((el) => (el.classList.contains('is-named') ? 'group' : 'recency')));
+        expect(labels.slice(0, 2)).toEqual(['group', 'group']);
+        expect(labels.slice(2).every((l) => l === 'recency')).toBe(true);
+
+        // A folded group still shows that work is going on inside it, inside its header.
+        const head = arabic.locator('.sb-group-head');
+        const dot = head.locator('.sb-state.is-running');
+        await expect(dot).toBeVisible();
+        await expect(dot).toHaveAttribute('aria-label', locale === 'ar' ? /تعمل/ : 'A chat in this group is working');
+        const h = (await head.boundingBox())!;
+        const d = (await dot.boundingBox())!;
+        expect(d.x >= h.x - 1 && d.x + d.width <= h.x + h.width + 1, 'the dot sits inside its header').toBe(true);
+        await expect(latin.locator('.sb-group-head .sb-state'), 'an open group shows its rows instead').toHaveCount(0);
+
+        // The folded chevron points at the reading direction's end.
+        const turn = await arabic.locator('.sb-group-chevron').evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).b);
+        expect(locale === 'ar' ? turn > 0.5 : turn < -0.5).toBe(true);
+
+        // Names are user text: their own direction, never cut when short.
+        for (const g of [latin, arabic]) {
+            const name = g.locator('.sb-group-name');
+            await expect(name).toHaveAttribute('dir', 'auto');
+            expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        }
+        expect(await arabic.locator('.sb-group-name').evaluate((el) => getComputedStyle(el).direction)).toBe('rtl');
+        expect(await latin.locator('.sb-group-name').evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
+
+        // Rename and Ungroup show on hover, inside the header, beside a name that still fits.
+        await latin.locator('.sb-group-head').hover();
+        const actions = latin.locator('.sb-group-actions button');
+        await expect(actions).toHaveCount(2);
+        const lh = (await latin.locator('.sb-group-head').boundingBox())!;
+        for (const box of await actions.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect))) {
+            expect(box.width).toBeGreaterThan(0);
+            expect(box.x >= lh.x - 1 && box.x + box.width <= lh.x + lh.width + 1, 'an action sits inside the header').toBe(true);
+        }
+        expect(await latin.locator('.sb-group-name').evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await shot(page, `chat-groups-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-list', '.sb-row-title, bdi')).toEqual([]);
+    });
+
+    test(`Move to group opens a menu of groups inside the window (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withChatGroups);
+        const row = page.locator('.sb-group.is-named .sb-row').filter({ hasText: 'Draft volunteer email' });
+        await row.hover();
+        await row.locator('.sb-row-move').click();
+        const menu = page.locator('.popover:has(.sb-group-menu)');
+        await expect(menu).toBeVisible();
+        const items = menu.locator('.popover-item');
+        // Both groups, New group…, and Remove from group for a chat already in one.
+        await expect(items).toHaveCount(4);
+        await expect(menu.locator('.popover-item[aria-current="true"] bdi')).toHaveText(CHAT_GROUPS.latin);
+        const box = (await menu.boundingBox())!;
+        const view = page.viewportSize()!;
+        expect(box.x, 'menu starts inside the window').toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width, 'menu ends inside the window').toBeLessThanOrEqual(view.width);
+        expect(box.y + box.height, 'menu ends above the window bottom').toBeLessThanOrEqual(view.height);
+        const cut = await items.evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent));
+        expect(cut, 'no menu item is cut').toEqual([]);
+        await shot(page, `chat-group-move-menu-${locale}`);
+
+        await menu.getByRole('button', { name: locale === 'ar' ? /مجموعة جديدة/ : 'New group…' }).click();
+        const input = menu.locator('.sb-group-new');
+        await expect(input).toBeFocused();
+        const ib = (await input.boundingBox())!;
+        const mb = (await menu.boundingBox())!;
+        expect(ib.x >= mb.x - 1 && ib.x + ib.width <= mb.x + mb.width + 1, 'the name field fits the menu').toBe(true);
+        await shot(page, `chat-group-new-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-group-menu', 'bdi')).toEqual([]);
+    });
+
+    test(`a parent with eight started chats shows five and "Show 3 more" (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withManyChildSessions);
+        const children = page.locator('.sb-row.is-child:not(.sb-row-more-kids)');
+        await expect(children).toHaveCount(5);
+        await expect(children.first()).toContainText(MANY_CHILD_TITLES[0]);
+        await expect(children.first()).toHaveAttribute('data-status', 'running');
+        const more = page.locator('.sb-more-kids');
+        await expect(more).toHaveText(locale === 'ar' ? /عرض المزيد: 3/ : 'Show 3 more');
+        await expect(more).toHaveAttribute('aria-expanded', 'false');
+
+        // Inset like a child, and its label never cut.
+        const parent = (await page.locator('.sb-row').filter({ hasText: CHILD_TITLES.parent }).first().boundingBox())!;
+        const box = (await page.locator('.sb-row-more-kids').boundingBox())!;
+        const startGap = locale === 'ar' ? parent.x + parent.width - (box.x + box.width) : box.x - parent.x;
+        expect(startGap, 'Show more is inset like a child').toBeGreaterThanOrEqual(10);
+        expect(await more.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await shot(page, `many-child-sessions-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sb-list', '.sb-row-title, bdi')).toEqual([]);
+
+        await more.click();
+        await expect(children).toHaveCount(8);
+        await expect(more).toHaveText(locale === 'ar' ? /عرض أقل/ : 'Show fewer');
+        await shot(page, `many-child-sessions-all-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 /** A dictation saved to the user's folder: the card names the copy and the script. */
 const DICTATION_CARD = {
     src: '/api/media/audio/dictation_q3_report_20261016_150000_ab12cd.wav',
@@ -9393,6 +9725,36 @@ for (const locale of ['ar', 'en']) {
         await card.screenshot({ path: info.outputPath(`dictation-card-${locale}.png`) });
     });
 }
+
+
+// A touch screen wider than a phone: nothing can hover, so a row's actions must not depend on it.
+test.describe('a touch screen at desktop width', () => {
+    test.use({ hasTouch: true, isMobile: true, viewport: { width: 1024, height: 768 } });
+    for (const locale of ['en', 'ar']) {
+        test(`every chat row has one menu holding Move to group, since nothing can hover (${locale})`, async ({ page }) => {
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => withChatGroups(p));
+            expect(await page.evaluate(() => matchMedia('(hover: none)').matches), 'the test browser really cannot hover').toBe(true);
+            const row = page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' });
+            await expect(row).toBeVisible();
+            await expect(row.locator('.sb-row-move')).toHaveCount(0);
+            const more = row.locator('.sb-row-more');
+            await expect(more).toBeVisible();
+            await more.tap();
+            const menu = page.locator('.sb-row-menu');
+            await expect(menu).toBeVisible();
+            const items = await menu.locator('.popover-item').allTextContents();
+            expect(items.some((text) => /Move to group|نقل إلى مجموعة/.test(text)), `the menu offers Move to group: ${items.join(' | ')}`).toBe(true);
+            // The menu slides in as it opens; measure where it comes to rest.
+            await expect.poll(async () => {
+                const box = (await menu.boundingBox())!;
+                return box.x >= 0 && box.x + box.width <= 1024;
+            }, { message: 'the menu stays inside the window' }).toBe(true);
+            // A group's own actions are reachable the same way.
+            await expect(page.locator('.sb-group-head .sb-row-more').first()).toBeVisible();
+            await shot(page, `touch-row-menu-${locale}`);
+        });
+    }
+});
 
 /** The share of the title bar band, sampled every 10 px, where a press drags the window. */
 const dragShare = (page: Page): Promise<{ share: number; blockers: string[] }> =>

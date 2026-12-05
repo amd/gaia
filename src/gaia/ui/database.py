@@ -428,10 +428,13 @@ _CHAT_SCHEMA_COLUMNS = {
     "sessions": {
         "agent_type",
         "device",
+        "group_name",
         "kind",
         "mail_provider",
+        "parent_session_id",
         "pinned",
         "private",
+        "report_pending",
         "title_is_custom",
         "unread",
         "last_run_status",
@@ -713,6 +716,13 @@ class ChatDatabase:
             "ELSE 'chat' END",
         )
 
+        # A session started by another session's agent, and how many of its
+        # ended turns that session has not been handed yet.
+        self._add_column("sessions", "parent_session_id", "TEXT")
+        self._add_column("sessions", "report_pending", "INTEGER NOT NULL DEFAULT 0")
+        # The group a chat is filed under in the chat list; NULL for none.
+        self._add_column("sessions", "group_name", "TEXT")
+
         # Chat search: content folded for case and accents, filled lazily by
         # search_sessions. Any writer that edits content marks it stale.
         self._add_column("messages", "search_text", "TEXT")
@@ -860,11 +870,13 @@ class ChatDatabase:
         device: str | None = None,
         mail_provider: str | None = None,
         kind: str | None = None,
+        parent_session_id: str | None = None,
     ) -> Optional[Dict[str, Any]]:
         """Create a new chat session.
 
         ``kind`` defaults from the title (``Eval:`` / ``Schedule:`` prefixes),
         since the eval driver creates chats through the plain API.
+        ``parent_session_id`` names the session whose agent started this one.
         """
         session_id = str(uuid.uuid4())
         now = self._now()
@@ -890,8 +902,8 @@ class ChatDatabase:
 
         with self._transaction():
             self._conn.execute(
-                """INSERT INTO sessions (id, title, title_is_custom, created_at, updated_at, model, system_prompt, private, agent_type, device, mail_provider, kind)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                """INSERT INTO sessions (id, title, title_is_custom, created_at, updated_at, model, system_prompt, private, agent_type, device, mail_provider, kind, parent_session_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     title,
@@ -905,6 +917,7 @@ class ChatDatabase:
                     device,
                     mail_provider,
                     kind,
+                    parent_session_id,
                 ),
             )
 
@@ -1057,6 +1070,67 @@ class ChatDatabase:
             )
         return cur.rowcount > 0
 
+    def list_filable_chats(self, current_id: str, limit: int) -> List[Dict[str, Any]]:
+        """Chats an agent in *current_id* may file, newest first.
+
+        Its own chat always; otherwise no private chat and no eval or scheduled run.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT * FROM sessions
+                   WHERE id = ?
+                      OR (COALESCE(kind, 'chat') = 'chat' AND COALESCE(private, 0) = 0)
+                   ORDER BY updated_at DESC, rowid DESC
+                   LIMIT ?""",
+                (current_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def is_filable_chat(self, current_id: str, chat_id: str) -> bool:
+        """Whether :meth:`list_filable_chats` would list *chat_id*, at any limit."""
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT 1 FROM sessions
+                   WHERE id = ? AND (id = ? OR (COALESCE(kind, 'chat') = 'chat'
+                                                AND COALESCE(private, 0) = 0))""",
+                (chat_id, current_id),
+            ).fetchone()
+        return row is not None
+
+    def set_session_group(self, session_id: str, group: str | None) -> bool:
+        """File a chat under *group*, or under none. Leaves ``updated_at`` alone.
+
+        A group that exists under another capitalisation keeps its spelling, so
+        "work" joins "Work" instead of starting a second group.
+        """
+        with self._transaction():
+            cur = self._conn.execute(
+                "UPDATE sessions SET group_name = ? WHERE id = ?",
+                (self._existing_group(group) if group else None, session_id),
+            )
+        return cur.rowcount > 0
+
+    def _existing_group(self, name: str, besides: str | None = None) -> str:
+        """*name* as an existing group spells it, ignoring case; else *name*."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT group_name FROM sessions WHERE group_name IS NOT NULL"
+        ).fetchall()
+        for row in rows:
+            known = row["group_name"]
+            if known != besides and known.casefold() == name.casefold():
+                return known
+        return name
+
+    def rename_session_group(self, name: str, new_name: str | None) -> int:
+        """Rename a group, or with no *new_name* empty it. Returns chats changed."""
+        with self._transaction():
+            target = self._existing_group(new_name, besides=name) if new_name else None
+            cur = self._conn.execute(
+                "UPDATE sessions SET group_name = ? WHERE group_name = ?",
+                (target, name),
+            )
+        return cur.rowcount
+
     def mark_session_read(self, session_id: str) -> bool:
         """Clear a chat's unread flag (the user opened it)."""
         with self._transaction():
@@ -1075,6 +1149,56 @@ class ChatDatabase:
                 (status, session_id),
             )
         return cur.rowcount > 0
+
+    def list_child_sessions(self, parent_session_id: str) -> List[Dict[str, Any]]:
+        """The sessions *parent_session_id* started, oldest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM sessions WHERE parent_session_id = ? "
+                "ORDER BY created_at ASC, rowid ASC",
+                (parent_session_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_pending_report(self, session_id: str) -> bool:
+        """One more turn of a started session has ended unread by its parent."""
+        with self._transaction():
+            cur = self._conn.execute(
+                "UPDATE sessions SET report_pending = report_pending + 1 WHERE id = ?",
+                (session_id,),
+            )
+        return cur.rowcount > 0
+
+    def set_pending_reports(self, session_id: str, count: int) -> bool:
+        """Set how many ended turns of a started session its parent has not read."""
+        with self._transaction():
+            cur = self._conn.execute(
+                "UPDATE sessions SET report_pending = ? WHERE id = ?",
+                (max(0, int(count)), session_id),
+            )
+        return cur.rowcount > 0
+
+    def read_report(self, session_id: str, *, mark_read: bool) -> List[str]:
+        """A started session's unread answers, oldest first; its latest when none is unread.
+
+        Read and marked in one step, so an answer that lands meanwhile stays unread.
+        """
+        with self._transaction():
+            row = self._conn.execute(
+                "SELECT report_pending FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            unread = int(row["report_pending"] or 0) if row else 0
+            rows = self._conn.execute(
+                "SELECT content FROM messages WHERE session_id = ? "
+                "AND role = 'assistant' ORDER BY id DESC LIMIT ?",
+                (session_id, max(1, unread)),
+            ).fetchall()
+            if mark_read and unread:
+                self._conn.execute(
+                    "UPDATE sessions SET report_pending = 0 WHERE id = ?",
+                    (session_id,),
+                )
+        return [r["content"] for r in reversed(rows)]
 
     def count_sessions(self) -> int:
         """Count total sessions."""
@@ -1211,8 +1335,13 @@ class ChatDatabase:
             return cursor.rowcount > 0
 
     def delete_session(self, session_id: str) -> bool:
-        """Delete a session and its messages."""
+        """Delete a session and its messages; sessions it started become ordinary chats."""
         with self._transaction():
+            self._conn.execute(
+                "UPDATE sessions SET parent_session_id = NULL, report_pending = 0 "
+                "WHERE parent_session_id = ?",
+                (session_id,),
+            )
             cursor = self._conn.execute(
                 "DELETE FROM sessions WHERE id = ?", (session_id,)
             )

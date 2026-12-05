@@ -223,6 +223,74 @@
     white-space: pre;
 }
 
+/* A brief or report another session wrote: a note, not the user's bubble. */
+.msg-user.msg-session-note {
+    justify-content: flex-start;
+}
+.msg-user.msg-session-note .msg-inner {
+    width: 100%;
+    max-width: 100%;
+    padding-block: 8px;
+    padding-inline: 12px;
+    border-inline-start: 2px solid var(--text-muted);
+    border-start-end-radius: var(--radius-md);
+    border-end-end-radius: var(--radius-md);
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+    background: var(--bg-secondary);
+}
+.msg-session-note-label {
+    margin-block-end: 4px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+}
+.msg-session-reports {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.msg-session-report {
+    min-width: 0;
+    padding-block: 8px;
+    padding-inline: 10px;
+    border-radius: var(--radius-md);
+    background: var(--bg-primary);
+}
+.msg-session-report-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    margin-block-end: 4px;
+    font-size: 13px;
+}
+.msg-session-report-title {
+    min-width: 0;
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+    text-align: start;
+}
+button.msg-session-report-title {
+    text-decoration: underline;
+    text-decoration-color: var(--border);
+    text-underline-offset: 2px;
+}
+button.msg-session-report-title:hover { text-decoration-color: currentColor; }
+.msg-session-report-state {
+    flex: none;
+    color: var(--text-muted);
+    font-size: 12px;
+}
+.msg-session-report-state.is-failed { color: var(--danger); }
+.msg-session-report-state.is-waiting { color: var(--accent-yellow); }
+.msg-session-report-empty {
+    color: var(--text-muted);
+    font-size: 13px;
+}
+
 /* ── Error message styling ────────────────────────────────────── */
 .msg-error {
     background: color-mix(in srgb, var(--danger) 4%, transparent);

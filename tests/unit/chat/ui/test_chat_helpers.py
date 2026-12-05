@@ -819,6 +819,7 @@ class TestSessionAgentKwargsShape:
             "ui_session_id",
             "memory_incognito",
             "surface",
+            "session_host",
         }
 
     def test_memory_off_reaches_the_agent_at_construction(self):

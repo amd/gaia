@@ -503,7 +503,15 @@ def test_posix_probe_leaves_a_sleeping_gpu_asleep(tmp_path):
     assert "gpu_busy_percent" in probe.sample().devices_error
 
 
-def test_a_gpu_that_stops_reporting_says_why_and_cpu_still_shows(tmp_path, caplog):
+def test_a_gpu_that_stops_reporting_says_why_and_cpu_still_shows(
+    tmp_path, caplog, monkeypatch
+):
+    # Apple silicon can't always read the clock; its own log line must not count.
+    def _no_clock():
+        raise SystemError("cpu_freq unavailable")
+
+    monkeypatch.setattr(rm.psutil, "cpu_freq", _no_clock, raising=False)
+    caplog.set_level(logging.INFO, logger=rm.logger.name)
     dev = tmp_path / "card0" / "device"
     dev.mkdir(parents=True)
     (dev / "gpu_busy_percent").write_text("1")
@@ -517,7 +525,10 @@ def test_a_gpu_that_stops_reporting_says_why_and_cpu_still_shows(tmp_path, caplo
     assert 0 <= s.cpu_percent <= 100
     # Once it gives up it stays off and logs that once, not every second.
     probe.sample()
-    assert len([r for r in caplog.records if "unavailable" in r.getMessage()]) == 1
+    assert (
+        len([r for r in caplog.records if "GPU usage unavailable" in r.getMessage()])
+        == 1
+    )
     payload = rm.to_payload([s], 1.0)
     assert payload["devices"] == [] and "gpu_busy_percent" in payload["devices_error"]
 

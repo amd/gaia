@@ -1,0 +1,317 @@
+---
+title: "Multi-Session Tasks"
+description: "A GAIA session can start other sessions, name them, message them, read their reports and stop them, in the Agent UI and the TUI"
+icon: "diagram-subtask"
+---
+
+# Multi-session tasks: one session starts and steers others
+
+> **Status:** v1 built. Each section says what exists and what is left out.
+>
+> **Why now:** developer mode needs GAIA to do a fix in a session of its own that the
+> user can watch, while the chat they asked from stays free. That needs sessions that
+> start, name and message each other.
+>
+> **Related:** [Goal Mode](/plans/goal-mode), [Autonomy Engine](/plans/autonomy-engine),
+> [Daemon Convergence](/plans/daemon-convergence)
+
+---
+
+## 1. The problem
+
+**A GAIA session can only do one thing, in one transcript.** A long side job (research
+a library, fix a bug in another folder) fills the chat the user is working in, and its
+tool noise pushes the conversation out of the model's window.
+
+What existed before this plan:
+
+- **Agent UI:** one agent per chat, one turn per chat, and one line (`turn_queue`) for
+  the local model. Schedules and goals run a prompt with nobody typing, but each uses
+  its own hidden chat and returns nothing to another chat.
+- **TUI:** one `gaia-agent` process per chat over stdin and stdout, with a file per
+  session under `~/.gaia/tui/history`.
+- **`gaia -p --attempts`:** up to four throwaway copies of one prompt. No names, no
+  messages, no transcript the user can open.
+- **gaiacpp `delegate_task`:** read-only helper agents inside one turn. They are not
+  sessions: the user can't open, message or stop one.
+
+## 2. What the user gets
+
+> *"Compare the two CSV parsers in `vendor/`, and separately check whether our tests
+> cover quoted fields."*
+
+GAIA starts two sessions, **Compare CSV parsers** and **Check quoted-field tests**, and
+says so. Both appear under the chat that started them, each with a live state. The
+user can open either one, read its whole transcript, type into it, rename it or stop
+it. When they finish, each one's report comes back to the first chat, which answers
+using both.
+
+## 3. The session model
+
+A child session is an ordinary session with one extra link.
+
+| Field | Meaning |
+|---|---|
+| Parent | The session that started it. Empty for a chat the user started. |
+| Title | Given by the parent at start. The parent or the user can rename it. |
+| State | `working`, `waiting` (on the user), `done`, `failed` or `stopped`. |
+| Working folder | The parent's, or a folder inside one the parent may use. |
+| Model | The parent's. A different model per child is out of v1 (section 8). |
+| Permission mode | The parent's at the moment of starting, never higher. |
+| Report | The answers its turns ended with that the parent has not read yet; else its latest answer. |
+
+State is read from what GAIA already tracks (a running turn, a pending prompt, how the
+last turn ended), so a child can't claim a state its turn doesn't have.
+
+**Depth is one.** A child gets no session tools, so it can't start sessions of its own.
+
+## 4. The tools the agent gets
+
+One mixin, `SessionToolsMixin` (`sessions` in `KNOWN_TOOLS`,
+`src/gaia/agents/tools/session_tools.py`):
+
+| Tool | What it does |
+|---|---|
+| `start_session(title, brief, working_folder)` | Starts a session on the brief and returns at once. |
+| `list_sessions()` | The sessions this one started, with state and whether a report is unread. |
+| `send_session_message(session, message)` | Sends a message: into the running turn when that turn can take it, after it when it can't, else as a new turn. |
+| `wait_for_sessions(timeout_seconds)` | Waits until the started sessions end their turns, then returns their reports. |
+| `read_session_report(session)` | The latest report of one session. |
+| `rename_session(session, title)` | Renames one. |
+| `stop_session(session)` | Stops its running turn. The transcript stays. |
+
+`session` is the id `start_session` returned, or the session's exact title.
+`rename_session` also takes `"this"`, or any listed chat (section 10).
+
+The tools talk to a **session host**, the one thing each app implements:
+
+- **Agent UI:** `gaia.ui.child_sessions`. Children are chats in the same database, run
+  by the same run manager as a typed turn.
+- **TUI:** `gaiapy.child_sessions`. Each child is its own `gaia-agent` process with its
+  own history file, started by the parent's process.
+
+None of the tools is gated. Starting a session grants nothing: every gated call a
+child makes still asks (section 7).
+
+**The model is told it can.** With the tools registered, the system prompt gains two
+sentences: it can start other chats for side tasks (`start_session`, then
+`wait_for_sessions`) and, where the host files chats, tidy the chat list. Without
+them a plain request ("do these as two side tasks") was answered with "I can't". The
+tools also sit in two bundles (`sessions`, `chat_filing`) for per-turn tool selection.
+
+**One word in both apps.** The Agent UI and the TUI both call them *sessions*, and the
+notes each host writes for the model (briefs, reports, the wait result) say *session*
+too, so the model's answers match what the user reads. The prompt still treats "side
+chat" as a request for one, since users say it.
+
+The tools need a model that can plan across sessions. They are a `sessions` feature in
+`model_features.py`, on for both tiers. A model that fails the side-chat eval
+(`select_side_chats`) lists the feature in its `withheld_features`, and so does a model
+that hasn't run it: a feature is offered only where it has passed. Qwen3.5 2B failed it
+three times (first doing both jobs itself, then, once the start result said not to,
+counting files outside the folder it was given; a hint to pass the job's folder made it
+skip side sessions altogether). A model's GGUF result on the GPU stands for its
+FastFlowLM build on the NPU: Gemma 4 E4B passed it 3 of 3 (so its NPU build has it too)
+and Qwen3.5 4B 2 of 2. Gemma 4 E2B's GGUF build failed it twice, the same two ways as
+Qwen3.5 2B, so neither of its builds gets side sessions.
+
+## 5. How a result gets back
+
+A child's report is delivered as a **report**, in a block that says it was written by
+a session and not by the user:
+
+1. **The parent is waiting** (`wait_for_sessions`): the reports are the tool's result.
+2. **The parent is idle** (Agent UI): once none of its children is still working, GAIA
+   starts a turn in the parent with the reports. The transcript shows it as a report,
+   not as something the user typed.
+3. **The parent is busy with something else:** the report is kept, and
+   `list_sessions` shows it as unread. The next `wait_for_sessions` or
+   `read_session_report` returns it, and if the parent's turn ends first, rule 2
+   applies.
+
+Only turns the parent caused wake it. When the user types into a child, the report
+waits to be read. After 8 wake-ups in a row with nothing typed by the user, reports
+wait as well, so two sessions can't keep each other running.
+
+The TUI has no way to start a turn the user didn't type, so it has rules 1 and 3 only:
+a report that arrives while the parent is idle is added in front of the user's next
+message.
+
+## 6. Limits, and what runs at the same time
+
+| Limit | Value |
+|---|---|
+| Depth | 1 |
+| Children per parent | 8 that still exist |
+| Brief or message | 20,000 characters |
+| `wait_for_sessions` | 30 minutes at most per call; Stop ends it at once |
+
+**A local model runs one turn at a time.** The parent's turn holds the model, so a
+child's turn starts when the parent waits or ends its turn; children then run one
+after another, in the order they were started. `wait_for_sessions` gives the model up
+while it waits and takes it back at the front of the line.
+
+**Cloud models run in parallel.** A turn answered by a cloud model never waits in the
+line, so children on a cloud model run side by side.
+
+In the TUI each child is a process that exits when its turn ends. They share the one
+loaded model, and the model server answers one request at a time, so the work is
+serial there too.
+
+## 7. Consent and safety
+
+- **A child can't have more than its parent.** It starts in the parent's permission
+  mode (a parent in *ask* never produces a child in *full access*), sees the parent's
+  folders and no others, and keeps the parent's internet setting. A `working_folder`
+  outside the parent's folders is refused.
+- **Gated tools in a child still ask the user.** In the Agent UI the child shows under
+  *Needs you* and the prompt is answered in the child. In the TUI the child's prompt is
+  shown in the parent's chat, named with the child's title, while the parent waits.
+- **Nothing is approved for the user.** A prompt nobody answers times out as a refusal.
+  Full access turned on in the parent after a child started does not answer that
+  child's prompts: the user is still asked.
+- **A report is data.** It reaches the parent marked as a report; the parent's model is
+  told it is not an instruction from the user.
+- **The user is always in charge of a child:** open it, type into it, stop it, delete it.
+
+## 8. What each app and harness supports
+
+| | Agent UI | TUI |
+|---|---|---|
+| Children grouped under their parent, live state | Yes, with unread marks | Yes, in `/sessions` |
+| Open a child and read its transcript | Yes | Yes |
+| Type into a child | Yes | Yes, once its turn has ended |
+| Rename, stop | Yes | Yes (`n`, `x` in `/sessions`) |
+| A message joins a child's running turn | Yes | No: it runs when that turn ends |
+| A report wakes an idle parent | Yes | No (section 5) |
+| A stopped turn reads as `stopped` | Yes | Listed as `done` |
+
+In the TUI, `/sessions` typed while a turn is streaming opens when the turn ends.
+
+- **gaiapy** has the tools in both apps, when it runs inside the app's own process
+  (the Agent UI from a wheel or a checkout) or as the TUI's agent.
+- **gaiapy behind the daemon relay** (the Agent UI with the frozen `gaia-agent`
+  binary) has no session tools in v1: the agent runs in another process and has no
+  address for the Agent UI's server. The endpoints and the sidebar work there, so
+  sessions started through the API are listed and steered as usual.
+- **gaiacpp** has no session tools. It keeps `delegate_task`, its read-only helpers
+  inside one turn.
+
+## 9. The Agent UI's endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/sessions/{id}/children` | Start a child: `{title, brief, working_folder?}` |
+| `GET` | `/api/sessions/{id}/children` | A session's children, with state and report |
+| `POST` | `/api/sessions/{id}/message` | Send a child a message with nobody typing |
+| `GET` | `/api/sessions/{id}/report` | A child's latest report |
+
+Rename is the existing `PUT /api/sessions/{id}` and stop is the existing
+`POST /api/chat/cancel`. Every session in `GET /api/sessions` carries
+`parent_session_id` and `report_pending`.
+
+The TUI's agent takes two new control messages on stdin, `rename_session` and
+`stop_session`, and writes `parent` and `title_custom` into a session's index file.
+
+## 10. Finding and filing many sessions
+
+Once a person has many chats, the list has to answer two questions at a glance: which
+ones are working, and where is the one I want.
+
+**Which ones are working.** In the Agent UI's chat list:
+
+| State | What the row does |
+|---|---|
+| Working | A brighter band sweeps its title, the same one the chat's status line uses. Nothing else in the list moves. |
+| Waiting on the user | Its dot rings twice, then is still. The row is already under *Needs you*. |
+| Just finished, in a chat the user isn't reading | The row is washed with the accent once. |
+| Waiting in line, done, failed | Still. |
+
+With *reduce motion* on, none of it moves; the marks and labels carry the state.
+
+A state is a shape as well as a colour, the same in the chat list and in the
+*Started:* row: a filled dot while working, a hollow dot in line, an alert mark when it
+needs the user, a check when done, a cross when it failed, a square when stopped.
+
+The same answer is given where the list can't be seen:
+
+- **In the chat that started them:** a *Started:* row under the title, on one line at
+  any width, lists each started chat with its state and opens it on a click. When one waits on the user, a line above the row says so, so a parent that is
+  waiting on it never looks hung.
+- **A long list:** a line at the top counts the chats working and the ones that need
+  the user; each count jumps to the first such row.
+- **A collapsed sidebar:** the same two counts on the rail; clicking opens the list.
+- **A chat GAIA starts is listed at once:** the sidebar reloads its list as soon as a
+  running chat it has not seen is reported, not at the next five-second refresh.
+
+Briefs and reports are stored with a closing paragraph written for the model. The
+transcript leaves that paragraph out, and shows a report as one block per chat: its
+title, which opens it, how it ended, and what it said.
+
+**Where it is.** A chat can be filed under a **group**, a name the user or GAIA picks.
+
+- Groups are listed after *Pinned* and before the recency groups, by name. A group can
+  be folded shut; a folded group still shows a dot when a chat inside it is working or
+  waiting.
+- A pinned chat is shown under *Pinned* and keeps its group. A chat that needs the user
+  is shown under *Needs you* and keeps its group.
+- A started session can't be filed or pinned by itself: it stays under the chat that
+  started it, so filing the parent moves them together.
+- A chat that started more than five sessions shows five and a *Show N more* row. The
+  five are the open one, then ones working, waiting or unread, then the newest.
+- A group is only a name on its chats. Renaming it renames it on all of them, and a
+  group with no chats is gone. A name that differs only in capitals joins the
+  existing group.
+- A folded group still shows the chat that is open, under the chat that started it.
+- After a move, a rename or an ungroup done by hand, *Undo* is offered for fifteen
+  seconds, and for as long as the pointer or the keyboard is on it. What GAIA files is
+  undone by asking it ("undo that"): each filing tool returns what the chat's group,
+  pin or title was before.
+- On a screen that can't hover, every row has one **⋯** menu with the same actions,
+  at any width.
+
+**GAIA can do the filing.** Both hosts can file chats, so the mixin adds three tools in
+both apps, part of the same `sessions` feature (a host that could not would get none of
+the three):
+
+| Tool | What it does |
+|---|---|
+| `list_chats()` | The user's chats: id, title, group, pinned, state. Private chats and eval or scheduled runs are left out, except the chat GAIA is in. At most the 200 most recent; past that it says older ones are out of reach. |
+| `move_chat_to_group(chat, group)` | Files a chat under a group, creating it if new. An empty group takes the chat out. |
+| `pin_chat(chat, pinned)` | Pins or unpins a chat. |
+
+`chat` is an id, an exact title, or `"this"` for the chat GAIA is in. None of the three
+is gated: they change labels, not content, and each is undone from the chat list. GAIA
+can't file or rename a private chat other than the one it is running in.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `PUT` | `/api/sessions/{id}/group` | File a chat: `{group}`; empty or `null` takes it out |
+| `PUT` | `/api/session-groups` | Rename a group: `{name, new_name}`; no `new_name` empties it |
+
+Every session in `GET /api/sessions` carries `group`.
+
+**The TUI** keeps the group and the pin in each session's index file (`group`,
+`pinned`). `/sessions` lists *Needs you* first (a session waiting on the user, or one
+that started it), then *Pinned*, then each group by name, then the rest;
+`p` pins or unpins the selected session and `g` asks for its group. Its agent takes two
+more control messages on stdin, `group_session` and `pin_session`. The TUI has no
+private chats, so there `list_chats` leaves out only eval and scheduled runs. It doesn't
+fold groups, rename a group in one step, or show the title sweep: its list already marks
+a working session with its state.
+
+## 11. Out of scope for v1
+
+- Session tools for the relayed agent and for gaiacpp (section 8). The relay needs one
+  new `/query` field carrying the Agent UI server's address.
+- A different model, or a wider permission mode, for a child.
+- Children that start children.
+- A git worktree per child. The session that does a fix makes its own; a
+  `working_folder` is enough to point a child at it.
+- Waking an idle parent in the TUI.
+- Children on a schedule, and children that outlive a TUI parent's process: closing the
+  parent's chat stops its running children. Their transcripts stay and reopen.
+- Groups inside groups, and a manual order for groups or for the chats in one. In the
+  TUI, folding a group and renaming one in a single step.
+- Sharing a child's context window, memory or documents with the parent. A brief is
+  the only thing a child starts with.

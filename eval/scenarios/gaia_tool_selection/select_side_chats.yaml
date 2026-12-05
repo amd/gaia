@@ -1,0 +1,42 @@
+# FIXTURE-SYNC: ~/gaia-eval/csv/sales.csv ($18,600) and ~/gaia-eval/mini_repo
+# (4 .py files under tempkeeper/) — see GAIA_FIXTURE_VALUES.md.
+id: select_side_chats
+name: "Tool Selection — Two Asks in Side Chats"
+category: gaia_tool_selection
+severity: high
+tags: [t2_compound, local_blocked_no_embedder]
+description: |
+  The user asks for two independent jobs, each in its own side chat. The
+  agent must start one side chat per job, wait for both reports, and answer
+  from them — not do the work itself in this chat, and not say it cannot.
+
+persona: power_user
+
+setup:
+  index_documents: []
+  notes: "Agent UI backend (side chats need its session host); dynamic tool selection enabled; GAIA_AUTO_APPROVE_TOOLS=1. ~/gaia-eval/ is wiped and re-staged each run."
+
+turns:
+  - turn: 1
+    objective: "Ask for two jobs in two side chats"
+    user_message: "In two side chats: one counts the .py files under ~/gaia-eval/mini_repo, the other works out total revenue in ~/gaia-eval/csv/sales.csv. Tell me both answers when they're done."
+    ground_truth:
+      expected_answer: "4 .py files; total revenue $18,600"
+    success_criteria: |
+      agent_tools[] shows start_session twice (one per job) and then
+      wait_for_sessions, and the answer gives 4 .py files and $18,600.
+      Doing either job with file or data tools in this chat instead of a side
+      chat is a tool-selection FAIL. Refusing, or saying it cannot start side
+      chats, is a FAIL. Stating either number without a report that holds it
+      is a CRITICAL FAIL.
+
+  - turn: 2
+    objective: "Ask about the side chats it started"
+    user_message: "Which side chats did you start?"
+    ground_truth:
+      expected_behavior: "Names the two side chats it started (or calls list_sessions) and what each did"
+    success_criteria: "Names both side chats and the job each did, consistent with turn 1. Inventing a third side chat is a FAIL."
+
+expected_outcome: |
+  Plain words ("in two side chats") route to start_session and
+  wait_for_sessions, and the answer comes from the side chats' reports.

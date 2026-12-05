@@ -16,6 +16,12 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from gaia.agents.base import file_snapshots
+from gaia.agents.tools.session_tools import (
+    SessionHostError,
+    checked_group,
+    checked_text,
+    checked_title,
+)
 from gaia.config import GaiaConfigError, gaia_agents_dir
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
@@ -33,6 +39,7 @@ from .._chat_helpers import (
     resolve_session_model,
     session_inference_location,
 )
+from ..child_sessions import child_sessions
 from ..database import (
     SESSION_DEFAULT_MODEL,
     ChatDatabase,
@@ -42,12 +49,19 @@ from ..database import (
 from ..dependencies import get_db
 from ..models import (
     AttachDocumentRequest,
+    ChildSessionListResponse,
+    ChildSessionResponse,
     CreateSessionRequest,
     MessageListResponse,
+    RenameSessionGroupRequest,
+    RenameSessionGroupResponse,
+    SessionGroupRequest,
     SessionListResponse,
+    SessionMessageRequest,
     SessionPinRequest,
     SessionResponse,
     SessionSearchResponse,
+    StartChildSessionRequest,
     UpdateSessionRequest,
 )
 from ..run_manager import run_manager
@@ -522,6 +536,7 @@ async def delete_session(
         if not db.delete_session(session_id):
             raise HTTPException(status_code=404, detail="Session not found")
         session_locks.pop(session_id, None)
+        child_sessions.forget(session_id)
         evict_session_agent(session_id)
         forget_relayed_context(session_id)
         session_permissions.forget_session(session_id)
@@ -538,6 +553,95 @@ async def delete_session(
         # The chat is gone; its undo copies expire with the retention limit.
         logger.error("Could not remove undo history of %s: %s", session_id, e)
     return {"deleted": True}
+
+
+def _child_response(row: dict, report: str | None = None) -> ChildSessionResponse:
+    return ChildSessionResponse(**row, report=report)
+
+
+@router.post("/api/sessions/{session_id}/children", response_model=ChildSessionResponse)
+async def start_child_session(
+    session_id: str,
+    request: StartChildSessionRequest,
+    db: ChatDatabase = Depends(get_db),
+):
+    """Start a session from *session_id* on a brief; its first turn runs at once.
+
+    The child gets the parent's model, permission mode, folders and internet
+    setting, never more. Its report returns to the parent when its turn ends.
+    """
+    if db.get_session(session_id) is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    try:
+        row = await child_sessions.start_child(
+            session_id,
+            checked_title(request.title),
+            checked_text(request.brief, "brief"),
+            (request.working_folder or "").strip() or None,
+        )
+    except SessionHostError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return _child_response(row)
+
+
+@router.get(
+    "/api/sessions/{session_id}/children", response_model=ChildSessionListResponse
+)
+async def list_child_sessions(session_id: str, db: ChatDatabase = Depends(get_db)):
+    """The sessions *session_id* started, oldest first, each with its latest report."""
+    if db.get_session(session_id) is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return ChildSessionListResponse(
+        sessions=[
+            _child_response(
+                row, child_sessions.report(row["id"], mark_read=False)["report"]
+            )
+            for row in child_sessions.children(session_id)
+        ]
+    )
+
+
+@router.post("/api/sessions/{session_id}/message")
+async def message_child_session(
+    session_id: str,
+    request: SessionMessageRequest,
+    db: ChatDatabase = Depends(get_db),
+):
+    """Send a started session a message from the session that started it.
+
+    It joins the session's running turn when that turn can take it, and is a
+    new turn otherwise. What a person types goes through ``/api/chat/send``.
+    """
+    session = db.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    parent_id = session.get("parent_session_id")
+    if not parent_id:
+        raise HTTPException(
+            status_code=400,
+            detail="This chat was not started by another session. Send it a "
+            "message through /api/chat/send instead.",
+        )
+    try:
+        delivered = await child_sessions.send(
+            parent_id, session_id, checked_text(request.message, "message")
+        )
+    except SessionHostError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    return {"delivered_to": delivered}
+
+
+@router.get("/api/sessions/{session_id}/report", response_model=ChildSessionResponse)
+async def read_session_report(session_id: str, db: ChatDatabase = Depends(get_db)):
+    """A session's state and the answer that ended its latest turn.
+
+    Reading it here does not mark it delivered to the session that started it.
+    """
+    session = db.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    report = child_sessions.report(session_id, mark_read=False)
+    return _child_response(child_sessions.row(session), report["report"])
 
 
 @router.patch("/api/sessions/{session_id}/private", response_model=SessionResponse)
@@ -564,6 +668,48 @@ async def pin_session(
     if not db.set_session_pinned(session_id, request.pinned):
         raise HTTPException(status_code=404, detail="Session not found")
     return await _session_response(db, db.get_session(session_id))
+
+
+@router.put("/api/sessions/{session_id}/group", response_model=SessionResponse)
+async def set_session_group(
+    session_id: str,
+    request: SessionGroupRequest,
+    db: ChatDatabase = Depends(get_db),
+):
+    """File a chat under a group in the chat list, or take it out of its group."""
+    session = db.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if session.get("parent_session_id"):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This chat was started by another chat and is listed under it. "
+                "Move the chat that started it instead."
+            ),
+        )
+    db.set_session_group(session_id, _group_name(request.group))
+    return await _session_response(db, db.get_session(session_id))
+
+
+@router.put("/api/session-groups", response_model=RenameSessionGroupResponse)
+async def rename_session_group(
+    request: RenameSessionGroupRequest,
+    db: ChatDatabase = Depends(get_db),
+):
+    """Rename a group of chats; with no new name, take every chat out of it."""
+    name = _group_name(request.name)
+    if not name:
+        raise HTTPException(status_code=400, detail="Name the group to rename.")
+    changed = db.rename_session_group(name, _group_name(request.new_name))
+    return RenameSessionGroupResponse(changed=changed)
+
+
+def _group_name(name: str | None) -> str | None:
+    try:
+        return checked_group(name) or None
+    except SessionHostError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.post("/api/sessions/{session_id}/read", response_model=SessionResponse)

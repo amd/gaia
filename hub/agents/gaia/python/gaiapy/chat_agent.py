@@ -796,6 +796,9 @@ class ChatAgentConfig:
     # The front-end serving this session: "agent_ui", "tui", "cli", or None
     # when the caller didn't say. Only "agent_ui" changes the prompt today.
     surface: Optional[str] = None
+    # Where sessions this one starts live (gaia.agents.tools.session_tools);
+    # None for a session that may not start any.
+    session_host: Optional[Any] = None
     # Memory starts off (private chat / memory off in the UI): the embedder
     # loads only once memory is actually used.
     memory_incognito: bool = False

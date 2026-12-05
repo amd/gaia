@@ -70,6 +70,8 @@ import { CLAIMS_ESCAPE, isEscapeClaimed } from '../hooks/useEscapeToClose';
 import { usePolicyToast } from '../hooks/usePolicyToast';
 import { FLAGSHIP_AGENT_ID } from '../utils/newTask';
 import { isPlaceholderTitle, shownTitle } from '../utils/sessionTitle';
+import { SessionOrigin } from './SessionOrigin';
+import { StartedChats } from './StartedChats';
 import { laterTurns, lastSentMessage } from '../utils/editLast';
 import { addDroppedFiles, showAddedDocuments } from '../utils/chatDocuments';
 import { requestErrorParam } from '../utils/requestErrors';
@@ -1758,7 +1760,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         >
             <TurnAnnouncer busy={busy} />
             <header className="task-header">
-                <div className="task-header-left">
+                <div className={`task-header-left${session?.parent_session_id ? ' has-origin' : ''}`}>
                     {editingTitle ? (
                         <input
                             className="title-edit"
@@ -1777,10 +1779,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         />
                     ) : (
                         <button type="button" className="task-title" onClick={startEditTitle} title={t('row.rename')}>
-                            <span>{isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(t, session)}</span>
+                            <span dir="auto">{isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(t, session)}</span>
                             <Edit3 size={12} aria-hidden="true" className="task-title-edit" />
                         </button>
                     )}
+                    <SessionOrigin session={session} />
+                    <StartedChats session={session} />
                 </div>
                 <div className="task-header-right">
                     <button

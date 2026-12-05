@@ -620,6 +620,8 @@ export async function pinSession(id: string, pinned: boolean): Promise<Session> 
     return apiFetch('PUT', `/sessions/${id}/pin`, { pinned });
 }
 
+export { renameSessionGroup, setSessionGroup } from './sessionGroupsApi';
+
 /**
  * Chats whose title or messages contain `query`, ignoring case and accents.
  * Eval and scheduled chats count only with `includeAutomated`.

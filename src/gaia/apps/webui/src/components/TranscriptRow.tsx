@@ -11,6 +11,7 @@ import { ChatAgentRecovery } from './ChatAgentRecovery';
 import { NativeAgentFailedNotice } from './NativeAgentFailedNotice';
 import type { Comparison } from '../hooks/useAnswerComparison';
 import type { Message } from '../types';
+import { isSessionNote } from '../utils/sessionNotes';
 
 export interface TranscriptRowProps {
     message: Message;
@@ -63,7 +64,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     const canRetry = !canTryAgain && !busy && !comparing && !readOnly
         && msg.role === 'assistant' && isLast
         && !msg.stopState && !msg.failed && !isErrorContent(msg.content);
-    const canChange = !busy && !unsent && msg.role === 'user' && !readOnly;
+    const canChange = !busy && !unsent && msg.role === 'user' && !readOnly && !isSessionNote(msg.content);
     const model = msg.stats?.model ?? answeredBy;
     // The model server or the model itself failed: switching agents wouldn't help.
     const agentsFault = msg.failed === true && !(msg.failure && NOT_THE_AGENTS_FAULT.has(msg.failure));

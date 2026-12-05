@@ -1168,6 +1168,36 @@ under `~/.gaia/tui/history/`. When the agent is an installed binary that runs
 through the background service instead, it doesn't keep them yet: `/sessions`
 and `--resume` say so rather than showing an empty list. `gaiacpp`, the Fast and light agent, doesn't keep sessions yet either: `--resume` with it stops and names Full-featured to use instead, and so does `/sessions`.
 
+To keep the list in order, press `p` on a session to pin it under **Pinned** at
+the top, and `p` again to unpin it. Press `g` to type a group name of up to 40
+characters: the session moves under that name, groups are listed by name after
+the pinned sessions, and an empty name takes it out of its group. A session GAIA
+started stays with the session that started it, so pin or group that one instead.
+A session waiting on you is listed under **Needs you** at the very top, wherever
+it is filed, with the session that started it. The group prompt lists the groups
+you already have.
+
+### Sessions GAIA starts
+
+On any model but Qwen3.5 2B and Gemma 4 E2B, GAIA can start other sessions for side tasks and
+bring their reports back into your chat. Each one is listed under the session
+that started it, with its own state, and the list refreshes every second.
+
+| Key | Does |
+|---|---|
+| `Enter` | Opens it. One that is still working asks first: `s` stops it and opens it, `k` keeps it running |
+| `n` | Renames the selected session (any session, not only a started one) |
+| `x` | Stops a working session this chat started |
+
+- **A started session's permission prompt appears in your chat**, named with
+  the session's title, while GAIA waits for it. Nothing runs unasked.
+- **Its first message is a brief from the session that started it**, shown as a
+  note. Type into it like any chat once it is open.
+- **`/sessions` typed during a turn opens when the turn ends**, like any
+  message you queue.
+- **Closing a chat ends the sessions it is still running.** Their transcripts
+  stay and reopen. A turn stopped this way is listed as `done`.
+
 ## Which agent program answers
 
 GAIA's agent comes as two programs: `gaiacpp`, which is Fast and light, and

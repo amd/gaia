@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Which features each model tier gets — the table, not an agent."""
 
+import dataclasses
 import sys
-from dataclasses import fields
+from dataclasses import fields, replace
 
 import pytest
 
@@ -26,6 +27,7 @@ from gaia.llm.lemonade_client import (
     LARGE_DEFAULT_MODEL_NAME,
     MODELS,
     NPU_DEFAULT_MODEL_NAME,
+    TINY_DEFAULT_MODEL_NAME,
 )
 
 
@@ -68,9 +70,11 @@ def test_every_feature_names_its_tools():
     assert set(FEATURE_TOOLS) == {f.name for f in fields(ModelFeatures)}
 
 
-def test_full_withholds_nothing_and_compact_withholds_every_feature_tool():
+def test_full_withholds_nothing_and_compact_withholds_every_feature_but_sessions():
     assert withheld_tools(FULL) == frozenset()
-    assert withheld_tools(COMPACT) == frozenset().union(*FEATURE_TOOLS.values())
+    assert withheld_tools(COMPACT) == frozenset().union(
+        *(tools for name, tools in FEATURE_TOOLS.items() if name != "sessions")
+    )
 
 
 def test_the_email_feature_names_every_email_tool():
@@ -148,6 +152,29 @@ def test_a_mac_tells_the_model_speech_is_off_and_not_to_improvise_it(monkeypatch
 def test_this_machine_is_judged_by_its_real_platform():
     proven = sys.platform in gaia.config.GaiaConfig.TESTED_SPEECH_OUTPUT_PLATFORMS
     assert (gaia.config.speech_output_unproven_reason() is None) == proven
+
+
+def test_a_model_can_go_without_one_feature_of_its_tier():
+    tiny = features_for_model(TINY_DEFAULT_MODEL_NAME)
+    assert not tiny.sessions
+    assert replace(tiny, sessions=True) == COMPACT
+    assert features_for_model(DEFAULT_MODEL_NAME) is COMPACT
+
+
+def test_a_forced_tier_ignores_the_models_withheld_features(monkeypatch):
+    monkeypatch.setenv(TIER_ENV, "compact")
+    assert features_for_model(TINY_DEFAULT_MODEL_NAME) is COMPACT
+
+
+def test_a_withheld_feature_that_does_not_exist_fails_loudly(monkeypatch):
+    requirement = dataclasses.replace(
+        MODELS["qwen3.5-2b"], withheld_features=frozenset({"side_chats"})
+    )
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.find_model_requirement", lambda _m: requirement
+    )
+    with pytest.raises(ValueError, match="unknown features \\['side_chats'\\]"):
+        features_for_model(TINY_DEFAULT_MODEL_NAME)
 
 
 def test_a_saved_tier_is_used_when_the_environment_names_none(monkeypatch, tmp_path):

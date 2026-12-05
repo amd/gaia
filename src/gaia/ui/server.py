@@ -62,6 +62,7 @@ from ._chat_helpers import (
     writing_tool_registry,
 )
 from .agent_loop import agent_loop
+from .child_sessions import child_sessions
 from .csp import content_security_policy
 
 # pylint: enable=unused-import
@@ -475,6 +476,9 @@ def create_app(
         # A client resetting a queued connection must not close the listener.
         keep_listening_after_client_resets(asyncio.get_running_loop())
         _eval_provider_kwargs()
+        child_sessions.configure(
+            db, app.state.session_locks, asyncio.get_running_loop()
+        )
         try:
             harness_router_mod.settle(free_models=False)
         except (GaiaConfigError, ValueError) as e:
@@ -792,6 +796,7 @@ def create_app(
         logger.info("Mobile access tunnel stopped")
         await scheduler.shutdown()
         logger.info("Task scheduler stopped")
+        child_sessions.shut_down(db)
         await agent_loop.stop()
         logger.info("AgentLoop stopped")
         await queue.shutdown()

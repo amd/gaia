@@ -85,3 +85,12 @@ def test_every_flagship_tool_narrates_as_an_action():
 )
 def test_flagship_narration_reads_as_plain_words(tool, expected):
     assert derive_narration(tool, {}) == expected
+
+
+@pytest.mark.parametrize(
+    "args", [{"timeout_seconds": 300}, {}, {"timeout_seconds": "x"}]
+)
+def test_a_wait_does_not_show_its_limit_as_a_bare_number(args):
+    assert (
+        derive_narration("wait_for_sessions", args) == "Waiting for the side sessions"
+    )

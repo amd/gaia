@@ -171,6 +171,16 @@ _SALIENT_ARG_KEYS = (
 #: Tools whose derived phrase reads badly or loses the point. Kept deliberately
 #: small — the generic deriver is the contract, this is the exception list.
 _NARRATION_OVERRIDES = {
+    "start_session": "Starting a side session",
+    "list_sessions": "Checking the sessions it started",
+    "send_session_message": "Messaging a side session",
+    "wait_for_sessions": "Waiting for the side sessions",
+    "read_session_report": "Reading a side session's report",
+    "rename_session": "Renaming a session",
+    "stop_session": "Stopping a side session",
+    "list_chats": "Listing your sessions",
+    "move_chat_to_group": "Moving a session to a group",
+    "pin_chat": "Pinning a session",
     "trust_project_folder": "Asking to trust this folder",
     "list_skills": "Checking your installed skills",
     "list_directory": "Listing folder contents",
@@ -452,6 +462,10 @@ def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str
     audio = _audio_narration(name, args)
     if audio is not None:
         return audio
+
+    if name == "wait_for_sessions":
+        # Its one argument is a time limit in seconds: a bare "300" says nothing.
+        return _NARRATION_OVERRIDES[name]
 
     if is_private_memory_write(name, args):
         detail = None

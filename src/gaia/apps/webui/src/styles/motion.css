@@ -23,6 +23,53 @@
     to { -webkit-mask-position: 0 0; mask-position: 0 0; }
 }
 
+/* Chat list: the same band sweeps the title of each chat that is working, so
+   a glance finds them among still rows. A long title keeps its fade: where
+   it overflows, the fade and the band are one mask, intersected. */
+.sb-row.is-running .sb-row-title {
+    -webkit-mask-image: linear-gradient(90deg, color-mix(in srgb, black 65%, transparent) 40%, black 50%, color-mix(in srgb, black 65%, transparent) 60%);
+    mask-image: linear-gradient(90deg, color-mix(in srgb, black 65%, transparent) 40%, black 50%, color-mix(in srgb, black 65%, transparent) 60%);
+    -webkit-mask-size: 250% 100%, 100% 100%;
+    mask-size: 250% 100%, 100% 100%;
+    -webkit-mask-composite: source-in;
+    mask-composite: intersect;
+    animation: sbTitleFade both, statusShimmer var(--duration-shimmer) var(--ease-in-out) infinite;
+    animation-timeline: scroll(self inline), auto;
+}
+
+@supports (animation-timeline: scroll()) {
+    @keyframes sbTitleFade {
+        from, to {
+            -webkit-mask-image: linear-gradient(90deg, color-mix(in srgb, black 65%, transparent) 40%, black 50%, color-mix(in srgb, black 65%, transparent) 60%), linear-gradient(to var(--fade-to), black calc(100% - var(--fade-size)), transparent);
+            mask-image: linear-gradient(90deg, color-mix(in srgb, black 65%, transparent) 40%, black 50%, color-mix(in srgb, black 65%, transparent) 60%), linear-gradient(to var(--fade-to), black calc(100% - var(--fade-size)), transparent);
+        }
+    }
+}
+
+/* A chat that starts waiting on the user rings its mark twice, then is still. */
+.sb-state.is-waiting {
+    position: relative;
+}
+.sb-state.is-waiting::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1.5px var(--accent-yellow);
+    opacity: 0;
+    animation: sbNeedsYou var(--duration-wash) var(--ease) 2;
+}
+
+@keyframes sbNeedsYou {
+    from { opacity: 0.7; transform: scale(1); }
+    to { opacity: 0; transform: scale(2.6); }
+}
+
+/* A turn that ends in a chat the user isn't reading washes its row once. */
+.sb-row.is-finished {
+    animation: spAppearWash var(--duration-wash) var(--ease-in-out);
+}
+
 /* Plan checklist: a step ticks over when it finishes, live turns only. */
 .agent-activity.active .flow-plan-item .plan-icon-done {
     animation: planTick var(--duration-slow) var(--ease);
@@ -74,6 +121,14 @@
         -webkit-mask-image: none;
         mask-image: none;
         color: inherit;
+    }
+
+    /* The band goes; the scroll-driven fade for a long title stays. */
+    .sb-row.is-running .sb-row-title {
+        -webkit-mask-image: none;
+        mask-image: none;
+        animation: fade-cut-inline both;
+        animation-timeline: scroll(self inline);
     }
 
     /* The dot wave ends on its dim frame; keep the dots readable. */

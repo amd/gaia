@@ -597,12 +597,65 @@ class SessionResponse(BaseModel):
     inference_description: Optional[str] = None
     # The chat list as a queue (#5221).
     pinned: bool = False
+    # The group the chat is filed under in the chat list; None for none.
+    group: Optional[str] = None
     # A turn finished since the user last opened the chat.
     unread: bool = False
     # How the last turn ended: "done", "failed" or "stopped"; None before any.
     last_run_status: Optional[str] = None
     # "chat" for a person's chats; "eval" and "scheduled" are hidden by default.
     kind: str = "chat"
+    # The session whose agent started this one; None for a chat a person started.
+    parent_session_id: Optional[str] = None
+    # Its latest report has not been handed to the session that started it.
+    report_pending: bool = False
+
+
+class StartChildSessionRequest(BaseModel):
+    """Start a session from another session, on a brief."""
+
+    title: str = Field(..., max_length=200)
+    brief: str
+    working_folder: Optional[str] = None
+
+
+class SessionMessageRequest(BaseModel):
+    """A message for a started session from the session that started it."""
+
+    message: str
+
+
+class ChildSessionResponse(BaseModel):
+    """A started session: its state and, once a turn has ended, its report."""
+
+    id: str
+    title: str
+    # "working", "waiting" (on the user), "done", "failed" or "stopped".
+    state: str
+    report_pending: bool = False
+    working_folder: Optional[str] = None
+    report: Optional[str] = None
+
+
+class ChildSessionListResponse(BaseModel):
+    sessions: List[ChildSessionResponse]
+
+
+class SessionGroupRequest(BaseModel):
+    """File a chat under a group; an empty or missing name takes it out."""
+
+    group: Optional[str] = None
+
+
+class RenameSessionGroupRequest(BaseModel):
+    """Rename a group; an empty or missing ``new_name`` empties it."""
+
+    name: str
+    new_name: Optional[str] = None
+
+
+class RenameSessionGroupResponse(BaseModel):
+    changed: int
 
 
 class SessionPinRequest(BaseModel):

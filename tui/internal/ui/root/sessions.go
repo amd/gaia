@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -144,7 +146,7 @@ func (m FlagshipModel) openSessions(allKinds bool) (tea.Model, tea.Cmd) {
 		m.say("Cannot list sessions: " + err.Error())
 		return m.leaveSessions()
 	}
-	panel := sessions.New(dir, m.sessionID, allKinds, filelock.Held, m.width, m.height)
+	panel := sessions.New(dir, m.sessionID, allKinds, m.held(), m.width, m.height)
 	m.sessionsPanel = &panel
 	m.activeView = viewSessions
 	return m, panel.Init()
@@ -195,7 +197,8 @@ func (m FlagshipModel) updateSessions(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // resumeSession replaces the chat on screen with session s: its transcript is
 // redrawn and the agent is restarted on its history file, so the model
-// remembers it too. A turn still running is only stopped once the user says so.
+// remembers it too. A turn still running, here or in a session this chat
+// started, is only stopped once the user says so.
 func (m FlagshipModel) resumeSession(s sessionstore.Session) (tea.Model, tea.Cmd) {
 	switch {
 	case m.chat != nil && s.ID == m.sessionID:
@@ -203,6 +206,10 @@ func (m FlagshipModel) resumeSession(s sessionstore.Session) (tea.Model, tea.Cmd
 		return m.leaveSessions()
 	case s.Live && m.chatClient.closingDone(s.ID) != nil:
 		return m.awaitClose(s)
+	case s.Live && m.sessionID != "" && s.Parent == m.sessionID && m.sessionsPanel != nil:
+		panel := m.sessionsPanel.AskStopChild(s)
+		m.sessionsPanel = &panel
+		return m, nil
 	case s.Live:
 		m.say(fmt.Sprintf("%q is open in another GAIA window. Close it there, then reopen it here.", title(s)))
 		return m.leaveSessions()
@@ -315,7 +322,7 @@ func title(s sessionstore.Session) string {
 func resumedTranscript(s sessionstore.Session, turns []sessionstore.Turn) []chat.Message {
 	msgs := make([]chat.Message, 0, 2*len(turns)+1)
 	for _, t := range turns {
-		msgs = append(msgs, chat.Message{Role: chat.RoleUser, Content: t.User})
+		msgs = append(msgs, askedBy(t.User))
 		if t.Error != "" {
 			msgs = append(msgs, chat.Message{Role: chat.RoleError, Content: t.Error})
 		} else {
@@ -327,4 +334,202 @@ func resumedTranscript(s sessionstore.Session, turns []sessionstore.Turn) []chat
 		note = fmt.Sprintf("Reopened %q — its last turn stopped before it finished; ask again to retry it.", title(s))
 	}
 	return append(msgs, chat.Message{Role: chat.RoleStatus, Content: note})
+}
+
+// briefMarker is the first line of a turn another session asked for
+// (BRIEF_MARKER in gaia/agents/tools/session_tools.py).
+const briefMarker = "[session-brief]"
+
+// askedBy redraws what a turn was asked: the user's own words as theirs, a
+// brief from the session that started this one as a note, never as "You".
+func askedBy(asked string) chat.Message {
+	first, rest, _ := strings.Cut(asked, "\n")
+	if strings.TrimSpace(first) != briefMarker {
+		return chat.Message{Role: chat.RoleUser, Content: asked}
+	}
+	return chat.Message{Role: chat.RoleStatus, Content: "From the session that started this one:\n" + rest}
+}
+
+func (m FlagshipModel) held() sessionstore.Held {
+	if m.sessionHeld != nil {
+		return m.sessionHeld
+	}
+	return filelock.Held
+}
+
+// current is the client behind the chat on screen; nil before one is up.
+func (b *clientBox) current() client.AgentClient {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.c
+}
+
+// sessionController is the chat's agent as something that can rename, file and
+// stop sessions, or the line saying why it can't do action.
+func (m FlagshipModel) sessionController(action string) (client.SessionController, string) {
+	c := m.chatClient.current()
+	if c == nil {
+		return nil, fmt.Sprintf("No chat is open yet, so there is no agent to %s a session. Open one first.", action)
+	}
+	ctl, ok := c.(client.SessionController)
+	if r, reports := c.(client.CapabilityReporter); ok && reports {
+		if supported, known := r.Supports(client.CapabilitySessionControl); known && !supported {
+			ok = false
+		}
+	}
+	if !ok {
+		return nil, fmt.Sprintf("This agent can't %s sessions. Only GAIA's Python agent can.", action)
+	}
+	return ctl, ""
+}
+
+// panelSay answers in the list when it is open, else in the chat.
+func (m *FlagshipModel) panelSay(text string) {
+	if m.sessionsPanel == nil {
+		m.say(text)
+		return
+	}
+	panel := m.sessionsPanel.Say(text)
+	m.sessionsPanel = &panel
+}
+
+// renameSession asks the chat's agent to retitle a session. Nothing comes
+// back on the wire: the list shows the new title once the agent has written it.
+func (m FlagshipModel) renameSession(msg sessions.RenameMsg) (tea.Model, tea.Cmd) {
+	ctl, why := m.sessionController("rename")
+	switch {
+	case ctl == nil:
+		m.panelSay(why)
+	default:
+		if err := ctl.RenameSession(msg.ID, msg.Title); err != nil {
+			m.panelSay("Could not rename the session: " + err.Error())
+		} else {
+			m.panelSay(fmt.Sprintf("Renaming it to %q.", msg.Title))
+		}
+	}
+	return m, nil
+}
+
+// groupSession asks the chat's agent to file a session under a group, or take
+// it out of one. The list moves the row once the agent has written it.
+func (m FlagshipModel) groupSession(msg sessions.GroupMsg) (tea.Model, tea.Cmd) {
+	ctl, why := m.sessionController("group")
+	switch {
+	case ctl == nil:
+		m.panelSay(why)
+	default:
+		if err := ctl.GroupSession(msg.ID, msg.Group); err != nil {
+			m.panelSay("Could not group the session: " + err.Error())
+		} else if msg.Group == "" {
+			m.panelSay("Taking it out of its group.")
+		} else {
+			m.panelSay(fmt.Sprintf("Moving it to %q.", msg.Group))
+		}
+	}
+	return m, nil
+}
+
+// pinSession asks the chat's agent to pin or unpin a session.
+func (m FlagshipModel) pinSession(msg sessions.PinMsg) (tea.Model, tea.Cmd) {
+	ctl, why := m.sessionController("pin")
+	switch {
+	case ctl == nil:
+		m.panelSay(why)
+	default:
+		if err := ctl.PinSession(msg.ID, msg.Pinned); err != nil {
+			m.panelSay("Could not pin the session: " + err.Error())
+		} else if msg.Pinned {
+			m.panelSay("Pinning it to the top of the list.")
+		} else {
+			m.panelSay("Unpinning it.")
+		}
+	}
+	return m, nil
+}
+
+// stopChild asks the chat's agent to stop a session it started.
+func (m FlagshipModel) stopChild(msg sessions.StopChildMsg) (tea.Model, tea.Cmd) {
+	ctl, why := m.sessionController("stop")
+	switch {
+	case ctl == nil:
+		m.panelSay(why)
+	default:
+		if err := ctl.StopSession(msg.ID); err != nil {
+			m.panelSay("Could not stop the session: " + err.Error())
+		} else {
+			m.panelSay("Stopping it. Its row changes once the turn has ended.")
+		}
+	}
+	return m, nil
+}
+
+const (
+	childStopPoll = 250 * time.Millisecond
+	// childStopTries bounds the wait for a stopped session to let go: 15 s.
+	childStopTries = 60
+)
+
+// childStopPollMsg is one look at whether session, asked to stop, still
+// holds its lock.
+type childStopPollMsg struct {
+	session sessionstore.Session
+	try     int
+}
+
+func pollChildStop(s sessionstore.Session, try int) tea.Cmd {
+	return tea.Tick(childStopPoll, func(time.Time) tea.Msg { return childStopPollMsg{session: s, try: try} })
+}
+
+// stopAndOpenChild stops a session this chat's agent is still running and
+// opens it once that agent's child process has exited.
+func (m FlagshipModel) stopAndOpenChild(s sessionstore.Session) (tea.Model, tea.Cmd) {
+	ctl, why := m.sessionController("stop")
+	if ctl == nil {
+		m.panelSay(why)
+		return m, nil
+	}
+	if err := ctl.StopSession(s.ID); err != nil {
+		m.panelSay("Could not stop the session: " + err.Error())
+		return m, nil
+	}
+	if m.sessionsPanel == nil {
+		return m, nil
+	}
+	panel := m.sessionsPanel.AwaitStop(s)
+	m.sessionsPanel = &panel
+	return m, pollChildStop(s, 1)
+}
+
+// openStoppedChild finishes stopAndOpenChild. A poll for a session the user
+// is no longer waiting on is dropped.
+func (m FlagshipModel) openStoppedChild(msg childStopPollMsg) (tea.Model, tea.Cmd) {
+	s := msg.session
+	if m.sessionsPanel == nil || m.sessionsPanel.Opening() != s.ID {
+		return m, nil
+	}
+	dir, err := m.storeDir()
+	if err != nil {
+		m.panelSay("Cannot reopen the session: " + err.Error())
+		return m, nil
+	}
+	live, err := m.held()(sessionstore.LockPath(dir, s.ID))
+	if err != nil {
+		m.panelSay(fmt.Sprintf("Cannot tell whether %q has stopped: %v", title(s), err))
+		return m, nil
+	}
+	if live {
+		if msg.try >= childStopTries {
+			m.panelSay(fmt.Sprintf("%q was asked to stop but is still working after %d seconds, so it was not opened. "+
+				"Try again in a moment.", title(s), int(childStopPoll*childStopTries/time.Second)))
+			return m, nil
+		}
+		return m, pollChildStop(s, msg.try+1)
+	}
+	fresh, err := sessionstore.Get(dir, s.ID, m.held())
+	if err != nil {
+		m.panelSay("Cannot reopen the session: " + err.Error())
+		return m, nil
+	}
+	m.panelSay("")
+	return m.resumeSession(fresh)
 }

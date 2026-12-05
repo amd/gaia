@@ -63,6 +63,7 @@ window a control ack could not.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
@@ -93,6 +94,7 @@ from gaia.agents.base.model_switch import (  # noqa: F401
     is_claude_model,
     switch_concrete_model,
 )
+from gaia.agents.tools.session_tools import checked_group
 from gaia.llm.inference_location import resolve_inference_location
 from gaia.llm.lemonade_client import (
     LemonadeClient,
@@ -242,6 +244,54 @@ def _clear_from_host(
     logger.info("conversation history cleared by host /clear")
 
 
+#: ``rename_session`` retitles any listed session; ``stop_session`` stops the
+#: running turn of a session this one started. Both need ``SessionControls``.
+CONTROL_RENAME_SESSION = "rename_session"
+CONTROL_STOP_SESSION = "stop_session"
+CONTROL_GROUP_SESSION = "group_session"
+CONTROL_PIN_SESSION = "pin_session"
+
+
+class SessionControls:
+    """What the host's session verbs act on: this session's listing and its children."""
+
+    def __init__(self, index: Optional[SessionIndex], host: Any = None) -> None:
+        self._index = index
+        self._host = host
+
+    def rename(self, session_id: str, title: str) -> None:
+        from gaiapy import session_index
+
+        if self._index is None:
+            raise RuntimeError("this session keeps no listing to rename in")
+        if session_id == self._index.session_id:
+            self._index.rename(title)
+        else:
+            session_index.rename_session(
+                self._index.meta_path.parent, session_id, title
+            )
+
+    def file(self, session_id: str, **changes: Any) -> None:
+        """Set the group or the pin of a listed session."""
+        from gaiapy import session_index
+
+        if self._index is None:
+            raise RuntimeError("this session keeps no listing to file sessions in")
+        if session_id == self._index.session_id:
+            # Through the index's own lock: a turn may be saving its status now.
+            self._index.file(**changes)
+        else:
+            session_index.file_session(
+                self._index.meta_path.parent, session_id, **changes
+            )
+
+    def stop(self, session_id: str) -> None:
+        if self._host is None:
+            raise RuntimeError("this session cannot have started other sessions")
+        if not self._host.stop(session_id):
+            logger.info("stop_session: %s had no running turn", session_id)
+
+
 #: ``cancel`` stops the running turn but not the process, so loaded skills,
 #: "always" grants, history and full access all survive it.
 CONTROL_CANCEL = "cancel"
@@ -343,6 +393,24 @@ class PermissionState:
             "ENABLED" if enabled else "disabled",
             ("off" if enabled else "on") if self._lifts_shell_gates else "still on",
         )
+
+    @contextlib.contextmanager
+    def asking_a_person(self, handler: Any):
+        """Make *handler* ask its next prompts even while full access is on.
+
+        For a prompt relayed from a session this one started: full access was
+        given to this session, not to that one. On exit the handler gets the
+        state as it stands then, so a toggle made meanwhile is kept.
+        """
+        with self._lock:
+            handler.auto_approve_gated_tools = False
+            handler.full_access = False
+            handler.grants_paths = False
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._apply(handler, self._full_access)
 
     def set_accept_edits(self, enabled: bool) -> None:
         """Turn "accept edits" on or off, from the very next gated tool."""
@@ -536,7 +604,11 @@ def parse_query(line: str) -> str:
     return line
 
 
-def apply_control(message: Dict[str, Any], state: PermissionState) -> None:
+def apply_control(
+    message: Dict[str, Any],
+    state: PermissionState,
+    sessions: Optional[SessionControls] = None,
+) -> None:
     """Act on one control message.
 
     Nothing is written to stdout from here. The wire is turn-scoped — the reader
@@ -573,6 +645,27 @@ def apply_control(message: Dict[str, Any], state: PermissionState) -> None:
             decision = DECISION_DENY
         confirm_id = message.get("confirm_id")
         state.resolve(decision, str(confirm_id) if confirm_id else None)
+    elif verb in (
+        CONTROL_RENAME_SESSION,
+        CONTROL_STOP_SESSION,
+        CONTROL_GROUP_SESSION,
+        CONTROL_PIN_SESSION,
+    ):
+        if sessions is None:
+            raise RuntimeError(f"{verb} needs a session listing; this launch has none")
+        session_id = str(message.get("session_id") or "")
+        if verb == CONTROL_RENAME_SESSION:
+            sessions.rename(session_id, str(message.get("title") or ""))
+        elif verb == CONTROL_GROUP_SESSION:
+            if not isinstance(message.get("group"), str):
+                raise ValueError(f'{verb} needs "group": a name, or "" for none')
+            sessions.file(session_id, group=checked_group(message["group"]))
+        elif verb == CONTROL_PIN_SESSION:
+            if not isinstance(message.get("pinned"), bool):
+                raise ValueError(f'{verb} needs "pinned": true or false')
+            sessions.file(session_id, pinned=message["pinned"])
+        else:
+            sessions.stop(session_id)
     else:
         logger.warning("Ignored unknown control verb %r", verb)
 
@@ -1025,7 +1118,11 @@ def run_model_command(agent: Any, query: str, out) -> None:
     )
 
 
-def _pump_stdin(queries: "queue.Queue", state: PermissionState) -> None:
+def _pump_stdin(
+    queries: "queue.Queue",
+    state: PermissionState,
+    sessions: Optional[SessionControls] = None,
+) -> None:
     """Read stdin forever, routing control lines away from the query queue.
 
     A dedicated thread is the whole point. The turn loop used to read stdin
@@ -1052,7 +1149,7 @@ def _pump_stdin(queries: "queue.Queue", state: PermissionState) -> None:
                 queries.put(_ClearHistory())
                 continue
             try:
-                apply_control(control, state)
+                apply_control(control, state, sessions)
             except Exception:  # pylint: disable=broad-exception-caught
                 # A malformed control line must never take the pump down:
                 # losing this thread means every later confirmation hangs with
@@ -1120,6 +1217,18 @@ def follow_settings(agent: Any, config_kwargs: Dict[str, Any]) -> Any:
     close_agent(agent)
     logger.info("rebuilt the agent for settings changed since it was built")
     return new
+
+
+def _child_launch_args(agent: Any, dev: bool) -> List[str]:
+    """Flags that put a started session on the model this one is on now."""
+    flags = ["--dev"] if dev else []
+    if getattr(agent, "hybrid_router", None) is not None:
+        from gaia.llm.hybrid import HYBRID_MODEL_ID
+
+        return [*flags, "--model", HYBRID_MODEL_ID]
+    if getattr(agent, "_use_claude", False):
+        return [*flags, "--use-claude", "--claude-model", agent.model_id]
+    return [*flags, "--model", agent.model_id] if agent.model_id else flags
 
 
 def _drain_memory(agent) -> None:
@@ -1794,6 +1903,7 @@ def dispatch_query(
     dev: bool = False,
     state: Optional[PermissionState] = None,
     index: Optional[SessionIndex] = None,
+    session_host: Any = None,
 ) -> None:
     """Route one line off the query queue: a sentinel, or a real turn.
 
@@ -1846,6 +1956,9 @@ def dispatch_query(
     if index is not None:
         guarded(index, lambda: index.turn_started(query), out)
         out = IndexedOut(out, index)
+    if session_host is not None:
+        # Reports that arrived while this session was idle ride in front.
+        query = session_host.with_pending_reports(query)
     run_turn(agent, query, out, dev=dev, state=state)
 
 
@@ -1884,6 +1997,17 @@ def build_parser() -> "argparse.ArgumentParser":
         help="Keep a listing of this session beside --history-file so a host "
         "can show and reopen it: 'chat' for an interactive session, or "
         "another word (e.g. 'eval', 'scheduled') that hosts hide by default.",
+    )
+    parser.add_argument(
+        "--parent-session",
+        default="",
+        help="The id of the session whose agent started this one. Recorded in "
+        "the listing so a host can show it under that session.",
+    )
+    parser.add_argument(
+        "--session-title",
+        default="",
+        help="Start the listing with this title instead of the first question.",
     )
     parser.add_argument(
         "--use-claude",
@@ -1991,7 +2115,6 @@ def main(argv: Optional[list] = None) -> int:
             config_kwargs["use_claude"] = True
             if args.claude_model:
                 config_kwargs["claude_model"] = args.claude_model
-        agent = GaiaAgent(config=GaiaAgentConfig(**config_kwargs))
         from pathlib import Path
         from uuid import uuid4
 
@@ -2002,9 +2125,28 @@ def main(argv: Optional[list] = None) -> int:
             / "history"
             / f"{uuid4().hex}.sqlite3"
         )
+        index = open_index(
+            history_path, args.session_kind, args.parent_session, args.session_title
+        )
+        agent_box: Dict[str, Any] = {}
+        # A listed session the user started may start others; one that was
+        # started by a session may not.
+        session_host = None
+        if index is not None and not args.parent_session:
+            from gaiapy.child_sessions import ProcessSessionHost
+
+            session_host = ProcessSessionHost(
+                history_dir=Path(history_path).parent,
+                parent_id=index.session_id,
+                launch_args=lambda: _child_launch_args(agent_box["agent"], args.dev),
+                permissions=state,
+                log_file=log_path(),
+            )
+            config_kwargs["session_host"] = session_host
+        agent = GaiaAgent(config=GaiaAgentConfig(**config_kwargs))
+        agent_box["agent"] = agent
         agent.conversation_history = SessionHistory(history_path)
         logger.info("Session transcript: %s", history_path)
-        index = open_index(history_path, args.session_kind)
     except Exception as exc:
         print(traceback.format_exc(), file=sys.stderr)
         _write_if_wire_alive(_terminal_error(exc), out)
@@ -2047,7 +2189,10 @@ def main(argv: Optional[list] = None) -> int:
     # takes queries off the queue the pump fills.
     queries: "queue.Queue" = queue.Queue()
     threading.Thread(
-        target=_pump_stdin, args=(queries, state), daemon=True, name="stdin-pump"
+        target=_pump_stdin,
+        args=(queries, state, SessionControls(index, session_host)),
+        daemon=True,
+        name="stdin-pump",
     ).start()
 
     while True:
@@ -2059,7 +2204,16 @@ def main(argv: Optional[list] = None) -> int:
             continue
         try:
             agent = follow_settings(agent, config_kwargs)
-            dispatch_query(agent, query, out, dev=args.dev, state=state, index=index)
+            agent_box["agent"] = agent
+            dispatch_query(
+                agent,
+                query,
+                out,
+                dev=args.dev,
+                state=state,
+                index=index,
+                session_host=session_host,
+            )
         except BrokenPipeError:
             # The wire is the parent. It being gone is not a turn to report.
             logger.warning("stdout closed mid-turn — ending the run loop")
@@ -2071,6 +2225,8 @@ def main(argv: Optional[list] = None) -> int:
                 break
 
     # stdin closed: the parent is done with us.
+    if session_host is not None:
+        session_host.close()
     _drain_memory(agent)
     if index is not None:
         guarded(index, index.closed)

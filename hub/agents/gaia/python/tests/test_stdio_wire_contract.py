@@ -54,11 +54,27 @@ class _RecordingState(stdio.PermissionState):
         self.calls.append(("tool_decision", decision, confirm_id))
 
 
+class _RecordingSessions:
+    """Records the session verbs in the same list as the permission verbs."""
+
+    def __init__(self, calls):
+        self._calls = calls
+
+    def rename(self, session_id, title):
+        self._calls.append(("rename_session", session_id, title))
+
+    def stop(self, session_id):
+        self._calls.append(("stop_session", session_id))
+
+    def file(self, session_id, **changes):
+        self._calls.append(("file", session_id, changes))
+
+
 def _pump(monkeypatch, lines):
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(lines) + "\n"))
     queries = queue.Queue()
     state = _RecordingState()
-    stdio._pump_stdin(queries, state)
+    stdio._pump_stdin(queries, state, _RecordingSessions(state.calls))
     drained = []
     while not queries.empty():
         drained.append(queries.get_nowait())
@@ -94,6 +110,45 @@ def test_each_control_verb_is_handled_by_the_stdin_pump(monkeypatch):
         json.dumps({STDIN["control_key"]: "accept_edits", "enabled": True}),
         json.dumps({STDIN["control_key"]: "cancel"}),
         json.dumps({STDIN["control_key"]: "clear_history"}),
+        json.dumps(
+            {
+                STDIN["control_key"]: "rename_session",
+                **dict(
+                    zip(
+                        STDIN["control_verbs"]["rename_session"]["fields"],
+                        ["5e550001", "New name"],
+                    )
+                ),
+            }
+        ),
+        json.dumps(
+            {
+                STDIN["control_key"]: "stop_session",
+                STDIN["control_verbs"]["stop_session"]["fields"][0]: "5e550002",
+            }
+        ),
+        json.dumps(
+            {
+                STDIN["control_key"]: "group_session",
+                **dict(
+                    zip(
+                        STDIN["control_verbs"]["group_session"]["fields"],
+                        ["5e550001", "  Home   admin "],
+                    )
+                ),
+            }
+        ),
+        json.dumps(
+            {
+                STDIN["control_key"]: "pin_session",
+                **dict(
+                    zip(
+                        STDIN["control_verbs"]["pin_session"]["fields"],
+                        ["5e550001", True],
+                    )
+                ),
+            }
+        ),
     ]
     assert {json.loads(line)[STDIN["control_key"]] for line in lines} == set(
         STDIN["control_verbs"]
@@ -106,6 +161,10 @@ def test_each_control_verb_is_handled_by_the_stdin_pump(monkeypatch):
         ("full_access", True),
         ("accept_edits", True),
         ("cancel", "host asked to cancel"),
+        ("rename_session", "5e550001", "New name"),
+        ("stop_session", "5e550002"),
+        ("file", "5e550001", {"group": "Home admin"}),
+        ("file", "5e550001", {"pinned": True}),
     ]
     assert isinstance(drained[0], stdio._ClearHistory)
     assert drained[1:] == [None]
@@ -401,3 +460,51 @@ def test_context_usage_matches_the_fixture(tmp_path):
     assert event["type"] == "context_usage"
     assert set(event) - {"type"} == set(EVENTS["context_usage"]["fields"])
     _Agent.conversation_history.close()
+
+
+def test_a_session_verb_without_a_listing_is_an_error_not_a_silent_no_op(caplog):
+    """The pump logs it and keeps reading; nothing pretends the rename happened."""
+    with pytest.raises(RuntimeError, match="needs a session listing"):
+        stdio.apply_control(
+            {STDIN["control_key"]: "rename_session", "session_id": "5e550001"},
+            _RecordingState(),
+        )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        {"gaia_control": "pin_session", "session_id": "5e550001", "pinned": "yes"},
+        {"gaia_control": "pin_session", "session_id": "5e550001"},
+        {"gaia_control": "group_session", "session_id": "5e550001", "group": "g" * 41},
+        {"gaia_control": "group_session", "session_id": "5e550001"},
+        {"gaia_control": "group_session", "session_id": "5e550001", "group": 5},
+    ],
+)
+def test_a_filing_verb_with_a_bad_value_files_nothing(monkeypatch, line):
+    """An unreadable pin or an over-long group name is refused, not guessed at."""
+    _drained, state = _pump(monkeypatch, [json.dumps(line)])
+
+    assert not [call for call in state.calls if call[0] == "file"]
+
+
+def test_filing_its_own_session_goes_through_the_index_not_around_it(tmp_path):
+    """The owner's lock orders a pin against a turn's status write."""
+    from gaiapy.session_index import SessionIndex, read_meta
+
+    index = SessionIndex(str(tmp_path / "5e550001.sqlite3"), "chat")
+    other = SessionIndex(str(tmp_path / "5e550002.sqlite3"), "chat")
+    index.turn_started("q")
+    other.turn_started("q")
+    controls = stdio.SessionControls(index)
+
+    controls.file("5e550001", pinned=True)
+    controls.file("5e550002", group="Work")
+    index.observe({"type": "final", "answer": "a"})
+
+    own = read_meta(tmp_path, "5e550001")
+    assert index.meta["pinned"] is True
+    assert own["pinned"] is True and own["status"] == "done" and own["turns"] == 1
+    assert read_meta(tmp_path, "5e550002")["group"] == "Work"
+    index.closed()
+    other.closed()

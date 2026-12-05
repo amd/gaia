@@ -53,11 +53,13 @@ def flagship_registry():
         # Opt-in (GAIA_DYNAMIC_TOOLS=1 / the UI toggle), and the bundles must
         # still cover the registry whenever someone turns it on.
         # On gpt-oss, the one model family that also registers set_reasoning_effort.
+        # With a session host that can file chats, so the session tools register.
         agent = GaiaAgent(
             config=GaiaAgentConfig(
                 silent_mode=True,
                 dynamic_tools=True,
                 model_id=GPT_OSS_20B_MODEL_NAME,
+                session_host=_FilingHost(),
             )
         )
         assert agent.tool_loader is not None, (
@@ -67,6 +69,13 @@ def flagship_registry():
         agent._memory_store = object()
         agent._register_tools()
         return set(agent._tools_registry)
+
+
+class _FilingHost:
+    """Never called: registration only checks for a host that can file chats."""
+
+    def chats(self):
+        return []
 
 
 def _bundle_members() -> set[str]:
@@ -145,8 +154,10 @@ def test_core_is_the_list_every_session_starts_on():
         "search_web",
         "set_loop_state",
         "sleep",
+        "start_session",
         "summarize_document",
         "update_memory",
+        "wait_for_sessions",
         "write_file",
     }
 

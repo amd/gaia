@@ -4,7 +4,7 @@
 /** Every chat reaches the sidebar, not just the first page (#5254). */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { listSessions, SESSION_PAGE_SIZE } from '../api';
+import { listSessions, renameSessionGroup, SESSION_PAGE_SIZE, setSessionGroup } from '../api';
 
 function jsonResponse(body: unknown): Response {
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -47,5 +47,30 @@ describe('listSessions', () => {
         fetchMock.mockResolvedValue(jsonResponse({ sessions: chats(0, 3), total: 3 }));
         expect((await listSessions()).sessions).toHaveLength(3);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('chat groups on the wire', () => {
+    beforeEach(() => vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ changed: 2 }))));
+    afterEach(() => vi.unstubAllGlobals());
+    const sent = () => {
+        const [url, init] = (fetch as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+        return { url: String(url), method: init.method, body: JSON.parse(String(init.body)) };
+    };
+
+    it('files a chat under a group, or under none', async () => {
+        await setSessionGroup('s1', 'Work');
+        expect(sent()).toEqual({ url: expect.stringMatching(/\/api\/sessions\/s1\/group$/), method: 'PUT', body: { group: 'Work' } });
+        (fetch as ReturnType<typeof vi.fn>).mockClear();
+        await setSessionGroup('s1', null);
+        expect(sent().body).toEqual({ group: null });
+    });
+
+    it('renames a group, and sends no new name to ungroup it', async () => {
+        await renameSessionGroup('Work', 'Job');
+        expect(sent()).toEqual({ url: expect.stringMatching(/\/api\/session-groups$/), method: 'PUT', body: { name: 'Work', new_name: 'Job' } });
+        (fetch as ReturnType<typeof vi.fn>).mockClear();
+        await renameSessionGroup('Work', null);
+        expect(sent().body).toEqual({ name: 'Work' });
     });
 });

@@ -481,7 +481,7 @@ function App() {
                     if (!initial && list.length === 0 && useChatStore.getState().sessions.length > 0) return;
                     // Includes the model and inference location, so a model change reaches the indicators.
                     const fp = list
-                        .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}`)
+                        .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}|${s.parent_session_id}|${s.report_pending}|${s.group}`)
                         .join('\n');
                     if (fp === sessionFingerprint.current) return;
                     sessionFingerprint.current = fp;
@@ -499,7 +499,7 @@ function App() {
         return () => clearInterval(t);
     }, [setSessions]);
 
-    useEffect(() => startActiveRunsPoll(), []);
+    useEffect(() => startActiveRunsPoll({ onUnknownSession: () => reloadSessions.current() }), []);
     // Schedules run unattended: a failed run raises a notification even with the panel closed.
     useEffect(() => {
         const load = () => { void useScheduleStore.getState().loadSchedules(); };

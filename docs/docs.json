@@ -440,6 +440,7 @@
               "plans/daemon-convergence",
               "plans/autonomy-engine",
               "plans/goal-mode",
+              "plans/multi-session-tasks",
               "plans/developer-mode"
             ]
           },

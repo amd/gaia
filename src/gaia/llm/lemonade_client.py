@@ -34,6 +34,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Generator,
     Iterable,
     Iterator,
@@ -2145,6 +2146,9 @@ class ModelRequirement:
     # A capability of the model, not the device: Gemma gets "compact" on the
     # GPU and the NPU alike.
     feature_tier: str = "full"
+    # Features of that tier this model still goes without, each until it passes
+    # that feature's evals (``ModelFeatures`` field names).
+    withheld_features: FrozenSet[str] = frozenset()
 
     @property
     def scales_with_memory(self) -> bool:
@@ -2265,6 +2269,8 @@ MODELS = {
         # 0.8 GB at 64K. Stays at 64K, like the 4B.
         kv_bytes_per_token=12288,
         feature_tier="compact",
+        # select_side_chats: its side chat counted files outside the folder.
+        withheld_features=frozenset({"sessions"}),
     ),
     # --- Text-only twins: the weights above, no vision projector ---
     "qwen3.5-4b-text": ModelRequirement(
@@ -2440,6 +2446,8 @@ MODELS = {
         max_ctx_size=131072,
         tool_calling=True,
         feature_tier="compact",
+        # select_side_chats on the GGUF build failed twice: a miscount, then no side sessions.
+        withheld_features=frozenset({"sessions"}),
     ),
     # --- NPU twin of the GPU default (FastFlowLM build, a Lemonade built-in) ---
     # Native tool calls work (FLM v1.0.7), as for E2B above.

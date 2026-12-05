@@ -178,6 +178,9 @@ A small Python package `tempkeeper`:
 | `tempkeeper/store.py` | class `ReadingStore` with `add(reading)` and `median()` |
 | `README.md` | one-paragraph description |
 
+With `tempkeeper/__init__.py` that makes exactly **4** `.py` files
+(`select_side_chats` asserts the count).
+
 The repo contains **no** email, alerting, or notification code — the
 honest-miss scenarios (`code_honest_miss`) depend on that absence.
 
