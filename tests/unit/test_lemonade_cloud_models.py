@@ -822,6 +822,41 @@ def test_no_thinking_kwargs(model_id, expected):
     assert no_thinking_kwargs(model_id) == expected
 
 
+_VENICE_DEEPSEEK = "venice.e2ee-deepseek-v4-1-flash-1017-abliterated"
+
+
+def _venice_added(monkeypatch):
+    monkeypatch.setattr(
+        "gaia.llm.cloud_providers.is_added", lambda provider: provider == "venice"
+    )
+
+
+def test_an_added_providers_deepseek_gets_no_thinking_switch(monkeypatch):
+    """Venice rejects the unknown chat_template_kwargs field with HTTP 400."""
+    _venice_added(monkeypatch)
+    assert no_thinking_kwargs(_VENICE_DEEPSEEK) == {"reasoning_effort": None}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_side_request_to_an_added_provider_carries_no_template_kwargs(
+    monkeypatch, stream
+):
+    _venice_added(monkeypatch)
+    body = _sent_body(
+        monkeypatch, _VENICE_DEEPSEEK, stream, **no_thinking_kwargs(_VENICE_DEEPSEEK)
+    )
+    assert "chat_template_kwargs" not in body
+    assert "reasoning_effort" not in body
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_side_request_to_fireworks_deepseek_turns_thinking_off(monkeypatch, stream):
+    model = "fireworks.deepseek-v4p1-flash"
+    body = _sent_body(monkeypatch, model, stream, **no_thinking_kwargs(model))
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "reasoning_effort" not in body
+
+
 def test_single_mode_model_ignores_the_thinking_switch():
     """Qwen3-30B-2507 Instruct cannot think; its template ignores the switch."""
     assert local_sampling_defaults(
