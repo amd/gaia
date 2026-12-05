@@ -216,7 +216,8 @@ DOC_BUNDLES = [
 # always on because semantic selection cannot rank it: on explicit edit
 # requests the edit tools lost the dynamic slots to unrelated bundles (#3752).
 # The rest of the set is what real sessions call most. Everything else is a
-# bundle, reached by the session's one move to the full list.
+# bundle, added by retrieval when a turn needs it (or, with GAIA_TOOL_LIST=jump,
+# reached by the session's one move to the full list).
 FULL_CORE_TOOLS = frozenset(
     {
         # What a turn reaches for whatever it is about, measured over 535 eval
@@ -685,6 +686,11 @@ FULL_OPTIONAL_TOOLS = frozenset(
 )
 
 
+#: What the prompt's library and discovery workflows call to reach a document
+#: that is not indexed yet: find it, then index it.
+SESSION_DOCUMENT_TOOLS = ("find_files", "index_document")
+
+
 #: Words in a request that call for a tool whatever the embedding scores: a
 #: question about "the sign in bakery.png" scores no image tool above the bar.
 FULL_TRIGGERS: Tuple[Tuple[Pattern[str], FrozenSet[str]], ...] = tuple(
@@ -711,6 +717,12 @@ FULL_TRIGGERS: Tuple[Tuple[Pattern[str], FrozenSet[str]], ...] = tuple(
             r"\bindex(?:ed|ing)?\b",
             {"index_document", "index_directory", "list_indexed_documents"},
         ),
+        (
+            r"\.(?:pdf|docx?|pptx?|txt|md|rtf|odt|epub)\b"
+            r"|\b(?:documents?|docs|pdfs?|handbooks?|manuals?|reports?|polic(?:y|ies)"
+            r"|contracts?)\b",
+            set(SESSION_DOCUMENT_TOOLS),
+        ),
         (r"\bsummar(?:y|ise|ize|ies)\b", {"summarize_document"}),
         (
             r"\b(?:forget|update (?:what you know|my memory))\b",
@@ -725,7 +737,10 @@ FULL_TRIGGERS: Tuple[Tuple[Pattern[str], FrozenSet[str]], ...] = tuple(
             r"\b(?:last time|earlier (?:chat|conversation)|we (?:talked|discussed))\b",
             {"search_past_conversations"},
         ),
-        (r"\b(?:wait|remind|in \d+ (?:seconds?|minutes?))\b", {"sleep"}),
+        (
+            r"\b(?:wait (?:for|until|\d)|remind|in \d+ (?:seconds?|minutes?))\b",
+            {"sleep"},
+        ),
     )
 )
 

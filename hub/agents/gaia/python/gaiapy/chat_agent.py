@@ -70,7 +70,7 @@ from gaiapy.python_runner import (
     python_command,
 )
 from gaiapy.session import SessionManager
-from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS
+from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS, SESSION_DOCUMENT_TOOLS
 from gaiapy.tool_requests import requested_tools
 
 from gaia.agents.base.agent import Agent, _withheld_skill_tools, default_max_steps
@@ -831,7 +831,8 @@ class ChatAgentConfig:
     prompt_profile: str = "full"
 
     # Dynamic tool loading: a session starts on the core tools in thin form and
-    # moves to every tool at most once; search_tools finds what is missing.
+    # adds what each turn needs (GAIA_TOOL_LIST=jump: moves to every tool at most
+    # once); search_tools finds what is missing.
     # Default off here; the flagship turns it on. GAIA_DYNAMIC_TOOLS overrides it.
     dynamic_tools: bool = False
 
@@ -1856,8 +1857,28 @@ class ChatAgent(
             requested_tools=[
                 *requested_tools(words, self._tools_registry),
                 *self._recalled_skill_tools(),
+                *self._session_document_tools(),
             ],
         )
+
+    def _session_document_tools(self) -> List[str]:
+        """The indexing tools, on retrieval's list while the chat has documents.
+
+        The prompt tells the model to index a library document before searching
+        it, and a question about one ("what does my lease say?") need not score
+        the indexing tool or name it. Jump mode leaves them to its one jump.
+        """
+        if self.tool_loader.mode != "retrieval":
+            return []
+        rag = getattr(self, "rag", None)
+        if not (
+            getattr(self, "library_documents", None)
+            or getattr(self, "rag_documents", None)
+            or getattr(self, "attached_documents", None)
+            or (rag is not None and rag.indexed_files)
+        ):
+            return []
+        return [name for name in SESSION_DOCUMENT_TOOLS if name in self._tools_registry]
 
     def _apply_tool_filter(self, new_filter: Optional[List[str]]) -> None:
         """Swap the list, and note a re-read of a conversation the model has seen."""
@@ -1881,7 +1902,8 @@ class ChatAgent(
     def _before_model_call(self, messages: List[Dict[str, Any]]) -> None:
         """Free the idle prefix before a long conversation can lose its own."""
         self._model_called = True
-        if not self._local_loader():
+        # Only the jump loader primes a second prefix there is to release.
+        if not self._local_loader() or self.tool_loader.mode != "jump":
             return
         idle = CONVERSATION_SLOT if self.tool_loader.jumped else FULL_TOOLS_SLOT
         if idle in self._released_slots:

@@ -265,6 +265,10 @@ def test_every_triggered_tool_is_registered(flagship_registry):
         ("forget that I live in Austin", "forget"),
         ("forget everything about me", "forget_everything"),
         ("please wipe your memory", "forget_everything"),
+        ("wait for 30 seconds, then retry", "sleep"),
+        ("what does the employee handbook say about leave?", "index_document"),
+        ("open Q3_results.pdf", "index_document"),
+        ("find the policy documents", "find_files"),
     ],
 )
 def test_a_request_triggers_the_tool_it_needs(request_text, expected):
@@ -277,5 +281,11 @@ def test_a_request_triggers_the_tool_it_needs(request_text, expected):
 def test_small_talk_triggers_nothing():
     from gaiapy.tool_bundles import FULL_TRIGGERS
 
-    for text in ("hi!", "thanks, that helps", "what is 15% of 200?"):
+    for text in (
+        "hi!",
+        "thanks, that helps",
+        "what is 15% of 200?",
+        "wait, that's wrong",
+        "wait what?",
+    ):
         assert not [n for rx, names in FULL_TRIGGERS if rx.search(text) for n in names]
