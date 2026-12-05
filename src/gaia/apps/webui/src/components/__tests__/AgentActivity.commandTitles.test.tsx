@@ -1,0 +1,86 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+/** A shell step is titled in plain words, in the chosen language; opening it shows the exact command. */
+
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { AgentActivity, toolRowText } from '../AgentActivity';
+import { enMessages } from '../../i18n/locales/en';
+import { stripIsolates } from '../../i18n/registry';
+import { tEn, translator } from '../../i18n/useT';
+import { localizeCommandTitle, localizeLiveStatus } from '../../utils/liveStatus';
+import type { AgentStep } from '../../types';
+
+vi.mock('../../services/api');
+
+const tAr = translator('ar');
+const ARABIC = /[؀-ۿ]/;
+const COMMAND = 'cd ~/.gemini/antigravity/conversations; python3 -c "import sqlite3; c=sqlite3.connect(\'x\')"';
+
+function shellStep(narration: string, opts: Partial<AgentStep> = {}): AgentStep {
+    return {
+        id: 1, type: 'tool', label: 'Using tool', tool: 'run_shell_command', narration,
+        detail: `command: ${COMMAND}`, active: false, success: true, timestamp: 1,
+        commandOutput: { command: COMMAND, stdout: 'chats: 12', stderr: '', returnCode: 0 },
+        ...opts,
+    };
+}
+
+/** Each `activity.cmd.*` template filled with sample words, as the backend writes it. */
+const SAMPLES = Object.entries(enMessages)
+    .filter(([key]) => key.startsWith('activity.cmd.') && !key.startsWith('activity.cmd.more.'))
+    .map(([key, english]) => [key, english.replace(/\{(\w+)\}/g, (_, name: string) => `${name}-x`)]);
+
+describe('localizeCommandTitle', () => {
+    it.each(SAMPLES)('reads %s back in English and translates it to Arabic', (_key, title) => {
+        expect(localizeCommandTitle(tEn, title)).toBe(title);
+        const arabic = stripIsolates(localizeCommandTitle(tAr, title) ?? '');
+        expect(arabic).toMatch(ARABIC);
+        for (const name of title.match(/\w+-x/g) ?? []) expect(arabic).toContain(name);
+    });
+
+    it('counts the other steps by each language’s own rule', () => {
+        expect(localizeCommandTitle(tEn, 'Checking git status and 1 more step')).toBe('Checking git status and 1 more step');
+        expect(localizeCommandTitle(tEn, 'Checking git status and 2 more steps')).toBe('Checking git status and 2 more steps');
+        expect(stripIsolates(localizeCommandTitle(tAr, 'Checking git status and 2 more steps') ?? '')).toContain('التحقق من حالة git، وخطوات أخرى: 2');
+    });
+
+    it('reads nothing else as a title', () => {
+        expect(localizeCommandTitle(tAr, 'Looking around the project')).toBeNull();
+        expect(localizeCommandTitle(tAr, 'Checking git history twice')).toBeNull();
+    });
+});
+
+describe('a shell step row', () => {
+    it('shows GAIA’s plain title in the chosen language', () => {
+        const step = shellStep('Listing files in antigravity');
+        expect(toolRowText(step)).toBe('Listing files in antigravity');
+        expect(stripIsolates(toolRowText(step, tAr))).toContain('سرد الملفات في antigravity');
+    });
+
+    it('shows the model’s own title as written, even one shaped like GAIA’s', () => {
+        const step = shellStep("Reading Antigravity's saved chats", { modelTitle: true });
+        expect(toolRowText(step, tAr)).toBe("Reading Antigravity's saved chats");
+    });
+
+    it('still reads an older saved row that named the command', () => {
+        expect(toolRowText(shellStep('Running command: ls -la'))).toBe('Ran command: ls -la');
+    });
+
+    it('opens to the exact command that ran', () => {
+        render(<AgentActivity steps={[shellStep("Reading Antigravity's saved chats", { modelTitle: true })]} isActive={false} />);
+        fireEvent.click(screen.getByRole('button', { name: /Reading Antigravity's saved chats/ }));
+        expect(screen.getByText(COMMAND)).toBeTruthy();
+        expect(screen.getByText('chats: 12')).toBeTruthy();
+    });
+});
+
+it('names the step in the Full access line in the chosen language', () => {
+    const line = "Full access is on, so GAIA didn't ask first. Listing files in src";
+    expect(stripIsolates(localizeLiveStatus(tAr, line))).toContain('سرد الملفات في src');
+    // That line can't say who wrote the title, so a model's words stay as written.
+    const model = stripIsolates(localizeLiveStatus(tAr, "Full access is on, so GAIA didn't ask first. Running the test suite"));
+    expect(model).toContain('Running the test suite');
+    expect(model).not.toContain('تشغيل the');
+});

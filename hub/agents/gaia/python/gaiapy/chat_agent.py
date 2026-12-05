@@ -3247,6 +3247,8 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             @tool(
                 timeout_arg="timeout",
                 preflight=python_code_preflight(self, may_write_files),
+                # A reworded description is the same script run again.
+                dedup_key=("code", "path", "args", "timeout"),
             )
             @_lists_script_libraries
             def run_python(
@@ -3254,6 +3256,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 path: str = "",
                 args: str = "",
                 timeout: int = DEFAULT_PYTHON_TIMEOUT,
+                description: str = "",
             ) -> dict:
                 """Run a Python snippet (`code`) or saved script (`path`).
 
@@ -3271,7 +3274,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                     path: A saved .py file to run instead of `code`.
                     args: Space-separated CLI arguments for the script at `path`.
                     timeout: Max seconds to run (default 120, max 1800). Raise it for big data jobs.
+                    description: What this is for, in 3-8 plain words in the user's language ("Totaling sales by month"). Shown as the step's title; never changes what runs.
                 """
+                del description  # Only the step's title; never part of what runs.
                 import tempfile
                 import time
 

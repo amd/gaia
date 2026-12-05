@@ -39,7 +39,7 @@ Design commitments
   handler emits the name first and the arguments separately; the canonical
   ``tool_call`` carries ``{tool, args}`` together.
 - **Describe the work, not the harness** (#2804). ``tool_call`` carries an
-  additive ``narration`` ("Running command: git status") and ``tool_result`` an
+  additive ``narration`` ("Checking git status") and ``tool_result`` an
   additive one-line ``preview`` ("18 skills · 21ms"), both from
   :mod:`gaia.ui.event_narration`. Conversely the loop's own bookkeeping —
   ``Step 3/50``, ``Processing with <model>...``, a bare ``Thinking`` — is

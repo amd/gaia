@@ -48,7 +48,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { StepResult } from './LongContent';
 import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
-import { localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
+import { localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
 import { ensureModel } from '../stores/modelNeededStore';
 import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
@@ -293,6 +293,11 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             const detail = markStrayDirection(step.narration.slice(present.length + 2));
             return t.bare('live.toolAction', { action: toolFallbackLabel(step, t), detail: compactDetail(detail) });
         }
+    }
+    // GAIA's own plain title for a command, in the chosen language; a model's own title stays as written.
+    if (bare === 'run_shell_command' && step.narration && !step.modelTitle) {
+        const titled = localizeCommandTitle(t, step.narration);
+        if (titled) return titled;
     }
     const saved = finishedMemoryRow(step, bare, t);
     if (saved) return saved;

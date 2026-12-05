@@ -134,7 +134,9 @@ class MyAgent(Agent, ShellToolsMixin):
         super()._register_tools()
         self.register_shell_tools()
         # Registers:
-        # - run_shell_command(command, working_directory=None, timeout=None)
+        # - run_shell_command(command, working_directory=None, timeout=None,
+        #                     description="")
+        #     description is the step's title in the Agent UI only
         #     timeout=None picks the default for the command's class:
         #     test 900s, build 1800s, network 300s, script 600s,
         #     everything else 30s

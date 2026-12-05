@@ -2840,8 +2840,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 if (cancelRequested()) break;
 
                 const json& toolArgs = decodedArgs[i];
+                // A reworded description is still the same call to the loop guard.
+                const json sameCall = tools_.callIdentity(tc.name, toolArgs);
 
-                if (const int period = loopPeriod(toolCallHistory, tc.name, toolArgs,
+                if (const int period = loopPeriod(toolCallHistory, tc.name, sameCall,
                                                   cfg.maxConsecutiveRepeats)) {
                     if (loopWarned) {
                         console_->printWarning("Detected repeated tool call loop. Breaking out.");
@@ -2858,7 +2860,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     reply.content = loopNudge(tc.name, cfg.maxConsecutiveRepeats, period);
                     messages.push_back(reply);
                     warnedLoop = toolCallHistory;
-                    warnedLoop.emplace_back(tc.name, toolArgs);
+                    warnedLoop.emplace_back(tc.name, sameCall);
                     toolCallHistory.clear();
                     continue;
                 }
@@ -2873,7 +2875,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->printToolComplete();
                 console_->prettyPrintJson(toolResult, "Tool Result");
 
-                recordToolCall(toolCallHistory, tc.name, toolArgs, cfg.maxConsecutiveRepeats);
+                recordToolCall(toolCallHistory, tc.name, sameCall, cfg.maxConsecutiveRepeats);
                 announcePushes = 0;  // narration that is followed by the work is progress
 
                 Message toolMsg;
@@ -2890,7 +2892,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     executionState_ = AgentState::ERROR_RECOVERY;
                     lastToolFailed = true;
                 } else {
-                    toolSucceeded(tc.name, toolArgs);
+                    toolSucceeded(tc.name, sameCall);
                 }
             }
 
@@ -3073,9 +3075,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (toolArgs.is_null()) toolArgs = json::object();
             if (parsed.toolArgsAreText) toolArgs = typeTextArgs(tools_, toolName, std::move(toolArgs));
             malformedStreak = 0;
+            const json sameCall = tools_.callIdentity(toolName, toolArgs);
 
             // Loop detection — a call, or a short cycle of calls, repeated maxConsecutiveRepeats times
-            if (const int period = loopPeriod(toolCallHistory, toolName, toolArgs,
+            if (const int period = loopPeriod(toolCallHistory, toolName, sameCall,
                                               cfg.maxConsecutiveRepeats)) {
                 if (loopWarned) {
                     console_->printWarning("Detected repeated tool call loop. Breaking out.");
@@ -3090,7 +3093,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 nudge.content = loopNudge(toolName, cfg.maxConsecutiveRepeats, period);
                 messages.push_back(nudge);
                 warnedLoop = toolCallHistory;
-                warnedLoop.emplace_back(toolName, toolArgs);
+                warnedLoop.emplace_back(toolName, sameCall);
                 toolCallHistory.clear();
                 continue;
             }
@@ -3105,7 +3108,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             console_->printToolComplete();
             console_->prettyPrintJson(toolResult, "Tool Result");
 
-            recordToolCall(toolCallHistory, toolName, toolArgs, cfg.maxConsecutiveRepeats);
+            recordToolCall(toolCallHistory, toolName, sameCall, cfg.maxConsecutiveRepeats);
             announcePushes = 0;  // narration that is followed by the work is progress
 
             // Add tool result to messages
@@ -3122,7 +3125,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 executionState_ = AgentState::ERROR_RECOVERY;
                 lastToolFailed = true;
             } else {
-                toolSucceeded(toolName, toolArgs);
+                toolSucceeded(toolName, sameCall);
             }
 
             if (parsed.droppedToolCalls > 0) {

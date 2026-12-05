@@ -5862,6 +5862,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "mcpTool": event.get("mcp_tool"),
                         }
                     )
+                    if event.get("model_title"):
+                        captured_steps[-1]["modelTitle"] = True
                 elif event_type == "skill_use" and event.get("how") != "model":
                     # A load_skill call is already its own step.
                     step_id += 1
@@ -5887,6 +5889,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         tool_step["detail"] = event.get("detail", "")
                         if event.get("narration"):
                             tool_step["narration"] = event["narration"]
+                        if event.get("model_title"):
+                            tool_step["modelTitle"] = True
                 elif event_type == "tool_end" and captured_steps:
                     tool_step = _find_last_tool_step(captured_steps)
                     if tool_step is not None:

@@ -9504,6 +9504,8 @@ class ShellToolsMixin:
             # inside its own (correct) timeout.
             timeout=MAX_COMMAND_TIMEOUT + 60,
             model_view=lean_shell_result,
+            # A reworded description is the same command run again.
+            dedup_key=("command", "working_directory", "timeout"),
         )
         # The class table leads the docstring because the prompt renders a tool
         # by its FIRST LINE; anything below is seen only by models using native
@@ -9517,8 +9519,9 @@ class ShellToolsMixin:
             # read as a string, so Optional[int] would tell a tool-calling model
             # to send "60". None still means "use the class default".
             timeout: int = None,
+            description: str = "",
         ) -> Dict[str, Any]:
-            """Run a shell command. Leave timeout unset — it defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest.
+            """Run a shell command. Leave timeout unset — it defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest. Set description: what it's for, in plain words.
 
             Chain on one line: 'a && b', 'a || b', 'a; b', 'a | b'. One
             approval covers the line; each part is allowlist-checked. '2>&1'
@@ -9532,12 +9535,16 @@ class ShellToolsMixin:
                 timeout: Maximum execution time in seconds, for the whole
                     line. Omit it for the class default above. Above the 3600s
                     ceiling it is refused, not clamped.
+                description: What this is for, in 3-8 plain words in the
+                    user's language ("Listing files in src"). Shown as the
+                    step's title; never changes what runs.
 
             Returns:
                 status, output, the last exit code; several steps add
                 'steps' (each with its code); a kill at the limit adds
                 'timed_out', 'timeout' and 'timeout_class'.
             """
+            del description  # Only the step's title; never part of what runs.
             working_directory = _expand_home(working_directory)
             try:
                 bypass = self.full_access_active()

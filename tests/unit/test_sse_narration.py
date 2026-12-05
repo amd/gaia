@@ -159,18 +159,18 @@ class TestDeriveNarration:
     def test_known_shapes(self, tool, args, expected):
         assert derive_narration(tool, args) == expected
 
-    def test_shell_narration_includes_the_actual_command(self):
-        """A shell narration without the command hides the only thing that matters."""
+    def test_shell_narration_says_what_the_command_does(self):
+        """The row reads as plain words; the opened step shows the command."""
         narration = derive_narration(
             "run_shell_command", {"command": "git log --oneline -5"}
         )
-        assert narration == "Running command: git log --oneline -5"
+        assert narration == "Checking git history"
 
     @pytest.mark.parametrize(
         "tool", ["run_shell_command", "bash_exec", "terminal_run", "subprocess_call"]
     )
-    def test_every_shell_flavoured_tool_surfaces_its_command(self, tool):
-        assert "rm -rf /tmp/x" in derive_narration(tool, {"command": "rm -rf /tmp/x"})
+    def test_every_shell_flavoured_tool_says_what_its_command_does(self, tool):
+        assert derive_narration(tool, {"command": "rm -rf /tmp/x"}) == "Deleting x"
 
     def test_shell_without_a_command_says_so_rather_than_faking_one(self):
         assert derive_narration("run_shell_command", {}) == "Running a shell command"
@@ -180,7 +180,7 @@ class TestDeriveNarration:
             "run_shell_command", {"command": "cd /tmp\nls -la"}
         )
         assert "\n" not in narration
-        assert narration == "Running command: cd /tmp ls -la"
+        assert narration == "Listing files in tmp"
 
     def test_long_argument_is_clipped(self):
         narration = derive_narration("run_shell_command", {"command": "x" * 500})

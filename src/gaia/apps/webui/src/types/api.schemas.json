@@ -503,6 +503,17 @@
         ],
         "title": "Mcptool"
       },
+      "modelTitle": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Modeltitle"
+      },
       "narration": {
         "anyOf": [
           {

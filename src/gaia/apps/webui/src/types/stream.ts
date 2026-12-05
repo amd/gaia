@@ -107,6 +107,8 @@ export interface StreamEvent {
     current_step?: number;
     /** What a tool call does, in plain words (for tool_start and tool_args). */
     narration?: string;
+    /** The narration is the model's own words for the step (tool_start, tool_args): shown as written. */
+    model_title?: boolean;
     /** The skill a turn runs on (skill_use). */
     skill?: string;
     /** How that skill came to be loaded (skill_use): 'model', 'user' (typed /name), 'auto' or 'loaded'. */

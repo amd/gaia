@@ -1559,6 +1559,54 @@ TEST(LoopDetectionTest, PromptJsonLoopStillCaughtAfterLongDistinctHistory) {
     EXPECT_EQ(agent.executed.size(), 33u);
 }
 
+namespace {
+
+// "echo" whose description only titles the call, as bash_execute's does.
+class TitledToolAgent : public Agent {
+public:
+    using Agent::Agent;
+    std::vector<std::string> executed;
+    void initForTest() { init(); }
+
+protected:
+    void registerTools() override {
+        ToolInfo info;
+        info.name = "echo";
+        info.description = "Echo a message back";
+        info.parameters = {{"message", ToolParamType::STRING, true, "Message to echo"},
+                           {"description", ToolParamType::STRING, false, "What it is for"}};
+        info.callback = [this](const json& args) -> json {
+            executed.push_back("echo");
+            return json{{"echoed", args.value("message", "")}};
+        };
+        info.displayOnlyArgs = {"description"};
+        toolRegistry().registerTool(info);
+    }
+    std::string getSystemPrompt() const override { return "test"; }
+};
+
+} // namespace
+
+// Rewording only the title each time is still the same call over and over.
+TEST(LoopDetectionTest, ARewordedDescriptionIsStillTheSameCall) {
+    bench::MockLlmServer mock;
+    for (int i = 1; i <= 4; ++i) {
+        mock.pushResponse(toolCallsResponse(
+            R"([{"id":"call_)" + std::to_string(i) +
+            R"(","type":"function","function":{"name":"echo","arguments":"{\"message\":\"same\",\"description\":\"Try )" +
+            std::to_string(i) + R"(\"}"}}])"));
+    }
+    mock.pushResponse(kPlainAnswer);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
+    cfg.maxSteps = 10;
+    TitledToolAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("go", 10);
+
+    EXPECT_EQ(agent.executed.size(), 3u) << "the 4th identical call must be refused";
+}
+
 // A model that ignores the nudge is stopped, and one tool-free call asks it to wrap up.
 TEST(LoopDetectionTest, LoopAfterNudgeStopsWithClosingAnswer) {
     bench::MockLlmServer mock;

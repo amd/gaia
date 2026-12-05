@@ -973,6 +973,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     updateLastToolStep({
                         ...(detail ? { detail } : {}),
                         ...(event.narration ? { narration: event.narration } : {}),
+                        ...(event.model_title ? { modelTitle: true } : {}),
                     });
                     const store = useChatStore.getState();
                     const tool = [...store.agentSteps].reverse().find((s) => s.type === 'tool');

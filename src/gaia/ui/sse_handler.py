@@ -66,6 +66,7 @@ from gaia.ui.event_narration import (
     is_private_memory_write,
     sanitize_memory_args,
     sanitize_memory_result,
+    step_reason,
     tool_phrase,
     unasked_notice,
 )
@@ -1068,15 +1069,17 @@ class SSEOutputHandler(OutputHandler):
                 else self._last_tool_label
             )
             self.record_tool_args(safe_args)
-            self._emit(
-                {
-                    "type": "tool_args",
-                    "tool": self._last_tool_name,
-                    "args": safe_args,
-                    "detail": detail,
-                    "narration": derive_narration(self._last_tool_name, data),
-                }
-            )
+            event = {
+                "type": "tool_args",
+                "tool": self._last_tool_name,
+                "args": safe_args,
+                "detail": detail,
+                "narration": derive_narration(self._last_tool_name, data),
+            }
+            if step_reason(self._last_tool_name, data):
+                # The model's own words: the UI shows them as written, untranslated.
+                event["model_title"] = True
+            self._emit(event)
             return
 
         # Render-map fix (#2109): for tools registered in _RENDER_TOOL_TO_LANG,

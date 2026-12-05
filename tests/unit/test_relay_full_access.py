@@ -211,7 +211,7 @@ def test_full_access_marks_each_call_that_nobody_was_asked_about():
             "type": "status",
             "status": "warning",
             "message": "Full access is on, so GAIA didn't ask first. "
-            "Running command: rm full-note.txt",
+            "Deleting full-note.txt",
             "auto_approved": {"action": "run_shell_command", "mode": "full_access"},
         },
     ]
