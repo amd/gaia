@@ -30,6 +30,11 @@ from gaia.version import LEMONADE_VERSION
 def test_init_probes_a_live_http_server(
     monkeypatch, present, version, ready, compatible
 ):
+    # The core unit lane omits the optional flagship; the relay lane installs
+    # it and then runs test_relay_*.py on Linux, macOS and Windows.
+    pytest.importorskip(
+        "gaiapy", reason="optional flagship is tested in the relay lane"
+    )
     from gaiapy import server as flagship
 
     monkeypatch.setattr(flagship, "start_advice", lambda: "Start test server.")
