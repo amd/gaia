@@ -26,7 +26,9 @@ _spec.loader.exec_module(run_eval_lane)
 
 
 def test_a_gaia_lane_runs_the_fake_gh_from_the_staged_fixtures(tmp_path):
-    p = run_eval_lane.plan(["gaia_memory", "gaia_honesty"], tmp_path, 4200)
+    p = run_eval_lane.plan(
+        ["gaia_memory", "gaia_honesty"], tmp_path, 4200, tmp_path / "agent"
+    )
 
     assert p["env"]["GAIA_AUTO_APPROVE_TOOLS"] == "1"
     first_on_path = p["env"]["PATH"].split(os.pathsep)[0]
@@ -44,12 +46,12 @@ def test_a_gaia_lane_runs_the_fake_gh_from_the_staged_fixtures(tmp_path):
 
 
 def test_a_plain_lane_gets_no_auto_approval_and_no_memory(tmp_path):
-    p = run_eval_lane.plan(["tool_selection"], tmp_path, 4200)
+    p = run_eval_lane.plan(["tool_selection"], tmp_path, 4200, tmp_path / "agent")
 
     assert "GAIA_AUTO_APPROVE_TOOLS" not in p["env"]
     assert "PATH" not in p["env"]
     assert "GAIA_EVAL_ROOT" not in p["env"]
-    assert p["cwd"] == REPO_ROOT
+    assert p["cwd"] == tmp_path / "agent"
     assert p["env"]["GAIA_MEMORY_DISABLED"] == "1"
     assert not p["memory"]
 
@@ -209,7 +211,7 @@ class _FakeSubprocess:
 
 def _run_one_category(tmp_path, monkeypatch, statuses):
     category = "error_recovery"
-    p = run_eval_lane.plan([category], tmp_path, 4200)
+    p = run_eval_lane.plan([category], tmp_path, 4200, tmp_path / "agent")
     homes = tmp_path / "out" / "gaia-homes"
     env = {
         **os.environ,

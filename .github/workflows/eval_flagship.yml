@@ -293,11 +293,7 @@ env:
   # Everything in EVAL_CATEGORIES but not here is reported NOT MEASURED.
   EVAL_CATEGORIES_NO_EMBEDDER: memory tool_selection
   BACKEND_URL: http://127.0.0.1:4200
-  # This runner's home is C:\Windows\System32\config\systemprofile and the
-  # checkout is not under it, so without this every scenario carrying a
-  # `setup.index_documents` block 403s and scores as a failure (#3585).
-  # Declares the checkout's corpus, nothing wider.
-  GAIA_DOCUMENT_ROOTS: ${{ github.workspace }}\eval\corpus
+  # GAIA_DOCUMENT_ROOTS is set by the run step, to the staged copy of the corpus.
   # Only a dispatch can enforce; a tag run compares with the baseline and reports.
   ENFORCE: ${{ github.event.inputs.enforce || 'false' }}
   # EVAL_MODEL is not set here: each job reads it from $BASELINE_DIR/meta.json
@@ -1660,11 +1656,24 @@ jobs:
           $fixture = $null
           $backend = $null
           $extraArgs = @()
-          $backendCwd = "$PWD"
+          # The backend's working directory is a session's file scope when
+          # nothing is attached, and the checkout holds every scenario's
+          # expected answer (eval/scenarios, eval/corpus/manifest.json). So the
+          # agent works in a copy of the corpus documents outside it, and that
+          # copy is its only declared document root: this runner's home is
+          # systemprofile, which holds no checkout (#3585).
+          $agentRoot = Join-Path $env:RUNNER_TEMP "gaia-eval-agent"
+          if (Test-Path $agentRoot) { Remove-Item $agentRoot -Recurse -Force }
+          $stagedCorpus = & $env:VENV_PY -m gaia.eval.agent_corpus --root $agentRoot | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0 -or -not $stagedCorpus) {
+            Write-Host "::error::Staging the agent's corpus into $agentRoot failed (see the error above); without it the agent could read the expected answers."
+            exit 1
+          }
+          $env:GAIA_EVAL_CORPUS_DIR = "$stagedCorpus".Trim()
+          $env:GAIA_DOCUMENT_ROOTS = $env:GAIA_EVAL_CORPUS_DIR
+          $backendCwd = $agentRoot
           if ($env:GAIA_FIXTURES -eq '1') {
-            # The backend's working directory is a session's file scope when
-            # nothing is attached. The staged fixtures are what the scenarios
-            # name; the checkout holds every scenario's expected answer.
+            # The staged fixtures are what the gaia_* scenarios name.
             $backendCwd = Join-Path $env:USERPROFILE "gaia-eval"
             $env:GAIA_HUB_URL = "http://127.0.0.1:8765/fixture_hub"
             $env:GAIA_WEB_ALLOWED_HOSTS = "127.0.0.1"

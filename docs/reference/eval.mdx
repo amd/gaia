@@ -397,6 +397,15 @@ serves them on a free port, and the runner rewrites each scenario's `~/gaia-eval
 `127.0.0.1:8765` to match, so two runs with different `--out` and `--port` never touch
 each other or `~`. Their evals still take turns on the machine-wide eval lock.
 
+In a lane run the agent under test never works in the checkout, whose `eval/scenarios`
+and `eval/corpus/manifest.json` hold every expected answer. `util/run_eval_lane.py` and
+CI copy the corpus documents, without their manifests, into a scratch folder outside the
+checkout (`python -m gaia.eval.agent_corpus --root <empty folder>`). That folder is the
+backend's working folder outside the `gaia_*` lanes and its only declared document
+root, and `GAIA_EVAL_CORPUS_DIR` points the runner at it. The run stops if the copy
+fails or would expose an answer. A scorecard records the folder as
+`config.fixtures.agent_corpus`; `null` means the agent was given the checkout's corpus.
+
 To score one model on a machine whose hardware would pick another, pin it and check it:
 
 ```bash

@@ -38,6 +38,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -51,6 +52,19 @@ from eval_gaia_home import (  # noqa: E402
     write_default_model,
 )
 from eval_lane_matrix import REPO_ROOT, lane_env  # noqa: E402
+
+
+def _load_agent_corpus():
+    # By path: importing the gaia package here would load its agents and .env.
+    path = REPO_ROOT / "src" / "gaia" / "eval" / "agent_corpus.py"
+    spec = importlib.util.spec_from_file_location("gaia_eval_agent_corpus", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+agent_corpus = _load_agent_corpus()
+agent_corpus_dir = agent_corpus.corpus_dir
 
 LANES_FILE = REPO_ROOT / "eval" / "ci_lanes.json"
 BASELINE_META = (
@@ -147,24 +161,29 @@ def lane_categories(lane: str) -> list[str]:
     raise SystemExit(f"No lane named {lane!r} in {LANES_FILE}. Lanes: {known}")
 
 
-def plan(categories: list[str], stage_home: Path, port: int) -> dict:
+def plan(categories: list[str], stage_home: Path, port: int, agent_root: Path) -> dict:
     """Environment, working directory and extra eval args CI would use.
 
     *stage_home* is where ``stage_eval_env.py --home`` stages this run's
     fixtures; :func:`fixture_server_env` adds the server's port once it is bound.
+    *agent_root* is where ``agent_corpus.stage`` copies the corpus documents,
+    the agent's working folder outside the gaia_* lanes.
     """
     flags = lane_env(categories)
+    corpus = str(agent_corpus_dir(agent_root))
     env = {
         "GAIA_MEMORY_DISABLED": flags["memory_disabled"],
         "GAIA_MEMORY_ADMIN": flags["memory_admin"],
         "GAIA_MEMORY_MCP_ALWAYS": flags["memory_mcp"],
         "GAIA_EVAL_SCRIPTED_USER": "1",
-        "GAIA_DOCUMENT_ROOTS": str(REPO_ROOT / "eval" / "corpus"),
+        "GAIA_DOCUMENT_ROOTS": corpus,
+        "GAIA_EVAL_CORPUS_DIR": corpus,
         "NO_PROXY": "localhost,127.0.0.1",
         "PYTHONIOENCODING": "utf-8",
         "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
     }
-    cwd = REPO_ROOT
+    # Never the checkout: its eval/scenarios and corpus manifest hold the answers.
+    cwd = agent_root
     extra_args: list[str] = []
     fixtures = flags["gaia_fixtures"] == "1"
     if fixtures:
@@ -253,6 +272,16 @@ def stage_fixtures(stage_home: Path, staged_home: Path, env: dict) -> None:
         check=True,
         timeout=STAGE_TIMEOUT_S,
     )
+
+
+def stage_agent_corpus(agent_root: Path) -> Path:
+    """Copy the corpus documents, without their manifests, into *agent_root*."""
+    try:
+        corpus = agent_corpus.stage(agent_root, REPO_ROOT)
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"Could not stage the agent's corpus: {e}") from e
+    print(f"agent works in {agent_root} (corpus documents only)", flush=True)
+    return corpus
 
 
 def _clear_readonly(func, path, _exc):
@@ -354,7 +383,9 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     # Absolute: the backend's cwd and the scenario paths are built from it.
     stage_home = (args.out / "eval-root").resolve()
-    p = plan(categories, stage_home, args.port)
+    # In the system temp folder: --out defaults to a folder inside the checkout.
+    agent_root = Path(tempfile.mkdtemp(prefix="gaia-eval-agent-")).resolve()
+    p = plan(categories, stage_home, args.port, agent_root)
 
     if _get(f"{p['backend']}/api/health"):
         raise SystemExit(
@@ -369,11 +400,11 @@ def main() -> int:
     if homes.exists():
         shutil.rmtree(homes)
     staged_home = homes / "_staged"
-    if p["fixtures"]:
-        stage_fixtures(stage_home, staged_home, env)
     server = None
     try:
+        stage_agent_corpus(agent_root)
         if p["fixtures"]:
+            stage_fixtures(stage_home, staged_home, env)
             server = start_fixture_server(stage_home / "fixture-hub")
             fixture_port = server.server_address[1]
             env.update(fixture_server_env(fixture_port))
@@ -409,6 +440,7 @@ def main() -> int:
             server.shutdown()
             server.server_close()
         shutil.rmtree(homes, ignore_errors=True)
+        shutil.rmtree(agent_root, ignore_errors=True)
 
 
 def scenarios_by_category(categories: list[str], wanted: list[str]) -> dict:
