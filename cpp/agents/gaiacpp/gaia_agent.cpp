@@ -714,7 +714,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                 ? std::string(
                       "\n\n## Helpers\ndelegate_task runs read-only helpers, each on one task in its own "
                       "context, and returns their conclusions. Size the job before you start: the note "
-                      "ahead of the user's message says how much there is to read and how much your context window holds. Use "
+                      "on the working directory in this chat says how much there is to read and how much your context window holds. Use "
                       "helpers when the work is several independent pieces of reading or judgement, such as one "
                       "per file or source, and above all when reading it all yourself would take more than about "
                       "half your window. When the same brief fits many files, send one task that lists them all "
@@ -796,6 +796,7 @@ std::string userHomeFolder() {
 
 // A small model guesses at file names and concludes a file is missing; this line shows it what is there.
 constexpr const char* kFolderHolds = "In the working directory as this turn began: ";
+constexpr const char* kNothingListed = "nothing to list";
 constexpr const char* kToRead = "How much there is to read: ";
 
 // The folder lines `history` last stated in a turn context, "" when it never did.
@@ -1156,6 +1157,9 @@ void GaiaAgent::onTurnStart() {
                            ? textSizeOf(fs::current_path(ec))
                            : std::string();
     std::vector<std::string> hostile = hostileNames(foldersInUse());
+    const std::string stated = lastFolderNote(history());
+    // A folder with nothing to list still has to take back the listing the chat last stated.
+    if (listing.empty() && stated.find(kFolderHolds) != std::string::npos) listing = kNothingListed;
     std::string note;
     if (!listing.empty()) note += std::string(kFolderHolds) + listing + "\n";
     if (!size.empty()) {
@@ -1163,7 +1167,7 @@ void GaiaAgent::onTurnStart() {
                 " tokens.\n";
     }
     // Said again only when it changed: the chat already ends on the same lines otherwise.
-    if (!note.empty() && note == lastFolderNote(history())) note.clear();
+    if (!note.empty() && note == stated) note.clear();
     std::lock_guard<std::mutex> lock(turnListingMu_);
     turnFolderNote_ = std::move(note);
     turnStartedAt_ = std::time(nullptr);

@@ -580,6 +580,36 @@ TEST(GaiaAgentTest, AFolderThatDidNotChangeIsNotListedAgain) {
     EXPECT_NE(lastAsked(2).find(holds + "new.txt, old.txt, out/\n"), std::string::npos) << lastAsked(2);
 }
 
+TEST(GaiaAgentTest, AFolderWithNothingToListTakesBackTheListingTheChatLastStated) {
+    Workdir w;
+    std::ofstream(w.path / "old.txt") << "x";
+    fs::create_directories(w.path / "empty");
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("one"));
+    mock.pushResponse(answer("two"));
+    mock.pushResponse(answer("three"));
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("first");
+        fs::current_path(w.path / "empty");
+        agent.processQuery("second");
+        agent.processQuery("third");
+    }
+    fs::current_path(before);
+
+    ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    auto lastAsked = [&](size_t request) {
+        return json::parse(mock.receivedBodies()[request])["messages"].back()["content"].get<std::string>();
+    };
+    const std::string holds = "In the working directory as this turn began: ";
+    EXPECT_NE(lastAsked(0).find(holds + "empty/, old.txt, out/\n"), std::string::npos) << lastAsked(0);
+    // Without this the chat's newest listing would still name old.txt.
+    EXPECT_NE(lastAsked(1).find(holds + "nothing to list\n"), std::string::npos) << lastAsked(1);
+    EXPECT_EQ(lastAsked(2).find(holds), std::string::npos) << lastAsked(2);
+}
+
 TEST(GaiaAgentTest, AnalyzeImageSendsTheImageToTheModel) {
     Workdir w;
     // Smallest valid PNG: 1x1 transparent pixel.
