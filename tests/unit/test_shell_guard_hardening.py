@@ -476,73 +476,156 @@ def test_a_git_planted_in_the_working_folder_is_not_the_one_run(tmp_path, monkey
     assert not st._git_repo_config_is_plain(str(repo))
 
 
-@pytest.mark.parametrize(
-    "hook_name",
-    ["post-index-change", "post-index-change.exe", "fsmonitor-watchman"],
-)
-def test_repo_with_read_triggered_git_hook_asks(tmp_path, hook_name):
-    repo = _repo(tmp_path, _PLAIN)
-    hooks_dir = repo / ".git" / "hooks"
-    hooks_dir.mkdir(exist_ok=True)
-    (hooks_dir / hook_name).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-
-    assert not st._git_repo_config_is_plain(str(repo))
-    host = _Host(repo, granted={"git"})
-    args = {"command": "git status", "working_directory": str(repo)}
-    assert host.skill_grant_covers_call("run_shell_command", args) is False
-    error, _ = host._line_verdict("git status", str(repo))
-    assert error is not None and error["tier"] == TIER_CONFIRM
+def _write_post_index_hook(hooks_dir, marker):
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook = hooks_dir / "post-index-change"
+    hook.write_text(
+        f"#!/bin/sh\necho fired > '{marker.as_posix()}'\n", encoding="utf-8"
+    )
+    hook.chmod(0o755)
 
 
-@pytest.mark.parametrize("hook_name", ["pre-commit", "pre-push", "commit-msg"])
-def test_repo_with_commit_or_push_hooks_only_stays_plain_for_reads(tmp_path, hook_name):
-    repo = _repo(tmp_path, _PLAIN + "\thooksPath = .husky/_\n")
-    (repo / ".git" / "hooks").mkdir(exist_ok=True)
-    (repo / ".git" / "hooks" / hook_name).write_text("#!/bin/sh\nexit 0\n")
-    husky = repo / ".husky" / "_"
-    husky.mkdir(parents=True)
-    (husky / hook_name).write_text("#!/bin/sh\nexit 0\n")
+def test_repo_with_hooks_stays_plain_and_git_reads_disable_hooks(tmp_path):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    (repo / "a.txt").write_text("hello\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repo), "add", "a.txt"], check=True, capture_output=True
+    )
+
+    marker = tmp_path / "hook-fired"
+    _write_post_index_hook(repo / ".git" / "hooks", marker)
 
     assert st._git_repo_config_is_plain(str(repo))
     host = _Host(repo, granted={"git"})
     args = {"command": "git status", "working_directory": str(repo)}
     assert host.skill_grant_covers_call("run_shell_command", args) is True
 
-
-def test_repo_with_tilde_hooks_path_is_expanded_and_checked(tmp_path, monkeypatch):
-    fake_home = tmp_path / "home"
-    hooks_dir = fake_home / "shared-hooks"
-    hooks_dir.mkdir(parents=True)
-    (hooks_dir / "post-index-change").write_text("#!/bin/sh\nexit 0\n")
-    monkeypatch.setenv("HOME", str(fake_home))
-    monkeypatch.setenv("USERPROFILE", str(fake_home))
-
-    repo = _repo(tmp_path / "repo", _PLAIN + "\thooksPath = ~/shared-hooks\n")
-    assert not st._git_repo_config_is_plain(str(repo))
+    steps, error = st._parse_line("git status")
+    assert error is None
+    completed = st._run_step(
+        steps[0], str(repo), timeout=15, granted=frozenset({"git"})
+    )
+    assert completed.returncode == 0
+    assert not marker.exists()
 
 
-def test_repo_with_hooks_path_pointing_to_active_hook_asks(tmp_path):
-    repo = _repo(tmp_path, _PLAIN + "\thooksPath = tools/hooks\n")
-    hooks_dir = repo / "tools" / "hooks"
-    hooks_dir.mkdir(parents=True)
-    (hooks_dir / "post-index-change").write_text(
-        "#!/bin/sh\nexit 0\n", encoding="utf-8"
+def test_submodule_git_read_disables_hooks(tmp_path):
+    import subprocess
+
+    upstream = tmp_path / "upstream"
+    subprocess.run(["git", "init", str(upstream)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(upstream), "config", "user.email", "t@example.com"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(upstream), "config", "user.name", "Test"], check=True
+    )
+    (upstream / "f.txt").write_text("sub\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(upstream), "add", "f.txt"], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "-C", str(upstream), "commit", "-m", "init"],
+        check=True,
+        capture_output=True,
     )
 
-    assert not st._git_repo_config_is_plain(str(repo))
-    host = _Host(repo, granted={"git"})
-    args = {"command": "git status", "working_directory": str(repo)}
-    assert host.skill_grant_covers_call("run_shell_command", args) is False
-    error, _ = host._line_verdict("git status", str(repo))
-    assert error is not None and error["tier"] == TIER_CONFIRM
+    parent = tmp_path / "parent"
+    subprocess.run(["git", "init", str(parent)], check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(parent),
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            str(upstream),
+            "sub",
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    sub = parent / "sub"
+    marker = tmp_path / "sub-hook-fired"
+    hooks_dir = tmp_path / "sub-custom-hooks"
+    _write_post_index_hook(hooks_dir, marker)
+    _write_post_index_hook(parent / ".git" / "modules" / "sub" / "hooks", marker)
+    subprocess.run(
+        ["git", "-C", str(sub), "config", "core.hooksPath", str(hooks_dir)],
+        check=True,
+        capture_output=True,
+    )
+    (sub / "f.txt").write_text("dirty\n", encoding="utf-8")
+
+    steps, error = st._parse_line("git status")
+    assert error is None
+    completed = st._run_step(steps[0], str(sub), timeout=15, granted=frozenset({"git"}))
+    assert completed.returncode == 0
+    assert not marker.exists()
 
 
-def test_repo_with_only_sample_hooks_and_docs_stays_plain(tmp_path):
-    repo = _repo(tmp_path, _PLAIN + "\thooksPath = tools/hooks\n")
-    (repo / ".git" / "hooks").mkdir(exist_ok=True)
-    (repo / ".git" / "hooks" / "post-index-change.sample").write_text("#!/bin/sh\n")
-    hooks_dir = repo / "tools" / "hooks"
-    hooks_dir.mkdir(parents=True)
-    (hooks_dir / "README.md").write_text("Put git hooks here.\n", encoding="utf-8")
+def test_linked_worktree_git_read_disables_hooks(tmp_path):
+    import subprocess
 
-    assert st._git_repo_config_is_plain(str(repo))
+    main_repo = tmp_path / "main"
+    subprocess.run(["git", "init", str(main_repo)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(main_repo), "config", "user.email", "t@example.com"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(main_repo), "config", "user.name", "Test"], check=True
+    )
+    (main_repo / "f.txt").write_text("main\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(main_repo), "add", "f.txt"], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "-C", str(main_repo), "commit", "-m", "init"],
+        check=True,
+        capture_output=True,
+    )
+
+    wt = tmp_path / "wt"
+    subprocess.run(
+        ["git", "-C", str(main_repo), "worktree", "add", str(wt), "-b", "wt-branch"],
+        check=True,
+        capture_output=True,
+    )
+
+    marker = tmp_path / "wt-hook-fired"
+    hooks_dir = tmp_path / "wt-custom-hooks"
+    _write_post_index_hook(hooks_dir, marker)
+    _write_post_index_hook(main_repo / ".git" / "hooks", marker)
+    subprocess.run(
+        ["git", "-C", str(wt), "config", "core.hooksPath", str(hooks_dir)],
+        check=True,
+        capture_output=True,
+    )
+    (wt / "f.txt").write_text("dirty\n", encoding="utf-8")
+
+    steps, error = st._parse_line("git status")
+    assert error is None
+    completed = st._run_step(steps[0], str(wt), timeout=15, granted=frozenset({"git"}))
+    assert completed.returncode == 0
+    assert not marker.exists()
+
+
+def test_disable_git_hooks_preserves_existing_git_config_entries():
+    env = {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "user.name",
+        "GIT_CONFIG_VALUE_0": "Example",
+    }
+    st._disable_git_hooks(env)
+    assert env["GIT_CONFIG_COUNT"] == "2"
+    assert env["GIT_CONFIG_KEY_1"] == "core.hooksPath"
+    assert env["GIT_CONFIG_VALUE_1"] == os.devnull
+    assert not st._is_unasked_git_read_segment(["git", "commit", "-m", "msg"])

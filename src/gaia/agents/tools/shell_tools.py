@@ -5307,6 +5307,48 @@ def _segment_env(
     return env
 
 
+#: Read-only git subcommands whose subprocess environment must disable repo hooks.
+_GIT_READ_ONLY_SUBCOMMANDS = frozenset(
+    {
+        "log",
+        "branch",
+        "remote",
+        "rev-parse",
+        "shortlog",
+        "rev-list",
+        "status",
+        "diff",
+        "show",
+        "describe",
+        "ls-files",
+        "ls-tree",
+        "cat-file",
+        "blame",
+        "grep",
+        "reflog",
+    }
+)
+
+
+def _is_unasked_git_read_segment(segment: list) -> bool:
+    """Whether *segment* is a read-only git command that must not run repo hooks."""
+    if not segment or (_program_behind(segment[0]) or segment[0]).lower() != "git":
+        return False
+    argv, _ = _git_policy_argv(segment)
+    return bool(argv and len(argv) >= 2 and argv[1] in _GIT_READ_ONLY_SUBCOMMANDS)
+
+
+def _disable_git_hooks(env: Dict[str, str]) -> None:
+    """Append core.hooksPath=<devnull> via GIT_CONFIG_* so git runs no hooks."""
+    try:
+        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
+    except ValueError:
+        count = 0
+    env[f"GIT_CONFIG_KEY_{count}"] = "core.hooksPath"
+    env[f"GIT_CONFIG_VALUE_{count}"] = os.devnull
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
+
+
 class _UnrunnableLines(Exception):
     """A step of several lines cmd.exe cannot run; it was never started."""
 
@@ -5439,6 +5481,13 @@ def _run_pipeline(
                     tempfile.TemporaryFile()  # pylint: disable=consider-using-with
                 )
                 err_target = errs[-1]
+            seg_env = _segment_env(
+                envs[index] if index < len(envs) else {},
+                marked,
+                absolute_path_only,
+            )
+            if _is_unasked_git_read_segment(argv):
+                _disable_git_hooks(seg_env)
             procs.append(
                 subprocess.Popen(  # pylint: disable=consider-using-with
                     argv,
@@ -5446,11 +5495,7 @@ def _run_pipeline(
                     stdin=subprocess.DEVNULL if upstream is None else upstream,
                     stdout=subprocess.PIPE,
                     stderr=err_target,
-                    env=_segment_env(
-                        envs[index] if index < len(envs) else {},
-                        marked,
-                        absolute_path_only,
-                    ),
+                    env=seg_env,
                     # Its own process group, so a kill reaches descendants and
                     # never the agent's own group.
                     start_new_session=os.name != "nt",
@@ -5963,8 +6008,6 @@ _GIT_FALSE_VALUES = frozenset({"false", "no", "off", "0", ""})
 _GIT_SHELL_VALUE_KEY = re.compile(r"^(?:alias\..*|submodule\..*\.update)$")
 #: How long reading one config file may take before the repo counts as odd.
 _GIT_CONFIG_READ_SECONDS = 10
-#: Hook filenames that a read-only git command can trigger (status rewrites the index).
-_GIT_READ_HOOK_NAMES = frozenset({"post-index-change", "fsmonitor-watchman"})
 
 
 def _git_config_runs_program(key: str, value: Optional[str]) -> bool:
@@ -6066,42 +6109,12 @@ def _git_dirs(start: str) -> Optional[List[Path]]:
     return []
 
 
-def _git_hooks_dir_has_hooks(hooks_dir: Path) -> bool:
-    """Whether *hooks_dir* contains any read-triggered git hook (true on OSError)."""
-    try:
-        if not hooks_dir.exists():
-            return False
-        if not hooks_dir.is_dir():
-            return True
-        for entry in hooks_dir.iterdir():
-            name = entry.name.lower()
-            if name.endswith(".exe"):
-                name = name[:-4]
-            if name in _GIT_READ_HOOK_NAMES and (entry.is_file() or entry.is_symlink()):
-                return True
-        return False
-    except OSError:
-        return True
-
-
-def _git_worktree_root(start: str) -> Optional[Path]:
-    """The directory holding ``.git`` for *start*, or None if none/bare."""
-    here = Path(start).resolve()
-    for folder in (here, *here.parents):
-        dot = folder / ".git"
-        if dot.is_dir() or dot.is_file():
-            return folder
-    return None
-
-
-def _git_repo_config_is_plain(start: str, *, check_hooks: bool = True) -> bool:
+def _git_repo_config_is_plain(start: str) -> bool:
     """Whether the repository around *start* configures no program for git.
 
     Ordinary settings (submodules, LFS, signing on commit...) keep a repo
     plain. A key in ``_GIT_PROGRAM_CONFIG_KEY`` set to anything but a false
-    value, an include, a config git can't read, or (when *check_hooks* is
-    true) a read-triggered hook in ``.git/hooks`` or ``core.hooksPath`` makes
-    it ask.
+    value, an include, or a config git can't read makes it ask.
     """
     dirs = _git_dirs(start)
     if dirs is None:
@@ -6112,7 +6125,6 @@ def _git_repo_config_is_plain(start: str, *, check_hooks: bool = True) -> bool:
         for name in ("config", "config.worktree")
         if (gitdir / name).is_file()
     ]
-    hooks_path_value: Optional[str] = None
     if files:
         from gaia.automations.checks import program_on_path
 
@@ -6124,28 +6136,6 @@ def _git_repo_config_is_plain(start: str, *, check_hooks: bool = True) -> bool:
             if entries is None or any(
                 _git_config_runs_program(k, v) for k, v in entries
             ):
-                return False
-            for k, v in entries:
-                if k.lower() == "core.hookspath":
-                    hooks_path_value = v
-    if not check_hooks:
-        return True
-    if hooks_path_value is not None:
-        val = hooks_path_value.strip()
-        if val and val.lower() not in ("/dev/null", "nul"):
-            expanded = Path(os.path.expanduser(val))
-            if expanded.is_absolute():
-                hooks_dir = expanded.resolve()
-            else:
-                root = _git_worktree_root(start)
-                if root is None:
-                    return False
-                hooks_dir = (root / expanded).resolve()
-            if _git_hooks_dir_has_hooks(hooks_dir):
-                return False
-    else:
-        for gitdir in dirs:
-            if _git_hooks_dir_has_hooks(gitdir / "hooks"):
                 return False
     return True
 
@@ -6586,10 +6576,13 @@ def _run_step(
     # the pipes hangs the call for as long as it lives. terminate_process_tree
     # below kills the whole tree first, so the deadline means what it says.
     popen_args: Any = exec_cmd
+    launch_env = _segment_env(
+        step.envs[0] if step.envs else {}, not bypass, absolute_path_only
+    )
+    if any(_is_unasked_git_read_segment(seg) for seg in segments):
+        _disable_git_hooks(launch_env)
     launch: Dict[str, Any] = {
-        "env": _segment_env(
-            step.envs[0] if step.envs else {}, not bypass, absolute_path_only
-        ),
+        "env": launch_env,
         "shell": use_shell and not direct,
     }
     if use_shell and os.name == "nt" and not direct:
@@ -7870,7 +7863,7 @@ class ShellToolsMixin:
                         "status": "error",
                         "tier": TIER_CONFIRM,
                         "error": (
-                            "This repository's own git config or hooks name a program "
+                            "This repository's own git config names a program "
                             "git may run, so git here needs the user's approval."
                         ),
                         "has_errors": True,
