@@ -6,6 +6,7 @@ import asyncio
 import json
 import socket
 import threading
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -67,7 +68,6 @@ def test_init_probes_a_live_http_server(
             assert address == ("127.0.0.1", http_server.server_port)
             return original_connect(sock, address)
 
-        monkeypatch.setattr(socket.socket, "connect", connect_only_to_fixture)
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
         monkeypatch.setattr(lemonade_client, "configured_lemonade_url", lambda: base)
         monkeypatch.setattr(
@@ -89,15 +89,21 @@ def test_init_probes_a_live_http_server(
         thread = threading.Thread(
             target=lambda: http_server.serve_forever(poll_interval=0.01), daemon=True
         )
-        thread.start()
-        try:
-            # Keep requests.get, the probe and endpoint handler real. The local
-            # server accepts only authenticated GETs at the exact API paths.
-            response = asyncio.run(flagship.init())
-        finally:
-            http_server.shutdown()
-            thread.join(timeout=5)
-            assert not thread.is_alive()
+        # Windows creates the loop's self-pipe through a separate TCP port.
+        # Build it before restricting HTTP connections to the fixture's port.
+        with closing(asyncio.new_event_loop()) as loop:
+            monkeypatch.setattr(socket.socket, "connect", connect_only_to_fixture)
+            thread.start()
+            try:
+                # Keep requests.get, the probe and endpoint handler real. The local
+                # server accepts only authenticated GETs at the exact API paths.
+                response = loop.run_until_complete(flagship.init())
+            finally:
+                http_server.shutdown()
+                thread.join(timeout=5)
+                loop.run_until_complete(loop.shutdown_asyncgens())
+                loop.run_until_complete(loop.shutdown_default_executor())
+                assert not thread.is_alive()
 
     body = json.loads(response.body)
     assert response.status_code == (200 if ready else 503)
