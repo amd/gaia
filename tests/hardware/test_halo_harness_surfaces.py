@@ -15,6 +15,9 @@ Checks, each on what the machine shows afterwards rather than on wording:
   a denied shell command undone, and asks before using a folder outside the chat
 - one chat is answered by the Python agent, gaiacpp, then the Python agent
 - gaiacpp as the terminal UI's child finds GAIA's server and reads the fact
+- gaiacpp behind the app under load (gaiacpp_stress.py): chats at once, a long
+  chat, a long paste, Stop, two messages to one chat, the model freed from
+  memory, the model program killed mid-reply, and a chat that edits files
 
 A model does not call the same tool every time, so a check that depends on one
 gets ``GAIA_HW_ATTEMPTS`` tries (default 2); the evidence says which passed.
@@ -43,6 +46,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1]))
 
+import gaiacpp_stress as stress  # noqa: E402
 from halo_harness import (  # noqa: E402
     GEMMA,
     Scenario,
@@ -153,6 +157,16 @@ class Installed:
                 program = Path((entry.get("argv") or [""])[0]).name.lower()
                 return "gaiacpp" if program.startswith("gaiacpp") else "gaiapy"
         return None
+
+    def kill_model_program(self) -> List[int]:
+        """Kill the program GAIA's server runs the model in, as a crash would."""
+        pid, _, _ = self.scenario.server()
+        killed = []
+        for child in psutil.Process(pid).children(recursive=True):
+            if "llama-server" in child.name():
+                child.kill()
+                killed.append(child.pid)
+        return killed
 
     def stop(self) -> None:
         if self.backend is not None and self.backend.poll() is None:
@@ -373,3 +387,48 @@ def test_gaiacpp_as_the_terminal_uis_child_finds_gaias_server(installed):
         return None if word in answer else f"no code word in: {answer[:300]}"
 
     _try("reads the planted fact", reads)
+
+
+#: Each case is a fault a person hit, or would, that no scripted model can show.
+STRESS_CASES = {
+    "several chats at once": lambda app: stress.several_chats_at_once(app),
+    "a long chat keeps its first fact": lambda app: (
+        stress.a_long_chat_keeps_its_first_fact(app)
+    ),
+    "a long paste with one fact": lambda app: stress.a_long_paste_with_one_fact(app),
+    "a stopped reply, then a question": lambda app: (
+        stress.a_stopped_reply_then_a_question(app)
+    ),
+    "two messages to one chat at once": lambda app: (
+        stress.two_messages_to_one_chat_at_once(app)
+    ),
+    "follow-ups reuse what was read": lambda app: (
+        stress.follow_ups_reuse_what_was_read(app, app.work)
+    ),
+    "the window survives an unload": lambda app: (
+        stress.the_window_survives_an_unload(app, GEMMA)
+    ),
+    # Last: it kills the model program the cases above are using.
+    "the model program dies mid-reply": lambda app: (
+        stress.the_model_program_dies_mid_reply(app, GEMMA, app.kill_model_program)
+    ),
+}
+
+
+@pytest.mark.timeout(1800)
+@pytest.mark.parametrize("case", list(STRESS_CASES))
+def test_gaiacpp_behind_the_app_under_stress(installed, case):
+    """gaiacpp through the Agent UI backend, pushed the way a busy person pushes it."""
+    _section(f"gaiacpp under stress: {case}")
+    installed.choose("gaiacpp")
+    found: List[str] = []
+
+    def attempt(_n: int) -> Optional[str]:
+        try:
+            found.append(STRESS_CASES[case](installed))
+        except AssertionError as problem:
+            return str(problem)
+        return None
+
+    _try(case, attempt)
+    evidence(f"  - {found[-1]}")

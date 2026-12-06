@@ -23,7 +23,8 @@
 # The same job then runs both agent programs, the Python agent and gaiacpp, on
 # the Gemma this lane already has on disk (tests/hardware/
 # test_halo_harness_surfaces.py): setup with gaiacpp chosen, a chat with each
-# through the Agent UI backend, and gaiacpp as the terminal UI's child. One
+# through the Agent UI backend, gaiacpp as the terminal UI's child, and gaiacpp
+# behind the app under load (tests/hardware/gaiacpp_stress.py). One
 # more step on a machine that is already set up, not a lane of its own.
 name: Linux Strix Halo (Hardware)
 
@@ -57,7 +58,7 @@ jobs:
   user-issues:
     name: User-reported Linux issues (Strix Halo)
     runs-on: [self-hosted, Linux, xsj-dispatch, strix-halo]
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       GAIA_HW_REQUIRE: '1'
     steps:
@@ -154,7 +155,7 @@ jobs:
       # and the evidence says which one passed.
       - name: Run both agent programs on the real model
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 60
         env:
           GAIA_ALLOW_EXTERNAL_IMPORTS: '1'
         run: |
