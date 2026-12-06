@@ -5335,6 +5335,48 @@ def _segment_env(
     return env
 
 
+#: Read-only git subcommands whose subprocess environment must disable repo hooks.
+_GIT_READ_ONLY_SUBCOMMANDS = frozenset(
+    {
+        "log",
+        "branch",
+        "remote",
+        "rev-parse",
+        "shortlog",
+        "rev-list",
+        "status",
+        "diff",
+        "show",
+        "describe",
+        "ls-files",
+        "ls-tree",
+        "cat-file",
+        "blame",
+        "grep",
+        "reflog",
+    }
+)
+
+
+def _is_unasked_git_read_segment(segment: list) -> bool:
+    """Whether *segment* is a read-only git command that must not run repo hooks."""
+    if not segment or (_program_behind(segment[0]) or segment[0]).lower() != "git":
+        return False
+    argv, _ = _git_policy_argv(segment)
+    return bool(argv and len(argv) >= 2 and argv[1] in _GIT_READ_ONLY_SUBCOMMANDS)
+
+
+def _disable_git_hooks(env: Dict[str, str]) -> None:
+    """Append core.hooksPath=<devnull> via GIT_CONFIG_* so git runs no hooks."""
+    try:
+        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
+    except ValueError:
+        count = 0
+    env[f"GIT_CONFIG_KEY_{count}"] = "core.hooksPath"
+    env[f"GIT_CONFIG_VALUE_{count}"] = os.devnull
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
+
+
 class _UnrunnableLines(Exception):
     """A step of several lines cmd.exe cannot run; it was never started."""
 
@@ -5467,6 +5509,13 @@ def _run_pipeline(
                     tempfile.TemporaryFile()  # pylint: disable=consider-using-with
                 )
                 err_target = errs[-1]
+            seg_env = _segment_env(
+                envs[index] if index < len(envs) else {},
+                marked,
+                absolute_path_only,
+            )
+            if _is_unasked_git_read_segment(argv):
+                _disable_git_hooks(seg_env)
             procs.append(
                 subprocess.Popen(  # pylint: disable=consider-using-with
                     argv,
@@ -5474,11 +5523,7 @@ def _run_pipeline(
                     stdin=subprocess.DEVNULL if upstream is None else upstream,
                     stdout=subprocess.PIPE,
                     stderr=err_target,
-                    env=_segment_env(
-                        envs[index] if index < len(envs) else {},
-                        marked,
-                        absolute_path_only,
-                    ),
+                    env=seg_env,
                     # Its own process group, so a kill reaches descendants and
                     # never the agent's own group.
                     start_new_session=os.name != "nt",
@@ -6095,8 +6140,8 @@ def _git_dirs(start: str) -> Optional[List[Path]]:
 def _git_repo_config_is_plain(start: str) -> bool:
     """Whether the repository around *start* configures no program for git.
 
-    Ordinary settings (submodules, LFS, hooksPath, signing on commit...) keep a
-    repo plain. A key in ``_GIT_PROGRAM_CONFIG_KEY`` set to anything but a false
+    Ordinary settings (submodules, LFS, signing on commit...) keep a repo
+    plain. A key in ``_GIT_PROGRAM_CONFIG_KEY`` set to anything but a false
     value, an include, or a config git can't read makes it ask.
     """
     dirs = _git_dirs(start)
@@ -6108,17 +6153,18 @@ def _git_repo_config_is_plain(start: str) -> bool:
         for name in ("config", "config.worktree")
         if (gitdir / name).is_file()
     ]
-    if not files:
-        return True
-    from gaia.automations.checks import program_on_path
+    if files:
+        from gaia.automations.checks import program_on_path
 
-    git = program_on_path("git")
-    if git is None:
-        return False
-    for path in files:
-        entries = _git_config_entries(path, git)
-        if entries is None or any(_git_config_runs_program(k, v) for k, v in entries):
+        git = program_on_path("git")
+        if git is None:
             return False
+        for path in files:
+            entries = _git_config_entries(path, git)
+            if entries is None or any(
+                _git_config_runs_program(k, v) for k, v in entries
+            ):
+                return False
     return True
 
 
@@ -6558,10 +6604,13 @@ def _run_step(
     # the pipes hangs the call for as long as it lives. terminate_process_tree
     # below kills the whole tree first, so the deadline means what it says.
     popen_args: Any = exec_cmd
+    launch_env = _segment_env(
+        step.envs[0] if step.envs else {}, not bypass, absolute_path_only
+    )
+    if any(_is_unasked_git_read_segment(seg) for seg in segments):
+        _disable_git_hooks(launch_env)
     launch: Dict[str, Any] = {
-        "env": _segment_env(
-            step.envs[0] if step.envs else {}, not bypass, absolute_path_only
-        ),
+        "env": launch_env,
         "shell": use_shell and not direct,
     }
     if use_shell and os.name == "nt" and not direct:
