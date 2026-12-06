@@ -2807,6 +2807,9 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":"m","vision_unavailable":"none"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":""})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":3})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":512})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":"65536"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":65536.5})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":"very high"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"session_id":"bad id!"})", 400},
     };
@@ -2867,6 +2870,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["one_shot_fields"].get<std::vector<std::string>>(), want) << path;
         EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;
         EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
+        EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
     }
 }
 
@@ -2926,6 +2930,30 @@ TEST_F(GaiacppSidecar, ATurnsThinkingLevelReachesTheModelAndDoesNotCarryIntoTheN
     EXPECT_EQ(sent[0].value("reasoning_effort", ""), "low") << "as launched";
     EXPECT_EQ(sent[1].value("reasoning_effort", ""), "high");
     EXPECT_EQ(sent[2].value("reasoning_effort", ""), "low") << "the turn before asked for high, this one for nothing";
+}
+
+TEST_F(GaiacppSidecar, ATurnsContextWindowSizesThatTurnAndDoesNotCarryIntoTheNextTurn) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-window";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-1", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-2", {{"ctx_size", 262144}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-3", json::object()));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    // The reply limit follows the window, so it shows which window the turn ran with.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 8192) << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 32768) << sent[1].dump();
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "the turn before named a window";
+
 }
 
 TEST_F(GaiacppSidecar, TheThinkingLevelSavedForTheTurnsModelIsSentWhenTheRequestNamesNone) {

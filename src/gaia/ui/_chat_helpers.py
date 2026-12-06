@@ -3267,6 +3267,25 @@ def _relayed_thinking_level(proxy, agent_type: str, model_id: str | None) -> str
     return level
 
 
+def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | None:
+    """The window gaiacpp should load *model_id* with this turn, as this PC sizes it.
+
+    gaiacpp loads its own model, and without this reloads it at its launch
+    window after an idle unload or a crash. None for the Python agent, which
+    sizes its own loads, for a cloud model, and for a gaiacpp too old to take one.
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.lemonade_client import resolve_ctx_size
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None
+    if not model_id or _ui_cloud_provider(model_id):
+        return None
+    if proxy.capabilities().get("ctx_size") is not True:
+        return None
+    return resolve_ctx_size(model_id)
+
+
 def _dispatch_sidecar_query(
     sse_handler,
     request: ChatRequest,
@@ -3649,6 +3668,26 @@ def _dispatch_sidecar_query(
         )
         return
 
+    try:
+        ctx_size = _relayed_ctx_size(proxy, agent_type, model_id)
+    except (
+        LemonadeClientError,
+        ModelFitError,
+        GaiaConfigError,
+        SidecarError,
+        requests.exceptions.RequestException,
+    ) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Could not work out the context window for {model_id}, so "
+                    f"this turn was stopped: {exc}"
+                ),
+            }
+        )
+        return
+
     run_id = str(uuid.uuid4())
     inbox = None
     if (
@@ -3723,6 +3762,7 @@ def _dispatch_sidecar_query(
             vision_model=vision_model,
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
+            ctx_size=ctx_size,
             max_steps=max_steps,
             turns=relayed_turns,
             on_followup_taken=inbox.mark_taken if inbox is not None else None,
