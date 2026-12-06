@@ -207,8 +207,8 @@ inline constexpr char kFlagshipAgentId[] = "installed:gaia";
 GAIA_API const std::vector<std::string>& connectorCatalogIds();
 
 /// Where GAIA keeps the per-agent activations ledger:
-/// `~/.gaia/connectors/activations.json`. The Python runtime reads it there
-/// whatever `GAIA_HOME` says, so this does too.
+/// `<GAIA home>/connectors/activations.json`, the GAIA home resolved as
+/// configDir() resolves it.
 GAIA_API std::string mcpActivationsPath();
 
 /// The ledger's `{connector_id: {agent_id: bool}}` map, or an empty object

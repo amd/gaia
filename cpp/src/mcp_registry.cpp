@@ -456,11 +456,11 @@ const std::vector<std::string>& connectorCatalogIds() {
 }
 
 std::string mcpActivationsPath() {
-    const std::string home = paths::defaultGaiaHome();
+    const std::string home = paths::gaiaHome();
     if (home.empty()) {
         throw MCPRegistryError(
-            "Can't find the activations ledger for MCP servers: the home folder is not set "
-            "(USERPROFILE on Windows, HOME elsewhere). Set it and start GAIA again.");
+            "Can't find the activations ledger for MCP servers: neither GAIA_HOME nor the home "
+            "folder (USERPROFILE on Windows, HOME elsewhere) is set. Set one and start GAIA again.");
     }
     return (fs::u8path(home) / "connectors" / "activations.json").u8string();
 }

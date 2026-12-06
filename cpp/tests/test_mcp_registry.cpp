@@ -822,12 +822,12 @@ TEST_F(MCPRegistryTest, ABrokenLedgerIsALoudErrorNamingTheFile) {
     }
 }
 
-TEST_F(MCPRegistryTest, TheLedgerStaysUnderTheUsersHomeAsInPython) {
-    // Python's _activations_path() is Path.home()/.gaia/connectors: GAIA_HOME doesn't move it.
-    const std::string before = mcpActivationsPath();
+TEST_F(MCPRegistryTest, TheLedgerFollowsTheGaiaHomeAsInPython) {
+    EXPECT_TRUE(contains(mcpActivationsPath(), (fs::path(".gaia") / "connectors" / "activations.json").string()));
+    setEnvVar("GAIA_CONFIG_DIR", (dir / "config").string().c_str());
+    EXPECT_EQ(fs::path(mcpActivationsPath()), dir / "config" / "connectors" / "activations.json");
     setEnvVar("GAIA_HOME", dir.string().c_str());
-    EXPECT_EQ(mcpActivationsPath(), before);
-    EXPECT_TRUE(contains(before, (fs::path(".gaia") / "connectors" / "activations.json").string()));
+    EXPECT_EQ(fs::path(mcpActivationsPath()), dir / "connectors" / "activations.json");
 }
 
 TEST_F(MCPRegistryTest, AgentConnectsEachActiveServerAndNamesEveryOneThatFailed) {

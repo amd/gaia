@@ -678,7 +678,7 @@ Which servers an agent gets follows GAIA's per-agent activations, as on the Pyth
 runtime:
 
 ```cpp
-const json ledger = loadMcpActivations(mcpActivationsPath());  // ~/.gaia/connectors/activations.json
+const json ledger = loadMcpActivations(mcpActivationsPath());  // <GAIA home>/connectors/activations.json
 bool on = isMcpServerActive("acme_orders", kFlagshipAgentId, ledger);
 ```
 
