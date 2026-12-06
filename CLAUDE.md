@@ -669,8 +669,9 @@ gaiacpp under test:
 - **Directly:** `gaiacpp -p "<prompt>" -m <model> --output-format json` for one
   headless run, `gaiacpp --stdio` for what the apps drive.
 - **Scored tasks:** `gaia eval tasks run --harness gaiacpp`.
-- **Scenario evals:** `python util/run_eval_lane.py --harness gaiacpp`, or the
-  `harness` input of `eval_flagship.yml`. Its baselines are separate
+- **Scenario evals:** `python util/run_eval_lane.py --lane <lane> --harness gaiacpp
+  --harness-binary <path-to-gaiacpp>`, or the `harness` input of
+  `eval_flagship.yml`. Its baselines are separate
   (`tests/fixtures/eval_baselines/*-gaiacpp/`); never compare a gaiacpp run to a
   gaiapy scorecard.
 
