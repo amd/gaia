@@ -52,7 +52,9 @@ on:
       - 'cpp/src/model_registry.cpp'
       - 'cpp/src/visible_text.cpp'
       - 'cpp/src/memory_store.cpp'
+      - 'cpp/src/mcp_registry.cpp'
       - 'cpp/include/gaia/automation_store.h'
+      - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
@@ -144,7 +146,9 @@ on:
       - 'cpp/src/model_registry.cpp'
       - 'cpp/src/visible_text.cpp'
       - 'cpp/src/memory_store.cpp'
+      - 'cpp/src/mcp_registry.cpp'
       - 'cpp/include/gaia/automation_store.h'
+      - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
