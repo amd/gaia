@@ -845,6 +845,7 @@ def relay_query(
     reasoning: bool = False,
     vision_model: Optional[str] = None,
     vision_unavailable: Optional[str] = None,
+    ctx_size: Optional[int] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
@@ -985,6 +986,8 @@ def relay_query(
         body["vision_model"] = vision_model
     if vision_unavailable is not None:
         body["vision_unavailable"] = vision_unavailable
+    if ctx_size is not None:
+        body["ctx_size"] = ctx_size
 
     syncs_mode = full_access is not None and bool(session_id)
     enable_after_start = False
