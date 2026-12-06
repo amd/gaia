@@ -1141,6 +1141,18 @@ TEST(GaiaHomeTest, SessionsStoreWritesUnderANonAsciiProfile) {
     }
     fs::remove_all(profilePath, ec);
 }
+
+TEST(GaiaHomeTest, EnvGuardRestoresANonAsciiValue) {
+    testsupport::EnvGuard outer("USERPROFILE");
+    const fs::path original = fs::temp_directory_path() / fs::u8path("gaia-9924-guard-\xD0\x96");
+    testsupport::setEnvWide(L"USERPROFILE", original.u8string());
+    {
+        testsupport::EnvGuard inner("USERPROFILE");
+        inner.clear();
+        EXPECT_TRUE(testsupport::homeDir().empty());
+    }
+    EXPECT_EQ(testsupport::homeDir(), original.u8string());
+}
 #endif
 
 TEST(GaiaHomeTest, ApprovalsSessionsAndMemoryAllFollowGaiaHome) {
