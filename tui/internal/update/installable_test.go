@@ -194,6 +194,30 @@ func TestAScriptReleaseWhoseChecksumsOmitTheInstallerIsRefused(t *testing.T) {
 	}
 }
 
+// A checksum in the wrong manifest must not count: the installer is verified
+// against gaia-installers-SHA256SUMS.txt, so only that file naming it makes
+// the install safe to schedule.
+func TestAScriptChecksummedInTheWrongManifestIsRefused(t *testing.T) {
+	withScriptInstall(t)
+	withGitHub(t, &fakeGitHub{sums: map[string]string{
+		"v0.26.0/" + tuiSums:       sumsOf("gaia-linux-amd64", installScriptName()),
+		"v0.26.0/" + installerSums: sumsOf("gaia-0.26.0-win-x64-setup.exe"),
+	}})
+	r, err := GetRelease(context.Background(), "v0.26.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.Asset(installScriptName()); !ok {
+		t.Fatal("the fixture must merge the wrongly listed installer into the release")
+	}
+	if Installable(r, KindScript) {
+		t.Error("an installer the checksum file it is verified against does not name was taken as installable")
+	}
+	if _, err := NewPlan(r, false); err == nil || !strings.Contains(err.Error(), installerSums) {
+		t.Errorf("NewPlan = %v; want it refused before GAIA exits", err)
+	}
+}
+
 func TestGoingBackBeforeTheInstallersExistedSaysWhy(t *testing.T) {
 	// v0.25.3 shipped the Terminal UI binaries only: no setup, .pkg, .deb or .rpm.
 	withGitHub(t, &fakeGitHub{

@@ -248,7 +248,7 @@ func TestNewPlanRefusesAPackageFromBeforeGaiaCli(t *testing.T) {
 	old := Release{Tag: "v0.25.4", Assets: []Asset{
 		{Name: tuiSums},
 		{Name: "gaia-windows-amd64.exe"},
-		{Name: installScriptName()},
+		{Name: installScriptName(), Sums: installerSums},
 		{Name: installerSums},
 	}}
 	if _, err := NewPlan(old, true); err != nil {
@@ -277,7 +277,7 @@ func TestScriptInstallTakesTheGaiaCliBuildAndElseTheOlderName(t *testing.T) {
 	if err != nil || got.Name != renamed.Name {
 		t.Errorf("with both names = %q, %v; want %q", got.Name, err, renamed.Name)
 	}
-	before := Release{Tag: "v0.25.0", Assets: []Asset{older, sums, Asset{Name: "install.sh"}, Asset{Name: installerSums}}}
+	before := Release{Tag: "v0.25.0", Assets: []Asset{older, sums, {Name: installScriptName(), Sums: installerSums}, {Name: installerSums}}}
 	got, err = installFile(before, KindScript)
 	if err != nil || got.Name != older.Name {
 		t.Errorf("before the rename = %q, %v; want %q", got.Name, err, older.Name)
@@ -300,10 +300,10 @@ func TestNewPlanNeedsAVerifiableScriptBuild(t *testing.T) {
 	if _, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{build, sums}}, false); err == nil {
 		t.Error("a script build without its one-line installer must be refused")
 	}
-	if _, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{build, sums, Asset{Name: "install.sh"}}}, false); err == nil {
+	if _, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{build, sums, {Name: installScriptName()}}}, false); err == nil {
 		t.Error("a script build whose installer has no checksum must be refused")
 	}
-	if p, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{build, sums, Asset{Name: "install.sh"}, Asset{Name: installerSums}}}, false); err != nil || p.Kind != KindScript {
+	if p, err := NewPlan(Release{Tag: "v0.26.0", Assets: []Asset{build, sums, {Name: installScriptName(), Sums: installerSums}, {Name: installerSums}}}, false); err != nil || p.Kind != KindScript {
 		t.Fatalf("plan = %+v, %v", p, err)
 	}
 }
