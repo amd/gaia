@@ -257,13 +257,15 @@ def launch(
             stderr=err,
             **popen_kwargs(),
         )
+        talker = None
         if respond is not None:
             opening = stdin_path.read_bytes() if stdin_path is not None else b""
-            threading.Thread(
+            talker = threading.Thread(
                 target=_converse,
                 args=(proc, stdout_path, opening, respond),
                 daemon=True,
-            ).start()
+            )
+            talker.start()
         try:
             deadline = time.monotonic() + timeout_s
             next_sample = 0.0  # the first wake lists them, then every _SAMPLE_S
@@ -287,3 +289,7 @@ def launch(
         except BaseException:
             kill_tree(proc, seen, spare)
             raise
+        finally:
+            # It holds stdout_path open until it sees the child is gone.
+            if talker is not None:
+                talker.join(timeout=2)

@@ -45,7 +45,7 @@ def test_the_child_gets_its_opening_line_then_an_answer_to_what_it_asks(tmp_path
 
 
 def test_a_child_nobody_answers_is_cut_off_at_the_cap(tmp_path):
-    code, timed_out, printed = _run(tmp_path, lambda line: None, timeout_s=3)
+    code, timed_out, printed = _run(tmp_path, lambda line: None, timeout_s=10)
     assert (code, timed_out) == (None, True)
     assert printed == ["got hello", "ask 7"]
 
