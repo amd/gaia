@@ -80,16 +80,40 @@ def _cpu_only(ram_gb: float) -> dict:
     }
 
 
-def _recommend(info):
+def _recommend(info, version="2026.50.3"):
     class FakeClient:
         def get_system_info(self, timeout=None):
             return info
 
         def health_check(self):
-            return {"version": "2026.50.3"}
+            return {"version": version} if version else {}
 
     model_id, skipped, _ = lc.recommend_default_chat_model(FakeClient())
     return model_id, dict(skipped)
+
+
+class TestOlderLemonade:
+    """Qwen4 downloads only from Lemonade 2026.50.3 on; an older server keeps Gemma."""
+
+    @pytest.mark.parametrize("version", ["2026.44.1", "2026.50.2", None])
+    def test_an_older_server_is_not_offered_qwen4_and_is_told_why(self, version):
+        model_id, skipped = _recommend(_strix_halo_windows(128, 96), version)
+        assert model_id == lc.DEFAULT_MODEL_NAME
+        why = skipped[lc.LARGE_DEFAULT_MODEL_NAME]
+        assert "Lemonade 2026.50.3 or newer" in why
+        assert (version or "reports no version") in why
+
+    @pytest.mark.parametrize(
+        "version", ["2026.50.3", "2026.51.0", "2026.50.3~2.abc1234"]
+    )
+    def test_a_server_from_2026_50_3_on_gets_it(self, version):
+        assert (
+            _recommend(_strix_halo_windows(128, 96), version)[0]
+            == lc.LARGE_DEFAULT_MODEL_NAME
+        )
+
+    def test_models_below_qwen4_need_no_particular_version(self):
+        assert lc.lemonade_too_old_for(object(), lc.DEFAULT_MODEL_NAME) is None
 
 
 class TestRegistration:

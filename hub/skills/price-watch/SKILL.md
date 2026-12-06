@@ -2,7 +2,7 @@
 name: price-watch
 description: Check product pages for a price drop, comparing against the lowest price seen before and alerting only on a new low. Use when the user asks to watch a price, track a deal, or tell them when something gets cheaper.
 license: MIT
-version: 1.0.2
+version: 1.0.3
 metadata:
   gaia:
     security_tier: community
@@ -35,18 +35,26 @@ Pick the path that matches the user's message.
 
 ### Watch — the user's message states a price
 
-"Watch this, the lowest I've seen is $949" sets a baseline; it does not ask
-for a check. Save exactly the user's number and confirm. Do **not** fetch the
-page: recording today's price here would replace the user's baseline, and the
-next check would compare the page against itself.
+"Watch this, the lowest I've seen is $949" sets a baseline and asks where the
+price stands today. Do all three steps in this turn, without asking first:
 
-- lowest seen or current price →
-  `remember(fact="price:<product-slug>: <amount> <currency> on <YYYY-MM-DD> (stated by the user) — <url>", category="fact")`
-- target price →
-  `remember(fact="price-floor:<product-slug>: <amount> <currency> — <url>", category="fact")`
+1. **Save exactly the user's number.**
+   - lowest seen or current price →
+     `remember(fact="price:<product-slug>: <amount> <currency> on <YYYY-MM-DD> (stated by the user) — <url>", category="fact")`
+   - target price →
+     `remember(fact="price-floor:<product-slug>: <amount> <currency> — <url>", category="fact")`
+2. **Check the page now.** Run steps 2–4 of Check below: fetch the page,
+   extract today's price, and report it against the user's number. If it is
+   already below, say so plainly — that is the news they asked for.
+3. **Confirm the watch.** One line: the baseline is saved, and asking "check
+   it" later compares against it.
 
-Never save a price the user did not state. If they also ask for a check in
-the same message, save first, then run the check below.
+Do **not** save the price you fetched on this turn. The user's number is the
+baseline; recording today's price over it makes the next check compare the
+page against itself and miss the drop. The next check records the new low.
+
+Never save a price the user did not state. A URL with no price is a check —
+use the path below.
 
 ### Check — the user asks for the current price
 

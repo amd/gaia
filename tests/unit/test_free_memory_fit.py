@@ -365,7 +365,7 @@ class TestStrixHaloUnchanged:
                 return STRIX_HALO_128
 
             def health_check(self):
-                return {"version": "2026.40.0"}
+                return {"version": "2026.50.3"}
 
         model_id, _, _ = lc.recommend_default_chat_model(FakeClient())
         assert model_id == QWEN
@@ -392,7 +392,7 @@ class TestDefaultPickedByFreeMemory:
                 lc.LemonadeClient,
                 "health_check",
                 lambda self, timeout=None: {
-                    "version": "2026.40.0",
+                    "version": "2026.50.3",
                     "all_models_loaded": [],
                 },
             )
@@ -463,7 +463,7 @@ class TestFinishedSetupKeepsItsPick:
                 lc.LemonadeClient,
                 "health_check",
                 lambda self, timeout=None: {
-                    "version": "2026.40.0",
+                    "version": "2026.50.3",
                     "all_models_loaded": [],
                 },
             )
