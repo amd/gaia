@@ -219,6 +219,7 @@ TEST(GaiaAgentTest, AStoryIsAnsweredInChatWithoutAFile) {
     EXPECT_NE(system.find("a story, poem, essay, letter or explanation) goes in your reply, not in a file"),
               std::string::npos);
     EXPECT_NE(system.find("never run a program or save a draft to count its words"), std::string::npos);
+    EXPECT_NE(system.find("with no tool, not even to check your answer"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, ToolsAreConfinedByDefault) {
