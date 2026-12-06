@@ -706,7 +706,7 @@ gaia eval tasks report runs/cc-opus runs/gaia-glm runs/cc-glm --out runs/report
 
 | Flag | What it does |
 |---|---|
-| `--harness gaia\|claude-code\|gaiacpp` | The agent under test: the flagship GaiaAgent, or Claude Code driven as `claude -p --output-format stream-json --dangerously-skip-permissions --no-session-persistence`. `gaiacpp` runs the native agent through `gaiacpp --stdio`, the one mode that reports each tool call: the binary on PATH, or the one `GAIA_BENCH_GAIACPP` names. Its file tools stay inside the task folder whatever `--full-access` says, and it goes through the same gateway, time limit and grader |
+| `--harness gaia\|claude-code\|gaiacpp` | The agent under test: the flagship GaiaAgent, or Claude Code driven as `claude -p --output-format stream-json --dangerously-skip-permissions --no-session-persistence`. `gaiacpp` runs the native agent through `gaiacpp --stdio`, the one mode that reports each tool call: the binary on PATH, or the one `GAIA_BENCH_GAIACPP` names. Its file tools stay inside the task folder whatever `--full-access` says. A shell command it asks about (it asks before one it can't check, such as `python -m pytest` or `gh`) is approved, as the other two harnesses run theirs unasked; a request to leave the task folder is not. It goes through the same gateway, time limit and grader |
 | `--repeats N` | Runs the suite N times into `<out>/r1`, `<out>/r2`… One run is noise: two Claude Code runs on one model have differed by 2× in wall time. |
 | `--tasks a,b` | Only these tasks of the suite. |
 | `--run-timeout S` | The wall-clock cap per task, the same for every harness (default 1800 s). A cap that binds measures the cap, not the model. |
@@ -1009,7 +1009,7 @@ Indexing throughput bounds every suite. That is why the suites are sized by repo
 ### Incremental re-index and robustness
 
 - **Incremental:** the suite replays real commits, re-indexing after each, then compares the result with a fresh index of the last commit. "Correct" means no stale or missing chunks and every vector within cosine 0.999 of the fresh one.
-- **Damaged cache:** each scenario damages a copy of a real index, then searches and re-indexes. The cases are a truncated, empty, garbage or missing `index.faiss`; a truncated, empty or missing `metadata.json`; a dropped chunk; an old schema; another embedding model; leftover temp files; and a crash between the two renames of a save. A scenario fails when the index answers with no error but returns no results or wrong ones. "Recovers" says whether re-indexing alone fixed it.
+- **Damaged cache:** each scenario damages a copy of a real index, then searches and re-indexes. The cases are a truncated, empty, garbage or missing `index.npy` (still named `faiss-*` in the report, to match the baseline); a truncated, empty or missing `metadata.json`; a dropped chunk; an old schema; another embedding model; leftover temp files; and a crash between the two renames of a save. A scenario fails when the index answers with no error but returns no results or wrong ones. "Recovers" says whether re-indexing alone fixed it.
 - **Hostile trees:** binary files with code extensions, a NUL past the 8 KB binary sniff, an oversized file, Latin-1 text, links out of the repository, a directory loop and a dangling link. A hazard the machine cannot build (file symlinks need Developer Mode on Windows) is reported `not-run`, never passed.
 
 ### The gate

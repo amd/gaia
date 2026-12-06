@@ -21,7 +21,6 @@ import numpy as np
 import pytest
 
 openpyxl = pytest.importorskip("openpyxl")
-pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
 
 from gaia.rag.sdk import RAGSDK, RAGConfig, SpreadsheetReadError  # noqa: E402
 

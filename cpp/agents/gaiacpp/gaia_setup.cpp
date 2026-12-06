@@ -54,11 +54,7 @@ std::string lower(std::string s) {
 }
 
 fs::path userHome() {
-#ifdef _WIN32
-    const std::string home = getEnvVar("USERPROFILE");
-#else
-    const std::string home = getEnvVar("HOME");
-#endif
+    const std::string home = paths::homeDir();
     return home.empty() ? fs::path() : fs::u8path(home);
 }
 
@@ -266,18 +262,18 @@ std::string sizeText(const json& entry) {
 }  // namespace
 
 fs::path gaiaLemonadeDir() {
-    const std::string home = paths::normalize(getEnvVar("GAIA_HOME"));
-    if (!home.empty()) return fs::path(home) / "lemonade";
+    const std::string home = paths::normalize(paths::envValue("GAIA_HOME"));
+    if (!home.empty()) return fs::u8path(home) / "lemonade";
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "lemonade";
 }
 
 fs::path gaiaConfigFile() {
-    const std::string file = paths::normalize(getEnvVar("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return fs::path(file);
+    const std::string file = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
+    if (!file.empty()) return fs::u8path(file);
     for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
-        const std::string dir = paths::normalize(getEnvVar(var));
-        if (!dir.empty()) return fs::path(dir) / "config.json";
+        const std::string dir = paths::normalize(paths::envValue(var));
+        if (!dir.empty()) return fs::u8path(dir) / "config.json";
     }
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "config.json";

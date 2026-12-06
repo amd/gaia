@@ -9,12 +9,16 @@
     background: var(--bg-card);
     border: 1px solid var(--accent-light);
     border-radius: var(--radius-lg);
+    /* A long command scrolls inside the card, so its buttons and the composer stay on screen. */
+    max-height: 50vh;
 }
 
 .perm-card-head {
     display: flex;
     align-items: flex-start;
     gap: 10px;
+    min-height: 0;
+    overflow-y: auto;
 }
 
 .perm-card-icon {

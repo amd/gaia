@@ -302,7 +302,9 @@ struct HttpClient::Impl {
             cli = std::make_unique<httplib::ClientImpl>(t.host, t.port);
         }
         cli->set_keep_alive(true);
-        if (!config.hostAddresses.empty()) cli->set_hostname_addr_map(config.hostAddresses);
+        // Responses are capped by HttpClientConfig::maxResponseBytes, not by httplib's default.
+        cli->set_payload_max_length(0);
+        if (!config.hostAddresses.empty()) cli->set_direct_hostname_addr_map(config.hostAddresses);
         return cli;
     }
 
@@ -483,7 +485,7 @@ struct HttpClient::Impl {
 
     HttpResponse doGet(const std::string& path, const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
     HttpResponse doPost(const std::string& path, const std::string& body, const HttpHeaders& headers,
-                        int timeoutSec, int connectTimeoutSec);
+                        int timeoutSec, int connectTimeoutSec, const HttpReplyLimits& limits = {});
     HttpResponse doPostMultipart(const std::string& path, const std::vector<HttpMultipartPart>& parts,
                                  const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
     HttpResponse doPostStreaming(const std::string& path, const std::string& body, HttpChunkCallback onChunk,
@@ -611,7 +613,7 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
 
 HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string& body,
                               const HttpHeaders& headers, int timeoutSec,
-                              int connectTimeoutSec) {
+                              int connectTimeoutSec, const HttpReplyLimits& limits) {
     const Target t = resolve(path);
     const int readSec    = readTimeout(timeoutSec);
     const int connectSec = connectTimeout(connectTimeoutSec);
@@ -623,7 +625,48 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
     httplib::ClientImpl& cli = lease.client();
     applyTimeouts(cli, connectSec, readSec);
     cli.set_follow_location(false); // only GET follows redirects
-    httplib::Result result = cli.Post(t.path, hdrs, body, contentType);
+    if (limits.totalTimeoutSec <= 0 && limits.maxBytes == 0) {
+        httplib::Result result = cli.Post(t.path, hdrs, body, contentType);
+        return finish("POST", t, result, connectSec, readSec);
+    }
+
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(limits.totalTimeoutSec);
+    std::string received;
+    bool late = false;
+    bool over = false;
+    httplib::Request req;
+    req.method  = "POST";
+    req.path    = t.path;
+    req.headers = hdrs;
+    req.set_header("Content-Type", contentType);
+    req.body             = body;
+    req.content_receiver = [&](const char* data, std::size_t n, uint64_t, uint64_t) {
+        late = limits.totalTimeoutSec > 0 && std::chrono::steady_clock::now() >= deadline;
+        over = !late && limits.maxBytes > 0 && n > limits.maxBytes - received.size();
+        if (late || over) return false;
+        received.append(data, n);
+        return true;
+    };
+    httplib::Result result = cli.send(req);
+    if (late) {
+        throw HttpError("POST " + t.url + " failed: the reply was still arriving " +
+                            std::to_string(limits.totalTimeoutSec) +
+                            "s after the request was sent, so it was given up on (the server "
+                            "kept sending without finishing). Check that the service at this "
+                            "URL is working, then try again.",
+                        t.url);
+    }
+    if (over) {
+        throw HttpError("POST " + t.url + " stopped: the reply is larger than the " +
+                            std::to_string(limits.maxBytes) +
+                            "-byte limit set for one reply, so the rest was not read. Check "
+                            "that the URL is the service you meant; if replies this large are "
+                            "expected, raise the limit (HttpReplyLimits::maxBytes, or "
+                            "LemonadeClient::setMaxReplyBytes for a model reply).",
+                        t.url);
+    }
+    if (result) result->body = std::move(received);
     return finish("POST", t, result, connectSec, readSec);
 }
 
@@ -637,7 +680,7 @@ HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
     std::string ignoredType;
     const httplib::Headers hdrs = mergeHeaders(headers, t, &ignoredType);
     logRequest("POST", t);
-    httplib::MultipartFormDataItems items;
+    httplib::UploadFormDataItems items;
     for (const auto& p : parts) items.push_back({p.name, p.content, p.filename, p.contentType});
 
     Lease lease(*this, t);
@@ -810,6 +853,14 @@ HttpResponse HttpClient::post(const std::string& path, const std::string& body,
                               int connectTimeoutSec) {
     return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
         return impl.doPost(path, body, headers, timeoutSec, connectTimeoutSec);
+    });
+}
+
+HttpResponse HttpClient::postWithLimits(const std::string& path, const std::string& body,
+                                        const HttpReplyLimits& limits, const HttpHeaders& headers,
+                                        int timeoutSec, int connectTimeoutSec) {
+    return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
+        return impl.doPost(path, body, headers, timeoutSec, connectTimeoutSec, limits);
     });
 }
 

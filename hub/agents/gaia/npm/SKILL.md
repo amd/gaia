@@ -433,7 +433,7 @@ land is additionally **code-inert**: its instructions load, but any
 `gaia skill promote <name>` in a terminal. Everything else — reading,
 indexing, querying, web fetching, the other memory tools, and the read-only `check_cli_setup`
 — runs without asking. A write or edit inside the agent's own scratch
-folder (`gaia-scratch-…` under the system temp folder) runs without asking too,
+folder (`.gaia-scratch` in the chat's own folder when the chat may already use it, else `gaia-scratch-…` under the system temp folder) runs without asking too,
 so running a script from it asks every time and carries no `always_scope`. So does a shell command run there or naming a path there, and a script handed a scratch path as an argument.
 
 The eight live-browser tools are gated by a **hook**, not a set, so a name
@@ -600,9 +600,13 @@ integration around reading a credential file or editing a shell rc — perform
 those from your own code.
 
 The agent also gets its own scratch directory for throwaway scripts and
-intermediate files, so they stay out of the user's project. It is created per
-agent under the system temp dir, deleted when the agent closes or its process
-exits, and is the only part of the temp dir the agent may use. Scratch
+intermediate files. A chat working in a folder it may already use gets
+`.gaia-scratch` inside that folder, ignored by git, so running what it wrote
+there asks nothing about a path outside the chat; an existing `.gaia-scratch`
+GAIA didn't make is left alone. Any other agent gets one under the system temp
+dir, the only part of the temp dir it may use. Either is deleted when the
+agent closes or its process exits; one left behind by a killed process in a
+chat's folder stays until removed by hand. Scratch
 directories no run has written to for a day are removed when the next agent
 starts.
 
@@ -838,7 +842,7 @@ Then, in another terminal, with `TOKEN` read from the file `serve` printed:
 ```bash
 TOKEN=$(cat /path/printed/by/serve/launch-secret)
 curl -s http://127.0.0.1:8141/health          # {"status":"ok","service":"gaia-agent-gaia"}
-curl -s http://127.0.0.1:8141/version         # {"apiVersion":"2.33","agentVersion":"0.3.8"}
+curl -s http://127.0.0.1:8141/version         # {"apiVersion":"2.33","agentVersion":"0.3.10"}
 curl -s -H "authorization: Bearer $TOKEN"   http://127.0.0.1:8141/v1/gaia/init          # 200 + "ready":true, or 503 + a "hint"
 curl -N -X POST http://127.0.0.1:8141/v1/gaia/query \
   -H "authorization: Bearer $TOKEN" \

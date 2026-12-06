@@ -551,27 +551,7 @@ def create_app(
             at module level, which calls LemonadeManager.ensure_ready() and can
             trigger a model switch.
             """
-            import faiss  # noqa: F401  # pylint: disable=unused-import
-
-            # Log which SWIG backend faiss actually loaded.
-            # Order matters: check most-optimized first.
-            _swig_variants = [
-                ("faiss.swigfaiss_avx512_spr", "AVX-512 SPR"),
-                ("faiss.swigfaiss_avx512", "AVX-512"),
-                ("faiss.swigfaiss_sve", "SVE"),
-                ("faiss.swigfaiss_avx2", "AVX2"),
-            ]
-            opt = next(
-                (label for mod, label in _swig_variants if mod in sys.modules),
-                None,
-            )
-            if opt:
-                logger.info("faiss: loaded with %s support", opt)
-            else:
-                logger.info(
-                    "faiss: loaded (generic — no AVX2/AVX-512 SWIG module "
-                    "in this wheel; vector search still works, just slower)"
-                )
+            import numpy  # noqa: F401  # pylint: disable=unused-import
 
         def _load_model():
             """Pre-load the expected LLM model so the first prompt skips model loading.
