@@ -61,7 +61,7 @@ Without GAIA, point it at a Lemonade Server you run and name a model it has:
 ./build/gaiacpp -p "Summarize the CSV files in this folder" -m Qwen3.6-35B-A3B-GGUF --base-url http://localhost:13305/api/v1
 ```
 
-Headless runs deny tools that change things (shell commands that change something, file writes) unless you pass `--dangerously-skip-permissions`; each denial is reported on stderr. That flag answers approval cards; it does not run a shell command GAIA can't check (a script, `python`, `make`, `git commit`: see [Where the agent may work](#where-the-agent-may-work)). Such a command is refused with the reason, and runs only with `--full-access`, which also lifts the folder confinement.
+Headless runs deny tools that change things (shell commands that change something, file writes) unless you pass `--dangerously-skip-permissions`. The first such tool ends the run, as it does for the Python agent's `gaia -p`: nothing is run, the exit code is `1`, and the error (on stderr, and in the JSON record's `error`) names the tool and the flag that allows it. That flag answers approval cards; it does not run a shell command GAIA can't check (a script, `python`, `make`, `git commit`: see [Where the agent may work](#where-the-agent-may-work)). Such a command is refused with the reason, and runs only with `--full-access`, which also lifts the folder confinement.
 
 ## Choosing the model endpoint
 

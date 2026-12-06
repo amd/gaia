@@ -471,6 +471,22 @@ TEST_F(GaiacppCli, ATestsPassClaimNoTestRunBacksIsCaveatedAndTheRunIsIncomplete)
     ASSERT_EQ(mock.requestCount(), 3) << "sent back once, then caveated";
 }
 
+// The Python agent's -p contract: nobody can approve, so the run stops there, fails and names the flag.
+TEST_F(GaiacppCli, AGatedToolWithNobodyToAskEndsTheRunFailedAndNamesTheFlag) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"made.txt","content":"x"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Done."), 120, 0, 9));
+    const gaia::ProcessResult r = run(mock, "");
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "made.txt"));
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["status"], "error") << out.dump();
+    EXPECT_EQ(out["is_error"], true);
+    EXPECT_NE(out.value("error", "").find("'file_write'"), std::string::npos) << out.dump();
+    EXPECT_NE(out.value("error", "").find("--dangerously-skip-permissions"), std::string::npos) << out.dump();
+    EXPECT_EQ(mock.requestCount(), 1) << "the model is not asked again after the refusal";
+}
+
 TEST_F(GaiacppCli, ALoopTheModelThenAnswersFromIsASuccessAndExitsZero) {
     bench::MockLlmServer mock;
     for (int i = 0; i < 8; ++i) {

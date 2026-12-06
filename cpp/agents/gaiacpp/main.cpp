@@ -1029,6 +1029,18 @@ int runStdio(const Cli& cli) {
     }
 }
 
+// Worded as the Python agent's -p words it, so a script reads one message from either.
+std::string unattendedRefusal(const std::string& tool) {
+    const std::string remedy =
+        tool == "allow_path_access"
+            ? "Re-run with --full-access to grant paths outside the current folder for this run (it also "
+              "turns the shell guardrails off)."
+            : "Re-run with --dangerously-skip-permissions to let this run use gated tools without asking, "
+              "or --full-access to also turn the shell guardrails off.";
+    return "I stopped before running '" + tool + "' because it needs your approval, and this run has "
+           "nobody to ask. " + remedy;
+}
+
 int runPrint(const Cli& cli) {
     std::string prompt;
     if (cli.prompt) prompt = *cli.prompt;
@@ -1050,13 +1062,16 @@ int runPrint(const Cli& cli) {
     gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
-    agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
-        if (!skip) {
-            std::cerr << "[gaiacpp] denied " << tool
-                      << " (headless run; pass --dangerously-skip-permissions to allow)\n";
-        }
-        return skip ? gaia::ToolConfirmResult::ALLOW_ONCE : gaia::ToolConfirmResult::UNATTENDED;
+    // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
+    std::string refusedTool;
+    agent.setToolConfirmCallback([skip = cli.skipPermissions, &refusedTool](const std::string& tool, const gaia::json&) {
+        if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
+        std::cerr << "[gaiacpp] denied " << tool
+                  << " (headless run; pass --dangerously-skip-permissions to allow)\n";
+        if (refusedTool.empty()) refusedTool = tool;
+        return gaia::ToolConfirmResult::UNATTENDED;
     });
+    agent.setCancelCheck([&refusedTool] { return !refusedTool.empty(); });
     agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
     if (!settings.mcpConfig.empty()) {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
@@ -1106,7 +1121,8 @@ int runPrint(const Cli& cli) {
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     g_agent = nullptr;
 
-    const std::string status = result.value("status", "success");
+    const std::string refusal = refusedTool.empty() ? "" : unattendedRefusal(refusedTool);
+    const std::string status = refusal.empty() ? result.value("status", "success") : "error";
     const gaia::json usage = result.value("usage", gaia::json::object());
     const gaia::json helpers = agent.helperStats();
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
@@ -1140,6 +1156,15 @@ int runPrint(const Cli& cli) {
         line["llm_calls"] = result["telemetry"]["llm_calls"];
         line["tool_calls"] = result["telemetry"]["tool_calls"];
         turnLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+    }
+    if (!refusal.empty()) {
+        std::cerr << refusal << "\n";
+        if (cli.outputFormat == "json") {
+            out["result"] = refusal;
+            out["error"] = refusal;
+            std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+        }
+        return 1;
     }
     if (cli.outputFormat == "json") {
         out["result"] = result.value("result", "");
