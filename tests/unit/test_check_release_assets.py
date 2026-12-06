@@ -108,7 +108,9 @@ V0_25_2 = _desktop("0.25.2") + _combined("0.25.2") + TUI + FEEDS
 V0_25_3 = _desktop("0.25.3") + TUI + FEEDS
 V0_25_4_RC1 = _desktop("0.25.4-rc.1") + _combined("0.25.4-rc.1") + TUI + FEEDS
 COMPLETE_0_25_2 = V0_25_2 + _mac_update("0.25.2") + CORE + GAIACPP + INSTALLERS
-COMPLETE_0_25_4_RC1 = V0_25_4_RC1 + _mac_update("0.25.4-rc.1") + CORE + GAIACPP + INSTALLERS
+COMPLETE_0_25_4_RC1 = (
+    V0_25_4_RC1 + _mac_update("0.25.4-rc.1") + CORE + GAIACPP + INSTALLERS
+)
 
 
 @pytest.fixture(autouse=True)

@@ -502,7 +502,9 @@ def test_a_final_attaches_its_packages_and_the_setup_sums(tmp_path, publish):
     args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
     assert args[:3] == ["release", "upload", "v0.25.1"]
     uploaded = sorted(a for a in args if a.startswith("dist/") and "SHA256" not in a)
-    assert uploaded == sorted(f"dist/{n}" for n in [*packages, "install.sh", "install.ps1"])
+    assert uploaded == sorted(
+        f"dist/{n}" for n in [*packages, "install.sh", "install.ps1"]
+    )
     assert "dist/gaia-installers-SHA256SUMS.txt" in args
     sums = _summed(ws / "dist" / "gaia-installers-SHA256SUMS.txt")
     assert sums == sorted([*packages, setup, "install.sh", "install.ps1"])
@@ -527,7 +529,9 @@ def test_a_final_with_no_intel_agent_ships_without_the_intel_pkg(tmp_path, publi
     assert done.returncode == 0, done.stdout + done.stderr
     args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
     uploaded = sorted(a for a in args if a.startswith("dist/") and "SHA256" not in a)
-    assert uploaded == sorted(f"dist/{n}" for n in [*packages, "install.sh", "install.ps1"])
+    assert uploaded == sorted(
+        f"dist/{n}" for n in [*packages, "install.sh", "install.ps1"]
+    )
 
 
 @pytest.mark.parametrize("drop", range(4))
