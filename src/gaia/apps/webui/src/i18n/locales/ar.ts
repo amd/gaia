@@ -283,7 +283,7 @@ const messages: Messages = {
     'composer.heldUntilStarted': 'ستُرسل بعد اكتمال تشغيل GAIA.',
     'composer.message': 'الرسالة',
     'composer.attached': 'الملفات المرفقة',
-    'composer.pasteLines': 'نص ملصق · {n} سطرًا',
+    'composer.pasteLines': 'نص ملصق · عدد الأسطر: {n}',
     'composer.pasteAttach': 'إرفاقه كملف نصي',
     'composer.pasteKeep': 'إبقاؤه في الرسالة',
     'composer.uploading': 'جارٍ الرفع…',

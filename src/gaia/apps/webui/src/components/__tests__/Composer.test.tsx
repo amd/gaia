@@ -317,6 +317,21 @@ describe('Composer paste', () => {
         expect(screen.getByRole('list', { name: 'Attached files' })).toHaveTextContent(file.name);
     });
 
+    it('offers an attachment for a Windows CRLF paste', async () => {
+        render(<Harness initial="Question: " />);
+        const windowsText = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\r\n');
+        const normalizedText = windowsText.replace(/\r\n/g, '\n');
+        const box = screen.getByLabelText('Message') as HTMLTextAreaElement;
+        box.setSelectionRange(box.value.length, box.value.length);
+        expect(paste([{ kind: 'string', type: 'text/plain' }], windowsText)).toBe(true);
+        fireEvent.change(box, { target: { value: `Question: ${normalizedText}` } });
+
+        expect(screen.getByText('Pasted text · 40 lines')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Attach as a text file' }));
+        expect(box).toHaveValue('Question: ');
+        expect(await mockedApi.uploadFile.mock.calls[0][0].text()).toBe(normalizedText);
+    });
+
     it('keeps a large paste in the message when requested', () => {
         render(<Harness />);
         const text = Array.from({ length: 40 }, (_, i) => `line ${i}`).join('\n');

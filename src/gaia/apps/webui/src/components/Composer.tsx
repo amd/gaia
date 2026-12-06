@@ -84,8 +84,9 @@ export function Composer({
 
     const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
         if (attachments.handlePaste(e)) { setLargePaste(null); return; }
-        const text = e.clipboardData.getData('text/plain');
-        const lines = text ? text.split(/\r\n|\r|\n/).length : 0;
+        // The textarea normalizes pasted Windows line endings to LF.
+        const text = e.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n');
+        const lines = text ? text.split('\n').length : 0;
         // Let the browser paste normally; the user can choose to turn it into a file.
         setLargePaste(lines >= LARGE_PASTE_LINES
             ? { text, start: e.currentTarget.selectionStart, lines }
