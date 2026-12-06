@@ -223,7 +223,7 @@ class TestDefaultPick:
                 return info
 
             def health_check(self):
-                return {"version": "2026.39.1"}
+                return {"version": "2026.50.3"}
 
         model_id, _, _ = lc.recommend_default_chat_model(FakeClient())
         assert model_id == expected
@@ -254,7 +254,7 @@ def _fake_lemonade(info):
             return info
 
         def health_check(self):
-            return {"version": "2026.44.1"}
+            return {"version": "2026.50.3"}
 
     return FakeClient()
 
@@ -498,7 +498,7 @@ def _recommend(system_info):
 
     client = MagicMock()
     client.get_system_info.return_value = system_info
-    client.health_check.return_value = {"status": "ok", "version": "2026.40.0"}
+    client.health_check.return_value = {"status": "ok", "version": "2026.50.3"}
     model_id, skipped, _ = lc.recommend_default_chat_model(client)
     return model_id, dict(skipped)
 
@@ -1021,7 +1021,7 @@ class TestRealLemonadeReports:
                 return info
 
             def health_check(self):
-                return {"version": "2026.39.1"}
+                return {"version": "2026.50.3"}
 
         model_id, skipped, capacity = lc.recommend_default_chat_model(FakeClient())
         assert model_id == lc.DEFAULT_MODEL_NAME and capacity is None
@@ -1053,7 +1053,7 @@ def test_a_ladder_model_without_a_size_is_never_guessed_in(monkeypatch):
             return STRIX_HALO_128
 
         def health_check(self):
-            return {"version": "2026.39.1"}
+            return {"version": "2026.50.3"}
 
     model_id, skipped, _ = lc.recommend_default_chat_model(FakeClient())
     assert model_id == lc.DEFAULT_MODEL_NAME
@@ -1115,7 +1115,7 @@ class TestQwenWindowFollowsMemory:
                 return info
 
             def health_check(self):
-                return {"version": "2026.40.0"}
+                return {"version": "2026.50.3"}
 
         model_id, _, cap = lc.recommend_default_chat_model(FakeClient())
         assert model_id == lc.LARGE_DEFAULT_MODEL_NAME

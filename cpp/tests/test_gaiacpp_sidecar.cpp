@@ -2870,6 +2870,29 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
     }
 }
 
+TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowGivesAModelGaiaListsItsOwnSmallestOne) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-floor";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-1", {{"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-2", {{"model", "Qwen4-35B-A3B-GGUF"}, {"ctx_size", 20000}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-3", {{"model", "a-model-gaia-does-not-list"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    // The reply limit follows the window, so it shows which window the turn ran with.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 16384) << "a quarter of 65536: " << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 8192) << "a window the turn names is kept";
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "an unlisted model keeps the default";
+}
+
 TEST_F(GaiacppSidecar, ATurnsContextWindowSizesThatTurnAndDoesNotCarryIntoTheNextTurn) {
     mock().pushResponse(answerReply("one"));
     mock().pushResponse(answerReply("two"));
