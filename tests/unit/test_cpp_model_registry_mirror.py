@@ -67,8 +67,12 @@ def test_the_cpp_thinking_levels_match_python():
         m["id"]: tuple(re.findall(r'"([^"]+)"', m["levels"]))
         for m in re.finditer(r'\{"(?P<id>[^"]+)",\s*\{(?P<levels>[^}]*)\}\}', body)
     }
-    python = {r.model_id: r.thinking_levels for r in MODELS.values() if r.thinking_levels}
-    assert python, "MODELS lists no thinking levels; the C++ table has nothing to mirror"
+    python = {
+        r.model_id: r.thinking_levels for r in MODELS.values() if r.thinking_levels
+    }
+    assert (
+        python
+    ), "MODELS lists no thinking levels; the C++ table has nothing to mirror"
     assert cpp == python, (
         "kThinkingLevels in cpp/src/model_registry.cpp and MODELS' thinking_levels "
         "differ; mirror the change in the same commit"
