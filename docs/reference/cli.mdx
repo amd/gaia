@@ -4097,6 +4097,7 @@ contract; every route needs `Authorization: Bearer <token>` from
 | `GET /daemon/v1/lemonade/clients` | Connected clients and how long the server has been idle. Host API ≥ 1.4 |
 | `POST /daemon/v1/lemonade/reconfigure` | Apply a changed `lemonade_mode`: stop GAIA's own server when switching to yours, start it when switching back. Clients restart an older daemon instead. Host API ≥ 1.5 |
 | `GET /daemon/v1/lemonade/target` | Which Lemonade GAIA uses and who chose it, with the saved API key for your own server (for the terminal UI, which can't read the Python credential store). Host API ≥ 1.5 |
+| `GET /daemon/v1/lemonade/context-window?model=<id>` | The context window that model loads with on this PC — the size chosen in Settings, else sized to memory — as `{"model", "ctx_size"}`; `ctx_size` is null for a cloud model. The terminal UI sends it to gaiacpp with each turn. 503 with the reason when it can't be worked out. Host API ≥ 1.6 |
 | `POST /daemon/v1/shutdown` | graceful drain + exit |
 | `GET /daemon/v1/agents` | registered sidecars — never the bearer token |
 | `POST /daemon/v1/agents/{id}/ensure` | spawn-or-attach; the body carries the sidecar token. A failure names its cause in the `X-GAIA-Error-Kind` header: `start_failed`, `out_of_date`, `capacity`, `mode_conflict`, `not_installed` or `harness_unavailable` (the saved `flagship_agent` is one this version can't run) |

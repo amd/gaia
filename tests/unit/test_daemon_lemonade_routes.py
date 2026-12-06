@@ -185,3 +185,90 @@ def test_a_daemon_without_a_supervisor_does_not_mount_the_routes():
 
     c = TestClient(create_app(token=TOKEN, port=1, pid=2, started_at=0.0))
     assert c.post(START, headers=AUTH, json={}).status_code == 404
+
+
+WINDOW = "/daemon/v1/lemonade/context-window"
+
+
+def test_the_context_window_is_the_one_the_agent_ui_sends_gaiacpp(client, monkeypatch):
+    """The terminal app sends gaiacpp this window each turn, so it must be the
+    Python rule (Settings, else sized to memory), not a copy of it."""
+    import gaia.llm.lemonade_client as lemonade_client
+
+    asked = []
+
+    def resolve(model=None, *_a, **_k):
+        asked.append(model)
+        return 131072
+
+    monkeypatch.setattr(lemonade_client, "resolve_ctx_size", resolve)
+    monkeypatch.setattr(
+        lemonade_client, "is_cloud_model_with_catalog", lambda *_a, **_k: False
+    )
+
+    resp = client.get(WINDOW, headers=AUTH, params={"model": "Qwen4-35B-A3B-GGUF"})
+
+    assert resp.status_code == 200
+    assert resp.json() == {"model": "Qwen4-35B-A3B-GGUF", "ctx_size": 131072}
+    assert asked == ["Qwen4-35B-A3B-GGUF"]
+
+
+def test_the_size_chosen_in_settings_is_the_window_sent(client, monkeypatch):
+    """Settings › Agent & model saves ``context_sizes``; the route answers with it."""
+    import json
+
+    import gaia.llm.lemonade_client as lemonade_client
+    from gaia.config import GaiaConfig
+
+    model = "user.Window-Test-GGUF"
+    monkeypatch.delenv("GAIA_CTX_SIZE", raising=False)
+    monkeypatch.setattr(
+        lemonade_client, "is_cloud_model_with_catalog", lambda *_a, **_k: False
+    )
+    GaiaConfig.config_path().write_text(
+        json.dumps({"context_sizes": {model: 98304}}), encoding="utf-8"
+    )
+
+    resp = client.get(WINDOW, headers=AUTH, params={"model": model})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ctx_size"] == 98304
+
+
+def test_a_cloud_model_has_no_local_window(client, monkeypatch):
+    import gaia.llm.lemonade_client as lemonade_client
+
+    def never(*_a, **_k):
+        raise AssertionError("a cloud model was sized as a local one")
+
+    monkeypatch.setattr(lemonade_client, "resolve_ctx_size", never)
+
+    resp = client.get(WINDOW, headers=AUTH, params={"model": "fireworks.glm-5"})
+
+    assert resp.status_code == 200
+    assert resp.json()["ctx_size"] is None
+
+
+def test_a_window_that_cannot_be_worked_out_is_a_503_saying_why(client, monkeypatch):
+    import gaia.llm.lemonade_client as lemonade_client
+
+    def refuse(*_a, **_k):
+        raise lemonade_client.LemonadeClientError(
+            "the model server did not report its memory"
+        )
+
+    monkeypatch.setattr(lemonade_client, "resolve_ctx_size", refuse)
+    monkeypatch.setattr(
+        lemonade_client, "is_cloud_model_with_catalog", lambda *_a, **_k: False
+    )
+
+    resp = client.get(WINDOW, headers=AUTH, params={"model": "Gemma-4-E4B-it-GGUF"})
+
+    assert resp.status_code == 503
+    assert "Gemma-4-E4B-it-GGUF" in resp.json()["detail"]
+    assert "did not report its memory" in resp.json()["detail"]
+
+
+def test_the_context_window_needs_the_token_and_a_model(client):
+    assert client.get(WINDOW, params={"model": "m"}).status_code == 401
+    assert client.get(WINDOW, headers=AUTH).status_code == 422

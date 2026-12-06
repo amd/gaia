@@ -114,6 +114,7 @@ private:
         enum Kind { Query, Clear, Stop, Reject } kind;
         std::string text;
         bool cancelled = false;
+        int ctxSize = 0;  // the window this query loads the model with; 0 = as launched
     };
 
     void pumpStdin();
@@ -125,7 +126,9 @@ private:
     /// Forget the history and this session's "always" grants.
     void clearConversation();
     /// Exactly one terminal event per query, whatever fails.
-    void runQuery(const std::string& query);
+    void runQuery(const std::string& query, int ctxSize);
+    /// Load the model at `ctxSize` for this query, or at the launch window when 0.
+    void applyWindow(int ctxSize);
     json runTurn(const std::string& query);
     json runModelCommand(const std::string& arg);
     json warmUp();
@@ -163,6 +166,7 @@ private:
     std::string pendingConfirmId_;
     std::string decision_;
     unsigned long long turnCounter_ = 0;
+    int launchCtx_ = 0;  // the window a query gets when it names none
     std::string runId_;
     std::set<std::string> declinedPaths_;  // folder prompts answered no in declinedRun_
     std::string declinedRun_;

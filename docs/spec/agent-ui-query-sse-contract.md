@@ -870,6 +870,15 @@ sides in the same change.
 
 - A plain line is one query.
 - `{"gaia_query": "<text>"}` is one query whose text may contain newlines.
+- **`gaiacpp` only:** `{"gaia_query": "<text>", "ctx_size": <tokens>}` also names
+  the context window the model is loaded with for that query, as the `/query`
+  field of the same name does (§ request body). The TUI sends the window this PC
+  gives a local model (the daemon's `GET /daemon/v1/lemonade/context-window`:
+  the size chosen in Settings, else sized to memory) on every query but the
+  clear and memory-dump sentinels; none for a cloud model. Sent none, `gaiacpp`
+  uses its launch window. It does not carry into the next query. A value that is
+  not a whole number of 1024 or more is an `error` event and the query is not run.
+  The Python agent sizes its own loads and is never sent it.
 - Three sentinel queries never reach the chat:
   - `"\u0000gaia:clear_conversation\u0000"` clears the agent's conversation
     history and forgets the session's "always" grants (full access stays). The agent answers with `{"type": "final", "answer": "conversation_cleared"}`,

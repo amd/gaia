@@ -23,7 +23,7 @@ from typing import List, Optional
 # Module-level (like broker_routes.py): this module is imported lazily from
 # create_app, and the endpoint annotations must resolve from module globals
 # under PEP 563.
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -118,6 +118,39 @@ def build_lemonade_router(token: str, supervisor: LemonadeSupervisor) -> APIRout
             "pid": supervisor.pid,
             "log_path": str(supervisor.log_path()),
         }
+
+    @router.get("/context-window")
+    def context_window(model: str = Query(min_length=1)) -> dict:
+        """The window *model* loads with on this PC, for an agent that loads its own.
+
+        The rule the Agent UI sends gaiacpp (``resolve_ctx_size``: the size
+        chosen in Settings, else sized to memory), so the terminal app needs no
+        copy of it. ``ctx_size`` is null for a cloud model, which has no local window.
+        """
+        import requests
+
+        from gaia.config import GaiaConfigError
+        from gaia.llm.lemonade_client import (
+            LemonadeClientError,
+            is_cloud_model_with_catalog,
+            resolve_ctx_size,
+        )
+        from gaia.llm.model_fit import ModelFitError
+
+        try:
+            if is_cloud_model_with_catalog(model):
+                return {"model": model, "ctx_size": None}
+            return {"model": model, "ctx_size": resolve_ctx_size(model)}
+        except (
+            LemonadeClientError,
+            ModelFitError,
+            GaiaConfigError,
+            requests.exceptions.RequestException,
+        ) as e:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Could not work out the context window for {model}: {e}",
+            ) from e
 
     return router
 

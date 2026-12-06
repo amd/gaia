@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -39,6 +40,7 @@ using wire::randomHex;
 
 const char* const kQueryKey = "gaia_query";
 const char* const kControlKey = "gaia_control";
+const char* const kCtxSizeKey = "ctx_size";
 const std::string kClearQuery("\0gaia:clear_conversation\0", 25);
 const std::string kMemoryDumpQuery("\0gaia:memory_dump\0", 18);
 const std::string kWarmUpQuery("\0gaia:warm_up\0", 14);
@@ -861,6 +863,7 @@ void StdioServer::pumpStdin() {
         const size_t first = line.find_first_not_of(" \t\r");
         if (first == std::string::npos) continue;
         line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
+        int ctxSize = 0;
         if (line.front() == '{') {
             const json msg = json::parse(line, nullptr, false);
             if (msg.is_discarded()) {
@@ -883,10 +886,21 @@ void StdioServer::pumpStdin() {
             }
             if (msg.is_object() && msg.contains(kQueryKey) && msg[kQueryKey].is_string()) {
                 line = msg[kQueryKey].get<std::string>();
+                if (msg.contains(kCtxSizeKey) && !msg[kCtxSizeKey].is_null()) {
+                    const json& c = msg[kCtxSizeKey];
+                    if (!c.is_number_integer() || c < 1024 || c > (std::numeric_limits<int>::max)()) {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        queue_.push_back({Item::Reject, "ctx_size must be a whole number of tokens, 1024 or more; "
+                                                        "the message was not sent to the model."});
+                        queueCv_.notify_all();
+                        continue;
+                    }
+                    ctxSize = c.get<int>();
+                }
             }
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        queue_.push_back({Item::Query, line});
+        queue_.push_back({Item::Query, line, false, ctxSize});
         queueCv_.notify_all();
     }
     // Queries already read still run while stdout has a reader (a one-line
@@ -1173,9 +1187,20 @@ void StdioServer::clearConversation() {
     grants_->clearAll();
 }
 
-void StdioServer::runQuery(const std::string& query) {
+void StdioServer::applyWindow(int ctxSize) {
+    AgentConfig cfg = agent_.config();
+    const int window = ctxSize > 0 ? ctxSize : launchCtx_;
+    if (window <= 0 || cfg.contextSize == window) return;
+    cfg.contextSize = window;
+    if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
+    agent_.setConfig(cfg);
+}
+
+void StdioServer::runQuery(const std::string& query, int ctxSize) {
     json terminal;
     try {
+        // The app sizes the window to the model and this PC; a reload at the launch size shrinks it.
+        applyWindow(ctxSize);
         if (cancelled_) {
             terminal = {{"type", "final"}, {"answer", ""}};
         } else if (query == kClearQuery) {
@@ -1226,6 +1251,7 @@ int StdioServer::run() {
             std::lock_guard<std::mutex> lock(logMutex_);
             log() << "[gaiacpp] full access ENABLED at launch: approval prompts are off" << std::endl;
         }
+        launchCtx_ = agent_.config().contextSize;
         const json status = statusEvent();
         if (status.value("model_remote", false)) {
             AgentConfig cfg = agent_.config();
@@ -1258,7 +1284,7 @@ int StdioServer::run() {
                 write({{"type", "error"}, {"detail", item.text}});
                 continue;
             }
-            runQuery(item.text);
+            runQuery(item.text, item.ctxSize);
         }
     } catch (const std::exception& e) {
         failure = e.what();

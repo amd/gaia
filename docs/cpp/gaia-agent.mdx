@@ -411,7 +411,7 @@ printf '%s\n' '{"gaia_query": "What is in this folder?"}' | gaiacpp --stdio -m Q
 {"type":"final","answer":"…","usage":{"steps":2,"input_tokens":2100,"cached_tokens":900,"tokens":60,"tools_used":1}}
 ```
 
-**What it reads.** A line is a query: either `{"gaia_query": "text"}`, which keeps a multi-line question as one question, or any other text, taken as written. A line that starts with `{` but is not valid JSON is answered with an `error` event, not asked as a question, so a cut-off control message is never sent to the model. A JSON object with a `gaia_control` key is a control message instead. Controls are read on their own thread, so they take effect while a turn is running, and they never write anything to stdout.
+**What it reads.** A line is a query: either `{"gaia_query": "text"}`, which keeps a multi-line question as one question, or any other text, taken as written. `{"gaia_query": "text", "ctx_size": 131072}` also loads the model with that context window for this query only, so a model reloaded after an idle unload or a crash keeps the window the app sized; sent none, the query uses the launch window (`--ctx-size`). A line that starts with `{` but is not valid JSON is answered with an `error` event, not asked as a question, so a cut-off control message is never sent to the model. A JSON object with a `gaia_control` key is a control message instead. Controls are read on their own thread, so they take effect while a turn is running, and they never write anything to stdout.
 
 | Control | Fields | Effect |
 |---|---|---|

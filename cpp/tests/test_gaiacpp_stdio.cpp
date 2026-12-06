@@ -376,6 +376,7 @@ struct Start {
     bool acceptEdits = false;
     bool memory = false;
     bool shell = false;
+    bool repliesFollowWindow = false;  // the reply limit follows the window, as with no --max-tokens
     std::function<bool()> hostAlive;
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
     NativeToolCalls nativeTools = NativeToolCalls::Always;
@@ -414,6 +415,10 @@ protected:
         c.maxSteps = 6;
         c.llmRetries = 0;
         c.nativeToolCalls = s.nativeTools;
+        if (s.repliesFollowWindow) {
+            c.maxTokensFromWindow = true;
+            c.maxTokens = localMaxOutputTokens(c.contextSize);
+        }
         GaiaAgent::Options o;
         o.skills = false;
         o.webTools = false;
@@ -790,6 +795,44 @@ TEST_F(GaiacppStdio, AnUnparseableJsonLineIsAnErrorNotAPrompt) {
     ASSERT_TRUE(asked.is_object());
     EXPECT_EQ(mock_.requestCount(), 1) << "only the plain-text line is a prompt";
     EXPECT_EQ(asked["answer"], "asked");
+}
+
+TEST_F(GaiacppStdio, AQuerysContextWindowSizesThatQueryAndDoesNotCarryIntoTheNext) {
+    mock_.pushResponse(answer("one"));
+    mock_.pushResponse(answer("two"));
+    mock_.pushResponse(answer("three"));
+    const std::string ctxSizeKey = wireFixture()["stdin"]["ctx_size_key"];
+    Start s;
+    s.repliesFollowWindow = true;
+    start(s);
+    ask("hi");
+    askRaw(json{{"gaia_query", "hi"}, {ctxSizeKey, 262144}}.dump());
+    ask("hi");
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    // The reply limit follows the window, so it shows which window the query ran with.
+    EXPECT_EQ(json::parse(bodies[0]).value("max_tokens", 0), 8192) << bodies[0];
+    EXPECT_EQ(json::parse(bodies[1]).value("max_tokens", 0), 32768) << bodies[1];
+    EXPECT_EQ(json::parse(bodies[2]).value("max_tokens", 0), 8192) << "the query before named a window";
+}
+
+TEST_F(GaiacppStdio, AContextWindowThatIsNotAWholeNumberOfTokensIsRefused) {
+    mock_.pushResponse(answer("fine"));
+    start();
+    askRaw(json{{"gaia_query", "hi"}, {"ctx_size", 512}}.dump());
+    askRaw(json{{"gaia_query", "hi"}, {"ctx_size", "65536"}}.dump());
+    askRaw(json{{"gaia_query", "hi"}, {"ctx_size", 65536.5}}.dump());
+    askRaw(json{{"gaia_query", "hi"}, {"ctx_size", nullptr}}.dump());
+    ASSERT_TRUE(waitTerminal(4).is_object());
+    for (size_t n = 1; n <= 3; ++n) {
+        const json refused = waitTerminal(n);
+        EXPECT_EQ(refused["type"], "error") << refused.dump();
+        EXPECT_NE(refused.value("detail", "").find("ctx_size"), std::string::npos) << refused.dump();
+    }
+    EXPECT_EQ(mock_.requestCount(), 1) << "only the query naming no window reached the model";
+    EXPECT_EQ(waitTerminal(4)["answer"], "fine");
+    EXPECT_EQ(wireFixture()["stdin"]["ctx_size_key"], "ctx_size");
 }
 
 // ---- approvals ----

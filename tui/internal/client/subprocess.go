@@ -486,6 +486,10 @@ func (s *SubprocessClient) awaitAbandonedTurn() {
 
 // Send writes a query to stdin and returns a channel of parsed events.
 func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan interface{}, error) {
+	window, err := s.turnWindow(ctx, query)
+	if err != nil {
+		return nil, err
+	}
 	s.awaitAbandonedTurn()
 	s.mu.Lock()
 	st, err := s.startLocked()
@@ -501,7 +505,11 @@ func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan inter
 	// query written verbatim is split at every newline and each fragment
 	// becomes its own turn. A five-line paste asked five questions, and the
 	// agent answered the first one insisting it was all it had been sent.
-	line, err := json.Marshal(map[string]string{queryKey: query})
+	msg := map[string]any{queryKey: query}
+	if window > 0 {
+		msg[ctxSizeKey] = window
+	}
+	line, err := json.Marshal(msg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode query: %w", err)
 	}
@@ -724,6 +732,30 @@ const controlKey = "gaia_control"
 // line as a query, so an older child paired with this build keeps working — it
 // just cannot carry a multi-line question.
 const queryKey = "gaia_query"
+
+// ctxSizeKey carries, beside queryKey, the window gaiacpp loads the model with
+// for this query. An older gaiacpp ignores it. Pinned by gaia_stdio_wire.json.
+const ctxSizeKey = "ctx_size"
+
+// turnWindow is the window a gaiacpp query loads its model with: what the app
+// sized for this PC or the user chose in Settings, so a reload after an idle
+// unload or a crash does not come back at gaiacpp's small launch window.
+// 0 for the Python agent, which sizes its own loads, for a cloud model, and
+// for the sentinels that load no model.
+func (s *SubprocessClient) turnWindow(ctx context.Context, query string) (int, error) {
+	if !s.native || query == clearConversationQuery || query == memoryDumpQuery {
+		return 0, nil
+	}
+	model := s.ModelAtLaunch()
+	if model == "" {
+		return 0, nil
+	}
+	window, err := lemonade.ContextWindow(ctx, model)
+	if err != nil {
+		return 0, fmt.Errorf("could not work out the context window for %s, so the message was not sent: %w", model, err)
+	}
+	return window, nil
+}
 
 // writeControl sends one control message to the child's stdin.
 //

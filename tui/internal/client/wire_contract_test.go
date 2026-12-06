@@ -18,6 +18,7 @@ import (
 type stdioWireFixture struct {
 	Stdin struct {
 		QueryKey     string `json:"query_key"`
+		CtxSizeKey   string `json:"ctx_size_key"`
 		ControlKey   string `json:"control_key"`
 		ControlVerbs map[string]struct {
 			Fields    []string `json:"fields"`
@@ -88,6 +89,9 @@ func TestStdioEnvelopeKeysMatchTheSharedFixture(t *testing.T) {
 	}
 	if queryKey != f.Stdin.QueryKey {
 		t.Errorf("queryKey = %q, fixture says %q", queryKey, f.Stdin.QueryKey)
+	}
+	if ctxSizeKey != f.Stdin.CtxSizeKey {
+		t.Errorf("ctxSizeKey = %q, fixture says %q", ctxSizeKey, f.Stdin.CtxSizeKey)
 	}
 }
 
