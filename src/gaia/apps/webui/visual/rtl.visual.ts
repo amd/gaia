@@ -12,7 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, HELPER_QUESTION, HELPER_RUNS, helperChat, holdOnHelperProgress, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, HELPER_QUESTION, HELPER_RUNS, helperChat, holdOnHelperProgress, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, withChat, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
@@ -120,7 +120,7 @@ const audit = async (page: Page): Promise<string[]> => {
             for (let at = el.parentElement; at && at !== document.body; at = at.parentElement) {
                 const cut = getComputedStyle(at);
                 if (!['hidden', 'clip'].includes(cut.overflowX)) continue;
-                if (cut.textOverflow !== 'ellipsis') return false;
+                if (cut.textOverflow !== 'ellipsis' && !cut.animationName.includes('fade-cut-inline')) return false;
                 const clip = at.getBoundingClientRect();
                 return clip.left >= -1 && clip.right <= innerWidth + 1;
             }
@@ -9439,7 +9439,7 @@ for (const locale of ['ar', 'en'] as const) {
             await box.press('Enter');
             const row = page.locator('.flow-tool.active').last();
             await expect.poll(() => shownText(row.locator('.flow-tool-label'))).toContain(HELPER_PROGRESS[locale]);
-            await expect(row.locator('.flow-tool-spinner')).toBeVisible();
+            await expect(row.locator('.flow-tool-header .step-glyph .gaia-eyes')).toBeVisible();
             await expect(row.locator('.flow-tool-latency')).toBeVisible();
             expect(await row.evaluate((el) => getComputedStyle(el).direction)).toBe(locale === 'ar' ? 'rtl' : 'ltr');
             await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));

@@ -21,6 +21,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tool; a compact model gets it only when the number is above 0. `gaia -p
   --output-format json` adds a `helpers` block when helpers ran, and their
   tokens count in the turn's totals once. The registered tool count is 108.
+
 ## [0.3.10]
 
 Released with GAIA 0.27.2, and requires the `gaia` Python CLI 0.27.2+ on `PATH`.
