@@ -186,7 +186,7 @@
 /* Where the ✕ always shows, it gets its own space instead of covering the label. */
 @media (hover: none) {
     .resource-tile-x { opacity: 0.7; }
-    .resource-tile { padding-inline-end: 20px; }
+    .resource-tile:has(> .resource-tile-x) { padding-inline-end: 20px; }
 }
 
 .resource-actions {
