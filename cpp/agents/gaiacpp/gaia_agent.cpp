@@ -3990,7 +3990,8 @@ std::string wordAfter(const std::string& text, size_t pos) {
 // Whole-number parts of the numbers in text, three digits or more, thousands commas dropped.
 // With claimsOnly, numbers that aren't amounts are left out: years, counts of rows or words,
 // row and page references, and digits inside a name (report_2024.md, v1200).
-std::set<std::string> figuresIn(const std::string& text, bool claimsOnly) {
+// With eachField, 1,181 also yields its comma-separated parts, since in a CSV it is two fields.
+std::set<std::string> figuresIn(const std::string& text, bool claimsOnly, bool eachField = false) {
     static const std::set<std::string> yearLead = {
         "in", "of", "for", "since", "during", "year", "by", "until", "from", "to", "and", "fy",
         "january", "february", "march", "april", "may", "june", "july", "august", "september",
@@ -4010,12 +4011,19 @@ std::set<std::string> figuresIn(const std::string& text, bool claimsOnly) {
         std::string digits;
         bool grouped = false;
         while (digit(i)) digits += text[i++];
+        std::vector<std::string> fields = {digits};
         // 2,000 is one figure; "rows 1,2,3" is three.
         while (digits.size() <= 3 + (grouped ? digits.size() : 0) && i < text.size() && text[i] == ',' &&
                digit(i + 1) && digit(i + 2) && digit(i + 3) && !digit(i + 4)) {
             digits.append(text, i + 1, 3);
+            fields.push_back(text.substr(i + 1, 3));
             i += 4;
             grouped = true;
+        }
+        if (eachField && grouped) {
+            for (const auto& f : fields) {
+                if (f.size() >= 3) out.insert(f);
+            }
         }
         if (i < text.size() && text[i] == '.' && digit(i + 1)) {  // 2,000.00 and 2000 are the same figure
             ++i;
@@ -4048,7 +4056,7 @@ std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answ
                                     std::regex::icase);
     if (std::regex_search(answer, removal)) return std::nullopt;
     const std::set<std::string> given = figuresIn(request, false);
-    const std::set<std::string> held = figuresIn(saved, false);
+    const std::set<std::string> held = figuresIn(saved, false, true);
     std::vector<std::string> absent;
     for (const auto& f : figuresIn(answer, true)) {
         if (given.count(f)) continue;

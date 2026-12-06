@@ -2569,6 +2569,22 @@ TEST(GaiaAgentSavedFigures, FileHoldingTheFiguresPassesWhateverTheFormat) {
     EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(answer, "Write summary.md", "| Travel | 2,000 |\n"));
 }
 
+TEST(GaiaAgentSavedFigures, CsvFieldCommasAreNotThousandsSeparators) {
+    const std::string csv = "week_start,runs,avg\n2026-07-27,1,181.0\n2026-08-03,2,184.0\n2026-08-10,3,201.0\n";
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(
+        "Saved weekly.csv: averages 181, 184 and 201 over the three weeks.", "Write weekly.csv", csv));
+    // A grouped figure in prose still matches the same figure in the file.
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote("Saved totals.md: North sold 1,181 units and South 2,184.",
+                                               "Write totals.md", "North,1181\nSouth,2184\n"));
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote("Saved totals.md: North sold 1,181 units and South 2,184.",
+                                               "Write totals.md", "North: 1,181 units\nSouth: 2,184 units\n"));
+    // Figures the CSV really lacks are still caught.
+    const auto note = GaiaAgent::unsavedFiguresNote(
+        "Saved weekly.csv: averages 190, 195 and 210 over the three weeks.", "Write weekly.csv", csv);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("190"), std::string::npos);
+}
+
 TEST(GaiaAgentSavedFigures, FiguresFromTheRequestYearsAndNamesAreNotClaims) {
     // The user's own numbers, a year, and digits inside a file name say nothing about the file.
     EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(
