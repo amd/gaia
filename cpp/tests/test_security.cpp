@@ -1132,7 +1132,7 @@ TEST(GaiaHomeTest, SessionsStoreWritesUnderANonAsciiProfile) {
     {
         SessionStore chats;
         chats.save("first", {});
-        EXPECT_TRUE(fs::exists(fs::u8path(expected / "first.json")));
+        EXPECT_TRUE(fs::exists(expected / "first.json"));
         EXPECT_TRUE(chats.exists("first"));
         EXPECT_TRUE(chats.load("first").empty());
         const auto listed = chats.list();
