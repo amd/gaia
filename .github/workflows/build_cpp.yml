@@ -24,6 +24,8 @@ on:
       - 'tests/fixtures/*_skills/**'
       # test_skill_overlay.cpp is held to this file, which the Python overlay writes.
       - 'tests/fixtures/skill_overlay_cases.json'
+      # gaiacpp compiles this file into its system prompt.
+      - 'hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md'
       - '.github/workflows/build_cpp.yml'
       - '.github/workflows/benchmark_cpp.yml'
       - '.github/actions/setup-venv/**'
@@ -40,6 +42,7 @@ on:
       - 'tests/fixtures/skills/**'
       - 'tests/fixtures/*_skills/**'
       - 'tests/fixtures/skill_overlay_cases.json'
+      - 'hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md'
       - '.github/workflows/build_cpp.yml'
       - '.github/workflows/benchmark_cpp.yml'
       - '.github/actions/setup-venv/**'

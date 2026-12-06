@@ -30,6 +30,7 @@
 #include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
+#include "gaia_voice.h"
 #include "learning.h"
 #include "tool_search.h"
 #include "wait_condition.h"
@@ -891,6 +892,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "at, and say. If create_automation notes that Discord is not connected yet, mention that "
                       "automations deliver through Discord under Settings > Messaging.")
                 : std::string()) +
+           "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
            systemContext() +
            turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
