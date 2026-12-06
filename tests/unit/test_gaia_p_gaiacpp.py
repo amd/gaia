@@ -33,7 +33,9 @@ def home(tmp_path, monkeypatch):
     gaia_home = tmp_path / "gaia-home"
     gaia_home.mkdir()
     monkeypatch.setenv("GAIA_HOME", str(gaia_home))
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", gaia_home / "config.json")
     monkeypatch.delenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, raising=False)
+    monkeypatch.delenv("GAIA_MODEL_ID", raising=False)
     monkeypatch.setattr("gaia.frozen.is_frozen", lambda: False)
     return gaia_home
 
@@ -210,6 +212,25 @@ def test_a_flag_gaiacpp_cannot_honor_is_a_usage_error(
     assert "gaia -p --harness gaiapy" in err
     assert started == []
     python_run.assert_not_called()
+
+
+@pytest.mark.parametrize("setting", ["last_model", "default_model"])
+def test_a_saved_hybrid_model_is_refused_like_model_hybrid(
+    monkeypatch, home, gaiacpp, started, python_run, capsys, setting
+):
+    (home / "config.json").write_text(json.dumps({setting: "hybrid"}), "utf-8")
+    assert _main(monkeypatch, ["-p", "hi"]) == 2
+    err = capsys.readouterr().err
+    assert f"({setting}) is hybrid" in err
+    assert "gaiapy -p" in err
+    assert started == []
+    python_run.assert_not_called()
+
+
+def test_model_flag_overrides_a_saved_hybrid_model(monkeypatch, home, gaiacpp, started):
+    (home / "config.json").write_text(json.dumps({"last_model": "hybrid"}), "utf-8")
+    assert _main(monkeypatch, ["-p", "hi", "--model", "m"]) == 0
+    assert started[0][2:4] == ["--model", "m"]
 
 
 def test_missing_gaiacpp_names_the_fix_and_never_runs_python(

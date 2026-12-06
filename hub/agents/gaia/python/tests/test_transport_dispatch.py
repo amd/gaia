@@ -346,7 +346,13 @@ def test_print_runs_gaia_p_on_the_python_agent(monkeypatch, served, piped, argv)
     assert piped == [] and served == []
 
 
-def test_print_needs_an_amd_gaia_that_knows_harness(monkeypatch, capsys, piped):
+@pytest.mark.parametrize(
+    "frozen, fix",
+    [(False, "Update the amd-gaia package"), (True, "Update GAIA")],
+)
+def test_print_needs_an_amd_gaia_that_knows_harness(
+    monkeypatch, capsys, piped, frozen, fix
+):
     import importlib.util
 
     real = importlib.util.find_spec
@@ -355,6 +361,9 @@ def test_print_needs_an_amd_gaia_that_knows_harness(monkeypatch, capsys, piped):
         "find_spec",
         lambda name, *a: None if name == "gaia.harness_cli" else real(name, *a),
     )
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
     assert entry_mod.main(["-p", "hi"]) == 1
-    assert "Update the amd-gaia package" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert fix in err
+    assert ("amd-gaia package" in err) is not frozen
     assert piped == []

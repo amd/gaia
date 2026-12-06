@@ -73,9 +73,13 @@ def print_main(argv: List[str]) -> int:
 
     # The amd-gaia pin allows one from before `gaia -p --harness`.
     if importlib.util.find_spec("gaia.harness_cli") is None:
+        fix = (
+            "Update GAIA, which brings a gaia-agent that has it."
+            if getattr(sys, "frozen", False)
+            else "Update the amd-gaia package."
+        )
         print(
-            "gaiapy -p needs a newer amd-gaia than the one installed. "
-            "Update the amd-gaia package.",
+            f"gaiapy -p needs a newer amd-gaia than the one this agent has. {fix}",
             file=sys.stderr,
             flush=True,
         )

@@ -15,7 +15,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Sequence
+from typing import List, Optional, Sequence
 
 #: What ``gaia -p`` and ``gaia --cli`` run when ``--harness`` is not given.
 CLI_DEFAULT_HARNESS = "gaiacpp"
@@ -40,6 +40,18 @@ def unsupported_print_flags(args) -> List[str]:
         ("--model hybrid", is_hybrid_model(args.print_model)),
     )
     return [flag for flag, used in given if used]
+
+
+def saved_hybrid_setting(args) -> Optional[str]:
+    """The config key that makes an unflagged ``gaia -p`` run ``hybrid``, if one does."""
+    if args.print_model or os.environ.get("GAIA_MODEL_ID"):
+        return None
+    from gaia.config import GaiaConfig
+    from gaia.llm.hybrid import is_hybrid_model
+
+    config = GaiaConfig.load()
+    setting = "last_model" if config.last_model else "default_model"
+    return setting if is_hybrid_model(getattr(config, setting)) else None
 
 
 def print_argv(binary: Path, args) -> List[str]:

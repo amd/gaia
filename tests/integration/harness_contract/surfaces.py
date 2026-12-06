@@ -3,8 +3,8 @@
 """The three ways a person reaches the GAIA agent, each driven as its app drives it.
 
 - ``ui``: the Agent UI backend's HTTP API, with the headers the desktop app sends.
-- ``cli``: ``gaia -p`` on an installed build, where the agent is its own program
-  and the turn goes through GAIA's background service.
+- ``cli``: ``gaia -p`` on an installed build: gaiacpp runs itself, and the Python
+  agent, not in that process, runs through GAIA's background service.
 - ``stdio``: the agent as the terminal UI's child, one JSON event per line.
 
 Each returns a :class:`Turn`, so one test body covers every surface.
@@ -137,16 +137,20 @@ def ask_ui(
 
 
 def ask_cli(
-    world: World, text: str, *flags: str, timeout: float = TURN_TIMEOUT_S
+    world: World,
+    text: str,
+    *flags: str,
+    timeout: float = TURN_TIMEOUT_S,
+    harness: Optional[str] = None,
 ) -> Turn:
-    # --harness gaiapy is the run through the service; plain `gaia -p` starts gaiacpp itself.
+    """`gaia -p` on the world's harness: gaiapy through the service, gaiacpp itself."""
     done = world.run(
         [
             *INSTALLED_GAIA,
             "-p",
             text,
             "--harness",
-            "gaiapy",
+            harness or world.harness,
             "--output-format",
             "json",
             *flags,

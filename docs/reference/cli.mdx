@@ -140,16 +140,16 @@ command is run again. A download that fails exits `1` with the reason.
 
 Where the agent ships as its own program, as in the desktop app, the terminal
 installers and the one-line installer, `gaia -p --harness gaiapy` and `gaia chat` run it through
-GAIA's background service in the current folder, on the agent program chosen
-in Settings. It passes
+GAIA's background service in the current folder. `gaia -p --harness gaiapy`
+runs there only while Settings › Agent & model has the Python agent chosen; with
+`gaiacpp` chosen it exits `1` and says to choose the Python agent there or run
+`gaia config set flagship_agent gaiapy`, rather than answer with `gaiacpp`. It passes
 `--time-limit`, `--disallowed-tools`, `--no-web`, `--no-skills`,
 `--dangerously-skip-permissions` and `--full-access` to that run, and they work
 as they do in a source checkout. A permission flag covers that one run only: it
 never carries over to your Agent UI chats, which share the service. Only
 `--base-url` is refused there, because the service always uses the model server
-GAIA is set up with (`gaia lemonade connect` changes that). They work with
-either agent, the Python one or `gaiacpp`. On `gaiacpp`, `--time-limit` stops
-the run at the limit without warning the model first. If the installed agent
+GAIA is set up with (`gaia lemonade connect` changes that). If the installed agent
 predates these flags, the run refuses them before it starts rather than
 running without them.
 There the agent is also told that nobody can answer questions during the run, so
@@ -266,7 +266,7 @@ catches what the first missed.
   request at a time they queue instead.
 
 ```bash
-gaia -p "Review the change on this branch against main" --attempts 2 --full-access
+gaiapy -p "Review the change on this branch against main" --attempts 2 --full-access
 ```
 
 **Permissions and file access.** With nobody at the terminal to approve them,

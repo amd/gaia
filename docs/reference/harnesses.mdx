@@ -56,7 +56,7 @@ installer left on `PATH`, still runs. The Agent UI's Agent card tags it
 
 ## On the command line
 
-The command line doesn't read `flagship_agent`. Each harness has a command,
+The command line doesn't choose by `flagship_agent`. Each harness has a command,
 and `gaia` is `gaiacpp`'s alias for agent runs:
 
 | Command | Runs |
@@ -69,7 +69,11 @@ and `gaia` is `gaiacpp`'s alias for agent runs:
 `gaia -p` never runs the other harness in place of `gaiacpp`: a missing
 `gaiacpp`, or a flag only the Python harness has (`--attempts`,
 `--time-limit`, `--disallowed-tools`, `--verbose`, `--model hybrid`), is an
-error that names the fix. The flags are listed in the
+error that names the fix. Nor does `--harness gaiapy` ever run `gaiacpp`:
+where the Python harness isn't in the same install as `gaia`, as in the
+desktop app, the run goes through GAIA's background service, and it is refused
+unless `flagship_agent` is `gaiapy` (Settings › Agent & model, or
+`gaia config set flagship_agent gaiapy`). The flags are listed in the
 [CLI reference](/reference/cli#one-shot-headless-run-gaia-p). No `gaiacpp` or
 `gaiacode` command is installed in front of the programs of those names, so
 either name on `PATH` is always the agent itself.

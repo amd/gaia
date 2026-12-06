@@ -1313,7 +1313,8 @@ def build_parser():
         help="With -p or --cli: the agent program that runs. gaiacpp (default) "
         "is the native agent; gaiapy is the Python agent (`gaiapy -p` is the "
         "same), run in this process when installed with GAIA, else through "
-        "GAIA's background service; gaiacode is not available yet",
+        "GAIA's background service, which must be set to the Python agent in "
+        "Settings; gaiacode is not available yet",
     )
     # Own dests, so a subcommand's same-named flag can't silently overwrite them.
     parser.add_argument(
@@ -5161,17 +5162,24 @@ def main(argv=None):
             from gaia.harness_cli import (
                 PYTHON_PRINT_HINT,
                 run_print,
+                saved_hybrid_setting,
                 unsupported_print_flags,
             )
 
-            unsupported = harness == CLI_DEFAULT_HARNESS and unsupported_print_flags(
-                args
-            )
+            native = harness == CLI_DEFAULT_HARNESS
+            unsupported = native and unsupported_print_flags(args)
             if unsupported:
                 parser.error(
                     f"{', '.join(unsupported)}: {harness}, which `gaia -p` runs, "
                     f"has no such option. Drop it, or run the Python agent: "
                     f"{PYTHON_PRINT_HINT}."
+                )
+            hybrid_setting = native and saved_hybrid_setting(args)
+            if hybrid_setting:
+                parser.error(
+                    f"the saved model ({hybrid_setting}) is hybrid, and {harness}, "
+                    "which `gaia -p` runs, can't route turns. Pass --model <id>, "
+                    f"or run the Python agent: {PYTHON_PRINT_HINT}."
                 )
             sys.exit(run_print(args, harness))
         from gaia.print_mode import run as run_print_mode
