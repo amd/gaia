@@ -136,6 +136,38 @@ std::optional<nlohmann::json> knownSampling(const std::string& modelId) {
     return std::nullopt;
 }
 
+int knownMinContext(const std::string& modelId) {
+    static const std::vector<std::pair<std::string, int>> kMinContext = {
+        {"kokoro-v1",                        4096},
+        {"Gemma-4-E4B-it-GGUF",              65536},
+        {"Qwen3.5-4B-GGUF",                  65536},
+        {"Qwen3.5-2B-GGUF",                  65536},
+        {"user.Qwen3.5-4B-Text-GGUF",        65536},
+        {"user.Qwen3.5-2B-Text-GGUF",        65536},
+        {"user.Qwen3.8-Flash-Next-GGUF",     65536},
+        {"Qwen4-35B-A3B-GGUF",               65536},
+        {"Qwen3.6-35B-A3B-GGUF",             65536},
+        {"Muse-Glimmer-30B-GGUF",            65536},
+        {"user.ggml-gpt-oss-20b-MXFP4-GGUF", 65536},
+        {"gpt-oss-20b-GGUF",                 65536},
+        {"gpt-oss-120b-mxfp-GGUF",           65536},
+        {"gpt-oss-120b-GGUF",                65536},
+        {"gemma4-it-e2b-FLM",                32768},
+        {"gemma4-it-e4b-FLM",                65536},
+        {"Qwen3.5-35B-A3B-GGUF",             32768},
+        {"Qwen3-0.6B-GGUF",                  4096},
+        {"Qwen3-VL-4B-Instruct-GGUF",        8192},
+        {"Qwen3-8B-GGUF",                    16384},
+        {"user.embeddinggemma-300m-GGUF",    2048},
+        {"embed-gemma-300m-FLM",             2048},
+    };
+    const std::string wanted = normalizedModelId(modelId);
+    for (const auto& [id, tokens] : kMinContext) {
+        if (normalizedModelId(id) == wanted) return tokens;
+    }
+    return 0;
+}
+
 std::optional<bool> knownThinking(const std::string& modelId) {
     // Mirrors ``thinking`` in Python's MODELS. Qwen3.5's template thinks unless told
     // not to, and the small ones then spend the whole reply budget reasoning.
