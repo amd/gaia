@@ -3154,6 +3154,33 @@ def lemonade_server_version(client: "LemonadeClient") -> Optional[str]:
     return str(version) if version else None
 
 
+#: The oldest Lemonade that can download and load each ladder model it names.
+#: An older server is not offered it, so setup never fails at the download.
+MIN_LEMONADE_FOR_MODEL = {LARGE_DEFAULT_MODEL_NAME: "2026.50.3"}
+
+
+def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
+    """Why *client*'s server is too old for *model_id*, or None when it is not."""
+    needed = next(
+        (v for m, v in MIN_LEMONADE_FOR_MODEL.items() if _model_ids_match(m, model_id)),
+        None,
+    )
+    if needed is None or client is None:
+        return None
+    found = lemonade_server_version(client)
+    parsed = parse_version(found)
+    if parsed is not None and parsed >= parse_version(needed):
+        return None
+    running = (
+        f"this PC's Lemonade is {found}"
+        if found
+        else "this PC's Lemonade reports no version"
+    )
+    return (
+        f"it needs Lemonade {needed} or newer, and {running}. Update Lemonade to get it"
+    )
+
+
 #: Largest-first default chat models; the last is the floor every machine gets.
 DEFAULT_MODEL_LADDER = (
     LARGE_DEFAULT_MODEL_NAME,
@@ -3333,6 +3360,9 @@ def ladder_verdict(
     if not size:
         # A size of 0 would fit every PC; never guess a larger model in.
         return False, "GAIA does not know its download size"
+    too_old = lemonade_too_old_for(client, model_id)
+    if too_old:
+        return False, too_old
     if above_gemma(model_id) and not capacity.on_gpu:
         # A product rule, not a fit rule: a CPU-only PC could hold it in RAM
         # but runs it too slowly to be the default.
