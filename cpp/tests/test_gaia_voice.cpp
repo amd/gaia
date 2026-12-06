@@ -168,6 +168,12 @@ TEST(GaiaVoiceTest, TheFlagshipPromptCarriesTheVoiceInEveryRequest) {
     EXPECT_NE(sent.find(gaiaVoicePrompt(false)), std::string::npos) << sent.substr(0, 600);
     EXPECT_NE(sent.find("An everyday question gets at most three sentences in plain words"), std::string::npos);
     EXPECT_EQ(sent.find("list_skills"), std::string::npos) << "skills are off in this chat";
+
+    // The Python agent's persona rules that keep "what can you do?" short.
+    EXPECT_NE(sent.find("Asked what you can do, answer in one short paragraph: no bullet list"), std::string::npos);
+    EXPECT_NE(sent.find("Never list your features or tools, or describe your purpose, unprompted"),
+              std::string::npos);
+    EXPECT_NE(sent.find("\"How can I assist you today?\""), std::string::npos);
 }
 
 TEST(GaiaVoiceTest, TheSkillRuleAppearsOnceTheSkillToolsDo) {
