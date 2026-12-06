@@ -155,6 +155,45 @@ func TestCheckHidesAScriptReleaseWithoutItsInstallerOrChecksum(t *testing.T) {
 	}
 }
 
+// A release can carry the installer checksum file yet not list the installer
+// in it. The asset list is parsed from that file, so the entry is absent, and
+// the install would fail only after GAIA exits if it were offered.
+func TestAScriptReleaseWhoseChecksumsOmitTheInstallerIsRefused(t *testing.T) {
+	withScriptInstall(t)
+	onVersion(t, "0.25.1")
+	withGitHub(t, &fakeGitHub{
+		feed:   atom("v0.26.0", "v0.25.2"),
+		latest: "v0.26.0",
+		sums: merged(
+			map[string]string{
+				"v0.26.0/" + tuiSums:       sumsOf("gaia-linux-amd64"),
+				"v0.26.0/" + installerSums: sumsOf("gaia-0.26.0-win-x64-setup.exe"),
+			},
+			tuiFiles("v0.25.2"),
+		),
+	})
+	r, err := GetRelease(context.Background(), "v0.26.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.Asset(installerSums); !ok {
+		t.Fatal("the fixture must carry the checksum file")
+	}
+	if Installable(r, KindScript) {
+		t.Error("a release whose checksum file omits the installer was taken as installable")
+	}
+	if _, err := NewPlan(r, false); err == nil || !strings.Contains(err.Error(), installScriptName()) {
+		t.Errorf("NewPlan = %v; want it refused before GAIA exits", err)
+	}
+	st, err := Check(context.Background())
+	if err != nil || !st.Available || st.Latest.Tag != "v0.25.2" {
+		t.Fatalf("offered %q (%v, %v); want v0.25.2", st.Latest.Tag, st.Available, err)
+	}
+	if st.Unsupported.Tag != "v0.26.0" {
+		t.Errorf("v0.26.0 must be named as uninstallable, got %q", st.Unsupported.Tag)
+	}
+}
+
 func TestGoingBackBeforeTheInstallersExistedSaysWhy(t *testing.T) {
 	// v0.25.3 shipped the Terminal UI binaries only: no setup, .pkg, .deb or .rpm.
 	withGitHub(t, &fakeGitHub{
