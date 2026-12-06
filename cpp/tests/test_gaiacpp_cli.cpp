@@ -730,10 +730,10 @@ TEST_F(GaiacppCli, AHostedModelThroughLemonadeGetsTheProvidersWindowUnlessOneIsG
     std::ofstream(dir_ / "work" / "second.txt") << "another file, so the prompt states how much there is to read";
     auto windowIn = [](const bench::MockLlmServer& mock) {
         const json body = json::parse(mock.receivedBodies().back());
-        const std::string system = body["messages"][0]["content"].get<std::string>();
+        const std::string asked = body["messages"].back()["content"].get<std::string>();
         const std::string marker = "Your context window holds ";
-        const size_t at = system.find(marker);
-        return at == std::string::npos ? std::string("(not stated)") : system.substr(at + marker.size(), 7);
+        const size_t at = asked.find(marker);
+        return at == std::string::npos ? std::string("(not stated)") : asked.substr(at + marker.size(), 7);
     };
     {
         bench::MockLlmServer mock;
