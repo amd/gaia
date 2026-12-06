@@ -13,6 +13,7 @@ expected skip.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -52,7 +53,9 @@ def test_the_summary_skips_only_a_cancelled_run(workflow: str):
     ), f"{workflow}: skipping on a cancelled child reads as a pass"
 
 
-def _exit_code(workflow: str, results: dict[str, str]) -> int:
+def _run_summary(
+    workflow: str, results: dict[str, str], env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     script = _job(workflow)["steps"][0]["run"]
 
     def result_of(match: re.Match) -> str:
@@ -65,7 +68,12 @@ def _exit_code(workflow: str, results: dict[str, str]) -> int:
         capture_output=True,
         text=True,
         check=False,
-    ).returncode
+        env={**os.environ, **(env or {})},
+    )
+
+
+def _exit_code(workflow: str, results: dict[str, str]) -> int:
+    return _run_summary(workflow, results).returncode
 
 
 @posix_bash
@@ -121,3 +129,68 @@ def _exit_code(workflow: str, results: dict[str, str]) -> int:
 )
 def test_the_summary_verdict(workflow: str, results: dict[str, str], passes: bool):
     assert (_exit_code(workflow, results) == 0) is passes
+
+
+@posix_bash
+@pytest.mark.parametrize(
+    "kind, detail, says",
+    [
+        (
+            "tests",
+            "failed tests: IntegrationHealthTest.CheckMemory",
+            "tests failed on stxp-01, not the runner -- failed tests: "
+            "IntegrationHealthTest.CheckMemory",
+        ),
+        (
+            "runner-setup",
+            "could not load Gemma-4-E4B-it-GGUF (llama-server failed to start)",
+            "runner stxp-01 could not load Gemma-4-E4B-it-GGUF "
+            "(llama-server failed to start). A runner fault, not this change",
+        ),
+        (
+            "build",
+            "could not build the integration tests: a compile error in this "
+            "change, or a toolchain the runner blocks",
+            "stxp-01 could not build the integration tests: a compile error in "
+            "this change, or a toolchain the runner blocks",
+        ),
+        ("", "", "failed on stxp-01 before it could say why"),
+    ],
+)
+def test_the_stx_warning_says_whether_the_runner_or_the_tests_failed(
+    kind: str, detail: str, says: str
+):
+    run = _run_summary(
+        "build_cpp.yml",
+        {"integration-test": "failure"},
+        {
+            "STX_FAILURE_KIND": kind,
+            "STX_FAILURE_DETAIL": detail,
+            "STX_RUNNER": "stxp-01",
+        },
+    )
+    assert run.returncode == 0, "the STX lane stays non-blocking"
+    assert says in run.stdout
+    assert "runner infrastructure issue" not in run.stdout
+
+
+def test_the_stx_job_reports_the_kind_of_failure_and_keeps_the_server_log():
+    job = yaml.safe_load((WORKFLOWS / "build_cpp.yml").read_text(encoding="utf-8"))[
+        "jobs"
+    ]["integration-test"]
+    assert set(job["outputs"]) == {"failure_kind", "failure_detail", "runner"}
+    steps = {s.get("name"): s for s in job["steps"]}
+    classify = steps["Classify the failure"]
+    assert classify["id"] == "classify" and "!cancelled()" in classify["if"]
+    run_tests = steps["Start Lemonade Server and run integration tests"]["run"]
+    # Installed Lemonade logs to %TEMP%; the artifact reads the workspace.
+    assert '$env:TEMP "lemonade-server.log"' in run_tests
+    assert "Tee-Object -FilePath cpp-integration-ctest.log" in run_tests
+    # 2>&1 on a native command under ErrorAction Stop aborts the step mid-log.
+    assert "2>&1 |" not in run_tests
+    uploaded = steps["Upload server logs"]["with"]["path"]
+    assert "lemonade-server.log" in uploaded and "cpp-integration-ctest.log" in uploaded
+    summary = _job("build_cpp.yml")["steps"][0]["env"]
+    assert summary["STX_FAILURE_KIND"].strip() == (
+        "${{ needs.integration-test.outputs.failure_kind }}"
+    )
