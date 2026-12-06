@@ -480,14 +480,16 @@ AutomationStore::AutomationStore(std::string path) : path_(std::move(path)) {}
 
 std::string AutomationStore::defaultPath() {
     for (const char* var : {"GAIA_HOME", "GAIA_CONFIG_DIR"}) {
-        const std::string resolved = paths::normalize(getEnvVar(var));
-        if (!resolved.empty()) return (fs::path(resolved) / "automations" / "automations.json").u8string();
+        const std::string resolved = paths::normalize(paths::envValue(var));
+        if (!resolved.empty()) {
+            return (fs::u8path(resolved) / "automations" / "automations.json").u8string();
+        }
     }
-    const fs::path home = paths::homeDir();
+    const std::string home = paths::homeDir();
     if (home.empty()) {
         throw std::runtime_error("Can't locate automations store: neither GAIA_HOME nor HOME is set.");
     }
-    return (home / ".gaia" / "automations" / "automations.json").u8string();
+    return (fs::u8path(home) / ".gaia" / "automations" / "automations.json").u8string();
 }
 
 std::string AutomationStore::resolvePath() const { return path_.empty() ? defaultPath() : path_; }
