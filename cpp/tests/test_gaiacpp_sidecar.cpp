@@ -2953,7 +2953,6 @@ TEST_F(GaiacppSidecar, ATurnsContextWindowSizesThatTurnAndDoesNotCarryIntoTheNex
     EXPECT_EQ(sent[0].value("max_tokens", 0), 8192) << sent[0].dump();
     EXPECT_EQ(sent[1].value("max_tokens", 0), 32768) << sent[1].dump();
     EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "the turn before named a window";
-
 }
 
 TEST_F(GaiacppSidecar, TheThinkingLevelSavedForTheTurnsModelIsSentWhenTheRequestNamesNone) {
