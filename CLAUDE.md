@@ -635,7 +635,7 @@ gaia/
 ├── hub/                # Packages GAIA ships — agents/<id>/{npm,python}/, skills/, components/
 │   └── agents/gaia/python/  # gaiapy: the Python harness (package gaiapy, binary gaia-agent)
 ├── cpp/                # C++17 agent framework (CMake project gaia-cpp)
-│   ├── agents/gaiacpp/ # gaiacpp: the native harness (binary gaiacpp)
+│   ├── agents/gaiacpp/ # gaiacpp: the flagship, the native harness (binary gaiacpp)
 │   └── examples/       # Single-file demo agents (health, wifi, process, vlm…)
 ├── tui/                # Go terminal UI (module github.com/amd/gaia/tui)
 ├── eval/               # Eval scenarios, corpus, CI lanes and tiers (the framework is src/gaia/eval/)
@@ -649,7 +649,7 @@ gaia/
 └── .github/workflows/  # CI/CD pipelines
 ```
 
-### Two harnesses: gaiapy and gaiacpp
+### Two harnesses: gaiacpp and gaiapy
 
 The flagship GAIA agent is one agent with two interchangeable programs
 ("harnesses") behind it. Both speak the same sidecar/stdio contract, so the
@@ -657,11 +657,28 @@ Agent UI and the TUI drive either one.
 
 | Harness | What it is | Source | Binary |
 |---------|------------|--------|--------|
-| `gaiapy` | The Python harness: every tool and feature, the default | `hub/agents/gaia/python/gaiapy/` on the framework in `src/gaia/` | `gaia-agent` (also `gaiapy` from a pip install) |
-| `gaiacpp` | The native C++ harness: fast and light, fewer features, beta | `cpp/agents/gaiacpp/` on the framework in `cpp/` | `gaiacpp` |
+| `gaiacpp` | **The flagship.** The native C++ harness: fast and light | `cpp/agents/gaiacpp/` on the framework in `cpp/` | `gaiacpp` |
+| `gaiapy` | The Python harness: every tool and feature | `hub/agents/gaia/python/gaiapy/` on the framework in `src/gaia/` | `gaia-agent` (also `gaiapy` from a pip install) |
 
-`flagship_agent` in `~/.gaia/config.json` (`gaiapy` or `gaiacpp`) picks one;
-unset, the Python harness runs. The list lives in one table,
+**IMPORTANT: harden and test on gaiacpp first.** A model swap, a prompt or tool
+change, a stress or adversarial pass, a smoke test and an eval all run on
+gaiacpp before anything else, and a change is not proven until it is proven
+there. gaiapy is checked second, where the change touches it. Three ways to put
+gaiacpp under test:
+
+- **Directly:** `gaiacpp -p "<prompt>" -m <model> --output-format json` for one
+  headless run, `gaiacpp --stdio` for what the apps drive.
+- **Scored tasks:** `gaia eval tasks run --harness gaiacpp`.
+- **Scenario evals:** `python util/run_eval_lane.py --lane <lane> --harness gaiacpp
+  --harness-binary <path-to-gaiacpp>`, or the `harness` input of
+  `eval_flagship.yml`. Its baselines are separate
+  (`tests/fixtures/eval_baselines/*-gaiacpp/`); never compare a gaiacpp run to a
+  gaiapy scorecard.
+
+`flagship_agent` in `~/.gaia/config.json` (`gaiapy` or `gaiacpp`) picks one.
+Unset, the Python harness still runs (`DEFAULT_HARNESS`), and gaiacpp is still
+labelled "beta" in the apps; both change in the code when the default moves,
+not here. The list lives in one table,
 [`src/gaia/harnesses.py`](src/gaia/harnesses.py), mirrored for the TUI in
 `tui/internal/catalog/harnesses.json` under a drift test. It also names
 `gaiacode`, a native coding harness in development: known but not yet runnable,
