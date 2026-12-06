@@ -1,7 +1,8 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 """
-Per-agent grants ledger at ``~/.gaia/connectors/grants.json``.
+Per-agent grants ledger at ``<gaia_home>/connectors/grants.json``
+(``~/.gaia/connectors/grants.json`` unless ``GAIA_HOME`` moves it).
 
 Schema::
 
@@ -41,6 +42,7 @@ import threading
 from pathlib import Path
 from typing import Dict, List
 
+from gaia.config import gaia_home
 from gaia.connectors.errors import (
     ConnectorsError,
     ScopeNotAllowedError,
@@ -59,9 +61,8 @@ _write_lock = threading.Lock()
 
 
 def _grants_path() -> Path:
-    """Resolve the grants path on each call so tests can ``monkeypatch.setattr``
-    on ``Path.home`` after import."""
-    return Path.home() / ".gaia" / "connectors" / "grants.json"
+    """Resolve on each call, so a later ``GAIA_HOME`` or a patched ``Path.home`` applies."""
+    return gaia_home() / "connectors" / "grants.json"
 
 
 def _ensure_parent(path: Path) -> None:

@@ -602,6 +602,11 @@ the previous user's tool-visibility decisions.
 | `~/.gaia/connectors/activations.json` | Per-agent tool-visibility activations. Mode 0600. |
 | OS keychain `gaia.connections` | Encrypted refresh tokens + MCP API keys. |
 
+With `GAIA_HOME` set, `grants.json` and `activations.json` live under
+`$GAIA_HOME/connectors/` instead, so a run with its own GAIA home never changes
+your connector settings. The vault and the account list stay in
+`~/.gaia/connectors/`, per OS user like the keychain that unlocks them.
+
 ## Adding a new OAuth provider
 
 1. Create `src/gaia/connectors/providers/<name>.py` satisfying the
