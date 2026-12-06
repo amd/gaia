@@ -52,7 +52,7 @@ An agent that calls `get_credential_sync("google", agent_id=..., required_scopes
 
 Without an activation, an MCP connector's tools never enter the agent's tool list — they don't bloat the system prompt, and the agent cannot select them even if it has a grant.
 
-Grants are stored in `~/.gaia/connectors/grants.json` and activations in `~/.gaia/connectors/activations.json` (under `$GAIA_HOME/connectors/` when `GAIA_HOME` is set) — both flat files that are **not** secret stores. They contain agent IDs and scope/boolean values, never credentials.
+Grants are stored in `~/.gaia/connectors/grants.json` and activations in `~/.gaia/connectors/activations.json` (under `connectors/` in `GAIA_HOME`, or `GAIA_CONFIG_DIR`, when one is set) — both flat files that are **not** secret stores. They contain agent IDs and scope/boolean values, never credentials.
 
 When a grant is requested during OAuth connect, GAIA records only the
 intersection of the agent's requested scopes and the scopes the token endpoint
