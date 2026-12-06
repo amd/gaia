@@ -458,6 +458,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const isPath = notification.tool === PATH_ACCESS_TOOL;
     // Characters that don't show are shown as [U+XXXX]: the card is approved as it reads.
     const { heading, question } = permissionPromptText(notification, t, (s) => markLtr(visibleStrict(s)));
+    // A re-run of a call the user declined (#9855): the backend says what was
+    // declined and what is asked now, so it replaces the generic question.
+    const rerunQuestion = (notification.rerunQuestion ?? '').trim();
     const { shown: shownDetail, coded: detailCoded } = shownField(field.key, detail);
     const command = typeof args.command === 'string' ? args.command : relayed?.command ?? '';
     // What the command runs when its own text hides it: base64 PowerShell, cmd's ^ escapes.
@@ -527,6 +530,15 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     <h2 id={`perm-${notification.id}`} className="perm-card-title">
                         <MarkedText text={heading} />
                     </h2>
+                    {/* Said first: why this call is unusual, before what it would run.
+                        Its blank lines are kept: the backend sets the call off that
+                        way, and run together it reads as the tail of the sentence
+                        before it. */}
+                    {rerunQuestion && (
+                        <p className="perm-card-detail perm-card-question" data-testid="perm-rerun-question">
+                            <bdi><MarkedText text={visibleText(rerunQuestion, true)} /></bdi>
+                        </p>
+                    )}
                     {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
                     {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}

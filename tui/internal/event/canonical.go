@@ -220,6 +220,13 @@ type CanonicalNeedsConfirmationEvent struct {
 	// destructive. Empty from an older agent; the client then labels by tool.
 	Risk       string `json:"risk,omitempty"`
 	ConfirmURL string `json:"confirm_url,omitempty"`
+	// RerunQuestion is why this call is unusual: it repeats an effect the user
+	// declined earlier in this turn. Shown in place of the card's usual
+	// silence, and only ever answered once — the agent sends no scope for it.
+	RerunQuestion string `json:"rerun_question,omitempty"`
+	// NeedsPerson is set when only a person may approve this call: no standing
+	// grant and no pre-approval answers it for them.
+	NeedsPerson bool `json:"needs_person,omitempty"`
 }
 
 // CanonicalNeedsInputEvent — the run pauses on a QUESTION and resumes on this
