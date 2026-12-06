@@ -414,6 +414,33 @@ TEST(GaiaAgentTest, WhatDiffersBetweenFoldersComesLastInTheSystemPrompt) {
     if (tools != std::string::npos) EXPECT_LT(tools, env);
 }
 
+TEST(GaiaAgentTest, WithNoToolsArrayTheResponseFormatStillComesBeforeWhatDiffersBetweenFolders) {
+    Workdir a;
+    Workdir b;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    mock.pushResponse(answer("Hi."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Never;
+    {
+        GaiaAgent first(cfg, optionsFor(a));
+        first.processQuery("Hello");
+    }
+    {
+        GaiaAgent second(cfg, optionsFor(b));
+        second.processQuery("Hello");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const std::string one = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
+    const std::string two = json::parse(mock.receivedBodies()[1])["messages"][0]["content"];
+    const size_t format = one.find("==== RESPONSE FORMAT ====");
+    const size_t env = one.find("## Environment");
+    ASSERT_NE(format, std::string::npos) << "with no tools array the model is told the reply format";
+    ASSERT_NE(env, std::string::npos);
+    EXPECT_LT(format, env);
+    EXPECT_EQ(one.substr(0, env), two.substr(0, env));
+}
+
 TEST(GaiaAgentTest, AFolderWithANonAsciiNameStillMakesAValidRequest) {
     Workdir parent;
     const fs::path folder = parent.path / fs::u8path("caf\xC3\xA9 notes");

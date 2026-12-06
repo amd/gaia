@@ -659,13 +659,14 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
-    const std::string tail = getSystemPromptTail();
-    if (!tail.empty()) oss << tail << "\n";
     if (!willSendTools) {
         oss << (cfg.responseMode == ResponseMode::Conversational
                     ? CONVERSATIONAL_FORMAT_TEMPLATE
                     : RESPONSE_FORMAT_TEMPLATE);
     }
+    // Last, so every line before it is the same in every session and stays reusable.
+    const std::string tail = getSystemPromptTail();
+    if (!tail.empty()) oss << "\n" << tail << "\n";
 
     return oss.str();
 }
