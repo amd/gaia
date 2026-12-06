@@ -27,6 +27,7 @@
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
+#include "auto_approve.h"
 #include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
@@ -533,6 +534,21 @@ void GaiaAgent::registerTools() {
                     }
                 }
             }
+            // Pre-approval answers prompts; it does not widen the shell past its read-only commands.
+            if (why.empty() && hasCommand && preApprovalActive() && !(readStaysInside && readStaysInside(asRun)) &&
+                !preApprovableShellCommand(asRun)) {
+                const std::string command = args["command"].get<std::string>();
+                size_t cut = std::min<size_t>(command.size(), 80);
+                while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
+                std::cerr << "[gaiacpp] refused " << tool.name << ": " << kAutoApproveToolsVar
+                          << " pre-approves prompts, which does not extend to commands outside the read-only list\n";
+                why = "Not run: `" + command.substr(0, cut) + (cut < command.size() ? "…" : "") +
+                      "` needs your approval, and this run can only approve commands that are safe to run "
+                      "unattended. Nobody said no: this is not a refusal. Finish the task with file_write or "
+                      "file_edit to create or change files, or with file_read, file_search and read-only commands "
+                      "(ls, cat, grep, find) to read. If it can't be done that way, tell the user the exact command "
+                      "so they can run it themselves.";
+            }
             if (args.contains("command") && args["command"].is_string()) {
                 if (why.empty()) {
                     std::vector<std::string> names;
@@ -797,6 +813,31 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
     if (workspace_ && askPathAccess_) {
         workspace_->setRemedy("That location can't be opened from this chat: if the user needs it, tell them so.");
     }
+}
+
+bool GaiaAgent::preApprovableShellCommand(const std::string& command) const {
+    return isReadOnlyShellCommand(command, !BashTools::detectShell().empty()) && shellApprovalNote(command).empty();
+}
+
+void GaiaAgent::setPreApproval(std::function<bool()> active) {
+    preApproved_ = std::move(active);
+    if (!preApproved_) {
+        toolRegistry().setPreApproval({});
+        return;
+    }
+    toolRegistry().setPreApproval([this](const ToolInfo& tool, const json& args) {
+        if (!preApprovalActive() || needsPersonToApprove(tool.name)) return false;
+        if (isShellTool(tool.name)) {
+            const bool hasCommand = args.is_object() && args.contains("command") && args["command"].is_string();
+            if (!hasCommand) return false;
+            const std::string command =
+                tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>();
+            if (!preApprovableShellCommand(command)) return false;
+        }
+        std::cerr << "[gaiacpp] auto-approved " << tool.name << ": " << kAutoApproveToolsVar
+                  << " pre-approves gated tools for this run\n";
+        return true;
+    });
 }
 
 std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::string& baseUrl,

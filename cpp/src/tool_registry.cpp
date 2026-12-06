@@ -310,7 +310,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             if (auto refused = declinedRefusal(resolvedName, effectiveArgs)) return *refused;
 
-            ToolConfirmResult decision = confirmCallback_(resolvedName, effectiveArgs);
+            const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
+            ToolConfirmResult decision =
+                preApproved ? ToolConfirmResult::ALLOW_ONCE : confirmCallback_(resolvedName, effectiveArgs);
             if (decision == ToolConfirmResult::ALWAYS_ALLOW || decision == ToolConfirmResult::ALLOW_ONCE) {
                 noteApproved(resolvedName, effectiveArgs);
             }

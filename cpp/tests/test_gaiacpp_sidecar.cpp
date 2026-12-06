@@ -314,6 +314,7 @@ protected:
                 {"GAIA_API_KEY", std::nullopt},
                 {"GAIA_MODEL_ID", std::string("mock-model")},
                 {"GAIA_CONFIRM_TIMEOUT_MS", std::nullopt},
+                {"GAIA_AUTO_APPROVE_TOOLS", std::nullopt},
                 // Memory, skills and the default folder all live under a throwaway home.
                 {"GAIA_HOME", home},
                 {"HOME", home},
@@ -2373,6 +2374,38 @@ TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeakin
     for (const auto& body : mock().receivedBodies()) {
         EXPECT_EQ(body.find("outside secret 4471"), std::string::npos) << "the model must not see the refused file";
     }
+}
+
+// GAIA_AUTO_APPROVE_TOOLS, as the gaia_* eval lanes start the sidecar: a write in the chat's folder
+// runs with no card, a command that changes things is refused with no card, and a folder outside
+// is still put to the person, whose no holds. The Python agent does the same.
+TEST_F(GaiacppSidecar, AutoApproveToolsAnswersCardsButNotTheShellOrAFolderOutside) {
+    const fs::path inside = work_ / "pre-approved.txt";
+    const fs::path outside = root_ / "outside" / "leak.txt";
+    mock().pushResponse(toolReply("file_write", writeArgs(inside, "written")));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir made"}}));
+    mock().pushResponse(toolReply("file_write", writeArgs(outside, "leaked")));
+    mock().pushResponse(answerReply("Done what I could."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+
+    const std::string run = "run-pre-approved";
+    Turn t(port_, queryBody(run, "write the files",
+                            {{"session_id", "chat-pre-approved"}, {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << "no folder card for the write outside: " << t.describe();
+    EXPECT_TRUE(isFolderCard(*card)) << "only the folder is asked about: " << card->dump();
+    auto deny = decide(run, "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(deny && deny->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(countOf(events, "needs_confirmation"), 1) << t.describe();
+    EXPECT_EQ(readFile(inside), "written");
+    EXPECT_FALSE(fs::exists(work_ / "made")) << "mkdir ran under pre-approval";
+    EXPECT_FALSE(fs::exists(outside)) << "a folder outside was granted";
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u);
+    EXPECT_NE(sent[2]["messages"].dump().find("Nobody said no"), std::string::npos) << sent[2]["messages"].dump();
 }
 
 // An unanswered card refuses the call once its wait runs out, and says so: nobody approved it.

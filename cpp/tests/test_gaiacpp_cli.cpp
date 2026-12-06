@@ -82,7 +82,7 @@ protected:
                                 " --no-memory --no-skills --no-web" + extraArgs;
         std::map<std::string, std::string> env = isolated();
         env["GAIA_TURN_LOG"] = turnLog;
-        env.insert(extraEnv.begin(), extraEnv.end());
+        for (const auto& [name, value] : extraEnv) env[name] = value;
         return gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
     }
 
@@ -93,7 +93,8 @@ protected:
                 {"GAIA_HOME", (dir_ / "gaia-home").string()},
                 {"GAIA_CONFIG_FILE", ""}, {"GAIA_CONFIG_DIR", ""},
                 {"LEMONADE_BASE_URL", ""}, {"LEMONADE_API_KEY", ""}, {"GAIA_LEMONADE_EMBEDDED", ""},
-                {"GAIA_BASE_URL", ""}, {"GAIA_API_KEY", ""}, {"GAIA_MODEL_ID", ""}};
+                {"GAIA_BASE_URL", ""}, {"GAIA_API_KEY", ""}, {"GAIA_MODEL_ID", ""},
+                {"GAIA_AUTO_APPROVE_TOOLS", ""}};
     }
 
     fs::path dir_;
@@ -444,6 +445,37 @@ TEST_F(GaiacppCli, AnMcpToolThatNeedsTheMissingKeySaysSoAndSendsNothing) {
     EXPECT_EQ(mock.requestCount(), 0) << "nothing is sent to the model server without its key";
     EXPECT_NE(replies[2]["result"]["isError"], true) << "the next call still works: " << replies[2].dump();
     EXPECT_NE(replies[2].dump().find("hello"), std::string::npos) << replies[2].dump();
+}
+
+// GAIA_AUTO_APPROVE_TOOLS, as the gaia_* eval lanes set it: a write runs unasked, a shell
+// command that changes things is refused with the route that works, as on the Python agent.
+TEST_F(GaiacppCli, AutoApproveToolsRunsAWriteAndRefusesAChangingCommand) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"made.txt","content":"x"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"mkdir made"})"), 110, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Wrote made.txt."), 120, 0, 9));
+    const gaia::ProcessResult r = run(mock, "", "", {{"GAIA_AUTO_APPROVE_TOOLS", "1"}});
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_TRUE(fs::exists(dir_ / "work" / "made.txt")) << r.stderr_output;
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "made")) << "mkdir ran under pre-approval";
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_NE(bodies[2].find("Nobody said no"), std::string::npos) << bodies[2];
+    EXPECT_NE(r.stderr_output.find("auto-approved file_write"), std::string::npos) << r.stderr_output;
+}
+
+// Off, or a value it doesn't take: the write is refused for want of approval, as before.
+TEST_F(GaiacppCli, AutoApproveToolsOffOrMalformedStillRefuses) {
+    for (const std::string value : {"0", "all"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"made.txt","content":"x"})"), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("Could not write it."), 120, 0, 9));
+        const gaia::ProcessResult r = run(mock, "", "", {{"GAIA_AUTO_APPROVE_TOOLS", value}});
+        EXPECT_FALSE(fs::exists(dir_ / "work" / "made.txt")) << value;
+        EXPECT_NE(r.stderr_output.find("denied file_write"), std::string::npos) << value << ": " << r.stderr_output;
+        const bool warned = r.stderr_output.find("Ignored GAIA_AUTO_APPROVE_TOOLS=all") != std::string::npos;
+        EXPECT_EQ(warned, value == "all") << r.stderr_output;
+    }
 }
 
 TEST_F(GaiacppCli, ATurnThatRanOutOfStepsWithAnAnswerIsIncompleteAndExitsOne) {

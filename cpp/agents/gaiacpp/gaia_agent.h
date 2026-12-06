@@ -82,6 +82,17 @@ public:
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
 
+    /// GAIA_AUTO_APPROVE_TOOLS, as the Python agent applies it: while `active` returns true, a
+    /// gated call runs without the confirm callback, except installs and learned-skill changes
+    /// (needsPersonToApprove) and folder requests, which go to the host as before. The shell
+    /// runs only read-only commands it can check; any other command is refused, not asked.
+    /// `active` returns false while something wider answers this agent's approvals (full
+    /// access, --dangerously-skip-permissions). Unset = off.
+    void setPreApproval(std::function<bool()> active);
+
+    /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check.
+    bool preApprovableShellCommand(const std::string& command) const;
+
     /// Files the user took off this chat; the prompt names them so the model leaves them alone.
     void setRemovedDocuments(std::vector<std::string> paths);
 
@@ -389,6 +400,8 @@ private:
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool()> goalRunCheck_;
+    std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
+    bool preApprovalActive() const { return preApproved_ && preApproved_(); }
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
     std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.

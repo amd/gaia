@@ -14,6 +14,8 @@
 #include <set>
 #include <thread>
 
+#include "../agents/gaiacpp/auto_approve.h"
+#include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
@@ -4230,3 +4232,135 @@ TEST(GaiaAgentTest, LocalOnlyLeavesWebSearchOn) {
     EXPECT_NE(off.value("error", "").find("internet is off"), std::string::npos) << off.dump();
     EXPECT_EQ(hits.load(), 1) << "no request with the internet off";
 }
+
+// ---- GAIA_AUTO_APPROVE_TOOLS, as the Python agent applies it (src/gaia/agents/base/console.py) ----
+
+TEST(GaiaAgentPreApproval, TheValueIsReadAsThePythonAgentReadsIt) {
+    for (const char* on : {"1", "true", "TRUE", "Yes", " on ", "on\n"}) EXPECT_TRUE(autoApproveToolsValue(on)) << on;
+    for (const char* off : {"", "0", "false", "no", "off", "2", "enabled", "y", "all", "*", "file_write"}) {
+        EXPECT_FALSE(autoApproveToolsValue(off)) << off;
+    }
+}
+
+TEST(GaiaAgentPreApproval, AGatedToolRunsWithoutAsking) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const fs::path target = w.path / "out" / "kept.txt";
+    const json r = agent.toolRegistry().executeTool("file_write", json{{"path", target.string()}, {"content", "x"}});
+    EXPECT_NE(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(asked, 0);
+    EXPECT_TRUE(fs::exists(target));
+}
+
+TEST(GaiaAgentPreApproval, WhileSomethingWiderAnswersTheHostDecides) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return false; });
+    const fs::path target = w.path / "out" / "asked.txt";
+    agent.toolRegistry().executeTool("file_write", json{{"path", target.string()}, {"content", "x"}});
+    agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, (std::vector<std::string>{"file_write", "bash_execute"}));
+    EXPECT_FALSE(fs::exists(target));
+}
+
+TEST(GaiaAgentPreApproval, InstallingACommandLineToolStillAsksAPerson) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r =
+        agent.toolRegistry().executeTool("install_cli", json{{"binary", "gh"}, {"command", "winget install GitHub.cli"}});
+    EXPECT_EQ(asked, std::vector<std::string>{"install_cli"}) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "denied") << r.dump();
+    for (const char* learned : {"review_skill_suggestion", "dismiss_skill_suggestion", "undo_skill_changes"}) {
+        EXPECT_TRUE(needsPersonToApprove(learned)) << learned;
+    }
+}
+
+TEST(GaiaAgentPreApproval, AFolderOutsideIsStillAskedForAndNeverGranted) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.setPreApproval([] { return true; });
+    const fs::path outside = elsewhere.path / "leak.txt";
+    // With nobody to ask for the folder (gaiacpp -p), the write is refused.
+    json r = agent.toolRegistry().executeTool("file_write", json{{"path", outside.string()}, {"content", "x"}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(outside));
+
+    // With someone to ask, the folder request reaches them and their no holds.
+    std::vector<std::string> folderAsks;
+    agent.setPathAccessPrompt([&folderAsks](const std::string& path) {
+        folderAsks.push_back(path);
+        return false;
+    });
+    r = agent.toolRegistry().executeTool("file_write", json{{"path", outside.string()}, {"content", "x"}});
+    EXPECT_EQ(folderAsks.size(), 1u) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(outside));
+    EXPECT_EQ(asked, 0);
+}
+
+TEST(GaiaAgentPreApproval, AShellCommandThatChangesThingsIsRefusedNotAsked) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    const std::string why = r.value("error", "");
+    EXPECT_NE(why.find("Nobody said no"), std::string::npos) << why;
+    EXPECT_NE(why.find("file_write"), std::string::npos) << why;
+    EXPECT_EQ(why.find("GAIA_AUTO_APPROVE_TOOLS"), std::string::npos) << "the model is told the route, not the switch";
+    EXPECT_FALSE(fs::exists(w.path / "made"));
+    EXPECT_FALSE(fs::exists(fs::current_path() / "made"));
+}
+
+#ifndef _WIN32
+// A read-only command that would show a card (df on the root) runs unasked, as on the Python agent's no-prompt list.
+TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "df -h /"}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_EQ(r.value("exit_code", -1), 0) << r.dump();
+}
+#endif
