@@ -560,6 +560,60 @@ def _is_lesson(item: Dict) -> bool:
     return item.get("source") == LESSON_SOURCE
 
 
+#: Prefix of a memory context that belongs to one workspace (project folder).
+WORKSPACE_CONTEXT_PREFIX = "workspace:"
+
+#: Extracted categories filed under the chat's workspace in a global session,
+#: unless the extractor marks the memory as about the user. Preferences and
+#: reminders are the user's wherever they said them.
+_WORKSPACE_EXTRACTED_CATEGORIES = frozenset({"fact", "note", "skill", "error"})
+
+#: A file named by its extension, or a path.
+#: Products named like a file ("Node.js"), not one. A capitalised stem is a
+#: name too: files are rarely written that way in a sentence about them.
+_FILE_NAMED = re.compile(
+    r"(?<![\w.-])(?!(?:node|vue|next|nuxt|deno|three|express|chart|ember|backbone"
+    r"|angular|svelte|solid|alpine|socket|moment|react|preact|meteor|electron"
+    r"|nest|gatsby|remix|astro|d3|p5)\.(?:js|ts)\b)"
+    r"[a-z0-9_][\w.-]*\.(?:toml|json|ya?ml|ini|cfg|conf|env|py|js|ts|md|txt|csv"
+    r"|tsv|xlsx?|docx?|pptx?|pdf|log|xml|html?|sql|sh|ps1|bat)\b"
+    r"|[A-Za-z]:\\|~/|\./"
+)
+#: Words that say what a file holds or how it was changed.
+_FILE_STATE = re.compile(
+    r"\b(?:contain(?:s|ed)?|holds?|is set|was set|sets?|updated|changed"
+    r"|modified|edited|written|lists?|says|includes?|defines?|points? to)\b",
+    re.IGNORECASE,
+)
+
+
+def _extracted_context(
+    op: Dict, category: str, context: str, workspace: Optional[str]
+) -> str:
+    """The context an extracted memory is filed under.
+
+    A project fact filed globally showed up in every later chat, whatever
+    folder it worked in. Only a memory the extractor says is about the user
+    stays in *context*.
+    """
+    if (
+        workspace
+        and category in _WORKSPACE_EXTRACTED_CATEGORIES
+        and op.get("scope") != "user"
+    ):
+        return workspace
+    return context
+
+
+def _claims_file_state(content: str) -> bool:
+    """Whether *content* says what a file holds or how it changed.
+
+    Files change between chats, so such a memory goes stale and later reads
+    as fact ("sync.toml has been updated to set retention_days to 30").
+    """
+    return bool(_FILE_NAMED.search(content) and _FILE_STATE.search(content))
+
+
 #: Cosine similarity threshold for reconciliation pair detection.
 RECONCILE_SIMILARITY_THRESHOLD = 0.85
 
@@ -1218,6 +1272,9 @@ class _ExtractionJob:
     erase_count: Optional[int] = None
     #: The user's own forget or forget_everything ran in this turn.
     user_forgot: bool = False
+    #: Context for memories about this turn's workspace, or None to file every
+    #: memory under ``context``.
+    workspace: Optional[str] = None
 
 
 @dataclass
@@ -1240,9 +1297,9 @@ projects, plans and commitments in their life. Return a JSON array only.
 
 Each item must have an "op" field:
 - "add": New knowledge not already in memory
-  Required: {{op, category, content, grounded, entity?, domain?, due_at?, confidence: 0.4}}
+  Required: {{op, category, content, grounded, scope, entity?, domain?, due_at?, confidence: 0.4}}
 - "update": Modify an existing memory item (correction, enrichment, or supersession)
-  Required: {{op, knowledge_id, content, grounded, entity?, domain?, due_at?}}
+  Required: {{op, knowledge_id, content, grounded, scope, entity?, domain?, due_at?}}
 - "delete": Remove a memory item contradicted or invalidated by new information
   Required: {{op, knowledge_id, reason, grounded}}
 - "noop": Information already captured accurately. Do not include in output.
@@ -1251,6 +1308,10 @@ Each item must have an "op" field:
 message. Nothing else is grounded. The assistant's answer can be wrong, and
 what it read from documents, files, web pages, or tools is about the subject
 of the conversation, not about the user. Do not store it.
+
+"scope" is "user" when the memory is about the user wherever they are (who
+they are, people, plans, habits), and "workspace" when it is about the project
+or folder they are working in now.
 
 Categories: fact, preference, error, skill, note, reminder
 Entity format: type:name (person:sarah_chen, app:vscode, project:gaia)
@@ -1267,6 +1328,8 @@ Rules:
 - Skip greetings, task confirmations, and ephemeral details
 - Skip narration of this session: where the user is working, the current
   directory, what they asked for this turn, what the assistant did or changed
+- Never store what a file or folder holds or how it was changed ("sync.toml
+  sets retention_days to 30"): files change, and they are read again instead
 - Never store a refused call or a permission limit. Permissions change, and
   the tools report a refusal every time it applies
 - Prefer "update" over "add" + "delete" when a fact has changed
@@ -3091,7 +3154,9 @@ class MemoryMixin(ProceduralMemoryMixin):
 
         # Step 5: Return final top_k by RRF score
         sorted_ids = sorted(rrf_scores, key=rrf_scores.get, reverse=True)
-        final_ids = sorted_ids[:top_k]
+        final_ids = [
+            kid for kid in sorted_ids if not self._other_workspace(all_items[kid])
+        ][:top_k]
         results = [all_items[kid] for kid in final_ids]
 
         # Step 6: Bump confidence + use_count on recalled items.
@@ -3373,6 +3438,15 @@ class MemoryMixin(ProceduralMemoryMixin):
                         str(op.get("content", ""))[:80],
                     )
                     continue
+                if op_type in ("add", "update") and _claims_file_state(
+                    str(op.get("content", ""))
+                ):
+                    logger.info(
+                        "[MemoryMixin] not stored: proposed memory says what a "
+                        "file holds, which changes; it is read again instead: %s",
+                        str(op.get("content", ""))[:80],
+                    )
+                    continue
                 if op_type in ("add", "update") and not self._normalize_extracted_tags(
                     op
                 ):
@@ -3591,6 +3665,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         context: Optional[str] = None,
         said_at: Optional[str] = None,
         erase_count: Optional[int] = None,
+        workspace: Optional[str] = None,
     ) -> _ExtractionCounts:
         """Execute the operations returned by _extract_via_llm().
 
@@ -3608,6 +3683,8 @@ class MemoryMixin(ProceduralMemoryMixin):
                 that is not stored again from it.
             erase_count: ``MemoryStore.erase_count()`` when the turn began.
                 Once memory is erased since, nothing more is applied.
+            workspace: Context for memories about the turn's workspace (see
+                ``_WORKSPACE_EXTRACTED_CATEGORIES``), or None.
 
         Returns:
             How many memories were stored, updated and deleted.
@@ -3660,7 +3737,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                         domain=op.get("domain"),
                         due_at=op.get("due_at") or None,
                         source="llm_extract",
-                        context=target_context,
+                        context=_extracted_context(
+                            op, op["category"], target_context, workspace
+                        ),
                     )
                     applied.stored += 1
                     self._embed_and_index(new_id, op["content"], "extracted memory")
@@ -3696,7 +3775,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                         domain=op.get("domain"),
                         due_at=op.get("due_at") or inherited_due,
                         source="llm_extract",
-                        context=target_context,
+                        context=_extracted_context(
+                            op, new_category, target_context, workspace
+                        ),
                     )
                     applied.updated += 1
                     # Only supersede when store() actually created a new row.
@@ -4548,6 +4629,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 or _is_lesson(item)
                 or not self._replayable_now(item)
                 or (contexts is not None and item.get("context") not in contexts)
+                or self._other_workspace(item)
             ):
                 continue
             candidates.append((item, score))
@@ -4740,7 +4822,11 @@ class MemoryMixin(ProceduralMemoryMixin):
         scope = context if context != "global" else None
         return self._redact_credentials(
             self._memory_store.get_by_category_contexts(
-                category, scope, limit=limit, newest_first=newest_first
+                category,
+                scope,
+                limit=limit,
+                newest_first=newest_first,
+                workspace=self._lesson_context() if scope is None else None,
             )
         )
 
@@ -5632,6 +5718,21 @@ class MemoryMixin(ProceduralMemoryMixin):
             return str(min(directories, key=lambda p: (len(p.parts), str(p))))
         return str(Path.cwd().resolve())
 
+    def _extraction_workspace(self) -> Optional[str]:
+        """The workspace context extracted project facts go under, or None.
+
+        Only inside a real project: outside one the lesson key falls back to
+        an approved folder or the start folder, which would hide a general
+        chat's facts from a chat started anywhere else.
+        """
+        from gaia.agents.base.project_map import resolve_project_root
+        from gaia.agents.tools.workspace_paths import _workspace_default
+
+        explicit = getattr(getattr(self, "config", None), "project_root", None)
+        if not resolve_project_root(explicit, start=_workspace_default(self)):
+            return None
+        return self._lesson_context()
+
     def _lesson_context(self) -> str:
         """Memory context for this workspace's lessons, fixed for the session.
 
@@ -5641,9 +5742,21 @@ class MemoryMixin(ProceduralMemoryMixin):
         cached = getattr(self, "_lesson_context_cache", None)
         if cached is None:
             cached = self._lesson_context_cache = (
-                f"workspace:{self._lesson_workspace_root()}"
+                f"{WORKSPACE_CONTEXT_PREFIX}{self._lesson_workspace_root()}"
             )
         return cached
+
+    def _other_workspace(self, item: Dict) -> bool:
+        """Whether *item* belongs to a workspace other than this session's.
+
+        A global session reads every context, so without this one project's
+        facts reach every other project's chats.
+        """
+        context = item.get("context") or ""
+        return (
+            context.startswith(WORKSPACE_CONTEXT_PREFIX)
+            and context != self._lesson_context()
+        )
 
     def _workspace_lessons(self, limit: int = LESSON_LOOKUP_LIMIT) -> List[Dict]:
         """This workspace's lessons, most confident first."""
@@ -6224,6 +6337,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 or datetime.now().astimezone().isoformat(),
                 erase_count=getattr(self, "_turn_erase_count", None),
                 user_forgot=getattr(self, "_turn_forgot", False),
+                workspace=self._extraction_workspace() if ctx == "global" else None,
             )
         )
 
@@ -6410,6 +6524,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                     context=job.context,
                     said_at=job.said_at,
                     erase_count=job.erase_count,
+                    workspace=job.workspace,
                 )
                 if operations
                 else _ExtractionCounts()
