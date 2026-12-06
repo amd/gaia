@@ -383,7 +383,7 @@ def test_an_agent_turn_that_fails_says_so(outcome):
     [
         ("Gemma-4-E4B-it-GGUF", "verified"),
         ("Qwen4-35B-A3B-GGUF", "verified"),
-        # The retired large default stays an option, and evals still cover it.
+        # The previous large default stays an option GAIA's evals cover.
         ("Qwen3.6-35B-A3B-GGUF", "verified"),
         ("gemma4-it-e4b-FLM", "verified"),
         ("user.embeddinggemma-300m-GGUF", "verified"),
