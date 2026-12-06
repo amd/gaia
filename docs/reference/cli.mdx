@@ -1971,9 +1971,15 @@ model per turn — see [Hybrid model](/guides/llm-gateway#hybrid-model).
 
 ## Configuration
 
-GAIA keeps a small persistent config at `~/.gaia/config.json` (override the
-location with the `GAIA_CONFIG_DIR` / `GAIA_CONFIG_FILE` environment variables).
-Use it to set a **default model** once instead of passing `--model` on every
+GAIA keeps a small persistent config at `~/.gaia/config.json`. Use
+`GAIA_CONFIG_FILE` to move only that file. `GAIA_CONFIG_DIR` changes its
+directory and, when `GAIA_HOME` is unset, also relocates GAIA's state home,
+including skills, MCP server registrations, saved approvals and sessions.
+Agent memory and the Agent UI's chat history do not follow `GAIA_CONFIG_DIR`;
+they stay under `~/.gaia` unless `GAIA_HOME` is set. `GAIA_MEMORY_DB` can
+separately override the memory database file.
+Set `GAIA_HOME` to relocate the state home explicitly.
+Use the config file to set a **default model** once instead of passing `--model` on every
 command.
 
 ```bash
@@ -2214,13 +2220,16 @@ keeping work and personal defaults separate. Two equivalent ways:
 gaia config set default_model Qwen3.6-35B-A3B-GGUF --config ./project.gaia.json
 gaia llm "hello" --config ./project.gaia.json          # uses that file's default_model
 
-# 2. The GAIA_CONFIG_FILE env var (or GAIA_CONFIG_DIR for just the directory)
+# 2. The GAIA_CONFIG_FILE env var (moves only the config file)
 GAIA_CONFIG_FILE=./project.gaia.json gaia config set default_model Qwen3.6-35B-A3B-GGUF
 GAIA_CONFIG_FILE=./project.gaia.json gaia llm "hello"
 ```
 
 When both are given, `--config` wins over `GAIA_CONFIG_FILE`, which wins over the
-default `~/.gaia/config.json`.
+default config path. Without either file override, the config directory is
+`GAIA_CONFIG_DIR` if set, otherwise `GAIA_HOME` if set, otherwise `~/.gaia`. If both
+directory variables are set, `GAIA_CONFIG_DIR` selects the config directory
+while `GAIA_HOME` selects the state home.
 
 ---
 
