@@ -153,6 +153,17 @@ def _expect_window(app, model: str, when: str) -> int:
     return view["loaded"]
 
 
+def _unload(app, model: str, wait_s: float = 30):
+    """Free *model* through the app, waiting out a run that is still closing."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        freed = app.api("POST", "/api/system/unload-model", json={"model_name": model})
+        # 409: the app still counts the last reply as running.
+        if freed.status_code != 409 or time.monotonic() > deadline:
+            return freed
+        time.sleep(1)
+
+
 # --- cases -------------------------------------------------------------------
 
 
@@ -306,7 +317,7 @@ def the_window_survives_an_unload(app, model: str) -> str:
         send(app, session, "What is 3 + 4? Just the number."), "7", "the first message"
     )
     before = _expect_window(app, model, "after the first message")
-    freed = app.api("POST", "/api/system/unload-model", json={"model_name": model})
+    freed = _unload(app, model)
     assert freed.status_code == 200, f"unload {model}: {freed.status_code} {freed.text}"
     assert not window(app, model)["loaded"], f"{model} is still loaded after the unload"
     _just(
@@ -330,6 +341,8 @@ def follow_ups_reuse_what_was_read(app, folder: Path, turns: int = 7) -> str:
     waits: List[float] = []
     for i in range(1, turns + 1):
         target = folder / f"reuse-{i}.txt"
+        # A file left by an earlier attempt must not pass for this one's.
+        target.unlink(missing_ok=True)
         reply = send(
             app,
             session,
