@@ -478,10 +478,11 @@ jobs:
 
           # No `gaia chat` here: the flagship doesn't answer within minutes on
           # this CPU runner with Qwen3-0.6B.
+          # Give the reasoning model a bounded reply budget for both smoke commands.
           run_core_smoke "prompt command with Qwen3-0.6B-GGUF" \
-            gaia prompt --model "Qwen3-0.6B-GGUF" "What is 2+2?"
+            gaia prompt --model "Qwen3-0.6B-GGUF" --max-tokens 2048 "What is 2+2?"
           run_core_smoke "llm command with Qwen3-0.6B-GGUF" \
-            gaia llm --model "Qwen3-0.6B-GGUF" "Say hello"
+            gaia llm --model "Qwen3-0.6B-GGUF" --max-tokens 2048 "Say hello"
 
           if [ "$CORE_TEST_EXIT" -eq 0 ]; then
             echo "✅ Core commands tested successfully!"
