@@ -20,6 +20,7 @@ import copy
 import functools
 import json
 import logging
+import math
 import os
 import re as _re
 import sqlite3
@@ -4112,19 +4113,24 @@ def _empty_answer_outcome(
 def _turn_inference_stats(
     backend_stats: Optional[dict], answer_event: Optional[dict]
 ) -> Optional[dict]:
-    """Merge the backend's last-call rate/TTFT with the agent's turn totals.
+    """Merge the backend's last-call rate with the agent's turn totals.
 
-    Token counts and the step count come only from the agent's ``answer``
-    event, which covers every model call in the turn. Lemonade's ``/stats``
-    describes just the last call, so its counts are dropped rather than shown
-    as the turn's.
+    Token counts, the first-word time and the step count come only from the
+    agent's ``answer`` event, which covers the turn. Lemonade's ``/stats``
+    describes the last request it served, which may not even be this turn's,
+    so its counts and first-word time are dropped rather than shown as the
+    turn's. :func:`_with_turn_first_token` later prefers the turn's measured
+    first call.
     """
     stats = {
         k: v
         for k, v in (backend_stats or {}).items()
-        if k not in ("input_tokens", "output_tokens")
+        if k not in ("input_tokens", "output_tokens", "time_to_first_token")
     }
     answer_event = answer_event or {}
+    ttft = answer_event.get("ttft")
+    if _positive_seconds(ttft):
+        stats["time_to_first_token"] = round(ttft, 3)
     output_tokens = answer_event.get("tokens")
     if isinstance(output_tokens, int) and output_tokens > 0:
         stats["output_tokens"] = output_tokens
@@ -4138,6 +4144,28 @@ def _turn_inference_stats(
     if isinstance(steps, int) and steps > 0:
         stats["steps"] = steps
     return stats or None
+
+
+def _positive_seconds(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
+def _with_turn_first_token(stats: dict) -> dict:
+    """*stats* with the footer's first-word time set from the turn's performance.
+
+    ``performance.first_token_seconds`` is the turn's first model call, the
+    one the user waited on. Without it the answer event's figure stays, or
+    none does.
+    """
+    first = (stats.get("performance") or {}).get("first_token_seconds")
+    if _positive_seconds(first):
+        stats["time_to_first_token"] = round(first, 3)
+    return stats
 
 
 def _agent_location(agent) -> InferenceLocation | None:
@@ -6347,9 +6375,6 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "tokens_per_second": round(
                                 stats_data.get("tokens_per_second", 0), 1
                             ),
-                            "time_to_first_token": round(
-                                stats_data.get("time_to_first_token", 0), 3
-                            ),
                             "input_tokens": stats_data.get("input_tokens", 0),
                             "output_tokens": stats_data.get("output_tokens", 0),
                         }
@@ -6391,6 +6416,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         failed=unanswered,
                         stats=inference_stats,
                     )
+                    _with_turn_first_token(inference_stats)
                     # The footer's answer time leaves out the user's own thinking time.
                     perf_time = inference_stats["performance"].get("time") or {}
                     waited = perf_time.get("waiting_seconds") or 0
