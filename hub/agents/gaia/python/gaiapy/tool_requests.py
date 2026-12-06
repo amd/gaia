@@ -17,7 +17,7 @@ from typing import Iterable, List, Tuple
 
 from gaia.agents.base.text_task import instruction_part
 
-# Core only: naming a tool off the short list forces the session's one jump.
+# Core only: naming a tool off the short list adds it (jump mode: forces the jump).
 SHELL_TOOLS = ("run_shell_command",)
 
 # The user names the shell. "Terminal" and "bash" are ordinary English too, so
