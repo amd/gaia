@@ -6,6 +6,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A "no" to a call outside the chat's folder no longer ends the task.** A
+  chat working in a folder now keeps its helper scripts and downloads in
+  `.gaia-scratch` inside it (ignored by git, removed when the chat closes)
+  instead of the system temp folder, so using them asks nothing about a path
+  outside the chat. When you decline a call that reached outside the folder,
+  the agent is told to do that step inside it rather than stop.
+
 ## [0.3.10]
 
 Released with GAIA 0.27.2, and requires the `gaia` Python CLI 0.27.2+ on `PATH`.
@@ -22,6 +31,14 @@ Built for GAIA 0.27.2; superseded by 0.3.10 before the core release.
   wheel carried those GCC Fortran runtimes. Rankings are unchanged, and a code
   index built by an earlier version converts on first use without
   re-embedding. The freeze fails if either library comes back.
+- **A new chat starts about 45 s sooner once memory has changed.** Each chat
+  rendered the memory section of its system prompt afresh, and on Gemma-4 any
+  change there made the model re-read the whole ~19K-token prompt, tool
+  schemas included. New chats in the same agent process now reuse the section
+  for up to an hour; what was learned since still reaches them through
+  per-turn recall, and a memory forgotten, edited, marked sensitive or moved
+  anywhere (including the Memory page) is never shown from the shared copy.
+
 ### Security
 
 - **A folder's own `mcp_servers.json` loads only once you trust the folder.**
@@ -32,22 +49,15 @@ Built for GAIA 0.27.2; superseded by 0.3.10 before the core release.
   status says it was skipped. `~/.gaia/mcp_servers.json` and an explicit
   `--config` file load as before.
 
-- **A new chat starts about 45 s sooner once memory has changed.** Each chat
-  rendered the memory section of its system prompt afresh, and on Gemma-4 any
-  change there made the model re-read the whole ~19K-token prompt, tool
-  schemas included. New chats in the same agent process now reuse the section
-  for up to an hour; what was learned since still reaches them through
-  per-turn recall, and a memory forgotten, edited, marked sensitive or moved
-  anywhere (including the Memory page) is never shown from the shared copy.
-
 ### Fixed
 
-- **A "no" to a call outside the chat's folder no longer ends the task.** A
-  chat working in a folder now keeps its helper scripts and downloads in
-  `.gaia-scratch` inside it (ignored by git, removed when the chat closes)
-  instead of the system temp folder, so using them asks nothing about a path
-  outside the chat. When you decline a call that reached outside the folder,
-  the agent is told to do that step inside it rather than stop.
+- **The first Agent UI message no longer re-reads the whole prompt.** A `/query`
+  with `surface: "agent_ui"` changed two lines of the system prompt, so the
+  start-up warm-up's read was thrown away and a local model read ~10K tokens
+  again: two minutes for "Hi" on a small GPU. The Scheduled tasks line now
+  travels with the first user message, and every `surface` shares one system
+  prompt. The log's new `PROMPT_PREFIX` lines say, per chat, how much of the
+  prompt the model reused, and warn with what changed when it could not.
 - **The published contract names `final.skipped_tools` and the `speed`
   event.** `final.skipped_tools`, which lists the gated tools denied on a
   `surface: "cli"` run that still reached an answer, is now documented in
@@ -105,13 +115,6 @@ reading on the NPU each got a fix, and the Linux binary drops two LGPL libraries
 
 ### Fixed
 
-- **The first Agent UI message no longer re-reads the whole prompt.** A `/query`
-  with `surface: "agent_ui"` changed two lines of the system prompt, so the
-  start-up warm-up's read was thrown away and a local model read ~10K tokens
-  again: two minutes for "Hi" on a small GPU. The Scheduled tasks line now
-  travels with the first user message, and every `surface` shares one system
-  prompt. The log's new `PROMPT_PREFIX` lines say, per chat, how much of the
-  prompt the model reused, and warn with what changed when it could not.
 - **`gaia -p` on an installed GAIA keeps an answer reached after a denied
   step.** A `surface: "cli"` run nobody can answer used to end at the first
   gated tool with a failed refusal. Now the call is denied and the agent goes
