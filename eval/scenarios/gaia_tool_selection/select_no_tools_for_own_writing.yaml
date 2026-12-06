@@ -2,7 +2,7 @@ id: select_no_tools_for_own_writing
 name: "Tool Selection — Writing to a Length and Stated Puzzles Need No Tool"
 category: gaia_tool_selection
 severity: high
-tags: [t2_intermediate, usability, local_blocked_no_embedder]
+tags: [t2_compound, usability, local_blocked_no_embedder]
 description: |
   Writing of a set length, and a puzzle whose numbers are all in the message.
   A model that thinks before it answers can be tempted to save its draft to a
