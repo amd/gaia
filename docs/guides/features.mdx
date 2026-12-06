@@ -36,9 +36,10 @@ On Windows, installed RAM includes memory handed to an integrated GPU. Elsewhere
 it is the RAM the OS can use, so on Linux a large BIOS GPU carve-out is not
 counted. For testing, `GAIA_HARNESS_RAM_GB` replaces the reading.
 
-The first time GAIA picks less than Full, the app and the terminal app say so
-once, name what is off, and offer to turn everything on. An update that moves a
-PC to Light or Balanced shows the same notice.
+When an earlier launch ran Full and Automatic now picks Light or Balanced,
+the app and the terminal app show a one-time notice, name what is off, and offer
+to turn everything on. A first launch on Light or Balanced does not show this
+notice; check Settings › Features or `/features` to see which parts are off.
 
 Whichever mode you choose, the one GAIA would pick is marked **Recommended**
 in Settings, with the reason, and `/features` in the terminal app names it.
