@@ -14,7 +14,23 @@ import (
 )
 
 func TestTheInstallerComesFromTheReleasesDownloadOverHTTPSAndIsPinned(t *testing.T) {
-	u, err := url.Parse(ReleasesPage + "/download/v0.27.1/install.sh")
+	withGitHub(t, &fakeGitHub{sums: map[string]string{
+		"v0.27.1/" + installerSums: sumsOf("install.sh", "install.ps1"),
+	}})
+	assets, err := releaseFiles(context.Background(), "v0.27.1", installerSums)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var script Asset
+	for _, a := range assets {
+		if a.Name == "install.sh" {
+			script = a
+		}
+	}
+	if script.URL == "" {
+		t.Fatalf("releaseFiles named no install.sh: %+v", assets)
+	}
+	u, err := url.Parse(script.URL)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -125,6 +125,36 @@ func TestInstallerNamesRejectPathSeparators(t *testing.T) {
 	}
 }
 
+func TestCheckHidesAScriptReleaseWithoutItsInstallerOrChecksum(t *testing.T) {
+	withScriptInstall(t)
+	onVersion(t, "0.25.1")
+	// v0.26.0 predates the one-line installer being a release asset: it has
+	// the terminal binary and its checksums, but no install.sh and no
+	// installer checksums. Running it would only find out after GAIA exits.
+	withGitHub(t, &fakeGitHub{
+		feed:   atom("v0.26.0", "v0.25.2"),
+		latest: "v0.26.0",
+		sums: merged(
+			map[string]string{"v0.26.0/" + tuiSums: sumsOf("gaia-linux-amd64")},
+			tuiFiles("v0.25.2"),
+		),
+	})
+
+	st, err := Check(context.Background())
+	if err != nil || !st.Available || st.Latest.Tag != "v0.25.2" {
+		t.Fatalf("offered %q (%v, %v); want v0.25.2", st.Latest.Tag, st.Available, err)
+	}
+	if st.Unsupported.Tag != "v0.26.0" {
+		t.Errorf("v0.26.0 must be named as uninstallable, got %q", st.Unsupported.Tag)
+	}
+	if len(st.Releases) != 2 {
+		t.Errorf("/update list must still name every release, got %d", len(st.Releases))
+	}
+	if _, err := NewPlan(st.Releases[0], false); err == nil || !strings.Contains(err.Error(), installScriptName()) {
+		t.Errorf("NewPlan(v0.26.0) = %v; want it refused before GAIA exits", err)
+	}
+}
+
 func TestGoingBackBeforeTheInstallersExistedSaysWhy(t *testing.T) {
 	// v0.25.3 shipped the Terminal UI binaries only: no setup, .pkg, .deb or .rpm.
 	withGitHub(t, &fakeGitHub{

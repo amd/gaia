@@ -202,7 +202,21 @@ func Installable(r Release, kind Kind) bool {
 	if kind == "" || kind == KindScript {
 		_, bin := scriptBinary(r)
 		_, sums := r.Asset(tuiSums)
-		return bin && sums
+		if !bin || !sums {
+			return false
+		}
+		if kind == KindScript {
+			// The one-line installer is checked against the release's checksum
+			// file before it runs, so a release that ships no installer or no
+			// checksum for it is not offered as an update to a script install.
+			if _, ok := r.Asset(installScriptName()); !ok {
+				return false
+			}
+			if _, ok := r.Asset(installerSums); !ok {
+				return false
+			}
+		}
+		return true
 	}
 	if _, err := installerAsset(r, kind); err != nil {
 		return false
@@ -287,6 +301,18 @@ func NewPlan(r Release, pin bool) (Plan, error) {
 	}
 	if _, ok := r.Asset(sums); !ok {
 		return Plan{}, fmt.Errorf("GAIA %s publishes no %s, so it cannot be verified — pick another release at %s", r.Tag, sums, ReleasesPage)
+	}
+	if kind == KindScript {
+		// The one-line installer is what runs, and it is checked against the
+		// release's checksum file, so a release that ships no installer or no
+		// checksum for it cannot be planned: failing here keeps GAIA open
+		// instead of exiting it for an install that would only fail.
+		if _, ok := r.Asset(installScriptName()); !ok {
+			return Plan{}, fmt.Errorf("GAIA %s publishes no %s, so its installer cannot be verified — pick another release at %s", r.Tag, installScriptName(), ReleasesPage)
+		}
+		if _, ok := r.Asset(installerSums); !ok {
+			return Plan{}, fmt.Errorf("GAIA %s publishes no %s, so its installer cannot be verified — pick another release at %s", r.Tag, installerSums, ReleasesPage)
+		}
 	}
 	return Plan{Tag: r.Tag, Kind: kind, Release: r, Pin: pin}, nil
 }
