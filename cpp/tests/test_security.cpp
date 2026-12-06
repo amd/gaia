@@ -1090,8 +1090,10 @@ TEST(GaiaHomeTest, ExpandsTildeForApprovalsAndSessions) {
 #ifdef _WIN32
 TEST(GaiaHomeTest, HomeDirReadsANonAnsiUserProfile) {
     testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
     testsupport::EnvGuard profile("USERPROFILE");
     gaia.clear();
+    config.clear();
     const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-perfil-\xD0\x96");
     std::error_code ec;
     fs::remove_all(profilePath, ec);
@@ -1116,8 +1118,10 @@ TEST(GaiaHomeTest, GaiaHomeReadsANonAnsiOverride) {
 
 TEST(GaiaHomeTest, SessionsStoreWritesUnderANonAsciiProfile) {
     testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
     testsupport::EnvGuard profile("USERPROFILE");
     gaia.clear();
+    config.clear();
     const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-sessions-\xD0\x96");
     std::error_code ec;
     fs::remove_all(profilePath, ec);
@@ -1177,6 +1181,55 @@ TEST(GaiaHomeTest, ApprovalsSessionsAndMemoryAllFollowGaiaHome) {
     std::error_code ec;
     std::filesystem::remove_all(home, ec);
 }
+
+TEST(GaiaHomeTest, GaiaConfigDirIsTheSecondChoice) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard root("GAIA_CPP_9921_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9921-security-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    root.set(dir.string());
+    config.set("  ${GAIA_CPP_9921_SECURITY_HOME}  ");
+
+    home.clear();
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+    home.set("  \t ");
+    EXPECT_EQ(fs::path(gaiaHome()), dir) << "a blank GAIA_HOME falls through";
+    home.set((dir / "home").string());
+    EXPECT_EQ(fs::path(gaiaHome()), dir / "home") << "GAIA_HOME wins when set";
+
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, BlankOverridesFallBackToHomeDotGaia) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    const std::string userHome = testsupport::homeDir();
+    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    home.set(" \t ");
+    config.set("\n");
+
+    EXPECT_EQ(fs::path(gaiaHome()), fs::path(userHome) / ".gaia");
+}
+
+#ifdef _WIN32
+TEST(GaiaHomeTest, ExpandsPercentVariablesInGaiaConfigDir) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard root("GAIA_CPP_9921_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9921-percent-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    home.clear();
+    root.set(dir.string());
+    config.set("  %GAIA_CPP_9921_SECURITY_HOME%  ");
+
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+
+    fs::remove_all(dir, ec);
+}
+#endif
 
 TEST(ShellCommandScopeTest, AFlagThatRunsOrWritesIsApprovedOnlyAsWritten) {
     for (const char* line : {"rg --pre ./run.sh needle", "rg --pre=./run.sh needle", "sort -o /etc/hosts in.txt",

@@ -146,17 +146,24 @@ inline std::string expandEnv(const std::string& value) {
 /// then expand variables.
 inline std::string normalize(const std::string& raw) { return expandEnv(expandUser(trim(raw))); }
 
-/// $GAIA_HOME when set and non-blank, else .gaia under the home folder. Empty
-/// when neither is set.
-inline std::string gaiaHome() {
-    const std::string chosen = normalize(envValue("GAIA_HOME"));
-    if (!chosen.empty()) return chosen;
+/// ~/.gaia, the home of a process with neither override: Python's
+/// default_gaia_home(). Empty when the home folder is not set.
+inline std::string defaultGaiaHome() {
     const std::string home = homeDir();
     return home.empty() ? "" : (std::filesystem::u8path(home) / ".gaia").u8string();
 }
 
-/// The user skill root: $GAIA_HOME/skills, else ~/.gaia/skills. Empty when no
-/// home can be found.
+/// $GAIA_HOME when set and non-blank, else $GAIA_CONFIG_DIR, else ~/.gaia.
+/// Python's gaia_home() precedence; empty when no home can be found.
+inline std::string gaiaHome() {
+    for (const char* var : {"GAIA_HOME", "GAIA_CONFIG_DIR"}) {
+        const std::string chosen = normalize(envValue(var));
+        if (!chosen.empty()) return chosen;
+    }
+    return defaultGaiaHome();
+}
+
+/// The user skill root: <gaiaHome()>/skills. Empty when no home can be found.
 inline std::string userSkills() {
     const std::string home = gaiaHome();
     return home.empty() ? "" : (std::filesystem::u8path(home) / "skills").u8string();

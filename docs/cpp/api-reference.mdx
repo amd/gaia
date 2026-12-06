@@ -337,7 +337,7 @@ The key is resolved when the agent is constructed (`resolveApiKey()`): `apiKey`,
 HTTPS is enabled automatically when CMake finds OpenSSL on the system
 (`find_package(OpenSSL QUIET)` in `cpp/CMakeLists.txt`). If OpenSSL is not
 present, GAIA builds with HTTP-only transport and skips the SSL-specific code
-paths. There is no `GAIA_ENABLE_SSL` option — to force-disable OpenSSL, pass
+paths. OpenSSL must be 3.0 or newer: configure stops on an older one and says so. There is no `GAIA_ENABLE_SSL` option — to force-disable OpenSSL, pass
 the CMake built-in `-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON`:
 
 ```bash
@@ -442,7 +442,7 @@ struct ServerOptions {
     std::string modelName;           // id shown by /v1/models; empty = the agent's model
     std::string agentVersion;        // reported by GET /health
     bool rejectSystemMessages = false;  // 400 on role=system; by default they are dropped
-    size_t maxRequestBytes = 32u * 1024u * 1024u;
+    size_t maxRequestBytes = 32u * 1024u * 1024u;  // largest request body; 413 past it. run() refuses 0
 };
 
 class ApiServer {
@@ -469,7 +469,7 @@ public:
 | `GET /health` | Liveness and version. Never needs the key |
 | `GET /sessions`, `DELETE /sessions/:id` | List and delete sessions, when a store is set |
 
-Each completion replaces the agent's history with the request's earlier turns, so the server keeps nothing between requests. One completion runs at a time; a second gets 409 `agent_busy`. The server installs its own `OutputHandler` on the agent, so don't replace it while the server exists. The answer streams token by token only when `AgentConfig::streaming` is on; otherwise it arrives as one chunk after the tool activity.
+Each completion replaces the agent's history with the request's earlier turns, so the server keeps nothing between requests. One completion runs at a time; a second gets 409 `agent_busy`. A client that disconnects cancels its completion, streaming or not. The server installs its own `OutputHandler` on the agent, so don't replace it while the server exists. The answer streams token by token only when `AgentConfig::streaming` is on; otherwise it arrives as one chunk after the tool activity.
 
 ### Skill sets (`gaia::SkillSets`)
 
@@ -595,7 +595,7 @@ A server's `"timeout"` in its config (seconds, at most 600) overrides the `timeo
 
 ### McpStdioServer
 
-Serves an agent's tools to an MCP client over a pair of streams (`#include <gaia/mcp_stdio_server.h>`). Calls go through the tool registry, so each tool's policy and the agent's confirm callback apply; with no callback set, a tool that needs approval is refused.
+Serves an agent's tools to an MCP client over a pair of streams (`#include <gaia/mcp_stdio_server.h>`). Calls go through the tool registry, so each tool's policy and the agent's confirm callback apply; with no callback set, a tool that needs approval is refused. Results and error text are masked for credentials, as in chat.
 
 ```cpp
 MyAgent agent(config);
@@ -616,7 +616,7 @@ public:
     MCPRegistry();                                          // default search paths
     explicit MCPRegistry(std::vector<std::string> paths);   // explicit files
 
-    static std::string configDir();                         // $GAIA_CONFIG_DIR, else ~/.gaia
+    static std::string configDir();                         // $GAIA_HOME, $GAIA_CONFIG_DIR, else ~/.gaia
     static std::vector<std::string> defaultSearchPaths();
 
     std::optional<json> resolve(const std::string& id) const;  // nullopt if absent
@@ -651,10 +651,11 @@ gaia::Agent agent;
 agent.connectMcpServerById("mcp-memory");   // throws MCPRegistryError if unconfigured
 ```
 
-Search paths, lowest precedence first, under `$GAIA_CONFIG_DIR` (default `~/.gaia`):
-`mcp.json`, then `mcp_servers.json` — the file `gaia connectors` maintains and the
-Python runtime reads, which wins on conflicting ids. Unknown top-level keys are ignored,
-and `servers` is accepted as an alias for `mcpServers`.
+Search paths, lowest precedence first, under the GAIA home (`GAIA_HOME`, then
+`GAIA_CONFIG_DIR`, else `~/.gaia`): `mcp.json`, then `mcp_servers.json`, the file
+`gaia connectors` maintains and the Python runtime reads, which wins on conflicting ids.
+Unknown top-level keys are ignored, and `servers` is accepted as an alias for
+`mcpServers`.
 
 Everything that cannot produce a launchable config throws `MCPRegistryError` naming the
 id, the paths searched, and the ids that *are* available: a missing file, malformed JSON,
@@ -669,12 +670,9 @@ throw rather than launching the server with the reference string as the credenti
 Servers whose env values are literal — or empty — work from both runtimes.
 </Warning>
 
-Two behaviours to know about, both of which split the runtimes if you rely on them:
-
-- The Python MCP path always reads `~/.gaia/mcp_servers.json` and does **not** honor
-  `GAIA_CONFIG_DIR`. Pointing it elsewhere makes the C++ registry read a file Python won't.
-- Python does not read `mcp.json` from the config directory, so an id that lives only
-  there is invisible to it. Put anything both runtimes need in `mcp_servers.json`.
+One behaviour splits the runtimes if you rely on it: Python does not read `mcp.json` from
+the config directory, so an id that lives only there is invisible to it. Put anything
+both runtimes need in `mcp_servers.json`.
 
 Unlike the Python runtime, the C++ registry does **not** read an `mcp_servers.json` from
 the current working directory: this config names commands to spawn, and a native binary
@@ -706,6 +704,10 @@ public:
     HttpResponse post(const std::string& path, const std::string& body,
                       const HttpHeaders& headers = {}, int timeoutSec = 0,
                       int connectTimeoutSec = 0);
+    HttpResponse postWithLimits(const std::string& path, const std::string& body,
+                                const HttpReplyLimits& limits,   // totalTimeoutSec, maxBytes
+                                const HttpHeaders& headers = {}, int timeoutSec = 0,
+                                int connectTimeoutSec = 0);
     HttpResponse postStreaming(const std::string& path, const std::string& body,
                                HttpChunkCallback onChunk,
                                const HttpHeaders& headers = {}, int timeoutSec = 0,
@@ -748,6 +750,18 @@ request is in flight; once it returns true the request is dropped and
 `LemonadeClient::setAbortCheck` sets it, which is how Stop ends a model load or
 the wait for a first token. `maxResponseBytes` stops a GET at a byte limit and
 returns what arrived.
+
+`timeoutSec` is a read timeout: it restarts with every byte, so it never ends a
+reply from a server that keeps sending. `postWithLimits` does: it throws
+`HttpError` when the reply is still arriving `HttpReplyLimits::totalTimeoutSec`
+after the request started, or is larger than `maxBytes`. The time is checked as
+data arrives and silence is left to the read timeout, so with both set to the
+same value a reply ends within twice that. `LemonadeClient::chatCompletions`
+uses it with its `timeoutSec` and `maxReplyBytes()` (64 MB unless
+`setMaxReplyBytes` changes it). `chatCompletionsStreaming` applies the same size
+limit, and takes its `timeoutSec` as the longest wait for new output: answer or
+reasoning text, a piece of a tool call, or a token count higher than any before it. Keep-alive
+comments, empty events and token counts that repeat or go back don't count, and a stream that keeps producing is never cut off.
 
 ### VectorIndex
 

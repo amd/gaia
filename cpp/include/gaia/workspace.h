@@ -114,9 +114,15 @@ public:
     /// nothing outside the roots and the system folders: every argument is
     /// resolved against `cwd` (the shell's folder; "" = the primary root),
     /// following `..`, `~` and links. From a folder outside the roots only
-    /// granted files may be read; nothing there is listed or matched.
+    /// granted files may be read; nothing there is listed or matched. Also
+    /// false when a program that prints file contents would reach a credential
+    /// file (isCredentialFileName()) through a wildcard, a recursive search or
+    /// another spelling of its name, or when that can't be told within a
+    /// bounded walk. On Windows with `posixShell` (Git Bash), also false for a
+    /// path Git Bash serves itself: isGitBashDevicePath(), and /etc, /tmp and
+    /// the like.
     bool readsStayInside(const std::vector<std::vector<std::string>>& segments,
-                         const std::string& cwd) const;
+                         const std::string& cwd, bool posixShell = true) const;
 
     /// `folder` (spelled as the shell reports it) resolved, when it lies outside
     /// the roots but holds a file root: where an attached file sits. Else "".
