@@ -81,6 +81,9 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     analyze_data_file: BarChart3,
     // Shell & code
     run_shell_command: Terminal,
+    read_terminal: Terminal,
+    send_terminal_input: Terminal,
+    stop_terminal_command: Terminal,
     run_python: Terminal,
     execute_python_file: Terminal,
     // Images

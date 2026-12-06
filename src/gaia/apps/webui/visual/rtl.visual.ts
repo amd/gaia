@@ -133,8 +133,9 @@ const audit = async (page: Page): Promise<string[]> => {
             if (!shown(el)) continue;
             const box = el.getBoundingClientRect();
             const style = getComputedStyle(el);
-            // Screen-reader-only text is clipped to 1px, so its unwrapped overflow is never seen.
-            const srOnly = el.closest('.visually-hidden');
+            // Screen-reader-only text is clipped to 1px, so its unwrapped overflow is never seen;
+            // xterm parks its input box and font ruler off screen the same way.
+            const srOnly = el.closest('.visually-hidden, .xterm-helpers');
             if ((box.right > innerWidth + 1 || box.left < -1) && style.position !== 'fixed' && !el.closest('svg') && !srOnly && !inSideScroller(el)) {
                 problems.push(`off screen: ${label(el)}`);
             }
@@ -7641,6 +7642,8 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+const UNDELIVERED_NOTE = "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
+
 for (const locale of ['ar', 'en'] as const) {
     test(`a file-write prompt words its heading and always button in the UI language (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
@@ -7667,18 +7670,24 @@ for (const locale of ['ar', 'en'] as const) {
     test(`an automation prompt asks in plain words (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
             type: 'permission_request', tool: 'create_automation', tool_label: 'Creating automation', confirm_id: 'c-automation',
-            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.' },
+            // Fast and light's note while Discord isn't paired (#9784).
+            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.', _risk_note: UNDELIVERED_NOTE },
         }]);
         await open(page, `#${ANSWER_SESSION}`, locale);
         await page.locator('textarea').first().fill('remind me tomorrow at 9am to water the plants');
         await page.keyboard.press('Enter');
         const card = page.locator('.perm-card');
         await expect(card).toBeVisible();
+        const risk = card.locator('.perm-card-risk');
         if (locale === 'ar') {
             await expect(card.locator('.perm-card-title')).toContainText('إنشاء مهمة تلقائية');
+            await expect(risk).toContainText('لن يصلك هذا بعد');
+            // The translation's own bidi isolates are layout, not hidden characters to show.
+            await expect(risk).not.toContainText('[U+');
             expect(await untranslated(page, '.perm-card', 'bdi, pre, code')).toEqual([]);
         } else {
             await expect(card.locator('.perm-card-title')).toHaveText('Allow creating an automation?');
+            await expect(risk).toHaveText(UNDELIVERED_NOTE);
         }
         await shot(page, `permission-automation-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -7709,6 +7718,7 @@ for (const locale of ['ar', 'en'] as const) {
         if (locale === 'ar') {
             await expect(risk).toContainText('لا يستطيع GAIA التحقق');
             await expect(risk).toContainText('يشغّل تعليمات برمجية');
+            await expect(risk).not.toContainText('[U+');
             await expect(step).toContainText('أضاف المستندات');
         } else {
             await expect(risk).toHaveText(UNCHECKED_NOTE);
@@ -7716,6 +7726,40 @@ for (const locale of ['ar', 'en'] as const) {
         }
         expect(await audit(page)).toEqual([]);
         await shot(page, `permission-unchecked-native-${locale}`);
+    });
+}
+
+const LONG_COMMAND = `python -c "${Array.from({ length: 300 }, (_, i) => `rows.append(build_row(${i}))`).join('\n')}"`;
+
+for (const withNote of [true, false]) {
+    test(`a very long command leaves the prompt's buttons and the composer on screen (${withNote ? 'risk note' : 'no note'})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'run_shell_command', tool_label: 'running a shell command', confirm_id: 'c-long',
+            args: { command: LONG_COMMAND, working_directory: 'C:\\Users\\you\\project', ...(withNote ? { _risk_note: 'Can run any code with your permissions.' } : {}) },
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, 'en');
+        await page.locator('textarea').first().fill('build the workbook');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.perm-card')).toContainText('build_row(299)');
+        await expect(page.locator('.perm-card-actions')).toBeInViewport();
+        await expect(page.locator('.perm-card').getByRole('button', { name: 'Deny' })).toBeInViewport();
+        await expect(page.locator('textarea').first()).toBeInViewport();
+        // Nothing is cut: the command scrolls inside the card, down to its last line.
+        const lastLine = await page.locator('.perm-card-head').evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+            const pre = [...el.querySelectorAll('pre, code')].find((n) => n.textContent?.includes('build_row(299)'))!;
+            const text = pre.firstChild!;
+            const range = document.createRange();
+            const at = text.textContent!.indexOf('build_row(299)');
+            range.setStart(text, at);
+            range.setEnd(text, at + 'build_row(299)'.length);
+            const line = range.getBoundingClientRect();
+            const box = el.getBoundingClientRect();
+            return { scrolls: el.scrollHeight > el.clientHeight, inside: line.top >= box.top && line.bottom <= box.bottom + 1 };
+        });
+        expect(lastLine).toEqual({ scrolls: true, inside: true });
+        await shot(page, `permission-long-command-${withNote ? 'note' : 'plain'}`);
     });
 }
 
@@ -8009,6 +8053,21 @@ for (const locale of ['ar', 'en']) {
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'bdi, pre')).toEqual([]);
         await shot(page, `permission-path-${locale}`);
+    });
+
+    test(`a path-access prompt for a file the user removed says so (${locale})`, async ({ page }) => {
+        const removed = { path: '/Users/you/.gaia/chat/uploads/warehouse-policy.md', kind: 'file', removed: true };
+        await page.addInitScript(streamThenWait, [{ ...PATH_PROMPT[0], args: removed }]);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('look in warehouse-policy.md');
+        await page.keyboard.press('Enter');
+        const question = page.locator('.perm-card-question');
+        await expect(question).toBeVisible();
+        await expect(question).toContainText(locale === 'ar' ? 'أزلت' : 'You removed');
+        await expect(question.locator('bdi[dir="ltr"]').first()).toHaveText('warehouse-policy.md');
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'bdi, pre')).toEqual([]);
+        await shot(page, `permission-path-removed-${locale}`);
     });
 
     test(`a path-access prompt keeps a path's double spaces (${locale})`, async ({ page }) => {
@@ -9727,3 +9786,336 @@ for (const locale of ['en', 'ar']) {
         await shot(page, `restore-warning-dismissed-${locale}`);
     });
 }
+
+// ── Terminal panel (desktop app) ─────────────────────────────────────────
+
+const CLONE_COMMAND = 'git clone https://github.com/amd/gaia.git C:\\Users\\you\\Work\\gaia';
+
+/** An answer that ends in a command to run, plus two blocks that are not one command. */
+async function withCommandAnswer(page: Page): Promise<void> {
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                messages: [
+                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Clone the gaia repo into my Work folder', created_at: NOW.toISOString(), rag_sources: null },
+                    {
+                        id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null,
+                        content: `A script is not one command:\n\n\`\`\`bash\ncd Work\ngit status\n\`\`\`\n\nNeither is code:\n\n\`\`\`python\nprint("hi")\n\`\`\`\n\nRun this yourself:\n\n\`\`\`\n${CLONE_COMMAND}\n\`\`\``,
+                    },
+                ],
+                total: 2,
+            },
+        }),
+    );
+}
+
+/**
+ * The desktop app's terminal bridge with a scripted shell behind it: it echoes
+ * what is typed and, on Enter, prints a result and the end-of-command marker
+ * the real prompt hook prints. A command naming `nope` fails with exit 128.
+ */
+async function withFakeTerminal(page: Page): Promise<void> {
+    await page.addInitScript(() => {
+        const listeners = new Set<(e: { id: string; data: string }) => void>();
+        const emit = (data: string) => listeners.forEach((cb) => cb({ id: 't1', data }));
+        const prompt = (code: number) => `\x1b]133;D;${code}\x07PS C:\\Users\\you> `;
+        let line = '';
+        Object.assign(window, {
+            gaiaTerminal: {
+                open: async () => {
+                    setTimeout(() => emit(prompt(0)), 0);
+                    return { id: 't1', shellName: 'PowerShell', cwd: 'C:\\Users\\you', integrated: true };
+                },
+                write: (_id: string, data: string) => {
+                    for (const ch of data) {
+                        if (ch === '\r') {
+                            const failed = line.includes('nope');
+                            emit(failed
+                                ? `\r\nfatal: repository 'nope' does not exist\r\n${prompt(128)}`
+                                : `\r\nCloning into 'gaia'...\r\nReceiving objects: 100% (48213/48213), done.\r\n${prompt(0)}`);
+                            line = '';
+                        } else if (ch >= ' ') {
+                            line += ch;
+                            emit(ch);
+                        }
+                    }
+                },
+                resize: () => {},
+                close: async () => {},
+                onData: (cb: (e: { id: string; data: string }) => void) => { listeners.add(cb); return () => listeners.delete(cb); },
+                onExit: () => () => {},
+            },
+        });
+    });
+}
+
+const TERMINAL_WORDS = {
+    en: { run: 'Run in terminal', offered: /Press Enter to run it/, finished: 'Finished', failed: 'Failed', send: 'Send result to GAIA', ask: 'Ask GAIA about this error', show: 'Show terminal' },
+    ar: { run: 'تشغيل في الطرفية', offered: /اضغط Enter لتشغيله/, finished: 'انتهى', failed: 'فشل', send: 'إرسال النتيجة إلى GAIA', ask: 'اسأل GAIA عن هذا الخطأ', show: 'إظهار الطرفية' },
+} as const;
+
+for (const locale of ['ar', 'en'] as const) {
+    const words = TERMINAL_WORDS[locale];
+
+    test(`a command GAIA shows is typed in the terminal and waits for Enter (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withCommandAnswer(p); await withFakeTerminal(p); });
+        await page.route((url) => url.pathname === '/api/files/upload', (route) =>
+            route.fulfill({ json: { filename: 't.txt', original_name: 'terminal.txt', url: '/api/files/uploads/t.txt', size: 5, content_type: 'text/plain', is_image: false } }));
+
+        // Only the one-line command gets the button; the script and the Python don't.
+        const run = page.locator('.code-run');
+        await expect(run).toHaveCount(1);
+        await expect(run).toContainText(words.run);
+        await expect(page.locator('.terminal-panel')).toHaveCount(0);
+
+        await run.click();
+        const panel = page.locator('.terminal-panel');
+        await expect(panel.locator('.terminal-status')).toHaveText(words.offered);
+        await expect(panel.locator('.xterm-rows')).toContainText('git clone https://github.com/amd/gaia.git');
+        // Typed, not run: the shell has printed nothing after the command.
+        await expect(panel.locator('.xterm-rows')).not.toContainText('Cloning into');
+        await shot(page, `terminal-offered-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        await page.keyboard.press('Enter');
+        await expect(panel.locator('.terminal-status')).toContainText(words.finished);
+        await expect(panel.locator('.xterm-rows')).toContainText('Cloning into');
+        // The terminal reads left to right in every language.
+        await expect(panel.locator('.terminal-screen-slot')).toHaveAttribute('dir', 'ltr');
+        await shot(page, `terminal-finished-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        await panel.getByRole('button', { name: words.send }).click();
+        await expect(page.locator('.composer-attachment')).toHaveCount(1);
+        await expect(page.locator('.composer-attachment-name')).toHaveText(/^terminal-.*\.txt$/);
+        await shot(page, `terminal-sent-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`a failed terminal command says so and offers to ask GAIA (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withCommandAnswer(p); await withFakeTerminal(p); });
+        await page.getByRole('button', { name: words.show }).click();
+        const panel = page.locator('.terminal-panel');
+        await expect(panel.locator('.xterm-rows')).toContainText('PS C:\\Users\\you>');
+        await page.keyboard.type('git clone nope');
+        await page.keyboard.press('Enter');
+        const status = panel.locator('.terminal-status');
+        await expect(status).toContainText(words.failed);
+        // The number is wrapped in direction marks.
+        await expect(status).toContainText(/exit\D{0,2}128/);
+        await expect(status.getByRole('button', { name: words.ask })).toBeVisible();
+        await shot(page, `terminal-failed-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+test('a browser tab has no terminal: no header button and no Run on commands', async ({ page }) => {
+    await open(page, `#${ANSWER_SESSION}`, 'en', withCommandAnswer);
+    await expect(page.locator('.code-copy').first()).toBeVisible();
+    await expect(page.locator('.code-run')).toHaveCount(0);
+    await expect(page.locator('.terminal-toggle')).toHaveCount(0);
+    await page.keyboard.press('Control+`');
+    await expect(page.locator('.terminal-panel')).toHaveCount(0);
+});
+
+// ── GAIA's own commands in the terminal (Phase 2, off unless switched on) ──
+
+/**
+ * The desktop app's side of GAIA's commands, scripted: `window.__gaiaRuns.start(...)`
+ * and friends play the events the desktop app sends while it runs one. Records
+ * what the window asked of it (the switch, closes, keystrokes, resizes).
+ */
+async function withGaiaRuns(page: Page, { enabled = true, existing = [] as unknown[] } = {}): Promise<void> {
+    await withFakeTerminal(page);
+    await page.addInitScript(({ on, runs, shown }) => {
+        if (on) window.localStorage.setItem('gaia.terminal.agentRuns', '1');
+        const bridge = (window as unknown as { gaiaTerminal: Record<string, unknown> }).gaiaTerminal;
+        const data = new Set<(e: { id: string; data: string }) => void>();
+        const agent = new Set<(e: unknown) => void>();
+        const userData = bridge.onData as (cb: (e: { id: string; data: string }) => void) => () => void;
+        const userWrite = bridge.write as (id: string, d: string) => void;
+        const userClose = bridge.close as (id: string) => Promise<void>;
+        const record = { switched: [] as boolean[], closed: [] as string[], typed: [] as string[], resized: [] as unknown[] };
+        Object.assign(window, {
+            __gaiaRuns: {
+                record,
+                start: (id: string, display: string, sessionId = shown) => agent.forEach((cb) => cb({ kind: 'start', id, sessionId, display })),
+                print: (id: string, text: string) => data.forEach((cb) => cb({ id, data: text })),
+                end: (id: string, exitCode: number | null, stopped = false) => agent.forEach((cb) => cb({ kind: 'end', id, exitCode, stopped })),
+                reveal: (id: string, sessionId = shown) => agent.forEach((cb) => cb({ kind: 'reveal', id, sessionId })),
+            },
+        });
+        Object.assign(bridge, {
+            onData: (cb: (e: { id: string; data: string }) => void) => { data.add(cb); const off = userData(cb); return () => { data.delete(cb); off(); }; },
+            onAgent: (cb: (e: unknown) => void) => { agent.add(cb); return () => agent.delete(cb); },
+            agentRuns: async (enabled: boolean) => { record.switched.push(enabled); return runs; },
+            write: (id: string, d: string) => { if (id.startsWith('g')) record.typed.push(d); else userWrite(id, d); },
+            resize: (id: string, cols: number, rows: number) => { if (id.startsWith('g')) record.resized.push([cols, rows]); },
+            close: async (id: string) => {
+                if (!id.startsWith('g')) return userClose(id);
+                record.closed.push(id);
+                // The desktop app stops it and says so.
+                agent.forEach((cb) => cb({ kind: 'end', id, exitCode: null, stopped: true }));
+                return undefined;
+            },
+        });
+    }, { on: enabled, runs: existing, shown: ANSWER_SESSION });
+}
+
+type GaiaRunsRecord = { switched: boolean[]; closed: string[]; typed: string[]; resized: unknown[] };
+const gaiaRuns = (page: Page, fn: string, ...args: unknown[]) =>
+    page.evaluate(([name, rest]) => {
+        const runs = (window as unknown as { __gaiaRuns: Record<string, (...a: unknown[]) => void> }).__gaiaRuns;
+        runs[name as string](...(rest as unknown[]));
+    }, [fn, args] as const);
+const gaiaRecord = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __gaiaRuns: { record: GaiaRunsRecord } }).__gaiaRuns.record);
+
+const GAIA_WORDS = {
+    en: { show: /^Show terminal/, finished: 'Finished', failed: 'Failed', running: /GAIA is running this/, stop: 'Stop', stopped: 'Stopped' },
+    ar: { show: /^إظهار الطرفية/, finished: 'انتهى', failed: 'فشل', running: /GAIA يشغّل هذا الأمر/, stop: 'إيقاف', stopped: 'تم الإيقاف' },
+} as const;
+
+for (const locale of ['ar', 'en'] as const) {
+    const words = GAIA_WORDS[locale];
+
+    test(`GAIA's command shows in its own tab, live, and how it ended (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withGaiaRuns(p));
+        await expect.poll(async () => (await gaiaRecord(page)).switched).toEqual([true]);
+        await gaiaRuns(page, 'start', 'g1', 'git clone https://github.com/amd/gaia.git');
+        await gaiaRuns(page, 'print', 'g1', "Cloning into 'gaia'...\r\nReceiving objects:  62% (29892/48213)\r\n");
+
+        // Quiet by default: the panel did not open itself, but the header says a command runs.
+        await expect(page.locator('.terminal-panel')).toHaveCount(0);
+        await expect(page.locator('.terminal-toggle')).toHaveClass(/is-running/);
+        await page.getByRole('button', { name: words.show }).click();
+        const panel = page.locator('.terminal-panel');
+        await expect(panel.getByRole('tab', { name: 'GAIA' })).toBeVisible();
+        await expect(panel.locator('.xterm-rows')).toContainText('$ git clone https://github.com/amd/gaia.git');
+        await expect(panel.locator('.xterm-rows')).toContainText('Receiving objects:  62%');
+        await expect(panel.locator('.terminal-status')).toContainText(words.running);
+        // The status names the command: the command's own screen clear scrolls the tab's label away.
+        await expect(panel.locator('.terminal-status-command')).toHaveText('git clone https://github.com/amd/gaia.git');
+        await shot(page, `terminal-gaia-running-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        await gaiaRuns(page, 'print', 'g1', 'Receiving objects: 100% (48213/48213), done.\r\n');
+        await gaiaRuns(page, 'end', 'g1', 0);
+        await expect(panel.locator('.terminal-status')).toContainText(words.finished);
+        await expect(page.locator('.terminal-toggle')).not.toHaveClass(/is-running/);
+        // GAIA already has the result: nothing to send.
+        await expect(panel.locator('.terminal-send')).toHaveCount(0);
+        await shot(page, `terminal-gaia-ran-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        // The next command reuses the same tab, below the last one.
+        await gaiaRuns(page, 'start', 'g2', 'git status');
+        await gaiaRuns(page, 'print', 'g2', 'fatal: not a git repository\r\n');
+        await gaiaRuns(page, 'end', 'g2', 128);
+        await expect(panel.getByRole('tab')).toHaveCount(1);
+        await expect(panel.locator('.terminal-status')).toContainText(words.failed);
+        await expect(panel.locator('.terminal-status')).toContainText(/exit\D{0,2}128/);
+        await expect(panel.locator('.terminal-status-command')).toHaveText('git status');
+        await expect(panel.locator('.xterm-rows')).toContainText('Receiving objects: 100%');
+
+        // A long command is cut, fading out, inside the status bar.
+        const long = `python -m pytest ${'tests/unit/test_shell_terminal_runs.py::test_case_with_a_long_name '.repeat(6)}-x`;
+        await gaiaRuns(page, 'start', 'g3', long);
+        const command = panel.locator('.terminal-status-command');
+        await expect(command).toHaveAttribute('title', long);
+        const fits = await command.evaluate((el) => {
+            const bar = el.closest('.terminal-status')!.getBoundingClientRect();
+            const box = el.getBoundingClientRect();
+            return box.left >= bar.left - 0.5 && box.right <= bar.right + 0.5 && el.scrollWidth > el.clientWidth;
+        });
+        expect(fits).toBe(true);
+        await shot(page, `terminal-gaia-long-command-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`the user can stop GAIA's command from its tab (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withGaiaRuns(p));
+        await expect.poll(async () => (await gaiaRecord(page)).switched).toEqual([true]);
+        await gaiaRuns(page, 'start', 'g1', 'npm run dev');
+        await page.locator('.terminal-toggle').click();
+        const status = page.locator('.terminal-panel .terminal-status');
+        await status.getByRole('button', { name: words.stop }).click();
+        await expect(status).toContainText(words.stopped);
+        expect((await gaiaRecord(page)).closed).toEqual(['g1']);
+    });
+}
+
+test("a command waiting for a password opens the terminal on GAIA's tab, ready to type", async ({ page }) => {
+    await open(page, `#${ANSWER_SESSION}`, 'en', (p) => withGaiaRuns(p));
+    await expect.poll(async () => (await gaiaRecord(page)).switched).toEqual([true]);
+    // The user has their own tab open and in front.
+    await page.locator('.terminal-toggle').click();
+    await expect(page.locator('.terminal-panel .xterm-rows')).toContainText('PS C:\\Users\\you>');
+    await page.locator('.terminal-panel .terminal-bar-btn').last().click();
+    await expect(page.locator('.terminal-panel')).toHaveCount(0);
+
+    await gaiaRuns(page, 'start', 'g1', 'git clone https://github.com/you/private.git');
+    await gaiaRuns(page, 'print', 'g1', "Password for 'https://github.com': ");
+    await gaiaRuns(page, 'reveal', 'g1');
+    const panel = page.locator('.terminal-panel');
+    await expect(panel).toBeVisible();
+    await expect(panel.getByRole('tab', { name: 'GAIA' })).toHaveAttribute('aria-selected', 'true');
+    // What the user types goes to GAIA's command, not their own shell.
+    await expect(panel.locator('.terminal-status')).toContainText('This command is waiting for you');
+    await page.keyboard.type('s3cret');
+    await expect.poll(async () => (await gaiaRecord(page)).typed.join('')).toBe('s3cret');
+    await shot(page, 'terminal-gaia-waiting-for-you-en');
+    await page.keyboard.press('Enter');
+    await expect(panel.locator('.terminal-status')).toContainText('GAIA is running this');
+    await shot(page, 'terminal-gaia-answered-en');
+    expect(await audit(page)).toEqual([]);
+});
+
+test("each chat's command keeps its own GAIA tab, and one in the background never takes the keyboard", async ({ page }) => {
+    await open(page, `#${ANSWER_SESSION}`, 'en', (p) => withGaiaRuns(p));
+    await expect.poll(async () => (await gaiaRecord(page)).switched).toEqual([true]);
+    // A command left running in another chat, then one in the chat on screen.
+    await gaiaRuns(page, 'start', 'g1', 'npm run dev', 'other-chat');
+    await gaiaRuns(page, 'print', 'g1', 'ready on :5173\r\n');
+    await gaiaRuns(page, 'start', 'g2', 'git status');
+    await page.locator('.terminal-toggle').click();
+    const panel = page.locator('.terminal-panel');
+    await expect(panel.getByRole('tab')).toHaveText(['GAIA 1', 'GAIA 2']);
+    // The user is typing a message when the other chat's command asks for a password.
+    const composer = page.locator('textarea:not(.xterm-helper-textarea)').first();
+    await composer.click();
+    await gaiaRuns(page, 'print', 'g1', 'Password: ');
+    await gaiaRuns(page, 'reveal', 'g1', 'other-chat');
+    await page.keyboard.type('hello');
+    await expect(composer).toHaveValue('hello');
+    expect((await gaiaRecord(page)).typed).toEqual([]);
+    // Its own tab says it waits, and its Stop reaches it; the other chat's command runs on.
+    await panel.getByRole('tab', { name: 'GAIA 1' }).click();
+    await expect(panel.locator('.terminal-status')).toContainText('waiting for you');
+    await expect(panel.locator('.terminal-status-command')).toHaveText('npm run dev');
+    await shot(page, 'terminal-gaia-two-chats-en');
+    expect(await audit(page)).toEqual([]);
+    await panel.locator('.terminal-status').getByRole('button', { name: 'Stop' }).click();
+    await expect.poll(async () => (await gaiaRecord(page)).closed).toEqual(['g1']);
+    await expect(panel.locator('.terminal-status')).toContainText('Stopped');
+    await panel.getByRole('tab', { name: 'GAIA 2' }).click();
+    await expect(panel.locator('.terminal-status')).toContainText('GAIA is running this');
+});
+
+test('after a reload the GAIA tab shows the command still running, with its screen so far', async ({ page }) => {
+    const existing = [{ id: 'g7', sessionId: ANSWER_SESSION, display: 'npm install', running: true, exitCode: null, stopped: false, screen: 'added 12 packages\nresolving…' }];
+    await open(page, `#${ANSWER_SESSION}`, 'en', (p) => withGaiaRuns(p, { existing }));
+    await expect(page.locator('.terminal-toggle')).toHaveClass(/is-running/);
+    await page.locator('.terminal-toggle').click();
+    const panel = page.locator('.terminal-panel');
+    await expect(panel.locator('.xterm-rows')).toContainText('added 12 packages');
+    await gaiaRuns(page, 'print', 'g7', 'added 200 packages\r\n');
+    await gaiaRuns(page, 'end', 'g7', 0);
+    await expect(panel.locator('.terminal-status')).toContainText('Finished');
+});
+
+test("with the switch off the window tells the desktop app so, and shows no GAIA tab", async ({ page }) => {
+    await open(page, `#${ANSWER_SESSION}`, 'en', (p) => withGaiaRuns(p, { enabled: false }));
+    await expect.poll(async () => (await gaiaRecord(page)).switched).toEqual([false]);
+    await expect(page.locator('.terminal-toggle')).not.toHaveClass(/is-running/);
+});

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/types.h"
+#include "gaia/http_client.h"
 
 #include "gaia/model_registry.h"
 
@@ -319,6 +320,8 @@ bool isLoopbackUrl(const std::string& url) {
     if (scheme == std::string::npos) return false;
     std::string host = url.substr(scheme + 3);
     host = host.substr(0, host.find_first_of("/?#"));
+    // A user:password@ part hides the real host from the checks below.
+    if (host.find('@') != std::string::npos) return false;
     if (!host.empty() && host[0] == '[') return host.rfind("[::1]", 0) == 0;
     host = host.substr(0, host.find(':'));
     if (host == "localhost") return true;
@@ -346,7 +349,7 @@ std::string resolveApiKey(const AgentConfig& config) {
         if (key.empty()) {
             throw std::invalid_argument(
                 "API key variable " + config.apiKeyEnv +
-                " is not set. Export it with the key for " + config.baseUrl +
+                " is not set. Export it with the key for " + redactUrlCredentials(config.baseUrl) +
                 ", or remove apiKeyEnv for a server without a key.");
         }
         return key;

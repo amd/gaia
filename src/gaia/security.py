@@ -22,7 +22,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from gaia.canonical_path import UncheckablePathError, canonical_path
 from gaia.home import chat_data_dirs
@@ -1495,8 +1495,22 @@ class PathValidator:
         """Whether *real_path* itself, not a folder holding it, was granted."""
         return any(
             _path_is_within(real_path, granted) and _path_is_within(granted, real_path)
-            for granted in (Path(_scope_root(p)) for p in self.allowed_paths)
+            for granted in (
+                Path(_scope_root(p)) for p in self._grants_nearest_first(real_path)
+            )
         )
+
+    def _grants_nearest_first(self, real_path: Path) -> Iterator[Path]:
+        """Every grant, those naming *real_path* or a folder holding it first.
+
+        Grants are stored resolved, so the matching one is usually found by
+        spelling and a check need not canonicalise hundreds of file grants.
+        A miss still tries every grant.
+        """
+        grants = set(self.allowed_paths)
+        nearest = [p for p in (real_path, *real_path.parents) if p in grants]
+        yield from nearest
+        yield from (p for p in grants if p not in nearest)
 
     def _in_read_only_scope(self, path: str) -> bool:
         """Whether *path*, symlinks and ``..`` resolved, is under a read-only grant."""
@@ -1826,7 +1840,7 @@ class PathValidator:
             norm_real_path = _normalize_macos_symlinks(real_path_str)
 
             # Check if real path is within any allowed directory
-            for allowed_path in list(self.allowed_paths):
+            for allowed_path in self._grants_nearest_first(real_path):
                 try:
                     # Ensure allowed_path is also resolved to handle symlinks correctly
                     # IMPORTANT: Use str(allowed_path) as allowed_path might already be a Path object

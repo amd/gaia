@@ -86,6 +86,9 @@
 #
 # IMPORTANT: Never add steps that execute code from the PR (npm install, pip install, make, etc.)
 #
+# Every job passes --disallowedTools Agent,Task: a background subagent outlives the
+# one-shot session, so its review is lost and nothing gets posted.
+#
 # `allowed_non_write_users: "*"` on pr-review and issue-handler bypasses the action's
 # built-in actor-permission gate so fork PRs from external contributors get auto-reviewed
 # without a maintainer having to babysit. The action's own warning calls this "extreme
@@ -192,6 +195,8 @@ jobs:
       # Allow fork-PR authors (no write perms) to trigger auto-review.
       # See file header for the security trade-off.
       allowed_non_write_users: "*"
+      # Safe only because this job is contents: read.
+      allow_fork_prs: "true"
       # Run the gaia-testing skill to produce real-world evidence before the review.
       # Gated inside claude-run.yml to same-repo PRs touching a testable surface — never fork code.
       generate_evidence: true
@@ -469,6 +474,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # Lightweight re-review on each push (synchronize): same model as the full review, but a
   # prompt that flags only NEW regressions and stays silent otherwise.
@@ -502,6 +508,8 @@ jobs:
     with:
       # Re-review fork-PR pushes too; same trade-off as pr-review (see file header).
       allowed_non_write_users: "*"
+      # Safe only because this job is contents: read.
+      allow_fork_prs: "true"
       # Claude writes the re-review here; claude-run.yml posts it. require_comment stays false —
       # REVIEW.md makes silence the correct default for a re-review, so no file means no comment.
       comment_file: /tmp/rereview.md
@@ -612,6 +620,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # Respond to @claude in PR review comments (non-fork PRs only - secrets unavailable on forks)
   #
@@ -734,6 +743,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
         --permission-mode default
 
   # Decides whether a comment WITHOUT @claude is a follow-up Claude should consider
@@ -1027,6 +1037,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # Issue triage: label / dedupe / chase repro steps on newly opened issues.
   #
@@ -1154,6 +1165,7 @@ jobs:
         --max-turns 100
         --model claude-opus-5-5
         --allowedTools Read,Grep,Glob,Bash
+        --disallowedTools Agent,Task
 
   # issue-triage labels with GITHUB_TOKEN, and that `labeled` event starts no workflow, so
   # a `bug` it adds never reached auto-fix. Dispatch it instead. An issue that already had
@@ -1316,10 +1328,10 @@ jobs:
         if: steps.existing.outputs.pr == ''
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh
-          # faiss-cpu + pypdf are required by tests/unit/test_doc_examples_runnable.py;
+          # pypdf is required by tests/unit/test_doc_examples_runnable.py;
           # PHASE 3 below runs the full tests/unit/ suite with -x.
           uv pip install --system pytest pytest-cov pytest-asyncio pytest-mock pyfakefs \
-                                  keyring httpx respx faiss-cpu pypdf
+                                  keyring httpx respx pypdf
           uv pip install --system -e ".[api]"
 
       - name: Pick the Claude account
@@ -1642,6 +1654,7 @@ jobs:
             --max-turns 100
             --model claude-opus-5-5
             --allowedTools Edit,Read,Write,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # The run's only record of a decline, and the check that a claimed PR exists. The
       # file is model-written from untrusted issue text: it goes to the summary only,

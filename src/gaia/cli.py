@@ -1010,8 +1010,11 @@ def _launch_agent_ui(
         # Forward --base-url to the UI server via environment variable
         if base_url:
             os.environ["LEMONADE_BASE_URL"] = base_url
-            log.info(f"Using remote Lemonade server: {base_url}")
-            print(f"Remote Lemonade server: {base_url}")
+            from gaia.credential_shapes import redact_url_userinfo
+
+            shown_url = redact_url_userinfo(base_url)
+            log.info(f"Using remote Lemonade server: {shown_url}")
+            print(f"Remote Lemonade server: {shown_url}")
 
         # Advertise 127.0.0.1 to match the bind host below — on Windows
         # "localhost" can resolve to IPv6 ::1 and fail against this IPv4 listener.
@@ -3635,6 +3638,33 @@ afterwards (or `swebench <run_dir>` does, later).
 
     # Memory status command
     _ = memory_subparsers.add_parser("status", help="Show memory statistics")
+
+    # Memory forget command
+    memory_forget_parser = memory_subparsers.add_parser(
+        "forget",
+        help="Permanently erase learned skill deltas and procedures",
+    )
+    memory_forget_parser.add_argument(
+        "--learned",
+        action="store_true",
+        help="Hard-delete learned records, embeddings, and vector index entries",
+    )
+    memory_forget_parser.add_argument(
+        "--agent",
+        default=None,
+        help="Limit erasure to learned skill deltas for this agent scope",
+    )
+    memory_forget_parser.add_argument(
+        "--skill",
+        default=None,
+        help="Limit erasure to learned records for this skill or procedure name",
+    )
+    memory_forget_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Skip confirmation prompt for unscoped erasure",
+    )
 
     # Memory bootstrap command
     memory_bootstrap_parser = memory_subparsers.add_parser(
@@ -7759,7 +7789,7 @@ def handle_memory_command(args):
     """
     if not hasattr(args, "memory_action") or args.memory_action is None:
         print("❌ Error: No memory action specified")
-        print("Available actions: status, bootstrap")
+        print("Available actions: status, bootstrap, forget")
         print("Run 'gaia memory --help' for more information")
         return
 
@@ -7767,6 +7797,60 @@ def handle_memory_command(args):
         _handle_memory_status()
     elif args.memory_action == "bootstrap":
         _handle_memory_bootstrap(args)
+    elif args.memory_action == "forget":
+        _handle_memory_forget(args)
+
+
+def _handle_memory_forget(args):
+    """Permanently delete learned records, embeddings, and vector index state."""
+    from gaia.agents.base.memory_store import MemoryScrubError, MemoryStore
+
+    if not getattr(args, "learned", False):
+        print(
+            "❌ Error: Specify --learned to erase learned skill deltas and procedures"
+        )
+        print("Usage: gaia memory forget --learned [--agent AGENT] [--skill SKILL]")
+        sys.exit(1)
+
+    try:
+        store = MemoryStore()
+    except Exception as e:
+        print(f"❌ Error opening memory database: {e}")
+        sys.exit(1)
+
+    agent = getattr(args, "agent", None)
+    skill = getattr(args, "skill", None)
+
+    try:
+        if not agent and not skill:
+            pending = store.count_learned()
+            print(
+                f"About to permanently erase {pending['skill_deltas']} learned "
+                f"skill delta(s) and {pending['procedures']} learned procedure(s)."
+            )
+            if not getattr(args, "yes", False):
+                try:
+                    answer = input("Proceed? [y/N]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    answer = ""
+                if answer not in ("y", "yes"):
+                    print("Aborted; no learned records were deleted.")
+                    sys.exit(1)
+
+        counts = store.forget_learned(
+            agent=agent,
+            skill=skill,
+        )
+    except MemoryScrubError as e:
+        print(f"❌ {e}")
+        sys.exit(1)
+    finally:
+        store.close()
+
+    print(
+        f"Deleted {counts['skill_deltas']} learned skill delta(s) and "
+        f"{counts['procedures']} learned procedure(s) along with their embeddings."
+    )
 
 
 def _handle_memory_status():
@@ -9960,8 +10044,20 @@ def _handle_hub_list(args):
 
 
 def _handle_hub_install(args):
-    inst = _hub_daemon()
+    from gaia.skills.human_only import (
+        AGENT_INSTALL_MESSAGE,
+        SkillHumanOnlyError,
+        require_user_terminal,
+    )
+
     agent_id = args.agent_id
+    # The daemon installs in its own, unmarked process: check the caller here.
+    try:
+        require_user_terminal("gaia hub install", AGENT_INSTALL_MESSAGE)
+    except SkillHumanOnlyError as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        sys.exit(1)
+    inst = _hub_daemon()
     r = _hub_request(
         inst,
         "POST",
@@ -10175,7 +10271,12 @@ def handle_lemonade_choice_command(args):
     action = args.lemonade_action
     try:
         if action == "status":
+            from gaia.credential_shapes import redact_url_userinfo
+
             info = choice.describe()
+            for field in ("base_url", "saved_base_url", "env_url_ignored"):
+                if isinstance(info.get(field), str):
+                    info[field] = redact_url_userinfo(info[field])
             if getattr(args, "json", False):
                 print(json.dumps(info))
                 return

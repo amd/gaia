@@ -53,6 +53,11 @@ CLASSES: tuple[tuple[str, str], ...] = (
     ("Model output handling", r"markup|tool[- ]call|json (answer|envelope)|truncat|reasoning|placeholder arguments|dsml|first quote"),
     ("Release and CI ordering", r"\brelease|\bpublish|\bci\b|\brc\b|pipeline|\btag\b|wheel|pypi|\bnpm\b|merge queue|main('s)? (ci|unit tests)"),
     ("Doc claim vs behaviour", r"\bdocs?\b|readme|changelog|\bspec\b|contract|documented|guide"),
+    ("Secrets and private data in output", r"secret|credential|password|api[_ ]?key|bot token|sign-in code|sensitive|leak|keep .* out of|hide .* tokens?"),
+    ("A user's setting skipped on one path", r"local only|private|memory[- ]off|memory is off|internet off|honou?rs?|respects?|(skills|web|memory) (is|are) off|asks? only"),
+    ("Process and session lifecycle", r"orphan|left (behind|running|open)|leaves? behind|stops? the|close[sd]? (the|a|each)|app quits|free the|zombie|reap|process it"),
+    ("Path handling", r"paths?|folder|working[_ ]directory|cwd|expand ~|/c/|slash"),
+    ("Model-facing text names what exists", r"docstring|schema|hints?|system prompt|tool description|real tool|teach"),
     # Scope-based: behaviour a static read rarely catches. Counted so the table
     # says honestly how much of the fix stream is out of a static audit's reach.
     ("Agent UI and TUI behaviour", r"^\w+\((ui|webui|tui|website|web)\)"),

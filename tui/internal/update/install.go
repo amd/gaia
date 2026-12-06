@@ -41,11 +41,11 @@ const (
 // platform installers.
 const installerSums = "gaia-installers-SHA256SUMS.txt"
 
-// Script installers. amd-gaia.ai serves them at the site root. Swapped by tests.
-var (
-	installPS1URL = "https://amd-gaia.ai/install.ps1"
-	installSHURL  = "https://amd-gaia.ai/install.sh"
-)
+// installScriptURL is where the one-line installer of a release tag lives:
+// the copy committed at that tag, so the script run is the one that shipped
+// with the release rather than whatever the site serves today. Formatted with
+// the tag and the script name. Swapped by tests.
+var installScriptURL = "https://raw.githubusercontent.com/amd/gaia/%s/installer/scripts/%s"
 
 // Swapped by tests.
 var (
@@ -388,18 +388,21 @@ func RunPending(ctx context.Context, stdout, stderr io.Writer) error {
 // scriptCommand downloads the one-line installer into dir and returns the
 // command that runs it pinned to tag.
 func scriptCommand(ctx context.Context, dir, tag string) (*exec.Cmd, error) {
+	if !ValidTag(tag) {
+		return nil, fmt.Errorf("%q is not a GAIA release tag (expected v<major>.<minor>.<patch>[-rcN]), so there is no installer to run for it", tag)
+	}
+	name := "install.sh"
+	if goos == "windows" {
+		name = "install.ps1"
+	}
+	script := filepath.Join(dir, name)
+	if err := downloadScript(ctx, fmt.Sprintf(installScriptURL, tag, name), script); err != nil {
+		return nil, err
+	}
 	var cmd *exec.Cmd
 	if goos == "windows" {
-		script := filepath.Join(dir, "install.ps1")
-		if err := download(ctx, installPS1URL, script); err != nil {
-			return nil, err
-		}
 		cmd = exec.CommandContext(ctx, "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script)
 	} else {
-		script := filepath.Join(dir, "install.sh")
-		if err := download(ctx, installSHURL, script); err != nil {
-			return nil, err
-		}
 		cmd = exec.CommandContext(ctx, "sh", script)
 	}
 	cmd.Env = append(os.Environ(), "GAIA_RELEASE_TAG="+tag)
@@ -580,14 +583,36 @@ func runPackage(ctx context.Context, p Plan, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// scriptClient follows a redirect only on the scheme and host it started on:
+// the installer script runs unverified, so it must come from where it was
+// asked for.
+var scriptClient = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	first := via[0].URL
+	if req.URL.Scheme != first.Scheme || !strings.EqualFold(req.URL.Host, first.Host) {
+		return fmt.Errorf("refusing a redirect from %s to %s: the installer script must come from %s", first, req.URL, first.Host)
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
+}}
+
+func downloadScript(ctx context.Context, url, dest string) error {
+	return fetchTo(ctx, scriptClient, url, dest)
+}
+
 func download(ctx context.Context, url, dest string) error {
+	return fetchTo(ctx, http.DefaultClient, url, dest)
+}
+
+func fetchTo(ctx context.Context, client *http.Client, url, dest string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
 	// No overall timeout: an installer is large. The dial and headers still
 	// fail fast through the transport's defaults.
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("cannot download %s: %w", url, err)
 	}

@@ -21,6 +21,7 @@
 
 #include "gaia/database.h"
 #include "gaia/export.h"
+#include "gaia/skill_overlay.h"
 #include "gaia/tool_registry.h"
 
 namespace gaia {
@@ -55,7 +56,7 @@ public:
 
     /// Opens (creating) the store. ":memory:" gives a throwaway one. Facts a
     /// gaiacpp before the shared store kept in memory-cpp.db beside it are
-    /// copied in once.
+    /// copied in once, minus any with a credential in domain or entity.
     explicit MemoryStore(const std::string& path = defaultPath());
 
     /// The categories a chat may write; the profile categories are the user's own, from Memory.
@@ -65,7 +66,7 @@ public:
     static std::string refusalFor(const std::string& content);
 
     /// Stores a fact and returns its id. Throws std::invalid_argument for an
-    /// unknown category, empty or credential-shaped content, or a due date
+    /// unknown category, empty content, a credential-shaped content, domain or entity, or a due date
     /// that is not an ISO 8601 date.
     std::string remember(const std::string& content, const std::string& category = "fact",
                          const std::string& domain = "", const std::string& entity = "",
@@ -91,7 +92,36 @@ public:
                                                       const std::string& timeFrom = "",
                                                       const std::string& timeTo = "");
 
-    /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none).
+    // ---- learned skill changes: the skill_deltas table, shared with the Python agent ----
+
+    /// Stores `delta` staged (inert until approveDelta) and returns its new id.
+    /// With `eraseCount` (eraseCount() as read when the work behind the delta
+    /// began), nothing is stored and "" comes back if memory was erased since.
+    /// Throws std::invalid_argument when it names no skill, scope or section.
+    std::string putDelta(const SkillDelta& delta, const std::string& baseRoot = "",
+                         const std::string& baseVersion = "",
+                         std::optional<std::int64_t> eraseCount = std::nullopt);
+
+    /// How many times the user has erased all of memory.
+    std::int64_t eraseCount();
+    /// Whether the user deleted this chat.
+    bool sessionDeleted(const std::string& sessionId);
+
+    /// Rows oldest first, the order they resolve in. Empty filters match everything.
+    std::vector<SkillDelta> searchDeltas(const std::string& baseName, const std::vector<std::string>& scopes,
+                                         const std::string& status = "", bool includeSuperseded = false);
+
+    std::optional<SkillDelta> findDelta(const std::string& id);
+
+    /// staged -> active, retiring the active rows in `revises` in its favour (they are
+    /// kept). All or nothing. false when the row is not a live staged one.
+    bool approveDelta(const std::string& id, const std::vector<std::string>& revises = {});
+    /// Removes a row that was never approved, text and all. false when `id` is not a staged row.
+    bool deleteStagedDelta(const std::string& id);
+    /// Stops a row applying without a replacement; the row is kept. false when nothing changed.
+    bool archiveDelta(const std::string& id);
+
+    /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none); one line per entry.
     std::string promptBlock(int limit = 10);
 
     /// remember, recall, update_memory, forget, search_past_conversations.

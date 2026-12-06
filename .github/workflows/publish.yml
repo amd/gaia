@@ -564,7 +564,7 @@ jobs:
           name: python-package-distributions
           path: dist/
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
         with:
           # Make re-runs idempotent: if this version is already on PyPI
           # (e.g. a later stage failed and the workflow is re-run), skip the
@@ -972,7 +972,7 @@ jobs:
           path: dist/
 
       - name: Sign with Sigstore
-        uses: sigstore/gh-action-sigstore-python@v3.5.0
+        uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9  # v3.5.0
         with:
           inputs: >-
             ./dist/*.tar.gz
@@ -1200,6 +1200,17 @@ jobs:
         run: |
           python3 util/gaiacpp_release_assets.py \
             --bundle gaiacpp-bundle/lemonade --tag "${TAG_NAME}" \
+            --version "${NPM_VERSION}" --out release-assets
+
+      # The three binaries above as one MCP bundle, and the MCP Registry entry
+      # that names it; a maintainer publishes that entry with mcp-publisher.
+      - name: Pack gaiacpp as an MCP bundle
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+          NPM_VERSION: ${{ needs.validate.outputs.npm_version }}
+        run: |
+          python3 util/gaiacpp_mcpb.py \
+            --assets release-assets --tag "${TAG_NAME}" \
             --version "${NPM_VERSION}" --out release-assets
 
       # After the checksum step, which covers the terminal binaries only.

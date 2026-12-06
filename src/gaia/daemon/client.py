@@ -1040,6 +1040,7 @@ def match_launch_lemonade() -> Optional[str]:
         DaemonError: It differs and is busy, could not be read, or did not
             restart onto this process's server.
     """
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_choice import describe
 
     inst = attach()
@@ -1056,7 +1057,10 @@ def match_launch_lemonade() -> Optional[str]:
         if theirs is None
         else theirs.get("base_url") or own
     )
-    why = f"it uses Lemonade at {used}, and this launch uses {mine['base_url'] or own}"
+    why = (
+        f"it uses Lemonade at {redact_url_userinfo(used)}, and this launch uses "
+        f"{redact_url_userinfo(mine['base_url']) or own}"
+    )
     busy = outdated_daemon_busy(inst)
     if busy is not None:
         raise DaemonError(
@@ -1089,6 +1093,7 @@ def register_lemonade_client(
     name: str = "",
     client_id: Optional[str] = None,
     host_dir: Optional[Path] = None,
+    hidden: Optional[bool] = None,
 ) -> str:
     """Tell the running daemon this process is using GAIA's Lemonade.
 
@@ -1103,6 +1108,8 @@ def register_lemonade_client(
         client_id: Repeat an earlier registration, so a daemon that restarted
             since learns of this client too. A no-op on the daemon that has it.
         host_dir: Register with another GAIA home's daemon (see :func:`attach`).
+        hidden: An app's window is in the tray or minimised. Sent only when
+            given; a daemon that predates it ignores the field.
 
     Returns:
         The client id to release with.
@@ -1127,16 +1134,14 @@ def register_lemonade_client(
             "over."
         )
     url = f"{inst.base_url}{API_PREFIX}/lemonade/clients"
+    body = {"kind": kind, "pids": list(pids), "name": name, "client_id": client_id}
+    if hidden is not None:
+        body["hidden"] = hidden
     try:
         r = requests.post(
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {inst.token}"},
-            json={
-                "kind": kind,
-                "pids": list(pids),
-                "name": name,
-                "client_id": client_id,
-            },
+            json=body,
             timeout=_CLIENTS_TIMEOUT,
         )
     except requests.exceptions.RequestException as e:

@@ -3,6 +3,9 @@
 
 #include "gaia_setup.h"
 
+#include "gaia/keyring.h"
+#include "path_utils.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -11,6 +14,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -50,20 +54,8 @@ std::string lower(std::string s) {
 }
 
 fs::path userHome() {
-#ifdef _WIN32
-    const std::string home = getEnvVar("USERPROFILE");
-#else
-    const std::string home = getEnvVar("HOME");
-#endif
+    const std::string home = paths::homeDir();
     return home.empty() ? fs::path() : fs::u8path(home);
-}
-
-fs::path expandUser(const std::string& raw) {
-    if (raw == "~" || raw.rfind("~/", 0) == 0 || raw.rfind("~\\", 0) == 0) {
-        const fs::path home = userHome();
-        if (!home.empty()) return raw.size() <= 2 ? home : home / fs::u8path(raw.substr(2));
-    }
-    return fs::u8path(raw);
 }
 
 bool pidAlive(long long pid) {
@@ -155,10 +147,12 @@ std::string unreachable(const std::string& url, const ServerOrigin& origin, std:
     if (generic != std::string::npos) why.erase(generic);
     switch (origin.source) {
         case ServerSource::GaiaRunning:
-            return surface == Surface::App
-                       ? "GAIA's model server stopped: nothing answered at " + url + " (" + why + "). " +
-                             startGaia(surface)
-                       : "GAIA's model server at " + url + " did not answer (" + why + "). " + startGaia(surface);
+            if (surface == Surface::App) {
+                // The app's banner already names the problem; the address and socket error are for the log.
+                std::cerr << "[gaiacpp] model server at " << url << " did not answer: " << why << std::endl;
+                return "GAIA's model server stopped, so this message wasn't answered. " + startGaia(surface);
+            }
+            return "GAIA's model server at " + url + " did not answer (" + why + "). " + startGaia(surface);
         case ServerSource::GaiaStopped:
             return "GAIA's model server isn't running (it last ran at " + url + "). " + startGaia(surface);
         case ServerSource::Default:
@@ -268,18 +262,18 @@ std::string sizeText(const json& entry) {
 }  // namespace
 
 fs::path gaiaLemonadeDir() {
-    const std::string home = trim(getEnvVar("GAIA_HOME"));
-    if (!home.empty()) return expandUser(home) / "lemonade";
+    const std::string home = paths::normalize(paths::envValue("GAIA_HOME"));
+    if (!home.empty()) return fs::u8path(home) / "lemonade";
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "lemonade";
 }
 
 fs::path gaiaConfigFile() {
-    const std::string file = trim(getEnvVar("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return expandUser(file);
+    const std::string file = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
+    if (!file.empty()) return fs::u8path(file);
     for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
-        const std::string dir = trim(getEnvVar(var));
-        if (!dir.empty()) return expandUser(dir) / "config.json";
+        const std::string dir = paths::normalize(paths::envValue(var));
+        if (!dir.empty()) return fs::u8path(dir) / "config.json";
     }
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "config.json";
@@ -360,10 +354,11 @@ GaiaServer resolveGaiaServer() {
     return s;
 }
 
-std::string resolveGaiaModel() {
+std::string resolveGaiaModel(ModelOrder order) {
     const fs::path path = gaiaConfigFile();
     const json cfg = readJsonObject(path);
-    for (const char* key : {"default_model", "last_model"}) {
+    const bool lastFirst = order == ModelOrder::LastPickFirst;
+    for (const char* key : {lastFirst ? "last_model" : "default_model", lastFirst ? "default_model" : "last_model"}) {
         std::string model = stringSetting(cfg, key, path);
         if (lower(model) == "hybrid") {
             model = stringSetting(cfg, "hybrid_cheap_model", path);
@@ -374,6 +369,32 @@ std::string resolveGaiaModel() {
         return model;
     }
     return kGaiaFallbackModel;
+}
+
+std::string fireworksModelId(const std::string& model) {
+    const std::string native = "accounts/fireworks/models/";
+    if (model.rfind(native, 0) == 0) return model.size() > native.size() ? model : "";
+    const std::string prefix = "fireworks.";
+    if (model.rfind(prefix, 0) != 0 || model.size() == prefix.size()) return "";
+    const std::string name = model.substr(prefix.size());
+    if (name.rfind(native, 0) == 0) return name.size() > native.size() ? name : "";
+    return name.find('/') == std::string::npos ? native + name : "";
+}
+
+std::string resolveFireworksModel(ModelOrder order) {
+    const std::string own = fireworksModelId(resolveGaiaModel(order));
+    return own.empty() ? kFireworksDefaultModel : own;
+}
+
+std::string savedFireworksKey() {
+    std::optional<std::string> key;
+    try {
+        key = readGaiaSecret("secret:fireworks_api_key");
+    } catch (const std::exception& e) {
+        throw std::runtime_error(std::string("Couldn't read the Fireworks key saved in GAIA: ") + e.what() +
+                                 " Or set FIREWORKS_API_KEY to your key.");
+    }
+    return key ? trim(*key) : "";
 }
 
 std::string embeddedKeyFor(const GaiaServer& server, const std::string& url) {
@@ -437,10 +458,10 @@ std::string serverDownReason(LemonadeClient& client, const ServerOrigin& origin,
     // A server busy with a load can miss one health check; one that answered has not.
     for (int attempt = 1; attempt < 3 && !h.error.empty() && !h.errorStatus; ++attempt) h = client.healthCheck();
     if (h.running) return "";
-    if (h.errorStatus) return answeredWrong(client.baseUrl(), origin, h.errorStatus, h.errorBody, surface);
-    if (h.error.empty()) return answeredWrong(client.baseUrl(), origin, 0, "not JSON", surface);
+    if (h.errorStatus) return answeredWrong(client.displayUrl(), origin, h.errorStatus, h.errorBody, surface);
+    if (h.error.empty()) return answeredWrong(client.displayUrl(), origin, 0, "not JSON", surface);
     if (nothingAnswered) *nothingAnswered = true;
-    return unreachable(client.baseUrl(), origin, h.error, surface);
+    return unreachable(client.displayUrl(), origin, h.error, surface);
 }
 
 void noteKeySource(ServerOrigin& origin, const AgentConfig& cfg, bool gaiaKey) {
@@ -457,7 +478,7 @@ DownloadPrompt terminalPrompt() { return {readsTerminal(), &std::cin, &std::cerr
 
 void checkServerAndModel(LemonadeClient& client, const std::string& model, const ServerOrigin& origin,
                          bool yes, const DownloadPrompt& prompt) {
-    const std::string url = client.baseUrl();
+    const std::string url = client.displayUrl();
     if (!isLemonadeUrl(url)) return;
 
     json catalog;
