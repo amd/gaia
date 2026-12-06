@@ -735,7 +735,6 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "at, and say. If create_automation notes that Discord is not connected yet, mention that "
                       "automations deliver through Discord under Settings > Messaging.")
                 : std::string()) +
-           systemContext() +
            turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());

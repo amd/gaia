@@ -387,6 +387,33 @@ TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
         << asked;
 }
 
+TEST(GaiaAgentTest, WhatDiffersBetweenFoldersComesLastInTheSystemPrompt) {
+    Workdir a;
+    Workdir b;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    mock.pushResponse(answer("Hi."));
+    {
+        GaiaAgent first(cfgFor(mock), optionsFor(a));
+        first.processQuery("Hello");
+    }
+    {
+        GaiaAgent second(cfgFor(mock), optionsFor(b));
+        second.processQuery("Hello");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const std::string one = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
+    const std::string two = json::parse(mock.receivedBodies()[1])["messages"][0]["content"];
+    const size_t env = one.find("## Environment");
+    ASSERT_NE(env, std::string::npos);
+    // A model server reuses a prompt up to the first difference, so everything shared has to come first.
+    EXPECT_EQ(one.substr(0, env), two.substr(0, env));
+    EXPECT_NE(one.substr(env), two.substr(env));
+    EXPECT_EQ(one.find("## ", env + 3), std::string::npos) << one.substr(env);
+    const size_t tools = one.find("==== AVAILABLE TOOLS ====");
+    if (tools != std::string::npos) EXPECT_LT(tools, env);
+}
+
 TEST(GaiaAgentTest, AFolderWithANonAsciiNameStillMakesAValidRequest) {
     Workdir parent;
     const fs::path folder = parent.path / fs::u8path("caf\xC3\xA9 notes");

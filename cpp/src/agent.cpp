@@ -659,6 +659,8 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
+    const std::string tail = getSystemPromptTail();
+    if (!tail.empty()) oss << tail << "\n";
     if (!willSendTools) {
         oss << (cfg.responseMode == ResponseMode::Conversational
                     ? CONVERSATIONAL_FORMAT_TEMPLATE
