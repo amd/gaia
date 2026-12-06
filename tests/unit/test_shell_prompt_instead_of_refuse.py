@@ -543,14 +543,16 @@ def test_a_direct_call_on_a_full_access_chat_never_runs_a_gated_command(repo):
     assert _staged(repo) == {"tracked.txt"}
 
 
-def test_the_model_cannot_pass_the_needs_person_marker(repo):
-    from gaia.agents.base.call_risk import NEEDS_PERSON_ARG
-
-    handler = _full_access_chat()
+@pytest.mark.parametrize(
+    "marker, value",
+    [(NEEDS_PERSON_ARG, True), (RERUN_QUESTION_ARG, "Approve this call?")],
+)
+def test_the_model_cannot_pass_prompt_markers(repo, marker, value):
+    handler = _full_access_chat(watched=False)
     agent = _agent(handler)
 
     result = agent._execute_tool(
-        "run_shell_command", {**_shell("git add a.txt", repo), NEEDS_PERSON_ARG: True}
+        "run_shell_command", {**_shell("git add a.txt", repo), marker: value}
     )
 
     assert result["error_type"] == "invalid_arguments"
