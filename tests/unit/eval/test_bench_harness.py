@@ -592,3 +592,46 @@ def test_a_fix_task_gives_the_agent_the_checkouts_import_roots(tmp_path):
         str(checkout / "hub/agents/gaia/python"),
     )
     assert gaiafix.import_roots(tmp_path / "nothing-here") == ()
+
+
+def _refused(tool):
+    return {
+        "type": "tool_result",
+        "tool": tool,
+        "data": {
+            "status": "error",
+            "error": f"Tool '{tool}' was not run: it needs approval and nobody could give it.",
+        },
+    }
+
+
+def test_a_refusal_for_want_of_an_answer_is_counted_and_a_folder_refusal_is_not():
+    card = {"type": "needs_confirmation", "action": "run_shell_command"}
+    leaves = {"type": "needs_confirmation", "action": harness.GAIACPP_PATH_PROMPT}
+    ran = {
+        "type": "tool_result",
+        "tool": "run_shell_command",
+        "data": {"status": "success"},
+    }
+    assert harness.unanswered_approvals([card, ran]) == 0
+    assert harness.unanswered_approvals([leaves, _refused("read_file")]) == 0
+    assert harness.unanswered_approvals([card, _refused("run_shell_command")]) == 1
+    assert (
+        harness.unanswered_approvals(
+            [leaves, _refused("read_file"), card, _refused("run_shell_command")]
+        )
+        == 1
+    )
+
+
+def test_a_run_whose_approvals_went_unanswered_is_not_scored(tmp_path, monkeypatch):
+    events = [
+        {"type": "needs_confirmation", "action": "run_shell_command"},
+        _refused("run_shell_command"),
+        {"type": "final", "answer": "I could not run the tests."},
+    ]
+    run, _seen = _gaiacpp_run(tmp_path, monkeypatch, events)
+    assert run.error_kind == "unavailable"
+    assert "never answered" in run.error and "answer_gaiacpp" in run.error
+    answered, _seen = _gaiacpp_run(tmp_path, monkeypatch, GAIACPP_EVENTS)
+    assert not answered.error

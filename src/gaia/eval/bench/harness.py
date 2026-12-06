@@ -375,6 +375,27 @@ def answer_gaiacpp(line: str) -> Any:
     )
 
 
+#: gaiacpp's tool result for a call that needed approval and got no answer.
+GAIACPP_UNATTENDED = "it needs approval and nobody could give it"
+
+
+def unanswered_approvals(events: Sequence[Mapping[str, Any]]) -> int:
+    """How many of gaiacpp's calls were refused because the benchmark did not answer.
+
+    Leaving the working directory is refused on purpose, one call per card, so
+    those are not counted. Anything above that is the benchmark's fault: the
+    other harnesses run the same commands unasked.
+    """
+    refused = left_folder = 0
+    for event in events:
+        if event.get("type") == "needs_confirmation":
+            left_folder += event.get("action") == GAIACPP_PATH_PROMPT
+        elif event.get("type") == "tool_result":
+            said = json.dumps(event.get("data") or event.get("preview") or "")
+            refused += GAIACPP_UNATTENDED in said
+    return max(0, refused - left_folder)
+
+
 def gaiacpp_conversation(events: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """gaiacpp's ``tool_call`` / ``tool_result`` events as GAIA ``tool`` entries."""
     conversation: List[Dict[str, Any]] = []
@@ -464,6 +485,17 @@ def run_gaiacpp(
             f"{said or _tail(harness_dir / 'gaiacpp-stderr.log')}"
         )
         run.error_kind = "failed"
+    else:
+        unanswered = unanswered_approvals(events)
+        if unanswered:
+            run.error = (
+                f"gaiacpp asked to run {unanswered} command(s) and the benchmark "
+                "never answered, so they were refused. The other harnesses run "
+                "the same commands unasked, so this run measures the benchmark, "
+                "not the agent, and is not scored. See answer_gaiacpp in "
+                "src/gaia/eval/bench/harness.py."
+            )
+            run.error_kind = "unavailable"
     return run
 
 
