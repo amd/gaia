@@ -49,7 +49,7 @@ std::string executableDir() {
     wchar_t buf[MAX_PATH];
     const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
     if (n == 0 || n == MAX_PATH) return "";
-    return fs::path(std::wstring(buf, n)).parent_path().string();
+    return fs::path(std::wstring(buf, n)).parent_path().u8string();
 #elif defined(__APPLE__)
     char buf[PATH_MAX];
     uint32_t size = sizeof(buf);
@@ -93,7 +93,7 @@ void removeStaleInstallLeftovers(const fs::path& root, const std::string& name) 
     const auto cutoff = fs::file_time_type::clock::now() - std::chrono::hours(24);
     std::vector<fs::path> stale;
     for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string leaf = it->path().filename().string();
+        const std::string leaf = it->path().filename().u8string();
         if (!isInstallLeftover(leaf) || leaf.rfind("." + name + ".", 0) != 0) continue;
         std::error_code timeEc;
         const auto written = fs::last_write_time(it->path(), timeEc);
@@ -110,16 +110,16 @@ bool isClaudeRoot(const std::string& label) { return label.rfind("claude-", 0) =
 std::vector<SkillRoot> SkillLibrary::defaultRoots() {
     std::vector<SkillRoot> roots;
     const std::string exe = executableDir();
-    if (!exe.empty()) roots.push_back({"agent-bundled", (fs::path(exe) / "skills").string(), true, false});
+    if (!exe.empty()) roots.push_back({"agent-bundled", (fs::u8path(exe) / "skills").u8string(), true, false});
     const std::string home = paths::homeDir();
     const std::string userSkills = paths::userSkills();
     if (!userSkills.empty()) {
         roots.push_back({"user", userSkills, true, false});
     }
     std::error_code ec;
-    roots.push_back({"claude-project", (fs::current_path(ec) / ".claude" / "skills").string(), false, true});
+    roots.push_back({"claude-project", (fs::current_path(ec) / ".claude" / "skills").u8string(), false, true});
     if (!home.empty()) {
-        roots.push_back({"claude-import", (fs::path(home) / ".claude" / "skills").string(), false, true});
+        roots.push_back({"claude-import", (fs::u8path(home) / ".claude" / "skills").u8string(), false, true});
     }
     return roots;
 }
@@ -132,10 +132,11 @@ void SkillLibrary::refresh() {
     shadowed_.clear();
     for (const auto& root : roots_) {
         std::error_code ec;
-        if (!fs::is_directory(root.path, ec)) continue;
+        const fs::path rootPath = fs::u8path(root.path);
+        if (!fs::is_directory(rootPath, ec)) continue;
         std::vector<fs::path> dirs;
-        for (const auto& entry : fs::directory_iterator(root.path, ec)) {
-            if (isInstallLeftover(entry.path().filename().string())) continue;
+        for (const auto& entry : fs::directory_iterator(rootPath, ec)) {
+            if (isInstallLeftover(entry.path().filename().u8string())) continue;
             if (entry.is_directory(ec) && fs::is_regular_file(entry.path() / "SKILL.md", ec)) {
                 dirs.push_back(entry.path());
             }
@@ -144,8 +145,8 @@ void SkillLibrary::refresh() {
         for (const auto& dir : dirs) {
             try {
                 Skill s = isClaudeRoot(root.label)
-                              ? parseProjectSkillMetadata(dir.string(), root.label, root.readOnly)
-                              : parseSkillMetadata(dir.string(), root.label, root.readOnly);
+                              ? parseProjectSkillMetadata(dir.u8string(), root.label, root.readOnly)
+                              : parseSkillMetadata(dir.u8string(), root.label, root.readOnly);
                 auto it = skills_.find(s.name);
                 if (it != skills_.end()) {
                     shadowed_.push_back(s.name + " (" + root.label + ") shadowed by " + it->second.root);
@@ -153,7 +154,7 @@ void SkillLibrary::refresh() {
                 }
                 skills_.emplace(s.name, std::move(s));
             } catch (const std::exception& e) {
-                failures_.push_back(dir.string() + ": " + e.what());
+                failures_.push_back(dir.u8string() + ": " + e.what());
             }
         }
     }

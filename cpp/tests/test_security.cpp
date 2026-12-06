@@ -1092,13 +1092,49 @@ TEST(GaiaHomeTest, HomeDirReadsANonAnsiUserProfile) {
     testsupport::EnvGuard gaia("GAIA_HOME");
     testsupport::EnvGuard profile("USERPROFILE");
     gaia.clear();
-    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-perfil-\xC3\xA9");
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-perfil-\xD0\x96");
     std::error_code ec;
     fs::remove_all(profilePath, ec);
     fs::create_directories(profilePath, ec);
     testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
-    EXPECT_NE(gaiaHome().find("\xC3\xA9"), std::string::npos) << gaiaHome();
+    EXPECT_NE(gaiaHome().find("\xD0\x96"), std::string::npos) << gaiaHome();
     EXPECT_EQ(fs::u8path(gaiaHome()), profilePath / ".gaia");
+    fs::remove_all(profilePath, ec);
+}
+
+TEST(GaiaHomeTest, GaiaHomeReadsANonAnsiOverride) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    const fs::path dir = fs::temp_directory_path() / fs::u8path("gaia-9924-home-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    testsupport::setEnvWide(L"GAIA_HOME", dir.u8string());
+    EXPECT_EQ(fs::u8path(gaiaHome()), dir);
+    EXPECT_EQ(fs::u8path(MemoryStore::defaultPath()), dir / "memory.db");
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, SessionsStoreWritesUnderANonAsciiProfile) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard profile("USERPROFILE");
+    gaia.clear();
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-sessions-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(profilePath, ec);
+    fs::create_directories(profilePath, ec);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    const fs::path expected = profilePath / ".gaia" / "sessions";
+    EXPECT_EQ(fs::u8path(SessionStore::defaultDir()), expected);
+    {
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(fs::u8path(expected / "first.json")));
+        EXPECT_TRUE(chats.exists("first"));
+        EXPECT_TRUE(chats.load("first").empty());
+        const auto listed = chats.list();
+        ASSERT_EQ(listed.size(), 1u);
+        EXPECT_EQ(listed.front().id, "first");
+    }
     fs::remove_all(profilePath, ec);
 }
 #endif

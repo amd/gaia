@@ -321,7 +321,7 @@ TEST_F(SavedKey, ReadsTheKeyFromGaiasVault) {
 TEST_F(SavedKey, ReadsTheVaultFromANonAnsiUserProfile) {
     env_.set("GAIA_VAULT_FILE", std::nullopt);
     testsupport::EnvGuard profile("USERPROFILE");
-    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-vault-\xC3\xA9");
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-vault-\xD0\x96");
     std::error_code ec;
     fs::remove_all(profilePath, ec);
     fs::create_directories(profilePath / ".gaia" / "connectors", ec);

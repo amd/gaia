@@ -25,6 +25,7 @@
 #ifdef _WIN32
 #   include <windows.h>
 #   include <direct.h>
+#   include "win_utf8.h"
 #else
 #   include <climits>
 #   include <cstdlib>
@@ -46,14 +47,14 @@ namespace {
 /// Create all missing directories along the given path.
 void mkdirp(const std::string& path) {
 #ifdef _WIN32
-    // Walk path segments and create each one.
-    for (size_t i = 0; i < path.size(); ++i) {
-        if ((path[i] == '\\' || path[i] == '/') && i > 0) {
-            std::string sub = path.substr(0, i);
-            ::CreateDirectoryA(sub.c_str(), nullptr);
+    // Folders and user names are UTF-8 here, so create them through the wide API.
+    const std::wstring wide = detail::widen(path);
+    for (size_t i = 0; i < wide.size(); ++i) {
+        if ((wide[i] == L'\\' || wide[i] == L'/') && i > 0) {
+            ::CreateDirectoryW(wide.substr(0, i).c_str(), nullptr);
         }
     }
-    ::CreateDirectoryA(path.c_str(), nullptr);
+    ::CreateDirectoryW(wide.c_str(), nullptr);
 #else
     for (size_t i = 1; i < path.size(); ++i) {
         if (path[i] == '/') {
@@ -67,15 +68,16 @@ void mkdirp(const std::string& path) {
 
 std::string canonicalize(const std::string& path) {
 #ifdef _WIN32
-    char buf[MAX_PATH];
-    if (::GetFullPathNameA(path.c_str(), MAX_PATH, buf, nullptr) == 0) {
+    const std::wstring wide = detail::widen(path);
+    wchar_t buf[MAX_PATH];
+    if (::GetFullPathNameW(wide.c_str(), MAX_PATH, buf, nullptr) == 0) {
         return "";
     }
     // Require existence to match realpath() semantics on POSIX.
-    if (::GetFileAttributesA(buf) == INVALID_FILE_ATTRIBUTES) {
+    if (::GetFileAttributesW(buf) == INVALID_FILE_ATTRIBUTES) {
         return "";
     }
-    return std::string(buf);
+    return detail::narrow(buf);
 #else
     char buf[PATH_MAX];
     if (::realpath(path.c_str(), buf) == nullptr) {
@@ -286,7 +288,7 @@ std::vector<std::string> AllowedToolsStore::allAllowed() const {
 
 void AllowedToolsStore::load() {
     if (filePath_.empty()) return;
-    std::ifstream f(filePath_);
+    std::ifstream f(std::filesystem::u8path(filePath_));
     if (!f.is_open()) {
         return; // File doesn't exist yet — start empty
     }
@@ -317,7 +319,7 @@ void AllowedToolsStore::save() const {
     // Write beside the file and rename, so a crash never leaves half a list.
     const std::string tmp = filePath_ + ".tmp";
     {
-        std::ofstream f(tmp, std::ios::trunc);
+        std::ofstream f(std::filesystem::u8path(tmp), std::ios::trunc);
         f << j.dump(2) << "\n";
         if (!f.flush()) {
             std::cerr << "[gaia] warning: could not write allowed_tools store: " << tmp << "\n";
@@ -325,10 +327,10 @@ void AllowedToolsStore::save() const {
         }
     }
     std::error_code ec;
-    std::filesystem::rename(tmp, filePath_, ec);
+    std::filesystem::rename(std::filesystem::u8path(tmp), std::filesystem::u8path(filePath_), ec);
     if (ec) {
         std::cerr << "[gaia] warning: could not replace " << filePath_ << ": " << ec.message() << "\n";
-        std::filesystem::remove(tmp, ec);
+        std::filesystem::remove(std::filesystem::u8path(tmp), ec);
     }
 }
 

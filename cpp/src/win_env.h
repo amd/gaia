@@ -14,13 +14,27 @@
 #include <filesystem>
 #include <string>
 
+#include "win_utf8.h"
+
 namespace gaia::detail {
 
-/// USERPROFILE as UTF-8, or empty when it is unset.
-inline std::string userProfile() {
-    const wchar_t* value = _wgetenv(L"USERPROFILE");
+/// @p name as UTF-8, or empty when it is unset.
+inline std::string envUtf8(const wchar_t* name) {
+    const wchar_t* value = _wgetenv(name);
     return value ? std::filesystem::path(value).u8string() : std::string();
 }
+
+/// Read a path variable by its narrow name, as UTF-8. The name itself is
+/// ASCII, but the value may not survive the active code page.
+inline bool readEnvUtf8(const std::string& name, std::string& value) {
+    const wchar_t* raw = _wgetenv(widen(name).c_str());
+    if (!raw) return false;
+    value = std::filesystem::path(raw).u8string();
+    return true;
+}
+
+/// USERPROFILE as UTF-8, or empty when it is unset.
+inline std::string userProfile() { return envUtf8(L"USERPROFILE"); }
 
 }  // namespace gaia::detail
 

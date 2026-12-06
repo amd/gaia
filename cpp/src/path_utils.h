@@ -32,22 +32,24 @@ inline std::string trim(const std::string& value) {
     return value.substr(first, last - first + 1);
 }
 
-/// The environment variable, with no way to tell an unset variable from an
+/// The environment variable as UTF-8 on Windows, where the narrow environment
+/// is in the active code page, with no way to tell an unset variable from an
 /// empty one other than the return value.
 inline bool readEnv(const std::string& name, std::string& value) {
-#ifdef _MSC_VER
-    char* raw = nullptr;
-    std::size_t length = 0;
-    if (_dupenv_s(&raw, &length, name.c_str()) != 0 || !raw) return false;
-    value = raw;
-    std::free(raw);
-    return true;
+#ifdef _WIN32
+    return detail::readEnvUtf8(name, value);
 #else
     const char* raw = std::getenv(name.c_str());
     if (!raw) return false;
     value = raw;
     return true;
 #endif
+}
+
+/// The variable as UTF-8, or empty when it is unset.
+inline std::string envValue(const std::string& name) {
+    std::string value;
+    return readEnv(name, value) ? value : std::string();
 }
 
 /// True when the variable exists, even if its value is empty. Callers that must
@@ -147,7 +149,7 @@ inline std::string normalize(const std::string& raw) { return expandEnv(expandUs
 /// $GAIA_HOME when set and non-blank, else .gaia under the home folder. Empty
 /// when neither is set.
 inline std::string gaiaHome() {
-    const std::string chosen = normalize(getEnvVar("GAIA_HOME"));
+    const std::string chosen = normalize(envValue("GAIA_HOME"));
     if (!chosen.empty()) return chosen;
     const std::string home = homeDir();
     return home.empty() ? "" : (std::filesystem::u8path(home) / ".gaia").u8string();
