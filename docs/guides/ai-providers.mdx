@@ -226,7 +226,7 @@ All three share one list, `custom_models` in `~/.gaia/config.json`.
 
 ### Context length follows memory
 
-Qwen4 35B A3B reads up to 262,144 tokens in GAIA (its own limit is 1,048,576).
+Qwen4 35B A3B reads up to its native 1,048,576 tokens in GAIA.
 Only 10 of its 40 layers keep a growing KV cache, about 25 KiB per token including
 the key its sparse attention indexes, so memory sets the limit rather than the
 model. GAIA loads it with the largest window, in 8,192-token steps, whose
@@ -241,7 +241,7 @@ model sends its full size again.
 
 | PC | Memory for models | Window | KV cache |
 |----|-------------------|--------|----------|
-| Strix Halo 128 GB (96 GB carve-out) | ~96 GB | 262,144 | 6.7 GB |
+| Strix Halo 128 GB (96 GB carve-out) | ~96 GB | 1,048,576 | 26.8 GB |
 | Strix Halo 64 GB | ~48 GB | 73,728 | 1.9 GB |
 | 48 GB GPU | 48 GB | 73,728 | 1.9 GB |
 | 32 GB GPU | 32 GB | Qwen4 not picked; Gemma at 65,536 | — |

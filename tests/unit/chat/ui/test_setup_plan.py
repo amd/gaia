@@ -55,7 +55,7 @@ class _FakeLemonade:
     """A running Lemonade on a PC with *capacity*; *downloaded* models are on disk."""
 
     def __init__(
-        self, capacity, downloaded=(), version="2026.44.1", ram_gb=None, carve_out=None
+        self, capacity, downloaded=(), version="2026.50.3", ram_gb=None, carve_out=None
     ):
         self.capacity = capacity
         self.downloaded = set(downloaded)
@@ -112,7 +112,7 @@ class _FakeLemonade:
 def running(monkeypatch):
     """Point the plan at a fake running server on *capacity*."""
 
-    def use(capacity, downloaded=(), version="2026.44.1", ram_gb=None, carve_out=None):
+    def use(capacity, downloaded=(), version="2026.50.3", ram_gb=None, carve_out=None):
         fake = _FakeLemonade(capacity, downloaded, version, ram_gb, carve_out)
         monkeypatch.setattr(sp, "_client", lambda url: fake)
         return fake
@@ -266,6 +266,13 @@ def test_use_mine_on_a_big_pc_names_the_large_model_and_its_real_size(running):
     assert set(_plan_ids(plan)) >= {LARGE_DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME}
     assert plan["download_gb"] == pytest.approx(23.3 + 5.6 + 0.3)
     assert plan["memory_gb"] == round(96 * GB_PER_GIB)
+
+
+def test_an_older_lemonade_on_a_big_pc_plans_gemma(running):
+    running(BIG_GPU, version="2026.44.1")
+    plan = sp.build_plan()
+    assert plan["chat_model"]["id"] == DEFAULT_MODEL_NAME
+    assert LARGE_DEFAULT_MODEL_NAME not in _plan_ids(plan)
 
 
 def test_chat_on_a_cloud_model_plans_no_local_chat_download(running, config_file):
