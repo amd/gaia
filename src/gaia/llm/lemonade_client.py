@@ -7388,7 +7388,8 @@ class LemonadeClient:
                 template_kwargs = dict(kwargs.get("chat_template_kwargs") or {})
                 template_kwargs["reasoning_effort"] = effort
                 kwargs["chat_template_kwargs"] = template_kwargs
-            if "reasoning_effort" not in kwargs:
+            # A call that turns thinking off has no level to think at.
+            if "reasoning_effort" not in kwargs and thinking is not False:
                 from gaia.llm.thinking_choice import (
                     ThinkingChoiceError,
                     saved_thinking_level,

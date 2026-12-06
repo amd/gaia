@@ -143,6 +143,25 @@ def test_the_saved_level_rides_on_the_chat_request():
 
 
 @responses.activate
+def test_a_call_that_turns_thinking_off_carries_no_saved_level(monkeypatch):
+    """Titles, query rewriting and memory extraction switch thinking off."""
+    real = lemonade_client.find_model_requirement
+    switchable = dataclasses.replace(real(GRADED), thinking=True)
+    monkeypatch.setattr(
+        lemonade_client,
+        "find_model_requirement",
+        lambda m: (
+            switchable if lemonade_client._model_ids_match(m, GRADED) else real(m)
+        ),
+    )
+    save_thinking_level(GRADED, "low")
+    assert _chat_body(GRADED)["reasoning_effort"] == "low"
+    quiet = _chat_body(GRADED, **lemonade_client.no_thinking_kwargs(GRADED))
+    assert quiet["chat_template_kwargs"]["enable_thinking"] is False
+    assert "reasoning_effort" not in quiet
+
+
+@responses.activate
 def test_a_stale_saved_level_stops_the_request_with_the_fix():
     config_mod.GAIA_CONFIG_FILE.write_text(
         json.dumps({"thinking_levels": {GRADED: "medium"}}), encoding="utf-8"
