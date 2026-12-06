@@ -545,7 +545,11 @@ def test_a_direct_call_on_a_full_access_chat_never_runs_a_gated_command(repo):
 
 @pytest.mark.parametrize(
     "marker, value",
-    [(NEEDS_PERSON_ARG, True), (RERUN_QUESTION_ARG, "Approve this call?")],
+    [
+        (NEEDS_PERSON_ARG, True),
+        (RERUN_QUESTION_ARG, "Approve this call?"),
+        (RERUN_QUESTION_ARG, ""),
+    ],
 )
 def test_the_model_cannot_pass_prompt_markers(repo, marker, value):
     handler = _full_access_chat(watched=False)
@@ -556,6 +560,7 @@ def test_the_model_cannot_pass_prompt_markers(repo, marker, value):
     )
 
     assert result["error_type"] == "invalid_arguments"
+    assert marker in result["error"]
     assert _staged(repo) == {"tracked.txt"}
 
 
