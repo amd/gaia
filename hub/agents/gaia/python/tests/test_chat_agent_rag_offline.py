@@ -686,7 +686,7 @@ def test_system_info_names_available_gpu_and_npu(agent, lemonade):
     assert info["npu_devices"] == ["Ryzen AI NPU"]
 
 
-def test_system_info_marks_devices_unknown_when_server_is_down(agent, lemonade):
+def test_system_info_marks_devices_unknown_when_server_is_down(agent, lemonade, caplog):
     from gaia.agents.base.tools import _TOOL_REGISTRY
 
     lemonade.get_system_info.side_effect = ConnectionError("server offline")
@@ -695,3 +695,4 @@ def test_system_info_marks_devices_unknown_when_server_is_down(agent, lemonade):
     assert info["gpu_devices"] == []
     assert info["npu_devices"] == []
     assert "could not be read" in info["note"]
+    assert "server offline" in caplog.text

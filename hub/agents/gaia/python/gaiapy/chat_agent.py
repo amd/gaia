@@ -3727,15 +3727,17 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                             ),
                             processor,
                         )
-                except OSError:
-                    pass
+                except OSError as exc:
+                    logger.warning(
+                        "Could not read CPU model from /proc/cpuinfo: %s", exc
+                    )
             if processor:
                 info["cpu_model"] = processor
             else:
                 info["note"] = "CPU model could not be read."
 
             try:
-                from gaia.llm.lemonade_client import LemonadeClient
+                from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
 
                 hardware = LemonadeClient(verbose=False).get_system_info(timeout=(1, 2))
                 devices = hardware.get("devices")
@@ -3758,7 +3760,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                             kind = "npu_devices" if key == "amd_npu" else "gpu_devices"
                             if name not in info[kind]:
                                 info[kind].append(name)
-            except Exception:  # hardware discovery must not hide OS memory/disk results
+            except (LemonadeClientError, OSError, ValueError, KeyError) as exc:
+                # Device discovery must not hide OS memory/disk results.
+                logger.warning("Could not read GPU/NPU devices: %s", exc)
                 info["note"] = (
                     info.get("note", "")
                     + " GPU/NPU devices could not be read (model server unavailable)."
