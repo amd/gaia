@@ -2701,6 +2701,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             break;
         }
         if (!cfg.streaming) console_->stopProgress();
+        if (cancelRequested()) {
+            console_->printWarning("Cancelled by user");
+            finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+            break;
+        }
 
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;

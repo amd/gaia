@@ -510,8 +510,12 @@ json BashTools::doSystemInfo(const json& /*args*/) {
 
     result["cpu_count"] = std::thread::hardware_concurrency();
     const std::optional<CpuTicks> before = cpuTicks();
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    const std::optional<CpuTicks> after = cpuTicks();
+    std::optional<CpuTicks> after;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        after = cpuTicks();
+        if (!before || !after || after->total > before->total) break;
+    }
     if (before && after && after->total > before->total) {
         result["cpu_percent"] =
             tenths(100.0 * static_cast<double>(after->busy - before->busy) / static_cast<double>(after->total - before->total));
