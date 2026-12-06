@@ -6362,7 +6362,7 @@ def test_side_request_hides_calls_from_the_turn_recorder_on_its_thread_only():
 # Side requests turn a thinking model's reasoning off
 # ===========================================================================
 
-_THINKING_MODEL = "Qwen3.6-35B-A3B-GGUF"
+_THINKING_MODEL = "Qwen4-35B-A3B-GGUF"
 _NO_THINKING = {"enable_thinking": False}
 
 

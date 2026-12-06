@@ -2120,17 +2120,21 @@ void repairToolCallPairing(std::vector<Message>& messages) {
 const char* const kStoppedReplyNote =
     "(The user stopped this reply before it finished. Don't continue it unless they ask again.)";
 
-void appendStopNote(std::vector<Message>& messages) {
+// So does a request whose reply failed: the next turn answers both, however short the new ask.
+const char* const kFailedReplyNote =
+    "(This reply failed before it finished, and the user was told. Don't answer that request unless they ask again.)";
+
+void appendReplyNote(std::vector<Message>& messages, const char* text) {
     if (!messages.empty() && messages.back().role == MessageRole::ASSISTANT &&
         messages.back().toolCalls.empty() && !messages.back().parts.has_value()) {
         Message& last = messages.back();
         if (!last.content.empty()) last.content += "\n\n";
-        last.content += kStoppedReplyNote;
+        last.content += text;
         return;
     }
     Message note;
     note.role = MessageRole::ASSISTANT;
-    note.content = kStoppedReplyNote;
+    note.content = text;
     messages.push_back(std::move(note));
 }
 
@@ -3324,7 +3328,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     repairToolCallPairing(messages);
     const bool stopped = cancelRequested();
-    if (stopped) appendStopNote(messages);
+    if (stopped) {
+        appendReplyNote(messages, kStoppedReplyNote);
+    } else if (failed && !llmError.empty() && !messages.empty() && messages.back().role != MessageRole::ASSISTANT) {
+        appendReplyNote(messages, kFailedReplyNote);
+    }
     conversationHistory_ = messages;
 
     json result = {
