@@ -134,9 +134,14 @@ def summarize(
     model: Optional[str],
     duration_s: float,
     verbose: bool = False,
+    helpers: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """The JSON record ``--output-format json`` prints for one turn."""
+    """The JSON record ``--output-format json`` prints for one turn.
+
+    *helpers* is the agent's ``helper_stats()``; it is added only when helpers ran.
+    """
     conversation = result.get("conversation") or []
+    cached = result.get("cached_tokens")
     status = result.get("status") or "error"
     record: Dict[str, Any] = {
         "type": "result",
@@ -149,13 +154,20 @@ def summarize(
             1 for m in conversation if isinstance(m, dict) and m.get("role") == "tool"
         ),
         "input_tokens": int(result.get("input_tokens") or 0),
-        "cached_tokens": _cached_tokens(conversation),
+        # The agent's own total also counts tokens a tool's model calls reported.
+        "cached_tokens": (
+            int(cached)
+            if isinstance(cached, int) and not isinstance(cached, bool)
+            else _cached_tokens(conversation)
+        ),
         "output_tokens": int(result.get("output_tokens") or 0),
         "duration_s": round(duration_s, 2),
         "error_count": int(result.get("error_count") or 0),
     }
     if result.get("time_limit_reached"):
         record["time_limit_reached"] = True
+    if helpers and helpers.get("runs"):
+        record["helpers"] = dict(helpers)
     if result.get("skipped_tools"):
         record["skipped_tools"] = list(result["skipped_tools"])
     if record["is_error"]:
@@ -258,6 +270,7 @@ def run(
     base_url: Optional[str] = None,
     attempts: int = 1,
     time_limit: Optional[int] = None,
+    max_helpers: Optional[int] = None,
     disallowed_tools: Sequence[str] = (),
     no_web: bool = False,
     no_skills: bool = False,
@@ -267,6 +280,8 @@ def run(
 
     With *attempts* > 1, that many independent attempts run first, each in a
     copy of the current folder, and the turn combines their drafts.
+    *max_helpers* sets how many delegate_task helpers run at once (0 removes
+    the tool); None leaves it to ``GAIA_MAX_HELPERS``, else the model.
     """
     if output_format not in OUTPUT_FORMATS:
         raise ValueError(
@@ -294,6 +309,7 @@ def run(
             skip_permissions=skip_permissions,
             full_access=full_access,
             base_url=base_url,
+            max_helpers=max_helpers,
             disallowed_tools=tuple(disallowed_tools),
             no_web=no_web,
             no_skills=no_skills,
@@ -368,6 +384,8 @@ def _run_with_attempts(text: str, attempts: int, **turn: Any) -> Dict[str, Any]:
         flags.append("--dangerously-skip-permissions")
     if turn["base_url"]:
         flags += ["--base-url", turn["base_url"]]
+    if turn["max_helpers"] is not None:
+        flags += ["--max-helpers", str(turn["max_helpers"])]
     if turn["disallowed_tools"]:
         flags += ["--disallowed-tools", ",".join(turn["disallowed_tools"])]
     if turn["no_web"]:
@@ -721,6 +739,7 @@ def _run_turn(
     base_url: Optional[str],
     extra_paths: Optional[List[str]] = None,
     time_limit: Optional[int] = None,
+    max_helpers: Optional[int] = None,
     disallowed_tools: Sequence[str] = (),
     no_web: bool = False,
     no_skills: bool = False,
@@ -748,12 +767,15 @@ def _run_turn(
             base_url=base_url,
             extra_paths=extra_paths,
             time_limit=time_limit,
+            max_helpers=max_helpers,
             disallowed_tools=disallowed_tools,
             no_web=no_web,
             no_skills=no_skills,
         )
     detected_base_url = _start_server(model, base_url)
 
+    # Unset, the config reads GAIA_MAX_HELPERS.
+    helper_setting = {} if max_helpers is None else {"max_helpers": max_helpers}
     agent = GaiaAgent(
         GaiaAgentConfig(
             base_url=base_url or detected_base_url or resolve_lemonade_base_url(),
@@ -763,6 +785,7 @@ def _run_turn(
             # A long reply sent in one piece can fail at the gateway; a stream does not.
             streaming=True,
             allowed_paths=[os.getcwd(), *(extra_paths or [])],
+            **helper_setting,
             **(
                 {"skill_discovery": False, "skill_suggestions": False}
                 if no_skills
@@ -804,8 +827,13 @@ def _run_turn(
             # thread that stops them, and logs a traceback instead.
             agent.close()
     result = with_unattended_refusal(result, agent.console)
+    stats = getattr(agent, "helper_stats", None)
     record = summarize(
-        result, agent.model_id or model, time.time() - started, verbose=verbose
+        result,
+        agent.model_id or model,
+        time.time() - started,
+        verbose=verbose,
+        helpers=stats() if callable(stats) else None,
     )
     if withheld:
         record["withheld_tools"] = withheld
@@ -924,6 +952,7 @@ def _relay_turn(
     base_url: Optional[str],
     extra_paths: Optional[List[str]] = None,
     time_limit: Optional[int] = None,
+    max_helpers: Optional[int] = None,
     disallowed_tools: Sequence[str] = (),
     no_web: bool = False,
     no_skills: bool = False,
@@ -944,6 +973,14 @@ def _relay_turn(
             "the model server GAIA is set up with. Run without --base-url, or "
             "point GAIA itself at that server with `gaia lemonade connect <its "
             "address>`."
+        )
+    if max_helpers is not None:
+        raise PrintModeError(
+            "--max-helpers needs the GAIA agent in this process, and here it runs "
+            "as its own program through GAIA's background service, which sizes "
+            "helpers to the model itself. Run without --max-helpers, or from a "
+            "GAIA install that includes the agent package "
+            "(https://amd-gaia.ai/docs/reference/dev)."
         )
     if full_access:
         _warn_full_access()
