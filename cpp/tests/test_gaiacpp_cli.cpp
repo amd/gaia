@@ -1203,7 +1203,7 @@ TEST_F(GaiacppCli, ABadEffortIsRefusedBeforeAnyRequest) {
              {" --effort HIGH", {}}, {" --effort \"very high\"", {}}, {"", {{"GAIA_REASONING_EFFORT", "Hi!"}}}}) {
         const gaia::ProcessResult r = run(mock, "", args, env);
         EXPECT_EQ(r.exitCode, 2) << args << ": " << r.stderr_output;
-        EXPECT_NE(r.stderr_output.find("such as low, medium or high"), std::string::npos) << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("such as low or high"), std::string::npos) << r.stderr_output;
     }
     const gaia::ProcessResult missing = run(mock, "", " --effort");
     EXPECT_EQ(missing.exitCode, 2) << missing.stderr_output;

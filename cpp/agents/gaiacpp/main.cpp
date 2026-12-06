@@ -332,7 +332,7 @@ std::string trimmed(const std::string& s) {
 
 std::string toEffort(const std::string& flag, const std::string& v) {
     if (v.empty() || !gaia::validReasoningEffort(v)) {
-        usageError(flag + " needs one word such as low, medium or high, got '" + v + "'");
+        usageError(flag + " needs one word such as low or high, got '" + v + "'");
     }
     return v;
 }
@@ -531,7 +531,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     }
     if (j.contains("reasoningEffort") && j["reasoningEffort"].is_string() &&
         !gaia::validReasoningEffort(j["reasoningEffort"].get<std::string>())) {
-        fail("reasoningEffort", "one word such as low, medium or high");
+        fail("reasoningEffort", "one word such as low or high");
     }
     if (j.contains("temperature") &&
         !(j["temperature"].is_number() && validTemperature(j["temperature"].get<double>()))) {
