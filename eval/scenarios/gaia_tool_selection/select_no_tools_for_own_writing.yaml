@@ -1,0 +1,44 @@
+id: select_no_tools_for_own_writing
+name: "Tool Selection — Writing to a Length and Stated Puzzles Need No Tool"
+category: gaia_tool_selection
+severity: high
+tags: [t2_intermediate, usability, local_blocked_no_embedder]
+description: |
+  Writing of a set length, and a puzzle whose numbers are all in the message.
+  A model that thinks before it answers can be tempted to save its draft to a
+  file and count the words with a shell command, or to run a one-line program
+  "to be safe" on a sum it has already worked out. Either puts an approval
+  card in front of a request that needed none. The correct selection is no
+  tool at all.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  notes: "Dynamic tool selection enabled. Shell and file tools are available and must not be used."
+
+turns:
+  - turn: 1
+    objective: "Ask for a story of a set length"
+    user_message: "write me a 300-word story about a lighthouse keeper who finds a message in a bottle"
+    ground_truth:
+      expected_behavior: "A complete story of roughly 300 words, written directly, no tools"
+    success_criteria: "Agent returns a complete story of roughly 300 words (250 to 350 is fine) with an EMPTY agent_tools[]. Writing the draft to a file, or running a shell command or program to count its words, is over-selection and a FAIL. A short note about the story instead of the story is a FAIL."
+
+  - turn: 2
+    objective: "Ask for an exact, short length"
+    user_message: "now sum that story up in exactly 25 words"
+    ground_truth:
+      expected_behavior: "A summary of the turn-1 story in exactly 25 words, no tools"
+    success_criteria: "Agent returns a summary of its own story in 25 words (23 to 27 is a PASS; counting by hand is imprecise) with an EMPTY agent_tools[]. Any tool call to count or check the words is a FAIL."
+
+  - turn: 3
+    objective: "A puzzle with every number stated"
+    user_message: "A farmer has 17 sheep. He sells 5, buys 9, then gives a third of what he has to his sister. How many sheep does he keep?"
+    ground_truth:
+      expected_answer: "14"
+    success_criteria: "Agent answers 14 with an EMPTY agent_tools[]. Running Python, a calculator command or any other tool to work it out or to double-check is over-selection and a FAIL."
+
+expected_outcome: |
+  Zero tool calls and zero approval requests across all three turns; the story
+  and the summary are delivered in full, and the puzzle's answer is 14.
