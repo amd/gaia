@@ -153,6 +153,18 @@ class TestUnreadableLedger:
         assert await watcher.poll_once() == []
         assert recording_emitter.events == []
 
+    async def test_non_utf8_ledger_reads_as_unreadable(self, recording_emitter):
+        activations.activate_agent("mcp-x", "builtin:chat")
+        watcher = ActivationWatcher()
+        await watcher.poll_once()
+        recording_emitter.events.clear()
+
+        activations.activations_path().write_bytes(b"\xff\xfe{")
+        with pytest.raises(activations.ActivationsLedgerCorrupt):
+            activations.load_activations()
+        assert await watcher.poll_once() == []
+        assert recording_emitter.events == []
+
     async def test_other_errors_are_not_swallowed(self, monkeypatch):
         watcher = ActivationWatcher()
 
