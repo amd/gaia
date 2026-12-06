@@ -93,15 +93,17 @@ func TestAScriptThatMatchesItsChecksumRuns(t *testing.T) {
 }
 
 func TestAScriptWithoutAChecksumIsRefused(t *testing.T) {
-	r := scriptRelease(t, "install.sh", sha256Hex("exit 0\n")+"  other.sh\n", http.StatusOK, "exit 0\n")
+	scriptName := installScriptName()
+	r := scriptRelease(t, scriptName, sha256Hex("exit 0\n")+"  other.sh\n", http.StatusOK, "exit 0\n")
 	if _, err := scriptCommand(context.Background(), t.TempDir(), r); err == nil ||
-		!strings.Contains(err.Error(), "has no checksum for install.sh") {
+		!strings.Contains(err.Error(), "has no checksum for "+scriptName) {
 		t.Fatalf("err = %v; want one naming the missing checksum", err)
 	}
 }
 
 func TestAScriptThatDoesNotMatchItsChecksumIsRefused(t *testing.T) {
-	r := scriptRelease(t, "install.sh", sha256Hex("the real script")+"  install.sh\n", http.StatusOK, "the real script\n")
+	scriptName := installScriptName()
+	r := scriptRelease(t, scriptName, sha256Hex("the real script")+"  "+scriptName+"\n", http.StatusOK, "the real script\n")
 	if _, err := scriptCommand(context.Background(), t.TempDir(), r); err == nil ||
 		!strings.Contains(err.Error(), "does not match its published checksum") {
 		t.Fatalf("err = %v; want a mismatch refused", err)

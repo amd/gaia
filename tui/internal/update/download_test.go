@@ -200,7 +200,8 @@ func TestAFailedScriptDownloadSaysWhy(t *testing.T) {
 	withHome(t)
 	tmp := withTempDir(t)
 	t.Cleanup(Cancel)
-	r := scriptRelease(t, "install.sh", sha256Hex("exit 0\n")+"  install.sh\n", http.StatusNotFound, "exit 0\n")
+	scriptName := installScriptName()
+	r := scriptRelease(t, scriptName, sha256Hex("exit 0\n")+"  "+scriptName+"\n", http.StatusNotFound, "exit 0\n")
 	Schedule(Plan{Tag: "v0.26.0", Kind: KindScript, Pin: true, Release: r})
 	err := RunPending(context.Background(), io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "cannot download") || !strings.Contains(err.Error(), "404") {
@@ -212,16 +213,19 @@ func TestAFailedScriptDownloadSaysWhy(t *testing.T) {
 	}
 }
 
+// serveInstallScript serves a release whose one-line installer is the one
+// this OS runs, and points releaseForScript at it.
 func serveInstallScript(t *testing.T) Release {
 	t.Helper()
+	scriptName := installScriptName()
 	var hits atomic.Int32
 	body := "exit 0\n"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		switch r.URL.Path {
 		case "/sums":
-			io.WriteString(w, sha256Hex(body)+"  install.sh\n")
-		case "/install.sh":
+			io.WriteString(w, sha256Hex(body)+"  "+scriptName+"\n")
+		case "/" + scriptName:
 			io.WriteString(w, body)
 		default:
 			http.NotFound(w, r)
@@ -229,12 +233,21 @@ func serveInstallScript(t *testing.T) Release {
 	}))
 	t.Cleanup(srv.Close)
 	r := Release{Tag: "v0.26.0", Assets: []Asset{
-		{Name: "install.sh", URL: srv.URL + "/install.sh"},
+		{Name: scriptName, URL: srv.URL + "/" + scriptName},
 		{Name: installerSums, URL: srv.URL + "/sums"},
 	}}
 	prev := releaseForScript
 	releaseForScript = func(context.Context, string) (Release, error) { return r, nil }
 	t.Cleanup(func() { releaseForScript = prev })
+	// On Windows the installer runs while this test binary is "moved aside":
+	// point that at a scratch file, never the running test binary.
+	exe := filepath.Join(t.TempDir(), "gaia-cli")
+	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prevExe := executable
+	executable = func() (string, error) { return exe, nil }
+	t.Cleanup(func() { executable = prevExe })
 	return r
 }
 
