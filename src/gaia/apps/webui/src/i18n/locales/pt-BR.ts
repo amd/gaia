@@ -3137,6 +3137,7 @@ const messages: Messages = {
     'settings.skills.link.reading': 'Lendo…',
     'settings.skills.link.featuredFailed': 'Não foi possível carregar as bibliotecas sugeridas: {error}',
     'settings.skills.link.notFound': 'Nada foi encontrado em {link}. Verifique o link — um repositório privado não pode ser lido sem login. Se você tiver uma cópia da skill, coloque a pasta dela na pasta skills dentro de .gaia na sua pasta pessoal.',
+    'settings.skills.link.notFoundSlashedBranch': "Se o nome do branch em {link} contiver '/', o link não permite distingui-lo da pasta. Cole o link do repositório ou use um branch sem '/'.",
     'settings.skills.link.trust': 'Adicione skills apenas de pessoas em quem você confia.',
     'settings.skills.link.found': '{n} em {source}',
     'settings.skills.link.all': 'Todas',

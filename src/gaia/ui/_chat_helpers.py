@@ -1016,6 +1016,7 @@ async def _generate_session_title(
         no_thinking_kwargs,
         reasoning_headroom,
     )
+    from gaia.llm.retry import RetryPolicy
 
     def _fenced(text: str) -> str:
         # A pasted closing tag must not end the fence early.
@@ -1047,6 +1048,8 @@ async def _generate_session_title(
         client = LemonadeClient(
             base_url=base_url, verbose=False, model_lease_priority="background"
         )
+        # A failed title just keeps the current one: never retry it.
+        client.retry_policy = RetryPolicy(max_attempts=1)
         # A thinking model would spend all 24 tokens reasoning and title nothing.
         kwargs = dict(no_thinking_kwargs(model_id))
         local = not _ui_cloud_provider(model_id)

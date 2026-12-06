@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -330,12 +331,20 @@ std::string privateAddressOf(const std::string& host, const CallClock& clock, bo
     return c.blocked;
 }
 
+// Builds the result in one pass: replacing in place moves the rest of the text on every match.
 void replaceAll(std::string& s, const std::string& from, const std::string& to) {
-    size_t pos = 0;
-    while ((pos = s.find(from, pos)) != std::string::npos) {
-        s.replace(pos, from.size(), to);
-        pos += to.size();
+    size_t pos = s.find(from);
+    if (pos == std::string::npos) return;
+    std::string out;
+    out.reserve(s.size());
+    size_t copied = 0;
+    for (; pos != std::string::npos; pos = s.find(from, copied)) {
+        out.append(s, copied, pos - copied);
+        out += to;
+        copied = pos + from.size();
     }
+    out.append(s, copied, std::string::npos);
+    s = std::move(out);
 }
 
 void appendUtf8(std::string& out, uint32_t cp) {
@@ -378,8 +387,11 @@ std::string decodeHtmlEntities(std::string s) {
     out.reserve(s.size());
     for (size_t i = 0; i < s.size();) {
         if (s[i] == '&' && i + 3 < s.size() && s[i + 1] == '#') {
-            const size_t semi = s.find(';', i + 2);
-            if (semi != std::string::npos && semi - i <= 10) {
+            // No code point is written longer than this, so the ';' is looked for no further.
+            const size_t stop = (std::min)(s.size(), i + 11);
+            size_t semi = i + 2;
+            while (semi < stop && s[semi] != ';') ++semi;
+            if (semi < stop) {
                 const bool hex = s[i + 2] == 'x' || s[i + 2] == 'X';
                 const size_t start = i + (hex ? 3 : 2);
                 bool ok = start < semi;
@@ -560,15 +572,18 @@ OpenTag nextOpenTag(const std::string& html, const std::string& low, size_t from
     return {};
 }
 
-// Inner HTML between an opening tag ending at `openEnd` and its matching closing </tagName>.
+// Inner HTML between an opening tag ending at `openEnd` and its closing </tagName>, which
+// must start at or before `limit`.
 std::string innerHtmlOf(const std::string& html, const std::string& low, size_t openEnd,
                         const std::string& tagName, size_t limit) {
     const std::string closeNeedle = "</" + tagName;
     const size_t contentStart = openEnd + 1;
     if (contentStart >= limit) return "";
-    const size_t closePos = low.find(closeNeedle, contentStart);
-    if (closePos == std::string::npos || closePos > limit) return "";
-    return html.substr(contentStart, closePos - contentStart);
+    const size_t length = std::string_view(low)
+                              .substr(contentStart, limit - contentStart + closeNeedle.size())
+                              .find(closeNeedle);
+    if (length == std::string_view::npos) return "";
+    return html.substr(contentStart, length);
 }
 
 bool isSearchBlockStatus(int status) {
@@ -896,6 +911,13 @@ std::vector<WebSearchResult> WebTools::parseSearchHtml(const std::string& html, 
         std::vector<HitPos> hits;
         size_t pos = 0;
         bool inAdBlock = false;
+        // A link cannot hold another link, so a title is read only as far as the next one.
+        bool titleOpen = false;
+        const auto closeTitle = [&](size_t limit) {
+            if (!titleOpen) return;
+            hits.back().title = stripHtmlTags(innerHtmlOf(html, low, hits.back().endPos - 1, "a", limit));
+            titleOpen = false;
+        };
         while (pos < html.size()) {
             const OpenTag tag = nextOpenTag(html, low, pos);
             if (tag.start == std::string::npos) break;
@@ -908,13 +930,15 @@ std::vector<WebSearchResult> WebTools::parseSearchHtml(const std::string& html, 
                 }
             }
             if (tag.name != "a") continue;
+            closeTitle(tag.start);
             const std::string cls = extractAttr(openTag, "class");
             if (!hasCssClass(cls, linkClass)) continue;
             const std::string href = extractAttr(openTag, "href");
             const std::string url = unwrapDuckDuckGoUrl(href);
-            const std::string title = stripHtmlTags(innerHtmlOf(html, low, tag.end, "a", html.size()));
-            hits.push_back({tag.end + 1, title, url, inAdBlock});
+            hits.push_back({tag.end + 1, "", url, inAdBlock});
+            titleOpen = true;
         }
+        closeTitle(html.size());
 
         std::vector<WebSearchResult> out;
         std::set<std::string> seen;

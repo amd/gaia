@@ -349,7 +349,7 @@ void GaiaAgent::registerTools() {
             }
             std::vector<std::vector<std::string>> segments;
             if (!splitShellCommand(cmd, posix, segments)) return false;
-            return ws->readsStayInside(segments, session.cwd());
+            return ws->readsStayInside(segments, session.cwd(), posix);
         };
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
         const auto proven = [check = readStaysInside](const json& args) { return check(args.value("command", "")); };
