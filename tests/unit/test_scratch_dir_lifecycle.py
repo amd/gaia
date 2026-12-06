@@ -14,7 +14,8 @@ from __future__ import annotations
 import shutil
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -24,6 +25,7 @@ from gaia.agents.base.turn_scope import TurnScopeGuard
 from gaia.agents.tools.shell_tools import ShellToolsMixin
 from gaia.security import (
     PathValidator,
+    acquire_folder_scratch_dir,
     acquire_scratch_dir,
     ensure_scratch_dir,
     is_scratch_path,
@@ -315,3 +317,50 @@ class TestScratchInTheChatFolder:
         agent.__del__()
 
         assert (theirs / "keep.txt").read_text(encoding="utf-8") == "mine"
+
+    @pytest.mark.parametrize("relative", [".", "documents"])
+    def test_gaia_home_is_never_a_chat_scratch_folder(
+        self, tmp_path, monkeypatch, relative
+    ):
+        home = tmp_path / "gaia-home"
+        working = home / relative
+        working.mkdir(parents=True)
+        monkeypatch.setenv("GAIA_HOME", str(home))
+        validator = Mock()
+        validator.is_path_allowed.return_value = True
+        agent = SimpleNamespace(path_validator=validator)
+        config = SimpleNamespace(working_directory=str(working))
+
+        assert ChatAgent._chat_folder_for_scratch(agent, config) is None
+        assert not (working / ".gaia-scratch").exists()
+
+    @pytest.mark.parametrize("dangling", [False, True])
+    def test_a_foreign_scratch_symlink_is_left_alone(
+        self, make_agent, sidecar_cwd, tmp_path, dangling
+    ):
+        target = tmp_path / "foreign"
+        if not dangling:
+            target.mkdir()
+            (target / "keep.txt").write_text("mine", encoding="utf-8")
+        theirs = sidecar_cwd / ".gaia-scratch"
+        try:
+            theirs.symlink_to(target, target_is_directory=True)
+        except OSError:
+            if sys.platform != "win32":
+                raise
+            pytest.skip("Windows symlink creation needs Developer Mode or privileges")
+
+        with pytest.raises(OSError, match="was not made by GAIA"):
+            acquire_folder_scratch_dir(str(sidecar_cwd))
+
+        agent, _ = self._build(make_agent, sidecar_cwd, sidecar_cwd)
+        assert Path(agent.scratch_dir).name.startswith("gaia-scratch-")
+        agent.__del__()
+
+        assert theirs.is_symlink()
+        assert theirs.readlink() == target
+        if dangling:
+            assert not target.exists()
+        else:
+            assert (target / "keep.txt").read_text(encoding="utf-8") == "mine"
+            assert sorted(p.name for p in target.iterdir()) == ["keep.txt"]
