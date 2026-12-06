@@ -1975,6 +1975,9 @@ GAIA keeps a small persistent config at `~/.gaia/config.json`. Use
 `GAIA_CONFIG_FILE` to move only that file. `GAIA_CONFIG_DIR` changes its
 directory and, when `GAIA_HOME` is unset, also relocates GAIA's state home,
 including skills, MCP server registrations, saved approvals and sessions.
+Agent memory and the Agent UI's chat history do not follow `GAIA_CONFIG_DIR`;
+they stay under `~/.gaia` unless `GAIA_HOME` is set. `GAIA_MEMORY_DB` can
+separately override the memory database file.
 Set `GAIA_HOME` to relocate the state home explicitly.
 Use the config file to set a **default model** once instead of passing `--model` on every
 command.
