@@ -283,6 +283,35 @@ fs::path gaiaConfigFile() {
     return user.empty() ? fs::path() : user / ".gaia" / "config.json";
 }
 
+std::string savedThinkingLevel(const std::string& modelId) {
+    // Lemonade lists a user-added model with and without its "user." prefix.
+    const auto key = [](std::string id) {
+        id = trim(id);
+        std::transform(id.begin(), id.end(), id.begin(), [](unsigned char c) { return std::tolower(c); });
+        return id.rfind("user.", 0) == 0 ? id.substr(5) : id;
+    };
+    const fs::path path = gaiaConfigFile();
+    const json cfg = readJsonObject(path);
+    const auto levels = cfg.find("thinking_levels");
+    if (levels == cfg.end() || levels->is_null() || modelId.empty()) return "";
+    const std::string fix = " Choose a thinking level under Settings > Agent & model, or remove \"thinking_levels\" "
+                            "from the file.";
+    if (!levels->is_object()) {
+        throw std::runtime_error("GAIA's settings at " + path.u8string() +
+                                 ": \"thinking_levels\" must map model ids to a level." + fix);
+    }
+    for (const auto& [name, level] : levels->items()) {
+        if (key(name) != key(modelId)) continue;
+        if (!level.is_string() || trim(level.get<std::string>()).empty() ||
+            !validReasoningEffort(trim(level.get<std::string>()))) {
+            throw std::runtime_error("GAIA's settings at " + path.u8string() + ": the thinking level for " + name +
+                                     " must be one word such as low or high, got " + level.dump() + "." + fix);
+        }
+        return trim(level.get<std::string>());
+    }
+    return "";
+}
+
 GaiaServer runningGaiaServer() {
     GaiaServer s;
     s.lemonadeDir = gaiaLemonadeDir();

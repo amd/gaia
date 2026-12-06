@@ -42,6 +42,7 @@ beforeEach(() => {
     });
     mockedApi.listProviderModels.mockResolvedValue({ provider: 'local', models: [] });
     mockedApi.getActiveModel.mockResolvedValue(LOCAL_ACTIVE);
+    mockedApi.getThinkingChoice.mockResolvedValue({ model: 'm', display_name: 'm', chosen: null, options: [] });
     mockedApi.getContextChoice.mockResolvedValue({
         model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B', chosen: null, automatic: 65536,
         min: 65536, max_fit: 65536, options: [65536], loaded_ctx: null, memory_source: 'AMD iGPU', note: null,

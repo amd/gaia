@@ -2805,6 +2805,9 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":7})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"vision_unavailable":""})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":"m","vision_unavailable":"none"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":""})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":3})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":"very high"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"session_id":"bad id!"})", 400},
     };
     for (const auto& [body, want] : queries) {
@@ -2863,6 +2866,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         ASSERT_TRUE(v.contains("capabilities")) << path << " " << r->body;
         EXPECT_EQ(v["capabilities"]["one_shot_fields"].get<std::vector<std::string>>(), want) << path;
         EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;
+        EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
     }
 }
 
@@ -2900,6 +2904,52 @@ TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChat
     EXPECT_EQ(sent[0]["model"], "cloud-chat-model");
     EXPECT_EQ(sent[1]["model"], "local-reader") << "the picture is read by the model the user chose for images";
     EXPECT_EQ(sent[4]["model"], "cloud-chat-model") << "a turn that names none reads with the chat's own model";
+}
+
+TEST_F(GaiacppSidecar, ATurnsThinkingLevelReachesTheModelAndDoesNotCarryIntoTheNextTurn) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_REASONING_EFFORT", std::string("low")}}));
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-effort";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-1", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-2", {{"reasoning_effort", "high"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-3", json::object()));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "low") << "as launched";
+    EXPECT_EQ(sent[1].value("reasoning_effort", ""), "high");
+    EXPECT_EQ(sent[2].value("reasoning_effort", ""), "low") << "the turn before asked for high, this one for nothing";
+}
+
+TEST_F(GaiacppSidecar, TheThinkingLevelSavedForTheTurnsModelIsSentWhenTheRequestNamesNone) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    fs::create_directories(root_ / "home");
+    std::ofstream(root_ / "home" / "config.json") << R"({"thinking_levels": {"user.Graded-GGUF": "xhigh"}})";
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-saved-effort";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-1", {{"model", "graded-gguf"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-2", {{"model", "graded-gguf"}, {"reasoning_effort", "low"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-3", {{"model", "another-model"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "xhigh") << "as saved for this model";
+    EXPECT_EQ(sent[1].value("reasoning_effort", ""), "low") << "the request's own level wins";
+    EXPECT_FALSE(sent[2].contains("reasoning_effort")) << "no level is saved for this model";
 }
 
 TEST_F(GaiacppSidecar, WithNoModelToReadImagesThePictureGoesNowhereAndTheUserIsToldWhy) {

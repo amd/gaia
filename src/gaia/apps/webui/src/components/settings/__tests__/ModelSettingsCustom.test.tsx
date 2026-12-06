@@ -83,6 +83,7 @@ beforeEach(() => {
     mockedApi.listProviderModels.mockImplementation(async () => ({
         provider: 'local', models, memory_gb: 112, memory_source: 'AMD iGPU', capacity_error: null,
     }));
+    mockedApi.getThinkingChoice.mockResolvedValue({ model: 'm', display_name: 'm', chosen: null, options: [] });
     mockedApi.getContextChoice.mockRejectedValue(new Error('not needed'));
     mockedApi.getActiveModel.mockResolvedValue(ACTIVE);
 });

@@ -2198,6 +2198,10 @@ class ModelRequirement:
     # Sent as ``chat_template_kwargs.reasoning_effort`` (``low``/``medium``/
     # ``high``) for templates that grade reasoning instead of switching it.
     reasoning_effort: Optional[str] = None
+    # Levels the user may choose in Settings (``gaia.llm.thinking_choice``),
+    # sent as the request's top-level ``reasoning_effort``. Only levels the
+    # model was tested at; empty offers no choice.
+    thinking_levels: Tuple[str, ...] = ()
     # ``chat_template_kwargs`` for the least reasoning the template allows, for
     # a model that cannot switch reasoning off and grades it under another name.
     least_reasoning: Optional[Dict[str, str]] = None
@@ -2396,6 +2400,8 @@ MODELS = {
         # raises on "medium" and on an effort that contradicts the switch.
         # On is the template's "high"; off is its "off".
         thinking=True,
+        # As the request's own reasoning_effort it takes these and refuses "medium".
+        thinking_levels=("low", "high", "xhigh"),
         # As Lemonade lists it: 24.72 + 11.52 GB of shards + 0.9 GB projector.
         size_gb=37.1,
         # Its native 1M window, taken where memory holds the cache (26.8 GB at 1M).
@@ -7382,6 +7388,18 @@ class LemonadeClient:
                 template_kwargs = dict(kwargs.get("chat_template_kwargs") or {})
                 template_kwargs["reasoning_effort"] = effort
                 kwargs["chat_template_kwargs"] = template_kwargs
+            if "reasoning_effort" not in kwargs:
+                from gaia.llm.thinking_choice import (
+                    ThinkingChoiceError,
+                    saved_thinking_level,
+                )
+
+                try:
+                    level = saved_thinking_level(model)
+                except ThinkingChoiceError as e:
+                    raise LemonadeClientError(str(e)) from e
+                if level is not None:
+                    kwargs["reasoning_effort"] = level
 
         if tool_choice is not None:
             if not tools:
