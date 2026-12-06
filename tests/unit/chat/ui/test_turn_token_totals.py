@@ -32,7 +32,7 @@ LAST_CALL = {
 class _TotalsAgent:
     """Answers once, reporting the turn's summed usage like the base agent."""
 
-    def __init__(self, totals, steps=0):
+    def __init__(self, totals, steps=0, conversation=None):
         self.model_id = "M-GGUF"
         self.conversation_history = []
         self.indexed_files = set()
@@ -40,6 +40,7 @@ class _TotalsAgent:
         self.console = None
         self.totals = totals
         self.steps = steps
+        self.conversation = conversation
 
     def _register_tools(self):
         pass
@@ -48,7 +49,20 @@ class _TotalsAgent:
         for n in range(1, self.steps + 1):
             self.console.print_step_header(n, 150)
         self.console.print_final_answer("Three invoices saved.", **self.totals)
-        return {"result": "Three invoices saved."}
+        result = {"result": "Three invoices saved."}
+        if self.conversation is not None:
+            result["conversation"] = self.conversation
+        return result
+
+
+def _model_call(ttft):
+    return {
+        "role": "system",
+        "content": {
+            "type": "stats",
+            "performance_stats": {"time_to_first_token": ttft},
+        },
+    }
 
 
 class _FakeStatsClient:
@@ -116,7 +130,7 @@ async def test_done_and_saved_message_carry_turn_totals(runtime):
     assert done["stats"]["input_tokens"] == 382104
     assert done["stats"]["output_tokens"] == 8212
     assert done["stats"]["steps"] == 19
-    # Rate and TTFT still come from the backend's own measurement.
+    # The rate still comes from the backend's own measurement.
     assert done["stats"]["tokens_per_second"] == 255.2
     saved = db.get_messages(session["id"])[-1]
     stats = saved.get("stats") or saved.get("inference_stats")
@@ -137,10 +151,44 @@ async def test_turn_without_counted_usage_shows_no_last_call_counts(runtime):
     assert "steps" not in done["stats"]
 
 
+@pytest.mark.asyncio
+async def test_first_word_time_is_the_turns_first_call_not_the_last(runtime):
+    db = runtime
+    agent = _TotalsAgent(
+        {"ttft_seconds": 0.2},
+        conversation=[_model_call(6.4), _model_call(0.2)],
+    )
+
+    session, done = await _turn(db, agent)
+
+    assert done["stats"]["time_to_first_token"] == 6.4
+    saved = db.get_messages(session["id"])[-1]
+    stats = saved.get("stats") or saved.get("inference_stats")
+    assert stats["time_to_first_token"] == 6.4
+
+
+@pytest.mark.asyncio
+async def test_unmeasured_turn_shows_no_first_word_time(runtime):
+    db = runtime
+    agent = _TotalsAgent({})
+
+    _session, done = await _turn(db, agent)
+
+    # Lemonade's /stats figure describes another request, so it is never shown.
+    assert "time_to_first_token" not in done["stats"]
+
+
 class TestTurnInferenceStats:
     def test_last_call_counts_never_survive(self):
         merged = _turn_inference_stats(dict(LAST_CALL), {"type": "answer"})
-        assert merged == {"tokens_per_second": 255.2, "time_to_first_token": 1.253}
+        assert merged == {"tokens_per_second": 255.2}
+
+    def test_first_word_time_comes_from_the_answer_event(self):
+        merged = _turn_inference_stats(dict(LAST_CALL), {"ttft": 4.1})
+        assert merged["time_to_first_token"] == 4.1
+        assert "time_to_first_token" not in _turn_inference_stats(
+            dict(LAST_CALL), {"ttft": 0}
+        )
 
     def test_input_without_output_is_not_reported(self):
         merged = _turn_inference_stats(None, {"input_tokens": 500})

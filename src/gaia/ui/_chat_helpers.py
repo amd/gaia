@@ -4112,19 +4112,22 @@ def _empty_answer_outcome(
 def _turn_inference_stats(
     backend_stats: Optional[dict], answer_event: Optional[dict]
 ) -> Optional[dict]:
-    """Merge the backend's last-call rate/TTFT with the agent's turn totals.
+    """Merge the backend's last-call rate with the agent's turn totals.
 
-    Token counts and the step count come only from the agent's ``answer``
-    event, which covers every model call in the turn. Lemonade's ``/stats``
-    describes just the last call, so its counts are dropped rather than shown
-    as the turn's.
+    Token counts, the first-word time and the step count come only from the
+    agent's ``answer`` event, which covers the turn. Lemonade's ``/stats``
+    describes just the last request it served, so its counts and first-word
+    time are dropped rather than shown as the turn's.
     """
     stats = {
         k: v
         for k, v in (backend_stats or {}).items()
-        if k not in ("input_tokens", "output_tokens")
+        if k not in ("input_tokens", "output_tokens", "time_to_first_token")
     }
     answer_event = answer_event or {}
+    ttft = answer_event.get("ttft")
+    if isinstance(ttft, (int, float)) and ttft > 0:
+        stats["time_to_first_token"] = ttft
     output_tokens = answer_event.get("tokens")
     if isinstance(output_tokens, int) and output_tokens > 0:
         stats["output_tokens"] = output_tokens
@@ -6391,6 +6394,11 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         failed=unanswered,
                         stats=inference_stats,
                     )
+                    first_token = inference_stats["performance"].get(
+                        "first_token_seconds"
+                    )
+                    if first_token:
+                        inference_stats["time_to_first_token"] = round(first_token, 3)
                     # The footer's answer time leaves out the user's own thinking time.
                     perf_time = inference_stats["performance"].get("time") or {}
                     waited = perf_time.get("waiting_seconds") or 0
