@@ -97,6 +97,9 @@ GAIACPP = [
     "gaiacpp-windows-x64.exe",
     "gaiacpp-windows-x64.zip",
 ]
+# The one-line installers themselves, which a release carries in its checksum
+# file and the updater runs only after checking it.
+INSTALLERS = ["install.sh", "install.ps1"]
 
 # What each release really carried, less its Python and flagship agent files.
 # None carried the Mac update zip (#5682) or the frozen gaia, so a complete
@@ -104,8 +107,8 @@ GAIACPP = [
 V0_25_2 = _desktop("0.25.2") + _combined("0.25.2") + TUI + FEEDS
 V0_25_3 = _desktop("0.25.3") + TUI + FEEDS
 V0_25_4_RC1 = _desktop("0.25.4-rc.1") + _combined("0.25.4-rc.1") + TUI + FEEDS
-COMPLETE_0_25_2 = V0_25_2 + _mac_update("0.25.2") + CORE + GAIACPP
-COMPLETE_0_25_4_RC1 = V0_25_4_RC1 + _mac_update("0.25.4-rc.1") + CORE + GAIACPP
+COMPLETE_0_25_2 = V0_25_2 + _mac_update("0.25.2") + CORE + GAIACPP + INSTALLERS
+COMPLETE_0_25_4_RC1 = V0_25_4_RC1 + _mac_update("0.25.4-rc.1") + CORE + GAIACPP + INSTALLERS
 
 
 @pytest.fixture(autouse=True)
@@ -125,28 +128,30 @@ def _missing(tag: str, names: list[str], **kwargs) -> list[str]:
 
 def test_v0_25_3_is_refused_and_every_lost_file_is_named():
     assert sorted(_missing("v0.25.3", V0_25_3)) == sorted(
-        _combined("0.25.3") + _mac_update("0.25.3") + CORE + GAIACPP
+        _combined("0.25.3") + _mac_update("0.25.3") + CORE + GAIACPP + INSTALLERS
     )
 
 
 def test_a_release_without_the_mac_update_zip_is_refused():
-    assert _missing("v0.25.2", V0_25_2 + CORE + GAIACPP) == _mac_update("0.25.2")
+    assert _missing("v0.25.2", V0_25_2 + CORE + GAIACPP) == sorted(
+        _mac_update("0.25.2") + INSTALLERS
+    )
 
 
 def test_a_release_without_the_frozen_gaia_is_refused():
     # install.sh and install.ps1 fetch it from the release.
     names = V0_25_2 + _mac_update("0.25.2") + GAIACPP
-    assert sorted(_missing("v0.25.2", names)) == sorted(CORE)
+    assert sorted(_missing("v0.25.2", names)) == sorted(CORE + INSTALLERS)
 
 
 def test_a_release_without_gaiacpp_is_refused():
     names = V0_25_2 + _mac_update("0.25.2") + CORE
-    assert sorted(_missing("v0.25.2", names)) == GAIACPP
+    assert sorted(_missing("v0.25.2", names)) == sorted(GAIACPP + INSTALLERS)
 
 
 def test_an_rc_needs_gaiacpp_too():
     names = V0_25_4_RC1 + _mac_update("0.25.4-rc.1") + CORE
-    assert sorted(_missing("v0.25.4-rc1", names)) == GAIACPP
+    assert sorted(_missing("v0.25.4-rc1", names)) == sorted(GAIACPP + INSTALLERS)
 
 
 @pytest.mark.parametrize(
@@ -372,8 +377,9 @@ def _run(
 def test_the_cli_fails_and_names_the_files(monkeypatch, capsys):
     code, out = _run(monkeypatch, capsys, V0_25_3, "--tag", "v0.25.3")
     assert code == 1
-    assert out.startswith("::error::release v0.25.3 is missing 20 of ")
+    assert out.startswith("::error::release v0.25.3 is missing 22 of ")
     assert "gaia-0.25.3-win-x64-setup.exe" in out
+    assert "install.sh" in out and "install.ps1" in out
     assert "'Attach terminal installers'" in out and "'GitHub Release'" in out
 
 

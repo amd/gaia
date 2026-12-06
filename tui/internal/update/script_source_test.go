@@ -5,126 +5,101 @@ package update
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-// withScriptURL points the installer-script download at format (tag, name).
-func withScriptURL(t *testing.T, format string) {
-	t.Helper()
-	prev := installScriptURL
-	installScriptURL = format
-	t.Cleanup(func() { installScriptURL = prev })
-}
-
-func TestTheInstallerScriptComesFromTheReleaseTagOverHTTPS(t *testing.T) {
-	u, err := url.Parse(fmt.Sprintf(installScriptURL, "v0.27.1", "install.sh"))
+func TestTheInstallerComesFromTheReleasesDownloadOverHTTPSAndIsPinned(t *testing.T) {
+	u, err := url.Parse(ReleasesPage + "/download/v0.27.1/install.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Scheme != "https" || u.Host != "raw.githubusercontent.com" {
-		t.Errorf("installer script URL %s is not HTTPS on raw.githubusercontent.com", u)
+	if u.Scheme != "https" || u.Host != "github.com" {
+		t.Errorf("installer script URL %s is not HTTPS on github.com", u)
 	}
-	if !strings.Contains(u.Path, "/amd/gaia/v0.27.1/") {
-		t.Errorf("installer script URL %s is not pinned to the tag", u)
+	if !strings.Contains(u.Path, "/download/v0.27.1/") {
+		t.Errorf("installer script URL %s is not pinned to the release", u)
 	}
 }
 
-func TestScriptCommandAsksForTheTagsOwnScript(t *testing.T) {
-	var got []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = append(got, r.URL.Path)
-		fmt.Fprintln(w, "exit 0")
-	}))
-	t.Cleanup(srv.Close)
-	withScriptURL(t, srv.URL+"/%s/%s")
-	for _, os_ := range []string{"linux", "windows"} {
-		prev := goos
-		goos = os_
-		_, err := scriptCommand(context.Background(), t.TempDir(), "v0.26.0-rc2")
-		goos = prev
-		if err != nil {
-			t.Fatalf("%s: %v", os_, err)
-		}
+func TestInstallScriptNameIsTheOneLineInstallerForThisOS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the name is computed with the OS vars")
 	}
-	want := []string{"/v0.26.0-rc2/install.sh", "/v0.26.0-rc2/install.ps1"}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("requested %v, want %v", got, want)
+	if got := installScriptName(); got != "install.sh" {
+		t.Errorf("installScriptName = %q, want install.sh", got)
+	}
+	prev := goos
+	goos = "windows"
+	t.Cleanup(func() { goos = prev })
+	if got := installScriptName(); got != "install.ps1" {
+		t.Errorf("installScriptName = %q, want install.ps1", got)
+	}
+}
+
+func TestScriptCommandRunsTheReleasesOwnVerifiedInstaller(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runs install.sh under sh")
+	}
+	scriptName := installScriptName()
+	body := "exit 0\n"
+	r := scriptRelease(t, scriptName, sha256Hex(body)+"  "+scriptName+"\n", http.StatusOK, body)
+	dir := t.TempDir()
+	cmd, err := scriptCommand(context.Background(), dir, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sha256File(filepath.Join(dir, scriptName)); err != nil {
+		t.Fatal(err)
+	} else if got != sha256Hex(body) {
+		t.Errorf("the installer that would run is %q, want the release's checksum of %q", got, body)
+	}
+	if len(cmd.Args) < 2 || cmd.Args[1] != filepath.Join(dir, scriptName) {
+		t.Errorf("the command runs %v, want the verified file beside it", cmd.Args)
+	}
+}
+
+func TestAScriptThatMatchesItsChecksumRuns(t *testing.T) {
+	scriptName := installScriptName()
+	body := "exit 0\n"
+	r := scriptRelease(t, scriptName, sha256Hex(body)+"  "+scriptName+"\n", http.StatusOK, body)
+	cmd, err := scriptCommand(context.Background(), t.TempDir(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd == nil {
+		t.Fatal("a checksum that matches is not refused, so the installer must run")
+	}
+}
+
+func TestAScriptWithoutAChecksumIsRefused(t *testing.T) {
+	r := scriptRelease(t, "install.sh", sha256Hex("exit 0\n")+"  other.sh\n", http.StatusOK, "exit 0\n")
+	if _, err := scriptCommand(context.Background(), t.TempDir(), r); err == nil ||
+		!strings.Contains(err.Error(), "has no checksum for install.sh") {
+		t.Fatalf("err = %v; want one naming the missing checksum", err)
+	}
+}
+
+func TestAScriptThatDoesNotMatchItsChecksumIsRefused(t *testing.T) {
+	r := scriptRelease(t, "install.sh", sha256Hex("the real script")+"  install.sh\n", http.StatusOK, "the real script\n")
+	if _, err := scriptCommand(context.Background(), t.TempDir(), r); err == nil ||
+		!strings.Contains(err.Error(), "does not match its published checksum") {
+		t.Fatalf("err = %v; want a mismatch refused", err)
 	}
 }
 
 func TestScriptCommandRefusesATagThatIsNotARelease(t *testing.T) {
-	var hits int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits++
-		fmt.Fprintln(w, "exit 0")
-	}))
-	t.Cleanup(srv.Close)
-	withScriptURL(t, srv.URL+"/%s/%s")
 	for _, tag := range []string{
 		"", "main", "v0.26.0/../../evil", "..", "v0.26.0%2F..", `v0.26.0\..\x`,
 		"v0.26.0?x=", "v0.26.0#", "V0.26.0", "v0.26.0-rc0", "v0.26", "v0.26.0 ",
 		"v０.26.0", "refs/tags/v0.26.0",
 	} {
-		if _, err := scriptCommand(context.Background(), t.TempDir(), tag); err == nil {
+		if _, err := scriptCommand(context.Background(), t.TempDir(), Release{Tag: tag}); err == nil {
 			t.Errorf("tag %q was accepted", tag)
 		}
-	}
-	if hits != 0 {
-		t.Errorf("%d downloads for tags that are not releases", hits)
-	}
-}
-
-func TestScriptDownloadRefusesARedirectToAnotherHost(t *testing.T) {
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintln(w, "echo not the installer")
-	}))
-	t.Cleanup(other.Close)
-	// Same IP, different port, is a different host too.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
-	}))
-	t.Cleanup(srv.Close)
-	dest := filepath.Join(t.TempDir(), "install.sh")
-	err := downloadScript(context.Background(), srv.URL+"/v0.26.0/install.sh", dest)
-	if err == nil || !strings.Contains(err.Error(), "refusing a redirect") {
-		t.Fatalf("err = %v", err)
-	}
-	if _, err := os.Stat(dest); err == nil {
-		t.Error("a script was written from a redirect to another host")
-	}
-}
-
-func TestScriptDownloadFollowsARedirectOnTheSameHost(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/moved" {
-			fmt.Fprint(w, "exit 0\n")
-			return
-		}
-		http.Redirect(w, r, "/moved", http.StatusMovedPermanently)
-	}))
-	t.Cleanup(srv.Close)
-	dest := filepath.Join(t.TempDir(), "install.sh")
-	if err := downloadScript(context.Background(), srv.URL+"/x", dest); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(dest); string(b) != "exit 0\n" {
-		t.Errorf("script = %q", b)
-	}
-}
-
-func TestScriptDownloadStopsARedirectLoop(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, r.URL.Path+"x", http.StatusFound)
-	}))
-	t.Cleanup(srv.Close)
-	if err := downloadScript(context.Background(), srv.URL+"/a", filepath.Join(t.TempDir(), "s")); err == nil {
-		t.Fatal("a redirect loop was followed to completion")
 	}
 }
