@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { enMessages } from '../i18n/locales/en';
-import { ref, type MessageKey, type Param } from '../i18n/registry';
+import { ref, stripIsolates, type MessageKey, type Param } from '../i18n/registry';
 import type { Translate } from '../i18n/useT';
 import { placeInLine } from './chatAlerts';
 
 let toolActions: Map<string, MessageKey> | null = null;
 
-/** The tool label a backend narration opens with ("Writing file"), from its English. */
-function toolAction(text: string): MessageKey | undefined {
+function toolActionMap(): Map<string, MessageKey> {
     if (!toolActions) {
         toolActions = new Map();
         for (const [key, english] of Object.entries(enMessages)) {
@@ -18,7 +17,22 @@ function toolAction(text: string): MessageKey | undefined {
             }
         }
     }
-    return toolActions.get(text);
+    return toolActions;
+}
+
+/** The tool label a backend narration opens with ("Writing file"), from its English. */
+function toolAction(text: string): MessageKey | undefined {
+    return toolActionMap().get(text);
+}
+
+/** A localized "action: detail" row as [action, detail]; null for any other line, even one with a colon. */
+export function splitToolAction(t: Translate, line: string): [string, string] | null {
+    const m = /^(.+?): (.+)$/s.exec(line);
+    if (!m) return null;
+    for (const key of toolActionMap().values()) {
+        if (stripIsolates(t(key)) === stripIsolates(m[1])) return [m[1], m[2]];
+    }
+    return null;
 }
 
 /** "Writing file: notes.txt" in each language; a narration GAIA has no label for stays as sent. */
@@ -72,7 +86,7 @@ export function localizeContextReason(t: Translate, reason: string): string {
 export function localizeLiveStatus(t: Translate, label: string): string {
     const key = EXACT[label];
     if (key) return t(key);
-    const skill = /^Skill '([a-z0-9-]+)' was not restored after settings changed: ([^.]+)\. Reload it if needed\.$/.exec(label);
+    const skill = /^Skill '([a-z0-9:-]+)' was not restored after settings changed: ([^.]+)\. Reload it if needed\.$/.exec(label);
     if (skill) {
         const reason = SKILL_RELOAD_REASONS.get(skill[2]);
         if (reason) return t(reason, { skill: skill[1] });

@@ -29,36 +29,39 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 
 | File | Purpose |
 |------|---------|
-| `src/gaia/llm/lemonade_client.py` | GAIA's Lemonade client + `AGENT_PROFILES` model table |
+| `src/gaia/llm/lemonade_client.py` | GAIA's Lemonade client, the `MODELS` table, model ladders and `AGENT_PROFILES` |
+| `src/gaia/llm/model_fit.py` | Whether a model fits this machine, and how large a context window it gets |
+| `src/gaia/llm/lemonade_launcher.py` | Resolving how Lemonade is started on this machine |
 | `src/gaia/llm/providers/lemonade.py` | Provider adapter for the factory |
-| `src/gaia/llm/factory.py` | Picks provider (lemonade / claude / openai) |
+| `src/gaia/llm/factory.py` | Picks the provider (lemonade / claude; `openai` and `litellm` are retired and rejected — cloud models go through Lemonade) |
 | `src/gaia/installer/init_command.py` | `gaia init` — installs Lemonade + downloads models |
 
 ## Canonical models (verified in code)
 
 From `src/gaia/llm/lemonade_client.py`:
 
-| Use | Model | Size |
-|-----|-------|------|
-| General/default (`DEFAULT_MODEL_NAME`) | `Gemma-4-E4B-it-GGUF` | ~3 GB |
-| Every `AGENT_PROFILES` entry (chat, bash, talk, rag, vlm, minimal, mcp, sd) | `gemma-4-e4b` | ~3 GB |
-| Vision / VLM | `Gemma-4-E4B-it-GGUF` (default; `Qwen3-VL-4B-Instruct-GGUF` also supported) | ~3 GB |
-| Prompt enhancement | `Qwen3-8B-GGUF` | ~5 GB |
-| Legacy pinned sessions only | `Qwen3.5-35B-A3B-GGUF` — still a selectable model, no longer any profile's default | ~17 GB Q4_K_M |
+The default chat model follows the hardware. `DEFAULT_MODEL_LADDER`, largest first:
 
-Agents that omit `model_id` inherit `Gemma-4-E4B-it-GGUF` — the base `Agent` passes `model_id or DEFAULT_MODEL_NAME` to the client. One model id across every agent is deliberate: switching agents must never evict and cold-reload the resident model. Don't hardcode model IDs in new agents — let users override via the CLI `--model` flag or the agent's dataclass config.
+| Constant | Model | Where `gaia init` picks it |
+|----------|-------|----------------------------|
+| `LARGE_DEFAULT_MODEL_NAME` | `Qwen3.6-35B-A3B-GGUF` | A GPU that holds it (64 GB+ Strix Halo, 32 GB GPU) |
+| `DEFAULT_MODEL_NAME` | `Gemma-4-E4B-it-GGUF` (~8.5 GB) | 24 GB+ PCs and 10 GB+ GPUs |
+| `SMALL_DEFAULT_MODEL_NAME` | `Qwen3.5-4B-GGUF` | An 8 GB GPU |
+| `TINY_DEFAULT_MODEL_NAME` | `Qwen3.5-2B-GGUF` | The floor, on PCs with 16 GB of RAM or less |
+| `NPU_DEFAULT_MODEL_NAME` | `gemma4-it-e4b-FLM` | `gaia init --profile npu` on a Ryzen AI NPU |
 
-Context window is pinned per device profile, not per agent: `GPU_CTX_SIZE` (65536) and `NPU_CTX_SIZE` (32768, the FLM ceiling).
+`gaia init` records the pick as `default_model` in `~/.gaia/config.json`. Agents that omit `model_id` call `resolve_default_chat_model()` (`default_model`, else Gemma), so every agent shares one model id and switching agents never evicts and cold-reloads the resident model. Don't hardcode model IDs in new agents. `Gemma-4-E4B-it-GGUF` is also the default vision model; `Qwen3-VL-4B-Instruct-GGUF` is supported. `Qwen3.5-35B-A3B-GGUF` stays in `MODELS` only so old pinned sessions load.
+
+Context window is sized per model, not pinned per device: a model that declares `max_ctx_size` and `kv_bytes_per_token` in `MODELS` gets the largest window that fits this machine's memory (`largest_context` in `model_fit.py`), FLM models included (sized against system RAM; `gemma4-it-e4b-FLM` reaches 128K). Other models get their `min_ctx_size`, else `GPU_CTX_SIZE` (65536). `NPU_CTX_SIZE` (32768) is only the starting window for an FLM build with no memory figures, never a limit. Settings › Agent & model and `GAIA_CTX_SIZE` override it.
 
 ## Inference engines (Lemonade terminology)
 
 | Engine | Backend | AMD target |
 |--------|---------|------------|
-| OGA | ONNX GenAI | Ryzen AI 300-series NPU |
-| llamacpp | llama.cpp | Vulkan / ROCm / Metal / CPU |
-| FLM (FastFlowLM) | NPU-native LLM runtime | Ryzen AI NPU (`gemma4-it-e2b-FLM` chat; its `embed-gemma-300m-FLM` embedder isn't used: its search ranked at chance on FLM 1.0.7) |
+| llamacpp | llama.cpp | GPU via Vulkan |
+| FLM (FastFlowLM) | NPU-native LLM runtime | Ryzen AI NPU (`gemma4-it-e4b-FLM` chat; its `embed-gemma-300m-FLM` embedder isn't used: its search ranked at chance on FLM 1.0.7) |
 
-Hybrid mode (NPU + iGPU) is the sweet spot on Ryzen AI 300 series. FLM caps context at `NPU_CTX_SIZE` (32768) — hand it the GPU window and it fails to load. Documents and memory embed on the GPU even then: FLM's embedder ranked text at chance on FLM 1.0.7, and Lemonade keeps one model per type, so the GGUF embedder loads beside the FLM chat model.
+GAIA offers only what it has proven: llama.cpp on **Vulkan** for the GPU and **FastFlowLM** for the NPU (`GaiaConfig.TESTED_LLAMACPP_BACKENDS` in `src/gaia/config.py`). Lemonade may report ROCm, CPU or other backends; don't offer them to users. Documents and memory embed with the GGUF embedder even when chat runs on the NPU: FLM's embedder ranked text at chance on FLM 1.0.7, and Lemonade keeps one model per type, so the GGUF embedder loads beside the FLM chat model. While chat runs on the NPU, image reading is off rather than loading a second model.
 
 ## Python integration via GAIA
 
@@ -92,14 +95,14 @@ lemonade run <model>
 # GAIA side
 gaia init                              # Installs Lemonade + downloads models
 gaia llm "query"                       # Smoke test
-gaia llm "query" --model Qwen3.5-35B-A3B-GGUF
+gaia llm "query" --model Qwen3.6-35B-A3B-GGUF
 gaia llm "query" --base-url http://remote:13305/api/v1
 ```
 
 Lemonade Server ships a browser GUI at `http://localhost:13305` for interactive model management.
 
 There is no cross-platform "serve" command, so never hard-code one. Lemonade removed the
-`lemonade-server` CLI in 10.7; GAIA pins 2026.48.3, where Windows runs `LemonadeServer.exe
+`lemonade-server` CLI in 10.7; GAIA pins 2026.50.3, where Windows runs `LemonadeServer.exe
 --silent`, Linux runs the `lemond` systemd unit, and macOS runs `lemond` directly. Resolve
 it through `gaia.llm.lemonade_launcher` — `resolve_lemonade()` / `build_start_command()` to
 launch, `describe_start_hint()` for anything shown to a user. Modern Lemonade takes no
@@ -112,17 +115,9 @@ context size at launch (no flag, no env var); GAIA sends its per-profile window 
 |---------|--------------|-----|
 | `Connection refused` on port 13305 | Server not running | Print `describe_start_hint().instruction` — it resolves the platform-correct command. `gaia init` if Lemonade isn't installed at all |
 | Model 404 | Not downloaded | `lemonade pull <model>` or `gaia download` |
-| NPU unavailable | Not Ryzen AI 300-series or Linux (NPU is Win11 only today) | Fall back to llamacpp |
-| OOM after overriding to a large model | <24 GB system/VRAM for `Qwen3.5-35B-A3B-GGUF` | Drop the override — the default `Gemma-4-E4B-it-GGUF` is ~3 GB |
+| NPU unavailable | No Ryzen AI NPU, or the `flm:npu` backend isn't installed | Pick a GPU model; a download installs the FLM backend first (`ensure_npu_backend`) |
+| OOM or refused load after overriding to a large model | The model doesn't fit this machine's memory | Drop the override and let the ladder pick; `check_free_memory` in `model_fit.py` explains what is needed and free |
 | Slow cold start | Model weights on cold disk | Warm cache; persist `~/.cache/lemonade` in Docker |
-
-## Platform support
-
-| Platform | NPU | GPU | CPU |
-|----------|-----|-----|-----|
-| Windows 11 | Ryzen AI 300 | Vulkan / ROCm | All x86-64 |
-| Ubuntu 24.04+ | – | Vulkan / ROCm | All x86-64 |
-| macOS 14+ | – | Metal (Apple Silicon) | ARM64 |
 
 ## External resources
 
@@ -133,6 +128,6 @@ context size at launch (no flag, no env var); GAIA sends its per-profile window 
 ## Common pitfalls
 
 - **Hard-coded `localhost:13305`** — break Docker/remote; use env var
-- **Pinning a large model per-agent** — every agent shares `Gemma-4-E4B-it-GGUF` so agent switches don't evict and reload; a per-agent pin reintroduces cold reloads
+- **Pinning a model per-agent** — every agent shares the `default_model` pick so agent switches don't evict and reload; a per-agent pin reintroduces cold reloads
 - **Measuring throughput without warmup** — first token latency includes weight load; always warm once
-- **Assuming NPU is always available** — guard with a capability probe before calling `--use-npu` paths
+- **Assuming NPU is always available** — offer NPU models only where one is available (`npu_chat_models_that_fit`)

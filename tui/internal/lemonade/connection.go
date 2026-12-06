@@ -18,6 +18,12 @@ import (
 
 const DefaultBaseURL = "http://localhost:13305/api/v1"
 
+// LocalPorts are the ports a locally installed Lemonade listens on, the same
+// list as gaia.llm.lemonade_choice.DETECT_PORTS (pinned by
+// tests/unit/test_default_model_drift.py). A var so tests can point it at a
+// stub server.
+var LocalPorts = []string{"13305"}
+
 // EmbeddedState records the private Lemonade endpoint, whose port and key are
 // chosen when GAIA starts it. Never include this structure in logs or errors.
 type EmbeddedState struct {
@@ -118,6 +124,23 @@ func stoppedOwnPort() int {
 
 // A bare Lemonade origin means its standard API. Preserve an explicitly
 // configured API path, including reverse proxies serving a different prefix.
+// DisplayURL is base with its user:password@ part shown as ***@, for messages.
+func DisplayURL(base string) string {
+	u, err := url.Parse(base)
+	if err != nil || u.User == nil {
+		return base
+	}
+	u.User = nil
+	return strings.Replace(u.String(), "://", "://***@", 1)
+}
+
+// SignInHidden reports whether base is an address the agent showed with its
+// sign-in part replaced by ***, so it can't be used to make requests.
+func SignInHidden(base string) bool {
+	u, err := url.Parse(base)
+	return err == nil && u.User != nil && u.User.Username() == "***"
+}
+
 func normalizeBaseURL(base string) string {
 	base = strings.TrimRight(base, "/")
 	u, err := url.Parse(base)

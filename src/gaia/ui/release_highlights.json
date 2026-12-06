@@ -1,0 +1,17 @@
+{
+  "version": "0.27.2",
+  "url": "https://amd-gaia.ai/docs/releases/v0.27.2",
+  "new": [
+    "Use GAIA's native agent from Claude Code",
+    "A terminal in the desktop app",
+    "Add any OpenAI-compatible cloud provider",
+    "Fast and light and Full-featured share one memory",
+    "Choose the folder a chat works in"
+  ],
+  "fixed": [
+    "Stricter folder and approval checks",
+    "Secrets stay out of view",
+    "Fast and light handles more setups"
+  ],
+  "more": 13
+}

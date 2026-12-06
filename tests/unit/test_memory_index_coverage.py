@@ -23,6 +23,7 @@ from gaia.agents.base.memory import (
     _embedding_to_blob,
 )
 from gaia.agents.base.memory_store import MemoryStore
+from gaia.utils.vector_index import METRIC_INNER_PRODUCT, FlatIndex
 
 DIM = 512
 
@@ -44,8 +45,8 @@ class _Host(MemoryMixin):
         self._memory_context = "work"
         self._embedding_dim = DIM
         self._vectors = vectors
-        self._faiss_index = None
-        self._faiss_id_map = []
+        self._vector_index = None
+        self._vector_id_map = []
 
     def _embed_text(self, text):
         return self._vectors[text]
@@ -82,10 +83,10 @@ def test_rebuild_indexes_every_embedded_memory(store, count):
     vectors, first_id = _fill(store, count)
     host = _Host(store, vectors)
 
-    host._rebuild_faiss_index()
+    host._rebuild_vector_index()
 
-    assert host._faiss_index.ntotal == count
-    assert first_id in host._faiss_id_map
+    assert host._vector_index.ntotal == count
+    assert first_id in host._vector_id_map
 
 
 @pytest.mark.parametrize("count", [150, 250])
@@ -94,7 +95,7 @@ def test_semantic_recall_reaches_a_memory_past_the_first_hundred(store, count):
     query = "which reading was taken on the oldest day"
     vectors[query] = _axis(0)
     host = _Host(store, vectors)
-    host._rebuild_faiss_index()
+    host._rebuild_vector_index()
 
     results = host._hybrid_search(query, top_k=3)
 
@@ -146,9 +147,9 @@ def test_procedure_rebuild_indexes_every_procedure(store):
         )
     host = _Host(store, {})
 
-    host._rebuild_proc_faiss_index()
+    host._rebuild_proc_vector_index()
 
-    assert host._proc_faiss_index.ntotal == 150
+    assert host._proc_vector_index.ntotal == 150
 
 
 def test_resolving_hits_by_id_applies_filters(store):
@@ -182,11 +183,11 @@ def test_an_unreadable_memory_vector_is_counted_not_fatal(store, caplog):
     host = _Host(store, vectors)
 
     with _unreadable(_embedding_to_blob(_axis(0))):
-        host._rebuild_faiss_index()
+        host._rebuild_vector_index()
 
-    assert host._faiss_index.ntotal == 2
-    assert first_id not in host._faiss_id_map
-    assert WRITE_FAILURE_INDEX in host.memory_write_failures()
+    assert host._vector_index.ntotal == 2
+    assert first_id not in host._vector_id_map
+    assert WRITE_FAILURE_INDEX in host._memory_write_failures
     assert any(
         "1 stored search vector(s)" in r.getMessage()
         for r in caplog.records
@@ -212,10 +213,10 @@ def test_an_unreadable_or_misshapen_procedure_vector_is_counted(store, caplog):
     host = _Host(store, {})
 
     with _unreadable(_embedding_to_blob(bad)):
-        host._rebuild_proc_faiss_index()
+        host._rebuild_proc_vector_index()
 
-    assert host._proc_faiss_index.ntotal == 1
-    assert WRITE_FAILURE_INDEX in host.memory_write_failures()
+    assert host._proc_vector_index.ntotal == 1
+    assert WRITE_FAILURE_INDEX in host._memory_write_failures
     assert any(
         "2 stored procedure search vector(s)" in r.getMessage()
         for r in caplog.records
@@ -233,17 +234,16 @@ def test_procedure_rebuild_follows_the_active_embedder_dimension(store):
         )
     host = _Host(store, {})
 
-    host._rebuild_proc_faiss_index()
+    host._rebuild_proc_vector_index()
 
-    assert host._proc_faiss_index.ntotal == 3
-    hits = host._proc_faiss_search(_axis(1), top_k=1)
-    assert [pid for pid, _ in hits] == [host._proc_faiss_id_map[1]]
+    assert host._proc_vector_index.ntotal == 3
+    hits = host._proc_vector_search(_axis(1), top_k=1)
+    assert [pid for pid, _ in hits] == [host._proc_vector_id_map[1]]
 
 
 def test_procedure_search_pairs_one_index_with_its_own_ids():
     import threading
 
-    faiss = pytest.importorskip("faiss")
     from gaia.agents.base.procedural_memory import (
         _PROC_INDEX_LOCK,
         ProceduralMemoryMixin,
@@ -253,24 +253,24 @@ def test_procedure_search_pairs_one_index_with_its_own_ids():
         pass
 
     host = Host()
-    old = faiss.IndexFlatIP(4)
+    old = FlatIndex(4, METRIC_INNER_PRODUCT)
     old.add(np.eye(4, dtype=np.float32)[[0, 2]])
-    host._proc_faiss_index = old
-    host._proc_faiss_id_map = ["old-0", "old-1"]
-    new = faiss.IndexFlatIP(4)
+    host._proc_vector_index = old
+    host._proc_vector_id_map = ["old-0", "old-1"]
+    new = FlatIndex(4, METRIC_INNER_PRODUCT)
     new.add(np.eye(4, dtype=np.float32)[2:])
     result = []
 
     with _PROC_INDEX_LOCK:  # a rebuild is mid-swap
         searcher = threading.Thread(
             target=lambda: result.extend(
-                host._proc_faiss_search(np.eye(4, dtype=np.float32)[2], 1)
+                host._proc_vector_search(np.eye(4, dtype=np.float32)[2], 1)
             )
         )
         searcher.start()
         searcher.join(timeout=0.3)
-        host._proc_faiss_index = new
-        host._proc_faiss_id_map = ["new-0", "new-1"]
+        host._proc_vector_index = new
+        host._proc_vector_id_map = ["new-0", "new-1"]
     searcher.join(timeout=5)
 
     assert result and result[0][0] == "new-0"

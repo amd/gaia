@@ -135,13 +135,13 @@ class TestChatAgent:
                 agent.rag.use_lemonade_embeddings = True
 
             with (
-                patch("gaia.rag.sdk.faiss") as mock_faiss,
+                patch("gaia.rag.sdk.FlatIndex") as mock_flat_index,
                 patch.object(agent.rag, "_load_embedder", mock_load_embedder),
             ):
-                # Setup mock FAISS index
+                # Setup mock vector index
                 mock_index = Mock()
                 mock_index.ntotal = 1
-                mock_faiss.IndexFlatL2.return_value = mock_index
+                mock_flat_index.return_value = mock_index
 
                 # Step 1: Index the document (what /index command does)
                 result = agent.rag.index_document(str(test_file))
@@ -187,13 +187,13 @@ class TestChatAgent:
                 agent.rag.use_lemonade_embeddings = True
 
             with (
-                patch("gaia.rag.sdk.faiss") as mock_faiss,
+                patch("gaia.rag.sdk.FlatIndex") as mock_flat_index,
                 patch.object(agent.rag, "_load_embedder", mock_load_embedder),
             ):
-                # Setup mock FAISS index
+                # Setup mock vector index
                 mock_index = Mock()
                 mock_index.ntotal = 1
-                mock_faiss.IndexFlatL2.return_value = mock_index
+                mock_flat_index.return_value = mock_index
 
                 # Index the document
                 result = agent.rag.index_document(str(test_file))
@@ -232,13 +232,13 @@ class TestChatAgent:
                 agent.rag.use_lemonade_embeddings = True
 
             with (
-                patch("gaia.rag.sdk.faiss") as mock_faiss,
+                patch("gaia.rag.sdk.FlatIndex") as mock_flat_index,
                 patch.object(agent.rag, "_load_embedder", mock_load_embedder),
             ):
-                # Setup mock FAISS index
+                # Setup mock vector index
                 mock_index = Mock()
                 mock_index.ntotal = 2
-                mock_faiss.IndexFlatL2.return_value = mock_index
+                mock_flat_index.return_value = mock_index
 
                 # Index both documents
                 result1 = agent.rag.index_document(str(test_file1))
@@ -294,13 +294,13 @@ class TestChatAgent:
                 agent.rag.use_lemonade_embeddings = True
 
             with (
-                patch("gaia.rag.sdk.faiss") as mock_faiss,
+                patch("gaia.rag.sdk.FlatIndex") as mock_flat_index,
                 patch.object(agent.rag, "_load_embedder", mock_load_embedder),
             ):
-                # Setup mock FAISS index
+                # Setup mock vector index
                 mock_index = Mock()
                 mock_index.ntotal = 1
-                mock_faiss.IndexFlatL2.return_value = mock_index
+                mock_flat_index.return_value = mock_index
 
                 # Index the document
                 result = agent.rag.index_document(str(test_file))
@@ -366,12 +366,12 @@ class TestChatAgent:
                 agent.rag.use_lemonade_embeddings = True
 
             with (
-                patch("gaia.rag.sdk.faiss") as mock_faiss,
+                patch("gaia.rag.sdk.FlatIndex") as mock_flat_index,
                 patch.object(agent.rag, "_load_embedder", mock_load_embedder),
             ):
                 mock_index = Mock()
                 mock_index.ntotal = 1
-                mock_faiss.IndexFlatL2.return_value = mock_index
+                mock_flat_index.return_value = mock_index
                 result = agent.rag.index_document(str(test_file))
                 assert result.get("success"), f"Indexing failed: {result.get('error')}"
 

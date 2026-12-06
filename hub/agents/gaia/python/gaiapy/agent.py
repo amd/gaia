@@ -30,8 +30,8 @@ directly onto the flags below:
     github-triage    -> MCP connector  (inherited from ChatAgent)
 
 Skills are discovered from the bundled ``skills/`` directory (highest-precedence
-root) and declared in ``gaia-agent.yaml``. Following the email agent's precedent
-(#2848), **no skill set loads by default** — the manifest ships its
+root) and declared in ``gaia-agent.yaml``. Per #2848, **no skill set loads by
+default** — the manifest ships its
 ``default_skill_set`` commented out until an eval measures the prompt-token cost.
 No sets are declared, so any ``GAIA_SKILL_SET`` stops startup. Task skills load
 mid-session through the skill-library tools in
@@ -47,6 +47,7 @@ import os
 import sys
 from collections import deque
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, ClassVar, Dict, FrozenSet, List, Optional, Set, Tuple
 
@@ -74,8 +75,10 @@ from gaiapy.research import (
     split_research_command,
 )
 
+from gaia import developer_mode, harness_modes
 from gaia.agents.base.agent import default_max_steps, parse_skill_manifest
 from gaia.agents.base.history import context_window
+from gaia.agents.base.model_features import tier_override
 from gaia.agents.base.project_map import ProjectMapMixin, is_code_repository
 from gaia.agents.base.skill_catalog import catalog_env_override
 from gaia.agents.base.skill_loader import (
@@ -208,7 +211,7 @@ _MANIFEST_CANDIDATES = (
     Path(__file__).resolve().parent.parent / "gaia-agent.yaml",
 )
 
-#: Env override for the active skill set, mirroring the email agent's channel.
+#: Env override for the active skill set.
 SKILL_SET_ENV = "GAIA_SKILL_SET"
 
 #: Env override for the fast conversational path (#4103).
@@ -298,10 +301,13 @@ class GaiaAgentConfig(ChatAgentConfig):
     # resolution order is explicit arg -> env -> manifest default.
     skill_set: Optional[str] = None
 
-    # Explicit opt-in, independent of diagnostic --dev output. Inherited by WebUI.
-    developer_mode: bool = field(
-        default_factory=lambda: os.environ.get("GAIA_DEVELOPER_MODE") == "1"
-    )
+    # Explicit opt-in, independent of diagnostic --dev output: the environment,
+    # else the Developer mode switch both apps save. Runs only on a model that
+    # passed the coding evals (gaia.developer_mode).
+    developer_mode: bool = field(default_factory=developer_mode.is_requested)
+    #: Set when a launch flag decided ``developer_mode``: the saved switch moving
+    #: then changes nothing, so the agent is not rebuilt for it.
+    developer_mode_pinned: bool = False
 
     # Lazy skill-body activation (#2848 follow-up): per-turn semantic
     # selection of which LOADED skill's body actually renders, instead of
@@ -410,6 +416,23 @@ def _code_search_start(allowed: List[str]) -> str:
     return (repos or folders or allowed or [os.getcwd()])[0]
 
 
+def _apply_features_to_config(config: GaiaAgentConfig, setup) -> None:
+    """Switch off, before construction, the prompt text and setup of parts that are off."""
+    if not setup.on("web"):
+        config.enable_browser = False
+    if not setup.on("document_search"):
+        # Indexing them would load the search model for tools that are withheld.
+        config.rag_documents = []
+    if not setup.on("skills"):
+        config.dynamic_skills = False
+        config.skill_discovery = False
+        config.skill_suggestions = False
+        config.skill_autoload = False
+    if not setup.on("media"):
+        config.enable_sd_tools = False
+        config.enable_audio_generation_tools = False
+
+
 def _apply_fast_mode(config: GaiaAgentConfig) -> None:
     """Rewrite *config* in place into the fast conversational path (#4103).
 
@@ -513,6 +536,8 @@ class GaiaAgent(
                 "[gaia] fast mode: conversational profile only — no documents, "
                 "files, web or skills this session"
             )
+        features = harness_modes.current()
+        _apply_features_to_config(resolved, features)
         self._research_brief: Optional[str] = None
         self._web_calls: deque = deque(maxlen=WEB_CALLS_KEPT)
         self._turn_web_calls: List[Tuple[str, Any, Any]] = []
@@ -520,17 +545,59 @@ class GaiaAgent(
         requested = resolved.model_id
         if requested is None and not resolved.use_claude:
             requested = GaiaConfig.load().default_model
+        self._feature_tier_at_build = tier_override()[0]
+        #: Developer mode as asked for and what stops it; the apps show this.
+        # A Claude session names no chat model of its own, so nothing passes the gate.
+        self.developer_mode_state = developer_mode.resolve(
+            None if resolved.use_claude else requested,
+            asked=resolved.developer_mode,
+        )
+        if resolved.developer_mode and not self.developer_mode_state.active:
+            logger.warning(
+                "[gaia] developer mode is on but not running: the chat model is "
+                "%s and it needs %s",
+                requested or "not set",
+                developer_mode.REQUIRED_MODEL_LABEL,
+            )
+        # Decided before the tools register: they are built in super().__init__.
+        resolved.developer_mode = self.developer_mode_state.active
         if is_hybrid_model(requested):
             router = HybridRouter()
             # Built on the cheap model; each turn's route switches as needed.
             resolved.model_id = router.settings.cheap_model
         super().__init__(config=resolved)
+        #: The Settings › Features parts this agent was built with.
+        self.features = features
+        self.features_withheld: List[str] = self._withhold_features_off(features)
         #: Picks each turn's model when the session runs on ``hybrid``.
         self.hybrid_router: Optional[HybridRouter] = router
         self.last_route: Optional[RouteDecision] = None
         if self.config.developer_mode:
             self.load_skill(ENGINEERING_SKILL)
             self._start_engineering_setup()
+
+    def built_settings_changed(self) -> bool:
+        """Also true when the Developer mode switch moved since this agent was built."""
+        return (
+            super().built_settings_changed()
+            or self.developer_mode_changed()
+            or self.feature_tier_changed()
+        )
+
+    def feature_tier_changed(self) -> bool:
+        """True when the forced feature tier differs from the one this agent was built with."""
+        built = getattr(self, "_feature_tier_at_build", None)
+        return built is not None and built != tier_override()[0]
+
+    def developer_mode_changed(self) -> bool:
+        """True when developer mode is asked for differently than at build time.
+
+        The engineering skill and tools register as the agent is built, so a
+        chat must rebuild its agent to follow the switch.
+        """
+        if getattr(self.config, "developer_mode_pinned", False):
+            return False
+        return developer_mode.is_requested() != self.developer_mode_state.requested
 
     def process_query(self, user_input, *args, **kwargs):
         """Run a turn; on ``hybrid``, first move to the model its route picks.
@@ -638,6 +705,28 @@ class GaiaAgent(
         if not self._full_project_context():
             return ""
         return REPOSITORY_WORK_PROMPT
+
+    def _withhold_features_off(self, setup) -> List[str]:
+        """Withhold the tools of Settings › Features parts that are off; return their names.
+
+        Only patterns naming a tool this agent has: a compact model's tier may
+        already have left some out.
+        """
+        # The whole registry, as deny_tools checks: get_tools_info may list only the core set.
+        present = set(self._tools_registry)
+        patterns = [
+            p
+            for p in harness_modes.gaiapy_tool_patterns(setup)
+            if any(fnmatchcase(name, p) for name in present)
+        ]
+        if not setup.on("skills"):
+            self._learned_skills_enabled = False
+        if not patterns:
+            return []
+        withheld = self.deny_tools(patterns)
+        self.rebuild_system_prompt()
+        logger.info("[gaia] features off: withheld %d tools", len(withheld))
+        return withheld
 
     @property
     def _always_on_skill_names(self):
@@ -988,14 +1077,14 @@ class GaiaAgent(
         )
 
     def _skills_in_use(self, user_input: str) -> FrozenSet[str]:
-        """Loaded skills, plus one *user_input* runs as ``/<skill-name> ...``.
+        """Loaded skills, plus the one *user_input* names as ``/<skill-name>``.
 
         The command loads its skill after the turn's context is built, so
         without it the hint would name the skill the user just typed.
         """
         from gaia.skills.command import parse_skill_command
 
-        command = parse_skill_command(user_input or "")
+        command = parse_skill_command(user_input or "", self.skill_manager.discover())
         typed = {command.name} if command is not None else set()
         return frozenset(self.loaded_skills) | typed
 

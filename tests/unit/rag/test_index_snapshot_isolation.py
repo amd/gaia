@@ -20,7 +20,6 @@ def _vector(text: str) -> np.ndarray:
 
 @pytest.fixture
 def rag(tmp_path):
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         sdk = RAGSDK(
             RAGConfig(cache_dir=str(tmp_path / "cache"), allowed_paths=[str(tmp_path)])

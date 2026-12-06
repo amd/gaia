@@ -27,9 +27,9 @@ using json = nlohmann::json;
 // ---- Constants (mirrors Python LemonadeClient defaults) ----
 
 inline constexpr const char* LEMONADE_DEFAULT_URL        = "http://localhost:13305/api/v1";
-inline constexpr const char* LEMONADE_DEFAULT_MODEL      = "Qwen3-0.6B-GGUF";
 inline constexpr int         LEMONADE_REQUEST_TIMEOUT    = 900;   // 15 min  (matches Python)
 inline constexpr int         LEMONADE_MODEL_LOAD_TIMEOUT = 12000; // ~200 min (matches Python)
+inline constexpr size_t      LEMONADE_MAX_REPLY_BYTES    = 64u << 20; // one chat reply, as received
 
 // ---- Config ----
 
@@ -136,6 +136,10 @@ public:
     /// `total_slots` in /props on a bare llama.cpp server. Mirrors Python slot_count().
     ModelCapacity modelCapacity(const std::string& modelId);
 
+    /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.
+    /// @throws HttpError or json::parse_error when the server cannot answer.
+    json serverProps();
+
     /// The `--parallel N` / `-np N` value in a llama.cpp argument list; 0 when absent.
     static int slotsInFlags(const std::vector<std::string>& flags);
 
@@ -223,8 +227,10 @@ public:
 
     /// POST /chat/completions and return the raw response body string.
     /// @param requestBody  OpenAI-compatible request JSON
-    /// @param timeoutSec   Max seconds to wait (default: LEMONADE_REQUEST_TIMEOUT)
-    /// @throws std::runtime_error on HTTP or connection error
+    /// @param timeoutSec   Max seconds for the whole reply to arrive, and to wait for any
+    ///                     one read (default: LEMONADE_REQUEST_TIMEOUT). A reply still
+    ///                     arriving after that is given up on.
+    /// @throws std::runtime_error on HTTP or connection error, or a reply over maxReplyBytes()
     std::string chatCompletions(const json& requestBody,
                                 int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
 
@@ -234,8 +240,13 @@ public:
     ///
     /// @param requestBody  OpenAI-compatible request JSON (stream field added automatically)
     /// @param onToken      Callback invoked for each content token
-    /// @param timeoutSec   Max seconds to wait (default: LEMONADE_REQUEST_TIMEOUT)
-    /// @throws std::runtime_error on HTTP or connection error
+    /// @param timeoutSec   Max seconds to wait for new output: the first piece, and each
+    ///                     one after it (default: LEMONADE_REQUEST_TIMEOUT). Output is
+    ///                     answer or reasoning text, a piece of a tool call, or token
+    ///                     counts; keep-alive lines and empty events are not. A reply
+    ///                     that keeps producing runs as long as it needs.
+    /// @throws std::runtime_error on HTTP or connection error, a reply that stops
+    ///         producing, or one over maxReplyBytes()
     std::string chatCompletionsStreaming(const json& requestBody,
                                          StreamCallback onToken,
                                          int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
@@ -254,6 +265,8 @@ public:
     // ---- Configuration ----
 
     const std::string& baseUrl() const { return baseUrl_; }
+    /// baseUrl() without its `user:password@` part, for anything shown or logged.
+    std::string displayUrl() const { return redactUrlCredentials(baseUrl_); }
     /// Normalize and store the URL (preserves /v1 or /api/v1, otherwise appends /api/v1).
     void setBaseUrl(const std::string& url);
 
@@ -276,6 +289,18 @@ public:
 
     /// Called with each piece of reasoning a streamed reply carries; empty stops that.
     void setReasoningCallback(StreamCallback cb) { reasoningCallback_ = std::move(cb); }
+
+    /// Called as a streamed reply grows a tool call, with the call written so far; empty stops that.
+    void setToolCallCallback(std::function<void(const ToolCall&)> cb) { toolCallCallback_ = std::move(cb); }
+
+    /// Largest chat reply kept, in bytes as received (default LEMONADE_MAX_REPLY_BYTES).
+    /// A larger reply is an error, streamed or not.
+    /// @throws std::invalid_argument for 0
+    void setMaxReplyBytes(size_t bytes) {
+        if (bytes == 0) throw std::invalid_argument("LemonadeClient::setMaxReplyBytes: the limit must be > 0 bytes");
+        maxReplyBytes_ = bytes;
+    }
+    size_t maxReplyBytes() const { return maxReplyBytes_; }
 
     /// Polled on every streamed chunk; returning true ends the stream early.
     void setAbortCheck(std::function<bool()> check) {
@@ -309,8 +334,10 @@ private:
     std::string recipeModel_;
     bool debug_ = false;
     bool hasApiKey_ = false;
+    size_t maxReplyBytes_ = LEMONADE_MAX_REPLY_BYTES;
     std::function<bool()> abortCheck_;
     StreamCallback reasoningCallback_;
+    std::function<void(const ToolCall&)> toolCallCallback_;
     HttpClient http_;
 };
 

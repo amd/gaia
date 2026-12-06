@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include <gaia/agent.h>
+#include <gaia/automation_store.h>
 #include <gaia/document_index.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
@@ -24,6 +26,7 @@
 #include <gaia/workspace.h>
 
 #include <atomic>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 
@@ -32,9 +35,13 @@ namespace gaia {
 class GaiaAgent : public Agent {
 public:
     struct Options {
-        bool webTools = true;  // web_fetch (still CONFIRM-gated)
+        bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
+        // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
+        bool learnedSkills = true;
+        // The tools to review, dismiss and undo skill corrections suggested while idle. Off unless asked for.
+        bool learning = false;
         // Folders the tools may touch; empty = the working directory. Ignored
         // with fullAccess, which lets the tools reach anywhere the user can.
         std::vector<std::string> workspaceRoots;
@@ -43,11 +50,16 @@ public:
         // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
         bool unattended = false;
         bool documents = true;       // index_document / query_documents
+        bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()
+        bool automations = true;     // scheduled reminders, summaries, alerts and triggers
+        std::string automationsPath; // empty = AutomationStore::defaultPath()
         bool vision = true;          // analyze_image
+        bool visionOff = false;      // the user switched image reading off: calls and the prompt say so
         std::string visionModel;     // empty = the agent's own model
+        int visionTimeoutSec = 900;  // one analyze_image call, as long as any model request
         std::string transcribeModel; // empty = no transcribe_audio
         std::string audioBaseUrl;    // empty = the agent's endpoint
         std::string imageModel;      // empty = no generate_image
@@ -70,9 +82,31 @@ public:
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
 
+    /// Files the user took off this chat; the prompt names them so the model leaves them alone.
+    void setRemovedDocuments(std::vector<std::string> paths);
+
+    /// Whether the background goal loop may be running this turn. Unset = never, so
+    /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
+    void setGoalRunCheck(std::function<bool()> mayBeGoalRun) { goalRunCheck_ = std::move(mayBeGoalRun); }
+
+    /// How analyze_image reads pictures from now on, set between turns by a host that picked the
+    /// reader (the Agent UI). `model`: the model to read with; "" = --vision-model, else the agent's
+    /// own. `unavailable`: why no model can read them, said instead of sending the picture anywhere.
+    void setVisionReader(std::string model, std::string unavailable) {
+        turnVisionModel_ = std::move(model);
+        turnVisionUnavailable_ = std::move(unavailable);
+    }
+
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
+
+    /// The approval line for an automation call, naming the automation an id points to; "" for any other tool.
+    std::string automationConfirmSummary(const std::string& tool, const json& args) const;
+
+    /// For create_automation while Discord isn't paired, the line that says before
+    /// approval that nothing will deliver it; "" otherwise.
+    std::string automationDeliveryWarning(const std::string& tool) const;
 
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
@@ -81,6 +115,38 @@ public:
     json helperStats() const;
 
     DocumentIndex* documents() { return docs_.get(); }
+
+    /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
+    /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
+    void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
+
+    /// The scopes learned skill changes are read from in memory: the Python
+    /// flagship's own, so a correction it saved applies here too.
+    static const std::vector<std::string>& learnedSkillScopes();
+
+    /// Whether learned skill changes apply right now: off with --no-learned-skills or
+    /// GAIA_NO_LEARNED_SKILLS, with no memory, and in a chat whose memory is off or private.
+    bool learnedSkillsApply() const;
+
+    /// `authored` with this agent's learned changes composed in. Never throws.
+    ResolvedSkill learnedSkillBody(const Skill& authored) const;
+
+    /// Whether this chat may learn right now: learning on, memory on and not private, and a
+    /// model whose tier has it. Read per turn, as the chat's switches and model can change.
+    bool learningAllowed() const;
+
+    /// The skills whose instructions the turn in progress was given.
+    std::vector<std::string> skillsInPlay() const;
+
+    /// The approval card's text for a call that changes learned skills; "" for any other tool.
+    std::string learningConfirmSummary(const std::string& tool, const json& args) const;
+
+    /// What the user is told when document search or image reading is needed while switched off.
+    static const char* documentsOffNotice();
+    static const char* visionOffNotice();
+
+    /// Image files (PNG, JPEG, GIF, WebP, BMP) among `paths`, by extension.
+    static std::vector<std::string> imageFiles(const std::vector<std::string>& paths);
 
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
@@ -99,12 +165,28 @@ protected:
 
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void onTurnStart() override;
+    /// The current time, sent with the turn's message so the system prompt holds only the date.
+    std::string turnContext() const override;
+    void prepareTurnMessages(std::vector<Message>& userMessages) override;
+    void onTurnEnd() override;
 
     UsageStats sideUsage() const override;
 
 public:
+    /// Split a `/research` or `/research-report` turn into `{notes, topic}`,
+    /// where `notes` are leading bracketed app notes (e.g. working folder).
+    /// Returns nullopt for ordinary messages.
+    static std::optional<std::pair<std::string, std::string>> splitResearchCommand(const std::string& text);
+
+    /// The user message kept in conversation history for a `/research` turn.
+    static std::string researchMessage(const std::string& notes, const std::string& topic);
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
+
+    /// Where chat for `modelId` at `baseUrl` is answered, as the prompt states it: this
+    /// machine, or the named cloud provider and what is sent there.
+    static std::string inferenceLocation(const std::string& modelId, const std::string& baseUrl,
+                                         const std::string& cloudProvider = "");
 
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
@@ -112,6 +194,10 @@ public:
     /// What a chat user can do about a reply cut off at the limit: the app and the terminal UI
     /// set the limit themselves, so "--max-tokens" names nothing they can reach.
     static constexpr const char* kChatReplyLimitRemedy = "Break the request into smaller steps";
+
+    /// What an Agent UI user can do about a reasoning-only reply: the sidecar picks the tool
+    /// protocol per turn, so "--native-tools" names nothing they can reach.
+    static constexpr const char* kChatNativeToolsRemedy = "choose a model that supports tool calling.";
 
     /// A tool call of the turn, as the answer checks below see it.
     struct CallSeen {
@@ -248,6 +334,7 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 
     /// The chat's switches, checked before a tool can ask for approval.
     std::optional<json> switchRefusal(const ToolInfo& tool, const json& args) const;
@@ -265,24 +352,45 @@ private:
     mutable std::mutex turnListingMu_;
     std::optional<std::string> turnListing_;  // unset until the first turn starts
     std::string turnTextSize_;                // how much text the working folder holds, in words for the prompt
+    std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
+    std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
+    mutable std::mutex shownCardsMu_;
+    mutable std::map<std::string, std::string> shownCards_;  // suggestion id -> the approval card last built for it
+    mutable std::mutex learnedNotesMu_;
+    mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged
     bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<DocumentIndex> code_;
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
+    void registerLoopControlTools();
+    void registerLearningTools();
     std::unique_ptr<MemoryStore> memory_;
+    std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
+    std::string turnVisionModel_;        // see setVisionReader
+    std::string turnVisionUnavailable_;
+    // analyze_image off for the rest of the run, and why: the model can't take images, or every
+    // try so far failed. Later calls answer at once instead of spending another request.
+    // All of it is for one vision model: another model (a /model switch, --vision-model) starts over.
+    std::mutex visionOffMu_;
+    std::string visionStateModel_;
+    std::string visionOffWhy_;
+    int visionFailures_ = 0;   // the model's own failures (no description), not the server's
+    int visionSuccesses_ = 0;
 
     json delegateTasks(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
+    std::function<bool()> goalRunCheck_;
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
+    std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {

@@ -26,6 +26,7 @@ from gaia.security import (
     PathValidator,
     acquire_scratch_dir,
     ensure_scratch_dir,
+    is_scratch_path,
     release_scratch_dir,
 )
 
@@ -73,13 +74,15 @@ def make_agent():
     saved = dict(_TOOL_REGISTRY)
     agents = []
 
-    def build(allowed_path):
+    def build(allowed_path, **config):
         with (
             patch("gaiapy.chat_agent.RAGSDK"),
             patch("gaiapy.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(
-                ChatAgentConfig(silent_mode=True, allowed_paths=[str(allowed_path)])
+                ChatAgentConfig(
+                    silent_mode=True, allowed_paths=[str(allowed_path)], **config
+                )
             )
         run_python = _TOOL_REGISTRY["run_python"]["function"]
         agents.append(agent)
@@ -258,3 +261,57 @@ class TestShellSessionFolder:
 
         assert shell._live_session_cwd() == start
         assert str(gone.resolve()) in shell._shell_cwd_note
+
+
+class TestScratchInTheChatFolder:
+    """A chat with a folder keeps its scratch there, so follow-ups stay in scope."""
+
+    def _build(self, make_agent, allowed, working):
+        return make_agent(allowed, working_directory=str(working))
+
+    def test_scratch_is_inside_the_chat_folder(self, make_agent, sidecar_cwd):
+        agent, _ = self._build(make_agent, sidecar_cwd, sidecar_cwd)
+        scratch = Path(agent.scratch_dir)
+
+        assert scratch == (sidecar_cwd / ".gaia-scratch").resolve()
+        assert is_scratch_path(scratch / "helper.py")
+        ignored = (scratch / ".gitignore").read_text(encoding="utf-8")
+        assert "*" in ignored.splitlines()
+        assert agent.path_validator.is_path_allowed(
+            str(scratch / "helper.py"), prompt_user=False
+        )
+
+        agent.__del__()
+        assert not scratch.exists()
+        assert sidecar_cwd.is_dir()
+
+    def test_a_folder_the_chat_may_not_use_keeps_temp_scratch(
+        self, make_agent, sidecar_cwd, tmp_path
+    ):
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        agent, _ = self._build(make_agent, sidecar_cwd, elsewhere)
+
+        assert Path(agent.scratch_dir).name.startswith("gaia-scratch-")
+        assert not (elsewhere / ".gaia-scratch").exists()
+
+    def test_no_working_folder_keeps_temp_scratch(self, make_agent, sidecar_cwd):
+        agent, _ = make_agent(sidecar_cwd)
+
+        assert Path(agent.scratch_dir).name.startswith("gaia-scratch-")
+        assert not (sidecar_cwd / ".gaia-scratch").exists()
+
+    def test_a_gaia_scratch_folder_gaia_did_not_make_is_left_alone(
+        self, make_agent, sidecar_cwd
+    ):
+        """It is deleted on close, so a user's or a repo's own is never taken over."""
+        theirs = sidecar_cwd / ".gaia-scratch"
+        theirs.mkdir()
+        (theirs / "keep.txt").write_text("mine", encoding="utf-8")
+
+        agent, _ = self._build(make_agent, sidecar_cwd, sidecar_cwd)
+        assert Path(agent.scratch_dir).name.startswith("gaia-scratch-")
+        assert not is_scratch_path(theirs / "keep.txt")
+        agent.__del__()
+
+        assert (theirs / "keep.txt").read_text(encoding="utf-8") == "mine"

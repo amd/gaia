@@ -7,6 +7,7 @@ import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from '../utils/mediaFiles';
 import type { MessageKey } from '../i18n/types';
 import { useT } from '../i18n/useT';
 import { serverFailureText, serverNotAddedText } from '../utils/documentFailure';
+import { DOCUMENTS_OFF } from '../utils/requestErrors';
 import './UnsupportedFeature.css';
 
 const GITHUB_NEW_ISSUE_URL = 'https://github.com/amd/gaia/issues/new';
@@ -22,7 +23,8 @@ interface FileTypeCategory {
     titleKey: MessageKey;
     messageKey: MessageKey;
     alternatives: string[];
-    featureTitle: string;
+    /** Null when the file already works another way, so there is nothing to request. */
+    featureTitle: string | null;
 }
 
 const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
@@ -46,7 +48,7 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         alternatives: [
             'Attach the video to a chat, and GAIA will transcribe it',
         ],
-        featureTitle: 'Support video files in the document library',
+        featureTitle: null,
     },
     {
         label: 'Audio',
@@ -57,7 +59,7 @@ const UNSUPPORTED_FILE_CATEGORIES: FileTypeCategory[] = [
         alternatives: [
             'Attach the recording to a chat, and GAIA will transcribe it',
         ],
-        featureTitle: 'Support audio files in the document library',
+        featureTitle: null,
     },
     {
         label: 'Archive',
@@ -140,7 +142,7 @@ export function getUnsupportedCategory(extension: string): FileTypeCategory | nu
 export const SUPPORTED_EXTENSIONS = new Set([
     '.pdf', '.pptx', '.docx', '.epub',
     '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff',
-    '.txt', '.md', '.mdx', '.markdown', '.rst', '.csv', '.json', '.xlsx',
+    '.txt', '.md', '.mdx', '.markdown', '.rst', '.csv', '.tsv', '.json', '.xlsx',
     '.html', '.htm', '.xml', '.svg',
     '.yaml', '.yml', '.py', '.js', '.ts', '.java', '.c', '.cpp',
     '.h', '.rs', '.go', '.rb', '.sh', '.bat', '.ps1', '.log',
@@ -230,12 +232,12 @@ export function bugReportUrl(title: string, errorDetail?: string): string {
 // ── Upload Error Toast ───────────────────────────────────────────────────
 
 /** Failures retrying can't fix until the file changes (the backend's error kind), and what to do instead. */
-export const PERMANENT_FAILURE_HINTS: Record<string, string> = {
-    corrupted: 'The file looks damaged. Re-download or re-export it, then add the new copy.',
-    encrypted: 'The PDF needs a password to open. Save a copy without the password, then add that.',
-    empty: 'The PDF has no readable text, which usually means it is a scan. Run OCR on it, then add it again.',
-    empty_file: 'This file is empty. Add content to it, then add it again.',
-    unsupported_workbook: 'This is an old .xls workbook or has a password. Open it in Excel, save a copy as .xlsx without a password, then add that.',
+export const PERMANENT_FAILURE_HINTS: Record<string, MessageKey> = {
+    corrupted: 'docs.failureHint.corrupted',
+    encrypted: 'docs.failureHint.encrypted',
+    empty: 'docs.failureHint.empty',
+    empty_file: 'docs.failureHint.emptyFile',
+    unsupported_workbook: 'docs.failureHint.unsupportedWorkbook',
 };
 
 interface UploadErrorToastProps {
@@ -291,10 +293,16 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
 
     const permanentHint = kind ? PERMANENT_FAILURE_HINTS[kind] : undefined;
 
+    if (kind === DOCUMENTS_OFF) {
+        // The sentence already says where to turn it back on.
+        title = t('docs.offInFeatures');
+        detail = '';
+        issueUrl = null;
+        Icon = AlertTriangle;
     // A wrong path, a file outside the readable folders or a damaged file is the user's to fix, not a bug to report.
-    if (permanentHint) {
-        title = `"${filename}" can't be read`;
-        detail = permanentHint;
+    } else if (permanentHint) {
+        title = t('docs.cantBeRead', { name: filename });
+        detail = t(permanentHint);
         issueUrl = null;
         Icon = AlertTriangle;
     } else if (serverFailureText(kind, t)) {
@@ -321,7 +329,7 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
     } else if (isFileTypeError && category) {
         title = t(category.titleKey);
         detail = t(category.messageKey);
-        issueUrl = featureRequestUrl(category.featureTitle);
+        issueUrl = category.featureTitle ? featureRequestUrl(category.featureTitle) : null;
         Icon = AlertTriangle;
     } else if (isFileTypeError && !ext) {
         title = t('docs.uploadError.noExtension', { name: filename });
@@ -350,19 +358,21 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
             <Icon size={16} />
             <div className="upload-error-content">
                 <div className="upload-error-title">{title}</div>
-                <div className="upload-error-detail">
-                    {detail}
-                    {issueUrl && ' '}
-                    {issueUrl === null ? null : isFileTypeError ? (
-                        <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            {t('docs.uploadError.requestFeature')}
-                        </a>
-                    ) : (
-                        <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                            {t('docs.uploadError.reportIssue')}
-                        </a>
-                    )}
-                </div>
+                {(detail || issueUrl) && (
+                    <div className="upload-error-detail">
+                        {detail}
+                        {issueUrl && ' '}
+                        {issueUrl === null ? null : isFileTypeError ? (
+                            <a href={issueUrl} target="_blank" rel="noopener noreferrer">
+                                {t('docs.uploadError.requestFeature')}
+                            </a>
+                        ) : (
+                            <a href={issueUrl} target="_blank" rel="noopener noreferrer">
+                                {t('docs.uploadError.reportIssue')}
+                            </a>
+                        )}
+                    </div>
+                )}
             </div>
             <button className="upload-error-dismiss" onClick={onDismiss} aria-label={t('docs.dismissError')}>
                 <X size={14} />

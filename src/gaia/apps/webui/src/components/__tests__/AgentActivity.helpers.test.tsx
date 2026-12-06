@@ -76,7 +76,7 @@ describe('while helpers run', () => {
     it('says it is handing work to helpers before any helper ends', () => {
         const { container } = render(<AgentActivity steps={[running]} isActive running />);
         expect(container.querySelector('.flow-tool.active .flow-tool-label')?.textContent).toBe('Handing work to helpers');
-        expect(container.querySelector('.flow-tool-spinner')).not.toBeNull();
+        expect(container.querySelector('.flow-tool .step-glyph .gaia-eyes')).not.toBeNull();
     });
 
     it('shows the progress line on its row once a helper ends', () => {

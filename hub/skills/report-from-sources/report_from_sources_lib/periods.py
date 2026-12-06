@@ -70,10 +70,12 @@ _SEP = r"\s*[-_/ :.,']?\s*"
 #: A footnote marker or status flag stuck to the end of a label: "2026Q2(p)",
 #: "Jun-2026*", "2025 (r)", "2026¹".
 _TRAILING_MARKER = re.compile(
-    r"(?:\s*\((?:[a-z]|\d{1,2}|[pre]|est|prelim|rev)\)|\s*\[[a-z0-9]{1,3}\]|"
-    r"\s*[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰]+)+$",
+    r"\s?(?:\((?:[a-z]|\d{1,2}|est|prelim|rev)\)|\[[a-z0-9]{1,3}\]|"
+    r"[*†‡§¹²³⁴⁵⁶⁷⁸⁹⁰])$",
     re.IGNORECASE,
 )
+#: Longest single marker, " (prelim)": the only tail worth searching.
+_TRAILING_MARKER_CHARS = 9
 
 _PATTERNS: List[Tuple[str, re.Pattern]] = [
     # Fiscal quarters before calendar quarters: "FY26 Q1" must not read as Q1 of 26.
@@ -263,7 +265,14 @@ def clean_label(text: str) -> str:
     """The label with footnote markers and surrounding noise removed."""
     text = str(text).replace(" ", " ").replace("–", "-").replace("—", "-")
     text = re.sub(r"\s+", " ", text).strip()
-    return _TRAILING_MARKER.sub("", text).strip()
+    # One marker at a time from the end: a single pattern for the whole run
+    # retries from every position and goes quadratic on long marker runs.
+    end = len(text)
+    while match := _TRAILING_MARKER.search(
+        text, max(0, end - _TRAILING_MARKER_CHARS), end
+    ):
+        end = match.start()
+    return text[:end].strip()
 
 
 def parse_period(

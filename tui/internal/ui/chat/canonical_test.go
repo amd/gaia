@@ -530,6 +530,42 @@ func TestCanonicalUnsupportedAndMalformedAreVisible(t *testing.T) {
 	}
 }
 
+// The agent streams a file's text as it writes it, twice a second; the call that
+// follows says what was written, so the drafts add no line to the chat.
+func TestCanonicalDraftsAreNotLinesInTheChat(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.streaming = true
+
+	for _, line := range []string{
+		`{"type":"draft","tool":"write_file","text":"# Notes","target":"notes.md"}`,
+		`{"type":"draft","tool":"write_file","text":"# Notes\n\n- one","target":"notes.md"}`,
+	} {
+		m = feed(t, m, event.ParseCanonicalEvent([]byte(line)))
+	}
+
+	if !m.streaming {
+		t.Error("a draft does not end the run")
+	}
+	if len(m.messages) != 0 {
+		t.Fatalf("drafts are not chat lines, got %+v", m.messages)
+	}
+}
+
+// A speed meter is the Agent UI's; the TUI neither shows it nor ends the run on it.
+func TestCanonicalSpeedIsNotAMessage(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.streaming = true
+
+	m = feed(t, m, event.ParseCanonicalEvent([]byte(`{"type":"speed","tokens":120,"ms":3000}`)))
+
+	if !m.streaming {
+		t.Error("a speed reading does not end the run")
+	}
+	if len(m.messages) != 0 {
+		t.Fatalf("a speed reading is not a message, got %+v", m.messages)
+	}
+}
+
 // The legacy in-process vocabulary must keep working for the subprocess transport.
 func TestLegacyEventsStillHandled(t *testing.T) {
 	m, _ := newTestModel(t)

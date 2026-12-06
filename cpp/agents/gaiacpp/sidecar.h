@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <string>
 
 namespace gaia {
@@ -17,6 +18,20 @@ struct SidecarOptions {
     int port = 0;
     std::string defaultModel;  // used when a /query names none
     int maxHelpers = -1;       // delegate_task: -1 = sized to the model, 0 = no tool
+    std::string featureTier;   // "", "auto", "full", or "compact"
+    // Off for every chat; a request can't turn them back on.
+    bool noMemory = false;
+    bool noWeb = false;
+    bool noSkills = false;
+    bool noLearnedSkills = false;  // skills run as written, without corrections saved in memory
+    bool noDocuments = false;  // no document or code search, and no embedding model
+    bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
+    int ctxSize = 0;  // context window; 0 = 32768
+    // Suggest skill corrections from what the user typed, while no chat is running. A person approves each one.
+    bool learning = false;
+    int learningIdleSeconds = 60;  // how long the sidecar is quiet before a review starts
+    // How long an approval card waits before the call is refused; GAIA_CONFIRM_TIMEOUT_MS sets it.
+    std::chrono::milliseconds confirmTimeout = std::chrono::minutes(10);
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing

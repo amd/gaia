@@ -15,6 +15,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -28,6 +29,7 @@
 
 #include <gaia/security.h>
 #include <gaia/types.h>
+#include <gaia/visible_text.h>
 
 namespace gaia {
 
@@ -51,6 +53,8 @@ struct StdioOptions {
     // Leave the process the moment the host is known to be gone, without
     // waiting for a model call or a tool that cannot be interrupted.
     bool exitWhenHostGone = false;
+    // The terminal UI answers within its own 10 minutes; this only fires when nobody can.
+    std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
 };
 
 /// "fireworks" or "amd" for a cloud model Lemonade routes to, "" for a local one.
@@ -58,7 +62,7 @@ std::string cloudProviderOf(const std::string& modelId);
 
 /// Point `cfg` at `modelId` the way this transport runs it: cloud models call
 /// tools natively, and the answer streams only when tool calls are native.
-void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode);
+void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud = false);
 
 /// The working directory in UTF-8, the spelling editIsInside() reads.
 std::string workingFolderUtf8();

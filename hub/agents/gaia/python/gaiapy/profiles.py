@@ -66,6 +66,7 @@ TOOL_GROUP_REGISTRARS: Dict[str, Tuple[str, ...]] = {
     "loop_wait": ("register_wait_tools",),
     # delegate_task; registers nothing when max_helpers is 0.
     "delegation": ("register_delegate_tools",),
+    "app_help": ("register_app_help_tools",),
 }
 
 
@@ -168,6 +169,7 @@ PROFILE_SPECS: Dict[str, ProfileSpec] = {
             "media_transcribe",
             "loop_wait",
             "delegation",
+            "app_help",
         ),
         generic_file_ops=True,
         web_tools=True,

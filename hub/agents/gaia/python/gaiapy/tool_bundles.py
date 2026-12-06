@@ -234,6 +234,9 @@ FULL_CORE_TOOLS = frozenset(
         # computation -- without it the model does arithmetic in its head or
         # writes a throwaway script into the user's repo to get a number
         "run_python",
+        # how GAIA's own app works -- a question about the app reads as small
+        # talk to retrieval, so it would never trigger the jump
+        "app_help",
         # loop control -- autonomous-turn signalling
         "set_loop_state",
         "request_user_input",
@@ -577,6 +580,15 @@ FULL_BUNDLES = [
         ),
         description="Read a connected mailbox: list, search, and read messages.",
     ),
+    ToolBundle(
+        name="app_help",
+        members=frozenset({"app_help"}),
+        description=(
+            "How to use the GAIA app itself: where a setting is, how to turn "
+            "something on or off, switching models, connecting an account, "
+            "permissions, finding a chat, shortcuts, what a button means."
+        ),
+    ),
     # Split from "email" to stay under the per-bundle cap. Its own menu line
     # names the questions only these answer, so the loader can pick it alone.
     ToolBundle(
@@ -709,9 +721,8 @@ class ProfileToolConfig:
     optional: FrozenSet[str] = frozenset()
 
 
-#: Profiles that support dynamic tool loading. A profile absent from this map
-#: gets no loader at all (``_maybe_build_tool_loader`` returns ``None``) and
-#: stays on the full-registry legacy path.
+#: Profiles whose own tools the loader gates. A profile absent from this map
+#: gets an MCP-only loader that gates MCP tools alone (``chat`` gets none).
 PROFILE_TOOL_CONFIGS: Dict[str, ProfileToolConfig] = {
     "doc": ProfileToolConfig(core=DOC_CORE_TOOLS, bundles=DOC_BUNDLES),
     "full": ProfileToolConfig(

@@ -8,7 +8,8 @@ import { AgentRecovery } from './AgentRecovery';
 import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
 import { FolderChip } from './FolderChip';
-import { ModelChip } from './ModelChip';
+import { InternetChip } from './InternetChip';
+import { RunModeChip } from './RunModeChip';
 import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
 import { PrivateChip } from './PrivateChip';
@@ -45,6 +46,8 @@ interface NewChatProps {
     initialText?: string;
     /** Changes each time New chat is chosen, so the box takes focus even when already shown. */
     focusRequest?: number;
+    /** Changes each time New chat is chosen, so attached files clear without unmounting NewChat. */
+    clearAttachmentsRequest?: number;
     /** The flagship isn't installed: the top notice offers it, and a refused send points there while it shows. */
     agentMissing?: boolean;
     /** The box opens holding a first message the missing agent refused elsewhere (Personalize, setup, files). */
@@ -199,7 +202,7 @@ function SetupFailed({ error }: { error: string }) {
 }
 
 /** An empty chat: a greeting and the composer over the NPU backdrop. Created on the first message. */
-export function NewChat({ onSend, initialText = '', focusRequest = 0, agentMissing = false, agentRefused: heldRefused = false }: NewChatProps) {
+export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false }: NewChatProps) {
     const t = useT();
     const researchMode = useResearchMode(null);
     const starting = useChatStore((s) => isStarting(s.systemStatus));
@@ -340,6 +343,11 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, agentMissi
         if (focusRequest) inputRef.current?.focus();
     }, [focusRequest]);
 
+    const clearAttachments = attachments.clear;
+    useEffect(() => {
+        if (clearAttachmentsRequest) clearAttachments();
+    }, [clearAttachmentsRequest, clearAttachments]);
+
     // A prompt put in the box (Try in a new chat) is added to, so typing starts after it.
     useEffect(() => {
         const el = inputRef.current;
@@ -408,8 +416,8 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, agentMissi
                         autoFocus
                         inputRef={inputRef}
                         placeholder={researchMode ? t('composer.researchPlaceholder') : undefined}
-                        leftControls={<><PermissionModeChip sessionId={null} /><PrivateChip disabled={sending} /><ResearchChip sessionId={null} disabled={sending} compact /></>}
-                        rightControls={<ModelChip />}
+                        leftControls={<><PermissionModeChip sessionId={null} /><PrivateChip disabled={sending} /><InternetChip disabled={sending} /><ResearchChip sessionId={null} disabled={sending} compact /></>}
+                        rightControls={<RunModeChip />}
                     />
                 </div>
                 <div className="new-chat-meta">

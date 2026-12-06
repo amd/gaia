@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryDashboard } from '../MemoryDashboard';
 import { dueLabel, MemoryDashboardAboutYou } from '../MemoryDashboardAboutYou';
 import * as memoryApi from '../../services/memoryApi';
@@ -184,6 +184,25 @@ describe('What GAIA knows about you', () => {
         }));
     });
 
+    it("clears a toast's timer when the page closes, so it can't fire after", async () => {
+        const set = vi.spyOn(globalThis, 'setTimeout');
+        const clear = vi.spyOn(globalThis, 'clearTimeout');
+        render(<MemoryDashboard />);
+        await screen.findByText('Lives in Calgary');
+        fireEvent.change(screen.getByRole('textbox', { name: /Something GAIA should know/ }), {
+            target: { value: 'I prefer short answers' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: /Add/ }));
+        await waitFor(() => expect(set.mock.calls.some(([, ms]) => ms === 4000)).toBe(true));
+        const toastTimer = set.mock.results[set.mock.calls.findIndex(([, ms]) => ms === 4000)].value;
+
+        cleanup();
+
+        expect(clear).toHaveBeenCalledWith(toastTimer);
+        set.mockRestore();
+        clear.mockRestore();
+    });
+
     it('uses a placeholder short enough to read in the add box', async () => {
         await renderAbout();
 
@@ -344,8 +363,6 @@ describe('What GAIA knows about you', () => {
             return { items: all.slice(offset, offset + limit), total: all.length, offset, limit };
         });
         const props = {
-            agent: PYTHON_MEMORY_STORE.agent,
-            supports: PYTHON_MEMORY_STORE.supports,
             memoryEnabled: true,
             onChanged: () => {},
             onOpenAdvanced: () => {},

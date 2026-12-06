@@ -83,6 +83,7 @@ def test_cli_setup_install_and_status_runs_are_trimmed(monkeypatch):
 
     run = Recorder(result=_completed())
     monkeypatch.setattr(binary_setup.subprocess, "run", run)
+    monkeypatch.setattr(binary_setup, "_pinned", list)
 
     binary_setup._run(["gh", "auth", "status"], timeout=1)
 

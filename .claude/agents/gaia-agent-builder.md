@@ -128,7 +128,7 @@ The registry discovers packaged agents by scanning the `gaia.agent` entry-point 
 | MCP protocol | `MCPAgent` | `src/gaia/agents/base/mcp_agent.py` |
 | OpenAI-compatible API | `ApiAgent` | `src/gaia/agents/base/api_agent.py` |
 | RAG over docs | `RAGToolsMixin` (`rag`) | `src/gaia/agents/tools/rag_tools.py` |
-| Semantic code search (FAISS) | `CodeIndexToolsMixin` (`code_index`) | `src/gaia/agents/tools/code_index_tools.py` |
+| Semantic code search (exact vector search) | `CodeIndexToolsMixin` (`code_index`) | `src/gaia/agents/tools/code_index_tools.py` |
 | Fuzzy/glob file search | `FileSearchToolsMixin` (`file_search`) | `src/gaia/agents/tools/file_tools.py` |
 | Read/write/edit files | `FileIOToolsMixin` (`file_io`) | `src/gaia/agents/tools/file_io_tools.py` |
 | Sandboxed shell | `ShellToolsMixin` (`shell`) | `src/gaia/agents/tools/shell_tools.py` |

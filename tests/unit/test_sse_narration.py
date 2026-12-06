@@ -137,11 +137,23 @@ class TestDeriveNarration:
             ),
             (
                 "forget",
+                {"knowledge_id": "mc46ac16e8fd97649"},
+                "Deleting from memory",
+            ),
+            (
+                "forget",
                 {"knowledge_id": "allergic to shellfish"},
                 "Deleting from memory: allergic to shellfish",
             ),
             # No arguments -> the verb phrase alone still reads as an action.
-            ("fetch_page", {}, "Fetching page"),
+            ("fetch_page", {}, "Reading web page"),
+            ("fetch_webpage", {}, "Reading web page"),
+            ("get_system_info", {}, "Checking this PC"),
+            ("check_cli_setup", {}, "Checking tool setup"),
+            ("install_cli", {}, "Installing tool"),
+            ("search_tools", {}, "Looking up tools"),
+            ("wait_for_condition", {}, "Waiting for condition"),
+            ("open_url", {}, "Opening link"),
         ],
     )
     def test_known_shapes(self, tool, args, expected):
@@ -174,6 +186,13 @@ class TestDeriveNarration:
         narration = derive_narration("run_shell_command", {"command": "x" * 500})
         assert len(narration) < 150
         assert narration.endswith("…")
+
+    def test_long_file_path_keeps_its_file_name(self):
+        path = "/private/var/folders/56/abcdefghijklmnopqrstuvwxyz0000gn/T/gaia-bug-hunt/2026-11-29/work/notes.txt"
+        narration = derive_narration("read_file", {"file_path": path})
+        assert narration.startswith("Reading file: …")
+        assert narration.endswith("/work/notes.txt")
+        assert len(narration) < 150
 
     # -- the fallback: a tool nobody taught this module ---------------------
 
@@ -939,6 +958,20 @@ def test_relay_strips_uuid_from_sidecar_forget_narration():
     assert events[0]["narration"] == "Deleting from memory"
 
 
+def test_relay_hides_gaiacpp_memory_id_from_forget_narration():
+    from gaia.ui.sidecar import relay
+    from gaia.ui.sidecar.profiles import GAIA_PROFILE
+
+    handler = SSEOutputHandler()
+    relay._dispatch_one(
+        handler,
+        {"type": "tool_call", "tool": "forget", "args": {"id": "mc46ac16e8fd97649"}},
+        GAIA_PROFILE,
+    )
+    events = _drain(handler)
+    assert events[0]["narration"] == "Deleting from memory"
+
+
 def test_relay_masks_sensitive_memory_in_narration_args_and_result():
     from gaia.ui.sidecar import relay
     from gaia.ui.sidecar.profiles import GAIA_PROFILE
@@ -1049,3 +1082,11 @@ def test_public_memory_update_still_shows_its_content_in_args():
     args_ev = [e for e in _drain(handler) if e["type"] == "tool_args"][0]
     assert args_ev["args"]["content"] == "Prefers tea"
     assert args_ev["narration"] == "Updating memory: Prefers tea"
+
+
+def test_a_refused_memory_save_is_recorded_as_skipped_not_failed():
+    from gaia.ui._chat_helpers import _skipped
+
+    assert _skipped({"type": "tool_result", "status": "skipped"})
+    assert _skipped({"type": "tool_result", "data": {"status": "skipped"}})
+    assert not _skipped({"type": "tool_result", "status": "stored"})
