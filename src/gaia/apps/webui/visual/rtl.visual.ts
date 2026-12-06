@@ -2540,6 +2540,38 @@ test('resource usage strip', async ({ page }) => {
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar.png' });
 });
 
+/** Each stat label the strip cuts short or its close button covers, as "label: why". */
+const hiddenStatLabels = (page: Page): Promise<string[]> =>
+    page.locator('.resource-strip li[data-kind]').evaluateAll((items) =>
+        items.flatMap((li) => {
+            const label = li.querySelector('.resource-label');
+            if (!label) return [];
+            const text = label.querySelector('bdi')?.textContent ?? '';
+            const problems: string[] = [];
+            if (label.scrollWidth > label.clientWidth + 0.5) problems.push(`${text}: cut short`);
+            const x = li.querySelector('.resource-tile-x')?.getBoundingClientRect();
+            // The text a person sees: not the full name kept for screen readers.
+            const seen = [...label.childNodes].filter((n) => !(n instanceof Element && n.classList.contains('resource-sr-only')));
+            const hit = x && seen.some((node) => {
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                return [...range.getClientRects()].some(
+                    (r) => r.width > 0 && r.left < x.right && r.right > x.left && r.top < x.bottom && r.bottom > x.top,
+                );
+            });
+            if (hit) problems.push(`${text}: under its close button`);
+            return problems;
+        }),
+    );
+
+/** A reply mid-stream: a finished search card, the first words, and the model's speed so far. */
+const MID_REPLY = [
+    { type: 'tool_start', tool: 'search_documents', detail: '', narration: 'Searching your documents' },
+    { type: 'tool_result', success: true, summary: 'Found 3 matches in meeting-minutes-2026-08-28.md' },
+    { type: 'chunk', content: 'The action items from the Aug 28 meeting are' },
+    { type: 'speed', tokens: 90, ms: 3000 },
+];
+
 test.describe('on a touch screen', () => {
     // A touch device reports hover: none, where each stat's close button always shows.
     test.use({ hasTouch: true, isMobile: true });
@@ -2547,27 +2579,29 @@ test.describe('on a touch screen', () => {
         test(`no stat's close button covers its label (${lang})`, async ({ page }) => {
             await open(page, `#${ANSWER_SESSION}`, lang, withResourceStrip);
             expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
-            const tiles = page.locator('.resource-strip li[data-kind]');
-            await expect(tiles).toHaveCount(10);
-            const covered = await tiles.evaluateAll((items) =>
-                items.flatMap((li) => {
-                    const x = li.querySelector('.resource-tile-x')?.getBoundingClientRect();
-                    const label = li.querySelector('.resource-label');
-                    if (!x || !label) return [];
-                    // The text a person sees: not the full name kept for screen readers.
-                    const seen = [...label.childNodes].filter((n) => !(n instanceof Element && n.classList.contains('resource-sr-only')));
-                    const hit = seen.some((node) => {
-                        const range = document.createRange();
-                        range.selectNodeContents(node);
-                        return [...range.getClientRects()].some(
-                            (r) => r.width > 0 && r.left < x.right && r.right > x.left && r.top < x.bottom && r.bottom > x.top,
-                        );
-                    });
-                    return hit ? [label.textContent ?? ''] : [];
-                }),
-            );
-            expect(covered).toEqual([]);
+            await expect(page.locator('.resource-strip li[data-kind]')).toHaveCount(10);
+            expect(await hiddenStatLabels(page)).toEqual([]);
             await page.screenshot({ path: `visual/test-results/resource-strip-touch-${lang}.png` });
+        });
+
+        test(`a reply mid-stream keeps every stat label whole (${lang})`, async ({ page }) => {
+            await page.addInitScript(streamThenWait, MID_REPLY);
+            await open(page, `#${ANSWER_SESSION}`, lang, withResourceStrip);
+            const box = page.getByRole('textbox').first();
+            await box.fill('List the action items');
+            await box.press('Enter');
+            const live = page.locator('.streaming-bubble');
+            await expect(live).toContainText('The action items from the Aug 28 meeting are');
+            await expect(live.locator('.flow-tool')).toHaveCount(1);
+            await expect(page.locator('.composer-send.is-stop')).toBeVisible();
+            const strip = page.locator('section.resource-strip');
+            await expect(strip.locator('.kind-speed')).toHaveClass(/is-live/);
+            await expect(strip.locator('.kind-first')).toBeVisible();
+            expect(await hiddenStatLabels(page)).toEqual([]);
+            const [stripBox, bubbleBox] = [(await strip.boundingBox())!, (await live.boundingBox())!];
+            expect(stripBox.y + stripBox.height <= bubbleBox.y || bubbleBox.y + bubbleBox.height <= stripBox.y).toBe(true);
+            expect(await audit(page)).toEqual([]);
+            await page.screenshot({ path: `visual/test-results/resource-strip-touch-mid-reply-${lang}.png` });
         });
     }
 });
