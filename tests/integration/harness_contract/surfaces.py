@@ -139,8 +139,18 @@ def ask_ui(
 def ask_cli(
     world: World, text: str, *flags: str, timeout: float = TURN_TIMEOUT_S
 ) -> Turn:
+    # --harness gaiapy is the run through the service; plain `gaia -p` starts gaiacpp itself.
     done = world.run(
-        [*INSTALLED_GAIA, "-p", text, "--output-format", "json", *flags],
+        [
+            *INSTALLED_GAIA,
+            "-p",
+            text,
+            "--harness",
+            "gaiapy",
+            "--output-format",
+            "json",
+            *flags,
+        ],
         timeout=timeout,
     )
     turn = Turn(exit_code=done.returncode)

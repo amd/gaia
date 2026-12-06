@@ -18,6 +18,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   default and never in Light mode; `history_compaction` in
   `~/.gaia/config.json` (Settings › Memory in the Agent UI) turns it off, and
   `GAIA_HISTORY_COMPACTION=on|off` overrides both.
+- **`gaiapy -p` runs one headless turn on the Python agent.** `gaia -p` now
+  runs the native `gaiacpp`, so the Python agent's binary takes `-p` (or
+  `--print`) itself, with every `gaia -p` flag. It is the same as
+  `gaia -p --harness gaiapy`. Any other argv selects the stdio or HTTP
+  transport as before.
 
 ## [0.3.10]
 

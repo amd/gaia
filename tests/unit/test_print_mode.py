@@ -134,9 +134,10 @@ def test_equals_form_carries_a_flag_like_prompt(parser):
 
 
 def _run_main(monkeypatch, argv):
+    """`gaia -p` on the Python agent; tests/unit/test_gaia_p_gaiacpp.py covers gaiacpp."""
     from gaia import cli
 
-    monkeypatch.setattr(sys, "argv", ["gaia", *argv])
+    monkeypatch.setattr(sys, "argv", ["gaia", "--harness", "gaiapy", *argv])
     with pytest.raises(SystemExit) as exc:
         cli.main()
     return exc.value.code
@@ -351,7 +352,7 @@ def test_gaia_p_reads_a_prompt_redirected_from_a_file(tmp_path):
     )
     with open(prompt, "rb") as stdin:
         done = subprocess.run(
-            [sys.executable, "-c", echo, "-p"],
+            [sys.executable, "-c", echo, "--harness", "gaiapy", "-p"],
             stdin=stdin,
             capture_output=True,
             cwd=tmp_path,
@@ -1021,7 +1022,9 @@ def test_main_forwards_yes(monkeypatch):
     from gaia import cli
 
     for flag in ("--yes", "-y"):
-        monkeypatch.setattr(sys, "argv", ["gaia", "-p", "hi", flag])
+        monkeypatch.setattr(
+            sys, "argv", ["gaia", "-p", "hi", "--harness", "gaiapy", flag]
+        )
         with pytest.raises(SystemExit) as exit_info:
             cli.main()
         assert exit_info.value.code == 0

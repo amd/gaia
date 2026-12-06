@@ -330,3 +330,31 @@ def test_the_freeze_entry_runs_a_python_file_before_building_the_agent(tmp_path)
 
     assert result.returncode == 5, result.stderr
     assert result.stdout.strip() == "__main__ ['x'] False", result.stderr
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["-p", "hi"], ["--print", "hi", "--model", "m"], ["--print=hi"], ["-p"]],
+)
+def test_print_runs_gaia_p_on_the_python_agent(monkeypatch, served, piped, argv):
+    import gaia.cli
+
+    runs = []
+    monkeypatch.setattr(gaia.cli, "main", runs.append)
+    assert entry_mod.main(list(argv)) == 0
+    assert runs == [[*argv, "--harness", "gaiapy"]]
+    assert piped == [] and served == []
+
+
+def test_print_needs_an_amd_gaia_that_knows_harness(monkeypatch, capsys, piped):
+    import importlib.util
+
+    real = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: None if name == "gaia.harness_cli" else real(name, *a),
+    )
+    assert entry_mod.main(["-p", "hi"]) == 1
+    assert "Update the amd-gaia package" in capsys.readouterr().err
+    assert piped == []
