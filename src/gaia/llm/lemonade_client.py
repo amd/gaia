@@ -2198,6 +2198,10 @@ class ModelRequirement:
     # Sent as ``chat_template_kwargs.reasoning_effort`` (``low``/``medium``/
     # ``high``) for templates that grade reasoning instead of switching it.
     reasoning_effort: Optional[str] = None
+    # Levels the user may choose in Settings (``gaia.llm.thinking_choice``),
+    # sent as the request's top-level ``reasoning_effort``. Only levels the
+    # model was tested at; empty offers no choice.
+    thinking_levels: Tuple[str, ...] = ()
     # ``chat_template_kwargs`` for the least reasoning the template allows, for
     # a model that cannot switch reasoning off and grades it under another name.
     least_reasoning: Optional[Dict[str, str]] = None
@@ -2396,6 +2400,8 @@ MODELS = {
         # raises on "medium" and on an effort that contradicts the switch.
         # On is the template's "high"; off is its "off".
         thinking=True,
+        # As the request's own reasoning_effort it takes these and refuses "medium".
+        thinking_levels=("low", "high", "xhigh"),
         # As Lemonade lists it: 24.72 + 11.52 GB of shards + 0.9 GB projector.
         size_gb=37.1,
         # Its native 1M window, taken where memory holds the cache (26.8 GB at 1M).
@@ -3148,6 +3154,33 @@ def lemonade_server_version(client: "LemonadeClient") -> Optional[str]:
     return str(version) if version else None
 
 
+#: The oldest Lemonade that can download and load each ladder model it names.
+#: An older server is not offered it, so setup never fails at the download.
+MIN_LEMONADE_FOR_MODEL = {LARGE_DEFAULT_MODEL_NAME: "2026.50.3"}
+
+
+def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
+    """Why *client*'s server is too old for *model_id*, or None when it is not."""
+    needed = next(
+        (v for m, v in MIN_LEMONADE_FOR_MODEL.items() if _model_ids_match(m, model_id)),
+        None,
+    )
+    if needed is None or client is None:
+        return None
+    found = lemonade_server_version(client)
+    parsed = parse_version(found)
+    if parsed is not None and parsed >= parse_version(needed):
+        return None
+    running = (
+        f"this PC's Lemonade is {found}"
+        if found
+        else "this PC's Lemonade reports no version"
+    )
+    return (
+        f"it needs Lemonade {needed} or newer, and {running}. Update Lemonade to get it"
+    )
+
+
 #: Largest-first default chat models; the last is the floor every machine gets.
 DEFAULT_MODEL_LADDER = (
     LARGE_DEFAULT_MODEL_NAME,
@@ -3327,6 +3360,9 @@ def ladder_verdict(
     if not size:
         # A size of 0 would fit every PC; never guess a larger model in.
         return False, "GAIA does not know its download size"
+    too_old = lemonade_too_old_for(client, model_id)
+    if too_old:
+        return False, too_old
     if above_gemma(model_id) and not capacity.on_gpu:
         # A product rule, not a fit rule: a CPU-only PC could hold it in RAM
         # but runs it too slowly to be the default.
@@ -7382,6 +7418,19 @@ class LemonadeClient:
                 template_kwargs = dict(kwargs.get("chat_template_kwargs") or {})
                 template_kwargs["reasoning_effort"] = effort
                 kwargs["chat_template_kwargs"] = template_kwargs
+            # A call that turns thinking off has no level to think at.
+            if "reasoning_effort" not in kwargs and thinking is not False:
+                from gaia.llm.thinking_choice import (
+                    ThinkingChoiceError,
+                    saved_thinking_level,
+                )
+
+                try:
+                    level = saved_thinking_level(model)
+                except ThinkingChoiceError as e:
+                    raise LemonadeClientError(str(e)) from e
+                if level is not None:
+                    kwargs["reasoning_effort"] = level
 
         if tool_choice is not None:
             if not tools:

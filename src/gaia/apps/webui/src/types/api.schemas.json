@@ -6941,6 +6941,31 @@
     "title": "TemperatureUsage",
     "type": "object"
   },
+  "ThinkingRequest": {
+    "description": "``level`` None returns the model to its own default.",
+    "properties": {
+      "level": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Level"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      }
+    },
+    "required": [
+      "model"
+    ],
+    "title": "ThinkingRequest",
+    "type": "object"
+  },
   "ToolConfirmRequest": {
     "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``). ``confirm_id`` echoes the\nprompt being answered, so a late click cannot approve a newer prompt.",
     "properties": {

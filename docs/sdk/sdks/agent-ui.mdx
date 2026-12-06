@@ -3503,6 +3503,24 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     is refused at load with how to fix it; `GAIA_CTX_SIZE` still overrides it.
   </Accordion>
 
+  <Accordion title="GET /api/providers/local/thinking">
+    The thinking levels a local model (the `model` query parameter) may be set
+    to: `options`, only the levels GAIA tested it at (empty when it offers no
+    choice), and the `chosen` one (or `null` for the model's own default).
+    `stale` is a saved level the model no longer lists: chat with it is
+    refused until a PUT resets it. **422** for a cloud model.
+  </Accordion>
+
+  <Accordion title="PUT /api/providers/local/thinking">
+    Remember a thinking level for a model in `~/.gaia/config.json`
+    (`thinking_levels`). Body: `{"model", "level"}`, with `level: null` for
+    Automatic. Nothing reloads: from the next message on, every chat request
+    to that model carries it as `reasoning_effort`, from either harness and
+    from the terminal UI too. **422**
+    for a level the model doesn't list, or for a cloud model (nothing is saved
+    then).
+  </Accordion>
+
   <Accordion title="GET /api/providers/local/status">
     The sidebar's live status: `state` (`loaded`, `warming`, `idle` or
     `stopped`), `owner` (`gaia`, `user` or `remote`, as in the Model server
