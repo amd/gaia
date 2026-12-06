@@ -433,11 +433,17 @@ TEST(GaiaAgentTest, ThePromptListsTheWorkingFolderTwoLevelsDeep) {
     fs::current_path(before);
 
     ASSERT_EQ(mock.receivedBodies().size(), 1u);
-    const std::string system = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
-    EXPECT_NE(system.find("In it when this turn began: budget_2025.md, exports/, exports/deep/, exports/orders.csv, out/"),
+    const json sent = json::parse(mock.receivedBodies()[0])["messages"];
+    const std::string system = sent[0]["content"];
+    const std::string asked = sent.back()["content"];
+    EXPECT_NE(asked.find("In the working directory as this turn began: budget_2025.md, exports/, exports/deep/, "
+                         "exports/orders.csv, out/\n"),
               std::string::npos)
-        << system.substr(system.find("## Environment"));
-    EXPECT_EQ(system.find(".secret"), std::string::npos);
+        << asked;
+    // In the system prompt it would change with every file written, and the whole chat be read again.
+    EXPECT_EQ(system.find("budget_2025.md"), std::string::npos);
+    EXPECT_EQ(asked.find(".secret"), std::string::npos);
+    EXPECT_EQ(asked.find("hidden-by-depth"), std::string::npos);
     // Which command starts Python is stated, so the model does not go looking.
     EXPECT_NE(system.find("- Python: "), std::string::npos);
     EXPECT_EQ(system.find("python3 -c"), std::string::npos);
@@ -457,9 +463,9 @@ TEST(GaiaAgentTest, ALargeFolderIsListedUpToALimit) {
     }
     fs::current_path(before);
 
-    const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
-    EXPECT_NE(system.find("file159.txt, and 21 more"), std::string::npos) << system.substr(system.find("## Environment"));
-    EXPECT_EQ(system.find("file160.txt"), std::string::npos);
+    const std::string asked = json::parse(mock.receivedBodies().at(0))["messages"].back()["content"];
+    EXPECT_NE(asked.find("file159.txt, and 21 more"), std::string::npos) << asked;
+    EXPECT_EQ(asked.find("file160.txt"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, AFileWrittenThisTurnIsNotListedAsThereWhenTheTurnBegan) {
@@ -494,17 +500,57 @@ TEST(GaiaAgentTest, AFileWrittenThisTurnIsNotListedAsThereWhenTheTurnBegan) {
 
     ASSERT_TRUE(written);
     ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    // The latest listing the request's user messages state.
     auto listing = [&](size_t request) {
-        const std::string system = json::parse(mock.receivedBodies()[request])["messages"][0]["content"];
-        const size_t at = system.find("- In it when this turn began: ");
-        return at == std::string::npos ? std::string() : system.substr(at, system.find('\n', at) - at);
+        std::string latest;
+        const json body = json::parse(mock.receivedBodies()[request]);
+        for (const auto& m : body["messages"]) {
+            if (m["role"] != "user") continue;
+            const std::string text = m["content"];
+            const size_t at = text.find("In the working directory as this turn began: ");
+            if (at != std::string::npos) latest = text.substr(at, text.find('\n', at) - at);
+        }
+        return latest;
     };
-    EXPECT_EQ(listing(0), "- In it when this turn began: old.txt, out/");
+    EXPECT_EQ(listing(0), "In the working directory as this turn began: old.txt, out/");
     EXPECT_EQ(listing(1), listing(0)) << "the second call of the turn must not list the file the turn created";
-    EXPECT_EQ(listing(2), "- In it when this turn began: hello.txt, old.txt, out/");
-    const std::string first = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
-    const std::string second = json::parse(mock.receivedBodies()[1])["messages"][0]["content"];
-    EXPECT_EQ(first, second) << "the prompt stays the same within a turn";
+    EXPECT_EQ(listing(2), "In the working directory as this turn began: hello.txt, old.txt, out/");
+    auto system = [&](size_t request) {
+        return json::parse(mock.receivedBodies()[request])["messages"][0]["content"].get<std::string>();
+    };
+    EXPECT_EQ(system(0), system(1)) << "the prompt stays the same within a turn";
+    EXPECT_EQ(system(1), system(2)) << "a new file must not change the prompt, or the whole chat is read again";
+    // The first turn's message is sent again as it was, so the model server can reuse what it read.
+    const json turnTwo = json::parse(mock.receivedBodies()[2])["messages"];
+    EXPECT_EQ(turnTwo[1], json::parse(mock.receivedBodies()[0])["messages"][1]);
+}
+
+TEST(GaiaAgentTest, AFolderThatDidNotChangeIsNotListedAgain) {
+    Workdir w;
+    std::ofstream(w.path / "old.txt") << "x";
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("one"));
+    mock.pushResponse(answer("two"));
+    mock.pushResponse(answer("three"));
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("first");
+        agent.processQuery("second");
+        std::ofstream(w.path / "new.txt") << "x";
+        agent.processQuery("third");
+    }
+    fs::current_path(before);
+
+    ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    auto lastAsked = [&](size_t request) {
+        return json::parse(mock.receivedBodies()[request])["messages"].back()["content"].get<std::string>();
+    };
+    const std::string holds = "In the working directory as this turn began: ";
+    EXPECT_NE(lastAsked(0).find(holds + "old.txt, out/\n"), std::string::npos) << lastAsked(0);
+    EXPECT_EQ(lastAsked(1).find(holds), std::string::npos) << lastAsked(1);
+    EXPECT_NE(lastAsked(2).find(holds + "new.txt, old.txt, out/\n"), std::string::npos) << lastAsked(2);
 }
 
 TEST(GaiaAgentTest, AnalyzeImageSendsTheImageToTheModel) {

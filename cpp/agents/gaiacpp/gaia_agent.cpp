@@ -713,8 +713,8 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
            (tools().hasTool("delegate_task") && tools().isEnabled("delegate_task")
                 ? std::string(
                       "\n\n## Helpers\ndelegate_task runs read-only helpers, each on one task in its own "
-                      "context, and returns their conclusions. Size the job before you start: the Environment "
-                      "section says how much there is to read and how much your context window holds. Use "
+                      "context, and returns their conclusions. Size the job before you start: the note "
+                      "ahead of the user's message says how much there is to read and how much your context window holds. Use "
                       "helpers when the work is several independent pieces of reading or judgement, such as one "
                       "per file or source, and above all when reading it all yourself would take more than about "
                       "half your window. When the same brief fits many files, send one task that lists them all "
@@ -793,6 +793,33 @@ std::string userHomeFolder() {
 #else
     return getEnvVar("HOME");
 #endif
+}
+
+// A small model guesses at file names and concludes a file is missing; this line shows it what is there.
+constexpr const char* kFolderHolds = "In the working directory as this turn began: ";
+constexpr const char* kToRead = "How much there is to read: ";
+
+// The folder lines `history` last stated in a turn context, "" when it never did.
+std::string lastFolderNote(const std::vector<Message>& history) {
+    for (auto m = history.rbegin(); m != history.rend(); ++m) {
+        if (m->role != MessageRole::USER) continue;
+        std::string text = m->content;
+        if (m->parts) {
+            text.clear();
+            for (const auto& part : *m->parts) {
+                if (part.kind == ContentPart::Kind::TEXT) text += part.text;
+            }
+        }
+        const size_t fence = text.find("[GAIA Memory Context]\n");
+        if (fence == std::string::npos) continue;
+        std::string note;
+        std::istringstream lines(text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence));
+        for (std::string line; std::getline(lines, line);) {
+            if (line.rfind(kFolderHolds, 0) == 0 || line.rfind(kToRead, 0) == 0) note += line + "\n";
+        }
+        if (!note.empty()) return note;
+    }
+    return "";
 }
 
 // What is in `dir`, two levels deep, for the prompt. Empty for the home folder
@@ -1130,9 +1157,16 @@ void GaiaAgent::onTurnStart() {
                            ? textSizeOf(fs::current_path(ec))
                            : std::string();
     std::vector<std::string> hostile = hostileNames(foldersInUse());
+    std::string note;
+    if (!listing.empty()) note += std::string(kFolderHolds) + listing + "\n";
+    if (!size.empty()) {
+        note += std::string(kToRead) + size + ". Your context window holds " + std::to_string(config().contextSize) +
+                " tokens.\n";
+    }
+    // Said again only when it changed: the chat already ends on the same lines otherwise.
+    if (!note.empty() && note == lastFolderNote(history())) note.clear();
     std::lock_guard<std::mutex> lock(turnListingMu_);
-    turnListing_ = std::move(listing);
-    turnTextSize_ = std::move(size);
+    turnFolderNote_ = std::move(note);
     turnStartedAt_ = std::time(nullptr);
     turnHostileNames_ = std::move(hostile);
     turnTablesPointedAt_.clear();
@@ -1160,7 +1194,14 @@ std::string GaiaAgent::turnContext() const {
     const std::tm local = turnLocalTime();
     char current[64];
     std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
-    return std::string("Current time: ") + current;
+    std::string note;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        note = turnFolderNote_;
+    }
+    // The folder's files go here, not in the system prompt: a prompt that changed with every file
+    // written would make the model read the whole conversation again.
+    return note + "Current time: " + current;
 }
 
 std::string GaiaAgent::systemContext() const {
@@ -1173,23 +1214,6 @@ std::string GaiaAgent::systemContext() const {
         out << "- The user's own folders (Documents, Desktop, Downloads) are under " << home
             << ". When the user names one of them, use its full path there, not the working directory, even "
                "when that has a similar name.\n";
-    }
-    // A small model guesses at file names and concludes a file is missing; this shows it what is there.
-    std::optional<std::string> listing;
-    {
-        std::lock_guard<std::mutex> lock(turnListingMu_);
-        listing = turnListing_;
-    }
-    if (!listing) listing = folderListing(fs::current_path(ec));
-    if (!listing->empty()) out << "- In it when this turn began: " << *listing << "\n";
-    std::string textSize;
-    {
-        std::lock_guard<std::mutex> lock(turnListingMu_);
-        textSize = turnTextSize_;
-    }
-    if (!textSize.empty()) {
-        out << "- How much there is to read: " << textSize << ". Your context window holds "
-            << config().contextSize << " tokens.\n";
     }
     // Only what holds all day: the time of day goes with each turn (turnContext), so this prompt stays cacheable.
     const std::tm local = turnLocalTime();
