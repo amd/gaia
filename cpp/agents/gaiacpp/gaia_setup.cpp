@@ -4,6 +4,7 @@
 #include "gaia_setup.h"
 
 #include "gaia/keyring.h"
+#include "gaia/model_registry.h"
 #include "path_utils.h"
 
 #include <algorithm>
@@ -307,7 +308,16 @@ std::string savedThinkingLevel(const std::string& modelId) {
             throw std::runtime_error("GAIA's settings at " + path.u8string() + ": the thinking level for " + name +
                                      " must be one word such as low or high, got " + level.dump() + "." + fix);
         }
-        return trim(level.get<std::string>());
+        const std::string chosen = trim(level.get<std::string>());
+        const auto& taken = knownThinkingLevels(modelId);
+        if (std::find(taken.begin(), taken.end(), chosen) == taken.end()) {
+            std::string list;
+            for (const auto& l : taken) list += (list.empty() ? "" : ", ") + l;
+            throw std::runtime_error("The thinking level saved for " + name + " (\"" + chosen +
+                                     "\") is not one it takes (" + (list.empty() ? "it offers no choice" : list) +
+                                     "). Reset it, or choose another level, in Settings > Agent & model.");
+        }
+        return chosen;
     }
     return "";
 }
