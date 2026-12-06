@@ -730,7 +730,8 @@ Settings buildSettings(const Cli& cli) {
     if (!windowGiven && (model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0)) {
         merged["contextSize"] = 131072;
     } else if (!windowGiven) {
-        // A model GAIA lists is never loaded below the window GAIA guarantees it.
+        // A model GAIA lists is never loaded below the window GAIA guarantees it. This is the
+        // launch model; the sidecar applies the same floor to each turn's model.
         merged["contextSize"] = (std::max)(merged["contextSize"].get<int>(), gaia::knownMinContext(model));
     }
 

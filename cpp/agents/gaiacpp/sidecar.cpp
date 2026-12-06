@@ -28,6 +28,7 @@
 #include <gaia/file_tools.h>
 #include <gaia/ignore.h>
 #include <gaia/lemonade_client.h>
+#include <gaia/model_registry.h>
 #include <gaia/memory_store.h>
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
@@ -1818,6 +1819,11 @@ private:
                 if (!model.empty()) cfg.modelId = model;
                 // The app sizes the window to the model and this PC; a reload at the launch size shrinks it.
                 cfg.contextSize = ctxSize > 0 ? ctxSize : s->launchCtx;
+                // With no window from the turn or the launch, a model GAIA lists gets its own smallest one.
+                if (ctxSize <= 0 && opts_.ctxSize <= 0 && getEnvVar("GAIA_CONTEXT_SIZE").empty() &&
+                    getEnvVar("GAIA_CPP_CTX_SIZE").empty()) {
+                    cfg.contextSize = (std::max)(cfg.contextSize, knownMinContext(cfg.modelId));
+                }
                 if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
                 // Cloud models behind Lemonade speak native tool calls.
                 cfg.nativeToolCalls =
