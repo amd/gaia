@@ -287,17 +287,17 @@ std::string SkillLibrary::userRoot() {
 std::string SkillLibrary::installFromFolder(const std::string& source, const std::string& destRoot,
                                             bool allowExperimental, std::string* tierOut) {
     std::error_code ec;
-    fs::path src = fs::absolute(source, ec);
+    fs::path src = fs::absolute(fs::u8path(source), ec);
     if (fs::is_regular_file(src, ec) && src.filename() == "SKILL.md") src = src.parent_path();
     if (!fs::is_regular_file(src / "SKILL.md", ec)) {
-        throw SkillError("No SKILL.md in " + src.string() + ". Point at the skill's folder.");
+        throw SkillError("No SKILL.md in " + src.u8string() + ". Point at the skill's folder.");
     }
     // Validates the frontmatter and that the folder is named after the skill.
-    const Skill skill = parseSkillFile(src.string(), "user", false, true);
-    validateSkill(skill, (src / "SKILL.md").string());
-    requirePlainSkillBundle(src.string());
+    const Skill skill = parseSkillFile(src.u8string(), "user", false, true);
+    validateSkill(skill, (src / "SKILL.md").u8string());
+    requirePlainSkillBundle(src.u8string());
     const SkillSignature sig =
-        verifySkillBundle(src.string(), skill.name, skill.version.value_or(""), destRoot);
+        verifySkillBundle(src.u8string(), skill.name, skill.version.value_or(""), destRoot);
     if (tierOut) *tierOut = sig.tier();
     if (sig.tier() == "experimental" && !allowExperimental) {
         throw SkillError(
@@ -308,11 +308,11 @@ std::string SkillLibrary::installFromFolder(const std::string& source, const std
             "rerun with --allow-experimental.");
     }
 
-    const fs::path root(destRoot);
+    const fs::path root = fs::u8path(destRoot);
     fs::create_directories(root, ec);
-    if (ec) throw SkillError("Can't create " + root.string() + ": " + ec.message());
+    if (ec) throw SkillError("Can't create " + root.u8string() + ": " + ec.message());
     const fs::path target = root / skill.name;
-    if (fs::equivalent(src, target, ec)) return target.string();  // already in place
+    if (fs::equivalent(src, target, ec)) return target.u8string();  // already in place
     removeStaleInstallLeftovers(root, skill.name);
     const std::string suffix = installSuffix();
     const fs::path staging = root / ("." + skill.name + ".installing-" + suffix);
@@ -320,7 +320,7 @@ std::string SkillLibrary::installFromFolder(const std::string& source, const std
     if (ec) {
         std::error_code ignore;
         fs::remove_all(staging, ignore);
-        throw SkillError("Copying " + src.string() + " failed: " + ec.message());
+        throw SkillError("Copying " + src.u8string() + " failed: " + ec.message());
     }
     const fs::path retired = root / ("." + skill.name + ".old-" + suffix);
     // Another install of this skill may put its copy in place between the two renames.
@@ -341,11 +341,11 @@ std::string SkillLibrary::installFromFolder(const std::string& source, const std
         }
         if (fs::exists(target, ignore)) fs::remove_all(retired, ignore);
         fs::remove_all(staging, ignore);
-        throw SkillError("Installing into " + target.string() + " failed: " + why +
+        throw SkillError("Installing into " + target.u8string() + " failed: " + why +
                          ". Close anything using that folder and install again.");
     }
     fs::remove_all(retired, ec);
-    return target.string();
+    return target.u8string();
 }
 
 std::string SkillLibrary::hubUrl() {
@@ -425,9 +425,9 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
     // cmd.exe would run a tar.bat in the working folder first.
     const std::string tar = systemProgramPath("tar.exe");
     // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-    const std::string cmd = "\"\"" + tar + "\" -xf \"" + zip.string() + "\" -C \"" + (work / "x").string() + "\"\"";
+    const std::string cmd = "\"\"" + tar + "\" -xf \"" + zip.u8string() + "\" -C \"" + (work / "x").u8string() + "\"\"";
 #else
-    const std::string cmd = "unzip -q -o '" + zip.string() + "' -d '" + (work / "x").string() + "'";
+    const std::string cmd = "unzip -q -o '" + zip.u8string() + "' -d '" + (work / "x").u8string() + "'";
 #endif
     const ProcessResult r = ProcessRunner::run(cmd, 60000);
     if (r.exitCode != 0) {
@@ -439,7 +439,7 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
     fs::path skillDir = work / "x" / name;
     if (!fs::is_regular_file(skillDir / "SKILL.md", ec)) skillDir = work / "x";
     try {
-        const std::string where = installFromFolder(skillDir.string(), destRoot, allowExperimental, tierOut);
+        const std::string where = installFromFolder(skillDir.u8string(), destRoot, allowExperimental, tierOut);
         fs::remove_all(work, ec);
         return where;
     } catch (...) {
@@ -452,11 +452,11 @@ bool SkillLibrary::removeInstalled(const std::string& name, const std::string& r
     if (name.empty() || name.find_first_of("/\\") != std::string::npos || name[0] == '.') {
         throw SkillError("Not a skill name: '" + name + "'");
     }
-    const fs::path target = fs::path(root) / name;
+    const fs::path target = fs::u8path(root) / fs::u8path(name);
     std::error_code ec;
     if (!fs::is_regular_file(target / "SKILL.md", ec)) return false;
     fs::remove_all(target, ec);
-    if (ec) throw SkillError("Removing " + target.string() + " failed: " + ec.message());
+    if (ec) throw SkillError("Removing " + target.u8string() + " failed: " + ec.message());
     return true;
 }
 
