@@ -2271,6 +2271,7 @@ const messages: Messages = {
     'setup.get.on': 'مفعّل',
     'setup.get.voice': 'الصوت',
     'setup.get.notAvailable': 'غير متاح مع نموذج المحادثة هذا',
+    'setup.key.another': 'استخدام مزوّد آخر (Venice أو أي واجهة متوافقة مع OpenAI)',
     'setup.key.title': 'ربط مزود سحابي',
     'setup.key.provider': 'المزود السحابي',
     'setup.key.gatewayOff': 'غير متاح: يتطلب شبكة AMD أو VPN.',
