@@ -4,6 +4,7 @@
 
 import json
 import logging
+import re
 import threading
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ import pytest
 
 from gaia.agents.base import history as history_module
 from gaia.agents.base import history_compaction as hc
+from gaia.agents.base import turn_metrics
 from gaia.agents.base.history import (
     HIDDEN_TURNS_NOTE,
     MEMORY_CONTEXT_FOOTER,
@@ -76,8 +78,20 @@ def opens_with_summary(turns):
     return turns[0][0]["content"].startswith(hc.SUMMARY_OPEN)
 
 
+def _word_tokens(text):
+    """A cl100k-like count: one token per word or punctuation mark."""
+    return len(re.findall(r"\w+|[^\w\s]", text or ""))
+
+
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch, tmp_path):
+    # Sizes here are calibrated to cl100k; CI without its data falls back to a
+    # ~2x larger estimate, so pin the count instead of depending on the cache.
+    monkeypatch.setattr(
+        turn_metrics,
+        "_TOKENIZER",
+        SimpleNamespace(name="test:words", count=_word_tokens),
+    )
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
     monkeypatch.setenv(hc.COMPACTION_ENV_VAR, "on")
     monkeypatch.setattr(history_module, "context_window", lambda agent: WINDOW)
