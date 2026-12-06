@@ -237,6 +237,71 @@ class LogSourcesResponse(BaseModel):
     sources: List[LogSourceInfo]
 
 
+class FeedbackRequest(BaseModel):
+    """What the Send feedback dialog sends; the backend adds system details."""
+
+    message: str = Field(..., max_length=20000)
+    kind: Optional[Literal["bug", "idea", "comment"]] = None
+    email: Optional[str] = Field(None, max_length=254)
+    #: The chat to include; only read when ``include_transcript`` is true.
+    session_id: Optional[str] = Field(None, max_length=100)
+    include_transcript: bool = False
+    #: The newest lines of GAIA's logs, redacted.
+    include_logs: bool = False
+    #: This PC's specs and GAIA's settings (config.json), redacted.
+    include_system: bool = False
+    #: From a preview: send exactly the snapshot it showed, ignoring the other fields.
+    preview_token: Optional[str] = Field(None, max_length=64)
+    #: The error the user is reporting, as the chat showed it.
+    error: Optional[str] = Field(None, max_length=4000)
+    locale: Optional[str] = Field(None, max_length=35)
+    surface: Literal["desktop", "browser", "mobile"] = "browser"
+
+
+class FeedbackPreview(BaseModel):
+    """Exactly what would be sent, so the user can check it first."""
+
+    destination: str
+    #: The submission as it would go: message, kind, email, meta, transcript, logs, system.
+    payload: Dict[str, Any]
+    #: Sends this same snapshot; absent while the message is still empty.
+    token: Optional[str] = None
+
+
+class FeedbackSent(BaseModel):
+    id: int
+    duplicate: bool = False
+
+
+class FeedbackIdentityStatus(BaseModel):
+    """This install's random feedback ID, which groups its reports for the team."""
+
+    #: None until a report makes one, or after it was deleted.
+    id: Optional[str] = None
+    #: Reports deleted from amd-gaia.ai by this request, when it asked for that.
+    deleted: Optional[int] = None
+
+
+class FeedbackIdentityChange(BaseModel):
+    """New ID or Delete ID: optionally delete the reports sent under the old ID first."""
+
+    delete_reports: bool = False
+
+
+class FeedbackPromptStatus(BaseModel):
+    """Whether the Agent UI should ask for feedback now: once per version, after real use of it."""
+
+    due: bool
+    asked: bool
+    version: str
+    #: When GAIA first ran this version; its usage counts from here.
+    since: str
+    messages: int
+    days: int
+    min_messages: int
+    min_days: int
+
+
 class ModelServerBackendRequest(BaseModel):
     """Choose the llama.cpp backend for chat models: ``auto`` or a backend name."""
 

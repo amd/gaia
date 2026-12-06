@@ -62,7 +62,7 @@ function b64urlToJson<T>(s: string): T {
   }
 }
 
-function isLocalhost(req: Request): boolean {
+export function isLocalhost(req: Request): boolean {
   const host = new URL(req.url).hostname;
   return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
 }

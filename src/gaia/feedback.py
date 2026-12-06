@@ -1,0 +1,505 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Send feedback to the GAIA team at amd-gaia.ai.
+
+The Agent UI's Send feedback dialog and ``gaia feedback`` both end here. The
+message, the system details and, only when the user ticks the box, the current
+chat are redacted on this PC (secrets and the home folder) and posted to the
+intake that the amd-gaia.ai admin dashboard triages (``workers/admin``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+from dataclasses import dataclass
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from urllib.parse import urlparse
+
+from gaia.feedback_identity import Identity
+
+FEEDBACK_URL = "https://amd-gaia.ai/api/feedback"
+#: Where people write about issues, collaboration or feature requests (as the README says).
+HELP_EMAIL = "gaia@amd.com"
+KINDS = ("bug", "idea", "comment")
+# The intake's own limits (workers/admin/src/feedback.ts); checked here so the
+# user hears about them before anything is sent.
+MAX_MESSAGE = 5000
+MAX_EMAIL = 254
+MAX_META = 200
+MAX_TRANSCRIPT = 200_000
+MAX_LOGS = 100_000
+MAX_SYSTEM = 20_000
+#: The whole request, in UTF-8 bytes; a long chat is trimmed further to fit.
+MAX_BODY = 1_500_000
+#: How many of a chat's newest messages a transcript covers.
+TRANSCRIPT_MESSAGES = 200
+#: The newest lines of each log a report carries.
+LOG_LINES = 200
+LOG_SOURCES = ("gaia", "agent")
+TIMEOUT_S = 20
+
+_TRIMMED = "[earlier part of the chat left out to fit]\n\n"
+_EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+# An address inside a chat, a log or the settings: the reply email is the only one sent.
+_EMAIL_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
+_EMAIL_MASK = "[email]"
+# What the intake strips (CONTROLS in workers/admin/src/feedback.ts); done here
+# too, so the preview shows the text as the team will get it.
+_CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+# Settings whose value can name a computer, an account or a place on disk.
+_PLACE_KEY = re.compile(
+    r"url|host|path|dir|folder|file|checkpoint|mmproj|source|email|account|user",
+    re.IGNORECASE,
+)
+_SET = "(set)"
+_TRIMMED_LOGS = "[earlier log lines left out to fit]\n\n"
+
+
+class FeedbackError(Exception):
+    """Feedback was not sent; *status* is the HTTP status a UI should answer with."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass
+class FeedbackResult:
+    id: int
+    duplicate: bool
+
+
+def feedback_url() -> str:
+    """Where feedback goes: amd-gaia.ai, or ``GAIA_FEEDBACK_URL`` for a local intake."""
+    url = os.environ.get("GAIA_FEEDBACK_URL", "").strip() or FEEDBACK_URL
+    parsed = urlparse(url)
+    local = parsed.hostname in ("localhost", "127.0.0.1", "::1")
+    if parsed.scheme != "https" and not (parsed.scheme == "http" and local):
+        raise FeedbackError(
+            f"GAIA_FEEDBACK_URL={url!r} is not an https URL (plain http is allowed "
+            "only for localhost). Unset it to send to amd-gaia.ai.",
+            status=500,
+        )
+    return url
+
+
+def _known_secrets() -> Tuple[str, ...]:
+    """GAIA's saved keys and secret env values, removed even where no pattern spots them."""
+    from gaia.llm.lemonade_logs import known_secrets
+
+    secrets, _note = known_secrets()
+    return tuple(secrets)
+
+
+def _redact(text: str) -> str:
+    from gaia.llm.failure_record import redact
+
+    return redact(text, _known_secrets())
+
+
+def _redact_attachment(text: str) -> str:
+    """An attachment (chat, logs, settings) without secrets, the home folder or email addresses."""
+    return _EMAIL_IN_TEXT.sub(_EMAIL_MASK, _redact(text))
+
+
+def _clean(text: str) -> str:
+    return _CONTROLS.sub("", text).strip()
+
+
+def _without_places(value: Any, key: str = "") -> Any:
+    """*value* (parsed config.json) with addresses, accounts and paths shown only as set."""
+    if isinstance(value, dict):
+        return {k: _without_places(v, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_places(v, key) for v in value]
+    if isinstance(value, str) and value and _PLACE_KEY.search(key):
+        return _SET
+    return value
+
+
+def _clip(value: Optional[str], limit: int = MAX_META) -> Optional[str]:
+    if value is None:
+        return None
+    value = str(value).strip()
+    return value[:limit] or None
+
+
+def _harness() -> str:
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    try:
+        return GaiaConfig.load().flagship_agent or "gaiapy"
+    except GaiaConfigError as e:
+        # A broken config is often the very thing being reported; say so instead of guessing.
+        return f"unknown (config.json unreadable: {e})"
+
+
+def system_meta(
+    surface: str, locale: Optional[str] = None, model: Optional[str] = None
+) -> Dict[str, Optional[str]]:
+    """The non-personal details sent with every report."""
+    from gaia.version import __version__
+
+    system = platform.system()
+    os_name = f"{system} {platform.release()}".strip()
+    if system == "Windows":
+        os_name = f"Windows {platform.version()}"
+    elif system == "Darwin":
+        os_name = f"macOS {platform.mac_ver()[0]}"
+    return {
+        "app_version": _clip(__version__),
+        "os": _clip(os_name),
+        "arch": _clip(platform.machine()),
+        "model": _clip(_redact(model)) if model else None,
+        "harness": _clip(_redact(_harness())),
+        "surface": _clip(surface),
+        "locale": _clip(locale),
+    }
+
+
+def _message_text(msg: Mapping[str, Any]) -> str:
+    content = msg.get("content") or ""
+    steps = msg.get("agent_steps") or []
+    tools = [
+        s.get("tool")
+        for s in steps
+        if isinstance(s, dict) and s.get("type") == "tool" and s.get("tool")
+    ]
+    errors = [
+        s.get("label") or s.get("detail")
+        for s in steps
+        if isinstance(s, dict) and s.get("type") == "error"
+    ]
+    if tools:
+        content = f"{content}\n(tools used: {', '.join(dict.fromkeys(tools))})".strip()
+    for err in filter(None, errors):
+        content = f"{content}\n(error: {err})".strip()
+    return content
+
+
+def format_transcript(
+    messages: Iterable[Mapping[str, Any]], title: Optional[str] = None
+) -> str:
+    """A chat as plain text, redacted, newest part kept when it is too long."""
+    parts: List[str] = []
+    if title:
+        parts.append(f"Chat: {title}\n")
+    for msg in messages:
+        role = msg.get("role") or "?"
+        when = (msg.get("created_at") or "")[:19].replace("T", " ")
+        parts.append(
+            f"--- {role}{f' ({when})' if when else ''}\n{_message_text(msg)}\n"
+        )
+    text = _redact_attachment("\n".join(parts)).strip()
+    if len(text) > MAX_TRANSCRIPT:
+        text = _TRIMMED + text[-(MAX_TRANSCRIPT - len(_TRIMMED)) :]
+    return text
+
+
+def recent_logs(error: Optional[str] = None) -> str:
+    """The error the user saw, then the newest lines of GAIA's logs, redacted."""
+    from gaia.log_reader import read_log_file
+    from gaia.log_sources import find_file
+
+    secrets = _known_secrets()
+    parts: List[str] = []
+    if error and error.strip():
+        parts.append(f"Error shown:\n{error.strip()}")
+    for source in LOG_SOURCES:
+        found = find_file(source, None)
+        if found is None:
+            parts.append(f"--- {source} log: nothing written yet")
+            continue
+        read = read_log_file(found.path, limit=LOG_LINES, secrets=secrets)
+        if not read.available:
+            parts.append(
+                f"--- {source} log ({found.name}): {read.reason or 'unreadable'}"
+            )
+            continue
+        lines = "\n".join(line.text for line in read.lines)
+        parts.append(
+            f"--- {source} log ({found.name}), last {len(read.lines)} lines\n{lines}"
+        )
+    text = _redact_attachment("\n\n".join(parts)).strip()
+    if len(text) > MAX_LOGS:
+        text = _TRIMMED_LOGS + text[-(MAX_LOGS - len(_TRIMMED_LOGS)) :]
+    return text
+
+
+def _cpu_name() -> Optional[str]:
+    """The processor's marketing name, which ``platform.processor()`` rarely gives."""
+    system = platform.system()
+    if system == "Windows":
+        import winreg
+
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            ) as key:
+                return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+        except OSError:
+            return platform.processor() or None
+    if system == "Linux":
+        try:
+            with open("/proc/cpuinfo", encoding="utf-8") as f:
+                for line in f:
+                    if line.lower().startswith("model name"):
+                        return line.split(":", 1)[1].strip()
+        except OSError:
+            return platform.processor() or None
+    return platform.processor() or None
+
+
+def system_details(devices: Optional[Mapping[str, Any]] = None) -> str:
+    """This PC's specs and GAIA's settings, redacted: what a bug often turns on.
+
+    *devices* is what the model server reported (``gpu_name``, ``gpu_vram_gb``,
+    ``npu_detected``, ``lemonade_running``); without it the GPU and NPU read
+    "not read". The hostname and user name are never included.
+    """
+    import shutil
+
+    import psutil
+
+    from gaia.config import GaiaConfig
+    from gaia.home import gaia_home
+    from gaia.llm.failure_record import redact_value
+
+    cpu = _cpu_name() or "unknown"
+    cores = os.cpu_count()
+    lines = [
+        "PC",
+        f"- OS: {platform.system()} {platform.release()} ({platform.version()}), {platform.machine()}",
+        f"- Processor: {cpu}" + (f", {cores} logical cores" if cores else ""),
+        f"- Memory: {psutil.virtual_memory().total / 1024**3:.0f} GB",
+    ]
+    try:
+        free = shutil.disk_usage(gaia_home()).free / 1024**3
+        lines.append(f"- Free disk where GAIA keeps its files: {free:.0f} GB")
+    except OSError as e:
+        lines.append(f"- Free disk where GAIA keeps its files: not read ({e})")
+    if devices is None:
+        lines.append("- GPU and NPU: not read")
+    else:
+        gpu = devices.get("gpu_name")
+        vram = devices.get("gpu_vram_gb")
+        npu = devices.get("npu_detected")
+        if gpu:
+            lines.append(f"- GPU: {gpu}" + (f", {vram:g} GB" if vram else ""))
+        else:
+            lines.append("- GPU: not reported by the model server")
+        lines.append(
+            "- NPU: " + ("not reported" if npu is None else "yes" if npu else "no")
+        )
+        running = "answering" if devices.get("lemonade_running") else "not answering"
+        lines.append(f"- Model server: {running}")
+
+    path = GaiaConfig.config_path()
+    lines += ["", "GAIA settings (config.json)"]
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        lines.append("No config.json yet: every setting is at its default.")
+    except (OSError, ValueError) as e:
+        # An unreadable config is often the bug itself, so say what is wrong with it.
+        lines.append(f"config.json could not be read: {e}")
+    else:
+        safe = redact_value(_without_places(raw), _known_secrets())
+        lines.append(json.dumps(safe, indent=2, ensure_ascii=False, sort_keys=True))
+    text = _redact_attachment("\n".join(lines)).strip()
+    return text[:MAX_SYSTEM]
+
+
+def encode(payload: Mapping[str, Any]) -> bytes:
+    """The request body: UTF-8 as is, so Arabic costs 2 bytes a letter, not 6."""
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def _fit(payload: Dict[str, Any]) -> None:
+    """Trim the oldest part of the chat, then of the logs, until the body fits MAX_BODY."""
+    for field, marker in (("transcript", _TRIMMED), ("logs", _TRIMMED_LOGS)):
+        while field in payload and len(encode(payload)) > MAX_BODY:
+            over = len(encode(payload)) - MAX_BODY
+            text = payload[field]
+            # A character is at most 4 bytes, so over // 4 is the fewest to drop.
+            cut = max(over // 4 + len(marker), 1024)
+            if cut >= len(text):
+                del payload[field]
+            else:
+                payload[field] = marker + text[cut:]
+    if len(encode(payload)) > MAX_BODY:
+        raise FeedbackError(
+            f"The feedback is over {MAX_BODY:,} bytes even without attachments."
+        )
+
+
+def build_payload(
+    message: str,
+    *,
+    kind: Optional[str] = None,
+    email: Optional[str] = None,
+    transcript: Optional[str] = None,
+    logs: Optional[str] = None,
+    system: Optional[str] = None,
+    meta: Optional[Mapping[str, Optional[str]]] = None,
+    identity: Optional[Identity] = None,
+    require_message: bool = True,
+) -> Dict[str, Any]:
+    """The JSON the intake accepts; raises FeedbackError (400) on what it would refuse.
+
+    A preview of a message not written yet passes ``require_message=False`` and
+    gets the rest without a ``message``.
+    """
+    text = _clean(_redact(message or ""))
+    if not text and require_message:
+        raise FeedbackError("Write what happened or what you'd like before sending.")
+    if len(text) > MAX_MESSAGE:
+        raise FeedbackError(
+            f"The message is {len(text):,} characters; shorten it to {MAX_MESSAGE:,} or fewer."
+        )
+    if kind is not None and kind not in KINDS:
+        raise FeedbackError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}.")
+    payload: Dict[str, Any] = {"message": text} if text else {}
+    if kind:
+        payload["kind"] = kind
+    email = (email or "").strip()
+    if email:
+        # The intake's own rule (workers/admin/src/feedback.ts EMAIL).
+        if len(email) > MAX_EMAIL or not _EMAIL.fullmatch(email):
+            raise FeedbackError(f"{email!r} doesn't look like an email address.")
+        payload["email"] = email
+    transcript, logs, system = (_clean(t or "") for t in (transcript, logs, system))
+    if transcript:
+        payload["transcript"] = transcript[-MAX_TRANSCRIPT:]
+    if logs:
+        payload["logs"] = logs[-MAX_LOGS:]
+    if system:
+        payload["system"] = system[:MAX_SYSTEM]
+    if meta:
+        payload["meta"] = {k: v for k, v in meta.items() if v}
+    if identity is not None:
+        payload["feedback_id"] = identity.id
+        payload["feedback_key"] = identity.key_hash
+    _fit(payload)
+    return payload
+
+
+def send(payload: Mapping[str, Any]) -> FeedbackResult:
+    """Posts *payload* (from :func:`build_payload`); raises FeedbackError saying why it wasn't taken."""
+    import requests
+
+    from gaia.version import __version__
+
+    _require_online("feedback")
+    url = feedback_url()
+    host = urlparse(url).netloc
+    try:
+        resp = requests.post(
+            url,
+            data=encode(payload),
+            timeout=TIMEOUT_S,
+            headers={
+                "content-type": "application/json; charset=utf-8",
+                "user-agent": f"gaia/{__version__}",
+            },
+        )
+    except requests.RequestException as e:
+        raise FeedbackError(
+            f"Couldn't reach {host} to send feedback ({type(e).__name__}). "
+            "Check the internet connection and try again; nothing was sent.",
+            status=502,
+        ) from e
+    body = _json_body(resp)
+    if resp.status_code in (200, 201) and isinstance(body.get("id"), int):
+        return FeedbackResult(id=body["id"], duplicate=bool(body.get("duplicate")))
+    reason = _reason(resp, body)
+    if resp.status_code == 429:
+        raise FeedbackError(f"Not sent: {reason}", status=429)
+    if resp.status_code in (400, 413, 415):
+        raise FeedbackError(f"{host} refused the feedback: {reason}", status=400)
+    if resp.status_code == 503:
+        # The intake answered: it is paused or not set up, which is not a network problem.
+        raise FeedbackError(f"Not sent: {reason}", status=503)
+    raise FeedbackError(
+        f"{host} couldn't take the feedback right now ({reason}). Try again later, "
+        "or report it at https://github.com/amd/gaia/issues.",
+        status=502,
+    )
+
+
+def _json_body(resp: Any) -> Dict[str, Any]:
+    try:
+        body = resp.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _reason(resp: Any, body: Mapping[str, Any]) -> str:
+    error = body.get("error")
+    if isinstance(error, str) and error.strip():
+        return error.strip()
+    return f"HTTP {resp.status_code} {resp.reason or ''}".strip()
+
+
+def _require_online(what: str) -> None:
+    from gaia.llm.local_only import NetworkPolicy, effective_policy
+
+    if effective_policy() is NetworkPolicy.OFFLINE:
+        raise FeedbackError(
+            f"GAIA is set to Offline, so it sends nothing off this PC, {what} included. "
+            "Change the network setting in Settings › Privacy, or report it at "
+            "https://github.com/amd/gaia/issues.",
+            status=409,
+        )
+
+
+def delete_reports(identity: Identity) -> int:
+    """Delete every report sent under *identity* from amd-gaia.ai; returns how many went.
+
+    Only the install holding the ID's secret can; the server answers 0 alike for
+    an unknown ID and a wrong key, so neither can be probed.
+    """
+    import requests
+
+    from gaia.version import __version__
+
+    _require_online("deleting your reports")
+    url = feedback_url().rstrip("/") + "/delete"
+    host = urlparse(url).netloc
+    try:
+        resp = requests.post(
+            url,
+            data=encode({"feedback_id": identity.id}),
+            timeout=TIMEOUT_S,
+            headers={
+                "authorization": f"Bearer {identity.secret}",
+                "content-type": "application/json; charset=utf-8",
+                "user-agent": f"gaia/{__version__}",
+            },
+        )
+    except requests.RequestException as e:
+        raise FeedbackError(
+            f"Couldn't reach {host} to delete your reports ({type(e).__name__}). "
+            "Check the internet connection and try again; nothing was deleted.",
+            status=502,
+        ) from e
+    body = _json_body(resp)
+    if resp.status_code == 200 and isinstance(body.get("deleted"), int):
+        return body["deleted"]
+    reason = _reason(resp, body)
+    if resp.status_code == 429:
+        raise FeedbackError(f"Not deleted: {reason}", status=429)
+    if resp.status_code in (400, 401, 413, 415):
+        raise FeedbackError(f"{host} refused to delete the reports: {reason}")
+    if resp.status_code == 503:
+        raise FeedbackError(f"Not deleted: {reason}", status=503)
+    raise FeedbackError(
+        f"{host} couldn't delete the reports right now ({reason}). Try again later; "
+        "nothing was deleted.",
+        status=502,
+    )

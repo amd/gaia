@@ -6475,6 +6475,8 @@ for (const locale of ['ar', 'en']) {
         const report = page.locator('.msg-report');
         await expect(report.getByRole('button')).toHaveText(locale === 'ar' ? /حفظ تقرير لاستكشاف الأخطاء/ : /Save a troubleshooting report/);
         await expect(report.locator('.msg-report-hint')).toContainText(locale === 'ar' ? 'لا يُرسَل شيء' : 'nothing is sent');
+        // The same failure offers to tell the team in one click.
+        await expect(page.getByRole('button', { name: locale === 'ar' ? /الإبلاغ عن هذا/ : 'Report this' })).toBeVisible();
         await report.scrollIntoViewIfNeeded();
         await shot(page, `failed-answer-report-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -9784,6 +9786,140 @@ for (const locale of ['en', 'ar']) {
         await page.waitForTimeout(300);
         await expect(notice).toHaveCount(0);
         await shot(page, `restore-warning-dismissed-${locale}`);
+    });
+}
+
+const FEEDBACK_SYSTEM = 'PC\n- OS: Windows 11 (10.0.26200), AMD64\n- Processor: AMD Ryzen AI Max+ 395, 32 logical cores\n- Memory: 64 GB\n- GPU: AMD Radeon 8060S, 48 GB\n- NPU: yes\n\nGAIA settings (config.json)\n{\n  "default_model": "Qwen3.6-35B-A3B-GGUF",\n  "flagship_agent": "gaiapy"\n}';
+
+const FEEDBACK_PREVIEW = {
+    destination: 'https://amd-gaia.ai/api/feedback',
+    token: 'preview-token',
+};
+const FEEDBACK_PAYLOAD = {
+    meta: { app_version: '0.27.1', os: 'Windows 10.0.26200', arch: 'AMD64', model: 'Qwen3.6-35B-A3B-GGUF', harness: 'gaiapy', surface: 'desktop', locale: 'ar' },
+    transcript: 'Chat: تقرير الربع الثالث\n\n--- user (2026-08-28 10:00:00)\nلخّص ~\\Documents\\report.pdf\n\n--- assistant (2026-08-28 10:00:05)\nThe report covers Q3 revenue.\n(tools used: read_file)',
+};
+
+async function withFeedback(page: Page, send: 'ok' | 'fail' = 'ok'): Promise<void> {
+    // Like the backend, the preview holds only what was asked for.
+    await page.route('**/api/feedback/preview', (route) => {
+        const asked = route.request().postDataJSON() as { message?: string; kind?: string; include_transcript?: boolean; include_logs?: boolean; include_system?: boolean };
+        const payload: Record<string, unknown> = { meta: FEEDBACK_PAYLOAD.meta };
+        if (asked.message?.trim()) payload.message = asked.message.trim();
+        if (asked.kind) payload.kind = asked.kind;
+        if (asked.include_transcript) payload.transcript = FEEDBACK_PAYLOAD.transcript;
+        if (asked.include_system) payload.system = FEEDBACK_SYSTEM;
+        if (asked.include_logs) payload.logs = 'Error shown:\nModel ran out of context\n\n--- gaia log (gaia.log), last 1 lines\n[2026-08-28 10:00:05] | ERROR | gaia.agent | turn failed';
+        return route.fulfill({ json: { ...FEEDBACK_PREVIEW, payload } });
+    });
+    await page.route('**/api/feedback', (route) => send === 'ok'
+        ? route.fulfill({ json: { id: 1234, duplicate: false } })
+        : route.fulfill({ status: 502, json: { detail: "Couldn't reach amd-gaia.ai to send feedback (ConnectionError). Check the internet connection and try again; nothing was sent." } }));
+}
+
+for (const locale of ['ar', 'en']) {
+    const L = locale === 'ar'
+        ? { open: 'إرسال ملاحظات', box: 'ملاحظاتك', chat: /تضمين هذه المحادثة/, details: 'عرض ما سيُرسل بالضبط', thanks: 'شكرًا! وصلت ملاحظاتك إلى فريق GAIA.', unreachable: 'تعذّر الوصول إلى فريق GAIA' }
+        : { open: 'Send feedback', box: 'Your feedback', chat: /Include this chat/, details: 'See exactly what’s sent', thanks: 'Thanks! The GAIA team has your feedback.', unreachable: 'Couldn’t reach the GAIA team' };
+    for (const theme of ['light', 'dark'] as const) {
+        test(`send feedback from the sidebar, with the chat and its details (${locale}, ${theme})`, async ({ page }) => {
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => withFeedback(p), theme);
+            await page.getByRole('button', { name: L.open }).click();
+            const dialog = page.getByRole('dialog', { name: L.open });
+            await expect(dialog.getByRole('textbox', { name: L.box })).toBeFocused();
+            await shot(page, `feedback-${locale}-${theme}-empty`);
+            expect(await audit(page)).toEqual([]);
+            await dialog.getByRole('textbox', { name: L.box }).fill('توقفت الإجابة في منتصفها بعد أن أرفقت report.pdf');
+            await dialog.getByRole('checkbox', { name: L.chat }).check();
+            await dialog.getByRole('checkbox').last().check();
+            await dialog.getByRole('button', { name: L.details }).click();
+            await expect(dialog.locator('.feedback-part')).toHaveCount(3);
+            await expect(dialog.locator('.feedback-part').first().locator('pre')).toContainText('report.pdf');
+            await expect(dialog.locator('.feedback-logs')).toContainText('Processor: AMD Ryzen AI Max+ 395');
+            await expect(dialog.getByRole('link', { name: /gaia@amd\.com/ })).toHaveAttribute('href', 'mailto:gaia@amd.com');
+            await shot(page, `feedback-${locale}-${theme}-details`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);
+            // Machine values read left to right whatever the language.
+            expect(await dialog.locator('.feedback-meta dd bdi').first().evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
+            await dialog.locator('.feedback-actions .btn-primary').click();
+            await expect(page.getByText(L.thanks)).toBeVisible();
+            await expect(page.getByText('#1234')).toBeVisible();
+            await shot(page, `feedback-${locale}-${theme}-sent`);
+            expect(await audit(page)).toEqual([]);
+        });
+    }
+
+    test(`feedback that could not be sent keeps the text and says why (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withFeedback(p, 'fail'));
+        await page.getByRole('button', { name: L.open }).click();
+        const dialog = page.getByRole('dialog', { name: L.open });
+        await dialog.getByRole('textbox', { name: L.box }).fill('It froze');
+        await dialog.locator('.feedback-actions .btn-primary').click();
+        await expect(dialog.getByRole('alert')).toContainText(L.unreachable);
+        await expect(dialog.getByRole('textbox', { name: L.box })).toHaveValue('It froze');
+        await shot(page, `feedback-${locale}-failed`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`send feedback at phone width (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withFeedback(p));
+        const sidebar = page.getByRole('button', { name: /Open sidebar|فتح الشريط الجانبي/ });
+        if (await sidebar.isVisible()) await sidebar.click();
+        await page.getByRole('button', { name: L.open }).click();
+        const dialog = page.getByRole('dialog', { name: L.open });
+        await dialog.getByRole('checkbox', { name: L.chat }).check();
+        await dialog.getByRole('button', { name: L.details }).click();
+        await expect(dialog.locator('.feedback-transcript').first()).toBeVisible();
+        await shot(page, `feedback-${locale}-phone`);
+        // The closed sidebar drawer waits off screen on a phone; judge the dialog.
+        expect((await audit(page)).filter((p) => /feedback|placeholder|scrolls sideways/.test(p))).toEqual([]);
+        const box = (await dialog.boundingBox())!;
+        expect(box.x >= 0 && box.x + box.width <= 390 + 1, 'the dialog fits the phone').toBe(true);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    });
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`GAIA asks for feedback once, after real use of a version (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.clock.install({ time: NOW });
+            const due = { due: true, asked: false, version: '0.28.0', since: NOW.toISOString(), messages: 42, days: 5, min_messages: 30, min_days: 3 };
+            await p.route('**/api/feedback/prompt', (route) => route.fulfill({ json: route.request().method() === 'POST' ? { ...due, due: false, asked: true } : due }));
+        });
+        await expect(page.getByText(locale === 'ar' ? 'Rainier' : 'Action items from Aug 28').first()).toBeVisible();
+        // The ask waits a few quiet minutes after the app opens.
+        await page.clock.fastForward(3 * 60_000 + 1000);
+        const dialog = page.getByRole('dialog');
+        await expect(dialog.getByRole('heading')).toHaveText(locale === 'ar' ? /هل تسدي لنا معروفًا صغيرًا؟/ : 'Could you do us a quick favor?');
+        await expect(dialog.getByRole('button', { name: locale === 'ar' ? /ليس الآن/ : 'Not now' })).toBeVisible();
+        await shot(page, `feedback-${locale}-prompted`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);
+    });
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`Report this opens a bug report with nothing attached (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withFailureReport(p); await withFeedback(p); });
+        await page.getByRole('button', { name: locale === 'ar' ? /الإبلاغ عن هذا/ : 'Report this' }).click();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog.getByRole('heading')).toHaveText(locale === 'ar' ? /الإبلاغ عن هذه المشكلة/ : 'Report this problem');
+        await expect(dialog.locator('.feedback-kind[aria-pressed="true"]')).toHaveCount(1);
+        // Nothing is ticked and nothing from the chat is in the box: it waits for the user's own words.
+        for (const box of await dialog.getByRole('checkbox').all()) await expect(box).not.toBeChecked();
+        await expect(dialog.locator('textarea')).toHaveValue('');
+        await expect(dialog.locator('.feedback-actions .btn-primary')).toBeDisabled();
+        await shot(page, `feedback-${locale}-report`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);
+        await dialog.locator('textarea').fill('Summarizing the minutes');
+        await dialog.locator('.feedback-actions .btn-primary').click();
+        await expect(page.getByText('#1234')).toBeVisible();
+        await shot(page, `feedback-${locale}-report-sent`);
+        expect(await audit(page)).toEqual([]);
     });
 }
 

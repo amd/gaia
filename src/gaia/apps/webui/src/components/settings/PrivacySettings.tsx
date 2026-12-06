@@ -9,6 +9,7 @@ import { syncModelAfterSettingChange, useInferencePlace, useModelStore } from '.
 import { useT } from '../../i18n/useT';
 import { TroubleshootingReport, type ReportClasses } from '../TroubleshootingReport';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
+import { FeedbackIdSettings } from './FeedbackIdSettings';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { UndoHistorySettings } from './UndoHistorySettings';
 
@@ -182,6 +183,7 @@ export function PrivacySettings() {
                 <p className="settings-note">{t('settings.privacy.reportNote')}</p>
                 <TroubleshootingReport classes={REPORT_CLASSES} />
             </section>
+            <FeedbackIdSettings />
             <SettingsDisclosure title={t('settings.privacy.undo')}>
                 <UndoHistorySettings />
             </SettingsDisclosure>
