@@ -6,9 +6,8 @@
 //   - src/gaia/mcp/client/config.py       (MCPConfig, the read path)
 //   - src/gaia/connectors/mcp_server.py   (McpServerHandler, the write path)
 //
-// A server whose config carries literal values is reachable from both runtimes
-// after being configured once. See the keyring note on resolve() for the one
-// case that is Python-only today.
+// A server configured once is reachable from both runtimes; `$keyring`
+// references are read from the OS keyring.
 
 #pragma once
 
@@ -76,20 +75,16 @@ public:
 /// unchanged. `servers` is accepted as an alias for `mcpServers`, matching
 /// Python's `MCPConfig._read_servers()`.
 ///
-/// Search paths, lowest precedence first, under the config directory
-/// (`$GAIA_CONFIG_DIR`, else `~/.gaia`):
+/// Search paths, lowest precedence first, under the GAIA home (`$GAIA_HOME`,
+/// else `$GAIA_CONFIG_DIR`, else `~/.gaia`):
 ///   1. `mcp.json`         — accepted for hand-written configs
 ///   2. `mcp_servers.json` — what `gaia connectors` writes and the Python
 ///                           runtime reads; wins on conflicting ids
 ///
-/// Two deliberate deviations from Python, both of which split the two runtimes
-/// if you rely on them:
-///   - Python's MCP path always reads `~/.gaia/mcp_servers.json` and does not
-///     honor `GAIA_CONFIG_DIR`; pointing it elsewhere makes this registry read
-///     a file Python will not.
-///   - Python does not read `mcp.json` from the config directory, so an id that
-///     lives only there resolves in C++ and is invisible to Python. Prefer
-///     `mcp_servers.json` for anything both runtimes must see.
+/// Python does not read `mcp.json` from the GAIA home, so an id that lives only
+/// there resolves in C++ and is invisible to Python. Prefer `mcp_servers.json`
+/// for anything both runtimes must see; gaiacpp connects the user's servers
+/// from that file alone.
 ///
 /// Unlike Python, the C++ registry deliberately does **not** pick up an
 /// `mcp_servers.json` from the current working directory: this registry
@@ -112,8 +107,8 @@ public:
     /// @throws std::invalid_argument if `searchPaths` is empty.
     explicit MCPRegistry(std::vector<std::string> searchPaths);
 
-    /// The config directory: `$GAIA_CONFIG_DIR` when set and non-empty,
-    /// otherwise `~/.gaia` (`%USERPROFILE%\.gaia` on Windows).
+    /// The GAIA home: `$GAIA_HOME`, else `$GAIA_CONFIG_DIR`, else `~/.gaia`
+    /// (`%USERPROFILE%\.gaia` on Windows).
     static std::string configDir();
 
     /// Files the default-constructed registry reads, lowest precedence first.
@@ -134,11 +129,8 @@ public:
     ///         malformed, or the entry exists but is not launchable: missing
     ///         `command` (stdio) or http(s) `url` (HTTP), both `command` and
     ///         `url` with no `type`, `disabled: true`, a `type` other than
-    ///         stdio/http/streamable-http, or a `$keyring`
-    ///         credential reference. That last one is how `gaia connectors`
-    ///         stores secrets, so servers configured with one (such as
-    ///         `mcp-github`) are Python-only until the C++ runtime grows
-    ///         keychain support.
+    ///         stdio/http/streamable-http, or a `$keyring` credential
+    ///         reference the OS keyring can't answer.
     std::optional<json> resolve(const std::string& id) const;
 
     /// Like resolve(), but an unknown id is an error naming the id, the paths
@@ -206,5 +198,28 @@ private:
     /// id -> the file it came from, so errors name the file the reader must edit.
     mutable std::map<std::string, std::string> entrySource_;
 };
+
+/// The flagship agent's id in GAIA's activations ledger.
+inline constexpr char kFlagshipAgentId[] = "installed:gaia";
+
+/// Every id in GAIA's connector catalog (`gaia.connectors.registry.REGISTRY`).
+/// A catalog MCP server stays off for an agent until it is activated for it.
+GAIA_API const std::vector<std::string>& connectorCatalogIds();
+
+/// Where GAIA keeps the per-agent activations ledger:
+/// `~/.gaia/connectors/activations.json`. The Python runtime reads it there
+/// whatever `GAIA_HOME` says, so this does too.
+GAIA_API std::string mcpActivationsPath();
+
+/// The ledger's `{connector_id: {agent_id: bool}}` map, or an empty object
+/// when the file doesn't exist.
+/// @throws MCPRegistryError when the file can't be read or has the wrong shape.
+GAIA_API json loadMcpActivations(const std::string& path);
+
+/// Whether `agentId` gets MCP server `serverId`'s tools, by the rule Python's
+/// `is_mcp_server_active()` applies: an entry in `activations` wins; with none,
+/// a server the user added is on for the flagship and a catalog one is off.
+GAIA_API bool isMcpServerActive(const std::string& serverId, const std::string& agentId,
+                                const json& activations);
 
 } // namespace gaia

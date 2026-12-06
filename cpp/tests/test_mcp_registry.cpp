@@ -761,3 +761,90 @@ TEST_F(MCPRegistryTest, KeyringReferencesResolveFromTheOsKeyring) {
     }
     setKeyringBackendForTesting({});
 }
+
+// ---------------------------------------------------------------------------
+// Which servers the flagship sees (activations.py's is_mcp_server_active)
+// ---------------------------------------------------------------------------
+
+TEST_F(MCPRegistryTest, AServerTheUserAddedIsOnForTheFlagshipOnly) {
+    const json none = json::object();
+    EXPECT_TRUE(isMcpServerActive("acme_orders", kFlagshipAgentId, none));
+    EXPECT_FALSE(isMcpServerActive("acme_orders", "installed:other", none));
+}
+
+TEST_F(MCPRegistryTest, ACatalogConnectorIsOffUntilActivated) {
+    const json none = json::object();
+    for (const char* id : {"mcp-github", "mcp-memory", "mcp-brave-search", "google"}) {
+        EXPECT_FALSE(isMcpServerActive(id, kFlagshipAgentId, none)) << id;
+    }
+    EXPECT_TRUE(isMcpServerActive("mcp-memory", kFlagshipAgentId,
+                                  json{{"mcp-memory", {{kFlagshipAgentId, true}}}}));
+}
+
+TEST_F(MCPRegistryTest, AnExplicitLedgerEntryWinsEitherWay) {
+    const json ledger = {{"acme_orders", {{kFlagshipAgentId, false}}},
+                         {"mcp-git", {{kFlagshipAgentId, true}, {"installed:other", false}}},
+                         {"helper", {{"installed:other", true}}}};
+    EXPECT_FALSE(isMcpServerActive("acme_orders", kFlagshipAgentId, ledger));
+    EXPECT_TRUE(isMcpServerActive("mcp-git", kFlagshipAgentId, ledger));
+    EXPECT_FALSE(isMcpServerActive("mcp-git", "installed:other", ledger));
+    EXPECT_TRUE(isMcpServerActive("helper", "installed:other", ledger));
+    // An entry for another agent leaves the flagship's default in place.
+    EXPECT_TRUE(isMcpServerActive("helper", kFlagshipAgentId, ledger));
+}
+
+TEST_F(MCPRegistryTest, ALedgerSubEntryThatIsNotAnObjectCountsAsNoEntry) {
+    const json ledger = {{"acme_orders", false}, {"mcp-git", "yes"}};
+    EXPECT_TRUE(isMcpServerActive("acme_orders", kFlagshipAgentId, ledger));
+    EXPECT_FALSE(isMcpServerActive("mcp-git", kFlagshipAgentId, ledger));
+}
+
+TEST_F(MCPRegistryTest, TheLedgerReadsAsPythonWritesIt) {
+    EXPECT_EQ(loadMcpActivations((dir / "missing.json").string()), json::object());
+    const json read = loadMcpActivations(writeFile("activations.json", R"({
+      "version": 1,
+      "activations": {"acme_orders": {"installed:gaia": true}}
+    })"));
+    EXPECT_TRUE(read["acme_orders"]["installed:gaia"].get<bool>());
+    EXPECT_EQ(loadMcpActivations(writeFile("noactivations.json", R"({"version": 1})")), json::object());
+}
+
+TEST_F(MCPRegistryTest, ABrokenLedgerIsALoudErrorNamingTheFile) {
+    for (const char* body : {"{not json", "[]", R"({"activations": []})"}) {
+        const std::string path = writeFile("activations.json", body);
+        try {
+            loadMcpActivations(path);
+            FAIL() << "expected MCPRegistryError for " << body;
+        } catch (const MCPRegistryError& e) {
+            EXPECT_TRUE(contains(e.what(), path));
+            EXPECT_TRUE(contains(e.what(), "Delete the file"));
+        }
+    }
+}
+
+TEST_F(MCPRegistryTest, TheLedgerStaysUnderTheUsersHomeAsInPython) {
+    // Python's _activations_path() is Path.home()/.gaia/connectors: GAIA_HOME doesn't move it.
+    const std::string before = mcpActivationsPath();
+    setEnvVar("GAIA_HOME", dir.string().c_str());
+    EXPECT_EQ(mcpActivationsPath(), before);
+    EXPECT_TRUE(contains(before, (fs::path(".gaia") / "connectors" / "activations.json").string()));
+}
+
+TEST_F(MCPRegistryTest, AgentConnectsEachActiveServerAndNamesEveryOneThatFailed) {
+    MCPRegistry registry = over(writeFile("mcp_servers.json", R"({
+      "mcpServers": {
+        "ghost":    {"command": "gaia-no-such-mcp-server-binary"},
+        "off":      {"command": "gaia-no-such-mcp-server-binary", "disabled": true},
+        "inactive": {"command": "gaia-no-such-mcp-server-binary"},
+        "bad":      {"args": ["no command"]}
+      }
+    })"));
+    Agent agent;
+    const auto failed = agent.connectMcpServers(registry, [](const std::string& id) { return id != "inactive"; });
+
+    ASSERT_EQ(failed.size(), 2u);
+    EXPECT_FALSE(failed.at("ghost").empty());
+    EXPECT_TRUE(contains(failed.at("bad"), "no usable \"command\""));
+    EXPECT_EQ(failed.count("off"), 0u) << "a disabled server is never started";
+    EXPECT_EQ(failed.count("inactive"), 0u) << "a server turned off for the agent is never started";
+}

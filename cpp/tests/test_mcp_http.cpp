@@ -659,6 +659,33 @@ TEST(MCPHttpAgentTest, AToolCallThatFailedAfterItWasSentIsNotSentAgain) {
     EXPECT_NE(result.dump().find("not sent again"), std::string::npos) << result.dump();
 }
 
+// One server that won't start leaves the others connected, and is named with its reason.
+TEST(MCPHttpAgentTest, AServerThatFailsDoesNotStopTheOthers) {
+    MockMcpHttpServer server;
+    const fs::path file = fs::temp_directory_path() / testsupport::perProcess("gaia_mcp_connect_many.json");
+    {
+        std::ofstream out(file);
+        out << json{{"mcpServers",
+                     {{"weather", httpConfig(server.url())},
+                      {"ghost", {{"command", "gaia-no-such-mcp-server-binary"}}}}}}
+                   .dump();
+    }
+    AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:9";
+    cfg.silentMode = true;
+    McpCallingAgent agent(cfg);
+    agent.initForTest();
+    const MCPRegistry registry(std::vector<std::string>{file.string()});
+
+    const auto failed = agent.connectMcpServers(registry, [](const std::string&) { return true; });
+    std::error_code ec;
+    fs::remove(file, ec);
+
+    ASSERT_EQ(failed.size(), 1u);
+    EXPECT_EQ(failed.begin()->first, "ghost");
+    EXPECT_TRUE(agent.toolRegistry().hasTool("mcp_weather_get_weather"));
+}
+
 // ---------------------------------------------------------------------------
 // The server's own "timeout" from mcp_servers.json, over HTTP
 // ---------------------------------------------------------------------------

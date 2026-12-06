@@ -376,6 +376,10 @@ public:
     // server proves them read-only — see /cpp/security.
     bool connectMcpServer(const std::string& name, const json& config);
     bool connectMcpServerById(const std::string& id);  // resolves via MCPRegistry
+    // Each server in the registry that `active` accepts, skipping disabled ones;
+    // returns why each one that failed isn't connected, by id.
+    std::map<std::string, std::string> connectMcpServers(
+        const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
     void disconnectMcpServer(const std::string& name);
     void disconnectAllMcp();
 
@@ -662,17 +666,25 @@ id, the paths searched, and the ids that *are* available: a missing file, malfor
 an unknown id, an entry marked `"disabled": true`, or a non-stdio `type`. An agent
 silently losing its MCP tools is worse than one that refuses to start.
 
-<Warning>
-**Servers with secrets are Python-only today.** `gaia connectors configure <id>` stores
-secret env values in the OS keyring and writes a `$keyring` reference into the config.
-The C++ runtime has no keychain support, so those entries (such as `mcp-github`)
-throw rather than launching the server with the reference string as the credential.
-Servers whose env values are literal — or empty — work from both runtimes.
-</Warning>
+An env or header value of `{"$keyring": "<service>:<name>"}`, the reference
+`gaia connectors configure <id>` writes for a secret, is read from the OS keyring and kept
+in memory only. A secret the keyring doesn't hold throws `MCPRegistryError`.
 
 One behaviour splits the runtimes if you rely on it: Python does not read `mcp.json` from
 the config directory, so an id that lives only there is invisible to it. Put anything
 both runtimes need in `mcp_servers.json`.
+
+Which servers an agent gets follows GAIA's per-agent activations, as on the Python
+runtime:
+
+```cpp
+const json ledger = loadMcpActivations(mcpActivationsPath());  // ~/.gaia/connectors/activations.json
+bool on = isMcpServerActive("acme_orders", kFlagshipAgentId, ledger);
+```
+
+An entry in the ledger wins. With none, a server the user added is on for the flagship
+(`installed:gaia`) and off for every other agent, and a connector from GAIA's catalog
+(`connectorCatalogIds()`, such as `mcp-github`) is off until it is turned on.
 
 Unlike the Python runtime, the C++ registry does **not** read an `mcp_servers.json` from
 the current working directory: this config names commands to spawn, and a native binary
