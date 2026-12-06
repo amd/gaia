@@ -135,7 +135,7 @@ def test_v0_25_3_is_refused_and_every_lost_file_is_named():
 
 
 def test_a_release_without_the_mac_update_zip_is_refused():
-    assert _missing("v0.25.2", V0_25_2 + CORE + GAIACPP) == sorted(
+    assert sorted(_missing("v0.25.2", V0_25_2 + CORE + GAIACPP)) == sorted(
         _mac_update("0.25.2") + INSTALLERS
     )
 
