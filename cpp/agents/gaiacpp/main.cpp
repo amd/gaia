@@ -731,7 +731,8 @@ Settings buildSettings(const Cli& cli) {
         merged["contextSize"] = 131072;
     } else if (!windowGiven) {
         // A model GAIA lists is never loaded below the window GAIA guarantees it. This is the
-        // launch model; the sidecar applies the same floor to each turn's model.
+        // launch model; the sidecar applies the same floor to each turn's model. A --stdio
+        // /model switch keeps this launch window and is not floored again.
         merged["contextSize"] = (std::max)(merged["contextSize"].get<int>(), gaia::knownMinContext(model));
     }
 
