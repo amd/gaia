@@ -3,7 +3,7 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, ThinkingChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView, UsageReport, HarnessUpdate, HarnessView } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, CloudPriceList, SpendingReport, ChatSpending, ConnectProviderBody, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, RunModeId, RunModesView, UsageReport, HarnessUpdate, HarnessView } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
@@ -447,15 +447,6 @@ export async function getContextChoice(model: string): Promise<ContextChoice> {
 /** Remember a context size for a model; null returns it to Automatic. */
 export async function setContextChoice(model: string, ctxSize: number | null): Promise<ContextChoice> {
     return apiFetch('PUT', '/providers/local/context', { model, ctx_size: ctxSize });
-}
-
-export async function getThinkingChoice(model: string): Promise<ThinkingChoice> {
-    return apiFetch('GET', `/providers/local/thinking?model=${encodeURIComponent(model)}`);
-}
-
-/** Remember a thinking level for a model; null returns it to the model's default. */
-export async function setThinkingChoice(model: string, level: string | null): Promise<ThinkingChoice> {
-    return apiFetch('PUT', '/providers/local/thinking', { model, level });
 }
 
 export async function getLocalModelStatus(): Promise<LocalModelStatus> {

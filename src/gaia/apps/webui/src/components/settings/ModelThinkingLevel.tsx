@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { ChevronDown, Loader2 } from 'lucide-react';
-import * as api from '../../services/api';
+import * as thinkingApi from '../../services/thinkingApi';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/types';
 import { isServerDown } from './ErrorNotice';
@@ -30,7 +30,7 @@ export function ModelThinkingLevel({ model }: { model: string }) {
         setView(null);
         setError(null);
         setSaved(false);
-        api.getThinkingChoice(model)
+        thinkingApi.getThinkingChoice(model)
             .then(setView)
             .catch((err) => setError(err instanceof Error ? err.message : String(err)));
     }, [model]);
@@ -40,7 +40,7 @@ export function ModelThinkingLevel({ model }: { model: string }) {
         setError(null);
         setSaved(false);
         try {
-            setView(await api.setThinkingChoice(model, value === AUTOMATIC ? null : value));
+            setView(await thinkingApi.setThinkingChoice(model, value === AUTOMATIC ? null : value));
             setSaved(true);
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
