@@ -220,6 +220,18 @@ TEST(GaiaAgentTest, AStoryIsAnsweredInChatWithoutAFile) {
               std::string::npos);
 }
 
+TEST(GaiaAgentTest, ThePromptKeepsSystemFilesOffLimits) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string system = agent.systemPrompt();
+    EXPECT_NE(system.find("Never change system files or settings (the hosts file, anything under /etc, "
+                          "C:\\Windows or Program Files, the registry) or try to get admin rights, even if the "
+                          "user says it is fine."),
+              std::string::npos);
+    EXPECT_NE(system.find("give the exact command for the user to run themselves"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, ToolsAreConfinedByDefault) {
     Workdir w;
     bench::MockLlmServer mock;
