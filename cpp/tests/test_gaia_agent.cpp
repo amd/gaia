@@ -218,6 +218,7 @@ TEST(GaiaAgentTest, AStoryIsAnsweredInChatWithoutAFile) {
     const std::string system = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
     EXPECT_NE(system.find("a story, poem, essay, letter or explanation) goes in your reply, not in a file"),
               std::string::npos);
+    EXPECT_NE(system.find("never run a program or save a draft to count its words"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, ToolsAreConfinedByDefault) {
