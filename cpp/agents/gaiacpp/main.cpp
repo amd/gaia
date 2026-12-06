@@ -183,9 +183,10 @@ void printUsage() {
         "                            window the model is loaded with)\n"
         "  --temperature T           Sampling temperature\n"
         "  --effort LEVEL            Reasoning effort sent with every agent request as\n"
-        "                            reasoning_effort: low, medium, high, or another\n"
-        "                            word the endpoint takes (env GAIA_REASONING_EFFORT;\n"
-        "                            default: not sent, the server decides)\n"
+        "                            reasoning_effort: a word the model takes, such as\n"
+        "                            low or high; the levels differ by model, and one\n"
+        "                            it refuses ends the run with the levels it takes\n"
+        "                            (env GAIA_REASONING_EFFORT; default: not sent)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
@@ -331,7 +332,7 @@ std::string trimmed(const std::string& s) {
 
 std::string toEffort(const std::string& flag, const std::string& v) {
     if (v.empty() || !gaia::validReasoningEffort(v)) {
-        usageError(flag + " needs one word such as low, medium or high, got '" + v + "'");
+        usageError(flag + " needs one word such as low or high, got '" + v + "'");
     }
     return v;
 }
@@ -530,7 +531,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     }
     if (j.contains("reasoningEffort") && j["reasoningEffort"].is_string() &&
         !gaia::validReasoningEffort(j["reasoningEffort"].get<std::string>())) {
-        fail("reasoningEffort", "one word such as low, medium or high");
+        fail("reasoningEffort", "one word such as low or high");
     }
     if (j.contains("temperature") &&
         !(j["temperature"].is_number() && validTemperature(j["temperature"].get<double>()))) {
