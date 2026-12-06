@@ -13,6 +13,7 @@ import hashlib
 import os
 import platform
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -684,6 +685,54 @@ def test_system_info_names_available_gpu_and_npu(agent, lemonade):
     assert "GPU/NPU" not in info.get("note", ""), info.get("note")
     assert info["gpu_devices"] == ["Radeon 860M"]
     assert info["npu_devices"] == ["Ryzen AI NPU"]
+
+
+def test_system_info_uses_configured_model_server(agent, lemonade):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    agent._base_url = "http://127.0.0.1:8111/api/v1"
+    lemonade.get_system_info.return_value = {"devices": {}}
+
+    with patch(
+        "gaia.llm.lemonade_client.LemonadeClient", return_value=lemonade
+    ) as client:
+        _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert client.call_args.kwargs["base_url"] == agent._base_url
+
+
+def test_system_info_reads_windows_cpu_model_from_registry(
+    agent, lemonade, monkeypatch
+):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    registry = MagicMock()
+    registry.HKEY_LOCAL_MACHINE = object()
+    registry.QueryValueEx.return_value = ("AMD Ryzen AI 9 HX 370", 1)
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "processor", lambda: "AMD64 Family 25 Model 116")
+    lemonade.get_system_info.return_value = {"devices": {}}
+
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["cpu_model"] == "AMD Ryzen AI 9 HX 370"
+    registry.QueryValueEx.assert_called_once_with(
+        registry.OpenKey.return_value.__enter__.return_value, "ProcessorNameString"
+    )
+
+
+def test_system_info_distinguishes_missing_device_list_from_server_failure(
+    agent, lemonade
+):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    lemonade.get_system_info.return_value = {}
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["gpu_devices"] == []
+    assert "not reported" in info["note"]
+    assert "unavailable" not in info["note"]
 
 
 def test_system_info_marks_devices_unknown_when_server_is_down(agent, lemonade, caplog):

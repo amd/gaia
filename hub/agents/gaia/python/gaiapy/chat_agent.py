@@ -3714,9 +3714,43 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 "gpu_devices": [],
                 "npu_devices": [],
             }
-            # Linux's platform.processor() can be empty even when /proc/cpuinfo has the model.
+            # platform.processor() is often empty on Linux and is a family/stepping
+            # identifier rather than a model name on Windows.
             processor = platform.processor()
-            if platform.system() == "Linux":
+            system = platform.system()
+            if system == "Windows":
+                try:
+                    import winreg
+
+                    with winreg.OpenKey(
+                        winreg.HKEY_LOCAL_MACHINE,
+                        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                    ) as cpu_key:
+                        processor = winreg.QueryValueEx(cpu_key, "ProcessorNameString")[
+                            0
+                        ]
+                except OSError as exc:
+                    logger.warning(
+                        "Could not read CPU model from Windows registry: %s", exc
+                    )
+                    processor = ""
+            elif system == "Darwin":
+                import subprocess
+
+                try:
+                    processor = subprocess.check_output(
+                        ["sysctl", "-n", "machdep.cpu.brand_string"],
+                        text=True,
+                        timeout=2,
+                    ).strip()
+                except (
+                    OSError,
+                    subprocess.CalledProcessError,
+                    subprocess.TimeoutExpired,
+                ) as exc:
+                    logger.warning("Could not read CPU model from sysctl: %s", exc)
+                    processor = ""
+            elif system == "Linux":
                 try:
                     with open("/proc/cpuinfo", encoding="utf-8") as cpuinfo:
                         processor = next(
@@ -3739,10 +3773,19 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             try:
                 from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
 
-                hardware = LemonadeClient(verbose=False).get_system_info(timeout=(1, 2))
+                hardware = LemonadeClient(
+                    base_url=resolve_lemonade_base_url(
+                        getattr(self, "_base_url", None)
+                    ),
+                    verbose=False,
+                ).get_system_info(timeout=(1, 2))
                 devices = hardware.get("devices")
                 if not isinstance(devices, dict):
-                    raise ValueError("no device list")
+                    info["note"] = (
+                        info.get("note", "")
+                        + " GPU/NPU devices were not reported by the model server."
+                    ).strip()
+                    devices = {}
                 for key in (
                     "amd_igpu",
                     "amd_dgpu",
