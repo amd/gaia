@@ -465,7 +465,8 @@ jobs:
             local name="$1"
             shift
             echo "Testing ${name}:"
-            if timeout 30s "$@"; then
+            # Allow the 2,048-token reasoning budget to complete on CPU runners.
+            if timeout 120s "$@"; then
               echo "✅ ${name} completed"
             else
               local rc=$?
