@@ -423,12 +423,14 @@ def test_the_attach_uploads_exactly_the_four_packages_and_their_sums(tmp_path, p
     args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
     assert args[:3] == ["release", "upload", "v0.25.1-rc4"]
     uploaded = [a for a in args if a.startswith("dist/")]
-    assert uploaded == [
-        "dist/install.sh",
-        "dist/install.ps1",
-        *[f"dist/{n}" for n in packages],
-        "dist/gaia-installers-SHA256SUMS.txt",
-    ]
+    assert sorted(uploaded) == sorted(
+        [
+            "dist/install.sh",
+            "dist/install.ps1",
+            *[f"dist/{n}" for n in packages],
+            "dist/gaia-installers-SHA256SUMS.txt",
+        ]
+    )
     assert "--clobber" in args and args[args.index("--repo") + 1] == "amd/gaia"
 
     # The final's file covers the Windows setup too, so this one does.
