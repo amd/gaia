@@ -167,7 +167,7 @@ No memories stored yet. Start building your knowledge base by remembering what t
 ```
 
 **Filters applied to the knowledge sections:**
-- Includes items from every context when the active context is `global` (the default), otherwise `global` + the active context
+- Includes items from every context except another workspace's (`workspace:<root>`) when the active context is `global` (the default), otherwise `global` + the active context
 - Excludes items where `sensitive=1`
 - Excludes items where `superseded_by IS NOT NULL` (only current/active items)
 - Covers preferences, facts, skills, errors, reminders and notes; lessons have their own section, and session summaries (consolidation notes) are left out because their dated history would contradict newer facts — they stay recallable. A reminder whose due day has passed is left to the upcoming/overdue path, and a reminder shows its due date
@@ -215,7 +215,7 @@ Reply with just: restored
 
 **Recalled procedures** (procedural memory) ride here too, under a `=== RECALLED PROCEDURES (learned from past successful runs) ===` heading, whenever a stored procedure matches the goal. The matched set changes from turn to turn, so it never goes in the system prompt. A procedure longer than `max_recall_body_chars` (1500) is never cut mid-step: it is left out when a complete, better-matching procedure is shown, and otherwise cut at a step boundary and marked `INCOMPLETE`, with the heading telling the model to plan the missing steps itself.
 
-**Relevant memories** come from a vector search on the user's message: at most `TURN_RECALL_TOP_K` (3) items of category fact, preference, note, skill or error. With the default embedder a natural question scores the memory it is about at only 0.35-0.55 and unrelated ones at 0.25-0.40, so no fixed floor works. A match passes on a cosine of at least 0.5, or, once the store holds 8 or more memories, on clearing all three of 0.38, the median score across the store (its 200 nearest memories, in a bigger one) plus 0.08, and the best match minus 0.06. Up to two more memories (cosine 0.35 or higher) come along when they share a capitalised mid-sentence word with a match — usually a name, but places and products count too — so "children named Ada and Leo" brings "Leo is allergic to peanuts". Sensitive items, items already in the stable memory section, and items from other contexts are skipped; a default `global` session is unscoped and reads every context. Lessons (`domain='lesson'`) are skipped here whatever the scope — they are filed as notes but belong to one workspace, and their own path scopes them and frames their raw tool output against injection. Credential-shaped content is masked. Surfacing a memory here does not bump its confidence or use count. If the embedding call fails, the section is left out and a warning is logged. Returns an empty string only if `init_memory()` has not been called.
+**Relevant memories** come from a vector search on the user's message: at most `TURN_RECALL_TOP_K` (3) items of category fact, preference, note, skill or error. With the default embedder a natural question scores the memory it is about at only 0.35-0.55 and unrelated ones at 0.25-0.40, so no fixed floor works. A match passes on a cosine of at least 0.5, or, once the store holds 8 or more memories, on clearing all three of 0.38, the median score across the store (its 200 nearest memories, in a bigger one) plus 0.08, and the best match minus 0.06. Up to two more memories (cosine 0.35 or higher) come along when they share a capitalised mid-sentence word with a match — usually a name, but places and products count too — so "children named Ada and Leo" brings "Leo is allergic to peanuts". Sensitive items, items already in the stable memory section, and items from other contexts are skipped; a default `global` session reads every context except another workspace's (`workspace:<root>`). Lessons (`domain='lesson'`) are skipped here whatever the scope — they are filed as notes but belong to one workspace, and their own path scopes them and frames their raw tool output against injection. Credential-shaped content is masked. Surfacing a memory here does not bump its confidence or use count. If the embedding call fails, the section is left out and a warning is logged. Returns an empty string only if `init_memory()` has not been called.
 
 The upcoming/overdue section is **rate-limited, not per-turn**. It rides the first turn of a session and the first turn after `REMINDER_PAUSE_SECONDS` (30 min) of silence — a natural pause — so an `[OVERDUE ...]` block never lands on an unrelated turn.
 
@@ -537,7 +537,7 @@ Memory reaches the model in two parts, and neither is in the system prompt:
 | **Stable section** | `get_memory_system_prompt()` | Session context, at the start of the session's first user message | No -- frozen for the session; a forget or edit of a shown item re-renders it |
 | **Dynamic context** | `get_memory_dynamic_context()` | Prepended to user message each turn | Yes -- current time, upcoming items, relevant memories, recalled procedures |
 
-The system prompt and tool list then stay byte-identical across fresh sessions of the same agent, so an inference engine (like Lemonade Server) reuses its cache for them even when memory changed since the last chat. Hybrid models such as Qwen3.6 can resume only from a checkpoint at a user-message start, never from inside the system prompt, so per-session text there would make every new chat re-read the whole prompt.
+The system prompt and tool list then stay byte-identical across fresh sessions of the same agent, so an inference engine (like Lemonade Server) reuses its cache for them even when memory changed since the last chat. Hybrid models such as Qwen4 can resume only from a checkpoint at a user-message start, never from inside the system prompt, so per-session text there would make every new chat re-read the whole prompt.
 
 The session context holds every fragment named in `Agent.VOLATILE_PROMPT_FRAGMENTS` — memory, loaded skills, the project map or working directory, and (for the chat agents) the session's folders and scratch directory. `Agent.session_context` returns it; every request carries it, fenced, at the start of its first user message:
 
@@ -1003,10 +1003,10 @@ class RememberBot(MemoryMixin, Agent):
 
     def __init__(self):
         self.init_memory(context="global")
-        super().__init__(
-            name="RememberBot",
-            system_prompt="You are a helpful assistant with persistent memory.",
-        )
+        super().__init__()
+
+    def _get_system_prompt(self) -> str:
+        return "You are a helpful assistant with persistent memory."
 
     def _register_tools(self):
         super()._register_tools()
@@ -1020,13 +1020,19 @@ result = agent.process_query("My name is Alex and I prefer concise answers")
 # Next session, the session context includes these automatically
 ```
 
+<Note>
+  `Agent.__init__` takes no `name` or `system_prompt` argument. Subclasses
+  override `_get_system_prompt()` for their own instructions, and
+  `MemoryMixin` contributes the memory section on top of it.
+</Note>
+
 ### Switching Contexts
 
 ```python
 class WorkPersonalAgent(MemoryMixin, Agent):
     def __init__(self, context="work"):
         self.init_memory(context=context)
-        super().__init__(name="DualContext")
+        super().__init__()
 
     def _register_tools(self):
         super()._register_tools()
@@ -1090,7 +1096,7 @@ class TestAgent(MemoryMixin, Agent):
             db_path=Path("./test_memory.db"),
             context="testing",
         )
-        super().__init__(name="TestAgent")
+        super().__init__()
 
     def _register_tools(self):
         super()._register_tools()

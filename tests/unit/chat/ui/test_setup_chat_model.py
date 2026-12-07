@@ -22,7 +22,7 @@ from gaia.ui.routers import providers
 from gaia.ui.sidecar import daemon_client
 
 CLOUD = "fireworks.deepseek-v4p1-flash"
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 
 
 @pytest.fixture(autouse=True)

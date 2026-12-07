@@ -453,8 +453,12 @@ std::optional<MemoryFigures> memoryFigures() {
         return std::nullopt;
     }
     // As psutil counts it: free pages (less the speculative ones) plus inactive pages.
-    const double pages = static_cast<double>(vm.free_count) - vm.speculative_count + vm.inactive_count;
-    return MemoryFigures{static_cast<double>(total), pages * static_cast<double>(vm_kernel_page_size)};
+    const double freePages = std::max(0.0, static_cast<double>(vm.free_count) -
+                                               static_cast<double>(vm.speculative_count));
+    const double availableBytes = std::min(static_cast<double>(total),
+                                           (freePages + static_cast<double>(vm.inactive_count)) *
+                                               static_cast<double>(vm_kernel_page_size));
+    return MemoryFigures{static_cast<double>(total), availableBytes};
 #else
     std::ifstream info("/proc/meminfo");
     double totalKb = -1, availableKb = -1;
@@ -506,8 +510,12 @@ json BashTools::doSystemInfo(const json& /*args*/) {
 
     result["cpu_count"] = std::thread::hardware_concurrency();
     const std::optional<CpuTicks> before = cpuTicks();
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    const std::optional<CpuTicks> after = cpuTicks();
+    std::optional<CpuTicks> after;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        after = cpuTicks();
+        if (!before || !after || after->total > before->total) break;
+    }
     if (before && after && after->total > before->total) {
         result["cpu_percent"] =
             tenths(100.0 * static_cast<double>(after->busy - before->busy) / static_cast<double>(after->total - before->total));

@@ -87,6 +87,7 @@ protected:
     bool planShown_ = false;
     std::string lastToolName_;
     std::string lastGoal_;
+    StreamText stream_;
 };
 
 } // namespace gaia

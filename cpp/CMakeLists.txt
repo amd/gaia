@@ -51,7 +51,7 @@ endif()
 
 # Integration tests require a running Lemonade server -- always OFF by default.
 option(GAIA_BUILD_INTEGRATION_TESTS
-    "Build LLM integration tests (requires lemonade-server with Qwen3-4B-Instruct-2507-GGUF loaded)" OFF)
+    "Build LLM integration tests (requires Qwen and Gemma models available in Lemonade)" OFF)
 
 # Performance benchmarks -- always OFF by default.
 option(GAIA_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
@@ -272,6 +272,7 @@ add_library(gaia_core
     src/tool_draft.cpp
     src/console.cpp
     src/clean_console.cpp
+    src/visible_text.cpp
     src/json_utils.cpp
     src/http_client.cpp
     src/lemonade_client.cpp
@@ -529,6 +530,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_learned_skills.cpp
         tests/test_skill_learning.cpp
         tests/test_workspace.cpp
+        tests/test_read_guards.cpp
         tests/test_credential_read_guards.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
@@ -548,6 +550,7 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/cli_setup.cpp
         tests/test_cli_setup.cpp
         tests/test_console.cpp
+        tests/test_console_and_card_text.cpp
         tests/test_http_client.cpp
         tests/test_lemonade_client.cpp
         tests/test_clean_console.cpp
@@ -639,7 +642,8 @@ if(GAIA_BUILD_TESTS)
 endif()
 
 # ---------------------------------------------------------------------------
-# Integration tests  (require a running lemonade-server with Qwen3-4B-Instruct-2507-GGUF)
+# Integration tests require a running Lemonade server with both models available:
+#   Qwen3-4B-Instruct-2507-GGUF and Gemma-4-E4B-it-GGUF
 # Enable with:  cmake ... -DGAIA_BUILD_INTEGRATION_TESTS=ON
 # ---------------------------------------------------------------------------
 if(GAIA_BUILD_INTEGRATION_TESTS)

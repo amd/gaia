@@ -1,6 +1,23 @@
 {
   "releases": [
     {
+      "version": "0.28.0",
+      "url": "https://amd-gaia.ai/docs/releases/v0.28.0",
+      "new": [
+        "Qwen4-35B-A3B is the large default model",
+        "Thinking follows each model",
+        "Long chats keep their early turns",
+        "Models keep the context window sized for your PC",
+        "Faster replies on Fast and light"
+      ],
+      "fixed": [
+        "Quitting GAIA stops its background service",
+        "A \"no\" to one step no longer ends a folder-scoped task",
+        "Fewer needless approval cards"
+      ],
+      "more": 13
+    },
+    {
       "version": "0.27.2",
       "url": "https://amd-gaia.ai/docs/releases/v0.27.2",
       "new": [
@@ -148,23 +165,6 @@
         "A reply cut short by a restart says so"
       ],
       "more": 44
-    },
-    {
-      "version": "0.25.0",
-      "url": "https://amd-gaia.ai/docs/releases/v0.25.0",
-      "new": [
-        "The Agent UI opens straight to a chat and sets itself up",
-        "A new chat answers its first message sooner",
-        "Long Agent UI turns keep running while they make progress",
-        "A larger local model where the GPU holds it",
-        "A much smaller install"
-      ],
-      "fixed": [
-        "Tool approvals work with the Hub-installed GAIA agent",
-        "Documents reach the agent",
-        "Follow-up questions keep the conversation's context"
-      ],
-      "more": 73
     }
   ]
 }

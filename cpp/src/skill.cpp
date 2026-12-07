@@ -717,7 +717,7 @@ bool Skill::operator==(const Skill& other) const {
 }
 
 std::string Skill::directory() const {
-    return path.empty() ? std::string() : fs::path(path).parent_path().string();
+    return path.empty() ? std::string() : fs::u8path(path).parent_path().u8string();
 }
 
 std::vector<std::string> Skill::toolNames() const {
@@ -734,7 +734,7 @@ std::string Skill::namespacedToolName(const std::string& toolName) const {
 std::string Skill::toolsPath() const {
     const std::string dir = directory();
     return dir.empty() ? std::string()
-                       : (fs::path(dir) / SKILL_TOOLS_FILENAME).string();
+                       : (fs::u8path(dir) / SKILL_TOOLS_FILENAME).u8string();
 }
 
 SkillJson Skill::toFrontmatter() const {
@@ -876,7 +876,7 @@ namespace {
 
 std::string resolveSkillFile(const std::string& path) {
     std::error_code ec;
-    if (fs::is_directory(path, ec)) return (fs::path(path) / SKILL_FILENAME).string();
+    if (fs::is_directory(fs::u8path(path), ec)) return (fs::u8path(path) / SKILL_FILENAME).u8string();
     return path;
 }
 
@@ -887,16 +887,16 @@ Skill parseSkillFile(const std::string& path, const std::string& root, bool read
     const std::string skillFile = resolveSkillFile(path);
 
     std::error_code ec;
-    if (!fs::is_regular_file(skillFile, ec)) {
+    if (!fs::is_regular_file(fs::u8path(skillFile), ec)) {
         throw SkillValidationError(
             "No " + std::string(SKILL_FILENAME) + " at " + skillFile +
             ". A skill is a directory whose only required file is " + SKILL_FILENAME +
             ". Create one with 'gaia skill create <name>'. See " + FORMAT_DOCS_URL);
     }
 
-    // fs::path (not std::string) so MSVC routes through _wfopen — the narrow
-    // overload uses the ANSI code page and fails on a non-ASCII profile path.
-    std::ifstream stream(fs::path(skillFile), std::ios::binary);
+    // fs::u8path, not a std::string, so MSVC routes through _wfopen and the
+    // bytes are read as UTF-8 rather than the ANSI code page.
+    std::ifstream stream(fs::u8path(skillFile), std::ios::binary);
     if (!stream) {
         throw SkillValidationError(
             "Could not open " + skillFile +
@@ -918,7 +918,7 @@ Skill parseSkillFile(const std::string& path, const std::string& root, bool read
     skill.readOnly = readOnly;
 
     if (checkDirectoryName) {
-        const std::string directoryName = fs::path(skillFile).parent_path().filename().string();
+        const std::string directoryName = fs::u8path(skillFile).parent_path().filename().u8string();
         if (skill.name != directoryName) {
             throw SkillValidationError(
                 skillFile + ": frontmatter says name: " + pyRepr(skill.name) +
@@ -991,7 +991,7 @@ Skill parseProjectSkillFile(const std::string& path, const std::string& root, bo
         reason = strict.what();
     }
 
-    std::ifstream stream(fs::path(skillFile), std::ios::binary);
+    std::ifstream stream(fs::u8path(skillFile), std::ios::binary);
     std::ostringstream buffer;
     if (stream) buffer << stream.rdbuf();
     const std::string text = buffer.str();
@@ -1001,7 +1001,7 @@ Skill parseProjectSkillFile(const std::string& path, const std::string& root, bo
     const SkillJson frontmatter = loadFrontmatter(text, skillFile, body);
 
     std::string rawName = at(frontmatter, "name").is_string() ? at(frontmatter, "name").get<std::string>() : "";
-    if (rawName.find_first_not_of(" \t\r\n") == std::string::npos) rawName = fs::path(skillFile).parent_path().filename().string();
+    if (rawName.find_first_not_of(" \t\r\n") == std::string::npos) rawName = fs::u8path(skillFile).parent_path().filename().u8string();
     const std::string name = projectSkillName(rawName);
     static const std::regex kNamePattern(R"(^[a-z0-9]+(-[a-z0-9]+)*$)");
     if (!std::regex_match(name, kNamePattern) || codePointLength(name) > MAX_NAME_LENGTH) {

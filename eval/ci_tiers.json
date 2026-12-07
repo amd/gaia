@@ -16,7 +16,7 @@
     "eval/analysis/flagship_scenarios_2026-10.csv on that PR). A smoke scenario passed",
     "at least 90% of at least 10 runs and never timed out, so one FAIL means something.",
     "gemma_halo_minutes is that data's median, so a guide for packing, not a promise:",
-    "the pool now scores Qwen3.6, whose times come from the first tier runs.",
+    "the pool now scores Qwen4-35B-A3B; Qwen3.6 times from the first tier runs are a guide only.",
     "",
     "PROTECTED scenarios never leave the full sweep: every scenario in gaia_honesty,",
     "adversarial, error_recovery and gaia_resilience, every one tagged security, and",
@@ -30,18 +30,18 @@
   ],
   "owner": "@kovtcharov-amd",
   "max_machines": 3,
-  "halo_model": "Qwen3.6-35B-A3B-GGUF",
+  "halo_model": "Qwen4-35B-A3B-GGUF",
   "baselines": {
-    "Qwen3.6-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen",
+    "Qwen4-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen",
     "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship"
   },
   "harness_baselines": {
     "gaiapy": {
-      "Qwen3.6-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen",
+      "Qwen4-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen",
       "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship"
     },
     "gaiacpp": {
-      "Qwen3.6-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen-gaiacpp",
+      "Qwen4-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen-gaiacpp",
       "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-gaiacpp"
     }
   },

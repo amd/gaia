@@ -16,6 +16,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from gaia.agents.base import file_snapshots
+from gaia.agents.base.history_compaction import forget_chat
 from gaia.config import GaiaConfigError, gaia_agents_dir
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
@@ -532,6 +533,11 @@ async def delete_session(
             await asyncio.to_thread(
                 _end_sidecar_session, session_id, session.get("agent_type")
             )
+    try:
+        await asyncio.to_thread(forget_chat, f"session:{session_id}")
+    except OSError as e:
+        # The chat is gone; its summary file expires with the retention limit.
+        logger.error("Could not delete the chat summary of %s: %s", session_id, e)
     try:
         await asyncio.to_thread(file_snapshots.delete_session, session_id)
     except OSError as e:

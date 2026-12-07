@@ -1087,6 +1087,73 @@ TEST(GaiaHomeTest, ExpandsTildeForApprovalsAndSessions) {
     fs::remove_all(fakeHome, ec);
 }
 
+#ifdef _WIN32
+TEST(GaiaHomeTest, HomeDirReadsANonAnsiUserProfile) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard profile("USERPROFILE");
+    gaia.clear();
+    config.clear();
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-perfil-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(profilePath, ec);
+    fs::create_directories(profilePath, ec);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    EXPECT_NE(gaiaHome().find("\xD0\x96"), std::string::npos) << gaiaHome();
+    EXPECT_EQ(fs::u8path(gaiaHome()), profilePath / ".gaia");
+    fs::remove_all(profilePath, ec);
+}
+
+TEST(GaiaHomeTest, GaiaHomeReadsANonAnsiOverride) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    const fs::path dir = fs::temp_directory_path() / fs::u8path("gaia-9924-home-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    testsupport::setEnvWide(L"GAIA_HOME", dir.u8string());
+    EXPECT_EQ(fs::u8path(gaiaHome()), dir);
+    EXPECT_EQ(fs::u8path(MemoryStore::defaultPath()), dir / "memory.db");
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, SessionsStoreWritesUnderANonAsciiProfile) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard profile("USERPROFILE");
+    gaia.clear();
+    config.clear();
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-sessions-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(profilePath, ec);
+    fs::create_directories(profilePath, ec);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    const fs::path expected = profilePath / ".gaia" / "sessions";
+    {
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(expected / "first.json"));
+        EXPECT_TRUE(chats.exists("first"));
+        EXPECT_TRUE(chats.load("first").empty());
+        const auto listed = chats.list();
+        ASSERT_EQ(listed.size(), 1u);
+        EXPECT_EQ(listed.front().id, "first");
+    }
+    fs::remove_all(profilePath, ec);
+}
+
+TEST(GaiaHomeTest, EnvGuardRestoresANonAsciiValue) {
+    testsupport::EnvGuard outer("USERPROFILE");
+    const fs::path original = fs::temp_directory_path() / fs::u8path("gaia-9924-guard-\xD0\x96");
+    testsupport::setEnvWide(L"USERPROFILE", original.u8string());
+    {
+        testsupport::EnvGuard inner("USERPROFILE");
+        inner.clear();
+        EXPECT_TRUE(testsupport::homeDir().empty());
+    }
+    EXPECT_EQ(testsupport::homeDir(), original.u8string());
+}
+#endif
+
 TEST(GaiaHomeTest, ApprovalsSessionsAndMemoryAllFollowGaiaHome) {
     const std::filesystem::path home =
         std::filesystem::temp_directory_path() /
