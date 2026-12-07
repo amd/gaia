@@ -406,7 +406,9 @@ what is on screen, on the clipboard or in open window titles,
 **`write_clipboard`**, which replaces what the user pastes next, **`open_url`**,
 which opens the page in the user's own signed-in browser, and
 **`search_documentation`**, which runs the Context7 npm package and sends the
-query to context7.com — and the flagship adds three of its own
+query to context7.com (the first five don't ask when the user's own
+message plainly requests the action or names the exact address `open_url`
+opens, and "always" covers any of the six for the rest of the chat) — and the flagship adds three of its own
 (`CONFIRMATION_REQUIRED_TOOLS`): **`install_skill`**, **`capture_skill`**, and
 **`remove_skill`**, because installing or capturing a skill writes third-party
 content under `~/.gaia/skills` and removing one deletes it.

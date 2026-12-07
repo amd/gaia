@@ -12,7 +12,10 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 - **Six more tools ask before they run.** `take_screenshot`, `read_clipboard`,
   `write_clipboard`, `list_windows`, `open_url` and `search_documentation` now
-  need approval, and are refused where nobody can answer. `search_documentation`
+  need approval when GAIA starts them on its own, and are refused where nobody
+  can answer. A message that plainly asks for the action, or names the exact
+  address `open_url` opens, is the approval; "always" covers the tool for the
+  rest of the chat, and Full access never asks. `search_documentation`
   runs a pinned Context7 release, and screenshots GAIA saves on its own are
   removed after 7 days, keeping at most 50.
 
