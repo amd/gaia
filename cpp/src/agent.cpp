@@ -664,6 +664,9 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
                     ? CONVERSATIONAL_FORMAT_TEMPLATE
                     : RESPONSE_FORMAT_TEMPLATE);
     }
+    // Last, so every line before it is the same in every session and stays reusable.
+    const std::string tail = getSystemPromptTail();
+    if (!tail.empty()) oss << "\n" << tail << "\n";
 
     return oss.str();
 }
@@ -825,6 +828,42 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
     for (auto& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return tail == kSuffix;
 }
+
+// The text inside <think>...</think> in a streamed reply, one token at a time. A tag split
+// across tokens is held back until the next token completes or rules it out.
+class ThinkTagReader {
+public:
+    std::string insideOf(const std::string& token) {
+        std::string text = held_ + token;
+        held_.clear();
+        std::string inside;
+        size_t i = 0;
+        while (i < text.size()) {
+            const std::string marker = inThink_ ? "</think>" : "<think>";
+            const size_t at = text.find(marker, i);
+            if (at == std::string::npos) {
+                size_t keep = 0;
+                for (size_t k = (std::min)(marker.size() - 1, text.size() - i); k > 0; --k) {
+                    if (text.compare(text.size() - k, k, marker, 0, k) == 0) {
+                        keep = k;
+                        break;
+                    }
+                }
+                if (inThink_) inside += text.substr(i, text.size() - i - keep);
+                held_ = text.substr(text.size() - keep);
+                break;
+            }
+            if (inThink_) inside += text.substr(i, at - i);
+            inThink_ = !inThink_;
+            i = at + marker.size();
+        }
+        return inside;
+    }
+
+private:
+    bool inThink_ = false;
+    std::string held_;
+};
 } // namespace
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
@@ -930,9 +969,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         size_t reasonedWords = 0;
         bool inWord = false;
         auto nextReport = std::chrono::steady_clock::now();  // the first piece says reasoning began
-        lemonade_.setReasoningCallback([&](const std::string& piece) {
-            if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
-            console_->printReasoningDelta(piece);
+        auto countReasoning = [&](const std::string& piece) {
             for (const unsigned char ch : piece) {
                 const bool space = std::isspace(ch) != 0;
                 if (!space && !inWord) ++reasonedWords;
@@ -942,7 +979,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             if (now < nextReport) return;
             nextReport = now + std::chrono::seconds(2);
             console_->printReasoningProgress(reasonedWords);
+        };
+        lemonade_.setReasoningCallback([&](const std::string& piece) {
+            if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+            console_->printReasoningDelta(piece);
+            countReasoning(piece);
         });
+        // A server that leaves the thinking in the reply text, inside <think> tags, gets the same progress.
+        ThinkTagReader thinkTags;
         // A file being written shows as it grows rather than only once it is saved.
         ToolDraftReporter drafts(
             [this](const std::string& name) {
@@ -968,9 +1012,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
-                [this, &accumulated](const std::string& token) {
+                [this, &accumulated, &thinkTags, &countReasoning](const std::string& token) {
                     if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
                     accumulated += token;
+                    const std::string thought = thinkTags.insideOf(token);
+                    if (!thought.empty()) countReasoning(thought);
                     console_->printStreamToken(token);
                 },
                 streamedToolCalls,
@@ -1150,6 +1196,29 @@ bool isContextOverflow(const std::exception& e) {
         if (what.find(marker) != std::string::npos) return true;
     }
     return false;
+}
+
+// What to tell the user when the server refuses the effort we sent; empty for any other failure.
+std::string unsupportedEffortRemedy(const HttpError& e, const std::string& effort) {
+    if (effort.empty() || e.status() != 400) return {};
+    const std::string said = e.body().empty() ? std::string(e.what()) : e.body();
+    if (said.find("reasoning_effort") == std::string::npos || said.find("not supported") == std::string::npos) {
+        return {};
+    }
+    const size_t at = said.find("supported levels:");
+    const std::string how = " with --effort or GAIA_REASONING_EFFORT (or reasoningEffort in the settings file), "
+                            "or leave it unset.";
+    if (at == std::string::npos) return "Set a level it takes" + how;
+    const size_t from = at + std::string("supported levels:").size();
+    size_t to = from;
+    while (to < said.size() && (std::isalnum(static_cast<unsigned char>(said[to])) || said[to] == ',' ||
+                                said[to] == ' ' || said[to] == '-' || said[to] == '_')) {
+        ++to;
+    }
+    std::string levels = said.substr(from, to - from);
+    levels.erase(0, levels.find_first_not_of(' '));
+    levels.erase(levels.find_last_not_of(' ') + 1);
+    return levels.empty() ? "Set a level it takes" + how : "It takes: " + levels + ". Set one of those" + how;
 }
 
 // Many lines of comma- or tab-separated values: rows copied out of a data file.
@@ -1384,6 +1453,11 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             // A server that answered (5xx, 429, an unreadable reply) gets every retry; one that
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
             const auto* http = dynamic_cast<const HttpError*>(&e);
+            if (const std::string remedy = http ? unsupportedEffortRemedy(*http, cfg.reasoningEffort) : "";
+                !remedy.empty()) {
+                throw std::runtime_error("The model " + cfg.modelId + " does not take reasoning effort \"" +
+                                         cfg.reasoningEffort + "\". " + remedy);
+            }
             const int retries = http && http->status() == 0 ? std::min(cfg.llmRetries, 3) : cfg.llmRetries;
             if (attempt >= retries || !isTransientLlmFailure(e)) throw;
             ++attempt;
@@ -1582,6 +1656,26 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
 // ---- MCP Integration ----
 
 bool Agent::connectMcpServer(const std::string& name, const json& config) {
+    std::string why;
+    return connectMcpServer(name, config, why);
+}
+
+std::map<std::string, std::string> Agent::connectMcpServers(
+    const MCPRegistry& registry, const std::function<bool(const std::string&)>& active) {
+    std::map<std::string, std::string> failed;
+    for (const auto& id : registry.listServers()) {
+        if (registry.isDisabled(id) || !active(id)) continue;
+        try {
+            std::string why;
+            if (!connectMcpServer(id, registry.require(id), why)) failed[id] = why;
+        } catch (const MCPRegistryError& e) {
+            failed[id] = e.what();
+        }
+    }
+    return failed;
+}
+
+bool Agent::connectMcpServer(const std::string& name, const json& config, std::string& why) {
     bool debugMode;
     {
         std::lock_guard<std::mutex> lock(configMutex_);
@@ -1590,7 +1684,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
     try {
         auto client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, 30, debugMode));
         if (!client->connect()) {
-            console_->printError("Failed to connect to MCP server '" + name + "': " + client->lastError());
+            why = client->lastError();
+            console_->printError("Failed to connect to MCP server '" + name + "': " + why);
             return false;
         }
 
@@ -1637,7 +1732,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         return true;
 
     } catch (const std::exception& e) {
-        console_->printError("Error connecting to MCP server '" + name + "': " + e.what());
+        why = e.what();
+        console_->printError("Error connecting to MCP server '" + name + "': " + why);
         return false;
     }
 }
@@ -2120,17 +2216,21 @@ void repairToolCallPairing(std::vector<Message>& messages) {
 const char* const kStoppedReplyNote =
     "(The user stopped this reply before it finished. Don't continue it unless they ask again.)";
 
-void appendStopNote(std::vector<Message>& messages) {
+// So does a request whose reply failed: the next turn answers both, however short the new ask.
+const char* const kFailedReplyNote =
+    "(This reply failed before it finished, and the user was told. Don't answer that request unless they ask again.)";
+
+void appendReplyNote(std::vector<Message>& messages, const char* text) {
     if (!messages.empty() && messages.back().role == MessageRole::ASSISTANT &&
         messages.back().toolCalls.empty() && !messages.back().parts.has_value()) {
         Message& last = messages.back();
         if (!last.content.empty()) last.content += "\n\n";
-        last.content += kStoppedReplyNote;
+        last.content += text;
         return;
     }
     Message note;
     note.role = MessageRole::ASSISTANT;
-    note.content = kStoppedReplyNote;
+    note.content = text;
     messages.push_back(std::move(note));
 }
 
@@ -2957,6 +3057,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Message assistantMsg;
         assistantMsg.role = MessageRole::ASSISTANT;
         assistantMsg.content = response;
+        const size_t assistantMessageIndex = messages.size();
         messages.push_back(assistantMsg);
 
         // Parse response
@@ -3068,6 +3169,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // ---- Handle tool call ----
         if (parsed.toolName.has_value()) {
+            if (cancelRequested()) {
+                messages.erase(messages.begin() + static_cast<std::ptrdiff_t>(assistantMessageIndex));
+                finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+                break;
+            }
             std::string toolName = parsed.toolName.value();
             json toolArgs = parsed.toolArgs.value_or(json::object());
             if (toolArgs.is_null()) toolArgs = json::object();
@@ -3324,7 +3430,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     repairToolCallPairing(messages);
     const bool stopped = cancelRequested();
-    if (stopped) appendStopNote(messages);
+    if (stopped) {
+        appendReplyNote(messages, kStoppedReplyNote);
+    } else if (failed && !llmError.empty() && !messages.empty() && messages.back().role != MessageRole::ASSISTANT) {
+        appendReplyNote(messages, kFailedReplyNote);
+    }
     conversationHistory_ = messages;
 
     json result = {

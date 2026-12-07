@@ -73,6 +73,15 @@ std::string resolveLocation(const std::string& origin, const std::string& path,
     return origin + base.substr(0, base.rfind('/') + 1) + location;
 }
 
+bool isLoopbackV4(uint32_t a) { return (a >> 24) == 127; }
+
+bool isLoopbackV6(const uint8_t* b) {
+    for (int i = 0; i < 15; ++i) {
+        if (b[i] != 0) return false;
+    }
+    return b[15] == 1;
+}
+
 bool isPrivateV4(uint32_t a) {  // host byte order
     const uint8_t b0 = a >> 24, b1 = (a >> 16) & 0xFF;
     return b0 == 0 || b0 == 10 || b0 == 127 || (b0 == 169 && b1 == 254) ||
@@ -219,7 +228,7 @@ void WebTools::setLookupObserverForTests(std::function<void(const std::string& h
 namespace {
 
 // The system resolver's answer for a host name, screened like an address.
-WebTools::HostCheck resolveName(const std::string& host) {
+WebTools::HostCheck resolveName(const std::string& host, bool allowLoopback) {
     WebTools::HostCheck check;
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
@@ -235,10 +244,14 @@ WebTools::HostCheck resolveName(const std::string& host) {
         char text[INET6_ADDRSTRLEN] = {};
         if (inet_ntop(ai->ai_family, raw, text, sizeof text) == nullptr) continue;
         if (check.address.empty()) check.address = text;
-        const bool local =
-            ai->ai_family == AF_INET
-                ? isPrivateV4(ntohl(reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr.s_addr))
-                : isPrivateV6(reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr.s6_addr);
+        bool local = false;
+        if (ai->ai_family == AF_INET) {
+            const uint32_t a = ntohl(reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr.s_addr);
+            local = isPrivateV4(a) && !(allowLoopback && isLoopbackV4(a));
+        } else {
+            const uint8_t* b = reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr.s6_addr;
+            local = isPrivateV6(b) && !(allowLoopback && isLoopbackV6(b));
+        }
         if (local) check.blocked = text;
     }
     freeaddrinfo(res);
@@ -247,7 +260,8 @@ WebTools::HostCheck resolveName(const std::string& host) {
 
 }  // namespace
 
-WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::function<bool()>& giveUp) {
+WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::function<bool()>& giveUp,
+                                         bool allowLoopback) {
     HostCheck check;
     if (host.find(':') != std::string::npos) {
         in6_addr a6{};
@@ -256,7 +270,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
         if (inet_ntop(AF_INET6, &a6, text, sizeof text) == nullptr) return check;
         check.resolved = true;
         check.address = host;  // keeps a zone, which the request needs
-        if (isPrivateV6(a6.s6_addr)) check.blocked = text;
+        if (isPrivateV6(a6.s6_addr) && !(allowLoopback && isLoopbackV6(a6.s6_addr))) check.blocked = text;
         return check;
     }
     if (const auto numeric = numericV4(host)) {
@@ -265,7 +279,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
         check.resolved = true;
         check.address = std::to_string(a >> 24) + "." + std::to_string((a >> 16) & 0xFF) + "." +
                         std::to_string((a >> 8) & 0xFF) + "." + std::to_string(a & 0xFF);
-        if (isPrivateV4(a)) check.blocked = check.address;
+        if (isPrivateV4(a) && !(allowLoopback && isLoopbackV4(a))) check.blocked = check.address;
         return check;
     }
 #ifdef _WIN32
@@ -281,6 +295,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
     // finish on its own; the resolver's own timeout bounds how long it lives.
     struct Lookup {
         std::string host;
+        bool allowLoopback = false;
         std::function<void(const std::string&)> observer;
         std::mutex mu;
         std::condition_variable cv;
@@ -290,6 +305,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
     };
     auto lookup = std::make_shared<Lookup>();
     lookup->host = host;
+    lookup->allowLoopback = allowLoopback;
     {
         std::lock_guard<std::mutex> lock(lookupObserverMu);
         lookup->observer = lookupObserver;
@@ -299,7 +315,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
         std::exception_ptr error;
         try {
             if (lookup->observer) lookup->observer(lookup->host);
-            found = resolveName(lookup->host);
+            found = resolveName(lookup->host, lookup->allowLoopback);
         } catch (...) {
             error = std::current_exception();
         }
@@ -321,11 +337,31 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
 
 namespace {
 
+// True when GAIA_WEB_ALLOWED_HOSTS names `host` exactly, as the Python agent's
+// _loopback_allowed_hosts reads it: comma-separated, each entry trimmed, case kept.
+bool loopbackAllowedFor(const std::string& host) {
+    const std::string raw = getEnvVar("GAIA_WEB_ALLOWED_HOSTS");
+    const char* space = " \t\r\n\v\f";
+    size_t start = 0;
+    while (start <= raw.size()) {
+        const size_t comma = raw.find(',', start);
+        std::string entry = raw.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        const size_t first = entry.find_first_not_of(space);
+        if (first != std::string::npos) {
+            entry = entry.substr(first, entry.find_last_not_of(space) - first + 1);
+            if (entry == host) return true;
+        }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return false;
+}
+
 // The first local/private address `host` resolves to, or "" when all are public.
 // `resolved` is false when the name could not be looked up, or the clock ran out first.
 // `first` gets the address for the request to connect to.
 std::string privateAddressOf(const std::string& host, const CallClock& clock, bool& resolved, std::string& first) {
-    const WebTools::HostCheck c = WebTools::checkHost(host, clock.check());
+    const WebTools::HostCheck c = WebTools::checkHost(host, clock.check(), loopbackAllowedFor(host));
     resolved = c.resolved;
     first = c.address;
     return c.blocked;

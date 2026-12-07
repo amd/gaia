@@ -168,7 +168,7 @@ def test_opening_memory_drops_errors_from_an_older_version(tmp_path, monkeypatch
 
 
 FLM = "gemma4-it-e4b-FLM"
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 NPU_LESSON = (
     "answer_question_about_image: No image-reading model is installed on this "
     "PC, and the chat model runs on the NPU, which doesn't read images."

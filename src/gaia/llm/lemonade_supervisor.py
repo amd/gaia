@@ -57,6 +57,7 @@ from gaia.llm.lemonade_launcher import (
 )
 from gaia.log_rotation import rotate_if_oversized
 from gaia.logger import get_logger
+from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
     windows_hidden_popen_kwargs,
@@ -667,7 +668,7 @@ def _tree_kill(proc: subprocess.Popen, timeout: float) -> None:
     try:
         if os.name == "nt":
             subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                [taskkill_exe(), "/PID", str(pid), "/T", "/F"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -675,8 +676,10 @@ def _tree_kill(proc: subprocess.Popen, timeout: float) -> None:
             )
         else:
             os.killpg(os.getpgid(pid), 15)
-    except (ProcessLookupError, OSError):
+    except ProcessLookupError:
         pass
+    except OSError as e:
+        log.warning("lemonade: tree kill of pid %s failed (%s); waiting", pid, e)
     try:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:

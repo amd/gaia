@@ -71,8 +71,13 @@ _NON_CHAT_RECIPES = frozenset({"whispercpp", "sd-cpp", "kokoro"})
 
 _NETWORK_RE = re.compile(
     r"connection|connect|timed out|timeout|network|reset by peer|"
-    r"temporarily unavailable|name resolution|unreachable|remote end closed",
+    r"temporarily unavailable|name resolution|unreachable|remote end closed|"
+    r"curl error|resolve host|\bssl\b|certificate|\bproxy\b|service unavailable",
     re.IGNORECASE,
+)
+# Reads as "can't reach the server" but waiting never clears it.
+_PERMANENT_NETWORK_RE = re.compile(
+    r"\bssl\b|certificate|\bproxy\b|unsupported protocol", re.IGNORECASE
 )
 # Windows' 260-character path limit; retrying can never get past it.
 _PATH_TOO_LONG_RE = re.compile(
@@ -555,6 +560,8 @@ def pull_model(
         if downloaded:
             return True
         if keep_trying_s <= 0 or error_kind(last_error["message"]) != "network":
+            return False
+        if _PERMANENT_NETWORK_RE.search(last_error["message"] or ""):
             return False
         now = clock()
         deadline = deadline if deadline is not None else now + keep_trying_s

@@ -30,6 +30,7 @@
 #include <gaia/file_tools.h>
 #include <gaia/ignore.h>
 #include <gaia/lemonade_client.h>
+#include <gaia/model_registry.h>
 #include <gaia/memory_store.h>
 #include <gaia/model_registry.h>
 #include <gaia/security.h>
@@ -311,6 +312,8 @@ struct Session {
     std::set<std::string> fileRoots;    // allowed files, e.g. images and recordings (synced each turn)
     std::set<std::string> detached;     // files once attached to this chat and since removed
     std::set<std::string> builtWith;    // combined roots the agent was built with
+    std::string launchEffort;           // the thinking level a turn gets when its request names none
+    int launchCtx = 0;                  // the context window a turn gets when its request names none
     std::set<std::string> approved;     // outside paths the user let in at a card, or full access opened
     std::set<std::string> declined;     // paths the user said no to in declinedRun
     std::string declinedRun;
@@ -777,7 +780,8 @@ private:
     // Only called while the session holds its busy flag.
     void ensureAgent(Session& s, const ModelServer& server) {
         const std::set<std::string> roots = s.effectiveRoots();
-        if (s.agent && s.builtWith == roots) {
+        // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
+        if (s.agent && s.builtWith == roots && !s.agent->mcpSettingsChanged()) {
             AgentConfig cfg = s.agent->config();
             cfg.baseUrl = server.baseUrl;
             cfg.apiKey = server.apiKey;
@@ -838,6 +842,7 @@ private:
         o.shell = s.shell;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
+        s.launchEffort = agent->config().reasoningEffort;  // GAIA_REASONING_EFFORT, read by the constructor
         // The constructor applies GAIA_CONTEXT_SIZE; the launch flag beats it.
         if (opts_.ctxSize > 0 && agent->config().contextSize != opts_.ctxSize) {
             AgentConfig pinned = agent->config();
@@ -845,6 +850,8 @@ private:
             if (pinned.maxTokensFromWindow) pinned.maxTokens = localMaxOutputTokens(pinned.contextSize);
             agent->setConfig(pinned);
         }
+        s.launchCtx = agent->config().contextSize;
+        agent->connectUserMcpServers();
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
@@ -1372,7 +1379,8 @@ private:
                 {"context_error", kNoContextMeasure}};
     }
 
-    static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true}}; }
+    static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
+                                         {"reasoning_effort", true}, {"ctx_size", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -1596,6 +1604,20 @@ private:
         if (!visionModel.empty() && !visionUnavailable.empty()) {
             throw BadRequest(422, "send vision_model or vision_unavailable, not both");
         }
+        // How hard the model thinks this turn; "" = as launched.
+        const std::string effort = textField("reasoning_effort", "a word such as low or high");
+        if (!validReasoningEffort(effort)) {
+            throw BadRequest(422, "reasoning_effort must be one word such as low or high");
+        }
+        // The window the model is loaded with for this turn; 0 = as launched.
+        int ctxSize = 0;
+        if (body.contains("ctx_size") && !body["ctx_size"].is_null()) {
+            const json& c = body["ctx_size"];
+            if (!c.is_number_integer() || c < 1024 || c > (std::numeric_limits<int>::max)()) {
+                throw BadRequest(422, "ctx_size must be a whole number of tokens, 1024 or more");
+            }
+            ctxSize = c.get<int>();
+        }
         int maxSteps = 0;
         if (body.contains("max_steps") && !body["max_steps"].is_null()) {
             const json& m = body["max_steps"];
@@ -1754,7 +1776,7 @@ private:
         try {
         std::vector<std::string> attachedFiles = documents;
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
-        std::thread([this, s, run, history = std::move(history), text, model, visionModel, visionUnavailable, maxSteps,
+        std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
                      reasoning, undoRequested, hasTurns, workdir]() mutable {
             // One chat works at a time: the working folder is process-wide. A
@@ -1855,6 +1877,19 @@ private:
                 if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
                 AgentConfig cfg = s->agent->config();
                 if (!model.empty()) cfg.modelId = model;
+                // One turn's choice never carries into the next. With none, and none at launch,
+                // the level saved for this model in Settings.
+                cfg.reasoningEffort = !effort.empty()            ? effort
+                                      : !s->launchEffort.empty() ? s->launchEffort
+                                                                 : savedThinkingLevel(cfg.modelId);
+                // The app sizes the window to the model and this PC; a reload at the launch size shrinks it.
+                cfg.contextSize = ctxSize > 0 ? ctxSize : s->launchCtx;
+                // With no window from the turn or the launch, a model GAIA lists gets its own smallest one.
+                if (ctxSize <= 0 && opts_.ctxSize <= 0 && getEnvVar("GAIA_CONTEXT_SIZE").empty() &&
+                    getEnvVar("GAIA_CPP_CTX_SIZE").empty()) {
+                    cfg.contextSize = (std::max)(cfg.contextSize, knownMinContext(cfg.modelId));
+                }
+                if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
                 // Cloud models behind Lemonade speak native tool calls.
                 cfg.nativeToolCalls =
                     cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;

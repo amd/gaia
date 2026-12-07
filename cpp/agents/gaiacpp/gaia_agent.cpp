@@ -298,6 +298,88 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
     return out;
 }
 
+namespace {
+
+// Each file's size and write time, so a server turned on or off shows as a change.
+std::string fileStamps(const std::vector<std::string>& paths) {
+    std::string out;
+    for (const auto& p : paths) {
+        std::error_code ec;
+        const fs::path path = fs::u8path(p);
+        const auto size = fs::file_size(path, ec);
+        if (ec) {
+            out += "-;";
+            continue;
+        }
+        const auto written = fs::last_write_time(path, ec);
+        out += std::to_string(static_cast<unsigned long long>(size)) + ":" +
+               (ec ? "-" : std::to_string(static_cast<long long>(written.time_since_epoch().count()))) + ";";
+    }
+    return out;
+}
+
+std::string joinNames(const std::vector<std::string>& names) {
+    std::string out;
+    for (const auto& n : names) out += (out.empty() ? "" : ", ") + n;
+    return out;
+}
+
+}  // namespace
+
+std::string GaiaAgent::connectUserMcpServers() {
+    const std::string servers = (fs::u8path(MCPRegistry::configDir()) / "mcp_servers.json").u8string();
+    std::string activations;
+    try {
+        activations = mcpActivationsPath();
+    } catch (const MCPRegistryError& e) {
+        std::error_code ec;
+        mcpNotice_ = fs::exists(fs::u8path(servers), ec) ? "MCP servers not loaded. Loading them failed: " +
+                                                               std::string(e.what())
+                                                         : "";
+        return mcpNotice_;
+    }
+    return connectUserMcpServers(servers, activations);
+}
+
+std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, const std::string& activationsPath) {
+    mcpNotice_.clear();
+    mcpSettingsPaths_ = {serversPath, activationsPath};
+    mcpSettingsAtConnect_ = fileStamps(mcpSettingsPaths_);
+    std::error_code ec;
+    if (!fs::exists(fs::u8path(serversPath), ec) && !ec) return "";
+    const MCPRegistry registry(std::vector<std::string>{serversPath});
+    std::vector<std::string> names;
+    try {
+        names = registry.listServers();
+        const json ledger = loadMcpActivations(activationsPath);
+        const auto failed = connectMcpServers(
+            registry, [&ledger](const std::string& id) { return isMcpServerActive(id, kFlagshipAgentId, ledger); });
+        if (failed.empty()) return "";
+        // Worded as the Python flagship words it (chat_agent.py), so the user reads one message on either agent.
+        std::string reasons;
+        std::vector<std::string> connectors, handAdded;
+        const auto& catalog = connectorCatalogIds();
+        for (const auto& [id, why] : failed) {
+            reasons += (reasons.empty() ? "" : "; ") + id + " (" + (why.empty() ? "it did not answer" : why) + ")";
+            (std::find(catalog.begin(), catalog.end(), id) != catalog.end() ? connectors : handAdded).push_back(id);
+        }
+        mcpNotice_ = "MCP servers that could not start: " + reasons + ".";
+        if (!connectors.empty()) mcpNotice_ += " Check " + joinNames(connectors) + " in Settings > Connectors.";
+        if (!handAdded.empty()) {
+            mcpNotice_ += " " + joinNames(handAdded) + (handAdded.size() == 1 ? " is" : " are") + " set up in " +
+                          serversPath + ": check the command and settings there.";
+        }
+    } catch (const MCPRegistryError& e) {
+        mcpNotice_ = "MCP servers not loaded" + (names.empty() ? std::string() : ": " + joinNames(names)) +
+                     ". Loading them failed: " + e.what();
+    }
+    return mcpNotice_;
+}
+
+bool GaiaAgent::mcpSettingsChanged() const {
+    return !mcpSettingsPaths_.empty() && fileStamps(mcpSettingsPaths_) != mcpSettingsAtConnect_;
+}
+
 void GaiaAgent::registerTools() {
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
@@ -890,7 +972,7 @@ Answer any question about your provider, model, or whether you are local or clou
 ## How to work
 1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
-)" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum the user states outright, with no file or data behind it (17 times 23), is not data work: answer it yourself, with no tool.
+)" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
 5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
 6. Keep going until the task is finished or you are truly blocked, then answer.
 
@@ -910,8 +992,8 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
            (tools().hasTool("delegate_task") && tools().isEnabled("delegate_task")
                 ? std::string(
                       "\n\n## Helpers\ndelegate_task runs read-only helpers, each on one task in its own "
-                      "context, and returns their conclusions. Size the job before you start: the Environment "
-                      "section says how much there is to read and how much your context window holds. Use "
+                      "context, and returns their conclusions. Size the job before you start: the note "
+                      "on the working directory in this chat says how much there is to read and how much your context window holds. Use "
                       "helpers when the work is several independent pieces of reading or judgement, such as one "
                       "per file or source, and above all when reading it all yourself would take more than about "
                       "half your window. When the same brief fits many files, send one task that lists them all "
@@ -932,7 +1014,6 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "at, and say. If create_automation notes that Discord is not connected yet, mention that "
                       "automations deliver through Discord under Settings > Messaging.")
                 : std::string()) +
-           systemContext() +
            turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
@@ -990,6 +1071,34 @@ std::string userHomeFolder() {
 #else
     return getEnvVar("HOME");
 #endif
+}
+
+// A small model guesses at file names and concludes a file is missing; this line shows it what is there.
+constexpr const char* kFolderHolds = "In the working directory as this turn began: ";
+constexpr const char* kNothingListed = "nothing to list";
+constexpr const char* kToRead = "How much there is to read: ";
+
+// The folder lines `history` last stated in a turn context, "" when it never did.
+std::string lastFolderNote(const std::vector<Message>& history) {
+    for (auto m = history.rbegin(); m != history.rend(); ++m) {
+        if (m->role != MessageRole::USER) continue;
+        std::string text = m->content;
+        if (m->parts) {
+            text.clear();
+            for (const auto& part : *m->parts) {
+                if (part.kind == ContentPart::Kind::TEXT) text += part.text;
+            }
+        }
+        const size_t fence = text.find("[GAIA Memory Context]\n");
+        if (fence == std::string::npos) continue;
+        std::string note;
+        std::istringstream lines(text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence));
+        for (std::string line; std::getline(lines, line);) {
+            if (line.rfind(kFolderHolds, 0) == 0 || line.rfind(kToRead, 0) == 0) note += line + "\n";
+        }
+        if (!note.empty()) return note;
+    }
+    return "";
 }
 
 // What is in `dir`, two levels deep, for the prompt. Empty for the home folder
@@ -1279,6 +1388,10 @@ void GaiaAgent::onTurnEnd() {
 }
 
 void GaiaAgent::onTurnStart() {
+    if (!mcpNotice_.empty() && mcpNotice_ != mcpNoticeShown_) {
+        console().printWarning(mcpNotice_);
+        mcpNoticeShown_ = mcpNotice_;
+    }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
@@ -1335,9 +1448,19 @@ void GaiaAgent::onTurnStart() {
                            ? textSizeOf(fs::current_path(ec))
                            : std::string();
     std::vector<std::string> hostile = hostileNames(foldersInUse());
+    const std::string stated = lastFolderNote(history());
+    // A folder with nothing to list still has to take back the listing the chat last stated.
+    if (listing.empty() && stated.find(kFolderHolds) != std::string::npos) listing = kNothingListed;
+    std::string note;
+    if (!listing.empty()) note += std::string(kFolderHolds) + listing + "\n";
+    if (!size.empty()) {
+        note += std::string(kToRead) + size + ". Your context window holds " + std::to_string(config().contextSize) +
+                " tokens.\n";
+    }
+    // Said again only when it changed: the chat already ends on the same lines otherwise.
+    if (!note.empty() && note == stated) note.clear();
     std::lock_guard<std::mutex> lock(turnListingMu_);
-    turnListing_ = std::move(listing);
-    turnTextSize_ = std::move(size);
+    turnFolderNote_ = std::move(note);
     turnStartedAt_ = std::time(nullptr);
     turnHostileNames_ = std::move(hostile);
     turnTablesPointedAt_.clear();
@@ -1365,7 +1488,20 @@ std::string GaiaAgent::turnContext() const {
     const std::tm local = turnLocalTime();
     char current[64];
     std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
-    return std::string("Current time: ") + current;
+    std::string note;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        note = turnFolderNote_;
+    }
+    // The folder's files go here, not in the system prompt: a prompt that changed with every file
+    // written would make the model read the whole conversation again.
+    std::string context = note + "Current time: " + current;
+    // So the model doesn't tell the user a server they set up doesn't exist.
+    if (!mcpNotice_.empty()) {
+        context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
+                   mcpNotice_;
+    }
+    return context;
 }
 
 std::string GaiaAgent::systemContext() const {
@@ -1378,23 +1514,6 @@ std::string GaiaAgent::systemContext() const {
         out << "- The user's own folders (Documents, Desktop, Downloads) are under " << home
             << ". When the user names one of them, use its full path there, not the working directory, even "
                "when that has a similar name.\n";
-    }
-    // A small model guesses at file names and concludes a file is missing; this shows it what is there.
-    std::optional<std::string> listing;
-    {
-        std::lock_guard<std::mutex> lock(turnListingMu_);
-        listing = turnListing_;
-    }
-    if (!listing) listing = folderListing(fs::current_path(ec));
-    if (!listing->empty()) out << "- In it when this turn began: " << *listing << "\n";
-    std::string textSize;
-    {
-        std::lock_guard<std::mutex> lock(turnListingMu_);
-        textSize = turnTextSize_;
-    }
-    if (!textSize.empty()) {
-        out << "- How much there is to read: " << textSize << ". Your context window holds "
-            << config().contextSize << " tokens.\n";
     }
     // Only what holds all day: the time of day goes with each turn (turnContext), so this prompt stays cacheable.
     const std::tm local = turnLocalTime();
@@ -4031,7 +4150,8 @@ std::string wordAfter(const std::string& text, size_t pos) {
 // Whole-number parts of the numbers in text, three digits or more, thousands commas dropped.
 // With claimsOnly, numbers that aren't amounts are left out: years, counts of rows or words,
 // row and page references, and digits inside a name (report_2024.md, v1200).
-std::set<std::string> figuresIn(const std::string& text, bool claimsOnly) {
+// With eachField, 1,181 also yields its comma-separated parts, since in a CSV it is two fields.
+std::set<std::string> figuresIn(const std::string& text, bool claimsOnly, bool eachField = false) {
     static const std::set<std::string> yearLead = {
         "in", "of", "for", "since", "during", "year", "by", "until", "from", "to", "and", "fy",
         "january", "february", "march", "april", "may", "june", "july", "august", "september",
@@ -4051,12 +4171,19 @@ std::set<std::string> figuresIn(const std::string& text, bool claimsOnly) {
         std::string digits;
         bool grouped = false;
         while (digit(i)) digits += text[i++];
+        std::vector<std::string> fields = {digits};
         // 2,000 is one figure; "rows 1,2,3" is three.
         while (digits.size() <= 3 + (grouped ? digits.size() : 0) && i < text.size() && text[i] == ',' &&
                digit(i + 1) && digit(i + 2) && digit(i + 3) && !digit(i + 4)) {
             digits.append(text, i + 1, 3);
+            fields.push_back(text.substr(i + 1, 3));
             i += 4;
             grouped = true;
+        }
+        if (eachField && grouped) {
+            for (const auto& f : fields) {
+                if (f.size() >= 3) out.insert(f);
+            }
         }
         if (i < text.size() && text[i] == '.' && digit(i + 1)) {  // 2,000.00 and 2000 are the same figure
             ++i;
@@ -4089,7 +4216,7 @@ std::optional<std::string> GaiaAgent::unsavedFiguresNote(const std::string& answ
                                     std::regex::icase);
     if (std::regex_search(answer, removal)) return std::nullopt;
     const std::set<std::string> given = figuresIn(request, false);
-    const std::set<std::string> held = figuresIn(saved, false);
+    const std::set<std::string> held = figuresIn(saved, false, true);
     std::vector<std::string> absent;
     for (const auto& f : figuresIn(answer, true)) {
         if (given.count(f)) continue;

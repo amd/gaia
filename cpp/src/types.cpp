@@ -302,7 +302,7 @@ void AgentConfig::validate() const {
     // AND suppress the prompt-JSON template, leaving the agent no way to call
     // anything. Set nativeToolCalls = "never" to turn native tool calling off.
     if (!validReasoningEffort(reasoningEffort))
-        throw std::invalid_argument("reasoningEffort must be a word such as low, medium or high, got \"" +
+        throw std::invalid_argument("reasoningEffort must be a word such as low or high, got \"" +
                                     reasoningEffort + "\"");
     if (llmRetries < 0)
         throw std::invalid_argument("llmRetries must be >= 0");

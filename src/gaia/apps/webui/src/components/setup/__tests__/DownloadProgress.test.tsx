@@ -227,7 +227,7 @@ describe('DownloadProgress', () => {
     });
 
     it.each([
-        ['network', 'The connection dropped while downloading Qwen3.6-35B-A3B. Press Retry to continue from where it stopped.'],
+        ['network', 'GAIA couldn’t reach the download server for Qwen3.6-35B-A3B. Check your internet connection or proxy, then press Retry. Anything already downloaded is kept.'],
         ['disk_full', 'Ran out of disk space after 14.2 GB of Qwen3.6-35B-A3B. Free 7.1 GB and press Retry. Nothing was lost; the download continues from where it stopped.'],
         ['lemonade', 'GAIA couldn’t download Qwen3.6-35B-A3B. Details has the reason.'],
         ['path_too_long', "Windows couldn't save Qwen3.6-35B-A3B: the path to the models folder is too long. Turn on long file paths in Windows, or use a models folder with a shorter path, then press Retry."],
@@ -468,6 +468,15 @@ describe('speed after a resume', () => {
         expect(line).toHaveTextContent('Waiting for GAIA assistant');
         expect(line).not.toHaveTextContent(/100%|Estimating/);
         expect(screen.getByRole('progressbar', { name: /overall/i })).toHaveAttribute('aria-valuenow', '99');
+    });
+
+    it('estimates no time left once every byte is in and only the load checks remain', () => {
+        render(<DownloadProgress status={runStatus([
+            progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 }),
+        ], { components: { backend: 'done' } })} names={NAMES} />);
+        const line = screen.getByText(/Overall/);
+        expect(line).toHaveTextContent('100%');
+        expect(line).not.toHaveTextContent(/Estimating|left/);
     });
 
     it('says 100% once the GAIA assistant is in too', () => {

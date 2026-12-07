@@ -1515,11 +1515,16 @@ def _probe_lemonade() -> Dict[str, Any]:
         "present": False,
         "ctx_size": None,
         "model_id": model_id,
+        "list_error": None,
     }
     try:
         r = requests.get(f"{base}/models", timeout=5, headers=headers)
-        r.raise_for_status()
+        # Any answer means the server is up; only a failed connection is "unreachable".
         out["reachable"] = True
+        if not r.ok:
+            out["list_error"] = r.status_code
+            logger.warning("Lemonade %s/models answered HTTP %s", base, r.status_code)
+            return out
         data = r.json().get("data") or []
         for entry in data:
             if _model_ids_match(entry.get("id"), model_id) or model_id in str(
@@ -1592,8 +1597,21 @@ async def init() -> Dict[str, Any]:
         else None
     )
 
+    list_error = probe.get("list_error")
     hint: Optional[str] = None
-    if not probe["reachable"]:
+    if list_error is not None:
+        hint = (
+            f"Lemonade Server at {probe['base_url']} is running but answered "
+            f"HTTP {list_error} for its model list. "
+        )
+        if list_error in (401, 403):
+            hint += (
+                "It needs an API key: set LEMONADE_API_KEY to the key it was "
+                "started with, then re-check."
+            )
+        else:
+            hint += "Make sure it is healthy, then re-check."
+    elif not probe["reachable"]:
         # Off the event loop: start_advice() resolves the host's install, which
         # touches the filesystem.
         advice = await asyncio.to_thread(start_advice)
@@ -1623,7 +1641,12 @@ async def init() -> Dict[str, Any]:
             else pull.instruction
         )
 
-    ready = bool(probe["reachable"] and probe["present"] and compatible is not False)
+    ready = bool(
+        probe["reachable"]
+        and list_error is None
+        and probe["present"]
+        and compatible is not False
+    )
     body = {
         "ready": ready,
         "lemonade": {

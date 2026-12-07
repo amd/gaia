@@ -93,7 +93,7 @@ Inference runs locally by default. The sidecar's `/query` endpoint accepts `prov
 curl -s -H "authorization: Bearer $TOKEN" http://127.0.0.1:8141/v1/gaia/init
 ```
 
-It answers **200** when ready and **503** when not, with a `hint` naming the fix — Lemonade unreachable, Lemonade too old, or model not downloaded. Liveness alone is `GET /health`, which never touches the model server.
+It answers **200** when ready and **503** when not, with a `hint` naming the fix — Lemonade unreachable, Lemonade refusing the request (such as a wrong `LEMONADE_API_KEY`), Lemonade too old, or model not downloaded. Liveness alone is `GET /health`, which never touches the model server.
 
 <Note>
   A **401** here means the token is missing or wrong — `/v1/gaia/*` requires one, while

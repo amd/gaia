@@ -559,6 +559,11 @@ export const MODEL_CONTEXT = {
     max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 131072, memory_source: 'AMD iGPU', note: null,
 };
 
+export const MODEL_THINKING = {
+    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
+    options: ['low', 'high', 'xhigh'],
+};
+
 export const FAILED_LINK_CHECK = {
     ok: false, url: 'https://huggingface.co/unsloth/flint-GGUF',
     checks: [
@@ -611,6 +616,7 @@ export async function withModelPage(page: Page, models: unknown[], plan: unknown
     const answers: Record<string, unknown> = {
         'GET /providers/local/models': { provider: 'local', models, memory_gb: 96, memory_source: 'AMD iGPU', capacity_error: null },
         'GET /providers/local/context': MODEL_CONTEXT,
+        'GET /providers/local/thinking': MODEL_THINKING,
         'POST /providers/local/custom/check': FAILED_LINK_CHECK,
         'GET /setup/plan': plan,
         'GET /setup/status': status,

@@ -65,6 +65,10 @@ std::filesystem::path gaiaLemonadeDir();
 /// GAIA's config.json: GAIA_CONFIG_FILE, then GAIA_CONFIG_DIR, then GAIA_HOME, then ~/.gaia.
 std::filesystem::path gaiaConfigFile();
 
+/// The thinking level saved for `modelId` in GAIA's config.json (`thinking_levels`), or "".
+/// Throws when the entry is not a one-word level, naming the file.
+std::string savedThinkingLevel(const std::string& modelId);
+
 /// GAIA's running server alone (<GAIA_HOME>/lemonade/state.json, its process
 /// alive): runningPort and runningKey, or 0 and "" when none runs.
 GaiaServer runningGaiaServer();

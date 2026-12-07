@@ -90,7 +90,11 @@ def test_agent_ui_main_http_passes_host_and_port_to_run():
     server = MCPServer(name="test")
     with (
         patch.object(agent_ui_mcp, "create_agent_ui_mcp", return_value=server),
-        patch.object(server, "run") as run,
+        patch.object(server, "run") as mcp_run,
+        patch("uvicorn.run") as run,
+        patch.object(
+            server, "streamable_http_app", wraps=server.streamable_http_app
+        ) as app,
         patch.object(
             agent_ui_mcp.sys,
             "argv",
@@ -99,7 +103,7 @@ def test_agent_ui_main_http_passes_host_and_port_to_run():
     ):
         agent_ui_mcp.main()
 
-    _assert_agent_ui_http_run(run, host="127.0.0.1", port=9877)
+    _assert_agent_ui_http_run(mcp_run, run, app, host="127.0.0.1", port=9877)
 
 
 def test_agent_ui_main_refuses_a_network_bind_without_opt_in(monkeypatch):
@@ -118,12 +122,13 @@ def test_agent_ui_main_refuses_a_network_bind_without_opt_in(monkeypatch):
     create.assert_not_called()
 
 
-def _assert_agent_ui_http_run(run, host, port):
-    """Bound as asked, and no web page can drive it (no origin is allowed)."""
+def _assert_agent_ui_http_run(mcp_run, run, app, host, port):
+    """Bound as asked through the guarded app, and no web page can drive it."""
+    mcp_run.assert_not_called()
     run.assert_called_once()
-    kwargs = run.call_args.kwargs
-    security = kwargs.pop("transport_security")
-    assert kwargs == {"transport": "streamable-http", "host": host, "port": port}
+    assert run.call_args.kwargs == {"host": host, "port": port}
+    app.assert_called_once()
+    security = app.call_args.kwargs["transport_security"]
     assert security.enable_dns_rebinding_protection is True
     assert security.allowed_origins == []
 
@@ -154,11 +159,15 @@ def test_cli_agent_ui_http_passes_host_and_port_to_run():
             "gaia.mcp.servers.agent_ui_mcp.create_agent_ui_mcp",
             return_value=server,
         ),
-        patch.object(server, "run") as run,
+        patch.object(server, "run") as mcp_run,
+        patch("uvicorn.run") as run,
+        patch.object(
+            server, "streamable_http_app", wraps=server.streamable_http_app
+        ) as app,
     ):
         cli.handle_mcp_serve(args)
 
-    _assert_agent_ui_http_run(run, host="localhost", port=9879)
+    _assert_agent_ui_http_run(mcp_run, run, app, host="localhost", port=9879)
 
 
 def test_cli_tui_http_passes_host_and_port_to_run():

@@ -31,6 +31,7 @@
 #include <gaia/console.h>
 #include <gaia/http_client.h>
 #include <gaia/mcp_stdio_server.h>
+#include <gaia/model_registry.h>
 #include <gaia/repl.h>
 #include <gaia/security.h>
 #include <gaia/session.h>
@@ -187,9 +188,10 @@ void printUsage() {
         "                            window the model is loaded with)\n"
         "  --temperature T           Sampling temperature\n"
         "  --effort LEVEL            Reasoning effort sent with every agent request as\n"
-        "                            reasoning_effort: low, medium, high, or another\n"
-        "                            word the endpoint takes (env GAIA_REASONING_EFFORT;\n"
-        "                            default: not sent, the server decides)\n"
+        "                            reasoning_effort: a word the model takes, such as\n"
+        "                            low or high; the levels differ by model, and one\n"
+        "                            it refuses ends the run with the levels it takes\n"
+        "                            (env GAIA_REASONING_EFFORT; default: not sent)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
@@ -203,7 +205,8 @@ void printUsage() {
         "                            what the model serves (its slot count up to 4 locally,\n"
         "                            8 on a cloud model). 0 turns the tool off\n"
         "                            (env GAIA_MAX_HELPERS)\n"
-        "  --mcp-config FILE         Connect the MCP servers in FILE (mcp.json)\n"
+        "  --mcp-config FILE         Connect the MCP servers in FILE (mcp.json) instead\n"
+        "                            of the ones connected in GAIA\n"
         "  --vision-model ID         Model analyze_image uses (default: the main model)\n"
         "  --transcribe-model ID     Whisper model for transcribe_audio (e.g. Whisper-Base on Lemonade)\n"
         "  --image-model ID          Image model for generate_image (e.g. SDXL-Turbo on Lemonade)\n"
@@ -338,7 +341,7 @@ std::string trimmed(const std::string& s) {
 
 std::string toEffort(const std::string& flag, const std::string& v) {
     if (v.empty() || !gaia::validReasoningEffort(v)) {
-        usageError(flag + " needs one word such as low, medium or high, got '" + v + "'");
+        usageError(flag + " needs one word such as low or high, got '" + v + "'");
     }
     return v;
 }
@@ -538,7 +541,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     }
     if (j.contains("reasoningEffort") && j["reasoningEffort"].is_string() &&
         !gaia::validReasoningEffort(j["reasoningEffort"].get<std::string>())) {
-        fail("reasoningEffort", "one word such as low, medium or high");
+        fail("reasoningEffort", "one word such as low or high");
     }
     if (j.contains("temperature") &&
         !(j["temperature"].is_number() && validTemperature(j["temperature"].get<double>()))) {
@@ -736,6 +739,11 @@ Settings buildSettings(const Cli& cli) {
     const std::string model = merged.value("modelId", "");
     if (!windowGiven && (model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0)) {
         merged["contextSize"] = 131072;
+    } else if (!windowGiven) {
+        // A model GAIA lists is never loaded below the window GAIA guarantees it. This is the
+        // launch model; the sidecar applies the same floor to each turn's model. A --stdio
+        // /model switch keeps this launch window and is not floored again.
+        merged["contextSize"] = (std::max)(merged["contextSize"].get<int>(), gaia::knownMinContext(model));
     }
 
     Settings s;
@@ -848,6 +856,15 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
                   << ") could not be reached and is marked optional, so its tools are not "
                      "available in this session.\n";
     }
+}
+
+// An explicit MCP config replaces the servers the user set up in GAIA, as an explicit file does for the Python agent.
+void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings) {
+    if (!settings.mcpConfig.empty()) {
+        connectMcp(agent, settings.mcpConfig);
+        return;
+    }
+    agent.connectUserMcpServers();
 }
 
 std::string readAll(std::istream& in) {
@@ -1000,7 +1017,7 @@ int runStdio(const Cli& cli) {
         options.fullAccess = false;
         gaia::GaiaAgent agent(cfg, options);
         pinConfig(agent, cfg);
-        if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+        connectMcpServers(agent, settings);
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
@@ -1063,9 +1080,9 @@ int runPrint(const Cli& cli) {
     });
     agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
     if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
-    if (!settings.mcpConfig.empty()) {
+    {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
-        try { connectMcp(agent, settings.mcpConfig); } catch (...) { std::cout.rdbuf(saved); throw; }
+        try { connectMcpServers(agent, settings); } catch (...) { std::cout.rdbuf(saved); throw; }
         std::cout.rdbuf(saved);
     }
 
@@ -1230,7 +1247,7 @@ int runInteractive(const Cli& cli) {
     } else if (cli.preApproveTools) {
         agent.setPreApproval([] { return true; });
     }
-    if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+    connectMcpServers(agent, settings);
     gaia::ReplRunner repl(agent);
     repl.setSessionStore(std::make_shared<gaia::SessionStore>());
     repl.run();

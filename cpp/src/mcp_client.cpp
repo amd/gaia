@@ -4,6 +4,7 @@
 #include "gaia/mcp_client.h"
 #include "gaia/keyring.h"
 #include "gaia/process.h"
+#include "gaia/secrets.h"
 #include "process_tree.h"
 
 #include <cctype>
@@ -1023,10 +1024,13 @@ private:
 } // namespace
 
 HttpTransport::HttpTransport(std::string url, HttpHeaders headers, int timeout, bool debug)
-    : url_(std::move(url)), timeout_(timeout), debug_(debug) {
+    : url_(std::move(url)),
+      displayUrl_(redactCredentials(redactUrlCredentials(url_))),
+      timeout_(timeout),
+      debug_(debug) {
     if (!startsWith(url_, "http://") && !startsWith(url_, "https://")) {
         throw std::invalid_argument("MCP HTTP transport needs an http:// or https:// URL, got \"" +
-                                    url_ + "\".");
+                                    displayUrl_ + "\".");
     }
     if (timeout_ <= 0) {
         throw std::invalid_argument("MCP HTTP transport timeout must be > 0 seconds, got " +
@@ -1089,13 +1093,14 @@ void HttpTransport::rethrowHttpError(const HttpError& e, const std::string& meth
     } else {
         remedy = "Check the MCP server config for this URL.";
     }
-    // e.what() already names the URL and the status.
-    throw std::runtime_error("MCP '" + method + "' failed: " + e.what() + " " + remedy);
+    // e.what() already names the URL and the status; the URL may carry a ?token=.
+    throw std::runtime_error("MCP '" + method + "' failed: " + redactCredentials(e.what()) + " " +
+                             remedy);
 }
 
 json HttpTransport::sendRequest(const std::string& method, const json& params) {
     if (!connected_) {
-        throw std::runtime_error("MCP HTTP transport for " + url_ + " is not connected");
+        throw std::runtime_error("MCP HTTP transport for " + displayUrl_ + " is not connected");
     }
     if (method == "initialize") {
         // A new session starts without the previous one's headers.
@@ -1106,11 +1111,11 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
     const int id = requestId_++;
     const json request = {{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}};
     if (debug_) {
-        std::cerr << "[MCP] POST " << url_ << ": " << request.dump(2) << std::endl;
+        std::cerr << "[MCP] POST " << displayUrl_ << ": " << request.dump(2) << std::endl;
     }
 
     std::string raw;
-    SseReplyReader sse(id, url_);
+    SseReplyReader sse(id, displayUrl_);
     HttpResponse response;
     try {
         response = http_->postStreaming(
@@ -1130,7 +1135,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
         sse.finish();
         if (!sse.reply()) {
             throw std::runtime_error(
-                "MCP server at " + url_ + " closed the SSE stream without answering '" +
+                "MCP server at " + displayUrl_ + " closed the SSE stream without answering '" +
                 method + "' (request id " + std::to_string(id) +
                 "). Resuming a stream with Last-Event-ID is not supported.");
         }
@@ -1140,7 +1145,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
         try {
             body = json::parse(raw);
         } catch (const json::parse_error& e) {
-            throw std::runtime_error("MCP server at " + url_ + " answered '" + method +
+            throw std::runtime_error("MCP server at " + displayUrl_ + " answered '" + method +
                                      "' with invalid JSON (" + e.what() + "): " + snippet(raw));
         }
         if (body.is_array()) {
@@ -1154,13 +1159,13 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
             reply = std::move(body);
         }
         if (reply.is_null()) {
-            throw std::runtime_error("MCP server at " + url_ + " answered '" + method +
+            throw std::runtime_error("MCP server at " + displayUrl_ + " answered '" + method +
                                      "' without a JSON-RPC reply to request id " +
                                      std::to_string(id) + ": " + snippet(raw));
         }
     } else {
         throw std::runtime_error(
-            "MCP server at " + url_ + " answered '" + method + "' with HTTP " +
+            "MCP server at " + displayUrl_ + " answered '" + method + "' with HTTP " +
             std::to_string(response.status) + " and Content-Type \"" +
             response.header("Content-Type") +
             "\"; expected application/json or text/event-stream. Check that \"url\" in "
@@ -1184,12 +1189,12 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
 
 void HttpTransport::sendNotification(const std::string& method, const json& params) {
     if (!connected_) {
-        throw std::runtime_error("MCP HTTP transport for " + url_ + " is not connected");
+        throw std::runtime_error("MCP HTTP transport for " + displayUrl_ + " is not connected");
     }
     json message = {{"jsonrpc", "2.0"}, {"method", method}};
     if (!params.empty()) message["params"] = params;
     if (debug_) {
-        std::cerr << "[MCP] POST " << url_ << ": " << message.dump(2) << std::endl;
+        std::cerr << "[MCP] POST " << displayUrl_ << ": " << message.dump(2) << std::endl;
     }
 
     HttpResponse response;
@@ -1206,7 +1211,7 @@ void HttpTransport::sendNotification(const std::string& method, const json& para
         const json& error = reply["error"];
         const std::string detail =
             error.is_object() ? error.value("message", error.dump()) : error.dump();
-        throw std::runtime_error("MCP server at " + url_ + " rejected '" + method +
+        throw std::runtime_error("MCP server at " + displayUrl_ + " rejected '" + method +
                                  "' (HTTP " + std::to_string(response.status) + "): " + detail);
     }
 }

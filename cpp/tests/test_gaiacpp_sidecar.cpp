@@ -723,6 +723,52 @@ TEST_F(GaiacppSidecar, ReasoningProgressUsesSingularWordForOneWord) {
     EXPECT_TRUE(found) << "no 1-word reasoning status was reported: " << t.describe();
 }
 
+// Some servers leave the thinking in the reply text; a long think still shows as progress (#9988).
+namespace {
+std::vector<json> reasoningStatuses(const std::vector<json>& events) {
+    std::vector<json> found;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "status" && e.value("phase", "") == "reasoning") found.push_back(e);
+    }
+    return found;
+}
+
+std::string contentPieces(const std::vector<std::string>& pieces) {
+    std::string stream;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const json finish = i + 1 == pieces.size() ? json("stop") : json(nullptr);
+        stream += "data: " +
+                  json{{"choices", json::array({{{"index", 0}, {"delta", {{"content", pieces[i]}}}, {"finish_reason", finish}}})}}
+                      .dump() +
+                  "\n\n";
+    }
+    return stream + "data: [DONE]\n\n";
+}
+}  // namespace
+
+TEST_F(GaiacppSidecar, ThinkingInsideThinkTagsShowsReasoningProgress) {
+    mock().enableSseStreaming(true);
+    // Both tags split across tokens.
+    mock().pushSseStream(contentPieces({"<thi", "nk>planning the essay", " now</th", "ink>Essay."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-think-tags", "write an essay", {{"session_id", "chat-think-tags"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto statuses = reasoningStatuses(t.events());
+    ASSERT_FALSE(statuses.empty()) << "no reasoning progress for <think> text: " << t.describe();
+    EXPECT_EQ(statuses.front().value("words", 0), 3) << t.describe();
+    EXPECT_EQ(statuses.front().value("message", ""), "Reasoning - 3 words so far") << t.describe();
+}
+
+TEST_F(GaiacppSidecar, AnAnswerWithoutThinkTagsShowsNoReasoningProgress) {
+    mock().enableSseStreaming(true);
+    // "<thinking>" and a lone "<" are not a <think> tag.
+    mock().pushSseStream(contentPieces({"Wrap it in a <think", "ing> tag, or use a < sign", "."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-no-think", "how do I tag it", {{"session_id", "chat-no-think"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_TRUE(reasoningStatuses(t.events()).empty()) << t.describe();
+}
+
 // The Agent UI saves streamed reasoning as the reply's Thought row; a turn that asks for it gets it.
 TEST_F(GaiacppSidecar, StreamedReasoningReachesATurnThatAsksForIt) {
     mock().enableSseStreaming(true);
@@ -3107,6 +3153,12 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":7})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"vision_unavailable":""})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":"m","vision_unavailable":"none"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":""})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":3})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":512})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":"65536"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":65536.5})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":"very high"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"session_id":"bad id!"})", 400},
     };
     for (const auto& [body, want] : queries) {
@@ -3165,7 +3217,32 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         ASSERT_TRUE(v.contains("capabilities")) << path << " " << r->body;
         EXPECT_EQ(v["capabilities"]["one_shot_fields"].get<std::vector<std::string>>(), want) << path;
         EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;
+        EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
+        EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
     }
+}
+
+TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowGivesAModelGaiaListsItsOwnSmallestOne) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-floor";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-1", {{"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-2", {{"model", "Qwen4-35B-A3B-GGUF"}, {"ctx_size", 20000}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-3", {{"model", "a-model-gaia-does-not-list"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    // The reply limit follows the window, so it shows which window the turn ran with.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 16384) << "a quarter of 65536: " << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 8192) << "a window the turn names is kept";
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "an unlisted model keeps the default";
 }
 
 TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChatModel) {
@@ -3202,6 +3279,94 @@ TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChat
     EXPECT_EQ(sent[0]["model"], "cloud-chat-model");
     EXPECT_EQ(sent[1]["model"], "local-reader") << "the picture is read by the model the user chose for images";
     EXPECT_EQ(sent[4]["model"], "cloud-chat-model") << "a turn that names none reads with the chat's own model";
+}
+
+TEST_F(GaiacppSidecar, ATurnsThinkingLevelReachesTheModelAndDoesNotCarryIntoTheNextTurn) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_REASONING_EFFORT", std::string("low")}}));
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-effort";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-1", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-2", {{"reasoning_effort", "high"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-3", json::object()));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "low") << "as launched";
+    EXPECT_EQ(sent[1].value("reasoning_effort", ""), "high");
+    EXPECT_EQ(sent[2].value("reasoning_effort", ""), "low") << "the turn before asked for high, this one for nothing";
+}
+
+TEST_F(GaiacppSidecar, ATurnsContextWindowSizesThatTurnAndDoesNotCarryIntoTheNextTurn) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-window";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-1", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-2", {{"ctx_size", 262144}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-3", json::object()));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    // The reply limit follows the window, so it shows which window the turn ran with.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 8192) << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 32768) << sent[1].dump();
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "the turn before named a window";
+}
+
+TEST_F(GaiacppSidecar, TheThinkingLevelSavedForTheTurnsModelIsSentWhenTheRequestNamesNone) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    fs::create_directories(root_ / "home");
+    std::ofstream(root_ / "home" / "config.json") << R"({"thinking_levels": {"user.Qwen4-35B-A3B-GGUF": "xhigh"}})";
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-saved-effort";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-1", {{"model", "qwen4-35b-a3b-gguf"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-2", {{"model", "qwen4-35b-a3b-gguf"}, {"reasoning_effort", "low"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-3", {{"model", "another-model"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "xhigh") << "as saved for this model";
+    EXPECT_EQ(sent[1].value("reasoning_effort", ""), "low") << "the request's own level wins";
+    EXPECT_FALSE(sent[2].contains("reasoning_effort")) << "no level is saved for this model";
+}
+
+TEST_F(GaiacppSidecar, ASavedThinkingLevelTheModelNoLongerTakesStopsTheTurnWithTheFix) {
+    fs::create_directories(root_ / "home");
+    std::ofstream(root_ / "home" / "config.json")
+        << R"({"thinking_levels": {"Qwen4-35B-A3B-GGUF": "medium", "Plain-GGUF": "low"}})";
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    for (const auto& [model, why] : std::vector<std::pair<std::string, std::string>>{
+             {"Qwen4-35B-A3B-GGUF", "is not one it takes (low, high, xhigh)"},
+             {"Plain-GGUF", "is not one it takes (it offers no choice)"}}) {
+        Turn t(port_, queryBody("run-stale-" + model, "hi", {{"session_id", "chat-stale"}, {"model", model}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "error")) << t.describe();
+        const std::string told = t.events().back().value("detail", "");
+        EXPECT_NE(told.find(why), std::string::npos) << told;
+        EXPECT_NE(told.find("in Settings > Agent & model"), std::string::npos) << told;
+    }
+    EXPECT_TRUE(modelRequests().empty()) << "a level the model refuses never reaches it";
 }
 
 TEST_F(GaiacppSidecar, WithNoModelToReadImagesThePictureGoesNowhereAndTheUserIsToldWhy) {
