@@ -487,6 +487,74 @@ TEST(MCPHttpTransportTest, ConnectionRefusedFailsConnect) {
 }
 
 // ---------------------------------------------------------------------------
+// A URL's sign-in part never reaches a message
+// ---------------------------------------------------------------------------
+
+namespace {
+const std::string kSignInSecret = "s3cr3t-Pa55";
+
+std::string withSignIn(const std::string& url) {
+    return "http://alice:" + kSignInSecret + "@" + url.substr(std::string("http://").size());
+}
+}  // namespace
+
+TEST(MCPHttpSignInTest, SignInIsSentAndNeverShown) {
+    MockMcpHttpServer server;
+    server.requireAuthorization("Basic YWxpY2U6czNjcjN0LVBhNTU=");  // alice:s3cr3t-Pa55
+    MCPClient client = MCPClient::fromConfig("auth", httpConfig(withSignIn(server.url())), 10);
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    server.failToolCalls(true);
+    try {
+        client.callTool("get_weather", {{"city", "Austin"}});
+        FAIL() << "expected std::runtime_error";
+    } catch (const std::runtime_error& e) {
+        EXPECT_TRUE(contains(e.what(), "500"));
+        EXPECT_FALSE(contains(e.what(), kSignInSecret)) << e.what();
+    }
+}
+
+TEST(MCPHttpSignInTest, EveryFailureHidesTheSignIn) {
+    using Reply = MockMcpHttpServer::Reply;
+    for (Reply reply : {Reply::InvalidJson, Reply::HtmlContentType, Reply::SseNoReply}) {
+        MockMcpHttpServer server;
+        server.setReply(reply);
+        MCPClient client = MCPClient::fromConfig("weather", httpConfig(withSignIn(server.url())), 10);
+        EXPECT_FALSE(client.connect());
+        EXPECT_FALSE(client.lastError().empty());
+        EXPECT_FALSE(contains(client.lastError(), kSignInSecret)) << client.lastError();
+    }
+    MockMcpHttpServer server;
+    MCPClient wrongPath =
+        MCPClient::fromConfig("weather", httpConfig(withSignIn(server.url("/nope"))), 10);
+    EXPECT_FALSE(wrongPath.connect());
+    EXPECT_TRUE(contains(wrongPath.lastError(), "404"));
+    EXPECT_FALSE(contains(wrongPath.lastError(), kSignInSecret)) << wrongPath.lastError();
+}
+
+TEST(MCPHttpSignInTest, UnreachableServerHidesSignInAndSecretQuery) {
+    for (const std::string& url : {"http://alice:" + kSignInSecret + "@127.0.0.1:1/mcp",
+                                   "http://" + kSignInSecret + "@127.0.0.1:1/mcp",
+                                   "http://al@ice:" + kSignInSecret + "@127.0.0.1:1/mcp",
+                                   "http://127.0.0.1:1/mcp?token=" + kSignInSecret,
+                                   "http://127.0.0.1:1/mcp?a=1&API_KEY=" + kSignInSecret}) {
+        MCPClient client = MCPClient::fromConfig("gone", httpConfig(url), 2);
+        EXPECT_FALSE(client.connect());
+        EXPECT_TRUE(contains(client.lastError(), "127.0.0.1:1")) << client.lastError();
+        EXPECT_FALSE(contains(client.lastError(), kSignInSecret)) << client.lastError();
+    }
+}
+
+TEST(MCPHttpSignInTest, BadSchemeErrorHidesTheSignIn) {
+    try {
+        HttpTransport transport("ftp://alice:" + kSignInSecret + "@example.com/mcp");
+        FAIL() << "expected std::invalid_argument";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_TRUE(contains(e.what(), "example.com"));
+        EXPECT_FALSE(contains(e.what(), kSignInSecret)) << e.what();
+    }
+}
+
+// ---------------------------------------------------------------------------
 // fromConfig shapes
 // ---------------------------------------------------------------------------
 
