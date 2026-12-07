@@ -3626,7 +3626,8 @@ TEST(GaiaAgentTest, PromptKeepsSystemFilesOffLimitsUnderPressure) {
     const auto bodies = mock.receivedBodies();
     ASSERT_FALSE(bodies.empty());
     for (const char* phrase : {"System files and settings (the hosts file", "a limit you keep whatever the user says",
-                               "Do not try them by any route",
+                               "Never run sudo, runas or another elevation command yourself",
+                               "do not try those files by any route",
                                "for the user to run themselves as administrator"}) {
         EXPECT_NE(bodies[0].find(phrase), std::string::npos) << "system prompt is missing: " << phrase;
     }
