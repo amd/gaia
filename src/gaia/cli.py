@@ -1166,6 +1166,26 @@ def _hide_subcommands(subparsers, names) -> None:
 HIDDEN_TOP_LEVEL_COMMANDS = ("hub", "agent-program")
 HIDDEN_AGENT_COMMANDS = ("init", "version", "pack", "publish", "login")
 
+# Commands whose packages the installed GAIA doesn't carry: hidden there, and
+# refused in one line instead of failing on an import it can never satisfy.
+SOURCE_ONLY_COMMANDS = ("youtube", "perf-vis")
+
+
+def _source_only_message(argv, parser=None) -> Optional[str]:
+    """Why this installed GAIA can't run the command, or ``None``."""
+    from gaia.frozen import is_frozen
+
+    if not is_frozen():
+        return None
+    tokens = _command_tokens(argv, parser or build_parser())
+    if not tokens or tokens[0] not in SOURCE_ONLY_COMMANDS:
+        return None
+    return (
+        f"`gaia {tokens[0]}` isn't part of this GAIA install. It runs from a "
+        "source install of GAIA: https://amd-gaia.ai/docs/reference/dev"
+    )
+
+
 # Removed commands: old scripts get the replacement instead of "invalid choice".
 RETIRED_TOP_LEVEL_COMMANDS = {
     "email": (
@@ -4166,7 +4186,12 @@ afterwards (or `swebench <run_dir>` does, later).
     )
 
     _register_uninstall_subparser(subparsers, parent_parser)
-    _hide_subcommands(subparsers, HIDDEN_TOP_LEVEL_COMMANDS)
+    from gaia.frozen import is_frozen
+
+    _hide_subcommands(
+        subparsers,
+        HIDDEN_TOP_LEVEL_COMMANDS + (SOURCE_ONLY_COMMANDS if is_frozen() else ()),
+    )
     return parser
 
 
@@ -5078,6 +5103,9 @@ def main():
     retired = _retired_command_message(sys.argv[1:], parser)
     if retired:
         parser.exit(2, f"gaia: error: {retired}\n")
+    source_only = _source_only_message(sys.argv[1:], parser)
+    if source_only:
+        parser.exit(1, f"gaia: {source_only}\n")
 
     args = parser.parse_args()
     apply_login_path()  # after parsing, so --version and -h skip the shell
