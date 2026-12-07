@@ -74,6 +74,21 @@ describe('a shell step row', () => {
         expect(screen.getByText(COMMAND)).toBeTruthy();
         expect(screen.getByText('chats: 12')).toBeTruthy();
     });
+
+    it('hides description from the input box on multi-argument Python steps', () => {
+        const pyStep: AgentStep = {
+            id: 2, type: 'tool', label: 'Using tool', tool: 'run_python',
+            narration: 'Tallying monthly totals', modelTitle: true,
+            detail: 'code: print(1 + 2), timeout: 30, description: Tallying monthly totals',
+            active: false, success: true, result: '3', timestamp: 2,
+        };
+        render(<AgentActivity steps={[pyStep]} isActive={false} />);
+        fireEvent.click(screen.getByRole('button', { name: /Tallying monthly totals/ }));
+        const input = document.querySelector('.flow-io-in')!.textContent ?? '';
+        expect(input).toContain('code: print(1 + 2)');
+        expect(input).toContain('timeout: 30');
+        expect(input).not.toContain('description:');
+    });
 });
 
 it('names the step in the Full access line in the chosen language', () => {

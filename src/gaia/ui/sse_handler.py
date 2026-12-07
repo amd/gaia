@@ -841,16 +841,6 @@ class SSEOutputHandler(OutputHandler):
     def _emit(self, event: Dict[str, Any]):
         """Push an event to the queue for SSE delivery."""
         etype = event.get("type") if event else None
-        if etype in ("tool_start", "tool_args", "tool_result", "tool_end"):
-            if etype == "tool_start":
-                self._stage_call = event.get("tool") == PLAN_TOOL
-            if self._stage_call:
-                # The stage list is the turn's checklist, never a step of its own.
-                if etype == "tool_start":
-                    self._flush_commentary()
-                elif etype == "tool_args":
-                    self._emit_stages(event.get("args"))
-                return
         if self._superseded_answer is not None and etype in (
             "chunk",
             "tool_start",
@@ -869,6 +859,16 @@ class SSEOutputHandler(OutputHandler):
                         "retracts_answer": True,
                     }
                 )
+        if etype in ("tool_start", "tool_args", "tool_result", "tool_end"):
+            if etype == "tool_start":
+                self._stage_call = event.get("tool") == PLAN_TOOL
+            if self._stage_call:
+                # The stage list is the turn's checklist, never a step of its own.
+                if etype == "tool_start":
+                    self._flush_commentary()
+                elif etype == "tool_args":
+                    self._emit_stages(event.get("args"))
+                return
         if etype == "chunk":
             self._shown_fence, self._shown_line_start = _fence_after(
                 event.get("content") or "", self._shown_fence, self._shown_line_start

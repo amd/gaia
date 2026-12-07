@@ -504,7 +504,7 @@ export function formatShortTimestamp(iso: string, t: Translate, now: Date = new 
 }
 
 /** What the server persists for a turn stopped before it wrote any text (_empty_answer_outcome). */
-const SERVER_CANCELLED_TEXT = 'Cancelled.';
+export const SERVER_CANCELLED_TEXT = 'Cancelled.';
 
 /** The notices that close a turn cut off before its answer (gaia/ui/restart_recovery.py), and their translations. */
 const CUT_OFF_NOTICES: ReadonlyArray<readonly [string, MessageKey]> = [

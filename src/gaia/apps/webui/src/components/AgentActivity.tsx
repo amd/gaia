@@ -525,16 +525,26 @@ function cutShort(calls: AgentStep[]): boolean {
 
 /**
  * The model's stage list as the checklist shows it. A finished turn did every stage,
- * even one the model never ticked off, unless it stopped short: then the stage it
- * was on stopped and the rest never started.
+ * even one the model never ticked off, unless it failed or stopped short: then a
+ * failed stage shows failed, the stage it stopped on shows stopped, and the rest stay pending.
  */
-export function stageItemStatuses(statuses: StageStatus[], running: boolean, stoppedShort: boolean): PlanItemStatus[] {
-    const current = statuses.indexOf('in_progress');
+export function stageItemStatuses(
+    statuses: StageStatus[],
+    running: boolean,
+    stoppedShort: boolean,
+    failedIndices?: boolean[],
+): PlanItemStatus[] {
+    const inProgress = statuses.indexOf('in_progress');
+    const firstPending = statuses.findIndex((s) => s !== 'completed');
+    const activeIndex = inProgress >= 0 ? inProgress : firstPending;
+    const anyFailed = !running && Boolean(failedIndices?.some(Boolean));
     return statuses.map((s, i) => {
+        if (!running && failedIndices?.[i]) return 'failed';
         if (s === 'completed') return 'done';
         if (running) return s === 'in_progress' ? 'running' : 'pending';
+        if (anyFailed) return 'pending';
         if (!stoppedShort) return 'done';
-        return i === current ? 'stopped' : 'pending';
+        return i === activeIndex ? 'stopped' : 'pending';
     });
 }
 
@@ -545,6 +555,8 @@ export interface StageView {
     texts: string[];
     statuses: PlanItemStatus[];
     segments: AgentStep[][];
+    /** Whether each stage's segment contains a turn-ending error or policy alert. */
+    failed: boolean[];
     /** The stage the latest steps fall under: the one in progress, else the first not done. */
     current: number;
 }
@@ -566,7 +578,9 @@ export function stagesOf(steps: AgentStep[], running: boolean, stoppedShort: boo
         const next = at >= 0 ? at : marks.findIndex((m) => m !== 'completed');
         current = Math.min(next >= 0 ? next : texts.length - 1, texts.length - 1);
     }
-    return { texts, statuses: stageItemStatuses(latest.stageStatuses!, running, stoppedShort), segments, current };
+    const failed = segments.map((segment) => consolidateSteps(segment, false).some(isTurnError));
+    const cut = stoppedShort || failed.some(Boolean) || (!running && cutShort(steps.filter((s) => s.type === 'tool')));
+    return { texts, statuses: stageItemStatuses(latest.stageStatuses!, running, cut, failed), segments, failed, current };
 }
 
 /** `8` -> "8s", `125` -> "2m 05s". */
@@ -868,7 +882,7 @@ function StageList({ steps, stages, running, moodHost = false, finalGlyph = 'bra
     const listId = useId();
     const rows = useMemo(() => consolidateSteps(steps.filter((s) => !isStageList(s)), running), [steps, running]);
     const shown = useMemo(() => stages.segments.map((segment) => stageHasRows(segment, answer)), [stages, answer]);
-    const failed = useMemo(() => stages.segments.map((segment) => consolidateSteps(segment, false).some(isTurnError)), [stages]);
+    const failed = stages.failed;
     // A turn stopped short stays open, like a run of steps does.
     const folds = !running && !keepOpen;
     const endStage = stages.current;
@@ -929,6 +943,7 @@ function StageList({ steps, stages, running, moodHost = false, finalGlyph = 'bra
                                             isActive={false}
                                             running={false}
                                             flat
+                                            keepOpen={keepOpen}
                                             answer={answer}
                                             moodHost={moodHost && !running && i === endStage}
                                             finalGlyph={!running && i === endStage ? finalGlyph : 'brain'}
@@ -1059,7 +1074,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
 
     const visibleRows = (rows: ActivityRow[]) =>
         foldThoughts(rows.filter((r) => (shownWhenDone(r) || isWarning(r) || isKept(r)) && !isPlanShownLive(r, livePlan)));
-    const spot = finalGlyphSpot(displaySteps, timeline, running, keepOpen);
+    const spot = finalGlyphSpot(displaySteps, timeline, running, keepOpen || flat);
     const lastItem = timeline[timeline.length - 1];
     const stepGroups = timeline.flatMap((item) => (item.kind === 'steps' ? [item] : []));
     const toggleGroup = (id: number) => setOpenGroups((prev) => {
@@ -1615,10 +1630,14 @@ function stepInput(step: ActivityRow): string | undefined {
     if (step.commandOutput?.command) return step.commandOutput.command;
     if (!step.detail) return undefined;
     // The model's short reason is the row's title, never part of what ran.
-    const rows = splitArgs(step.detail).filter((r) => r.key !== 'description');
+    const all = splitArgs(step.detail);
+    const rows = all.filter((r) => r.key !== 'description');
     const command = rows.find((r) => r.key === 'command' || (!r.key && rows.length === 1));
     if (command && COMMAND_TOOLS.has((step.tool ?? '').slice((step.tool ?? '').lastIndexOf('/') + 1))) return command.value;
-    return rows.length === 1 ? rows[0].value : step.detail;
+    if (rows.length === 0) return undefined;
+    if (rows.length === 1) return rows[0].value;
+    if (rows.length === all.length) return step.detail;
+    return rows.map((r) => (r.key ? `${r.key}: ${r.value}` : r.value)).join(step.detail.includes('\n') ? '\n' : ', ');
 }
 
 /** An opened step: what it was asked, then what came back, and a quiet toggle for the rest. */

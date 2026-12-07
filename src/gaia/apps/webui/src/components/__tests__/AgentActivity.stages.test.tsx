@@ -168,6 +168,32 @@ describe('the stage list', () => {
         const marks = [...document.querySelectorAll('.flow-stage-icon')].map((el) => el.getAttribute('aria-label') ?? '');
         expect(marks.every((m) => !/^(Done|Running|Not started)$/.test(m))).toBe(true);
     });
+
+    it('marks a failed stage as failed and leaves later stages unstarted', () => {
+        const steps: AgentStep[] = [
+            stages(1, ['in_progress', 'pending', 'pending']),
+            search(2, 'Bitcoin price today'),
+            stages(3, ['completed', 'in_progress', 'pending']),
+            { id: 4, type: 'error', label: 'Error', detail: 'Network timeout', active: false, success: false, timestamp: 4000 },
+        ];
+        render(<AgentActivity steps={steps} isActive={false} running={false} keepOpen />);
+
+        expect(stageLines().map(([status]) => status)).toEqual(['done', 'failed', 'pending']);
+        expect([...document.querySelectorAll('.flow-stage-icon')].map((el) => el.getAttribute('aria-label'))).toEqual(['Done', 'Failed', 'Not started']);
+        const [, failedStage] = document.querySelectorAll('.flow-stage');
+        expect(failedStage.querySelector('.flow-stage-steps')?.textContent).toContain('Network timeout');
+    });
+
+    it('keeps a non-brain final icon on a stopped staged turn with multiple rows', () => {
+        const steps: AgentStep[] = [
+            stages(1, ['in_progress', 'pending', 'pending']),
+            search(2, 'Bitcoin price today'),
+            { id: 3, type: 'thinking', label: 'Thinking', detail: 'Should I also check fees?', active: false, timestamp: 3000 },
+        ];
+        render(<AgentActivity steps={steps} isActive={false} running={false} keepOpen finalGlyph="question" />);
+
+        expect(document.querySelector('.flow-stage-steps .final-glyph[data-glyph="question"]')).not.toBeNull();
+    });
 });
 
 describe('stage states', () => {
@@ -177,6 +203,14 @@ describe('stage states', () => {
 
     it('marks the stage a stopped turn was on, and leaves the rest unstarted', () => {
         expect(stageItemStatuses(['completed', 'in_progress', 'pending'], false, true)).toEqual(['done', 'stopped', 'pending']);
+    });
+
+    it('marks the first stage stopped when every stage was left pending', () => {
+        expect(stageItemStatuses(['pending', 'pending'], false, true)).toEqual(['stopped', 'pending']);
+    });
+
+    it('marks a failed stage failed even if the model ticked it off, and leaves later stages pending', () => {
+        expect(stageItemStatuses(['completed', 'completed', 'pending'], false, false, [false, true, false])).toEqual(['done', 'failed', 'pending']);
     });
 });
 

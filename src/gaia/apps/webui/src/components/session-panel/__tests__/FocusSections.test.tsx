@@ -576,3 +576,43 @@ describe('easing in', () => {
         expect(document.querySelector('[data-section="plan"]')).toHaveClass('sp-appear');
     });
 });
+
+describe('finishedPlan with stage checklists', () => {
+    const stages = ['Fetch prices', 'Analyze trend', 'Summarize'];
+    const baseSteps: AgentStep[] = [
+        {
+            id: 1, type: 'plan', label: 'Created plan', timestamp: 1,
+            planSteps: stages, planNarrations: stages,
+            stageStatuses: ['completed', 'in_progress', 'pending'],
+        },
+        { id: 2, type: 'tool', label: 'Using tool', tool: 'search_web', active: false, success: true, result: 'ok', timestamp: 2 },
+    ];
+
+    it('marks the active stage stopped when a staged turn is stopped between tools', () => {
+        const stopped: Message = {
+            id: 2, session_id: SID, role: 'assistant', content: 'Cancelled.',
+            stopState: 'stopped', created_at: '', rag_sources: null, agentSteps: baseSteps,
+        };
+        expect(finishedPlan([QUESTION, stopped])).toEqual({
+            steps: stages,
+            statuses: ['done', 'stopped', 'pending'],
+            finished: true,
+        });
+    });
+
+    it('marks the failed stage failed when a staged turn hits a turn error', () => {
+        const failed: Message = {
+            id: 2, session_id: SID, role: 'assistant', content: 'Request failed',
+            failed: true, created_at: '', rag_sources: null,
+            agentSteps: [
+                ...baseSteps,
+                { id: 3, type: 'error', label: 'Error', detail: 'Timeout', active: false, success: false, timestamp: 3 },
+            ],
+        };
+        expect(finishedPlan([QUESTION, failed])).toEqual({
+            steps: stages,
+            statuses: ['done', 'failed', 'pending'],
+            finished: true,
+        });
+    });
+});

@@ -171,3 +171,16 @@ def test_the_reply_format_opens_a_longer_job_with_the_stage_list():
 
 def test_the_rule_shows_what_a_stage_looks_like():
     assert '{"content": "Find the current price", "status": "in_progress"}' in PLAN_RULE
+
+
+def test_retracted_draft_answer_does_not_leak_as_commentary_on_update_plan():
+    handler = SSEOutputHandler()
+    handler._emit({"type": "chunk", "content": "I saved report.md."})
+    handler.supersede_answer("Checking the saved file")
+    handler.print_tool_usage("update_plan")
+    handler.pretty_print_json({"items": ITEMS}, "Arguments")
+
+    events = [e for e in _drain(handler) if e["type"] != "chunk"]
+    assert [e["type"] for e in events] == ["status", "plan"]
+    assert events[0]["retracts_answer"] is True
+    assert not any(e["type"] == "commentary" for e in events)
