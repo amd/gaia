@@ -431,8 +431,8 @@ function appImageCoreDir() {
 
 /**
  * The shipped `gaia` as the app runs it, or null until it can run. An
- * AppImage's files vanish when the app quits, and the daemon outlives the app,
- * so an AppImage runs a copy under ~/.gaia once ensureBundledCore has made it.
+ * AppImage's files vanish when the app quits, and the daemon outlives the app
+ * for a while (and for good while a scheduled job needs it), so an AppImage runs a copy under ~/.gaia once ensureBundledCore has made it.
  */
 function bundledGaiaBin() {
   const shipped = shippedGaiaBin();

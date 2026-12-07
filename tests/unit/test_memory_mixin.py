@@ -5874,10 +5874,11 @@ class TestBackgroundExtraction:
 
     @staticmethod
     def _stored_contents(host):
-        return [
-            item["content"]
-            for item in host._memory_store.get_by_category("fact", context="global")
-        ]
+        # Any context: an extracted fact is filed under the turn's workspace.
+        rows = host._memory_store._conn.execute(
+            "SELECT content FROM knowledge WHERE category = 'fact'"
+        ).fetchall()
+        return [row[0] for row in rows]
 
     def test_another_workspaces_lesson_stays_out_of_the_extraction_prompt(
         self, bg_host

@@ -332,6 +332,12 @@ class GaiaConfig:
             form, and move to every tool at most once, so the first reply reads
             less and the prompt cache survives. Applies to new sessions.
             ``GAIA_DYNAMIC_TOOLS`` overrides it.
+        history_compaction: Summarize a chat's older turns into one note once
+            they outgrow the model's context window, instead of dropping them
+            from its view. Never applies in Light mode (``harness_mode``),
+            which keeps dropping them. ``GAIA_HISTORY_COMPACTION`` (``on`` or
+            ``off``) overrides both. See
+            :mod:`gaia.agents.base.history_compaction`.
         developer_mode: Let GAIA work on its own source: the flagship loads
             its engineering skill and tools. Runs only on a DeepSeek model
             served by Fireworks; see :mod:`gaia.developer_mode`.
@@ -400,6 +406,7 @@ class GaiaConfig:
     read_aloud_speed: int = 100
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
+    history_compaction: bool = True
     developer_mode: bool = False
     developer_coder: str = "gaia"
     developer_coder_model: Optional[str] = None

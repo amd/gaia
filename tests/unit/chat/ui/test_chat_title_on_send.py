@@ -534,6 +534,27 @@ def test_a_failed_title_request_is_a_warning(lemonade, caplog):
     assert f"Auto-title request to {CLOUD_MODEL} failed" in caplog.text
 
 
+def test_a_title_server_error_is_asked_once_and_announces_no_retry(lemonade):
+    """A Fireworks 500 on the title was retried five times under a turn that
+    had already answered, and the retries reached the chat as an error."""
+    from gaia.llm.retry import model_retry_notices
+
+    lemonade.add(
+        responses.POST,
+        f"{LEMONADE}/chat/completions",
+        status=500,
+        json={"error": "internal server error"},
+    )
+    notices = []
+    with model_retry_notices(notices.append):
+        title = asyncio.run(
+            ch._generate_session_title(LEMONADE, CLOUD_MODEL, ESSAY, "Tea")
+        )
+    assert title is None
+    assert len(lemonade.calls) == 1
+    assert notices == []
+
+
 # ── A relayed turn is titled on the model it ran on ──────────────────────
 
 

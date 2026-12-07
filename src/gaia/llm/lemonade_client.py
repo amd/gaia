@@ -5436,6 +5436,10 @@ class LemonadeClient:
     last_request_retries: int = 0
     total_request_retries: int = 0
 
+    #: Retry budget for this client's completions; ``None`` reads
+    #: ``GAIA_LLM_RETRY_*`` per request (:meth:`RetryPolicy.from_env`).
+    retry_policy: Optional[RetryPolicy] = None
+
     #: Injection points for tests; ``None`` means the real clock and sleep.
     _retry_sleep: Optional[Callable[[float], None]] = None
     _retry_clock: Optional[Callable[[], float]] = None
@@ -6804,7 +6808,7 @@ class LemonadeClient:
             return True
 
         return ModelCallRetrier(
-            RetryPolicy.from_env(),
+            self.retry_policy or RetryPolicy.from_env(),
             sleep=self._retry_sleep or time.sleep,
             # A request the PC slept through still has its retry budget.
             clock=self._retry_clock or awake_clock.monotonic,

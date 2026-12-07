@@ -98,7 +98,7 @@ beforeEach(() => {
     useChatStore.setState({
         sessions: [], currentSessionId: null, messages: [], agents: [], pendingPrompt: null,
         draftPermissionMode: 'ask', defaultPermissionMode: 'ask', showMemoryDashboard: false, showSchedules: false, settingsSection: null,
-        draftDocumentIds: [], draftPrivate: false, research: {}, locale: 'en',
+        draftDocumentIds: [], draftPrivate: false, draftInternet: true, research: {}, locale: 'en',
     });
 });
 
@@ -274,6 +274,42 @@ describe('a new chat', () => {
         // The unsent message waits in the new chat's own box, not back in New Chat.
         expect(await screen.findByLabelText('Message')).toHaveValue('go');
         expect(localStorage.getItem('gaia:draft:new-chat')).toBeNull();
+    });
+
+    it('offers the Internet switch before the first message, and keeps that turn offline', async () => {
+        render(<App />);
+        const chip = await screen.findByRole('button', { name: 'Internet for this chat' });
+        expect(chip).toHaveAttribute('aria-pressed', 'true');
+        await userEvent.click(chip);
+        expect(chip).toHaveAttribute('aria-pressed', 'false');
+        expect(chip).toHaveTextContent('Internet: Off');
+        await sendFirstMessage('compare these datasheets');
+
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalled());
+        expect(mocked.setInternet).toHaveBeenCalledWith('sess-new-0001', false);
+        // Off before the first turn was sent, not after.
+        expect(mocked.setInternet.mock.invocationCallOrder[0])
+            .toBeLessThan(mocked.sendMessageStream.mock.invocationCallOrder[0]);
+        // The next new chat starts with the internet on again.
+        expect(useChatStore.getState().draftInternet).toBe(true);
+    });
+
+    it('leaves the internet alone when the switch stayed on', async () => {
+        render(<App />);
+        await sendFirstMessage('go');
+
+        await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalled());
+        expect(mocked.setInternet).not.toHaveBeenCalled();
+    });
+
+    it('does not send the message when the internet could not be turned off', async () => {
+        mocked.setInternet.mockRejectedValue(new Error('agent keeps its own network rules'));
+        useChatStore.setState({ draftInternet: false });
+        render(<App />);
+        await sendFirstMessage('go');
+
+        expect(await screen.findByRole('alert')).toHaveTextContent(/internet setting could not be set.*own network rules/);
+        expect(mocked.sendMessageStream).not.toHaveBeenCalled();
     });
 
     it('forgets the first message once sent, so New Chat does not offer it again', async () => {

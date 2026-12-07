@@ -33,6 +33,7 @@ from typing import Any, Callable, ContextManager, Optional, Tuple
 
 from fastapi import HTTPException
 
+from gaia.agents.base.history_compaction import compaction_enabled
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
@@ -65,6 +66,7 @@ from gaia.ui.sidecar.profiles import (
     SIDECAR_AGENT_IDS,
     api_version_supported,
     changes_supported,
+    complete_turns_supported,
     confirmations_supported,
     context_supported,
     documents_supported,
@@ -1014,6 +1016,7 @@ async def _generate_session_title(
         no_thinking_kwargs,
         reasoning_headroom,
     )
+    from gaia.llm.retry import RetryPolicy
 
     def _fenced(text: str) -> str:
         # A pasted closing tag must not end the fence early.
@@ -1045,6 +1048,8 @@ async def _generate_session_title(
         client = LemonadeClient(
             base_url=base_url, verbose=False, model_lease_priority="background"
         )
+        # A failed title just keeps the current one: never retry it.
+        client.retry_policy = RetryPolicy(max_attempts=1)
         # A thinking model would spend all 24 tokens reasoning and title nothing.
         kwargs = dict(no_thinking_kwargs(model_id))
         local = not _ui_cloud_provider(model_id)
@@ -2738,6 +2743,7 @@ def _relayed_turns(
     query: str,
     sse_handler,
     session_id: str | None,
+    complete: bool = False,
 ) -> list:
     """The chat's recorded turns that fit *model_id*'s history budget, kept whole.
 
@@ -2747,6 +2753,10 @@ def _relayed_turns(
     """
     from gaia.agents.base.history import CutReporter, fit_turns, relayed_history_budget
 
+    if complete:
+        # The sidecar summarizes what no longer fits, so it gets every turn.
+        sse_handler.relay_hidden_turns = 0
+        return turns
     budget = relayed_history_budget(
         model_id, query, cloud=bool(model_id) and bool(_ui_cloud_provider(model_id))
     )
@@ -2909,7 +2919,7 @@ def cached_session_agent_of(session_id: str, agent_type: str):
 
 
 def _restore_model_history(
-    agent, db, session_id: str, query: str, sse_handler=None
+    agent, db, session_id: str, query: str, sse_handler=None, cancel=None
 ) -> None:
     """Reserve the current prompt and output before admitting completed turns.
 
@@ -2919,11 +2929,12 @@ def _restore_model_history(
     from gaia.agents.base.history import (
         CutReporter,
         context_usage,
+        fit_agent_turns,
         history_budget,
-        select_history,
     )
 
     turns = model_turns(agent, db, session_id)
+    agent._history_scope = f"session:{session_id}"
 
     def on_cut(cut):
         sse_handler._emit(
@@ -2936,11 +2947,13 @@ def _restore_model_history(
             }
         )
 
-    if sse_handler is not None:
+    summarizing = compaction_enabled()
+    if sse_handler is not None and not summarizing:
         sse_handler._emit(
             {"type": "context_usage", **context_usage(agent, turns, query)}
         )
-    agent.conversation_history = select_history(
+    kept = fit_agent_turns(
+        agent,
         turns,
         history_budget(agent, query),
         on_cut if sse_handler is not None else None,
@@ -2951,7 +2964,16 @@ def _restore_model_history(
             if sse_handler is not None
             else None
         ),
+        cancel=cancel,
     )
+    agent.conversation_history = [message for turn in kept for message in turn]
+    if sse_handler is not None and summarizing:
+        # With older turns summarized, the meter measures the view the model gets.
+        summarized = getattr(agent, "_history_summary_state", None) is not None
+        measured = kept if summarized else turns
+        sse_handler._emit(
+            {"type": "context_usage", **context_usage(agent, measured, query)}
+        )
 
 
 def _probe_is_only_unreachable(init_body: dict | None) -> bool:
@@ -3583,6 +3605,14 @@ def _dispatch_sidecar_query(
         if turns is not None and turns_supported(profile, handle.api_version)
         else None
     )
+    # The whole chat goes to an agent that summarizes; it needs the chat's id too.
+    turns_complete = (
+        relayed_turns is not None
+        and bool(session_id)
+        and session_id_supported(profile, handle.api_version)
+        and complete_turns_supported(profile, handle.api_version)
+        and compaction_enabled()
+    )
     context: list = []
     try:
         if relayed_turns is None:
@@ -3591,7 +3621,12 @@ def _dispatch_sidecar_query(
             )
         else:
             relayed_turns = _relayed_turns(
-                relayed_turns, model_id, query, sse_handler, session_id
+                relayed_turns,
+                model_id,
+                query,
+                sse_handler,
+                session_id,
+                complete=turns_complete,
             )
     except (LemonadeClientError, ModelFitError, GaiaConfigError) as exc:
         sse_handler._emit(
@@ -3765,6 +3800,7 @@ def _dispatch_sidecar_query(
             ctx_size=ctx_size,
             max_steps=max_steps,
             turns=relayed_turns,
+            turns_complete=turns_complete,
             on_followup_taken=inbox.mark_taken if inbox is not None else None,
         )
     finally:
@@ -5089,7 +5125,7 @@ async def _get_chat_response(
             message += "\n\n" + "\n".join(index_failures)
         query = with_folder_note(message, load_environment(db, session_id)["folders"])
 
-        _restore_model_history(agent, db, session_id, query)
+        _restore_model_history(agent, db, session_id, query, cancel=cancel_event)
 
         # Pre-flight on agent's ACTUAL effective model. When model_id kwarg was
         # omitted, the agent's __init__ set model_id via kwargs.setdefault —
@@ -5679,7 +5715,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     session_id, agent, _followup_taken
                 )
 
-                _restore_model_history(agent, db, session_id, query, sse_handler)
+                _restore_model_history(
+                    agent, db, session_id, query, sse_handler, cancel=cancel_event
+                )
 
                 # Early-exit if consumer disconnected
                 if sse_handler.cancelled.is_set():

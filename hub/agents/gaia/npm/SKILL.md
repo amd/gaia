@@ -262,7 +262,7 @@ curl http://127.0.0.1:8141/health
 ## 7. Call `POST /v1/gaia/query`
 
 This is the whole agent surface. There is **no typed query client** in this
-package: call it with plain `fetch`. Contract version **2.33**; the stream is
+package: call it with plain `fetch`. Contract version **2.34**; the stream is
 `text/event-stream` terminated by **exactly one** `final` or `error`.
 
 Request body (`extra: "forbid"` — an unknown field is a **422**, not ignored):
@@ -281,6 +281,7 @@ Request body (`extra: "forbid"` — an unknown field is a **422**, not ignored):
 | `changes_turn_id` | no | Contract ≥ 2.19. Needs `session_id`. The agent copies each file before changing it, under `<GAIA home>/snapshots/<session_id>/<changes_turn_id>/`, so the turn can be reviewed and undone; the copies are complete before the terminal event. Format: 14 digits of local time, `-`, 8 hex digits (`YYYYmmddHHMMSS-xxxxxxxx`); anything else is a **422**. Omit it to copy nothing. |
 | `surface` | no | Contract ≥ 2.20. `"agent_ui"`, `"tui"` or `"cli"` — the front-end the turn comes from. With `"agent_ui"` the agent points recurring requests at the Agent UI's **Scheduled tasks** page. It also picks where a model-provider error tells the user to fix it; omitted (a headless caller), that is the model server the GAIA host uses (`LEMONADE_BASE_URL`). Read when a session is built. |
 | `turns` | no | Contract ≥ 2.25. Earlier turns as the model saw them, oldest first: each is that turn's `final.model_messages`, or a `{user, assistant}` text pair for a turn without one. Send it instead of `context` (then `[]`, or the request is a **422**) so the agent sees its own earlier tool calls and their results; send `[]` on the first turn. It keeps the newest whole turns that fit its window. Sent, even as `[]`, it makes `final` carry `model_messages`; `[]` also clears a retained session's history. |
+| `turns_complete` | no | Contract ≥ 2.34. `true` says `turns` is the whole chat, first turn first. With chat summaries on (the default, except in Light mode; `history_compaction` in `~/.gaia/config.json`, overridden by `GAIA_HISTORY_COMPACTION`) and a `session_id`, the agent folds older turns that no longer fit into a stored summary instead of dropping them. Needs `turns` and `session_id`, else **422**. |
 | `reasoning` | no | Contract ≥ 2.22. `true` streams the model's reasoning as `reasoning` events (`{ delta }`), apart from `status` lines and the answer's `token`s. Join the deltas as they come: each keeps its own spacing. A model whose template opens the reasoning block streams it as `token`s first; drop them when the `reasoning` event carries `retracts_answer: true`. Omit it and reasoning folds into `status` lines as before. |
 | `can_answer_questions` | no | Set `false` for one-shot / batch runs so the agent resolves ambiguity itself instead of parking on a question nobody can see. |
 | `model` | no | Overrides the model id. On a retained `session_id` a different model is **switched in place** (contract ≥ 2.14), keeping the conversation and any loaded skills; a switch that fails is a **409** and leaves the session on its previous model. |
@@ -434,7 +435,7 @@ land is additionally **code-inert**: its instructions load, but any
 `gaia skill promote <name>` in a terminal. Everything else — reading,
 indexing, querying, web fetching, the other memory tools, and the read-only `check_cli_setup`
 — runs without asking. A write or edit inside the agent's own scratch
-folder (`gaia-scratch-…` under the system temp folder) runs without asking too,
+folder (`.gaia-scratch` in the chat's own folder when the chat may already use it, else `gaia-scratch-…` under the system temp folder) runs without asking too,
 so running a script from it asks every time and carries no `always_scope`. So does a shell command run there or naming a path there, and a script handed a scratch path as an argument.
 
 The eight live-browser tools are gated by a **hook**, not a set, so a name
@@ -601,9 +602,13 @@ integration around reading a credential file or editing a shell rc — perform
 those from your own code.
 
 The agent also gets its own scratch directory for throwaway scripts and
-intermediate files, so they stay out of the user's project. It is created per
-agent under the system temp dir, deleted when the agent closes or its process
-exits, and is the only part of the temp dir the agent may use. Scratch
+intermediate files. A chat working in a folder it may already use gets
+`.gaia-scratch` inside that folder, ignored by git, so running what it wrote
+there asks nothing about a path outside the chat; an existing `.gaia-scratch`
+GAIA didn't make is left alone. Any other agent gets one under the system temp
+dir, the only part of the temp dir it may use. Either is deleted when the
+agent closes or its process exits; one left behind by a killed process in a
+chat's folder stays until removed by hand. Scratch
 directories no run has written to for a day are removed when the next agent
 starts.
 
@@ -839,7 +844,7 @@ Then, in another terminal, with `TOKEN` read from the file `serve` printed:
 ```bash
 TOKEN=$(cat /path/printed/by/serve/launch-secret)
 curl -s http://127.0.0.1:8141/health          # {"status":"ok","service":"gaia-agent-gaia"}
-curl -s http://127.0.0.1:8141/version         # {"apiVersion":"2.33","agentVersion":"0.3.10"}
+curl -s http://127.0.0.1:8141/version         # {"apiVersion":"2.34","agentVersion":"0.3.10"}
 curl -s -H "authorization: Bearer $TOKEN"   http://127.0.0.1:8141/v1/gaia/init          # 200 + "ready":true, or 503 + a "hint"
 curl -N -X POST http://127.0.0.1:8141/v1/gaia/query \
   -H "authorization: Bearer $TOKEN" \

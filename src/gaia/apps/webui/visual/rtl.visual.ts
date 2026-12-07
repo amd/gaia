@@ -7762,6 +7762,40 @@ for (const locale of ['ar', 'en'] as const) {
     });
 }
 
+const LONG_COMMAND = `python -c "${Array.from({ length: 300 }, (_, i) => `rows.append(build_row(${i}))`).join('\n')}"`;
+
+for (const withNote of [true, false]) {
+    test(`a very long command leaves the prompt's buttons and the composer on screen (${withNote ? 'risk note' : 'no note'})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'run_shell_command', tool_label: 'running a shell command', confirm_id: 'c-long',
+            args: { command: LONG_COMMAND, working_directory: 'C:\\Users\\you\\project', ...(withNote ? { _risk_note: 'Can run any code with your permissions.' } : {}) },
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, 'en');
+        await page.locator('textarea').first().fill('build the workbook');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.perm-card')).toContainText('build_row(299)');
+        await expect(page.locator('.perm-card-actions')).toBeInViewport();
+        await expect(page.locator('.perm-card').getByRole('button', { name: 'Deny' })).toBeInViewport();
+        await expect(page.locator('textarea').first()).toBeInViewport();
+        // Nothing is cut: the command scrolls inside the card, down to its last line.
+        const lastLine = await page.locator('.perm-card-head').evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+            const pre = [...el.querySelectorAll('pre, code')].find((n) => n.textContent?.includes('build_row(299)'))!;
+            const text = pre.firstChild!;
+            const range = document.createRange();
+            const at = text.textContent!.indexOf('build_row(299)');
+            range.setStart(text, at);
+            range.setEnd(text, at + 'build_row(299)'.length);
+            const line = range.getBoundingClientRect();
+            const box = el.getBoundingClientRect();
+            return { scrolls: el.scrollHeight > el.clientHeight, inside: line.top >= box.top && line.bottom <= box.bottom + 1 };
+        });
+        expect(lastLine).toEqual({ scrolls: true, inside: true });
+        await shot(page, `permission-long-command-${withNote ? 'note' : 'plain'}`);
+    });
+}
+
 const FOLDER = 'C:\\Users\\you\\Documents\\uxa';
 const STEPS_THEN_PROMPT = [
     ...['expenses_oct.csv', 'expenses_nov.csv', 'notes.txt', 'draft_old.txt', 'a.txt', 'b.txt', 'c.txt', 'd.txt'].flatMap((f) => [

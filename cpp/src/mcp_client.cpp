@@ -4,6 +4,7 @@
 #include "gaia/mcp_client.h"
 #include "gaia/keyring.h"
 #include "gaia/process.h"
+#include "process_tree.h"
 
 #include <cctype>
 #include <chrono>
@@ -493,6 +494,9 @@ struct StdioTransport::Impl {
     }
 
     void cleanup() {
+        // Taken before closing its input: once the server exits, what it started is no longer below it.
+        const std::vector<ProcessId> started =
+            running && !reaped && pid > 0 ? processDescendants(pid) : std::vector<ProcessId>{};
         if (stdinFd >= 0) { close(stdinFd); stdinFd = -1; }
         if (stdoutFd >= 0) { close(stdoutFd); stdoutFd = -1; }
         if (reaped) running = false;
@@ -509,6 +513,7 @@ struct StdioTransport::Impl {
                 kill(pid, SIGKILL);
                 waitpid(pid, &status, 0);
             }
+            killProcesses(started);
             running = false;
         }
     }

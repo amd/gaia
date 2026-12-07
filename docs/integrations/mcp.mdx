@@ -37,6 +37,7 @@ top-level key `servers`):
   server was started with `--dangerously-skip-permissions`. A command GAIA cannot
   check, such as `python` or `make`, also needs `--full-access`, which lifts the
   folder limit too.
+- Tool results and error text are masked for credentials before your agent reads them.
 - It answers `initialize`, `ping`, `tools/list` and `tools/call`; logs go to
   stderr. See [MCP server mode](/cpp/gaia-agent#mcp-server-mode).
 

@@ -245,7 +245,7 @@ def context_state(agent: Any) -> Optional[Dict[str, Any]]:
 
     The agent reports it through an optional ``context_state()`` method:
     ``put_away`` counts tool results already used and swapped for a re-read
-    handle; ``summarized`` counts older turns folded into a rolling summary
+    handle; ``summarized`` counts older turns folded into the chat summary
     (``tokens`` before, ``summary_tokens`` after). Either may be None.
     """
     report = getattr(agent, "context_state", None)

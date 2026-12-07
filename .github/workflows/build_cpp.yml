@@ -248,6 +248,12 @@ jobs:
       - xsj-dispatch
       - strix-point
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    # What kind of failure this was, so the summary can tell a broken runner from a
+    # failing test (issue #9837).
+    outputs:
+      failure_kind: ${{ steps.classify.outputs.kind }}
+      failure_detail: ${{ steps.classify.outputs.detail }}
+      runner: ${{ steps.classify.outputs.runner }}
 
     steps:
       - uses: actions/checkout@v7
@@ -410,6 +416,7 @@ jobs:
           GAIA_CPP_TEST_MODEL: Qwen3-4B-Instruct-2507-GGUF
           GAIA_CPP_BASE_URL: http://localhost:13305/api/v1
         run: |
+          Set-Content -Path integration-phase.txt -Value "lemonade" -Encoding ascii
           try {
               # Start Lemonade with Qwen3-4B-GGUF
               .\installer\scripts\ensure-lemonade-running.ps1 -JobScoped -ModelName "Qwen3-4B-Instruct-2507-GGUF" -Port 13305 -CtxSize 16384 -InitWaitTime 15
@@ -436,8 +443,10 @@ jobs:
                   Write-Host "=== Running C++ Integration Tests (LLM + MCP + WiFi + Health + VLM) ==="
               }
 
+              Set-Content -Path integration-phase.txt -Value "tests" -Encoding ascii
               # -j 1: run tests sequentially so they don't compete for the single LLM server
-              ctest --test-dir cpp/build-integration -C Release --output-on-failure --no-tests=error -j 1 @excludeArg
+              ctest --test-dir cpp/build-integration -C Release --output-on-failure --no-tests=error -j 1 @excludeArg |
+                  Tee-Object -FilePath cpp-integration-ctest.log
               if ($LASTEXITCODE -ne 0) { throw "C++ integration tests failed" }
               Write-Host "[SUCCESS] All C++ integration tests passed!"
 
@@ -449,7 +458,65 @@ jobs:
                   Write-Host "Stopping Lemonade Server (PID $env:LEMONADE_PROCESS_ID)..."
                   Stop-Process -Id $env:LEMONADE_PROCESS_ID -Force -ErrorAction SilentlyContinue
               }
+              # The installed server logs to %TEMP%; its console output is empty.
+              $serverLog = Join-Path $env:TEMP "lemonade-server.log"
+              if (Test-Path -LiteralPath $serverLog) {
+                  Copy-Item -LiteralPath $serverLog -Destination lemonade-server.log -Force
+              } else {
+                  Write-Host "[WARN] No Lemonade log at $serverLog"
+              }
           }
+
+      # Says whether the runner or the tests failed, and which runner, so a red
+      # lane stops reading as "runner infrastructure" when real tests failed.
+      - name: Classify the failure
+        id: classify
+        if: ${{ !cancelled() }}
+        shell: powershell
+        env:
+          JOB_STATUS: ${{ job.status }}
+          BUILD_OUTCOME: ${{ steps.cpp_configure_build.outcome }}
+        run: |
+          $kind = "none"
+          $detail = ""
+          $phase = if (Test-Path integration-phase.txt) { (Get-Content integration-phase.txt -Raw).Trim() } else { "" }
+          if ($env:JOB_STATUS -ne "success") {
+              if ($env:BUILD_OUTCOME -eq "failure") {
+                  # A compile error in the change and a blocked toolchain both land here.
+                  $kind = "build"
+                  $detail = "could not build the integration tests: a compile error in this change, or a toolchain the runner blocks (see 'Attribute a C++ toolchain failure')"
+              } elseif ($phase -eq "") {
+                  $kind = "runner-setup"
+                  $detail = "failed while preparing Python, Lemonade or the build tools, before any test ran"
+              } elseif ($phase -eq "lemonade") {
+                  $kind = "runner-setup"
+                  $detail = "could not start Lemonade or load its first model, before any test ran"
+              } else {
+                  $log = if (Test-Path cpp-integration-ctest.log) { Get-Content cpp-integration-ctest.log -Raw } else { "" }
+                  $failed = @([regex]::Matches($log, '(?m)^\[  FAILED  \] (\w+\.\w+)\s*$') |
+                      ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+                  $load = [regex]::Match($log, "Failed to load model '([^']+)': ([^`"\\]+)")
+                  if ($load.Success) {
+                      $kind = "runner-setup"
+                      $detail = "could not load $($load.Groups[1].Value) ($($load.Groups[2].Value.Trim())); failed tests: $($failed -join ', ')"
+                  } else {
+                      $kind = "tests"
+                      $detail = "failed tests: $(if ($failed) { $failed -join ', ' } else { 'see the job log' })"
+                  }
+              }
+          }
+          Write-Host "Runner: $env:RUNNER_NAME"
+          Write-Host "Failure kind: $kind"
+          if ($detail) { Write-Host "Detail: $detail" }
+          if ($kind -eq "runner-setup" -and (Test-Path lemonade-server.log)) {
+              Write-Host "`n===== lemonade-server.log: llama-server lines (last 40) ====="
+              Select-String -Path lemonade-server.log -Pattern 'llama-server|LlamaCpp|ServerProcess' |
+                  Select-Object -Last 40 | ForEach-Object { $_.Line }
+          }
+          # Add-Content, never `>>`: Windows PowerShell 5.1 appends UTF-16.
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "kind=$kind"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "detail=$detail"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "runner=$env:RUNNER_NAME"
 
       - name: Upload server logs
         if: always()
@@ -460,6 +527,7 @@ jobs:
             lemonade-server-stdout.log
             lemonade-server-stderr.log
             lemonade-server.log
+            cpp-integration-ctest.log
 
   # Performance benchmarks (runs after build passes). Not on pull requests: they
   # only warn, and shared runners are too noisy for a PR to act on one; every
@@ -490,6 +558,10 @@ jobs:
     if: ${{ !cancelled() }}
     steps:
       - name: Check build results
+        env:
+          STX_FAILURE_KIND: ${{ needs.integration-test.outputs.failure_kind }}
+          STX_FAILURE_DETAIL: ${{ needs.integration-test.outputs.failure_detail }}
+          STX_RUNNER: ${{ needs.integration-test.outputs.runner }}
         run: |
           echo "=== C++ Build & Test Summary ==="
           echo "Toolchain Scripts: ${{ needs.toolchain-script-tests.result }}"
@@ -522,13 +594,24 @@ jobs:
             echo "::error::C++ Binary Size failed: a binary grew past its budget or could not be measured; see that job's regression report"
             FAILED=1
           fi
-          # Integration test runs on self-hosted STX hardware; treat
-          # 'skipped' and 'failure' as non-blocking (warn only) since the
-          # runner can be offline, busy, or missing hardware prerequisites.
-          # Toolchain setup itself is no longer a warn-only case -- it either
-          # provides a validated CMake or fails the job loudly (issue #2817).
+          # The STX lane stays non-blocking: its runners can be offline, busy or
+          # broken. Say which of those it was, and when tests really failed (#9837).
           if [[ "${{ needs.integration-test.result }}" == "failure" ]]; then
-            echo "::warning::Integration tests failed (STX runner infrastructure issue)"
+            RUNNER="${STX_RUNNER:-an STX runner}"
+            case "${STX_FAILURE_KIND:-}" in
+              tests)
+                echo "::warning::C++ Integration Tests (STX): tests failed on ${RUNNER}, not the runner -- ${STX_FAILURE_DETAIL}. Read that job's log before merging."
+                ;;
+              runner-setup)
+                echo "::warning::C++ Integration Tests (STX): runner ${RUNNER} ${STX_FAILURE_DETAIL}. A runner fault, not this change (issue #9837)."
+                ;;
+              build)
+                echo "::warning::C++ Integration Tests (STX): ${RUNNER} ${STX_FAILURE_DETAIL}."
+                ;;
+              *)
+                echo "::warning::C++ Integration Tests (STX): the job failed on ${RUNNER} before it could say why. Read that job's log."
+                ;;
+            esac
           fi
           # Benchmarks are non-blocking (regression alerts are warnings only)
           if [[ "${{ needs.benchmark.result }}" == "failure" ]]; then

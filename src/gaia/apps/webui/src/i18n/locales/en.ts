@@ -2993,6 +2993,10 @@ export const enMessages = {
     'settings.memory.dashboardHint': 'Search, edit and forget what GAIA remembers.',
     'settings.memory.offInFeatures': 'Memory is turned off under Features, so GAIA doesn\'t remember anything new.',
     'settings.memory.openFeatures': 'Open Features',
+    'settings.memory.summarize': 'Summarize long chats',
+    'settings.memory.summarizeHint': 'When a chat outgrows what the model can read at once, GAIA condenses its oldest messages into a short note instead of dropping them, so it can still answer about the start of the chat. Your messages stay saved either way.',
+    'settings.memory.summarizeLight': 'Not used in Light mode: older messages leave the model\'s view, as before.',
+    'settings.memory.summarizeLocked': 'Controlled by GAIA_HISTORY_COMPACTION — unset that environment variable to change this here.',
     'settings.section.features': 'Features',
     'features.lede': 'Choose how much of GAIA runs. Lighter uses less memory and starts faster, with fewer abilities.',
     'features.modesLabel': 'How much of GAIA runs',
@@ -3189,6 +3193,7 @@ export const enMessages = {
     'settings.skills.link.featuredFailed': 'Could not load suggested libraries: {error}',
     // The backend's link_not_found message, word for word.
     'settings.skills.link.notFound': "Nothing found at {link}. Check the link — a private repository can't be read without signing in. If you have a copy of the skill, put its folder in the skills folder inside .gaia in your home folder.",
+    'settings.skills.link.notFoundSlashedBranch': "If the branch name in {link} contains a '/', the link can't tell it from the folder. Paste the repository link instead, or use a branch without a '/'.",
     'settings.skills.link.trust': 'Only add skills from people you trust.',
     'settings.skills.link.found': '{n} in {source}',
     'settings.skills.link.all': 'All',

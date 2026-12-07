@@ -161,6 +161,25 @@ TEST_F(GaiacppCli, StepLogHasALinePerCallEvenWhenTheTurnFails) {
     EXPECT_EQ(kinds, (std::vector<std::string>{"llm", "tool", "llm_error"}));
 }
 
+TEST_F(GaiacppCli, LearningOutsideTheSidecarIsRefusedNotIgnored) {
+    bench::MockLlmServer mock;
+    const gaia::ProcessResult r = run(mock, "", " --learning");
+    EXPECT_NE(r.exitCode, 0);
+    EXPECT_NE(r.stderr_output.find("--learning only works when gaiacpp runs as the GAIA daemon's sidecar"),
+              std::string::npos)
+        << r.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
+TEST_F(GaiacppCli, ARunMarksItselfBusyForOtherGaiacppProcessesAndClearsTheMarkWhenDone) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    ASSERT_EQ(run(mock, "").exitCode, 0);
+    const fs::path marks = dir_ / "gaia-home" / "cache" / "gaiacpp-turns";
+    ASSERT_TRUE(fs::is_directory(marks)) << "the run never said it was mid-turn";
+    EXPECT_TRUE(fs::is_empty(marks)) << "a finished run still looks busy to an idle review";
+}
+
 TEST_F(GaiacppCli, TurnLogAppendsAcrossRuns) {
     const fs::path log = dir_ / "turns.jsonl";
     for (int i = 0; i < 2; ++i) {
