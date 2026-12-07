@@ -57,6 +57,8 @@ jobs:
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
       - name: Install everything GAIA ships
         shell: bash
         # Every user-facing extra, the agents, and the flagship binary's script
