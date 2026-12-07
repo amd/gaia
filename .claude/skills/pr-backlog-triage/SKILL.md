@@ -5,349 +5,278 @@ description: "Interactively clear a backlog of open amd/gaia PRs to zero (or to 
 
 # PR Backlog Triage
 
-Clears a large, standing backlog of open PRs by dispatching one worktree-isolated
-subagent per PR, in parallel, repeatedly, until nothing mergeable is left open. This
-is a *loop*, not a one-shot pass: new PRs land while you're triaging the old ones,
-PRs you held come back with fixes, and CI itself sometimes breaks underneath the
-whole batch. Budget for several rounds in one sitting.
+Clears a standing backlog of open PRs by dispatching worktree-isolated subagents, round
+after round, until nothing mergeable is left open. It's a loop: new PRs land, held PRs come
+back with fixes, and CI sometimes breaks under the whole batch. Budget for several rounds.
 
-## Before the first round: sync to `origin/main`
+## A round, in order
 
-A worktree's local `main` can silently fall behind `origin/main` by dozens of commits
-— nothing here force-pushes or rebases your worktree, so staleness only clears when
-you fetch. Running tests or reproducing a bug against a stale worktree produces a
-false report: a bug "found" that a merged PR already fixed, or a fix that looks
-broken because the test it needs hasn't landed yet. Check and fast-forward before
-trusting any local result:
+1. **Sync** your worktree to `origin/main` (below).
+2. **Find work** with the search API: every open item with no milestone, plus PRs updated in
+   the last 2 hours. Approve held workflow runs after checking the head diff for workflow
+   changes.
+3. **Set metadata** on everything you touch: milestone, labels, assignees.
+4. **Verify** each PR in its lane (merge bar, fast lane, express lane).
+5. **Merge** what passes, by the recipe in "Fixers and verifiers".
+6. **Cut an RC** when meaningful fixes landed and the last publish finished.
+7. **Report** the held list (see "End state").
+
+## Sync to `origin/main`
+
+A stale worktree produces false reports: a bug "found" that a merged PR already fixed, or a
+fix that looks broken because its test hasn't landed. Do this at the start of every round:
 
 ```bash
 git fetch origin main
 git log --oneline HEAD..origin/main | wc -l   # non-zero means you're behind
-git merge --ff-only origin/main               # safe: fails loudly instead of rewriting history if it can't fast-forward
+git merge --ff-only origin/main               # fails loudly instead of rewriting history
 ```
 
-Re-run this at the start of every round, not just once — rounds in this loop can span
-hours, and `main` moves fast when several PRs merge per round.
+## Fixers and verifiers
 
-## The merge bar: review verdict, comments, CI
+Every agent is exactly one of two roles:
 
-Velocity comes first, so the review bot's verdict plus CI is the gate. Don't re-review a PR
-the bot has already cleared.
+- **Fixer:** may push commits, resolve conflicts and file follow-ups. Never merges.
+- **Verifier:** changes nothing on the PR. May merge.
 
-- **The review approves** (`Approve` or `Approve with suggestions`, on any recent head), CI
-  is green or every red is unrelated (below), and there are no conflicts: **merge**. No
-  extra deep review, no local reproduction.
-- **The review requested changes:** check each requested item against the commits that
-  followed. When all of them are addressed, merge. A clean push often gets no fresh verdict,
-  so an old "Request changes" can stay the latest; confirming the items yourself is enough.
-  If one is still open, leave one precise comment naming it and move on.
-- **Unrelated failing tests don't block.** A failure is unrelated when it reproduces on bare
-  `origin/main`, is a known flake, is an infra, installer or hardware lane, or is a network
-  or rate-limit error on a non-test job. Read the log to decide. Never merge past a failure
-  in the PR's own area, or past a test job that never ran.
-- **Outside contributors' PRs always get a line-by-line security review** before merging,
-  whatever the bot says. Report a vulnerability privately to the maintainer, never in a PR
-  comment.
-- Two gates still hold: an LLM-behaviour change needs eval evidence (dispatch item 6), and an
-  agent that pushed code to a PR never merges it (see "Verification").
+A fixer that pushed anything, including a non-mechanical conflict resolution, hands the PR to
+a verifier. A self-merge skips the only independent check.
 
-## Finding the work each round
+**Merge recipe:** `gh pr merge N --squash --match-head-commit <sha>`, where `<sha>` is the
+head you verified. If `main` has a merge queue, go through it and re-check `state`/`mergedAt`
+afterwards, since a queued merge can still fail.
 
-- **Use the search API, not `gh pr list`.** On some machines `gh pr list` returns stale data.
-- **Sweep every open PR with no milestone**, whatever its age:
+**Admin merge** (`--admin`, bypassing required checks) only when every red is a known runner
+fault or flake confirmed from the log: the review bot out of quota, a test that fails the same
+way on bare `origin/main`, a self-hosted runner that couldn't start the test binary or model
+server. A red in the PR's own area always blocks.
+
+## The merge bar
+
+For maintainer and bot PRs, the review bot's verdict plus CI is the gate; velocity comes
+first, so don't re-review what the bot cleared. Outside contributors' PRs need a line-by-line
+security review first; report a vulnerability privately to the maintainer, never in a comment.
+
+- **The review approves** (`Approve` or `Approve with suggestions`, on any recent head), CI is
+  green or every red is unrelated, no conflicts: **merge**.
+- **Stale "Request changes":** a clean push often gets no fresh verdict. Confirm each requested
+  item yourself, then add `review-override` (the verdict status otherwise stays red). If one
+  is still open, leave one precise comment naming it and move on.
+- **Unrelated failing tests don't block:** a failure that reproduces on bare `origin/main`, a
+  known flake, an infra/installer/hardware lane, or a network or rate-limit error on a non-test
+  job. Read the log to decide. Never merge past a failure in the PR's own area, or past a test
+  job that never ran.
+- Model-behaviour changes still need eval evidence (dispatch item 6).
+
+## Finding the work
+
+- **Use the search API, not `gh pr list`,** which can return stale data:
   `gh api "search/issues?q=repo:amd/gaia+is:pr+is:open+no:milestone" --paginate`.
-  An unmilestoned bug fix is still a bug fix that needs completing.
-- **Compute time windows, never type them.** Use `date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ`.
-  A hand-typed timestamp with the wrong timezone once hid 50+ PRs behind "quiet" rounds.
-- **Approve every held fork or bot workflow run** (`gh run list --status action_required`)
-  after checking the head diff doesn't touch `.github/` (see "Infra realities").
+- **Compute time windows, never type them:** `date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%SZ`.
+  A hand-typed timestamp in the wrong timezone hides PRs.
+- **Approve held fork or bot runs** (`gh run list --status action_required`) only after
+  reading the head diff. If it touches `.github/` or an installer, flag it to the maintainer
+  instead. Skip superseded runs; they only burn quota.
 
 ## Order of work
 
-1. **Third-party bug fixes first**, each with a full line-by-line security review.
-2. **Maintainer and bot bug fixes.** Fast-forward the small, low-risk ones.
-3. **Ready features.** A feature with an approving review, addressed comments and green CI
-   merges like anything else.
+1. **Third-party bug fixes**, each with a full security review.
+2. **Maintainer and bot bug fixes.** Fast-lane the small, low-risk ones.
+3. **Ready features.** An approving review, addressed comments and green CI merge like
+   anything else.
 
-## Milestones
-
-Place every PR and issue by **importance, readiness and risk**:
-
-- **Small, high-impact bug fixes** go in the next patch. "High impact" means wrong answers,
-  data loss, broken install or setup, security, crashes, or common-path failures.
-- **Larger or riskier important bug fixes** go in the patch after.
-- **Nice-to-have fixes and polish** go in a later patch.
-- **CI, tests, docs and dependency work** goes in the engineering milestone.
-- **Features** go in the minor release that matches their theme. High-risk features never
-  ride a patch: big stacks, cross-cutting changes, and anything that changes defaults for
-  every user.
-- A small, self-contained, ready feature may ride the next patch.
-- Re-check each round. Pull a PR forward when it becomes ready; push it back one milestone
-  when it stalls for over a week.
-- **Merged PRs move to the milestone of the release they ship in**, so the release notes
-  pick them up.
-- Mark a release blocker only for a genuine ship-stopper.
-
-## Release candidates
-
-Cut the next RC once meaningful fixes have merged since the last one and the previous
-publish has finished. Re-run a transient publish failure, such as a runner network outage,
-once. Never tag a final release without the maintainer's explicit yes.
-
-A PR that wires in an outside company's product gets the `third-party integration` label and
-is vetted per `../../../REVIEW.md` → "Third-party integrations".
+The maintainer's own asks outrank other work at the same impact.
 
 ## Fast lane for small fixes
 
-Batch small fixes about 12 to a reviewer-merger agent, grouped by area, duplicate pairs
-first. That agent:
-
-- merges only clean PRs. It wrote nothing, so it is the independent verifier.
-- closes the weaker PR of a duplicate pair.
-- pushes no fixes. Anything not ready goes in a NOT-READY report, naming the exact blocker
-  and the fix needed, for the maintainer. The one exception is a mechanical keep-both
-  conflict in tests, locale files, or a CHANGELOG.
+Batch small fixes about 12 to one verifier, grouped by area, duplicate pairs first. It merges
+only clean PRs, closes the weaker PR of a duplicate pair, and pushes nothing (a mechanical
+keep-both conflict in tests, locale files or a CHANGELOG excepted). Anything not ready goes in
+a NOT-READY report naming the exact blocker and the fix needed.
 
 ## Express lane for low-risk bug fixes
 
-When the maintainer asks to land a backlog of bug fixes fast, merge a PR without the fast
-lane's verifier pass once **all** of these hold; the review bot's approval stands in for it:
+When the maintainer asks to land bug fixes fast, a verifier merges without the fast-lane batch
+once **all** of these hold:
 
-- it's a bug fix (`fix…` title), not a draft, and **mergeable** with no conflicts. A
-  conflict beyond a mechanical keep-both in tests, locale files or a CHANGELOG sends it to a
-  separate verifier, because whoever resolves it can't also merge it. The same holds for any
-  commit the merging agent pushed: an agent that changed the PR never takes this lane;
-- the product-code change is small, **~300 lines or fewer**. Tests, docs, CHANGELOG and
-  eval scenarios don't count toward the size;
-- the review bot's **latest verdict approves** (`Approve` or `Approve with suggestions`),
-  **or** it requested changes and you've confirmed each requested item is fixed in a later
-  commit (re-adding `ready_for_ci` for a fresh verdict is optional). Every comment is
-  addressed: each 🟡 it raised (including `Follow-up:` items) is fixed or filed, and no
-  human review thread is open;
-- no check is still running, and every **failing check is unrelated**:
-  - an infra lane: setup journeys, installers, hardware;
-  - a network or rate-limit failure on a non-test job (a test job that didn't run is
-    re-run, never skipped);
-  - a known flake;
-  - a failing test that fails the same way on bare `origin/main`.
+- a `fix…` PR, not a draft, mergeable with no conflicts beyond a mechanical keep-both;
+- ~300 product-code lines or fewer (tests, docs, CHANGELOG and eval scenarios don't count);
+- the bot's latest verdict approves, or every requested item is confirmed fixed and
+  `review-override` is added; every 🟡 (including `Follow-up:` items) is fixed or filed and no
+  human thread is open;
+- no check still running, and every red is unrelated (per the merge bar).
 
-  Read the log to decide; never judge by the job name alone.
+Not low-risk, so not this lane: security or permission gating, install/setup, credentials,
+model-behaviour changes, and outside contributors' PRs before their security review. A bot
+approval doesn't clear a PR on your hold list; check the list first.
 
-Anything that breaks a condition, touches security or permission gating, or is
-LLM-behaviour-affecting skips this lane and goes through the merge bar above: an
-LLM-behaviour change still needs eval evidence (item 6 of the dispatch list), and a security
-one gets the fail-closed trace in item 10. An outside
-contributor's PR gets its line-by-line security review before it can take this lane.
-A bot "Approve" doesn't clear a PR you've already held for a known blocker; keep a hold list
-and check it first. A held contributor PR once merged on the bot's approval alone and
-shipped a known bug.
+## Keeping the backlog moving
 
-Keep the backlog moving:
-
-- **Approve waiting CI runs** on every open PR's current head. Skip superseded runs, which
-  only burn quota. Forks follow the approval rule in "Infra realities".
-- **Mark bot drafts ready** when they pass the same bar. Close a bot draft whose fix
-  already landed on `main`, or that a maintainer PR covers.
-- **Fix `main` before the PRs.** When the same test fails on many unrelated PRs, it's broken
-  on `main`. Fix it once and have a separate verifier merge it ahead of the batch, then
-  merge `main` into the held PRs so CI re-runs against the fix.
-- **On a maintainer fork, merge `main` in;** never rebase or force-push. Several PRs that
-  edit the same docs paragraph will keep conflicting; order their sentences once so each
-  later merge only adds.
-- **A PR held only for in-app evidence** (a screenshot or packaged-build replay) waits for
-  the maintainer or slips to the patch release. It never blocks the RC.
+- **Mark bot drafts ready** when they pass the bar. Close one whose fix already landed or that
+  a maintainer PR covers.
+- **Fix `main` before the PRs.** The same test failing on many unrelated PRs is broken on
+  `main`: fix it once, have a verifier merge it first, then merge `main` into the held PRs.
+- **Merge `main` in; never rebase or force-push** a maintainer or contributor fork. Diff the
+  merge against `origin/main` for every file it touched so a bad resolution can't revert
+  another PR's tests.
+- **A PR held only for in-app evidence** (screenshot, packaged-build replay) waits for the
+  maintainer or slips a patch. It never blocks the RC.
+- **Stacked PRs land into their base in order.** After each merge, update the next PR from the
+  base and re-resolve conflicts. Merge `main` into the base before it goes to `main`.
 
 ## Verification
 
-- **Never self-merge.** An agent that authored a PR's final commits must not merge it; a
-  separate verifier does. A fix-and-merge shortcut once let 4 regressions land, and only an
-  independent post-merge review caught them.
-- **Cap fix-then-verify loops at about 3 rounds**, then hold for the maintainer with the
-  exact trade-off. When each patch trades one bug for another, change approach (e.g. a
-  linear tokenizer plus a differential corpus test against `main`, not another regex).
-- **Heuristic and answer-check changes:** the verifier runs branch and `main` over a corpus.
-  Any new false positive blocks the merge. Misses that `main` also has don't block: file
-  them as one follow-up issue and merge.
-- **Security fixes:** a new false refusal of common usage blocks the merge, the same as a
-  bypass.
+- **Cap fix-then-verify loops at about 3 rounds**, then hold for the maintainer with the exact
+  trade-off. When each patch trades one bug for another, change approach.
+- **Heuristic and answer-check changes:** run branch and `main` over a corpus. A new false
+  positive blocks; misses `main` also has go in one follow-up issue.
+- **Security fixes:** a new false refusal of common usage blocks, the same as a bypass.
+- **Check the fix closes its linked issue:** reproduce the issue's repro or "Done when", not
+  just the PR's own tests.
+- **Model-visible text** includes injected notes, status lines and tool-result wording, not
+  just prompts and docstrings; changes there are model-behaviour changes.
 
-## Infra realities
+## Evals for model-behaviour PRs
 
-- **The repo's `GITHUB_TOKEN` API budget runs out under heavy merge volume.** Rate-limit reds
-  on label, verdict, CodeQL, or "Select unit tests" jobs don't block the merge, but they mean
-  the tests never ran. Re-run them; never merge past a test job that didn't run.
-- **`main` has no required status checks**, so the merge queue doesn't gate. Wait for the
-  PR's own CI yourself.
-- **Keep the PC's load low.** Run at most **3 background agents at once** and queue the rest.
-  Agents verify from the diff and CI results. They run only the test files a change touches,
-  with local pytest capped at `-n 4`, and never local C++/Go/Electron builds, Playwright,
-  or full suites. Overloading a laptop with parallel local builds shut it down twice.
-- **Evals:** dispatch `eval_flagship.yml` on the PR head and on `main` for the affected
-  categories. If the head is on a fork, push it to an `eval/pr-<N>` branch and delete that
-  branch afterwards. Compare per scenario, re-run any lone PASS→FAIL before trusting it,
-  and ignore the baseline-compare step's red when it only reflects a harness or model label
-  mismatch. Until CI can score gaiacpp and gaiacode, their model-facing changes merge on
-  review plus green CI and are validated in RC testing.
-- **Approving a fork's CI run:** read the head diff first. If it touches `.github/` or an
-  installer, flag it to the maintainer instead of approving.
-- **A clean push gets no new verdict.** The bot's per-push re-review is silent unless it finds
-  a regression, so an old "Request changes" stays the latest; remove and re-add `ready_for_ci`
-  to get a fresh one.
-- **Diff a merge from `main` against `origin/main`** for every file it touched, so a bad
-  resolution can't silently revert another PR's tests.
+- Dispatch `eval_flagship.yml` on the PR head **and on `main` in the same window**, then
+  compare scenario by scenario. A fork head needs an `eval/pr-<N>` mirror branch in `amd/gaia`;
+  delete it afterwards.
+- Re-run every PASS→FAIL once; re-run repeat failures on `main` too. Failures `main` shares
+  aren't the PR's.
+- Batch small model-visible PRs onto one `eval/batch-…` branch. For risky changes run the smoke
+  tier first, the full tier only if smoke passes.
+- Ignore the baseline-compare step's red when it only reflects a harness or model label
+  mismatch.
+- Evals and the review bot share the Claude quota; when it's out, schedule re-runs for the
+  reset instead of retrying.
+
+## Machine and tool hygiene
+
+- **At most 3 subagents at a time**, each working its PRs one at a time; queue the rest.
+  Overloading the machine with parallel builds crashes it.
+- **Verify from the diff and CI.** Run tests for every source module the PR changes, with
+  pytest capped at `-n 4`; no local C++/Go/Electron builds, Playwright or full suites.
+- **Tests run with a temp `HOME` and `LEMONADE_BASE_URL=http://127.0.0.1:1`**, so they can't
+  touch real config, credentials or a live model server. The root `conftest.py` pins imports
+  to the checkout under test.
+- **Wrap every `gh` call in a timeout;** when GraphQL times out, fall back to the REST or
+  search API.
+- **Poll CI from a background script** at 200 s or longer, never a long foreground wait.
+- **Rate-limit reds** on label, verdict, CodeQL or test-selection jobs mean tests never ran.
+  Re-run them.
+- **Never `git config` or `git stash`** (worktrees share both), **never kill processes by
+  name** (stop only PIDs you started), and remove only worktrees you created, by exact path.
 
 ## Per-PR subagent dispatch
 
-One `Agent` call per PR, or per small batch of related PRs, `isolation: "worktree"`.
-Run at most 3 at once (see "Infra realities"). Each subagent's prompt should carry:
+One `Agent` call per PR or small batch of related PRs, `isolation: "worktree"`, at most 3 at
+once. Each prompt carries:
 
-1. **The PR number, title, and author** — enough that the agent doesn't have to
-   guess what it's for from the diff alone.
-2. **The sync-to-main step above**, inline — a fresh worktree needs it too.
-3. **Never block a PR on a test failure unrelated to its change.** Root-cause every
-   red check from its log. If the failure isn't caused by the PR's own diff — infra,
-   a flake, a break already on `main`, a runner policy, a cancelled duplicate run —
-   it doesn't hold the merge: say what it was in one line and merge. Only a failure
-   in the PR's own area or caused by its changes blocks it. A red that's unrelated
-   but real still gets an issue (see "What a subagent should still do"), but it
-   never holds an unrelated PR.
-4. **Known non-blocking CI causes, as categories, not hardcoded issue numbers.**
-   Issue numbers for flakes get fixed and re-opened as the codebase moves; a skill
-   that hardcodes "failure X is always issue #1234, ignore it" goes stale and
-   becomes wrong in the opposite direction — treating a *new* regression as a known
-   flake because it superficially resembles one. Instead, tell the agent the
-   *shape* of a known flake and to verify by reading the actual job log every time:
-   - A `continue-on-error: true` smoke-test job failing on a platform-specific
-     assertion unrelated to the PR's own files (e.g. a POSIX-only check running on
-     Windows, a macOS-only library conflict) — real flakes recur verbatim across
-     unrelated PRs; confirm by reading the log, not by the job's name alone.
-   - The automated PR-review bot skipping with a quota/auth error rather than
-     posting a verdict — treat as "never ran," not a finding either way.
-   - A failure that reproduces identically on bare `origin/main` with none of the
-     PR's own changes present — proves the PR isn't the cause; still worth filing
-     an issue if nothing already tracks it (see "What a subagent should still do"
-     below).
-5. **Fork vs. same-repo handling.** Check `headRepositoryOwner`/`headRepository`
-   before assuming push access. Same-repo branches: push fixes directly. A
-   maintainer's fork: push to the fork remote (`git push <fork-owner>-fork HEAD:branch`),
-   never to `amd/gaia` directly, and never force. An outside contributor's fork: no code
-   pushes (see "Community PRs"); merging `main` in is the only push. A push that ends up
-   on the wrong remote (easy to do when a worktree still has `origin` pointed at the main repo)
-   needs to be deleted and redone, not left stray.
-6. **The eval-gating rule.** If the diff touches a system prompt, tool docstring,
-   tool-call schema, tool-registration/availability logic, retry/recovery prompts,
-   or verification/grounding logic, it's LLM-behavior-affecting and needs a real
-   `gaia eval agent` (or `gaia eval tasks`) run with posted results before merge —
-   per CLAUDE.md. A PR with a clean diff and green CI but no eval evidence for this
-   category of change is a **hold, not a merge**. Draft-status language left in the
-   PR body ("needs the eval run", "draft until...") after the PR left draft is a
-   strong signal the author knows this gate is unmet — don't treat coming out of
-   draft as the gate having cleared.
-7. **What to actually do**, in order: read the diff, description, and every
-   comment (not just the latest) — a bot review's finding from hours ago is still
-   unaddressed if no commit followed it. Check fork status. Fix merge conflicts
-   (additively — when two features touched the same lines, keep both, don't drop
-   either side without understanding why it was there). Root-cause every failing
-   check from the actual log, not the job name. Run the affected test suite with
-   `PYTHONPATH` pointed at *this* worktree's `src/` + `hub/agents/*/python/` (an
-   editable install elsewhere on the machine will otherwise silently test the
-   wrong checkout — see `project_editable_install_wrong_worktree` in memory, or the
-   repo's own root `conftest.py` pin for pytest specifically). Run lint. If you pushed
-   any commit, stop there and hand the PR to a separate verifier (see "Verification");
-   otherwise merge via `gh pr merge <n> --squash`, falling back to `--auto` when the
-   repo's merge queue rejects a direct squash (`"! The merge strategy for main is set by the merge
-   queue"` is the queue accepting it, not refusing it — re-check `state`/`mergedAt`
-   afterward since a queued merge can still fail later and the PR stays open).
-8. **When to hold instead of merge:** a real bug whose fix is still incomplete: a
-   confirmation prompt that can approve a declined action's full scope without
-   showing it, a cache keyed wrong, a leak path only half-closed, a race "narrowed"
-   rather than closed, a doc deletion that hides a still-live, still-supported
-   surface rather than reflecting an actual retirement. State the gap precisely —
-   "what's missing before this can merge" — not just "needs more review."
-9. **Large PRs (roughly >5k lines or a full subsystem rewrite):** resolve them to a
-   clean, CI-green, conflict-free state and do the full conflict and bug-hunting work.
-   Then they follow the same merge bar as anything else: an approving review, addressed
-   comments, and green or unrelated-red CI. Size alone doesn't hold a PR, but one that is
-   massive and complex and carries real risk is held, not merged, even with green CI.
-10. **Security-sensitive PRs** (permission prompts, confirmation gating, path-scope
-   enforcement, anything in the "ask before doing X" family) get the same
-   fail-closed scrutiny every time. Trace what happens:
-   - on timeout;
-   - on a malformed answer;
-   - when an answer to a *different* prompt arrives late;
-   - whether a grant can be scoped wider than what was actually shown to the user.
+1. **The PR number, title, author, and the agent's role** (fixer or verifier).
+2. **The sync-to-main step**, inline.
+3. **Never block on an unrelated failure.** Root-cause every red from its log. If the PR's
+   diff didn't cause it, say what it was in one line and move on; file an issue if it's real.
+4. **Known non-blocking causes as shapes, not issue numbers** (numbers go stale and mislabel
+   new regressions):
+   - a `continue-on-error` smoke job failing on a platform-specific assertion unrelated to the
+     PR's files, recurring verbatim across unrelated PRs;
+   - the review bot skipping on a quota or auth error, which counts as "never ran";
+   - a failure that reproduces identically on bare `origin/main`.
+5. **Fork vs. same-repo.** Check `headRepositoryOwner` before assuming push access.
+   Same-repo branches: a fixer may push; it then hands off to a verifier. A maintainer's fork:
+   push to the fork remote, never to `amd/gaia`, never force. An outside contributor's fork:
+   merging `main` in only, unless the maintainer asks for a fix; then push only when
+   `maintainerCanModify` is true, include an adversarial test, and credit the contributor. A
+   push to the wrong remote is deleted and redone.
+6. **The eval gate.** A diff touching a system prompt, tool docstring, tool schema, tool
+   registration, retry/recovery prompts, grounding logic or other model-visible text needs a
+   real `gaia eval agent` (or `gaia eval tasks`) result before merge. Green CI without it is a
+   hold. Draft language left in the body ("needs the eval run") means the gate isn't met.
+7. **What to do:** read the diff, description and every comment (an old finding with no
+   following commit is still open). Resolve conflicts additively. Root-cause each failing
+   check from its log. Run the affected tests and lint. A fixer that pushed stops and hands
+   off; a verifier merges by the recipe.
+8. **Hold instead of merge** when a fix is incomplete: a confirmation that can approve more
+   than it showed, a wrongly keyed cache, a half-closed leak, a race narrowed rather than
+   closed, a doc deletion hiding a still-supported surface. State exactly what's missing.
+9. **High risk:** over ~5k lines, cross-cutting, security-sensitive, or stacked. Bring it to a
+   clean, green, conflict-free state and hunt bugs, but it never rides a patch milestone and
+   never merges without the maintainer's explicit sign-off.
+10. **Security-sensitive PRs** (permission prompts, confirmation gating, path scope) get a
+    fail-closed trace: on timeout, on a malformed answer, when an answer to a different prompt
+    arrives late, and whether a grant can be wider than what the user was shown.
+11. **Public text:** no eval scores, costs, token or time figures, or task ids in PR bodies,
+    commits or comments. Pass a custom `--body` when the PR body carries figures, and
+    `--subject "<title> (#N)"` for AI-tool-prefixed titles. No AI attribution anywhere.
 
-   A real gap is a hold. When the mechanism checks out, it merges under the normal bar.
-11. **Public text:** no eval scores, costs, token or time figures, or task ids in PR
-    bodies, commits or comments. A squash merge copies the PR body into the commit, so
-    pass a custom `--body` when the body carries figures. Commits titled with an AI-tool
-    prefix (e.g. `claude:`) merge with a custom `--subject "<title> (#N)"`. No AI
-    attribution anywhere.
+## What a subagent should still do when holding
 
-## What a subagent should still do even when holding
-
-Don't just report a finding and stop. Post it as a PR comment if nothing already
-says it (a bot review that already caught the same thing doesn't need a duplicate).
-If the finding is a real bug unrelated to the PR under review — a CI failure that
-reproduces on bare `main`, a stale pinned test, a leftover reference to something
-already deleted — fix it in its own small PR (or file an issue if it's bigger than
-a one-commit fix) rather than letting it silently block every other PR in the
-batch. Check whether another parallel subagent already found and fixed the same
-thing before filing a duplicate — two subagents hitting the same shared-file break
-independently is common in a big parallel batch.
+Post the finding as a PR comment unless something already says it. A real bug unrelated to the
+PR (a red on bare `main`, a stale pinned test) gets its own small fix PR or an issue, after
+checking another subagent hasn't already filed it.
 
 ## Community PRs
 
-Third-party PRs come first in each round and get a line-by-line security review. Label them
-`community` and assign the author.
+Outside contributors' PRs come first each round, get a line-by-line security review, and get
+the `community` label. Don't push code to their branch unless the maintainer asks (see dispatch
+item 5); otherwise leave one friendly, precise comment saying what's missing. When a bot
+autofix duplicates a contributor's open PR, keep the contributor's and close the bot's with a
+pointer. Engage per `github-issue-response` → *Community engagement*; the coordinator thanks
+contributors only after their work lands.
 
-Don't push code fixes to an outside contributor's branch unless the maintainer explicitly
-asks for that PR; then credit the contributor in a comment. Merging `main` in, which is
-mechanical, is fine; never rebase or force-push a fork. When a fix is needed, leave one
-friendly, precise comment that says exactly what's missing.
+A PR wiring in an outside company's product gets the `third-party integration` label and is
+vetted per `../../../REVIEW.md` → "Third-party integrations".
 
-When a bot autofix PR duplicates an outside contributor's open PR for the same issue, keep
-the contributor's PR and close the bot's with a pointer. Engage with
-their authors the way `github-issue-response` → *Community engagement* describes: selectively,
-in a human voice, and never by restating their PR. Thank only after the contribution lands
-(PR merged, reported bug fixed), with a short note unique to that person and work. Subagents
-keep their PR comments about the review itself; the coordinator posts the thank-you after the
-merge.
+## Re-verifying a held PR
 
-## Re-verifying a previously-held PR
+A new commit on a held PR doesn't mean the hold is fixed. Re-read the diff and re-check the
+specific claim; follow-ups often address a superficially similar but different concern.
 
-When a round turns up a new commit on a PR you held last round, don't assume the
-new commit fixes what you flagged — re-read the actual diff and re-verify the
-specific claim. A plausible-looking follow-up commit sometimes addresses a
-*different*, superficially similar concern (e.g. adds an unrelated optimization
-instead of fixing the flagged correctness gap) and the original hold stands.
+## Closing issues and PRs
 
-## End state
-
-The loop is done for a round when every open PR is either merged, or held with a
-specific, current, re-checked reason (not "needs review" — the *actual* blocking
-fact). Summarize the held list for the user with one line per PR naming the
-concrete reason, grouped by reason category (eval-gate unmet / incomplete fix /
-security gap / review finding open / waiting on author), so a human can scan it in seconds rather
-than re-deriving why each one is still open.
+Close only clear duplicates ("Duplicate of #N", oldest kept open, repeats linked) or issues
+`main` clearly fixes ("Fixed by #N"), after reading the code. Close a superseded PR with a
+pointer. Anything less certain stays open.
 
 ## Milestones, labels and assignees
 
-Every open PR and issue a round touches leaves with a milestone, labels and, where the rules
-below say so, an assignee. Metadata only: this never closes, comments or edits a body.
+Every PR and issue a round touches leaves with a milestone, labels and, where below says so, an
+assignee. Impact/size/risk definitions live in the maintainer's release rubric.
 
-- **Assign the maintainer to issues being actively worked:** any open issue in the release
-  being cut, any issue with an open fix PR or a running agent or eval, and any release
-  blocker. Issues the maintainer filed are theirs too. Bot-filed issues get the maintainer
-  only when they're p0 or p1.
-- **Assign PRs to their author** when the author is a repo collaborator. Outside
-  contributors can't be assigned; leave those PRs unassigned and never assign them issues
-  they didn't open.
-- **Label** with a type (`bug`, `enhancement`, `documentation`, `tests`, `ci`), an area, and
-  a priority. `p0` means actively worked right now, not "important". Add `community` to
-  every outside contributor's PR and issue.
-- **Milestone** by the patch rubric: the release being cut only takes release blockers and
-  near-ready important fixes; everything else goes to the next patch, the polish
-  milestone, the engineering milestone (CI, tests, docs, deps), or a feature milestone. A
-  merged PR moves to the milestone of the release it ships in. An issue and the PR that
-  fixes it share a milestone.
+- **Assign the maintainer** to issues being actively worked: in the release being cut, with an
+  open fix PR or a running agent or eval, release blockers, and issues the maintainer filed.
+  Bot-filed issues get the maintainer only at p0 or p1.
+- **Assign PRs to their author** when the author is a collaborator. Outside contributors can't
+  be assigned; never assign them issues they didn't open.
+- **Label** with a type (`bug`, `enhancement`, `documentation`, `tests`, `ci`), an area and a
+  priority. `p0` means actively worked right now, not "important".
+- **Milestone:** the release being cut takes only release blockers and near-ready important
+  fixes. Small high-impact fixes (wrong answers, data loss, broken install, security, crashes,
+  common-path failures) go in the next patch; larger or riskier ones in the patch after;
+  polish later; CI, tests, docs and deps in the engineering milestone; features in the minor
+  release matching their theme. A small, self-contained, ready feature may ride the next
+  patch; high-risk work never does.
+- An issue and its fix PR share a milestone. A merged PR moves to the milestone of the release
+  it ships in. Something raised more than once is p1 in the release being cut unless it's a
+  large feature.
+- Re-check each round: pull a PR forward when ready, push it back one milestone when stalled
+  over a week. Mark a release blocker only for a genuine ship-stopper.
+- **When a release ships,** rename the remaining milestones forward to the next version
+  numbers.
+
+## Release candidates
+
+Cut the next RC once meaningful fixes merged since the last one and the previous publish
+finished. Re-run a transient publish failure once. Never tag a final release without the
+maintainer's explicit yes.
+
+## Working alongside other sessions
+
+Claim work by number before starting, skip what another session claimed, never push to a PR it
+owns, and tell it when you merge something in its area.
+
+## End state
+
+A round is done when every open PR is merged or held with a specific, re-checked reason. Report
+the held list one line per PR, grouped by reason (eval gate unmet / incomplete fix / security
+gap / review finding open / waiting on author / needs sign-off).
