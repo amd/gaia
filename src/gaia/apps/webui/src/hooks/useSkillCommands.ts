@@ -5,6 +5,9 @@ import { useCallback, useEffect, useState } from 'react';
 import type { SkillInfo } from '../types';
 import { readInstalledSkills, useInstalledSkills } from '../utils/installedSkills';
 import { commandAtCaret, type TypedCommand } from '../utils/skillCommand';
+import { matchBuiltinCommands } from '../utils/builtinCommands';
+import { browserPaneApi } from '../stores/browserPaneStore';
+import { useT } from '../i18n/useT';
 
 type Status = 'loading' | 'ready' | 'error';
 
@@ -30,6 +33,7 @@ export interface SkillCommands {
  * moment ago is offered.
  */
 export function useSkillCommands(value: string, caret: number | null): SkillCommands {
+    const t = useT();
     const word = caret === null ? null : commandAtCaret(value, caret);
     const typing = word !== null;
     const skills = useInstalledSkills();
@@ -60,11 +64,19 @@ export function useSkillCommands(value: string, caret: number | null): SkillComm
     const typed = word?.typed.toLowerCase() ?? null;
     useEffect(() => { setSelected(0); }, [typed]);
 
+    // Built-in commands (e.g. /gaia-browser, also matched by /browser) come first on desktop.
+    const desktop = !!browserPaneApi();
+    const builtins = typed === null ? [] : matchBuiltinCommands(typed, desktop, (key) => t(key));
+    const builtinNames = new Set(builtins.map((b) => b.name));
     // An always-on skill (GAIA's voice) shapes every answer; there is nothing to run.
-    const matches = typed === null || !skills ? [] : Array.from(skills.values()).filter((s) => !s.always_on && `/${s.name}`.toLowerCase().startsWith(typed));
-    const open = typing && dismissedAt !== value && (status !== 'ready' || matches.length > 0);
+    const skillMatches = typed === null || !skills
+        ? []
+        : Array.from(skills.values()).filter((s) => !s.always_on && !builtinNames.has(s.name) && `/${s.name}`.toLowerCase().startsWith(typed));
+    const matches = [...builtins, ...skillMatches];
+    const effectiveStatus: Status = builtins.length > 0 ? 'ready' : status;
+    const open = typing && dismissedAt !== value && (effectiveStatus !== 'ready' || matches.length > 0);
     const select = useCallback((index: number) => setSelected(index), []);
     const dismiss = useCallback(() => setDismissedAt(value), [value]);
 
-    return { open, status, error, matches, selected: Math.min(selected, Math.max(matches.length - 1, 0)), select, dismiss, word };
+    return { open, status: effectiveStatus, error, matches, selected: Math.min(selected, Math.max(matches.length - 1, 0)), select, dismiss, word };
 }

@@ -1187,10 +1187,23 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     find.erase(0, find.find_first_not_of(" \t\r\n"));
     find.erase(find.find_last_not_of(" \t\r\n") + 1);
 
+    auto annotateEmptyHtml = [&](json& out, const WebPageCache::Page& page) {
+        if (out.value("status", "") == "success" &&
+            detail::lowerAscii(page.contentType).find("html") != std::string::npos &&
+            page.text.find_first_not_of(" \t\r\n") == std::string::npos &&
+            find.empty()) {
+            out["note"] =
+                "This HTML page returned no readable text (it likely requires JavaScript or blocks plain HTTP "
+                "fetches). Do not guess URLs or keep retrying plain HTTP fetches; use GAIA Browser (browser_open or "
+                "browser_browse) if available, or search with web_search.";
+        }
+    };
+
     if (cache) {
         if (auto page = cache->get(url)) {
             json out = pageWindow(*page, offset, maxChars, find, true);
             out["from_cache"] = true;
+            annotateEmptyHtml(out, *page);
             return out;
         }
     }
@@ -1266,6 +1279,7 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     const std::string type = detail::lowerAscii(resp.header("Content-Type"));
     WebPageCache::Page page{url, type, type.find("html") != std::string::npos ? htmlToText(resp.body) : resp.body};
     json out = pageWindow(page, offset, maxChars, find, cache != nullptr);
+    annotateEmptyHtml(out, page);
     if (cache) {
         if (url != requested) cache->put(url, page);
         cache->put(requested, std::move(page));

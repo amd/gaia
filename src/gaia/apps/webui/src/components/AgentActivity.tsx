@@ -532,22 +532,45 @@ export type TimelineItem =
     | { kind: 'note'; row: ActivityRow }
     | { kind: 'steps'; id: number; rows: ActivityRow[] };
 
+function isBrowserTool(tool?: string): boolean {
+    if (typeof tool !== 'string') return false;
+    const bare = tool.slice(tool.lastIndexOf('/') + 1);
+    return bare.startsWith('browser_');
+}
+
+function isPreBrowserCommentary(rows: ActivityRow[], index: number): boolean {
+    for (let i = index + 1; i < rows.length; i++) {
+        const candidate = rows[i];
+        if (candidate.type === 'status' || candidate.type === 'thinking' || candidate.type === 'commentary') {
+            continue;
+        }
+        return candidate.type === 'tool' && isBrowserTool(candidate.tool);
+    }
+    return false;
+}
+
 /**
  * Split display rows at the agent's notes, so the turn reads note, steps, note, steps.
+ * Pre-tool browser commentary folds into the steps group rather than cluttering the chat thread.
  * A note the answer opens with is left out: text written beside a closing call leads the answer.
  */
 export function toTimeline(rows: ActivityRow[], answer = ''): TimelineItem[] {
     const items: TimelineItem[] = [];
-    for (const row of rows) {
-        if (row.type === 'commentary') {
-            const text = row.detail?.trim();
-            if (text && !answer.trimStart().startsWith(text)) items.push({ kind: 'note', row });
-            continue;
-        }
+    const pushStep = (row: ActivityRow) => {
         const last = items[items.length - 1];
         if (last?.kind === 'steps') last.rows.push(row);
         else items.push({ kind: 'steps', id: row.id, rows: [row] });
-    }
+    };
+    rows.forEach((row, index) => {
+        if (row.type === 'commentary') {
+            const text = row.detail?.trim();
+            if (!text || answer.trimStart().startsWith(text)) return;
+            if (isPreBrowserCommentary(rows, index)) pushStep(row);
+            else items.push({ kind: 'note', row });
+            return;
+        }
+        pushStep(row);
+    });
     return items;
 }
 
@@ -792,6 +815,10 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                 />
             );
         }
+        if (step.type === 'commentary') {
+            const text = step.detail?.trim();
+            return text ? <FlowNote key={step.id} text={text} className="flow-step-note" /> : null;
+        }
         if (step.type === 'plan') {
             // While the turn runs, the live checklist below stands in for it.
             return step === livePlan ? null : <PlanChecklist key={step.id} step={step} />;
@@ -936,9 +963,12 @@ function FlowDone({ step }: { step: AgentStep }) {
 
 // ── Flow: a note the agent wrote between steps ────────────────────────────
 
-function FlowNote({ text }: { text: string }) {
+function FlowNote({ text, className = 'flow-note' }: { text: string; className?: string }) {
     return (
-        <div className="flow-note md-content">
+        <div
+            className={`${className} md-content`}
+            style={className === 'flow-note' ? undefined : { fontSize: '13px', color: 'var(--text-secondary)', padding: '2px 0' }}
+        >
             <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}

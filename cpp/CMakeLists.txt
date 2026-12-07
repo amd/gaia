@@ -299,6 +299,7 @@ add_library(gaia_core
     src/skill_signing.cpp
     src/database.cpp
     src/api_server.cpp
+    src/browser_pane.cpp
     src/web_tools.cpp
     src/workspace.cpp
     src/shell_guard.cpp
@@ -534,6 +535,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_credential_read_guards.cpp
         tests/test_document_index.cpp
         tests/test_gaia_agent.cpp
+        tests/test_browser_pane.cpp
         tests/test_delegation.cpp
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp

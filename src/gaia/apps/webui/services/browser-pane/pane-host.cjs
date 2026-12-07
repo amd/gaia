@@ -22,11 +22,24 @@
 "use strict";
 
 const { WebContentsView, nativeImage } = require("electron");
-const { attachTabPolicy, classifyNavigation, isLocalPageHost, portOf, reachesAppService } = require("./navigation-policy.cjs");
+const { attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, portOf, reachesAppService } = require("./navigation-policy.cjs");
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
+const { AgentCursor } = require("./cursor.cjs");
 const { PickerSession } = require("./picker.cjs");
+const chromeCookieImport = require("./chrome-cookie-import.cjs");
+const {
+  AUTH_SESSION_COOKIE_NAMES,
+  GOOGLE_AUTH_COOKIE_NAMES,
+  baseDomainOf,
+  compareGoogleFirst,
+  isLoggedOutCookie,
+  isLoopbackCookieDomain,
+  isNoiseCookieDomain,
+  isNonAuthCookie,
+  normalizeCookieDomain,
+} = require("./cookie-sites.cjs");
 
 /** @typedef {import("./contract").TabId} TabId */
 /** @typedef {import("./contract").ChatKey} ChatKey */
@@ -35,11 +48,16 @@ const { PickerSession } = require("./picker.cjs");
 /** @typedef {import("./contract").RecentPage} RecentPage */
 /** @typedef {import("./contract").CssRect} CssRect */
 /** @typedef {import("./contract").HistoryAction} HistoryAction */
+/** @typedef {import("./contract").HistoryEntry} HistoryEntry */
+/** @typedef {import("./contract").BrowserImportStatus} BrowserImportStatus */
 
 const PANE_PARTITION = "persist:gaia-browser-pane";
 // Docks DevTools inside the tab's own view, so it stays in the pane and moves with it.
 const DEVTOOLS_MODE = "bottom";
 const RECENT_LIMIT = 8;
+const IMPORTED_HISTORY_LIMIT = 500;
+const SEED_RECENT_LIMIT = 6;
+const SEARCH_HISTORY_MAX_LIMIT = 20;
 // Chats whose recent pages are kept; the least recently visited drop first.
 const RECENT_CHATS = 50;
 const ERR_ABORTED = -3;
@@ -49,11 +67,42 @@ const HIDDEN_BOUNDS = { x: 0, y: 0, width: 1024, height: 768 };
 const BUSY_LINGER_MS = 1500;
 // Lets a script redirect fire after load, so the agent reads where the page settled.
 const SETTLE_MS = 400;
+const SPA_DOM_QUIET_MS = 250;
+const SPA_DOM_MAX_WAIT_MS = 1200;
+
+function waitForDomQuietScript(quietMs, maxWaitMs) {
+  return `(() => new Promise((resolve) => {
+    const root = document.body || document.documentElement;
+    if (!root || typeof MutationObserver !== "function") {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    let quietTimer = null;
+    const finish = (quiet) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(quietTimer);
+      clearTimeout(maxTimer);
+      observer.disconnect();
+      resolve(quiet);
+    };
+    const arm = () => {
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => finish(true), ${Number(quietMs)});
+    };
+    const observer = new MutationObserver(() => arm());
+    observer.observe(root, { childList: true, subtree: true });
+    const maxTimer = setTimeout(() => finish(false), ${Number(maxWaitMs)});
+    arm();
+  }))()`;
+}
 const LOAD_TIMEOUT_MS = 30000;
 const EVAL_TIMEOUT_MS = 15000;
 const ACT_TIMEOUT_MS = 15000;
-// After the user clicks or types in a tab, the agent's input waits this long there.
-const USER_PAUSE_MS = 4000;
+// After the user clicks or types in a tab, the agent yields this long so user input can finish.
+const USER_PAUSE_MS = 1500;
+const USER_YIELD_MAX_MS = 6000;
 // "GAIA is using this tab" stays up this long after an action, covering the model's think time between steps.
 const ACT_LINGER_MS = 10000;
 // The page reports the agent's own CDP input back as input events for a moment after it lands.
@@ -61,6 +110,8 @@ const AGENT_ECHO_MS = 100;
 // A page may open one popup within this long of a click or keypress, as Chromium allows.
 const POPUP_GESTURE_MS = 5000;
 const USER_INPUT = new Set(["mouseDown", "rawKeyDown", "keyDown", "touchStart"]);
+const MODIFIER_KEYS = new Set(["Meta", "Shift", "Control", "Alt", "AltGraph", "CapsLock", "Fn", "OS", "Super", "Hyper"]);
+const PASSIVE_MODIFIERS = new Set(["meta", "cmd", "command", "control", "ctrl"]);
 const CONTROLS = new Set(["shared", "user", "private"]);
 // Electron answers a page's alert, confirm and prompt in this internal webContents
 // listener: a native box over the whole window, and prompt() always cancelled.
@@ -229,6 +280,207 @@ function isWebUrl(url) {
   return /^https?:/i.test(url);
 }
 
+function profileOpts(profileDir) {
+  return profileDir !== undefined && profileDir !== null ? { profileDir } : {};
+}
+
+/** @returns {BrowserImportStatus} */
+function defaultImportStatus() {
+  return {
+    lastImportedAt: null,
+    profileDir: null,
+    profileName: null,
+    importedSiteCount: 0,
+    historyImportedCount: 0,
+  };
+}
+
+function upsertHistoryEntry(byUrl, raw) {
+  if (!raw || typeof raw.url !== "string" || !raw.url) return;
+  const url = raw.url;
+  const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : url;
+  const visitCount = Math.max(0, Number(raw.visitCount) || 0);
+  const lastVisitedAt = Math.max(0, Number(raw.lastVisitedAt) || 0);
+  const prev = byUrl.get(url);
+  if (prev) {
+    if (
+      (lastVisitedAt >= prev.lastVisitedAt && typeof raw.title === "string" && raw.title.trim()) ||
+      (prev.title === prev.url && title !== url)
+    ) {
+      prev.title = title;
+    }
+    prev.visitCount = Math.max(prev.visitCount, visitCount);
+    prev.lastVisitedAt = Math.max(prev.lastVisitedAt, lastVisitedAt);
+  } else {
+    byUrl.set(url, { url, title, visitCount, lastVisitedAt });
+  }
+}
+
+/** Merge history entries by URL, keeping max visitCount and lastVisitedAt, sorted newest first. */
+function mergeHistoryEntries(existing, incoming, cap = IMPORTED_HISTORY_LIMIT) {
+  /** @type {Map<string, HistoryEntry>} */
+  const byUrl = new Map();
+  for (const list of [existing, incoming]) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) upsertHistoryEntry(byUrl, raw);
+  }
+  return [...byUrl.values()]
+    .sort((a, b) => b.lastVisitedAt - a.lastVisitedAt || b.visitCount - a.visitCount)
+    .slice(0, cap);
+}
+
+/** Pick up to maxCount distinct-origin RecentPage entries, preferring higher visitCount then recency. */
+function seedRecentFromHistory(entries, maxCount = SEED_RECENT_LIMIT) {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+  const ranked = [...entries]
+    .filter((e) => e && typeof e.url === "string" && e.url)
+    .sort((a, b) => (Number(b.visitCount) || 0) - (Number(a.visitCount) || 0) || (Number(b.lastVisitedAt) || 0) - (Number(a.lastVisitedAt) || 0));
+  const seenOrigins = new Set();
+  /** @type {RecentPage[]} */
+  const seeded = [];
+  for (const entry of ranked) {
+    const key = originOf(entry.url) || entry.url;
+    if (seenOrigins.has(key)) continue;
+    seenOrigins.add(key);
+    seeded.push({
+      url: entry.url,
+      title: typeof entry.title === "string" && entry.title.trim() ? entry.title.trim() : entry.url,
+    });
+    if (seeded.length >= maxCount) break;
+  }
+  return seeded;
+}
+
+const AUTH_PATH_RE = /(?:^|\/)(?:log[_-]?in|sign[_-]?in|sign[_-]?out|log[_-]?out|oauth[^/]*|auth(?:enticate|orize)?|sso|saml|rejected)(?:\.[a-z0-9]+)?(?:\/|$)/i;
+
+function isGoogleSigninRejectedUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (host !== "accounts.google.com") return false;
+  return (
+    parsed.pathname === "/v3/signin/rejected" ||
+    parsed.pathname.startsWith("/v3/signin/rejected/") ||
+    parsed.pathname === "/signin/rejected" ||
+    parsed.pathname.startsWith("/signin/rejected/")
+  );
+}
+
+/**
+ * Group active non-loopback session cookies by registrable site and choose the best https URL to open each site.
+ *
+ * @param {Array<{ domain?: string, name?: string, value?: string, expirationDate?: number }>} cookies
+ * @param {RecentPage[]} [recentPages]
+ * @returns {import("./contract").SignedInSite[]}
+ */
+function groupSignedInSites(cookies, recentPages = []) {
+  const now = Date.now();
+  /** @type {Map<string, { cookieCount: number, subdomains: Map<string, number>, hasGoogleAuth: boolean, hasAuthSession: boolean }>} */
+  const groups = new Map();
+  /** @type {Set<string>} */
+  const loggedOutSites = new Set();
+  for (const cookie of cookies || []) {
+    if (!cookie) continue;
+    if (typeof cookie.expirationDate === "number" && cookie.expirationDate > 0 && cookie.expirationDate * 1000 < now) {
+      continue;
+    }
+    const domain = normalizeCookieDomain(cookie.domain);
+    if (!domain || isLoopbackCookieDomain(domain)) continue;
+    const site = baseDomainOf(domain);
+    if (!site || isNoiseCookieDomain(site)) continue;
+    const name = String(cookie.name || "").trim().toLowerCase();
+    if (isLoggedOutCookie(cookie)) {
+      loggedOutSites.add(site);
+    }
+    if (isNonAuthCookie(cookie)) continue;
+    let entry = groups.get(site);
+    if (!entry) {
+      entry = { cookieCount: 0, subdomains: new Map(), hasGoogleAuth: false, hasAuthSession: false };
+      groups.set(site, entry);
+    }
+    entry.cookieCount += 1;
+    if (site === "google.com" && GOOGLE_AUTH_COOKIE_NAMES.has(name)) {
+      entry.hasGoogleAuth = true;
+    }
+    if (AUTH_SESSION_COOKIE_NAMES.has(name)) {
+      entry.hasAuthSession = true;
+    }
+    if (domain !== site) {
+      entry.subdomains.set(domain, (entry.subdomains.get(domain) || 0) + 1);
+    }
+  }
+
+  for (const site of loggedOutSites) {
+    const entry = groups.get(site);
+    if (entry && !entry.hasAuthSession) groups.delete(site);
+  }
+
+  let sawRejectedGoogle = false;
+  /** @type {Map<string, string>} */
+  const recentUrlBySite = new Map();
+  /** @type {Map<string, number>} */
+  const recentRankBySite = new Map();
+  for (const page of recentPages || []) {
+    if (!page || typeof page.url !== "string") continue;
+    if (isGoogleSigninRejectedUrl(page.url)) {
+      sawRejectedGoogle = true;
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = new URL(page.url);
+    } catch {
+      continue;
+    }
+    if (parsed.protocol !== "https:") continue;
+    const host = normalizeCookieDomain(parsed.hostname);
+    if (!host) continue;
+    const site = baseDomainOf(host);
+    if (!groups.has(site)) continue;
+    if (!recentRankBySite.has(site)) {
+      recentRankBySite.set(site, recentRankBySite.size);
+    }
+    if (recentUrlBySite.has(site)) continue;
+    if (host !== site && isAuthHostUrl(parsed.href)) continue;
+    const targetUrl = AUTH_PATH_RE.test(parsed.pathname) ? parsed.origin : parsed.href;
+    recentUrlBySite.set(site, targetUrl);
+  }
+
+  if (sawRejectedGoogle) {
+    const google = groups.get("google.com");
+    if (google && !google.hasGoogleAuth) groups.delete("google.com");
+  }
+
+  const sites = [];
+  for (const [site, entry] of groups.entries()) {
+    let url = recentUrlBySite.get(site) || null;
+    if (!url) {
+      let preferredHost = site;
+      const nonAuthSubs = [...entry.subdomains.entries()].filter(([sub]) => !isAuthHostUrl(`https://${sub}`));
+      if (nonAuthSubs.length > 0) {
+        nonAuthSubs.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+        preferredHost = nonAuthSubs[0][0];
+      }
+      url = `https://${preferredHost}`;
+    }
+    sites.push({ site, url, cookieCount: entry.cookieCount });
+  }
+  return sites.sort((a, b) => {
+    const googleOrder = compareGoogleFirst(a.site, b.site);
+    if (googleOrder !== 0) return googleOrder;
+    const aRecent = recentRankBySite.get(a.site) ?? Infinity;
+    const bRecent = recentRankBySite.get(b.site) ?? Infinity;
+    if (aRecent !== bRecent) return aRecent - bRecent;
+    if (a.cookieCount !== b.cookieCount) return b.cookieCount - a.cookieCount;
+    return a.site.localeCompare(b.site);
+  });
+}
+
 class PaneHost {
   /**
    * @param {{
@@ -237,6 +489,8 @@ class PaneHost {
    *   publish: (state: PaneState) => void,
    *   blockedPorts: () => number[],
    *   recentStore: { load: () => Map<ChatKey, RecentPage[]>, save: (pages: Map<ChatKey, RecentPage[]>) => void },
+   *   historyStore?: { load: () => HistoryEntry[], save: (entries: HistoryEntry[]) => void },
+   *   importStatusStore?: { load: () => BrowserImportStatus, save: (status: BrowserImportStatus) => void },
    *   goneChats: Set<string>,
    *   onToggleRequest: () => void,
    *   onShowRequest: (chat: string) => void,
@@ -244,10 +498,14 @@ class PaneHost {
    *   onPicked: (event: import("./contract").PickEvent) => void,
    *   createCdp?: (webContents: Electron.WebContents) => TabCdp,
    *   createPicker?: (deps: ConstructorParameters<typeof PickerSession>[0]) => PickerSession,
+   *   chromeImporter?: typeof chromeCookieImport,
    * }} deps
    */
   constructor(deps) {
-    this.deps = deps;
+    const historyStore = deps.historyStore || { load: () => [], save: () => {} };
+    const importStatusStore = deps.importStatusStore || { load: defaultImportStatus, save: () => {} };
+    this.deps = { ...deps, historyStore, importStatusStore };
+    this.chromeImporter = deps.chromeImporter || chromeCookieImport;
     this.window = deps.window;
     /** Every chat's tabs; each record's `chat` says whose. */
     /** @type {Map<TabId, { chat: ChatKey, state: TabState, view: Electron.WebContentsView | null }>} */
@@ -268,6 +526,20 @@ class PaneHost {
     /** Each chat's recent pages, the chat visited last at the end. */
     /** @type {Map<ChatKey, RecentPage[]>} */
     this.recent = deps.recentStore.load();
+    const loadedHistory = this.deps.historyStore.load();
+    /** Imported browsing history entries used for address bar suggestions. */
+    /** @type {HistoryEntry[]} */
+    this.importedHistory = Array.isArray(loadedHistory) ? loadedHistory.slice(0, IMPORTED_HISTORY_LIMIT) : [];
+    const loadedImportStatus = this.deps.importStatusStore.load();
+    /** App-wide summary of the last browser import. */
+    /** @type {BrowserImportStatus} */
+    this.importStatus =
+      loadedImportStatus && typeof loadedImportStatus === "object"
+        ? { ...defaultImportStatus(), ...loadedImportStatus }
+        : defaultImportStatus();
+    /** Cache of profileDir -> display name observed during previewChromeLogins. */
+    /** @type {Map<string, string>} */
+    this.knownProfileNames = new Map();
     this.disposed = false;
     /** Chats the user deleted, shared by every window this app run; their ids never come back. */
     /** @type {Set<string>} */
@@ -276,6 +548,20 @@ class PaneHost {
     this.picker = null;
     this.pickRuns = 0;
     this.nextPickRef = 1;
+    this._cookieDebounceTimer = null;
+    this._onCookieChanged = () => {
+      if (this.disposed) return;
+      clearTimeout(this._cookieDebounceTimer);
+      this._cookieDebounceTimer = setTimeout(() => {
+        this._cookieDebounceTimer = null;
+        if (!this.disposed) this.notifySignedInSitesChanged();
+      }, 250);
+      this._cookieDebounceTimer.unref?.();
+    };
+    const cookiesApi = deps.session && deps.session.cookies;
+    if (cookiesApi && typeof cookiesApi.on === "function") {
+      cookiesApi.on("changed", this._onCookieChanged);
+    }
   }
 
   /** The tab the user sees: the shown chat's active tab, or null while that chat has none. */
@@ -484,7 +770,11 @@ class PaneHost {
 
   /** Start loading an already-allowed URL; resolves when the page loads, rejects if it doesn't. */
   load(tab, url) {
-    const view = this.ensureView(tab);
+    const view = this.ensureView(tab, url);
+    if (tab.cdp && isAuthHostUrl(url)) {
+      if (typeof tab.cdp.suspendForAuth === "function") tab.cdp.suspendForAuth();
+      if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
+    }
     tab.leaving = () => this.load(tab, url);
     tab.state.notice = null;
     tab.state.url = url;
@@ -539,8 +829,13 @@ class PaneHost {
     if (!CONTROLS.has(control)) throw new Error(`Unknown tab control "${control}"; use shared, user or private.`);
     const tab = this.userTab(id);
     tab.state.control = control;
+    tab.state.pauseReason = control === "user" ? "user" : null;
+    tab.state.loginReason = null;
     // Resume means go now, not after the last click's pause runs out.
     if (control === "shared") tab.userInputAt = 0;
+    if ((control === "user" || control === "private") && tab.cursor) {
+      tab.cursor.hide({ immediate: true }).catch(() => {});
+    }
     this.publish();
   }
 
@@ -558,12 +853,16 @@ class PaneHost {
     await this.applyViewport(tab);
   }
 
-  /** Clears the pane's cookies, storage, cache, tab histories and recent pages. Nothing outside the pane. */
+  /** Clears the pane's cookies, storage, cache, tab histories, recent pages, and imported history. Nothing outside the pane. */
   async clearBrowsingData() {
     const ses = this.deps.session;
     await Promise.all([ses.clearStorageData(), ses.clearCache(), ses.clearAuthCache()]);
     this.recent.clear();
     this.deps.recentStore.save(this.recent);
+    this.importedHistory = [];
+    this.deps.historyStore.save([]);
+    this.importStatus = defaultImportStatus();
+    this.deps.importStatusStore.save(this.importStatus);
     for (const tab of this.tabs.values()) {
       if (tab.saved) {
         const current = tab.saved.entries[tab.saved.index];
@@ -576,6 +875,245 @@ class PaneHost {
       this.readNavigation(tab);
     }
     this.publish();
+    this.flushSignedInSitesChanged();
+  }
+
+  /** @returns {Promise<import("./contract").SignedInSite[]>} */
+  async listSignedInSites() {
+    const ses = this.deps.session;
+    const cookies = ses && ses.cookies && typeof ses.cookies.get === "function" ? await ses.cookies.get({}) : [];
+    const recentPages = [];
+    const shownRecent = this.recent.get(this.shown);
+    if (shownRecent) recentPages.push(...shownRecent);
+    for (const [chat, list] of [...this.recent.entries()].reverse()) {
+      if (chat === this.shown) continue;
+      recentPages.push(...list);
+    }
+    return groupSignedInSites(cookies, recentPages);
+  }
+
+  /**
+   * Clear cookies and site storage for one site and return the remaining signed-in sites.
+   *
+   * @param {string} site
+   * @returns {Promise<import("./contract").SignedInSite[]>}
+   */
+  async signOutSite(site) {
+    if (typeof site !== "string") {
+      throw new Error(`Browser pane: site must be a non-empty string, got ${JSON.stringify(site)}`);
+    }
+    const target = normalizeCookieDomain(site);
+    if (!target) {
+      throw new Error(`Browser pane: site must be a non-empty string, got ${JSON.stringify(site)}`);
+    }
+    const ses = this.deps.session;
+    const cookies = ses && ses.cookies && typeof ses.cookies.get === "function" ? await ses.cookies.get({}) : [];
+    const hosts = new Set([target]);
+    const removals = [];
+    for (const cookie of cookies || []) {
+      if (!cookie) continue;
+      const domain = normalizeCookieDomain(cookie.domain);
+      if (domain !== target && !domain.endsWith(`.${target}`)) continue;
+      hosts.add(domain);
+      if (ses.cookies && typeof ses.cookies.remove === "function") {
+        const scheme = cookie.secure ? "https" : "http";
+        const cookiePath = cookie.path && cookie.path.startsWith("/") ? cookie.path : "/";
+        removals.push(ses.cookies.remove(`${scheme}://${domain}${cookiePath}`, cookie.name));
+      }
+    }
+    await Promise.all(removals);
+
+    const matchingTabs = [];
+    const storageOrigins = new Set([...hosts].map((host) => `https://${host}`));
+    this.forEachLiveHttpTab((_tab, wc, parsed, host) => {
+      if (baseDomainOf(host) === target || host === target || host.endsWith(`.${target}`)) {
+        storageOrigins.add(parsed.origin);
+        matchingTabs.push(wc);
+      }
+    });
+
+    if (ses && typeof ses.clearStorageData === "function") {
+      await Promise.all(
+        [...storageOrigins].map((origin) =>
+          Promise.resolve(ses.clearStorageData({ origin })).catch(() => {})
+        )
+      );
+    }
+    for (const wc of matchingTabs) {
+      if (typeof wc.reload === "function") wc.reload();
+    }
+    this.flushSignedInSitesChanged();
+    return await this.listSignedInSites();
+  }
+
+  /** @param {string} [profileDir] @returns {Promise<import("./contract").ChromeImportPreview>} */
+  async previewChromeLogins(profileDir) {
+    const preview = await this.chromeImporter.listImportableChromeSites(profileOpts(profileDir));
+    if (preview && Array.isArray(preview.profiles)) {
+      for (const profile of preview.profiles) {
+        if (profile && typeof profile.dir === "string" && profile.dir && typeof profile.name === "string" && profile.name) {
+          this.knownProfileNames.set(profile.dir, profile.name);
+        }
+      }
+    }
+    return preview;
+  }
+
+  /** @param {string[]} sites @param {string} [profileDir] @param {import("./contract").ChromeImportOptions} [options] @returns {Promise<import("./contract").ChromeImportResult>} */
+  async importChromeLogins(sites, profileDir, options = {}) {
+    const includeHistory = Boolean(options && options.includeHistory);
+    const siteList = Array.isArray(sites) ? sites : [];
+    const rawResult =
+      siteList.length === 0 && includeHistory
+        ? { ok: true, importedSites: [], importedCookies: 0, skippedCookies: 0, hasGoogle: false }
+        : await this.chromeImporter.importChromeSites({
+            session: this.deps.session,
+            sites: siteList,
+            ...profileOpts(profileDir),
+          });
+    const result = { ...rawResult };
+
+    if (siteList.length > 0) {
+      const importedSet = new Set(Array.isArray(result.importedSites) ? result.importedSites : []);
+      const hasGoogle = Boolean(result.hasGoogle);
+
+      this.forEachLiveHttpTab((tab, wc, _parsed, host) => {
+        if (tab.state.notice && tab.state.notice.kind === "auth-blocked" && hasGoogle) {
+          tab.state.notice = null;
+          Promise.resolve(this.load(tab, "https://mail.google.com")).catch((err) => {
+            console.warn(`[browser-pane] Loading https://mail.google.com after Chrome import failed: ${err.message}`);
+          });
+          return;
+        }
+        if (importedSet.has(baseDomainOf(host)) && typeof wc.reload === "function") {
+          wc.reload();
+        }
+      });
+    }
+
+    if (includeHistory && typeof this.chromeImporter.readImportableHistory === "function") {
+      const rawImported = await Promise.resolve(
+        this.chromeImporter.readImportableHistory({
+          ...profileOpts(profileDir),
+          limit: IMPORTED_HISTORY_LIMIT,
+        })
+      );
+      const importedEntries = Array.isArray(rawImported) ? rawImported : [];
+      this.importedHistory = mergeHistoryEntries(this.importedHistory, importedEntries, IMPORTED_HISTORY_LIMIT);
+      this.deps.historyStore.save(this.importedHistory);
+
+      const currentRecent = this.recent.get(this.shown);
+      let seededRecents = false;
+      if ((!currentRecent || currentRecent.length === 0) && importedEntries.length > 0) {
+        const seeded = seedRecentFromHistory(importedEntries, SEED_RECENT_LIMIT);
+        if (seeded.length > 0) {
+          this.recent.delete(this.shown);
+          this.recent.set(this.shown, seeded);
+          for (const old of [...this.recent.keys()].slice(0, -RECENT_CHATS)) this.recent.delete(old);
+          this.deps.recentStore.save(this.recent);
+          seededRecents = true;
+        }
+      }
+
+      result.importedHistoryCount = importedEntries.length;
+      if (seededRecents) this.publish();
+    }
+
+    const resolvedDir = profileDir || this.importStatus.profileDir || null;
+    const resolvedName =
+      (profileDir && this.knownProfileNames.get(profileDir)) ||
+      (resolvedDir && this.knownProfileNames.get(resolvedDir)) ||
+      (resolvedDir && resolvedDir === this.importStatus.profileDir ? this.importStatus.profileName : null) ||
+      resolvedDir ||
+      null;
+    this.importStatus = {
+      lastImportedAt: Date.now(),
+      profileDir: resolvedDir,
+      profileName: resolvedName,
+      importedSiteCount:
+        siteList.length > 0
+          ? (Array.isArray(result.importedSites) ? result.importedSites.length : this.importStatus.importedSiteCount)
+          : this.importStatus.importedSiteCount,
+      historyImportedCount: this.importedHistory.length,
+    };
+    this.deps.importStatusStore.save(this.importStatus);
+    this.flushSignedInSitesChanged();
+
+    return result;
+  }
+
+  /** @returns {BrowserImportStatus} */
+  getImportStatus() {
+    return { ...this.importStatus, historyImportedCount: this.importedHistory.length };
+  }
+
+  /**
+   * Search GAIA's own recent pages and imported browsing history for address bar suggestions.
+   *
+   * @param {string} [query]
+   * @param {number} [limit]
+   * @returns {HistoryEntry[]}
+   */
+  searchHistory(query = "", limit = 8) {
+    const q = String(query || "").trim().toLowerCase();
+    const maxResults = Math.min(Math.max(1, Math.floor(Number(limit) || 8)), SEARCH_HISTORY_MAX_LIMIT);
+
+    /** @type {Map<string, HistoryEntry>} */
+    const byUrl = new Map();
+    const shownPages = this.recent.get(this.shown);
+    if (Array.isArray(shownPages)) {
+      for (const page of shownPages) {
+        if (page && typeof page.url === "string") {
+          upsertHistoryEntry(byUrl, { url: page.url, title: page.title || page.url, visitCount: 1, lastVisitedAt: 0 });
+        }
+      }
+    }
+    for (const [chat, list] of [...this.recent.entries()].reverse()) {
+      if (chat === this.shown || !Array.isArray(list)) continue;
+      for (const page of list) {
+        if (page && typeof page.url === "string") {
+          upsertHistoryEntry(byUrl, { url: page.url, title: page.title || page.url, visitCount: 1, lastVisitedAt: 0 });
+        }
+      }
+    }
+    for (const entry of this.importedHistory) {
+      upsertHistoryEntry(byUrl, entry);
+    }
+
+    const scored = [];
+    for (const entry of byUrl.values()) {
+      if (!q) {
+        scored.push({ tier: 0, entry });
+        continue;
+      }
+      let hostname = "";
+      try {
+        hostname = new URL(entry.url).hostname.toLowerCase();
+      } catch {
+        hostname = "";
+      }
+      const bareHostname = hostname.replace(/^www\./, "");
+      const urlLower = entry.url.toLowerCase();
+      const titleLower = entry.title.toLowerCase();
+      let tier = 0;
+      if (hostname.startsWith(q) || bareHostname.startsWith(q)) {
+        tier = 3;
+      } else if (hostname.includes(q)) {
+        tier = 2;
+      } else if (urlLower.includes(q) || titleLower.includes(q)) {
+        tier = 1;
+      }
+      if (tier > 0) scored.push({ tier, entry });
+    }
+
+    scored.sort(
+      (a, b) =>
+        b.tier - a.tier ||
+        b.entry.visitCount - a.entry.visitCount ||
+        b.entry.lastVisitedAt - a.entry.lastVisitedAt
+    );
+
+    return scored.slice(0, maxResults).map((item) => item.entry);
   }
 
   /** @param {TabId} id */
@@ -678,6 +1216,8 @@ class PaneHost {
         active: state.id === active,
         openedBy: state.openedBy,
         control: state.control,
+        pauseReason: state.pauseReason,
+        loginReason: state.loginReason,
       })),
       activeTabId: visible.some(({ state }) => state.id === active) ? active : null,
     };
@@ -704,20 +1244,33 @@ class PaneHost {
     return tab;
   }
 
-  /** Agent input lands only in a tab the user has not taken over and has not touched in the last few seconds. */
+  /** Agent input lands only when the user has not paused the tab (manually or for sign-in). */
   requireAgentInput(tab) {
     if (tab.state.control === "user") {
+      if (tab.state.pauseReason === "login") {
+        throw new BridgeError(
+          "user_active",
+          "This browser tab is paused for sign-in. Ask the user to finish signing in and press Resume in the browser pane (or reply in chat when ready)."
+        );
+      }
       throw new BridgeError(
         "user_active",
-        "FAILED: this step was not done. The user took control of this browser tab, so GAIA is paused there. Stop using the browser now. Tell the user which steps are not done, and ask how to continue (they can press Resume in the browser pane)."
+        "FAILED: this step was not done. The user paused GAIA in this browser tab. Stop using the browser now. Tell the user which steps are not done, and ask how to continue (they can press Resume in the browser pane)."
       );
     }
-    if (Date.now() - tab.userInputAt < USER_PAUSE_MS) {
-      throw new BridgeError(
-        "user_active",
-        "FAILED: this step was not done. The user is clicking or typing in this browser tab right now. Stop using the browser now. Tell the user which steps are not done, and ask how to continue."
-      );
+  }
+
+  /** Wait briefly for recent user clicks or typing to settle before dispatching agent input. */
+  async yieldToUserInput(tab) {
+    let waited = 0;
+    while (tab.userInputAt > 0) {
+      const elapsed = Date.now() - tab.userInputAt;
+      if (elapsed >= USER_PAUSE_MS || waited >= USER_YIELD_MAX_MS || tab.state.control !== "shared") break;
+      const step = Math.max(10, Math.min(USER_PAUSE_MS - elapsed, USER_YIELD_MAX_MS - waited));
+      await new Promise((resolve) => setTimeout(resolve, step));
+      waited += step;
     }
+    this.requireAgentInput(tab);
   }
 
   requirePage(tab, allowedOrigins) {
@@ -737,7 +1290,7 @@ class PaneHost {
   /**
    * Run one agent op on a tab: shows the strip, and stops navigations off the
    * allowed origins. An acting op shows "GAIA is using this tab", which stays
-   * up between the agent's steps; touching the page then takes the tab over.
+   * up between the agent's steps.
    */
   async withAgent(tab, allowedOrigins, fn, { acting = false } = {}) {
     tab.busy = (tab.busy || 0) + 1;
@@ -760,6 +1313,7 @@ class PaneHost {
         tab.busyTimer = setTimeout(() => {
           if (tab.busy !== 0 || !this.tabs.has(tab.state.id)) return;
           tab.state.agentBusy = false;
+          if (!tab.state.agentActing && tab.cursor) tab.cursor.hide().catch(() => {});
           this.publish();
         }, BUSY_LINGER_MS);
         tab.busyTimer.unref?.();
@@ -768,6 +1322,7 @@ class PaneHost {
         tab.actTimer = setTimeout(() => {
           if (!this.tabs.has(tab.state.id)) return;
           tab.state.agentActing = false;
+          if (!tab.state.agentBusy && tab.cursor) tab.cursor.hide({ immediate: false }).catch(() => {});
           this.publish();
         }, ACT_LINGER_MS);
         tab.actTimer.unref?.();
@@ -802,6 +1357,55 @@ class PaneHost {
     return this.listTabs(sessionId);
   }
 
+  /** Reveal the chat's browser pane without navigating anywhere yet. */
+  agentShow(sessionId) {
+    this.requireSession(sessionId);
+    const visible = this.chatTabs(sessionId).filter(({ state }) => state.control !== "private");
+    if (visible.length === 0) {
+      const id = this.addTab(sessionId);
+      const tab = this.requireTab(id);
+      tab.state.openedBy = sessionId;
+      this.activeByChat.set(sessionId, id);
+      this.syncViews();
+    }
+    this.deps.onShowRequest(sessionId);
+    this.publish();
+    return this.listTabs(sessionId);
+  }
+
+  /** Hand a tab to the user so they can sign in, hiding the agent cursor and pausing automation there. */
+  agentPauseForLogin(sessionId, id, reason = null) {
+    this.requireSession(sessionId);
+    this.deps.onShowRequest(sessionId);
+    const tab = this.agentTab(sessionId, id);
+    if (!tab.view || !tab.state.url || tab.state.url === "about:blank") {
+      throw new BridgeError("no_page", "Cannot pause a blank tab for sign-in. Open a page first.");
+    }
+    if (this.activeByChat.get(sessionId) !== tab.state.id) {
+      this.activate(tab);
+    }
+    if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
+    clearTimeout(tab.busyTimer);
+    clearTimeout(tab.actTimer);
+    tab.busyTimer = null;
+    tab.actTimer = null;
+    tab.state.agentBusy = false;
+    tab.state.agentActing = false;
+    tab.state.control = "user";
+    tab.state.pauseReason = "login";
+    const trimmedReason = typeof reason === "string" ? reason.trim() : "";
+    tab.state.loginReason = trimmedReason || null;
+    this.publish();
+    return {
+      tabId: tab.state.id,
+      url: tab.state.url,
+      title: tab.state.title,
+      control: tab.state.control,
+      pauseReason: tab.state.pauseReason,
+      loginReason: tab.state.loginReason,
+    };
+  }
+
   /**
    * @param {string} sessionId
    * @param {TabId | null} id
@@ -811,6 +1415,9 @@ class PaneHost {
   async agentNavigate(sessionId, id, to, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
     this.requireAgentInput(tab);
+    if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
+      await this.yieldToUserInput(tab);
+    }
     this.requireNoDialog(tab);
     if (to === "back" || to === "forward" || to === "reload") {
       if (!tab.view) throw new BridgeError("no_page", "This tab has no page yet, so it has no history.");
@@ -878,9 +1485,26 @@ class PaneHost {
       // "Leave this page?" stops the load first; the box is the answer, not the failed load.
       if (tab.state.dialog) throw this.dialogError(tab.state.dialog);
       if (err instanceof BridgeError) throw err;
-      throw new BridgeError("navigation_failed", err.message, { url });
+      // An in-scope client or canonical-URL redirect (e.g. Reddit /r/cryptocurrency -> /r/CryptoCurrency)
+      // aborts the original loadURL() promise with ERR_ABORTED (-3) while the replacement navigation loads.
+      const isAborted =
+        err &&
+        (err.errno === ERR_ABORTED ||
+          err.code === "ERR_ABORTED" ||
+          /ERR_ABORTED\s*\(-3\)/.test(String(err.message || "")));
+      if (isAborted && tab.view) {
+        const wc = tab.view.webContents;
+        if (wc.isLoading()) {
+          const done = await this.raceDialog(tab, this.nextLoad(wc));
+          if (done.dialog) throw this.dialogError(done.dialog);
+        }
+        if (tab.scope && tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
+      } else {
+        throw new BridgeError("navigation_failed", err.message, { url });
+      }
     }
     await this.settle(tab.view.webContents);
+    if (tab.scope && tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
   }
 
   /** Resolves when the next navigation in `wc` finishes, or rejects after LOAD_TIMEOUT_MS. */
@@ -898,27 +1522,50 @@ class PaneHost {
     });
   }
 
-  /** Wait briefly for a script redirect, and for its load if one starts. */
+  /** Wait briefly for a script redirect or SPA route render, and for its load if one starts. */
   async settle(wc) {
     let started = false;
+    let spaNavigated = false;
     const onStart = (details) => {
       if (details && details.isMainFrame && !details.isSameDocument) started = true;
     };
+    const onSpaNav = (_event, _url, isMainFrame) => {
+      if (isMainFrame !== false) spaNavigated = true;
+    };
     wc.on("did-start-navigation", onStart);
+    wc.on("did-navigate-in-page", onSpaNav);
     await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
     wc.removeListener("did-start-navigation", onStart);
-    if (started && wc.isLoading()) await this.nextLoad(wc).catch(() => {});
+    wc.removeListener("did-navigate-in-page", onSpaNav);
+    if (started && wc.isLoading()) {
+      await this.nextLoad(wc).catch(() => {});
+    } else if (
+      spaNavigated &&
+      wc &&
+      (!wc.isDestroyed || !wc.isDestroyed()) &&
+      wc.mainFrame &&
+      typeof wc.mainFrame.executeJavaScript === "function"
+    ) {
+      await withTimeout(
+        wc.mainFrame.executeJavaScript(waitForDomQuietScript(SPA_DOM_QUIET_MS, SPA_DOM_MAX_WAIT_MS), false),
+        SPA_DOM_MAX_WAIT_MS + 300,
+        "Waiting for page update"
+      ).catch(() => {});
+    }
   }
 
   /**
    * Run a script in the page's frames. The script is Python's own (the
    * snapshot or find script), never text from the model.
    */
-  async agentEvaluate(sessionId, id, script, args, frames, allowedOrigins) {
+  async agentEvaluate(sessionId, id, script, args, frames, allowedOrigins, label = null) {
     const tab = this.agentTab(sessionId, id);
     const wc = this.requirePage(tab, allowedOrigins);
     this.requireNoDialog(tab);
     return this.withAgent(tab, allowedOrigins, async () => {
+      if (tab.cursor && tab.state.control === "shared") {
+        tab.cursor.setStatus(label || "Observing page...", { thinking: true, eyes: "read" }).catch(() => {});
+      }
       const main = wc.mainFrame;
       const targets = frames === "all" ? [main, ...main.framesInSubtree.filter((f) => f !== main)] : [main];
       const code = `(${script})(${JSON.stringify(args)})`;
@@ -941,7 +1588,9 @@ class PaneHost {
         }
       }
       this.requirePage(tab, allowedOrigins);
-      return { tabId: tab.state.id, url: wc.getURL(), frames: results };
+      const userInteracted = Boolean(tab.userTouchedSinceEval);
+      tab.userTouchedSinceEval = false;
+      return { tabId: tab.state.id, url: wc.getURL(), frames: results, ...(userInteracted ? { userInteracted: true } : {}) };
     });
   }
 
@@ -982,7 +1631,9 @@ class PaneHost {
       await this.requireNoShownFrames(tab, allowedOrigins);
       let image;
       try {
-        image = nativeImage.createFromBuffer(await withTimeout(tab.cdp.screenshot(rect), EVAL_TIMEOUT_MS, "Taking the picture"));
+        const capture = () => withTimeout(tab.cdp.screenshot(rect), EVAL_TIMEOUT_MS, "Taking the picture");
+        const png = tab.cursor ? await tab.cursor.withHidden(capture) : await capture();
+        image = nativeImage.createFromBuffer(png);
       } catch (err) {
         if (err instanceof BridgeError) throw err;
         throw new BridgeError("internal", `Could not take a picture of the page: ${err.message}`);
@@ -1024,9 +1675,9 @@ class PaneHost {
 
   /**
    * The only way the agent changes a page: a click, typing, or a key, as
-   * trusted input (input.cjs). Refused in a tab the user holds or has just
-   * touched. Waits for a navigation the action starts, and follows a popup
-   * the pane opened as a new tab.
+   * trusted input (input.cjs). Refused in a tab the user paused; yields briefly
+   * to recent user input. Waits for a navigation the action starts, and follows
+   * a popup the pane opened as a new tab.
    *
    * @param {string} sessionId
    * @param {TabId | null} id
@@ -1037,6 +1688,9 @@ class PaneHost {
   async agentAct(sessionId, id, action, target, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
     this.requireAgentInput(tab);
+    if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
+      await this.yieldToUserInput(tab);
+    }
     const wc = this.requirePage(tab, allowedOrigins);
     this.requireNoDialog(tab);
     const frame = target ? input.frameFor(wc, target.frameId) : null;
@@ -1056,26 +1710,54 @@ class PaneHost {
         this.noteGesture(tab);
         let done;
         try {
+          const baseCtx = input.context(tab.cdp, stop);
           const ctx = {
-            ...input.context(tab.cdp, stop),
+            ...baseCtx,
+            send: (method, params) => {
+              if (method === "Input.dispatchMouseEvent" && params && params.type === "mousePressed") {
+                this.recordAgentEcho(tab, { type: "mouseDown", x: Math.round(params.x), y: Math.round(params.y) });
+              } else if (
+                method === "Input.dispatchKeyEvent" &&
+                params &&
+                (params.type === "keyDown" || params.type === "rawKeyDown")
+              ) {
+                this.recordAgentEcho(tab, { type: params.type });
+              }
+              return baseCtx.send(method, params);
+            },
             // Checked in the browser, not by the page's scripts: where a click lands and where keys go.
             landing: (x, y) => tab.cdp.landingOrigin(x, y),
             frameSite: (f) => (f === wc.mainFrame ? originOf(wc.getURL()) : input.frameOrigin(f)),
             focusedFrame: () => wc.focusedFrame || wc.mainFrame,
             allowed: allowedOrigins,
+            mainFrame: wc.mainFrame,
+            cursor: tab.cursor
+              ? {
+                  moveTo: (x, y, opts) => tab.cursor.moveTo(x, y, opts),
+                  pulse: (x, y) => tab.cursor.pulse(x, y),
+                  hide: (opts) => tab.cursor.hide(opts),
+                }
+              : null,
           };
           const acting = input.perform({ ctx, action, frame, selector: target && target.selector });
           done = await this.raceDialog(tab, withTimeout(acting, ACT_TIMEOUT_MS, "Acting on the page"));
+          // The page waits on the box, so the rest of this action must never land after it is answered.
+          // Keep tab.dispatching true through settle() so delayed CDP input-event echoes from heavy
+          // pages (e.g. modals/re-renders taking >100ms) are not mistaken for user input.
+          if (done.dialog) stop.reason = STOPPED_FOR_DIALOG;
+          else {
+            await this.settle(wc);
+            if (tab.cursor && tab.state.control === "shared") {
+              tab.cursor.setStatus("Thinking...", { thinking: true, eyes: "think" }).catch(() => {});
+            }
+          }
         } catch (err) {
           if (err instanceof BridgeError) throw err;
           throw new BridgeError("internal", `Could not act on the page: ${err.message}`);
         } finally {
           tab.dispatching = false;
-          tab.agentEchoUntil = Date.now() + AGENT_ECHO_MS;
+          if (!done || done.dialog) tab.agentEchoUntil = Date.now() + AGENT_ECHO_MS;
         }
-        // The page waits on the box, so the rest of this action must never land after it is answered.
-        if (done.dialog) stop.reason = STOPPED_FOR_DIALOG;
-        else await this.settle(wc);
         const reply = { tabId: tab.state.id, url: wc.getURL(), title: wc.getTitle() };
         const after = this.activeByChat.get(sessionId);
         if (after !== before && after !== undefined) reply.adoptedTabId = after;
@@ -1265,6 +1947,7 @@ class PaneHost {
   releaseDialogs(sessionId) {
     let dismissed = 0;
     for (const tab of this.chatTabs(sessionId)) {
+      if (tab.cursor) tab.cursor.hide().catch(() => {});
       const d = tab.state.dialog;
       if (!d || d.openedBy !== "agent" || tab.state.control !== "shared") continue;
       this.answerDialog(tab, false, null);
@@ -1324,19 +2007,108 @@ class PaneHost {
     tab.popups = 1;
   }
 
-  /** A click or keystroke from the user: the agent waits, and mid-task it hands the tab to the user. */
+  /** Remember a CDP input event GAIA just dispatched so its Chromium echo is never mistaken for user input. */
+  recordAgentEcho(tab, entry) {
+    if (!tab.pendingAgentEchoes) tab.pendingAgentEchoes = [];
+    tab.pendingAgentEchoes.push({ ...entry, expiresAt: Date.now() + 3000 });
+  }
+
+  /** Consume a matching pending agent input echo; returns true if the event came from GAIA itself. */
+  consumeAgentEcho(tab, event) {
+    const list = tab.pendingAgentEchoes;
+    if (!list || list.length === 0) return false;
+    const now = Date.now();
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].expiresAt < now) list.splice(i, 1);
+    }
+    const idx = list.findIndex((e) => {
+      if (event.type === "mouseDown") {
+        if (e.type !== "mouseDown") return false;
+        if (typeof event.x === "number" && typeof event.y === "number" && typeof e.x === "number" && typeof e.y === "number") {
+          return Math.abs(event.x - e.x) <= 4 && Math.abs(event.y - e.y) <= 4;
+        }
+        return true;
+      }
+      if (event.type === "keyDown" || event.type === "rawKeyDown") {
+        return e.type === "keyDown" || e.type === "rawKeyDown";
+      }
+      return false;
+    });
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    return true;
+  }
+
+  /** True for bare modifier keys or OS/window shortcuts (Cmd+Tab, Cmd+Shift+4, etc.) that do not mean taking over the page. */
+  isPassiveKeyEvent(tab, event) {
+    if (event.type !== "rawKeyDown" && event.type !== "keyDown") return false;
+    if (Array.isArray(event.modifiers) && event.modifiers.some((m) => PASSIVE_MODIFIERS.has(String(m).toLowerCase()))) {
+      return true;
+    }
+    if (tab.lastBeforeKey && Date.now() - tab.lastBeforeKey.at < 150) {
+      if (MODIFIER_KEYS.has(tab.lastBeforeKey.key)) return true;
+      if (tab.lastBeforeKey.meta || tab.lastBeforeKey.control) return true;
+    }
+    return false;
+  }
+
+  /** Record user input for brief yielding and evaluate reporting, hiding the agent cursor while active. */
   noteUserInput(tab) {
     tab.userInputAt = Date.now();
-    if (tab.state.agentActing && tab.state.control === "shared") {
-      tab.state.control = "user";
-      this.publish();
+    tab.userTouchedSinceEval = true;
+    if (tab.state.agentActing && tab.cursor) {
+      tab.cursor.hide({ immediate: true }).catch(() => {});
+    }
+  }
+
+  flushSignedInSitesChanged() {
+    clearTimeout(this._cookieDebounceTimer);
+    this._cookieDebounceTimer = null;
+    this.notifySignedInSitesChanged();
+  }
+
+  forEachLiveHttpTab(fn) {
+    for (const tab of this.tabs.values()) {
+      if (!tab.view) continue;
+      const wc = tab.view.webContents;
+      if (typeof wc.isDestroyed === "function" && wc.isDestroyed()) continue;
+      const currentUrl = wc.getURL() || tab.state.url;
+      if (!currentUrl) continue;
+      let parsed;
+      try {
+        parsed = new URL(currentUrl);
+      } catch {
+        continue;
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+      fn(tab, wc, parsed, normalizeCookieDomain(parsed.hostname));
+    }
+  }
+
+  notifySignedInSitesChanged() {
+    if (this.disposed || this.window.isDestroyed()) return;
+    if (typeof this.deps.onSignedInSitesChanged === "function") {
+      this.deps.onSignedInSitesChanged();
     }
   }
 
   dispose() {
     this.stopPicking();
     this.disposed = true;
-    for (const tab of this.tabs.values()) this.destroyView(tab.view);
+    clearTimeout(this._cookieDebounceTimer);
+    this._cookieDebounceTimer = null;
+    const cookiesApi = this.deps.session && this.deps.session.cookies;
+    if (cookiesApi && typeof this._onCookieChanged === "function") {
+      if (typeof cookiesApi.off === "function") cookiesApi.off("changed", this._onCookieChanged);
+      else if (typeof cookiesApi.removeListener === "function") cookiesApi.removeListener("changed", this._onCookieChanged);
+    }
+    for (const tab of this.tabs.values()) {
+      if (tab.cursor) {
+        tab.cursor.dispose().catch(() => {});
+        tab.cursor = null;
+      }
+      this.destroyView(tab.view);
+    }
     this.tabs.clear();
   }
 
@@ -1366,15 +2138,20 @@ class PaneHost {
         agentBusy: false,
         agentActing: false,
         control: "shared",
+        pauseReason: null,
+        loginReason: null,
         viewport: null,
         dialog: null,
       },
       cdp: null,
+      cursor: null,
       busy: 0,
       busyTimer: null,
       actTimer: null,
       scope: null,
       userInputAt: 0,
+      userTouchedSinceEval: false,
+      userGestureAt: 0,
       gestureAt: 0,
       popups: 0,
       dispatching: false,
@@ -1415,6 +2192,10 @@ class PaneHost {
   /** Close a tab's page and forget the tab. The caller picks the chat's next active tab. */
   dropTab(tab) {
     if (this.picker && this.picker.tabId === tab.state.id) this.stopPicking();
+    if (tab.cursor) {
+      tab.cursor.dispose().catch(() => {});
+      tab.cursor = null;
+    }
     this.destroyView(tab.view);
     this.tabs.delete(tab.state.id);
   }
@@ -1450,6 +2231,10 @@ class PaneHost {
     const entries = nav.getAllEntries();
     // A page that never finished its first load has no entry yet; its address is all there is.
     tab.saved = entries.length > 0 ? { entries, index: nav.getActiveIndex() } : { entries: [{ url: tab.state.url, title: tab.state.title }], index: 0 };
+    if (tab.cursor) {
+      tab.cursor.dispose().catch(() => {});
+      tab.cursor = null;
+    }
     this.destroyView(tab.view);
     tab.view = null;
     tab.cdp = null;
@@ -1461,7 +2246,7 @@ class PaneHost {
   restoreView(tab) {
     const { saved } = tab;
     tab.saved = null;
-    const wc = this.ensureView(tab).webContents;
+    const wc = this.ensureView(tab, tab.state.url).webContents;
     // did-fail-load puts a failure on the tab; this only keeps the rejection handled.
     wc.navigationHistory.restore(saved).catch((err) => console.warn(`[browser-pane] Reloading ${tab.state.url} did not finish: ${err.message}`));
     if (tab.state.viewport) {
@@ -1488,7 +2273,7 @@ class PaneHost {
     this.deps.publish(this.state());
   }
 
-  ensureView(tab) {
+  ensureView(tab, initialUrl = null) {
     if (tab.view) return tab.view;
     const view = new WebContentsView({
       webPreferences: {
@@ -1501,7 +2286,9 @@ class PaneHost {
     view.setVisible(false);
     if (!this.bounds) view.setBounds(HIDDEN_BOUNDS);
     tab.view = view;
-    tab.cdp = (this.deps.createCdp || ((wc) => new TabCdp(wc)))(view.webContents);
+    const suspendedForAuth = Boolean(initialUrl && isAuthHostUrl(initialUrl));
+    tab.cdp = (this.deps.createCdp || ((wc, opts) => new TabCdp(wc, console, opts)))(view.webContents, { suspendedForAuth });
+    tab.cursor = (this.deps.createCursor || ((cdp) => new AgentCursor(cdp)))(tab.cdp);
     this.watch(tab);
     this.window.contentView.addChildView(view);
     this.trimViews(tab.chat);
@@ -1540,6 +2327,18 @@ class PaneHost {
         tab.popups -= 1;
         return true;
       },
+      allowAuthPopup: () => !tab.scope && Date.now() - tab.userGestureAt <= POPUP_GESTURE_MS,
+      authPopupOptions: {
+        width: 520,
+        height: 680,
+        autoHideMenuBar: true,
+        webPreferences: {
+          partition: PANE_PARTITION,
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      },
       onBlocked: update((url, message) => {
         s.notice = { kind: "blocked", url, message };
       }),
@@ -1549,6 +2348,21 @@ class PaneHost {
         tab.scope.blocked = url;
         return true;
       },
+    });
+
+    wc.on("did-create-window", (childWin) => {
+      const childWc = childWin && childWin.webContents;
+      if (!childWc) return;
+      if (typeof childWc.setWindowOpenHandler === "function") {
+        childWc.setWindowOpenHandler(() => ({ action: "deny" }));
+      }
+      const guardChild = (event, url) => {
+        const target = url || (event && event.url) || "";
+        const verdict = classifyNavigation(target, { blockedPorts: this.deps.blockedPorts() });
+        if (!verdict.allowed) event.preventDefault();
+      };
+      childWc.on("will-navigate", (event, url) => guardChild(event, url));
+      childWc.on("will-redirect", (event, url) => guardChild(event, url));
     });
 
     wc.removeAllListeners(RUN_DIALOG);
@@ -1575,6 +2389,21 @@ class PaneHost {
       s.loading = false;
       this.readNavigation(tab);
     }));
+    const isMainFrameNav = (event, arg4) => {
+      if (event && typeof event.isMainFrame === "boolean") return event.isMainFrame;
+      if (typeof arg4 === "boolean") return arg4;
+      return true;
+    };
+    const suspendIfAuth = (event, url, _isInPlace, isMainFrame) => {
+      if (!isMainFrameNav(event, isMainFrame)) return;
+      const targetUrl = url || (event && event.url) || "";
+      if (!live() || !isAuthHostUrl(targetUrl)) return;
+      if (tab.cdp && typeof tab.cdp.suspendForAuth === "function") tab.cdp.suspendForAuth();
+      if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
+    };
+    wc.on("will-navigate", suspendIfAuth);
+    wc.on("will-redirect", suspendIfAuth);
+
     wc.on("did-start-navigation", update((details) => {
       if (!details.isMainFrame || details.isSameDocument) return;
       // Started, so beforeunload already let it go: nothing left to repeat, and no box to keep.
@@ -1582,7 +2411,13 @@ class PaneHost {
       if (s.dialog && s.dialog.type === "beforeunload") this.dropDialog(tab);
       if (this.picker && this.picker.tabId === s.id) this.stopPicking();
       s.notice = null;
+      if (isAuthHostUrl(details.url || "")) {
+        if (tab.cdp && typeof tab.cdp.suspendForAuth === "function") tab.cdp.suspendForAuth();
+      } else if (tab.cdp && tab.cdp.suspendedForAuth && typeof tab.cdp.resumeAfterAuth === "function") {
+        tab.cdp.resumeAfterAuth();
+      }
       tab.cdp.onNavigationStarted();
+      if (tab.cursor) tab.cursor.onNavigationStarted();
     }));
     // Counts frames appearing or moving, so a picture can tell the frame tree changed while it was taken.
     tab.frameGen = 0;
@@ -1594,12 +2429,20 @@ class PaneHost {
     });
     wc.on("did-navigate", update((_event, url) => {
       s.url = url;
+      if (isGoogleSigninRejectedUrl(url)) {
+        s.notice = { kind: "auth-blocked", url };
+      }
       this.readNavigation(tab);
       this.remember(tab.chat, url, wc.getTitle());
     }));
     wc.on("did-navigate-in-page", update((_event, url, isMainFrame) => {
       if (!isMainFrame) return;
       s.url = url;
+      if (isGoogleSigninRejectedUrl(url)) {
+        s.notice = { kind: "auth-blocked", url };
+      } else if (s.notice && s.notice.kind === "auth-blocked") {
+        s.notice = null;
+      }
       this.readNavigation(tab);
     }));
     wc.on("page-title-updated", update((_event, title) => {
@@ -1630,11 +2473,35 @@ class PaneHost {
     wc.on("devtools-opened", update(() => { s.devToolsOpen = true; }));
     wc.on("devtools-closed", update(() => { s.devToolsOpen = false; }));
     wc.on("input-event", (_event, event) => {
-      if (USER_INPUT.has(event.type)) this.noteGesture(tab);
-      if (!USER_INPUT.has(event.type) || tab.dispatching || Date.now() < tab.agentEchoUntil) return;
-      if (live()) this.noteUserInput(tab);
+      if (!USER_INPUT.has(event.type)) return;
+      if (this.isPassiveKeyEvent(tab, event)) return;
+      this.noteGesture(tab);
+      if (this.consumeAgentEcho(tab, event)) return;
+      if (tab.dispatching || Date.now() < tab.agentEchoUntil) return;
+      if (event.type === "mouseDown" || event.type === "keyDown" || event.type === "rawKeyDown") {
+        tab.userGestureAt = Date.now();
+      }
+      if (live()) {
+        if (process.env.GAIA_BROWSER_DEBUG === "1") {
+          console.error(
+            `[browser-pane] noteUserInput: ${JSON.stringify(event)} beforeKey=${JSON.stringify(tab.lastBeforeKey || null)} acting=${tab.state.agentActing}`
+          );
+        }
+        this.noteUserInput(tab);
+      }
     });
     wc.on("before-input-event", (event, input) => {
+      if (input && input.type === "keyDown") {
+        tab.lastBeforeKey = {
+          at: Date.now(),
+          key: input.key,
+          code: input.code,
+          meta: !!input.meta,
+          control: !!input.control,
+          alt: !!input.alt,
+          shift: !!input.shift,
+        };
+      }
       if (isToggleShortcut(input)) {
         event.preventDefault();
         this.deps.onToggleRequest();
@@ -1678,6 +2545,8 @@ module.exports = {
   PANE_PARTITION,
   PaneHost,
   USER_PAUSE_MS,
+  USER_YIELD_MAX_MS,
+  groupSignedInSites,
   inScope,
   isLoopbackUrl,
   isPickShortcut,

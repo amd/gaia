@@ -149,6 +149,18 @@ class TestDeriveNarration:
             ("fetch_page", {}, "Reading web page"),
             ("fetch_webpage", {}, "Reading web page"),
             ("get_system_info", {}, "Checking this PC"),
+            ("browser_tabs", {}, "Checking browser tabs"),
+            ("browser_wait_for_login", {}, "Waiting for sign-in in browser"),
+            (
+                "browser_wait_for_login",
+                {"reason": "Sign in to GitHub"},
+                "Waiting for sign-in in browser: Sign in to GitHub",
+            ),
+            (
+                "browser_wait_for_login",
+                {"url": "https://github.com/login", "reason": "Sign in to GitHub"},
+                "Waiting for sign-in in browser: https://github.com/login",
+            ),
             ("check_cli_setup", {}, "Checking tool setup"),
             ("install_cli", {}, "Installing tool"),
             ("search_tools", {}, "Looking up tools"),
@@ -775,6 +787,30 @@ class TestRelayedNarration:
 
         events = {e["type"]: e for e in _drain(handler)}
         assert events["tool_start"]["narration"] == "Reading file: a.txt"
+
+    def test_relay_preserves_detail_when_native_label_used_without_raw_narration(self):
+        from gaia.ui.sidecar import relay
+        from gaia.ui.sidecar.profiles import GAIA_PROFILE
+
+        handler = SSEOutputHandler()
+        relay._dispatch_one(
+            handler,
+            {
+                "type": "tool_call",
+                "tool": "browser_wait_for_login",
+                "args": {"reason": "Sign in to Example"},
+            },
+            GAIA_PROFILE,
+        )
+        events = {e["type"]: e for e in _drain(handler)}
+        assert (
+            events["tool_start"]["narration"]
+            == "Waiting for sign-in in browser: Sign in to Example"
+        )
+        assert (
+            events["tool_args"]["narration"]
+            == "Waiting for sign-in in browser: Sign in to Example"
+        )
 
 
 class TestReasoningOnRequest:
