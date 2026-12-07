@@ -110,13 +110,17 @@ TEST(UpdatePlanTest, IsAlwaysOfferedWithoutApproval) {
     const json r = agent.toolRegistry().executeTool("update_plan", plan({{"Find the files", "in_progress"}}));
     EXPECT_EQ(r.value("status", ""), "success") << r.dump();
 
-    // Native tool calls carry no reply format, so the rule ends the prompt, once, with an example list.
+    // Native tool calls carry no reply format, so the rule ends the static prompt (only the
+    // per-session Environment tail follows it), once, with an example list.
     const std::string prompt = agent.systemPrompt();
     const size_t rule = prompt.find("**STAGES (required):** When answering will take three or more tool calls");
     ASSERT_NE(rule, std::string::npos);
     EXPECT_EQ(prompt.find("==== RESPONSE FORMAT ===="), std::string::npos);
     EXPECT_NE(prompt.find(R"(items: [{"content": "Find the current price", "status": "in_progress"})", rule), std::string::npos);
-    EXPECT_EQ(prompt.find("\n## ", rule), std::string::npos) << "the rule should end the prompt";
+    const size_t env = prompt.find("\n## Environment\n", rule);
+    ASSERT_NE(env, std::string::npos) << "the per-session Environment tail should follow the rule";
+    EXPECT_EQ(prompt.find("\n## ", rule), env) << "no other section should sit between the rule and Environment";
+    EXPECT_EQ(prompt.find("\n## ", env + 1), std::string::npos) << "no section should follow Environment";
     EXPECT_EQ(prompt.find("**STAGES (required):**", rule + 1), std::string::npos) << "the rule is in the prompt twice";
 }
 

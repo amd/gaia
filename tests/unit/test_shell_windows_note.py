@@ -55,7 +55,7 @@ def test_the_note_ends_the_first_line(monkeypatch):
 
 @pytest.mark.parametrize("os_name", ["nt", "posix"])
 def test_the_description_stays_in_budget_with_the_longest_note(monkeypatch, os_name):
-    from gaia.agents.base.tools import TOOL_DESCRIPTION_ALLOWANCES, _TOOL_REGISTRY
+    from gaia.agents.base.tools import _TOOL_REGISTRY, TOOL_DESCRIPTION_ALLOWANCES
 
     _note(monkeypatch, os_name, set())
     saved = dict(_TOOL_REGISTRY)
