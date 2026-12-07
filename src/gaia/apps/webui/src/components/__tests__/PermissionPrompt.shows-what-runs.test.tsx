@@ -42,6 +42,7 @@ beforeEach(() => {
     useNotificationStore.setState({ notifications: [], respondToPermission: vi.fn() });
 });
 afterEach(() => {
+    vi.restoreAllMocks();
     useNotificationStore.setState({ notifications: [], respondToPermission: originalRespond });
 });
 
@@ -83,9 +84,18 @@ describe('a permission card shows what will run', () => {
         expect(screen.queryByTestId('perm-decoded')).not.toBeInTheDocument();
     });
 
-    it("shows cmd's reading of a caret-escaped command", () => {
+    it("shows cmd's reading of a caret-escaped command on Windows", () => {
+        vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
         show({ toolArgs: { command: 'de^l plain.txt' } });
         expect(screen.getByTestId('perm-cmd-reading')).toHaveTextContent('del plain.txt');
+        expect(screen.getByRole('alertdialog')).toHaveTextContent('Windows reads it as:');
+    });
+
+    it.each(['MacIntel', 'Linux x86_64'])('omits cmd reading for caret commands on %s', (plat) => {
+        vi.spyOn(navigator, 'platform', 'get').mockReturnValue(plat);
+        show({ toolArgs: { command: 'echo hello^world && grep ^foo notes.txt' } });
+        expect(screen.queryByTestId('perm-cmd-reading')).not.toBeInTheDocument();
+        expect(screen.getByRole('alertdialog')).not.toHaveTextContent('Windows reads it as:');
     });
 
     it('adds nothing to an ordinary command', () => {
