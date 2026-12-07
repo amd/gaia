@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <deque>
 #include <exception>
 #include <list>
 #include <mutex>
@@ -26,6 +27,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <shellapi.h>
@@ -798,7 +802,11 @@ public:
                         cooldownRemainingSec = std::chrono::duration<double>(blockedUntil_ - now).count();
                         return GateWaitResult::CooldownTooLong;
                     }
-                    waitUntil = blockedUntil_;
+                    // Re-claim a paced slot so concurrent waiters don't stampede on cooldown lift.
+                    auto slot = blockedUntil_;
+                    if (nextSlot_ > slot) slot = nextSlot_;
+                    nextSlot_ = slot + policy.minInterval;
+                    waitUntil = slot;
                     continue;
                 }
                 return GateWaitResult::Ready;

@@ -2674,7 +2674,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             errorMsg.role = MessageRole::USER;
             const std::string clippedError = lastError.substr(0, utf8Boundary(lastError, 2000));
             if (lastErrorRateLimited) {
-                if (lastFailedTool == "web_search" || webSearchRateLimitCount > 0) {
+                if (lastFailedTool == "web_search") {
                     errorMsg.content =
                         "SEARCH RATE LIMITED — DO NOT RETRY web_search.\n\n"
                         "Error: " + clippedError + "\n\n"

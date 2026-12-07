@@ -140,6 +140,12 @@ public:
         toolRegistry().registerTool(
             "always_fail", "Always fails without rate limiting",
             [](const json&) -> json { return {{"status", "error"}, {"error", "disk full"}}; }, {});
+        toolRegistry().registerTool(
+            "other_api", "Always fails with rate_limited: true",
+            [](const json&) -> json {
+                return {{"status", "error"}, {"rate_limited", true}, {"error", "API quota exceeded"}};
+            },
+            {});
     }
 };
 
@@ -715,4 +721,81 @@ TEST(WebSearchResilience, AgentDoesNotNudgeSearchRetryOnRateLimitedError) {
         EXPECT_TRUE(has(bodies[1], "TOOL EXECUTION FAILED")) << bodies[1];
         EXPECT_FALSE(has(bodies[1], "SEARCH RATE LIMITED")) << bodies[1];
     }
+
+    // Another rate-limited tool later in the same turn keeps its own name (not web_search).
+    WebTools::resetSearchStateForTests();
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(nativeCallReply("c1", "web_search", R"({"query":"amd rocm"})"));
+        mock.pushResponse(nativeCallReply("c2", "other_api", "{}"));
+        mock.pushResponse(answerReply("Both services are rate-limited."));
+
+        SearchTestAgent agent(agentCfgFor(mock, true));
+        agent.initForTest();
+        agent.processQuery("check both");
+
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u);
+        const json sent = json::parse(bodies[2]);
+        std::string lastNudge;
+        for (const auto& m : sent["messages"]) {
+            if (m.value("role", "") == "user" && m["content"].is_string()) {
+                const std::string text = m["content"].get<std::string>();
+                if (has(text, "RATE LIMITED")) lastNudge = text;
+            }
+        }
+        ASSERT_FALSE(lastNudge.empty()) << bodies[2];
+        EXPECT_TRUE(has(lastNudge, "TOOL RATE LIMITED")) << lastNudge;
+        EXPECT_TRUE(has(lastNudge, "other_api")) << lastNudge;
+        EXPECT_FALSE(has(lastNudge, "DO NOT RETRY web_search")) << lastNudge;
+    }
+}
+
+TEST(WebSearchResilience, ConcurrentWaitersStaySpacedAfterCooldownLift) {
+    MockSearchServer server;
+    std::atomic<int> hits{0};
+    std::mutex tsMu;
+    std::vector<std::chrono::steady_clock::time_point> okArrivals;
+    server.srv.Post("/spaced/", [&](const httplib::Request&, httplib::Response& res) {
+        const int n = ++hits;
+        if (n == 1) {
+            // Brief server delay lets concurrent threads reserve slots before cooldown is set.
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            res.status = 202;
+            res.set_header("Retry-After", "0.14");
+            res.set_content("blocked", "text/html");
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(tsMu);
+            okArrivals.push_back(std::chrono::steady_clock::now());
+        }
+        res.status = 200;
+        res.set_content(kDdgSuccessHtml, "text/html");
+    });
+    server.start();
+
+    auto policy = fastPolicy();
+    policy.maxAttempts = 1;
+    policy.minInterval = std::chrono::milliseconds(80);
+    policy.backoffBase = std::chrono::milliseconds(0);
+    policy.backoffCap = std::chrono::milliseconds(2000);
+    SearchResilienceScope scope(policy);
+    ScopedEnv ddgUrl("GAIA_WEB_SEARCH_URL", server.url("/spaced/"));
+
+    json r1, r2, r3;
+    std::thread t1([&] { r1 = runSearch("seed cooldown"); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::thread t2([&] { r2 = runSearch("waiter one"); });
+    std::thread t3([&] { r3 = runSearch("waiter two"); });
+    t1.join();
+    t2.join();
+    t3.join();
+
+    EXPECT_EQ(r1.value("status", ""), "error");
+    EXPECT_EQ(r2.value("status", ""), "success") << r2.dump();
+    EXPECT_EQ(r3.value("status", ""), "success") << r3.dump();
+    ASSERT_EQ(okArrivals.size(), 2u);
+    const double gapMs = std::chrono::duration<double, std::milli>(okArrivals[1] - okArrivals[0]).count();
+    EXPECT_GE(gapMs, 60.0) << "waiters must stay paced by minInterval after cooldown lifts";
 }
