@@ -1003,10 +1003,10 @@ class RememberBot(MemoryMixin, Agent):
 
     def __init__(self):
         self.init_memory(context="global")
-        super().__init__(
-            name="RememberBot",
-            system_prompt="You are a helpful assistant with persistent memory.",
-        )
+        super().__init__()
+
+    def _get_system_prompt(self) -> str:
+        return "You are a helpful assistant with persistent memory."
 
     def _register_tools(self):
         super()._register_tools()
@@ -1020,13 +1020,19 @@ result = agent.process_query("My name is Alex and I prefer concise answers")
 # Next session, the session context includes these automatically
 ```
 
+<Note>
+  `Agent.__init__` takes no `name` or `system_prompt` argument. Subclasses
+  override `_get_system_prompt()` for their own instructions, and
+  `MemoryMixin` contributes the memory section on top of it.
+</Note>
+
 ### Switching Contexts
 
 ```python
 class WorkPersonalAgent(MemoryMixin, Agent):
     def __init__(self, context="work"):
         self.init_memory(context=context)
-        super().__init__(name="DualContext")
+        super().__init__()
 
     def _register_tools(self):
         super()._register_tools()
@@ -1090,7 +1096,7 @@ class TestAgent(MemoryMixin, Agent):
             db_path=Path("./test_memory.db"),
             context="testing",
         )
-        super().__init__(name="TestAgent")
+        super().__init__()
 
     def _register_tools(self):
         super()._register_tools()
