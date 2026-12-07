@@ -2325,15 +2325,22 @@ class ContextCapRequest(BaseModel):
 
 def _context_cap_view(model_id: Optional[str]) -> Dict[str, Any]:
     from gaia.config import MAX_CONTEXT_TOKENS_MAX, MAX_CONTEXT_TOKENS_MIN
-    from gaia.llm.context_choice import CONTEXT_STEPS, cap_below_floor, context_cap
+    from gaia.llm.context_choice import (
+        CONTEXT_STEPS,
+        UNREGISTERED_MIN_CTX,
+        cap_below_floor,
+        context_cap,
+    )
     from gaia.llm.lemonade_client import find_model_requirement
 
     cap = context_cap()
     note = None
-    # Only a registered local model has a floor the cap can't go below.
+    # A local model has a floor the cap can't go below; a cloud model has none.
     req = find_model_requirement(model_id) if model_id else None
     if req is not None:
         note = cap_below_floor(cap, req.min_ctx_size, display_name(model_id))
+    elif model_id and not _is_cloud(model_id):
+        note = cap_below_floor(cap, UNREGISTERED_MIN_CTX, display_name(model_id))
     return {
         "max_context_tokens": cap,
         "min": MAX_CONTEXT_TOKENS_MIN,

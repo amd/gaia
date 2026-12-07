@@ -30,7 +30,7 @@ from gaia.llm.model_fit import MachineCapacity
 
 CLOUD = "fireworks.deepseek-v4p1-flash"
 GEMMA = lc.find_model_requirement(lc.DEFAULT_MODEL_NAME)
-QWEN36 = lc.find_model_requirement(lc.LARGE_DEFAULT_MODEL_NAME)
+QWEN36 = lc.find_model_requirement(lc.RETIRED_LARGE_DEFAULT_MODEL_NAME)
 BIG = MachineCapacity(memory_gb=112, memory_source="AMD iGPU", disk_free_gb=None)
 
 
@@ -126,10 +126,62 @@ def test_cap_limits_claude():
 
 def test_the_settings_range_reports_the_capped_automatic_size():
     _cap(98304)
-    span = context_choice.context_range(lc.LARGE_DEFAULT_MODEL_NAME, BIG)
+    span = context_choice.context_range(lc.RETIRED_LARGE_DEFAULT_MODEL_NAME, BIG)
     assert span["automatic"] == 98304 and span["cap"] == 98304
     # A size chosen for one model still wins, so larger ones stay on offer.
     assert span["max_fit"] == 262144 and 262144 in span["options"]
+
+
+# ── A model GAIA has no MODELS entry for ──────────────────────────────────
+
+UNKNOWN = "Mystery-GGUF"
+
+
+@pytest.fixture
+def plain_load(monkeypatch):
+    """Resolve a window as the full model server would, with no override."""
+    monkeypatch.delenv("GAIA_CTX_SIZE", raising=False)
+    monkeypatch.setattr(lc, "full_model_server_on", lambda: True)
+    monkeypatch.setattr(lc, "_chosen_ctx_size", lambda model, url: None)
+
+
+def test_unset_leaves_an_unregistered_model_at_the_flat_default(plain_load):
+    assert lc.find_model_requirement(UNKNOWN) is None
+    assert lc.resolve_ctx_size(UNKNOWN) == lc.GPU_CTX_SIZE
+
+
+@pytest.mark.parametrize(
+    "cap, expected", [(49152, 49152), (32768, 32768), (1048576, lc.GPU_CTX_SIZE)]
+)
+def test_cap_lowers_an_unregistered_model(plain_load, cap, expected):
+    _cap(cap)
+    assert lc.resolve_ctx_size(UNKNOWN) == expected
+
+
+def test_cap_below_32k_leaves_an_unregistered_model_at_32k(plain_load):
+    _cap(16384)
+    assert lc.resolve_ctx_size(UNKNOWN) == context_choice.UNREGISTERED_MIN_CTX
+
+
+def test_cap_lowers_an_unregistered_npu_model(plain_load, monkeypatch):
+    monkeypatch.setattr(lc, "runs_on_npu", lambda model: True)
+    _cap(16384)
+    assert (
+        lc.resolve_ctx_size("some-unknown-FLM") == context_choice.UNREGISTERED_MIN_CTX
+    )
+
+
+def test_the_settings_range_caps_an_unregistered_model():
+    span = context_choice.context_range(UNKNOWN, BIG, trained_max=262144)
+    assert span["automatic"] == lc.GPU_CTX_SIZE and span["cap"] is None
+    _cap(49152)
+    span = context_choice.context_range(UNKNOWN, BIG, trained_max=262144)
+    assert span["automatic"] == 49152 and span["cap"] == 49152
+    # A size chosen for one model still wins, so larger ones stay on offer.
+    assert span["max_fit"] == 262144 and 262144 in span["options"]
+    _cap(16384)
+    span = context_choice.context_range(UNKNOWN, BIG, trained_max=262144)
+    assert span["automatic"] == context_choice.UNREGISTERED_MIN_CTX
 
 
 # ── Below a model's floor: the floor, said out loud ───────────────────────
@@ -272,6 +324,15 @@ def test_ui_names_no_floor_for_a_cloud_model(ui):
     _cap(16384)
     body = ui.get("/api/providers/context-cap", params={"model": CLOUD}).json()
     assert body["max_context_tokens"] == 16384 and body["note"] is None
+
+
+def test_ui_says_when_an_unregistered_model_keeps_32k(ui):
+    _cap(16384)
+    body = ui.get("/api/providers/context-cap", params={"model": UNKNOWN}).json()
+    assert "16,384" in body["note"] and "32,768" in body["note"]
+    _cap(49152)
+    body = ui.get("/api/providers/context-cap", params={"model": UNKNOWN}).json()
+    assert body["note"] is None
 
 
 @pytest.mark.parametrize("value", [-5, 100, MAX_CONTEXT_TOKENS_MAX + 1])

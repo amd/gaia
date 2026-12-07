@@ -1906,7 +1906,8 @@ def resolve_ctx_size(
     With *model*: its MODELS entry decides, sized to this machine's memory when
     the entry opts in (``context_for_capacity``) and shrunk to the memory free
     now (``fit_ctx_to_free_memory``); an unregistered model gets
-    ``NPU_CTX_SIZE`` on the NPU and ``GPU_CTX_SIZE`` elsewhere. *device* is not
+    ``NPU_CTX_SIZE`` on the NPU and ``GPU_CTX_SIZE`` elsewhere, lowered to
+    ``max_context_tokens`` but not below 32K. *device* is not
     consulted then: where a model runs is a property of the model, and a GGUF
     model on an NPU-profile machine still runs on llama.cpp. Without a model,
     the *device* profile (default: ``GaiaConfig.default_device``) decides.
@@ -1943,8 +1944,10 @@ def resolve_ctx_size(
                 _CAP_BELOW_FLOOR_WARNED.add((model, cap))
                 get_logger(__name__).warning("%s", below)
         else:
+            from gaia.llm.context_choice import UNREGISTERED_MIN_CTX, capped
+
             on_npu = runs_on_npu(model)
-            ctx = NPU_CTX_SIZE if on_npu else GPU_CTX_SIZE
+            ctx = capped(NPU_CTX_SIZE if on_npu else GPU_CTX_SIZE, UNREGISTERED_MIN_CTX)
             how = "NPU default" if on_npu else "GPU default"
         # The compact server is llama.cpp's; an NPU model keeps its own window.
         compact = not runs_on_npu(model) and not full_model_server_on()

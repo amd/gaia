@@ -103,7 +103,7 @@ def _unregistered_range(
     return {
         "min": UNREGISTERED_MIN_CTX,
         "max_fit": trained_max,
-        "automatic": min(flat, trained_max),
+        "automatic": capped(min(flat, trained_max), UNREGISTERED_MIN_CTX),
         "options": _steps(UNREGISTERED_MIN_CTX, trained_max),
         "fit_checked": False,
         "cap": context_cap(),

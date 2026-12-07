@@ -245,9 +245,9 @@ class TestWindow:
         assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
 
     def test_a_resident_window_larger_than_asked_is_left_alone(self, machine):
-        """Gemma never grows past 64K; a bigger load already serves it."""
-        machine(CPU_64, _ram(64, 40), loaded={GEMMA: 131072})
-        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
+        """Gemma never grows past its native 128K; a bigger load already serves it."""
+        machine(CPU_64, _ram(64, 40), loaded={GEMMA: 262144})
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == 131072
 
     def test_a_kept_window_does_not_reload_on_the_next_turn(self, machine, client):
         machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 524288, EMBEDDER: 2048})
