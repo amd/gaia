@@ -45,6 +45,8 @@ struct StdioOptions {
     std::string memoryPath;              // empty = MemoryStore::defaultPath()
     // What --native-tools asked for; a model switch falls back to it.
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
+    // Effort set explicitly at launch; empty means read config.json's thinking_levels per model.
+    std::string launchEffort;
     std::ostream* log = nullptr;  // diagnostics; null = std::cerr
     // Whether anyone can still read stdout. Asked once stdin has closed, so a
     // host that left stops the work at once; unset = stdout is trusted until a
