@@ -77,9 +77,13 @@ public:
     static ToolInfo webFetch(std::shared_ptr<WebPageCache> cache = nullptr);
 
     /// web_search: query DuckDuckGo (html endpoint, falling back to lite on
-    /// rate-limit/bot-check responses) and return structured results
-    /// ({title, url, snippet}). Both endpoints share one kTimeLimitSec. Policy: ALLOW (matches Full-featured search_web;
-    /// still refused when internet-off or --no-web is active).
+    /// rate-limit/bot-check responses) with jittered exponential backoff,
+    /// Retry-After support, a process-wide cooldown gate, a short-TTL result
+    /// cache, and explicit fallback providers (TAVILY_API_KEY, BRAVE_API_KEY,
+    /// GAIA_WEB_SEARCH_FALLBACK_URL, SEARXNG_URL). Returns structured results
+    /// ({title, url, snippet}). All attempts share one kTimeLimitSec. Policy:
+    /// ALLOW (matches Full-featured search_web; still refused when internet-off
+    /// or --no-web is active).
     static ToolInfo webSearch();
 
     /// Starts the default browser on a URL; false when none could be started.
@@ -109,8 +113,34 @@ public:
     /// Longest one web_fetch or web_search may take, redirects and fallbacks included.
     static constexpr int kTimeLimitSec = 30;
 
+    /// Resilience, pacing, and caching settings for web_search.
+    struct SearchPolicy {
+        int maxAttempts = 3;
+        std::chrono::milliseconds minInterval{1500};
+        int burstLimit = 10;
+        std::chrono::milliseconds burstWindow{60000};
+        std::chrono::milliseconds backoffBase{2000};
+        std::chrono::milliseconds backoffCap{20000};
+        bool jitter = true;
+        std::chrono::milliseconds cacheTtl{300000};
+        size_t cacheMaxEntries = 64;
+    };
+
+    /// Parse a Retry-After (delta seconds or RFC 7231 HTTP-date) or retry-after-ms header.
+    static std::optional<double> parseRetryAfterSeconds(const std::string& retryAfter,
+                                                        const std::string& retryAfterMs = "");
+
     /// Tests: replace kTimeLimitSec; zero restores it.
     static void setTimeLimitForTests(std::chrono::milliseconds limit);
+
+    /// Tests: override web_search pacing/backoff/cache policy (nullopt restores defaults).
+    static void setSearchPolicyForTests(std::optional<SearchPolicy> policy);
+
+    /// Tests: clear the process-wide web_search result cache.
+    static void clearSearchCacheForTests();
+
+    /// Tests: clear the web_search result cache and reset the process-wide cooldown gate.
+    static void resetSearchStateForTests();
 
     /// The address screen web_fetch, web_search and open_url apply to a host.
     struct HostCheck {

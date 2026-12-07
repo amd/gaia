@@ -3764,6 +3764,22 @@ struct ScopedSearchUrl {
 #endif
     }
 };
+
+struct ScopedFastSearch {
+    ScopedFastSearch() {
+        WebTools::SearchPolicy fast;
+        fast.minInterval = std::chrono::milliseconds(0);
+        fast.burstLimit = 0;
+        fast.backoffBase = std::chrono::milliseconds(5);
+        fast.jitter = false;
+        WebTools::resetSearchStateForTests();
+        WebTools::setSearchPolicyForTests(fast);
+    }
+    ~ScopedFastSearch() {
+        WebTools::setSearchPolicyForTests(std::nullopt);
+        WebTools::resetSearchStateForTests();
+    }
+};
 }  // namespace
 
 TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
@@ -3817,6 +3833,7 @@ TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
     Workdir w;
     bench::MockLlmServer mock;
     AllowPrivateFetch allow;
+    ScopedFastSearch fastSearch;
     GaiaAgent::Options o = optionsFor(w);
     o.webTools = true;
     o.internetOff = std::make_shared<std::atomic<bool>>(false);
@@ -4342,6 +4359,7 @@ TEST(GaiaAgentTest, LocalOnlyLeavesWebSearchOn) {
     Workdir w;
     bench::MockLlmServer mock;
     AllowPrivateFetch allow;
+    ScopedFastSearch fastSearch;
     GaiaAgent::Options o = optionsFor(w);
     o.webTools = true;
     o.internetOff = std::make_shared<std::atomic<bool>>(false);

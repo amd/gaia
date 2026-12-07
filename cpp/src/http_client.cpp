@@ -182,11 +182,21 @@ std::string redactUrlCredentials(const std::string& url) {
     return url.substr(0, start) + "***" + url.substr(start + at);
 }
 
-HttpError::HttpError(const std::string& message, std::string url, int status, std::string body)
+HttpError::HttpError(const std::string& message, std::string url, int status, std::string body,
+                     HttpHeaders headers)
     : std::runtime_error(message),
       url_(std::move(url)),
       status_(status),
-      body_(std::move(body)) {}
+      body_(std::move(body)),
+      headers_(std::move(headers)) {}
+
+std::string HttpError::header(const std::string& name, const std::string& fallback) const {
+    const std::string wanted = toLower(name);
+    for (const auto& kv : headers_) {
+        if (toLower(kv.first) == wanted) return kv.second;
+    }
+    return fallback;
+}
 
 // ---------------------------------------------------------------------------
 // Impl
@@ -470,7 +480,7 @@ struct HttpClient::Impl {
                                 (response.body.empty()
                                      ? std::string(" with an empty body")
                                      : ": " + truncateForError(response.body)),
-                            t.url, response.status, response.body);
+                            t.url, response.status, response.body, std::move(response.headers));
         }
         return response;
     }
@@ -600,7 +610,7 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
             if (!capped.ok() && !(redirect && config.returnRedirects)) {
                 throw HttpError("GET " + t.url + " returned HTTP " + std::to_string(capped.status) + ": " +
                                     truncateForError(capped.body),
-                                t.url, capped.status, capped.body);
+                                t.url, capped.status, capped.body, std::move(capped.headers));
             }
             return capped;
         }
@@ -775,7 +785,7 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
         throw HttpError("POST " + t.url + " returned HTTP " + std::to_string(status) +
                             (errorBody.empty() ? std::string(" with an empty body")
                                                : ": " + truncateForError(errorBody)),
-                        t.url, status, errorBody);
+                        t.url, status, errorBody, std::move(responseHeaders));
     }
 
     HttpResponse response;

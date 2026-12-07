@@ -2521,6 +2521,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     };
     std::string lastError;
+    std::string lastFailedTool;
+    bool lastErrorRateLimited = false;
+    int webSearchRateLimitCount = 0;
     ToolCallWindow toolCallHistory; // recent (name, args) for loop detection
     UsageStats totalUsage;
     int budgetLevelSent = std::numeric_limits<int>::max();  // this level and every higher one was sent
@@ -2534,11 +2537,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     auto toolSucceeded = [&](const std::string& name, const json& args) {
         emptyNudged = false;
+        if (name == "web_search") webSearchRateLimitCount = 0;
         if (loopWarned && std::none_of(warnedLoop.begin(), warnedLoop.end(), [&](const auto& c) {
                 return c.first == name && c.second == args;
             })) {
             loopWarned = false;
         }
+    };
+    auto recordToolFailure = [&](const std::string& name, const json& toolResult, const std::string& err) {
+        ++errorCount;
+        lastError = err;
+        lastFailedTool = name;
+        lastErrorRateLimited = toolResult.is_object() && toolResult.value("rate_limited", false);
+        if (lastErrorRateLimited && name == "web_search") ++webSearchRateLimitCount;
+        executionState_ = AgentState::ERROR_RECOVERY;
+        lastToolFailed = true;
     };
     bool emptyAtLimit = false;  // an empty reply that had used the whole reply limit
     std::string cutOffReport;   // how the server reported that cut-off, when not as "length"
@@ -2659,19 +2672,52 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
             Message errorMsg;
             errorMsg.role = MessageRole::USER;
-            errorMsg.content =
-                "TOOL EXECUTION FAILED!\n\n"
-                "Error: " + lastError.substr(0, utf8Boundary(lastError, 2000)) + "\n\n"
-                "Original task: " + userInput + "\n\n"
-                "Please analyze the error and try an alternative approach.\n";
-            // The envelope reminder only applies to the prompt-JSON path; under
-            // native tool calling it would fight the function-calling protocol.
-            if (!cfg.useNativeToolCalls()) {
-                errorMsg.content +=
-                    R"(Respond with {"thought": "...", "goal": "...", "tool": "...", "tool_args": {...}})";
+            const std::string clippedError = lastError.substr(0, utf8Boundary(lastError, 2000));
+            if (lastErrorRateLimited) {
+                if (lastFailedTool == "web_search" || webSearchRateLimitCount > 0) {
+                    errorMsg.content =
+                        "SEARCH RATE LIMITED — DO NOT RETRY web_search.\n\n"
+                        "Error: " + clippedError + "\n\n"
+                        "Original task: " + userInput + "\n\n"
+                        "Do NOT call web_search again with rephrased queries" +
+                        (webSearchRateLimitCount > 1
+                             ? " (web_search has been rate-limited " +
+                                   std::to_string(webSearchRateLimitCount) + " times this turn)"
+                             : std::string()) +
+                        ". Instead, call web_fetch with known direct URLs (official documentation, "
+                        "repositories, or primary sources), or answer now with what you already have "
+                        "and clearly note that web search is temporarily rate-limited.\n";
+                } else {
+                    const std::string toolLabel = lastFailedTool.empty() ? "the tool" : lastFailedTool;
+                    errorMsg.content =
+                        "TOOL RATE LIMITED — DO NOT RETRY " + toolLabel + " IMMEDIATELY.\n\n"
+                        "Error: " + clippedError + "\n\n"
+                        "Original task: " + userInput + "\n\n"
+                        "Do not immediately retry " + toolLabel + " with rephrased arguments. "
+                        "Use a different available tool (such as web_fetch on direct URLs) or answer "
+                        "now with what you already have and note the rate limit.\n";
+                }
+                if (!cfg.useNativeToolCalls()) {
+                    errorMsg.content +=
+                        R"(Respond with {"thought": "...", "answer": "..."} or call a different tool.)";
+                }
+            } else {
+                errorMsg.content =
+                    "TOOL EXECUTION FAILED!\n\n"
+                    "Error: " + clippedError + "\n\n"
+                    "Original task: " + userInput + "\n\n"
+                    "Please analyze the error and try an alternative approach.\n";
+                // The envelope reminder only applies to the prompt-JSON path; under
+                // native tool calling it would fight the function-calling protocol.
+                if (!cfg.useNativeToolCalls()) {
+                    errorMsg.content +=
+                        R"(Respond with {"thought": "...", "goal": "...", "tool": "...", "tool_args": {...}})";
+                }
             }
             messages.push_back(errorMsg);
 
+            lastErrorRateLimited = false;
+            lastFailedTool.clear();
             executionState_ = AgentState::PLANNING;
         }
 
@@ -2920,10 +2966,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
                 lastToolFailed = false;
                 if (auto err = toolFailure(toolResult)) {
-                    ++errorCount;
-                    lastError = *err;
-                    executionState_ = AgentState::ERROR_RECOVERY;
-                    lastToolFailed = true;
+                    recordToolFailure(tc.name, toolResult, *err);
                 } else {
                     toolSucceeded(tc.name, toolArgs);
                 }
@@ -3158,10 +3201,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
             lastToolFailed = false;
             if (auto err = toolFailure(toolResult)) {
-                ++errorCount;
-                lastError = *err;
-                executionState_ = AgentState::ERROR_RECOVERY;
-                lastToolFailed = true;
+                recordToolFailure(toolName, toolResult, *err);
             } else {
                 toolSucceeded(toolName, toolArgs);
             }

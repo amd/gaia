@@ -1,0 +1,718 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+//
+// web_search resilience: retry with jittered exponential backoff, Retry-After
+// handling, process-wide cooldown gate, short-TTL result cache, fallback search
+// providers, and Agent rate-limit recovery guidance.
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <httplib.h>
+
+#include <gaia/agent.h>
+#include <gaia/process.h>
+#include <gaia/tool_registry.h>
+#include <gaia/web_tools.h>
+
+#include "support/mock_llm_server.h"
+
+using namespace gaia;
+
+namespace {
+
+bool has(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
+
+double msSince(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+
+void setEnvVar(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value && *value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+
+struct ScopedEnv {
+    std::string name;
+    std::string prev;
+    bool hadPrev = false;
+
+    ScopedEnv(const char* n, const std::string& value) : name(n) {
+        if (const char* p = std::getenv(n)) {
+            prev = p;
+            hadPrev = true;
+        }
+        setEnvVar(name.c_str(), value.c_str());
+    }
+    ~ScopedEnv() {
+        if (hadPrev) setEnvVar(name.c_str(), prev.c_str());
+        else setEnvVar(name.c_str(), "");
+    }
+};
+
+struct SearchResilienceScope {
+    ScopedEnv allowPrivate{"GAIA_WEB_FETCH_ALLOW_PRIVATE", "1"};
+    ScopedEnv clearTavily{"TAVILY_API_KEY", ""};
+    ScopedEnv clearTavilyUrl{"GAIA_TAVILY_SEARCH_URL", ""};
+    ScopedEnv clearBrave{"BRAVE_API_KEY", ""};
+    ScopedEnv clearBraveUrl{"GAIA_BRAVE_SEARCH_URL", ""};
+    ScopedEnv clearFallback{"GAIA_WEB_SEARCH_FALLBACK_URL", ""};
+    ScopedEnv clearSearx{"SEARXNG_URL", ""};
+
+    explicit SearchResilienceScope(WebTools::SearchPolicy policy) {
+        WebTools::resetSearchStateForTests();
+        WebTools::setSearchPolicyForTests(policy);
+    }
+    ~SearchResilienceScope() {
+        WebTools::setSearchPolicyForTests(std::nullopt);
+        WebTools::resetSearchStateForTests();
+    }
+};
+
+WebTools::SearchPolicy fastPolicy() {
+    WebTools::SearchPolicy p;
+    p.maxAttempts = 3;
+    p.minInterval = std::chrono::milliseconds(0);
+    p.burstLimit = 0;
+    p.burstWindow = std::chrono::milliseconds(0);
+    p.backoffBase = std::chrono::milliseconds(40);
+    p.backoffCap = std::chrono::milliseconds(500);
+    p.jitter = false;
+    p.cacheTtl = std::chrono::milliseconds(300000);
+    p.cacheMaxEntries = 64;
+    return p;
+}
+
+struct MockSearchServer {
+    httplib::Server srv;
+    std::thread thread;
+    int port = 0;
+
+    void start() {
+        port = srv.bind_to_any_port("127.0.0.1");
+        ASSERT_GT(port, 0);
+        thread = std::thread([this] { srv.listen_after_bind(); });
+        while (!srv.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    ~MockSearchServer() {
+        srv.stop();
+        if (thread.joinable()) thread.join();
+    }
+
+    std::string url(const std::string& path) const {
+        return "http://127.0.0.1:" + std::to_string(port) + path;
+    }
+};
+
+const char* kDdgSuccessHtml = R"(<html><body>
+<div class="result">
+  <a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Famd-gaia.ai%2Fdocs">GAIA Docs</a>
+  <a class="result__snippet">Official GAIA framework documentation.</a>
+</div>
+</body></html>)";
+
+json runSearch(const std::string& query, int numResults = 5) {
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    return reg.executeTool("web_search", {{"query", query}, {"num_results", numResults}});
+}
+
+class SearchTestAgent : public Agent {
+public:
+    using Agent::Agent;
+    void initForTest() { init(); }
+    void registerTools() override {
+        WebTools::registerAll(toolRegistry());
+        toolRegistry().registerTool(
+            "always_fail", "Always fails without rate limiting",
+            [](const json&) -> json { return {{"status", "error"}, {"error", "disk full"}}; }, {});
+    }
+};
+
+AgentConfig agentCfgFor(const bench::MockLlmServer& mock, bool nativeTools = true) {
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "mock-model";
+    cfg.maxSteps = 5;
+    cfg.streaming = false;
+    cfg.silentMode = true;
+    cfg.llmRetries = 0;
+    cfg.nativeToolCalls = nativeTools ? NativeToolCalls::Always : NativeToolCalls::Never;
+    return cfg;
+}
+
+std::string nativeCallReply(const std::string& id, const std::string& name, const std::string& argsJson) {
+    return json{
+        {"id", "chatcmpl-" + id},
+        {"object", "chat.completion"},
+        {"choices",
+         json::array({{{"index", 0},
+                       {"message",
+                        {{"role", "assistant"},
+                         {"content", ""},
+                         {"tool_calls",
+                          json::array({{{"id", id},
+                                        {"type", "function"},
+                                        {"function", {{"name", name}, {"arguments", argsJson}}}}})}}},
+                       {"finish_reason", "tool_calls"}}})},
+    }
+        .dump();
+}
+
+std::string answerReply(const std::string& text) {
+    return json{
+        {"id", "chatcmpl-ans"},
+        {"object", "chat.completion"},
+        {"choices",
+         json::array({{{"index", 0},
+                       {"message", {{"role", "assistant"}, {"content", text}}},
+                       {"finish_reason", "stop"}}})},
+    }
+        .dump();
+}
+
+}  // namespace
+
+// ---- Retry-After parsing ---------------------------------------------------
+
+TEST(WebSearchResilience, ParseRetryAfterSupportsDeltaMsAndHttpDate) {
+    auto delta = WebTools::parseRetryAfterSeconds("12");
+    ASSERT_TRUE(delta.has_value());
+    EXPECT_DOUBLE_EQ(*delta, 12.0);
+
+    auto frac = WebTools::parseRetryAfterSeconds("1.5");
+    ASSERT_TRUE(frac.has_value());
+    EXPECT_NEAR(*frac, 1.5, 1e-6);
+
+    auto ms = WebTools::parseRetryAfterSeconds("10", "2500");
+    ASSERT_TRUE(ms.has_value());
+    EXPECT_NEAR(*ms, 2.5, 1e-6);
+
+    // Build an RFC 7231 IMF-fixdate ~30 seconds in the future.
+    const std::time_t future = std::time(nullptr) + 30;
+    std::tm gmt{};
+#ifdef _WIN32
+    gmtime_s(&gmt, &future);
+#else
+    gmtime_r(&future, &gmt);
+#endif
+    static constexpr const char* kDays[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static constexpr const char* kMons[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    char dateBuf[64];
+    std::snprintf(dateBuf, sizeof dateBuf, "%s, %02d %s %04d %02d:%02d:%02d GMT",
+                  kDays[gmt.tm_wday], gmt.tm_mday, kMons[gmt.tm_mon], gmt.tm_year + 1900,
+                  gmt.tm_hour, gmt.tm_min, gmt.tm_sec);
+    auto fromDate = WebTools::parseRetryAfterSeconds(dateBuf);
+    ASSERT_TRUE(fromDate.has_value());
+    EXPECT_GE(*fromDate, 25.0);
+    EXPECT_LE(*fromDate, 35.0);
+
+    auto pastDate = WebTools::parseRetryAfterSeconds("Sun, 06 Nov 1994 08:49:37 GMT");
+    ASSERT_TRUE(pastDate.has_value());
+    EXPECT_DOUBLE_EQ(*pastDate, 0.0);
+
+    auto huge = WebTools::parseRetryAfterSeconds("999999999999999");
+    ASSERT_TRUE(huge.has_value());
+    EXPECT_DOUBLE_EQ(*huge, 86400.0);
+
+    EXPECT_FALSE(WebTools::parseRetryAfterSeconds("").has_value());
+    EXPECT_FALSE(WebTools::parseRetryAfterSeconds("not-a-date").has_value());
+}
+
+// ---- Retry + backoff + Retry-After -----------------------------------------
+
+TEST(WebSearchResilience, RetriesWithBackoffOnHttp202AndSucceedsOnSecondAttempt) {
+    MockSearchServer server;
+    std::atomic<int> hits{0};
+    server.srv.Post("/ddg/", [&](const httplib::Request&, httplib::Response& res) {
+        if (++hits == 1) {
+            res.status = 202;
+            res.set_content("rate limited", "text/html");
+            return;
+        }
+        res.status = 200;
+        res.set_content(kDdgSuccessHtml, "text/html; charset=utf-8");
+    });
+    server.start();
+
+    auto policy = fastPolicy();
+    policy.backoffBase = std::chrono::milliseconds(80);
+    SearchResilienceScope scope(policy);
+    ScopedEnv searchUrl("GAIA_WEB_SEARCH_URL", server.url("/ddg/"));
+
+    const auto started = std::chrono::steady_clock::now();
+    const json r = runSearch("amd gaia");
+    const double elapsed = msSince(started);
+
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(hits.load(), 2);
+    EXPECT_GE(elapsed, 65.0) << "expected exponential backoff before retry 2";
+    ASSERT_EQ(r["results"].size(), 1u);
+    EXPECT_EQ(r["results"][0]["url"], "https://amd-gaia.ai/docs");
+}
+
+TEST(WebSearchResilience, HonorsRetryAfterHeaderOnHttp202AndHttp429) {
+    MockSearchServer server;
+    std::atomic<int> hits202{0};
+    std::atomic<int> hits429{0};
+    server.srv.Post("/ra202/", [&](const httplib::Request&, httplib::Response& res) {
+        if (++hits202 == 1) {
+            res.status = 202;
+            res.set_header("Retry-After", "0.15");
+            res.set_content("wait", "text/html");
+            return;
+        }
+        res.status = 200;
+        res.set_content(kDdgSuccessHtml, "text/html");
+    });
+    server.srv.Post("/ra429/", [&](const httplib::Request&, httplib::Response& res) {
+        if (++hits429 == 1) {
+            res.status = 429;
+            res.set_header("Retry-After", "0.15");
+            res.set_content("too many requests", "text/plain");
+            return;
+        }
+        res.status = 200;
+        res.set_content(kDdgSuccessHtml, "text/html");
+    });
+    server.srv.Post("/raLong/", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 429;
+        res.set_header("Retry-After", "60");
+        res.set_content("slow down", "text/plain");
+    });
+    server.start();
+
+    auto policy = fastPolicy();
+    policy.backoffBase = std::chrono::milliseconds(10);
+    policy.backoffCap = std::chrono::milliseconds(500);
+    SearchResilienceScope scope(policy);
+
+    {
+        ScopedEnv searchUrl("GAIA_WEB_SEARCH_URL", server.url("/ra202/"));
+        const auto started = std::chrono::steady_clock::now();
+        const json r = runSearch("retry after 202");
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_EQ(hits202.load(), 2);
+        EXPECT_GE(msSince(started), 130.0) << "Retry-After header on 202 must be honored";
+    }
+
+    WebTools::resetSearchStateForTests();
+    {
+        ScopedEnv searchUrl("GAIA_WEB_SEARCH_URL", server.url("/ra429/"));
+        const auto started = std::chrono::steady_clock::now();
+        const json r = runSearch("retry after 429");
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_EQ(hits429.load(), 2);
+        EXPECT_GE(msSince(started), 130.0) << "Retry-After header on 429 (HttpError) must be honored";
+    }
+
+    WebTools::resetSearchStateForTests();
+    {
+        ScopedEnv searchUrl("GAIA_WEB_SEARCH_URL", server.url("/raLong/"));
+        const auto started = std::chrono::steady_clock::now();
+        const json r = runSearch("retry after long");
+        EXPECT_LT(msSince(started), 400.0) << "must not sleep past backoffCap";
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_TRUE(r.value("rate_limited", false)) << r.dump();
+        EXPECT_GE(r.value("retry_after_seconds", 0.0), 59.0) << r.dump();
+    }
+}
+
+// ---- Shared cooldown gate & cancellation -----------------------------------
+
+TEST(WebSearchResilience, SharedCooldownGatePreventsConcurrentPileOn) {
+    MockSearchServer server;
+    std::atomic<int> hits{0};
+    server.srv.Post("/blocked/", [&](const httplib::Request&, httplib::Response& res) {
+        ++hits;
+        res.status = 202;
+        res.set_header("Retry-After", "30");
+        res.set_content("blocked", "text/html");
+    });
+    server.start();
+
+    auto policy = fastPolicy();
+    policy.backoffCap = std::chrono::milliseconds(500);
+    SearchResilienceScope scope(policy);
+    ScopedEnv searchUrl("GAIA_WEB_SEARCH_URL", server.url("/blocked/"));
+
+    // First call discovers the 30s block and arms the process-wide cooldown gate.
+    const json first = runSearch("seed block");
+    ASSERT_EQ(first.value("status", ""), "error") << first.dump();
+    EXPECT_TRUE(first.value("rate_limited", false));
+    ASSERT_EQ(hits.load(), 1);
+
+    // Parallel chats querying different topics must not hit the blocked server.
+    std::vector<std::thread> threads;
+    std::vector<json> results(4);
+    for (int i = 0; i < 4; ++i) {
+        threads.emplace_back([&, i] {
+            results[static_cast<size_t>(i)] = runSearch("parallel query " + std::to_string(i));
+        });
+    }
+    for (auto& t : threads) t.join();
+
+    EXPECT_EQ(hits.load(), 1) << "shared cooldown gate must prevent concurrent chats from piling onto DDG";
+    for (const auto& r : results) {
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_TRUE(r.value("rate_limited", false)) << r.dump();
+        EXPECT_GT(r.value("retry_after_seconds", 0.0), 0.0) << r.dump();
+    }
+}
+
+TEST(WebSearchResilience, CancellationDuringCooldownWaitAbortsPromptly) {
+    MockSearchServer server;
+    std::atomic<int> hits{0};
+    server.srv.Post("/slowblock/", [&](const httplib::Request&, httplib::Response& res) {
+        ++hits;
+        res.status = 202;
+        res.set_header("Retry-After", "3");
+        res.set_content("slow down", "text/html");
+    });
+    server.start();
+
+    auto policy = fastPolicy();
+    policy.maxAttempts = 1;
+    policy.backoffCap = std::chrono::milliseconds(10000);  // allow waiting up to 10s so second call enters waitTurn
+    SearchResilienceScope scope(policy);
+    ScopedEnv searchUrl("GAIA_WEB_SEARCH_URL", server.url("/slowblock/"));
+
+    const json first = runSearch("arm gate");
+    ASSERT_EQ(first.value("status", ""), "error");
+    ASSERT_EQ(hits.load(), 1);
+
+    std::atomic<bool> stop{false};
+    std::thread stopper([&stop] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        stop.store(true);
+    });
+    CommandCancelScope cancel([&stop] { return stop.load(); });
+    const auto started = std::chrono::steady_clock::now();
+    const json second = runSearch("cancelled query");
+    const double elapsed = msSince(started);
+    stopper.join();
+
+    EXPECT_LT(elapsed, 600.0) << "cancel must interrupt cooldown wait promptly";
+    EXPECT_EQ(hits.load(), 1) << "cancelled call must not send an HTTP request";
+    EXPECT_EQ(second.value("status", ""), "error") << second.dump();
+    EXPECT_TRUE(has(second.value("error", ""), "Stopped")) << second.dump();
+}
+
+// ---- Short-TTL search cache ------------------------------------------------
+
+TEST(WebSearchResilience, ShortTtlCacheNormalizesKeysRespectsTtlAndBoundsSize) {
+    MockSearchServer server;
+    std::atomic<int> hits{0};
+    server.srv.Post("/ok/", [&](const httplib::Request&, httplib::Response& res) {
+        ++hits;
+        res.status = 200;
+        res.set_content(kDdgSuccessHtml, "text/html");
+    });
+    server.start();
+
+    auto policy = fastPolicy();
+    policy.cacheTtl = std::chrono::milliseconds(120);
+    policy.cacheMaxEntries = 2;
+    SearchResilienceScope scope(policy);
+    ScopedEnv searchUrl("GAIA_WEB_SEARCH_URL", server.url("/ok/"));
+
+    const json r1 = runSearch("  AMD   GAIA  ", 5);
+    ASSERT_EQ(r1.value("status", ""), "success") << r1.dump();
+    EXPECT_FALSE(r1.value("from_cache", false));
+    EXPECT_EQ(hits.load(), 1);
+
+    // Case-folded and whitespace-trimmed duplicate must be served from cache.
+    const json r2 = runSearch("amd gaia", 5);
+    ASSERT_EQ(r2.value("status", ""), "success") << r2.dump();
+    EXPECT_TRUE(r2.value("from_cache", false));
+    EXPECT_EQ(r2.value("query", ""), "amd gaia");
+    EXPECT_EQ(hits.load(), 1);
+
+    // Different num_results is a distinct cache key.
+    const json r3 = runSearch("amd gaia", 3);
+    ASSERT_EQ(r3.value("status", ""), "success") << r3.dump();
+    EXPECT_FALSE(r3.value("from_cache", false));
+    EXPECT_EQ(hits.load(), 2);
+
+    // Bounded size (max 2): inserting a 3rd distinct key evicts the LRU entry ("amd gaia", 5).
+    const json r4 = runSearch("ryzen ai", 5);
+    ASSERT_EQ(r4.value("status", ""), "success");
+    EXPECT_EQ(hits.load(), 3);
+    const json r5 = runSearch("amd gaia", 5);
+    EXPECT_FALSE(r5.value("from_cache", false));
+    EXPECT_EQ(hits.load(), 4);
+
+    // TTL expiry causes a fresh request.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    const json r6 = runSearch("amd gaia", 5);
+    EXPECT_FALSE(r6.value("from_cache", false));
+    EXPECT_EQ(hits.load(), 5);
+}
+
+// ---- Fallback search providers ---------------------------------------------
+
+TEST(WebSearchResilience, FallbackProvidersActivateWhenDuckDuckGoBlocks) {
+    MockSearchServer server;
+    std::string tavilyAuth;
+    json tavilyReqBody;
+    std::string braveToken;
+    std::string braveQuery;
+    std::string searxQuery;
+
+    server.srv.Post("/ddg202/", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 202;
+        res.set_content("blocked", "text/html");
+    });
+    server.srv.Post("/tavily", [&](const httplib::Request& req, httplib::Response& res) {
+        tavilyAuth = req.get_header_value("Authorization");
+        tavilyReqBody = json::parse(req.body, nullptr, false);
+        res.set_content(
+            json{{"results",
+                  json::array({{{"title", "Tavily Hit"},
+                                {"url", "https://tavily.example/doc"},
+                                {"content", "Returned by Tavily fallback."}}})}}
+                .dump(),
+            "application/json");
+    });
+    server.srv.Post("/tavily-401", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 401;
+        res.set_content(R"({"error":"bad key"})", "application/json");
+    });
+    server.srv.Get("/brave", [&](const httplib::Request& req, httplib::Response& res) {
+        braveToken = req.get_header_value("X-Subscription-Token");
+        braveQuery = req.get_param_value("q");
+        res.set_content(
+            json{{"web",
+                  {{"results",
+                    json::array({{{"title", "Brave Hit"},
+                                  {"url", "https://brave.example/doc"},
+                                  {"description", "Returned by Brave fallback."}}})}}}}
+                .dump(),
+            "application/json");
+    });
+    server.srv.Get("/brave-badjson", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 200;
+        res.set_content("<html>broken proxy</html>", "text/html");
+    });
+    server.srv.Get("/searx/search", [&](const httplib::Request& req, httplib::Response& res) {
+        searxQuery = req.get_param_value("q");
+        res.set_content(
+            json{{"results",
+                  json::array({{{"title", "SearXNG Hit"},
+                                {"url", "https://searx.example/doc"},
+                                {"content", "Returned by SearXNG fallback."}}})}}
+                .dump(),
+            "application/json");
+    });
+    server.start();
+
+    auto policy = fastPolicy();
+    policy.maxAttempts = 1;
+    policy.backoffBase = std::chrono::milliseconds(0);
+    SearchResilienceScope scope(policy);
+    ScopedEnv ddgUrl("GAIA_WEB_SEARCH_URL", server.url("/ddg202/"));
+
+    // 1. Tavily fallback activates when TAVILY_API_KEY is set.
+    {
+        ScopedEnv key("TAVILY_API_KEY", "tvly-test-key");
+        ScopedEnv url("GAIA_TAVILY_SEARCH_URL", server.url("/tavily"));
+        const json r = runSearch("rocm", 4);
+        ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_EQ(r.value("provider", ""), "tavily");
+        EXPECT_EQ(r.value("fallback_from", ""), "duckduckgo");
+        EXPECT_EQ(tavilyAuth, "Bearer tvly-test-key");
+        EXPECT_EQ(tavilyReqBody.value("query", ""), "rocm");
+        EXPECT_EQ(tavilyReqBody.value("max_results", 0), 4);
+        ASSERT_EQ(r["results"].size(), 1u);
+        EXPECT_EQ(r["results"][0]["url"], "https://tavily.example/doc");
+    }
+
+    // 2. If Tavily fails (401), chain falls through to Brave Search.
+    WebTools::resetSearchStateForTests();
+    {
+        ScopedEnv tKey("TAVILY_API_KEY", "bad-key");
+        ScopedEnv tUrl("GAIA_TAVILY_SEARCH_URL", server.url("/tavily-401"));
+        ScopedEnv bKey("BRAVE_API_KEY", "brave-test-key");
+        ScopedEnv bUrl("GAIA_BRAVE_SEARCH_URL", server.url("/brave"));
+        const json r = runSearch("ryzen ai", 3);
+        ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_EQ(r.value("provider", ""), "brave");
+        EXPECT_EQ(r.value("fallback_from", ""), "duckduckgo");
+        EXPECT_EQ(braveToken, "brave-test-key");
+        EXPECT_EQ(braveQuery, "ryzen ai");
+        ASSERT_EQ(r["results"].size(), 1u);
+        EXPECT_EQ(r["results"][0]["url"], "https://brave.example/doc");
+    }
+
+    // 3. Explicit GAIA_WEB_SEARCH_FALLBACK_URL (SearXNG JSON).
+    WebTools::resetSearchStateForTests();
+    {
+        ScopedEnv fbUrl("GAIA_WEB_SEARCH_FALLBACK_URL", server.url("/searx/search"));
+        const json r = runSearch("npu inference");
+        ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_EQ(r.value("provider", ""), "fallback");
+        EXPECT_EQ(r.value("fallback_from", ""), "duckduckgo");
+        EXPECT_EQ(searxQuery, "npu inference");
+        ASSERT_EQ(r["results"].size(), 1u);
+        EXPECT_EQ(r["results"][0]["url"], "https://searx.example/doc");
+    }
+
+    // 3b. SEARXNG_URL automatically appends /search when given a bare origin.
+    WebTools::resetSearchStateForTests();
+    server.srv.Get("/search", [&](const httplib::Request& req, httplib::Response& res) {
+        searxQuery = req.get_param_value("q");
+        res.set_content(
+            json{{"results",
+                  json::array({{{"title", "SearXNG Origin Hit"},
+                                {"url", "https://searx-origin.example/doc"},
+                                {"content", "Returned via SEARXNG_URL."}}})}}
+                .dump(),
+            "application/json");
+    });
+    {
+        ScopedEnv searxOrigin("SEARXNG_URL", server.url(""));
+        const json r = runSearch("searx origin");
+        ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_EQ(r.value("provider", ""), "searxng");
+        EXPECT_EQ(r.value("fallback_from", ""), "duckduckgo");
+        EXPECT_EQ(searxQuery, "searx origin");
+        ASSERT_EQ(r["results"].size(), 1u);
+        EXPECT_EQ(r["results"][0]["url"], "https://searx-origin.example/doc");
+    }
+
+    // 4. Every configured provider fails -> fail loudly with all diagnostics (never silent empty).
+    WebTools::resetSearchStateForTests();
+    {
+        ScopedEnv tKey("TAVILY_API_KEY", "bad-key");
+        ScopedEnv tUrl("GAIA_TAVILY_SEARCH_URL", server.url("/tavily-401"));
+        ScopedEnv bKey("BRAVE_API_KEY", "bad-brave");
+        ScopedEnv bUrl("GAIA_BRAVE_SEARCH_URL", server.url("/brave-badjson"));
+        const json r = runSearch("all fail");
+        ASSERT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_TRUE(r.value("rate_limited", false)) << r.dump();
+        ASSERT_TRUE(r.contains("fallback_errors") && r["fallback_errors"].is_array()) << r.dump();
+        EXPECT_EQ(r["fallback_errors"].size(), 2u) << r.dump();
+        const std::string err = r.value("error", "");
+        EXPECT_TRUE(has(err, "HTTP 202")) << err;
+        EXPECT_TRUE(has(err, "Tavily")) << err;
+        EXPECT_TRUE(has(err, "Brave Search")) << err;
+    }
+}
+
+// ---- Structured rate-limit guidance & Agent non-thrashing ------------------
+
+TEST(WebSearchResilience, AgentDoesNotNudgeSearchRetryOnRateLimitedError) {
+    MockSearchServer server;
+    server.srv.Post("/ddg202/", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 202;
+        res.set_header("Retry-After", "15");
+        res.set_content("blocked", "text/html");
+    });
+    server.start();
+
+    auto policy = fastPolicy();
+    policy.maxAttempts = 1;
+    policy.backoffCap = std::chrono::milliseconds(500);
+    SearchResilienceScope scope(policy);
+    ScopedEnv ddgUrl("GAIA_WEB_SEARCH_URL", server.url("/ddg202/"));
+
+    // Verify the tool payload itself carries structured rate-limit fields and guidance.
+    const json direct = runSearch("gemma 4");
+    ASSERT_EQ(direct.value("status", ""), "error") << direct.dump();
+    EXPECT_TRUE(direct.value("rate_limited", false));
+    EXPECT_GE(direct.value("retry_after_seconds", 0.0), 14.0);
+    EXPECT_EQ(direct.value("http_status", 0), 202);
+    EXPECT_TRUE(has(direct.value("error", ""), "Do not call web_search again")) << direct.dump();
+    EXPECT_TRUE(has(direct.value("error", ""), "web_fetch")) << direct.dump();
+
+    // Native tool-calling agent: model calls web_search twice (rephrased), then answers.
+    WebTools::resetSearchStateForTests();
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(nativeCallReply("c1", "web_search", R"({"query":"amd rocm docs"})"));
+        mock.pushResponse(nativeCallReply("c2", "web_search", R"({"query":"amd rocm documentation"})"));
+        mock.pushResponse(answerReply("Web search is currently rate-limited."));
+
+        SearchTestAgent agent(agentCfgFor(mock, true));
+        agent.initForTest();
+        const json res = agent.processQuery("Find AMD ROCm docs");
+        EXPECT_EQ(res.value("result", ""), "Web search is currently rate-limited.");
+
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u);
+
+        auto findRecoveryText = [](const std::string& body) {
+            std::string found;
+            const json sent = json::parse(body);
+            for (const auto& m : sent["messages"]) {
+                if (m.value("role", "") != "user" || !m["content"].is_string()) continue;
+                const std::string text = m["content"].get<std::string>();
+                if (has(text, "SEARCH RATE LIMITED") || has(text, "TOOL EXECUTION FAILED")) {
+                    found = text;
+                }
+            }
+            return found;
+        };
+
+        const std::string nudge1 = findRecoveryText(bodies[1]);
+        ASSERT_FALSE(nudge1.empty()) << bodies[1];
+        EXPECT_TRUE(has(nudge1, "DO NOT RETRY web_search")) << nudge1;
+        EXPECT_TRUE(has(nudge1, "web_fetch")) << nudge1;
+        EXPECT_FALSE(has(nudge1, "TOOL EXECUTION FAILED")) << nudge1;
+
+        const std::string nudge2 = findRecoveryText(bodies[2]);
+        ASSERT_FALSE(nudge2.empty()) << bodies[2];
+        EXPECT_TRUE(has(nudge2, "2 times this turn")) << nudge2;
+        EXPECT_FALSE(has(nudge2, "TOOL EXECUTION FAILED")) << nudge2;
+    }
+
+    // Prompt-JSON mode also receives the rate-limit nudge (not TOOL EXECUTION FAILED).
+    WebTools::resetSearchStateForTests();
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answerReply(
+            R"({"thought":"search","goal":"find docs","tool":"web_search","tool_args":{"query":"amd rocm"}})"));
+        mock.pushResponse(answerReply(R"({"thought":"stop","answer":"Search is temporarily rate-limited."})"));
+
+        SearchTestAgent agent(agentCfgFor(mock, false));
+        agent.initForTest();
+        const json res = agent.processQuery("Find AMD ROCm docs");
+        EXPECT_EQ(res.value("result", ""), "Search is temporarily rate-limited.");
+
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        EXPECT_TRUE(has(bodies[1], "DO NOT RETRY web_search")) << bodies[1];
+        EXPECT_FALSE(has(bodies[1], "TOOL EXECUTION FAILED")) << bodies[1];
+    }
+
+    // Non-rate-limited tool failures still get the standard TOOL EXECUTION FAILED nudge.
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(nativeCallReply("c1", "always_fail", "{}"));
+        mock.pushResponse(answerReply("Failed due to disk full."));
+
+        SearchTestAgent agent(agentCfgFor(mock, true));
+        agent.initForTest();
+        agent.processQuery("try failing tool");
+
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        EXPECT_TRUE(has(bodies[1], "TOOL EXECUTION FAILED")) << bodies[1];
+        EXPECT_FALSE(has(bodies[1], "SEARCH RATE LIMITED")) << bodies[1];
+    }
+}

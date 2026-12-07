@@ -574,6 +574,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_database.cpp
         tests/test_api_server.cpp
         tests/test_web_fetch_limits.cpp
+        tests/test_web_search_resilience.cpp
     )
 
     target_link_libraries(tests_mock PRIVATE

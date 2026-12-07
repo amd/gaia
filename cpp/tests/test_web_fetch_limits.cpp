@@ -274,6 +274,7 @@ TEST(WebFetchTimeLimit, AFetchStartedAfterStopDoesNotConnect) {
 }
 
 TEST(WebFetchTimeLimit, ASearchEndpointThatDripsIsGivenUpOnAndBothEndpointsShareTheLimit) {
+    WebTools::resetSearchStateForTests();
     DripServer page(40000);
     AllowPrivateFetch allow;
     const std::string endpoint = "http" + page.at("/drip");

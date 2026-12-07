@@ -77,7 +77,7 @@ GAIA_API std::string redactUrlCredentials(const std::string& url);
 class GAIA_API HttpError : public std::runtime_error {
 public:
     HttpError(const std::string& message, std::string url, int status = 0,
-              std::string body = "");
+              std::string body = "", HttpHeaders headers = {});
 
     /// Full URL of the failed request (scheme, host, port, path).
     const std::string& url() const noexcept { return url_; }
@@ -89,10 +89,17 @@ public:
     /// buffer at most 512 bytes of it.
     const std::string& body() const noexcept { return body_; }
 
+    /// Response headers for a non-2xx status; empty otherwise.
+    const HttpHeaders& headers() const noexcept { return headers_; }
+
+    /// Case-insensitive header lookup on the error response.
+    std::string header(const std::string& name, const std::string& fallback = "") const;
+
 private:
     std::string url_;
     int         status_;
     std::string body_;
+    HttpHeaders headers_;
 };
 
 // ---- Config ----
