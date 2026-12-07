@@ -39,8 +39,8 @@ def _read():
 def test_defaults_per_mode():
     assert run_modes.default_chat("local") == DEFAULT_MODEL_NAME
     assert run_modes.default_chat("cloud") == DEEPSEEK
-    _write({"default_model": "Qwen3.6-35B-A3B-GGUF"})
-    assert run_modes.default_chat("local") == "Qwen3.6-35B-A3B-GGUF"
+    _write({"default_model": "Qwen4-35B-A3B-GGUF"})
+    assert run_modes.default_chat("local") == "Qwen4-35B-A3B-GGUF"
 
 
 def test_a_cloud_default_model_is_never_locals_default():
@@ -107,7 +107,7 @@ def _set(key, value):
 
 
 def test_cli_switch_to_cloud_writes_what_every_surface_reopens_on(monkeypatch, capsys):
-    _write({"last_model": "Qwen3.6-35B-A3B-GGUF", "full_access": True})
+    _write({"last_model": "Qwen4-35B-A3B-GGUF", "full_access": True})
     monkeypatch.setattr(cloud_keys, "recall_key", lambda provider: "kept")
     _set("run_mode", "cloud")
     assert _read() == {
@@ -116,7 +116,7 @@ def test_cli_switch_to_cloud_writes_what_every_surface_reopens_on(monkeypatch, c
         "full_access": True,
         "run_mode": "cloud",
         # Local keeps the model it was on, as a switch in the Agent UI does.
-        "run_profiles": {"local": {"chat": "Qwen3.6-35B-A3B-GGUF"}},
+        "run_profiles": {"local": {"chat": "Qwen4-35B-A3B-GGUF"}},
     }
     assert DEEPSEEK in capsys.readouterr().out
 
@@ -136,23 +136,23 @@ def test_cli_switch_back_to_local_uses_the_saved_local_model(monkeypatch):
         {
             "last_model": GLM,
             "run_mode": "cloud",
-            "run_profiles": {"local": {"chat": "Qwen3.6-35B-A3B-GGUF"}},
+            "run_profiles": {"local": {"chat": "Qwen4-35B-A3B-GGUF"}},
         }
     )
     _set("run_mode", "local")
     saved = _read()
-    assert saved["last_model"] == "Qwen3.6-35B-A3B-GGUF"
+    assert saved["last_model"] == "Qwen4-35B-A3B-GGUF"
     assert saved["last_provider"] == "local"
     assert saved["run_mode"] == "local"
 
 
 def test_cli_refuses_cloud_without_a_key_and_changes_nothing(monkeypatch, capsys):
-    _write({"last_model": "Qwen3.6-35B-A3B-GGUF"})
+    _write({"last_model": "Qwen4-35B-A3B-GGUF"})
     monkeypatch.setattr(cloud_keys, "recall_key", lambda provider: None)
     with pytest.raises(SystemExit):
         _set("run_mode", "cloud")
     assert "FIREWORKS_API_KEY" in capsys.readouterr().err
-    assert _read() == {"last_model": "Qwen3.6-35B-A3B-GGUF"}
+    assert _read() == {"last_model": "Qwen4-35B-A3B-GGUF"}
 
 
 def test_cli_refuses_cloud_under_local_only(monkeypatch, capsys):

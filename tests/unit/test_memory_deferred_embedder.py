@@ -36,7 +36,7 @@ class _Host(MemoryMixin, _FakeAgent):
 
 @contextmanager
 def _mocked_embedder(embed_side_effect=None):
-    """Patch the embedder and the steps that need FAISS or an LLM.
+    """Patch the embedder and the steps that need a vector index or an LLM.
 
     Yields the ``_get_embedder`` mock: its call count is how the tests tell
     whether the embedding model was touched.
@@ -51,8 +51,8 @@ def _mocked_embedder(embed_side_effect=None):
         patch.object(MemoryMixin, "_get_embedder", get_embedder),
         patch.object(MemoryMixin, "_get_embedding_cache") as cache,
         patch.object(MemoryMixin, "_backfill_embeddings", return_value=0),
-        patch.object(MemoryMixin, "_rebuild_faiss_index", return_value=None),
-        patch.object(MemoryMixin, "_rebuild_proc_faiss_index", return_value=None),
+        patch.object(MemoryMixin, "_rebuild_vector_index", return_value=None),
+        patch.object(MemoryMixin, "_rebuild_proc_vector_index", return_value=None),
         patch.object(MemoryMixin, "_run_memory_post_init", return_value=None),
         patch(
             "gaia.agents.base.memory._system_context_is_enabled",
@@ -121,7 +121,7 @@ def test_recall_while_memory_is_off_loads_the_embedder(db_path):
     with _mocked_embedder() as get_embedder:
         host = _Host()
         host.init_memory(db_path=db_path, incognito=True)
-        with patch.object(MemoryMixin, "_faiss_search", return_value=[]):
+        with patch.object(MemoryMixin, "_vector_search", return_value=[]):
             host._hybrid_search("what did I say about the gateway?")
 
     assert get_embedder.call_count >= 1

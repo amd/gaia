@@ -111,7 +111,7 @@ REQUIRED_PATHS = {"/v1/gaia/query", "/v1/gaia/init"}
 #: which is why "no arguments" has to mean the stdio wire.
 STDIO_ARGV: list[str] = []
 
-#: Agent construction (embedding validation, two FAISS index rebuilds, the
+#: Agent construction (embedding validation, two vector index rebuilds, the
 #: scratchpad DB, the filesystem index) runs before the opening event, and a
 #: cold one-file binary unpacks itself first. Generous on purpose: a slow
 #: runner must not read as a broken binary.

@@ -369,6 +369,8 @@ interface ChatState {
     draftDocumentIds: string[];
     /** The next new chat is created private, so its first message is never remembered. */
     draftPrivate: boolean;
+    /** The next new chat starts with the internet on; off keeps even its first turn offline. */
+    draftInternet: boolean;
     /**
      * Research mode, per chat: while on, each message is sent as a `/research`
      * turn. The new-chat screen's choice is kept under `NEW_CHAT_RESEARCH`.
@@ -414,6 +416,7 @@ interface ChatState {
     /** After a chat is created: the next draft starts from the default again. */
     resetDraftPermissionMode: () => void;
     setDraftPrivate: (on: boolean) => void;
+    setDraftInternet: (on: boolean) => void;
     /** `sessionId` null is the new-chat screen. */
     setResearch: (sessionId: string | null, on: boolean) => void;
     /**
@@ -773,6 +776,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     defaultPermissionModeKnown: false,
     draftDocumentIds: [],
     draftPrivate: false,
+    draftInternet: true,
     research: {},
     draftFolder: null,
     setThemePreference: (pref) => {
@@ -866,6 +870,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     resetDraftPermissionMode: () =>
         set((state) => ({ draftPermissionMode: state.defaultPermissionMode, draftPermissionModeChosen: false })),
     setDraftPrivate: (on) => set({ draftPrivate: on }),
+    setDraftInternet: (on) => set({ draftInternet: on }),
     adoptDraftResearch: (sessionId, firstMessage) => set((state) => {
         if (!state.research[NEW_CHAT_RESEARCH] || !isResearchMessage(firstMessage)) return {};
         const research = { ...state.research, [sessionId]: true };

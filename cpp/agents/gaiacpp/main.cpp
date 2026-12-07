@@ -31,12 +31,14 @@
 #include <gaia/console.h>
 #include <gaia/http_client.h>
 #include <gaia/mcp_stdio_server.h>
+#include <gaia/model_registry.h>
 #include <gaia/repl.h>
 #include <gaia/security.h>
 #include <gaia/session.h>
 
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "learning.h"
 #include "sidecar.h"
 #include "stdio_server.h"
 
@@ -135,6 +137,8 @@ struct Cli {
     bool noWeb = false;
     bool bareWeb = false;  // --bare: no web_search/web_fetch, shell fetches still allowed
     bool noSkills = false;
+    bool noLearnedSkills = false;
+    bool learning = false;
     bool noMemory = false;
     bool noDocuments = false;
     bool noVision = false;
@@ -182,9 +186,10 @@ void printUsage() {
         "                            window the model is loaded with)\n"
         "  --temperature T           Sampling temperature\n"
         "  --effort LEVEL            Reasoning effort sent with every agent request as\n"
-        "                            reasoning_effort: low, medium, high, or another\n"
-        "                            word the endpoint takes (env GAIA_REASONING_EFFORT;\n"
-        "                            default: not sent, the server decides)\n"
+        "                            reasoning_effort: a word the model takes, such as\n"
+        "                            low or high; the levels differ by model, and one\n"
+        "                            it refuses ends the run with the levels it takes\n"
+        "                            (env GAIA_REASONING_EFFORT; default: not sent)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
@@ -210,6 +215,10 @@ void printUsage() {
         "                            %APPDATA%\\gaiacpp\\config.json on Windows)\n"
         "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills\n"
+        "  --no-learned-skills       Run skills as written, without corrections saved in memory\n"
+        "  --learning                As the daemon's sidecar: while idle, suggest skill corrections\n"
+        "                            from what you typed; nothing applies until you approve it\n"
+        "                            (also GAIA_LEARNING=1). Off by default\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
         "  --no-documents            No document search: leave out index_document, query_documents\n"
         "                            and code search, and never load the embedding model\n"
@@ -329,7 +338,7 @@ std::string trimmed(const std::string& s) {
 
 std::string toEffort(const std::string& flag, const std::string& v) {
     if (v.empty() || !gaia::validReasoningEffort(v)) {
-        usageError(flag + " needs one word such as low, medium or high, got '" + v + "'");
+        usageError(flag + " needs one word such as low or high, got '" + v + "'");
     }
     return v;
 }
@@ -431,6 +440,8 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--config") cli.configFile = need(i, a);
         else if (a == "--no-web") cli.noWeb = true;
         else if (a == "--no-skills") cli.noSkills = true;
+        else if (a == "--no-learned-skills") cli.noLearnedSkills = true;
+        else if (a == "--learning") cli.learning = true;
         else if (a == "--no-memory") cli.noMemory = true;
         else if (a == "--no-documents") cli.noDocuments = true;
         else if (a == "--no-vision") cli.noVision = true;
@@ -527,7 +538,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     }
     if (j.contains("reasoningEffort") && j["reasoningEffort"].is_string() &&
         !gaia::validReasoningEffort(j["reasoningEffort"].get<std::string>())) {
-        fail("reasoningEffort", "one word such as low, medium or high");
+        fail("reasoningEffort", "one word such as low or high");
     }
     if (j.contains("temperature") &&
         !(j["temperature"].is_number() && validTemperature(j["temperature"].get<double>()))) {
@@ -725,6 +736,11 @@ Settings buildSettings(const Cli& cli) {
     const std::string model = merged.value("modelId", "");
     if (!windowGiven && (model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0)) {
         merged["contextSize"] = 131072;
+    } else if (!windowGiven) {
+        // A model GAIA lists is never loaded below the window GAIA guarantees it. This is the
+        // launch model; the sidecar applies the same floor to each turn's model. A --stdio
+        // /model switch keeps this launch window and is not floored again.
+        merged["contextSize"] = (std::max)(merged["contextSize"].get<int>(), gaia::knownMinContext(model));
     }
 
     Settings s;
@@ -854,6 +870,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.webTools = !cli.noWeb && !cli.bareWeb;
     o.webOff = cli.noWeb;
     o.skills = !cli.noSkills;
+    o.learnedSkills = !cli.noLearnedSkills;
     o.memory = !cli.noMemory;
     o.documents = !cli.noDocuments;
     o.documentsOff = cli.noDocuments;
@@ -868,10 +885,17 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
         if (!fs::is_directory(d, ec)) usageError("--allow-dir " + d + " is not a folder");
         o.workspaceRoots.push_back(fs::absolute(d).u8string());  // argv is in the code page
     }
+    std::optional<std::vector<std::string>> allowed;
     try {
-        gaia::envAllowedPaths();  // a malformed scope stops the run before any tool can use it
+        allowed = gaia::envAllowedPaths();  // a malformed scope stops the run before any tool can use it
     } catch (const std::invalid_argument& e) {
         usageError(e.what());
+    }
+    // Full access builds no folder scope, so it could not apply the setting. --stdio keeps the scope.
+    if (allowed && cli.fullAccess && cli.mode != Cli::Mode::Stdio) {
+        usageError("Full access (--full-access, --yolo, or \"yolo\": true in the settings file) and "
+                   "GAIA_ALLOWED_PATHS can't be used together: full access lifts the folder scope that "
+                   "GAIA_ALLOWED_PATHS narrows. Drop one of them.");
     }
     return o;
 }
@@ -1077,6 +1101,7 @@ int runPrint(const Cli& cli) {
     std::streambuf* stdoutBuf = std::cout.rdbuf(std::cerr.rdbuf());
     gaia::json result;
     try {
+        const gaia::TurnMarker busy;  // another gaiacpp holds off its idle review while this run has the model
         result = agent.processQuery(prompt);
     } catch (...) {
         std::cout.rdbuf(stdoutBuf);
@@ -1391,6 +1416,11 @@ int main(int argc, char** argv) {
             so.noMemory = cli.noMemory;
             so.noWeb = cli.noWeb;
             so.noSkills = cli.noSkills;
+            so.noLearnedSkills = cli.noLearnedSkills;
+            so.learning = cli.learning || gaia::SkillLearner::enabledByEnvironment();
+            if (const std::string idle = trimmed(gaia::getEnvVar("GAIA_LEARNING_IDLE_SECONDS")); !idle.empty()) {
+                so.learningIdleSeconds = toPositiveInt("GAIA_LEARNING_IDLE_SECONDS", idle);
+            }
             so.noDocuments = cli.noDocuments;
             so.noVision = cli.noVision;
             so.ctxSize = cli.ctxSize > 0 ? cli.ctxSize : contextSizeFromEnv();
@@ -1398,6 +1428,10 @@ int main(int argc, char** argv) {
                 so.confirmTimeout = std::chrono::milliseconds(toPositiveInt("GAIA_CONFIRM_TIMEOUT_MS", ms));
             }
             return gaia::runSidecar(so);
+        }
+        if (cli.learning) {
+            usageError("--learning only works when gaiacpp runs as the GAIA daemon's sidecar, which is how the "
+                       "Agent UI starts it. Set GAIA_LEARNING=1 for the daemon instead.");
         }
         if (!cli.cwd.empty()) {
             std::error_code ec;

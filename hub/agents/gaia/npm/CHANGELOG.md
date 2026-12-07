@@ -6,7 +6,61 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Requires the `gaia` Python CLI 0.27.2+ on `PATH`, released with GAIA 0.27.2.
+Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
+
+### Changed
+
+- **SKILL.md names Qwen4-35B-A3B as the large default.** `gaia init` now picks
+  `Qwen4-35B-A3B-GGUF`, replacing Qwen3.6-35B-A3B, on a 64 GB+ Strix Halo or a
+  48 GB GPU (Lemonade 2026.50.3+).
+
+## [0.3.9]
+### Added
+
+- **Older turns are summarized instead of dropped (contract 2.34).** A long
+  chat used to lose its oldest turns once it outgrew the model's window. A
+  `/query` that sends every turn with `turns_complete: true` and a `session_id`
+  now gets them folded into one summary: the user's questions quoted word for
+  word, plus the model's notes on what happened. The summary stays
+  byte-identical until the next fold, so cached turns stay fast, and a fold the
+  agent sees coming runs after a turn instead of before the next one. On by
+  default and never in Light mode; `history_compaction` in
+  `~/.gaia/config.json` (Settings › Memory in the Agent UI) turns it off, and
+  `GAIA_HISTORY_COMPACTION=on|off` overrides both.
+
+## [0.3.10]
+
+Released with GAIA 0.27.2, and requires the `gaia` Python CLI 0.27.2+ on `PATH`.
+Rebuilt from 0.3.9's code with `opentelemetry-api` held below 1.46, which breaks FastAPI's request handling.
+
+## [0.3.9]
+
+Built for GAIA 0.27.2; superseded by 0.3.10 before the core release.
+
+### Changed
+
+- **The Linux binary no longer ships libquadmath or libgfortran.** Memory,
+  document and code search now run on numpy instead of faiss-cpu, whose Linux
+  wheel carried those GCC Fortran runtimes. Rankings are unchanged, and a code
+  index built by an earlier version converts on first use without
+  re-embedding. The freeze fails if either library comes back.
+### Security
+
+- **A folder's own `mcp_servers.json` loads only once you trust the folder.**
+  Starting GAIA in a cloned repo used to start whatever MCP servers that repo's
+  `./mcp_servers.json` listed. The file is now read only from a folder you
+  trust (`gaia project trust add`) or the running script's own folder; anywhere
+  else it is skipped with a warning naming the command, and the agent's MCP
+  status says it was skipped. `~/.gaia/mcp_servers.json` and an explicit
+  `--config` file load as before.
+
+- **A new chat starts about 45 s sooner once memory has changed.** Each chat
+  rendered the memory section of its system prompt afresh, and on Gemma-4 any
+  change there made the model re-read the whole ~19K-token prompt, tool
+  schemas included. New chats in the same agent process now reuse the section
+  for up to an hour; what was learned since still reaches them through
+  per-turn recall, and a memory forgotten, edited, marked sensitive or moved
+  anywhere (including the Memory page) is never shown from the shared copy.
 
 ### Fixed
 
@@ -16,6 +70,12 @@ Requires the `gaia` Python CLI 0.27.2+ on `PATH`, released with GAIA 0.27.2.
   went silent past the relay's idle timeout and the turn was cancelled. Voice
   separation now runs in a relaunch of the binary, as it already did from
   source, and Stop still ends it at once.
+- **A "no" to a call outside the chat's folder no longer ends the task.** A
+  chat working in a folder now keeps its helper scripts and downloads in
+  `.gaia-scratch` inside it (ignored by git, removed when the chat closes)
+  instead of the system temp folder, so using them asks nothing about a path
+  outside the chat. When you decline a call that reached outside the folder,
+  the agent is told to do that step inside it rather than stop.
 - **The published contract names `final.skipped_tools` and the `speed`
   event.** `final.skipped_tools`, which lists the gated tools denied on a
   `surface: "cli"` run that still reached an answer, is now documented in

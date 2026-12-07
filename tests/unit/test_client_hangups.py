@@ -164,7 +164,7 @@ def test_the_agent_ui_server_installs_it_when_it_starts(
 
     hangups = [r for r in caplog.records if r.name == "gaia.client_hangups"]
     assert [r.levelno for r in hangups] == [logging.INFO]
-    # The stub really kept the boot jobs (Lemonade probe, faiss import) off.
+    # The stub really kept the boot jobs (Lemonade probe, library import) off.
     assert "Checking LLM server" in ui_startup_without_boot_work
     leaked = [t.name for t in threading.enumerate() if t not in threads_before]
     assert not leaked, f"threads outlived the app: {leaked}"

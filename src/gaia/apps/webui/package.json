@@ -1,6 +1,6 @@
 {
   "name": "@amd-gaia/agent-ui",
-  "version": "0.27.2",
+  "version": "0.28.0",
   "type": "module",
   "productName": "GAIA Agent UI",
   "desktopName": "gaia-desktop.desktop",
@@ -98,5 +98,9 @@
     "vite": "^8.3.2",
     "vitest": "^5.0.3",
     "zustand": "^5.0.14"
+  },
+  "overrides": {
+    "minimatch@>=7.0.0 <11.0.8": "^11.0.10",
+    "katex@<0.18.2": "^0.18.11"
   }
 }

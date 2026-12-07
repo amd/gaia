@@ -28,8 +28,8 @@ struct MediaServer {
     MediaServer() {
         srv.Post("/api/v1/audio/transcriptions", [this](const httplib::Request& req, httplib::Response& res) {
             lastAuth = req.get_header_value("Authorization");
-            lastModel = req.get_file_value("model").content;
-            const auto f = req.get_file_value("file");
+            lastModel = req.form.get_field("model");
+            const auto f = req.form.get_file("file");
             lastFileName = f.filename;
             lastFileType = f.content_type;
             lastFileSize = f.content.size();

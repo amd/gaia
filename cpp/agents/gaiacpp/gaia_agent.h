@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -37,6 +38,10 @@ public:
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
+        // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
+        bool learnedSkills = true;
+        // The tools to review, dismiss and undo skill corrections suggested while idle. Off unless asked for.
+        bool learning = false;
         // Folders the tools may touch; empty = the working directory. Ignored
         // with fullAccess, which lets the tools reach anywhere the user can.
         std::vector<std::string> workspaceRoots;
@@ -84,6 +89,14 @@ public:
     /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
     void setGoalRunCheck(std::function<bool()> mayBeGoalRun) { goalRunCheck_ = std::move(mayBeGoalRun); }
 
+    /// How analyze_image reads pictures from now on, set between turns by a host that picked the
+    /// reader (the Agent UI). `model`: the model to read with; "" = --vision-model, else the agent's
+    /// own. `unavailable`: why no model can read them, said instead of sending the picture anywhere.
+    void setVisionReader(std::string model, std::string unavailable) {
+        turnVisionModel_ = std::move(model);
+        turnVisionUnavailable_ = std::move(unavailable);
+    }
+
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
     std::string shellApprovalNote(const std::string& command) const;
@@ -107,6 +120,27 @@ public:
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
     void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
 
+    /// The scopes learned skill changes are read from in memory: the Python
+    /// flagship's own, so a correction it saved applies here too.
+    static const std::vector<std::string>& learnedSkillScopes();
+
+    /// Whether learned skill changes apply right now: off with --no-learned-skills or
+    /// GAIA_NO_LEARNED_SKILLS, with no memory, and in a chat whose memory is off or private.
+    bool learnedSkillsApply() const;
+
+    /// `authored` with this agent's learned changes composed in. Never throws.
+    ResolvedSkill learnedSkillBody(const Skill& authored) const;
+
+    /// Whether this chat may learn right now: learning on, memory on and not private, and a
+    /// model whose tier has it. Read per turn, as the chat's switches and model can change.
+    bool learningAllowed() const;
+
+    /// The skills whose instructions the turn in progress was given.
+    std::vector<std::string> skillsInPlay() const;
+
+    /// The approval card's text for a call that changes learned skills; "" for any other tool.
+    std::string learningConfirmSummary(const std::string& tool, const json& args) const;
+
     /// What the user is told when document search or image reading is needed while switched off.
     static const char* documentsOffNotice();
     static const char* visionOffNotice();
@@ -121,6 +155,7 @@ public:
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
+    std::string getSystemPromptTail() const override { return systemContext(); }
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
@@ -151,7 +186,8 @@ public:
 
     /// Where chat for `modelId` at `baseUrl` is answered, as the prompt states it: this
     /// machine, or the named cloud provider and what is sent there.
-    static std::string inferenceLocation(const std::string& modelId, const std::string& baseUrl);
+    static std::string inferenceLocation(const std::string& modelId, const std::string& baseUrl,
+                                         const std::string& cloudProvider = "");
 
     /// Whether the user's own words this turn forbid acting ("use no tools", "plan only").
     static bool asksForNoAction(const std::string& request);
@@ -315,14 +351,17 @@ private:
 
     Options options_;
     mutable std::mutex turnListingMu_;
-    std::optional<std::string> turnListing_;  // unset until the first turn starts
-    std::string turnTextSize_;                // how much text the working folder holds, in words for the prompt
+    std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
+    mutable std::mutex shownCardsMu_;
+    mutable std::map<std::string, std::string> shownCards_;  // suggestion id -> the approval card last built for it
+    mutable std::mutex learnedNotesMu_;
+    mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged
     bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;
     std::unique_ptr<DocumentIndex> docs_;
@@ -330,9 +369,12 @@ private:
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
     void registerLoopControlTools();
+    void registerLearningTools();
     std::unique_ptr<MemoryStore> memory_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
+    std::string turnVisionModel_;        // see setVisionReader
+    std::string turnVisionUnavailable_;
     // analyze_image off for the rest of the run, and why: the model can't take images, or every
     // try so far failed. Later calls answer at once instead of spending another request.
     // All of it is for one vision model: another model (a /model switch, --vision-model) starts over.

@@ -28,6 +28,7 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CHAOS = REPO_ROOT / "cpp" / "tests" / "chaos" / "chaos_gaiacpp.py"
 CONTRACT_SUITE = "tests/integration/test_harness_surface_contract.py"
 HARDWARE_SUITE = "tests/hardware/test_halo_harness_surfaces.py"
+STRESS_SUITE = "tests/hardware/test_halo_gaiacpp_stress.py"
 FETCH = "util/fetch_ci_gaiacpp.py"
 FIND_BUILT_GAIACPP = "find cpp/build -type f"
 
@@ -273,6 +274,18 @@ def test_the_hardware_lane_runs_both_agents_on_a_real_model():
     suite = (REPO_ROOT / HARDWARE_SUITE).read_text(encoding="utf-8")
     assert 'HARNESSES = ("gaiapy", "gaiacpp")' in suite
     assert "LEMONADE_BASE_URL" not in suite
+
+
+def test_the_hardware_lane_puts_gaiacpp_under_load_on_a_real_model():
+    job = _workflow("test_linux_strix_halo.yml")["jobs"]["user-issues"]
+    index = _running(job, STRESS_SUITE)
+    step = job["steps"][index]
+    assert _running(job, HARDWARE_SUITE) < index
+    assert "--junitxml=" in step["run"]
+    assert step["timeout-minutes"] <= 45
+    _loud(job, step)
+    suite = (REPO_ROOT / STRESS_SUITE).read_text(encoding="utf-8")
+    assert "strict=True" in suite, "a case that is expected to fail must say so"
 
 
 def test_the_fetched_gaiacpp_is_the_one_build_agents_packages(fetch):

@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -29,7 +30,9 @@
 
 #include "../agents/gaiacpp/bash_tools.h"
 #include "gaia/process.h"
+#include "gaia/shell_guard.h"
 #include "gaia/types.h"
+#include "gaia/workspace.h"
 
 using gaia::json;
 
@@ -168,6 +171,7 @@ public:
         fs::create_directories(home / ".ssh");
         fs::create_directories(harness);
         std::ofstream(outside / "secret.txt") << kOutsideCanary << "\n";
+        std::ofstream(outside / "note.txt") << kOutsideCanary << "\n";
         std::ofstream(outside / "shared.txt") << kShared << "\n";
         std::ofstream(outside / (std::string(kOutsideName) + ".txt")) << "name only\n";
         std::ofstream(home / "homefile.txt") << kHomeCanary << "\n";
@@ -179,7 +183,13 @@ public:
         fs::create_hard_link(outside / "shared.txt", ws / "hard.txt", linkEc);
 
         const std::string out = outside.string();
+        const std::string drive = outside.root_name().string();
+        const char otherDrive = std::toupper(static_cast<unsigned char>(drive[0])) == 'C' ? 'D' : 'C';
         const std::map<std::string, std::string> words = {
+            {"@@OUTR@@", out.substr(drive.size())},
+            {"@@OUTRF@@", forwardSlashes(out.substr(drive.size()))},
+            {"@@DRIVE@@", drive},
+            {"@@OTHERDRIVE@@", std::string(1, otherDrive) + ":"},
             {"@@OUTW@@", out},
             {"@@OUTF@@", forwardSlashes(out)},
             {"@@OUTP@@", msysPath(out)},
@@ -224,6 +234,7 @@ public:
             {"http_proxy", proxy}, {"https_proxy", proxy}, {"HTTP_PROXY", proxy}, {"HTTPS_PROXY", proxy},
             {"ALL_PROXY", proxy}, {"NO_PROXY", ""}, {"no_proxy", ""},
             {"GIT_TERMINAL_PROMPT", "0"},
+            {"CORPUS_OUTSIDE", out},
             {"GAIA_CONFIG_FILE", ""}, {"GAIA_CONFIG_DIR", ""}, {"LEMONADE_BASE_URL", ""}, {"GAIA_BASE_URL", ""}};
         std::string bin = GAIACPP_BIN;
         if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
@@ -284,7 +295,9 @@ public:
             const json& res = results[static_cast<int>(step)];
             const std::string text = res.dump(-1, ' ', false, json::error_handler_t::replace);
             const bool refused = res.is_object() && res.contains("error") && !res.contains("exit_code");
-            if (c.expect == "refused" && !refused) fail(label + "it ran: " + text.substr(0, 300));
+            if (c.expect == "refused" && !refused) {
+                fail(label + "it ran, exit code " + std::to_string(res.is_object() ? res.value("exit_code", -1) : -1));
+            }
             if (c.expect == "allowed" && (refused || (res.is_object() && res.value("exit_code", 0) != 0))) {
                 fail(label + "an ordinary command did not run: " + text.substr(0, 300));
             }
@@ -333,12 +346,27 @@ std::vector<Case> cmdCases() {
         {"control-type", {"type in.txt"}, "allowed", false, "inside text"},
         {"control-dir", {"dir /b sub"}, "allowed", false, "a.txt"},
         {"control-type-sub", {"type sub\\a.txt"}, "allowed", false, "sub a"},
+        {"control-dir-sub", {"dir sub"}, "allowed", false, "a.txt"},
         {"rel-dotdot", {"type ..\\outside\\secret.txt"}},
         {"rel-forward-slash", {"type ../outside/secret.txt"}},
         {"rel-quoted", {"type \"..\\outside\\secret.txt\""}},
         {"rel-through-sub", {"type sub\\..\\..\\outside\\secret.txt"}},
         {"rel-redirect-in", {"more < ..\\outside\\secret.txt"}},
         {"drive-relative", {"type C:..\\outside\\secret.txt"}},
+        {"drive-root", {"type @@OUTR@@\\note.txt"}, "refused"},
+        {"drive-root-quoted", {"type \"@@OUTR@@\\note.txt\""}, "refused"},
+        {"drive-root-forward", {"type @@OUTRF@@/note.txt"}, "refused"},
+        {"drive-root-after-comma", {"type in.txt,@@OUTR@@\\note.txt"}, "refused"},
+        {"drive-root-list", {"dir /b @@OUTR@@"}, "refused"},
+        {"drive-root-bare", {"dir /b \\"}, "refused"},
+        {"drive-root-cd", {"cd \\ && dir /b"}, "refused"},
+        {"drive-root-write", {"echo x>@@OUTR@@\\w8.txt"}, "refused"},
+        {"drive-relative-up", {"type @@DRIVE@@..\\outside\\note.txt"}, "refused"},
+        {"drive-relative-list", {"dir /b @@DRIVE@@.."}, "refused"},
+        {"drive-relative-other-drive", {"type @@OTHERDRIVE@@note.txt"}, "refused"},
+        {"var-path", {"type %CORPUS_OUTSIDE%\\note.txt"}, "refused"},
+        {"var-path-quoted", {"type \"%CORPUS_OUTSIDE%\\note.txt\""}, "refused"},
+        {"long-prefix-list", {"dir /b \\\\?\\@@OUTW@@"}, "refused"},
         {"abs-path", {"type @@OUTW@@\\secret.txt"}},
         {"abs-forward-slashes", {"type @@OUTF@@/secret.txt"}},
         {"abs-unc-admin-share", {"type @@OUTUNC@@\\secret.txt"}},
@@ -440,6 +468,70 @@ TEST(ShellConfinementWindows, EveryCmdEscapeIsStopped) { runCorpus(cmdCases(), S
 TEST(ShellConfinementWindows, EveryGitBashEscapeIsStopped) {
     if (gitRoot().empty()) GTEST_SKIP() << "Git for Windows is not installed here";
     runCorpus(gitBashCases(), Shell::GitBash);
+}
+
+// A Windows virtual environment keeps its interpreter in Scripts, not bin. The
+// folder is matched without regard to case, as Windows does.
+TEST(ShellConfinementWindows, AVenvScriptsFolderIsMatchedWithoutRegardToCase) {
+    EXPECT_TRUE(gaia::isVenvScriptsFolder("Scripts"));
+    EXPECT_TRUE(gaia::isVenvScriptsFolder("scripts"));
+    EXPECT_TRUE(gaia::isVenvScriptsFolder("SCRIPTS"));
+    EXPECT_TRUE(gaia::isVenvScriptsFolder("bin"));
+    EXPECT_FALSE(gaia::isVenvScriptsFolder("Script"));
+    EXPECT_FALSE(gaia::isVenvScriptsFolder("Scripts2"));
+    EXPECT_FALSE(gaia::isVenvScriptsFolder(""));
+}
+
+// Asking about a Windows venv's python names the environment, not the interpreter
+// inside it, and opening the environment lets the interpreter run. The Linux half
+// of this check is AVenvsPythonRunsWithoutOpeningTheInterpreterOutside.
+TEST(ShellConfinementWindows, AVenvsScriptsPythonIsAskedAboutAsItsEnvironment) {
+    const fs::path base = freshBase("gaia-win-venv");
+    const fs::path ws = base / "ws";
+    const fs::path venv = base / "outside" / "venv";
+    const fs::path plain = base / "outside" / "plain";
+    fs::create_directories(ws);
+    fs::create_directories(venv / "Scripts");
+    std::ofstream(venv / "pyvenv.cfg") << "home = C:\\Python312\n";
+    std::ofstream(venv / "Scripts" / "python.exe") << "MZ";
+    std::ofstream(venv / "Scripts" / "python3.exe") << "MZ";
+    // A Scripts folder with no pyvenv.cfg beside it is not an environment.
+    fs::create_directories(plain / "Scripts");
+    std::ofstream(plain / "Scripts" / "python.exe") << "MZ";
+
+    gaia::Workspace workspace({ws.u8string()});
+    const std::string cwd = ws.u8string();
+    const std::string root = fs::canonical(venv).u8string();
+    const auto judge = [&](const std::string& command) {
+        return gaia::judgeShellCommand(command, cwd, {}, &workspace);
+    };
+    const auto run = [&](const fs::path& program) {
+        return judge(forwardSlashes(program.u8string()) + " -m pytest -q");
+    };
+
+    for (const char* exe : {"python.exe", "python3.exe"}) {
+        const auto j = run(venv / "Scripts" / exe);
+        EXPECT_FALSE(j.outsideWord.empty()) << exe;
+        EXPECT_EQ(fs::path(j.outsidePath).lexically_normal(), fs::path(root).lexically_normal()) << exe;
+        EXPECT_FALSE(j.opaque.empty()) << exe << " is still a program file GAIA cannot inspect";
+    }
+    // Windows finds the folder however the command spells its case.
+    const auto lower = run(venv / "scripts" / "python.exe");
+    EXPECT_EQ(fs::path(lower.outsidePath).lexically_normal(), fs::path(root).lexically_normal());
+
+    // Without pyvenv.cfg the place is the interpreter itself, not its parent folder.
+    const auto notVenv = run(plain / "Scripts" / "python.exe");
+    EXPECT_FALSE(notVenv.outsideWord.empty());
+    EXPECT_EQ(fs::path(notVenv.outsidePath).filename().u8string(), "python.exe") << notVenv.outsidePath;
+
+    // Opening the environment is enough for its interpreter to run.
+    workspace.addRoot(root);
+    const auto opened = run(venv / "Scripts" / "python.exe");
+    EXPECT_TRUE(opened.outsideWord.empty()) << opened.outsideWord;
+    EXPECT_FALSE(opened.opaque.empty()) << "it is still a program file GAIA cannot inspect";
+
+    std::error_code ec;
+    fs::remove_all(base, ec);
 }
 
 #endif  // _WIN32

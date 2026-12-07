@@ -269,28 +269,6 @@ icon: "bug"
     </Warning>
   </Accordion>
 
-  <Accordion title="Memory recall fails with an OpenMP runtime error (macOS)" icon="triangle-exclamation">
-    On macOS, `faiss-cpu` and `torch` each ship their own copy of
-    `libomp.dylib`. With both loaded in one process, the next FAISS search
-    initialises the second copy and macOS kills the process outright —
-    `OMP: Error #15`, no traceback, nothing an error handler can catch. GAIA
-    refuses the search instead:
-
-    ```
-    Procedure recall search would abort this process: 2 OpenMP runtimes are loaded…
-    ```
-
-    Keep the two apart in the environment GAIA runs in. No GAIA extra installs
-    `torch`, so it arrives from something else in the environment — another
-    package, or code a skill runs in-process. Memory recall needs `faiss-cpu`;
-    a virtual environment holding only GAIA and its extras is the fix.
-
-    If your host runs both runtimes together without aborting, set
-    `GAIA_ALLOW_FAISS_TORCH_OMP=1` to search anyway. Check it in a throwaway
-    process first — when the host is not in fact safe, the override restores the
-    crash rather than working around it.
-  </Accordion>
-
   <Accordion title="Agent not found after install" icon="magnifying-glass">
     ```bash
     # Verify package is installed
@@ -504,8 +482,8 @@ What GAIA does on a small PC:
 - **Below 32,768 tokens, GAIA refuses.** The flagship's prompt and tools alone
   take about 20,000 tokens, so a smaller window could not answer.
 - **`gaia init` picks the chat model by free memory too.** A PC that could hold
-  Qwen3.6-35B-A3B but is short on free memory at setup gets Gemma-4-E4B, and setup
-  says why. Close other apps and re-run `gaia init` to get Qwen3.6.
+  Qwen4-35B-A3B but is short on free memory at setup gets Gemma-4-E4B, and setup
+  says why. Close other apps and re-run `gaia init` to get Qwen4.
 - **Under 24 GB of RAM, the Agent UI loads the model with your first message**,
   not at startup. That first answer takes longer.
 - **A new chat's first answer takes minutes on a small GPU.** At startup GAIA
@@ -519,10 +497,10 @@ What GAIA does on a small PC:
   use that server instead, set `LEMONADE_BASE_URL` (see
   [`gaia init`](/reference/cli#init-command), "Another Lemonade Server").
 - **Each GAIA process gives its math library 2 threads.** The OpenBLAS that
-  numpy and FAISS bundle otherwise reserves memory for every CPU thread when it
-  loads: about 5 GB per process on a 32-thread PC, enough for a dozen GAIA
-  processes to run Windows out of memory. Document search and memory recall run
-  on FAISS's own threads, so they keep their speed. To choose another number, set
+  numpy bundles otherwise reserves memory for every CPU thread when it loads:
+  about 5 GB per process on a 32-thread PC, enough for a dozen GAIA processes to
+  run Windows out of memory. Document search and memory recall are limited by
+  memory bandwidth, not threads, so 2 threads keep most of their speed. To choose another number, set
   `OPENBLAS_NUM_THREADS` in the environment GAIA starts from; GAIA leaves it, and
   `OMP_NUM_THREADS` or `GOTO_NUM_THREADS`, alone when you set them. A value in a
   `.env` file is read too late to count. Programs GAIA runs for you inherit the
@@ -591,7 +569,8 @@ error. To run the chat model in the cloud instead, see
   <Accordion title="A chat model fails with 'llama-server failed to start'" icon="triangle-exclamation">
     llama.cpp exited while loading the model. GAIA starts a llama.cpp chat model with three
     slots over one shared KV cache (`--parallel 3 --kv-unified --cache-ram 0
-    --slot-prompt-similarity 0.5 --ctx-checkpoints 16`), so side work such as titles and
+    --slot-prompt-similarity 0.5 --ctx-checkpoints 16 --no-warmup --cache-type-k q8_0
+    --cache-type-v q8_0`), so side work such as titles and
     memory doesn't evict the conversation, and a long chat doesn't keep growing the model
     server's memory. On the Vulkan backend GAIA also keeps the model's token-embedding tables
     in GPU memory (`--override-tensor token_embd=Vulkan0`, for chat models and the

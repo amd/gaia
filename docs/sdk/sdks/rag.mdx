@@ -93,7 +93,7 @@ flowchart TD
     A(["PDF / DOCX / PPTX / XLSX Document"]) --> B(["EXTRACT TEXT"])
     B --> C(["SPLIT INTO CHUNKS"])
     C --> D(["GENERATE EMBEDDINGS"])
-    D --> E[("STORE IN FAISS")]
+    D --> E[("STORE IN VECTOR INDEX")]
 
     style A fill:#f8f9fa,stroke:#dee2e6,stroke-width:2px,color:#495057
     style B fill:#E2A33E,stroke:#A87B2D,stroke-width:2px,color:#1a1a1a
@@ -113,7 +113,7 @@ This happens each time you ask a question:
 flowchart TD
     F(["User Question"]) --> G(["EMBED QUESTION"])
     G --> H(["SIMILARITY SEARCH"])
-    I[("FAISS Index")] --> H
+    I[("Vector Index")] --> H
     H --> J(["RETRIEVE CHUNKS"])
     J --> K(["SEND TO LLM"])
     K --> L(["GENERATE ANSWER"])
@@ -156,7 +156,7 @@ print(answer)
 1. Extracts text from the PDF
 2. Splits into chunks (default: 500 tokens each)
 3. Generates embeddings for all chunks. A short, empty, or dimensionally inconsistent batch is retried under the existing two-retry policy, then fails indexing if still invalid with an actionable error; partial vectors are never paired with different chunks.
-4. Creates temporary FAISS index
+4. Creates a temporary vector index
 5. Searches for relevant chunks
 6. Sends chunks + question to LLM
 7. Returns the generated answer as a string
@@ -319,7 +319,7 @@ config = RAGConfig(
     max_chunks=5,              # How many chunks to retrieve per query
 
     # === Models ===
-    model="Qwen3.6-35B-A3B-GGUF",  # LLM for generation
+    model="Qwen4-35B-A3B-GGUF",  # LLM for generation
     embedding_model="user.embeddinggemma-300m-GGUF",  # Embedding model
 
     # === Storage ===
@@ -1342,7 +1342,7 @@ Embeddings convert text into vectors (lists of numbers) where similar meanings a
 
 **How similarity is calculated:**
 
-FAISS uses **cosine similarity**—measuring the angle between vectors:
+Similarity is **cosine similarity**—measuring the angle between vectors:
 
 ```
 Vectors pointing same direction    = Similar meaning (score ~1.0)

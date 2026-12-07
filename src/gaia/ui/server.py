@@ -112,6 +112,7 @@ from .security import (
     TUNNEL_COOKIE_NAME,
     ApiTokenMiddleware,
     UIRequestGuardMiddleware,
+    cors_origins,
     require_local_pc,
     via_tunnel,
 )
@@ -550,27 +551,7 @@ def create_app(
             at module level, which calls LemonadeManager.ensure_ready() and can
             trigger a model switch.
             """
-            import faiss  # noqa: F401  # pylint: disable=unused-import
-
-            # Log which SWIG backend faiss actually loaded.
-            # Order matters: check most-optimized first.
-            _swig_variants = [
-                ("faiss.swigfaiss_avx512_spr", "AVX-512 SPR"),
-                ("faiss.swigfaiss_avx512", "AVX-512"),
-                ("faiss.swigfaiss_sve", "SVE"),
-                ("faiss.swigfaiss_avx2", "AVX2"),
-            ]
-            opt = next(
-                (label for mod, label in _swig_variants if mod in sys.modules),
-                None,
-            )
-            if opt:
-                logger.info("faiss: loaded with %s support", opt)
-            else:
-                logger.info(
-                    "faiss: loaded (generic — no AVX2/AVX-512 SWIG module "
-                    "in this wheel; vector search still works, just slower)"
-                )
+            import numpy  # noqa: F401  # pylint: disable=unused-import
 
         def _load_model():
             """Pre-load the expected LLM model so the first prompt skips model loading.
@@ -850,24 +831,18 @@ def create_app(
         lifespan=lifespan,
     )
 
-    # CORS - first-party dev origins only.
+    # CORS - this server's own origin, plus GAIA_UI_ALLOWED_ORIGINS.
     #
     # No tunnel origin is listed: the mobile flow serves the SPA *from*
     # the tunnel, so those requests are same-origin and CORS never
     # applies. A wildcard over a shared self-service namespace
     # (*.ngrok-free.app, *.use.devtunnels.ms) would hand every tenant of
     # those namespaces an approved preflight -- including for the
-    # X-Gaia-UI header the CSRF guard depends on.
+    # X-Gaia-UI header the CSRF guard depends on. Other local ports are
+    # left out too: any project's dev server may be listening there.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            f"http://localhost:{DEFAULT_PORT}",
-            f"http://127.0.0.1:{DEFAULT_PORT}",
-            "http://localhost:5174",
-            "http://127.0.0.1:5174",
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-        ],
+        allow_origins=cors_origins(DEFAULT_PORT),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

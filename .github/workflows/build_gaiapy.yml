@@ -158,8 +158,9 @@ jobs:
 
       - name: Install uv (glibc-floor container)
         if: matrix.container
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
+          prune-cache: true
           # Release builds restore no cache: any job that writes main's cache could poison them.
           enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
 
@@ -174,7 +175,7 @@ jobs:
           # `rag` is required, not optional, in THIS lane: the agent's own
           # pyproject leaves it out because a wheel gets it from `gaia init`
           # into the active interpreter (#2358), and a frozen binary has no
-          # interpreter to install into. Without it faiss/pypdf are absent, the
+          # interpreter to install into. Without it pypdf/pypdfium2 are absent, the
           # RAG tools still register, and document Q&A fails on every call.
           #
           # `anthropic` backs `--use-claude` and `/model`, which the TUI passes
@@ -188,12 +189,16 @@ jobs:
           # tiktoken is named rather than left to arrive through tavily-python:
           # freeze.py bundles its cl100k_base data and fails the build without it.
           #
+          # numpy>=2.5.5: older Linux wheels vendor libgfortran and libquadmath,
+          # which check_bundle_licenses.py fails the build on.
+          #
           # patchelf (a build tool, never bundled) lets freeze.py relink
           # sherpa-onnx to the host's ALSA instead of shipping the LGPL copy
           # its Linux wheel vendors.
           uv pip install --python .venv-freeze \
             -e ".[api,rag,diarize,browser]" \
             -e hub/agents/gaia/python \
+            "numpy>=2.5.5" \
             anthropic \
             pandas \
             matplotlib \

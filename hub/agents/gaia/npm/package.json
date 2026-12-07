@@ -1,6 +1,6 @@
 {
   "name": "@amd-gaia/gaia",
-  "version": "0.3.8",
+  "version": "0.3.10",
   "type": "module",
   "description": "One command to run GAIA: fetches and SHA-256 verifies the flagship agent sidecar and the terminal UI, then launches them. Local and private by default on AMD Ryzen AI, with cloud models when you choose them.",
   "author": "AMD AI Group",
@@ -61,7 +61,8 @@
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
     "prepublishOnly": "npm run clean && npm run build",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:real-sidecar": "vitest run --config vitest.integration.config.ts"
   },
   "devDependencies": {
     "@types/node": "^25.9.9",

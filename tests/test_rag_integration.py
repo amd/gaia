@@ -9,7 +9,7 @@ This test validates end-to-end RAG workflows:
 - PDF text extraction (50+ pages)
 - Semantic chunking
 - Vector embeddings via Lemonade server
-- FAISS similarity search
+- Vector similarity search
 - LLM-based query answering
 - Chat SDK integration
 
@@ -123,7 +123,7 @@ def test_basic_functionality():
         print("✅ RAG SDK imported successfully")
     except ImportError as e:
         print(f"❌ Failed to import RAG SDK: {e}")
-        print("Install dependencies: pip install pypdf sentence-transformers faiss-cpu")
+        print("Install dependencies: pip install pypdf")
         return False
 
     # Test configuration
