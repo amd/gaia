@@ -28,6 +28,7 @@
 
 #include "cli_setup.h"
 #include "gaia_agent.h"
+#include "gaia_setup.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -901,12 +902,20 @@ json StdioServer::runModelCommand(const std::string& arg) {
     if (!listError.empty()) {
         return {{"type", "error"}, {"detail", "Could not switch to " + arg + ". " + listError + " The model was not changed."}};
     }
+    std::string wanted = arg;
+    if (isHybridModel(arg)) {
+        try {
+            wanted = resolveHybridModel(arg);
+        } catch (const std::exception& e) {
+            return {{"type", "error"}, {"detail", e.what()}};
+        }
+    }
     std::string target;
     for (const auto& id : models) {
         const std::string name = id.get<std::string>();
         // The server's own spelling: it lists a registered user.X as X, or the other way round.
-        if (name == arg) target = name;
-        else if (target.empty() && ("user." + name == arg || name == "user." + arg)) target = name;
+        if (name == wanted) target = name;
+        else if (target.empty() && ("user." + name == wanted || name == "user." + wanted)) target = name;
     }
     if (target.empty()) {
         std::string names;

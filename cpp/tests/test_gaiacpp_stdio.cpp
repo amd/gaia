@@ -34,6 +34,7 @@
 #include "../agents/gaiacpp/stdio_server.h"
 #include "gaia/memory_store.h"
 #include "gaia/process.h"
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 
 #ifdef _WIN32
@@ -2269,6 +2270,32 @@ TEST_F(GaiacppStdio, ModelSwitchUsesTheServersSpellingOfAUserModel) {
         EXPECT_EQ(final["type"], "final") << final.dump();
         EXPECT_EQ(json::parse(mock_.receivedBodies().at(i))["model"], cases[i].second);
     }
+}
+
+TEST_F(GaiacppStdio, ModelCommandResolvesHybrid) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
+    testsupport::EnvGuard cfgGuard("GAIA_CONFIG_FILE");
+    cfgGuard.set(cfg.string());
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true},
+        {"id":"amd.CustomCheap","recipe":"cloud","labels":["cloud","chat"]}]})");
+    mock_.pushResponse(answer("from hybrid stdio"));
+    start();
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model hybrid");
+    const json switched = waitTerminal(queries_);
+    ASSERT_TRUE(switched.is_object());
+    ASSERT_EQ(switched["type"], "final") << switched.dump();
+    EXPECT_EQ(agent_->config().modelId, "amd.CustomCheap");
+
+    ask("who answers?");
+    const json final = waitTerminal(queries_);
+    ASSERT_TRUE(final.is_object());
+    ASSERT_EQ(final["type"], "final") << final.dump();
+    EXPECT_EQ(json::parse(mock_.receivedBodies().at(0))["model"], "amd.CustomCheap");
+    finish();
 }
 
 // ---- controls ----
