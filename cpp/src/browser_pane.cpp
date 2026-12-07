@@ -20,6 +20,9 @@
 #include <utility>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <signal.h>
@@ -1284,8 +1287,8 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
         };
     }
 
-    const int effectiveTimeoutSec = std::max(1, timeoutSec);
-    const int effectiveIntervalMs = std::max(10, pollIntervalMs);
+    const int effectiveTimeoutSec = (std::max)(1, timeoutSec);
+    const int effectiveIntervalMs = (std::max)(10, pollIntervalMs);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(effectiveTimeoutSec);
 
     while (std::chrono::steady_clock::now() < deadline) {
@@ -1298,7 +1301,7 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
             };
         }
 
-        const auto sleepUntil = std::min(
+        const auto sleepUntil = (std::min)(
             deadline,
             std::chrono::steady_clock::now() + std::chrono::milliseconds(effectiveIntervalMs));
         while (std::chrono::steady_clock::now() < sleepUntil) {
@@ -1313,7 +1316,7 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
             const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 sleepUntil - std::chrono::steady_clock::now()).count();
             if (remainingMs <= 0) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(std::min<long long>(50, remainingMs)));
+            std::this_thread::sleep_for(std::chrono::milliseconds((std::min)(50LL, static_cast<long long>(remainingMs))));
         }
         if (cancelCheck_ && cancelCheck_()) {
             return {
@@ -1524,7 +1527,7 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         throw std::invalid_argument("steps must be a non-empty array");
     }
     constexpr size_t kMaxBatchSteps = 20;
-    const size_t total = std::min(steps.size(), kMaxBatchSteps);
+    const size_t total = (std::min)(steps.size(), kMaxBatchSteps);
 
     auto originApproved = [&](const std::string& origin) -> bool {
         if (origin.empty()) return false;
