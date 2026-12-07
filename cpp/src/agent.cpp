@@ -867,7 +867,8 @@ private:
 } // namespace
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
-                                const AgentConfig& cfg, bool allowTools) {
+                                const AgentConfig& cfg, bool allowTools,
+                                std::optional<bool> thinkingOverride) {
     // Two agents on the NPU at once each run several times slower than in turn, and taking
     // turns per request still makes each re-read its whole prompt. So the NPU is kept for
     // the turn. Taken before the load, so one agent can't swap the model under another's reply.
@@ -915,12 +916,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["max_tokens"] = cfg.replyTokenLimit();
     requestBody["temperature"] = cfg.temperature;
     if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
+    const std::optional<bool> thinking =
+        thinkingOverride.has_value() ? thinkingOverride : knownThinking(cfg.modelId);
     if (cfg.cardSampling) {
-        if (const auto sampling = knownSampling(cfg.modelId)) {
+        if (const auto sampling = knownSampling(cfg.modelId, thinking)) {
             for (const auto& [key, value] : sampling->items()) requestBody[key] = value;
         }
     }
-    if (const auto thinking = knownThinking(cfg.modelId)) {
+    if (thinking.has_value()) {
         requestBody["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
     }
 
@@ -1395,14 +1398,14 @@ std::string stripReasoning(const std::string& text) {
 
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          const std::string& sysPrompt, const AgentConfig& cfg,
-                                         bool allowTools) {
+                                         bool allowTools, std::optional<bool> thinkingOverride) {
     (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
     int shrinkStage = 0;
     int attempt = 0;
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
-            LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools);
+            LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools, thinkingOverride);
             r.content = stripReasoning(r.content);
             if (isPlaceholderRun(r.content)) {
                 // Not retried: the same server returns the same noise until the model is reloaded.
@@ -2613,6 +2616,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     AgentConfig shortCfg = cfg;
     shortCfg.maxTokens = std::min(cfg.maxTokens, 1024);
     bool shortNext = false;
+    // Mirrors Python's FIRST_REPLY_THINKING_TOKENS / _first_reply_thinks: a small model
+    // run with thinking off thinks on the first reply of each turn (and after a mid-turn
+    // follow-up) so it picks the right call, then turns thinking off so it does not loop.
+    constexpr int kFirstReplyThinkingTokens = 4096;
+    bool firstReplyDone = false;
+    bool thinkingCutOff = false;
     int lastLimit = cfg.replyTokenLimit();
     std::string llmError;       // the model call failure that ended the loop
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
@@ -2708,7 +2717,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // Drain queued follow-ups after the cancel check so a cancelled turn
         // never consumes input it cannot answer; close intake on the last step.
-        drainFollowups(messages);
+        if (drainFollowups(messages) > 0) firstReplyDone = false;
         if (stepsTaken + 1 >= stepsLimit) {
             std::lock_guard<std::mutex> lock(followupMutex_);
             acceptingFollowups_ = false;
@@ -2767,10 +2776,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         LlmResult llmResult;
         const auto llmStarted = std::chrono::steady_clock::now();
         try {
-            const AgentConfig& stepCfg = shortNext ? shortCfg : cfg;
+            const bool thinkFirst = !firstReplyDone && !thinkingCutOff && !shortNext &&
+                                    knownThinking(cfg.modelId) == std::optional<bool>(false) &&
+                                    knownThinkFirstReply(cfg.modelId);
+            firstReplyDone = true;
+            AgentConfig stepCfg = shortNext ? shortCfg : cfg;
+            if (thinkFirst) stepCfg.maxTokens = std::min(stepCfg.maxTokens, kFirstReplyThinkingTokens);
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
-            llmResult = callLlmResilient(messages, turnSystemPrompt, stepCfg);
+            llmResult = callLlmResilient(
+                messages, turnSystemPrompt, stepCfg, true,
+                thinkFirst ? std::optional<bool>(true) : std::nullopt);
+            if (thinkFirst && llmResult.finishReason == "length") thinkingCutOff = true;
         } catch (const std::exception& e) {
             if (!cfg.streaming) console_->stopProgress();
             if (cancelRequested()) {
@@ -3025,6 +3042,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (response.find_first_not_of(" \t\r\n") == std::string::npos) {
             const bool atLimit = llmResult.finishReason == "length";
             emptyAtLimit = emptyAtLimit || atLimit;
+            if (atLimit) thinkingCutOff = true;
             if (atLimit && !llmResult.cutOffReport.empty()) cutOffReport = llmResult.cutOffReport;
             const std::string reported =
                 atLimit && !llmResult.cutOffReport.empty() ? " (" + llmResult.cutOffReport + ")" : "";
@@ -3145,6 +3163,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 continue;
             }
             if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
+                firstReplyDone = false;
                 continue;
             }
             finalAnswer = withUnresolved(parsed.answer.value());
@@ -3250,6 +3269,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 continue;
             }
             if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
+                firstReplyDone = false;
                 continue;
             }
             finalAnswer = withUnresolved(response);

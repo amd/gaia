@@ -75,3 +75,35 @@ def test_a_chosen_reasoning_effort_is_kept_beside_the_switch():
 def test_only_2b_entries_think_on_the_first_reply():
     assert find_model_requirement(TINY_DEFAULT_MODEL_NAME).think_first_reply is True
     assert find_model_requirement(SMALL_DEFAULT_MODEL_NAME).think_first_reply is False
+
+
+def test_midturn_followup_gets_a_fresh_thinking_reply():
+    import queue
+
+    agent = _agent(TINY_DEFAULT_MODEL_NAME)
+    agent._followup_queue = queue.Queue()
+    agent.console = SimpleNamespace(print_info=lambda *_a, **_kw: None)
+    agent._with_long_message_file = lambda framed, raw=None: framed
+
+    assert _thinks(agent._reasoning_request_kwargs()) is True
+    assert _thinks(agent._reasoning_request_kwargs()) is None
+
+    agent._followup_queue.put("also compare ethereum and give a verdict")
+    messages, conversation = [], []
+    assert agent._drain_followups(messages, conversation) == 1
+    assert _thinks(agent._reasoning_request_kwargs()) is True
+    assert _thinks(agent._reasoning_request_kwargs()) is None
+
+
+def test_midturn_followup_stays_non_thinking_after_a_cut_off():
+    import queue
+
+    agent = _agent(TINY_DEFAULT_MODEL_NAME)
+    agent._followup_queue = queue.Queue()
+    agent.console = SimpleNamespace(print_info=lambda *_a, **_kw: None)
+    agent._with_long_message_file = lambda framed, raw=None: framed
+    agent._thinking_cut_offs = 1
+
+    agent._followup_queue.put("also compare ethereum")
+    assert agent._drain_followups([], []) == 1
+    assert _thinks(agent._reasoning_request_kwargs()) is None

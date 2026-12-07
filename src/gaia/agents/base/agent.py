@@ -14491,6 +14491,8 @@ Do NOT wrap conversational replies in JSON.
             # is indistinguishable from the message being dropped.
             self.console.print_info(f"Picked up your follow-up: {text}")
             logger.info("Folded a mid-turn follow-up into the running turn")
+        if taken:
+            self._first_reply_done = False
         return taken
 
     def _with_long_message_file(

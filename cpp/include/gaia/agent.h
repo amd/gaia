@@ -520,13 +520,16 @@ private:
     /// Uses OpenAI-compatible chat completions API.
     /// @param cfg  Config snapshot from the current processQuery() call.
     /// @param allowTools  false sends no tool schemas (the closing answer).
+    /// @param thinkingOverride  when set, overrides knownThinking(cfg.modelId) for this call.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
-                      const AgentConfig& cfg, bool allowTools = true);
+                      const AgentConfig& cfg, bool allowTools = true,
+                      std::optional<bool> thinkingOverride = std::nullopt);
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
     /// one retry after eliding old tool output when the context overflows.
     LlmResult callLlmResilient(std::vector<Message>& messages, const std::string& systemPrompt,
-                               const AgentConfig& cfg, bool allowTools = true);
+                               const AgentConfig& cfg, bool allowTools = true,
+                               std::optional<bool> thinkingOverride = std::nullopt);
 
     // ---- Tool output store ----
 

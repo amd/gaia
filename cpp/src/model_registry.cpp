@@ -102,7 +102,7 @@ std::optional<bool> propsToolCalling(const nlohmann::json& props) {
     return false;
 }
 
-std::optional<nlohmann::json> knownSampling(const std::string& modelId) {
+std::optional<nlohmann::json> knownSampling(const std::string& modelId, std::optional<bool> enableThinking) {
     // Mirrors MODEL_SAMPLING_PROFILES in Python: {id, thinks by default, thinking, non-thinking}.
     // A reasoning model sampled near greedy loops in its reasoning until the reply limit.
     struct Row {
@@ -128,7 +128,7 @@ std::optional<nlohmann::json> knownSampling(const std::string& modelId) {
     const std::string wanted = normalizedModelId(visionOriginal(modelId));
     for (const auto& row : kSampling) {
         if (normalizedModelId(row.id) != wanted) continue;
-        const bool thinks = knownThinking(modelId).value_or(row.thinksByDefault);
+        const bool thinks = enableThinking.value_or(knownThinking(modelId).value_or(row.thinksByDefault));
         const char* chosen = thinks ? row.thinking : row.nonThinking;
         if (!chosen) chosen = row.thinking ? row.thinking : row.nonThinking;
         return nlohmann::json::parse(chosen);
@@ -185,6 +185,19 @@ std::optional<bool> knownThinking(const std::string& modelId) {
         if (normalizedModelId(id) == wanted) return thinking;
     }
     return std::nullopt;
+}
+
+bool knownThinkFirstReply(const std::string& modelId) {
+    // Mirrors ``think_first_reply`` in Python's MODELS.
+    static const std::vector<std::string> kThinkFirstReply = {
+        "Qwen3.5-2B-GGUF",
+        "user.Qwen3.5-2B-Text-GGUF",
+    };
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
+    for (const auto& id : kThinkFirstReply) {
+        if (normalizedModelId(id) == wanted) return true;
+    }
+    return false;
 }
 
 const std::vector<std::string>& knownThinkingLevels(const std::string& modelId) {
