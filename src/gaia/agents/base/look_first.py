@@ -30,10 +30,15 @@ LOOK_FIRST_PROMPT = (
 )
 
 
-def _without_root(text: str, roots: Set[str]) -> str:
-    """*text* with the bare working folder dropped, so a space can't split it.
+#: Stands in for the working folder while tokenizing; has no space to split on.
+_ROOT_MARK = "GAIAWORKFOLDER0"
 
-    Only the folder on its own goes; a path under it is left whole.
+
+def _mark_root(text: str, roots: Set[str]) -> str:
+    """*text* with the working folder swapped for :data:`_ROOT_MARK`.
+
+    A space in the folder's path would otherwise split it, and paths under it,
+    into pieces that point at its parent.
     """
     forms = sorted(
         {r.rstrip("\\/") for r in roots if r.rstrip("\\/")}, key=len, reverse=True
@@ -42,7 +47,7 @@ def _without_root(text: str, roots: Set[str]) -> str:
         return text
     flags = re.IGNORECASE if os.name == "nt" else 0
     root_re = r"(?<![\w.\-\\/])(?:" + "|".join(re.escape(f) for f in forms) + ")"
-    return re.sub(rf"{root_re}[\\/]?(?![\w\-]|\.\w|[\\/])", " ", text, flags=flags)
+    return re.sub(rf"{root_re}(?![\w\-]|\.\w)", _ROOT_MARK, text, flags=flags)
 
 
 def named_workspace_paths(request: str, root: str) -> List[str]:
@@ -52,10 +57,12 @@ def named_workspace_paths(request: str, root: str) -> List[str]:
     not what to look at.
     """
     root_real = os.path.realpath(root)
-    text = _without_root(instruction_part(request), {root, root_real})
+    text = _mark_root(instruction_part(request), {root, root_real})
     found: List[str] = []
     for token in _PATH_TOKEN.findall(text):
         token = token.rstrip(".")
+        if token.startswith(_ROOT_MARK):
+            token = root + token[len(_ROOT_MARK) :]
         if not token or token in found:
             continue
         path = os.path.realpath(
