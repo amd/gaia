@@ -44,6 +44,7 @@ import {
   isPlaceholderSha,
   loadLock,
   resolveEntry,
+  taskkillExe,
 } from "./platform.js";
 
 const log = createLogger("lifecycle");
@@ -258,7 +259,7 @@ function killTreeSync(sidecar: Sidecar): void {
   if (child.exitCode !== null || child.signalCode !== null) return;
   try {
     if (process.platform === "win32") {
-      const r = spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+      const r = spawnSync(taskkillExe(), ["/PID", String(child.pid), "/T", "/F"], {
         stdio: ["ignore", "ignore", "pipe"],
         encoding: "utf8",
       });
@@ -629,24 +630,33 @@ export async function shutdown(sidecar: Sidecar, timeoutMs = 5000): Promise<void
   let killDiagnostic = "";
 
   if (process.platform === "win32") {
-    const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    let taskkillErr = "";
-    killer.stderr?.on("data", (d) => {
-      taskkillErr += String(d);
-    });
-    killer.on("error", (e) => {
-      killDiagnostic = `taskkill could not be launched: ${e.message}`;
+    let exe: string | undefined;
+    try {
+      exe = taskkillExe();
+    } catch (e) {
+      killDiagnostic = `taskkill could not be located: ${(e as Error).message}`;
       log.error(killDiagnostic);
-    });
-    killer.on("exit", (code) => {
-      if (code === 0) return;
-      killDiagnostic =
-        `taskkill /PID ${pid} /T /F exited ${String(code)}: ` +
-        `${taskkillErr.trim() || "(no output)"}`;
-      log.error(killDiagnostic);
-    });
+    }
+    if (exe !== undefined) {
+      const killer = spawn(exe, ["/PID", String(pid), "/T", "/F"], {
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      let taskkillErr = "";
+      killer.stderr?.on("data", (d) => {
+        taskkillErr += String(d);
+      });
+      killer.on("error", (e) => {
+        killDiagnostic = `taskkill could not be launched: ${e.message}`;
+        log.error(killDiagnostic);
+      });
+      killer.on("exit", (code) => {
+        if (code === 0) return;
+        killDiagnostic =
+          `taskkill /PID ${pid} /T /F exited ${String(code)}: ` +
+          `${taskkillErr.trim() || "(no output)"}`;
+        log.error(killDiagnostic);
+      });
+    }
   } else {
     try {
       process.kill(-pid, "SIGTERM"); // negative pid → the whole process group

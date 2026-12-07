@@ -67,7 +67,7 @@ GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell
 struct ToolInfo;
 
 /// Why `tool` must not run while the internet is off for a chat, or "" when
-/// the call stays on this PC: web_fetch to another host, any MCP tool, a shell
+/// the call stays on this PC: web_fetch to another host, any MCP tool, install_cli, a shell
 /// command that goes online, or a fetch of a remote URL.
 /// `shellEnv` and `shellCwd` are what the shell session holds (exported variables, its folder),
 /// so a program named by `$TOOL` or a script named by a relative path is found.

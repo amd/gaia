@@ -89,6 +89,36 @@ TEST(MemoryStoreTest, ARefusedSecretIsStillInThisChat) {
     }
 }
 
+TEST(MemoryStoreTest, TheModelCannotSaveABareValueALaterChatCouldNotFind) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    for (const char* bare : {"192.168.1.1", " 8141 ", "+1 (555) 010-0199", "2026-12-31", "$42.50", "v2.3.1",
+                             "#7", "10.0.0.7:8080/", "::1"}) {
+        const json out = reg.executeTool("remember", json{{"fact", bare}});
+        EXPECT_EQ(out["status"], "error") << bare;
+        EXPECT_NE(out.value("error", "").find("full statement"), std::string::npos) << out.dump();
+    }
+    EXPECT_EQ(m.count(), 0u);
+
+    // UTF-8 escapes: Chinese "likes tea", German "fridge broken".
+    for (const char* fact : {"The router admin page is 192.168.1.1", "Port 8141", "Likes tea",
+                             "\xe5\x96\x9c\xe6\xac\xa2\xe8\x8c\xb6", "K\xc3\xbc" "hlschrank kaputt"}) {
+        EXPECT_EQ(reg.executeTool("remember", json{{"fact", fact}})["status"], "success") << fact;
+    }
+    const auto hits = m.recall("router admin page");
+    ASSERT_FALSE(hits.empty());
+    EXPECT_NE(hits[0].content.find("192.168.1.1"), std::string::npos);
+
+    const json updated = reg.executeTool("update_memory", json{{"id", hits[0].id}, {"fact", "192.168.0.1"}});
+    EXPECT_EQ(updated["status"], "error") << updated.dump();
+    EXPECT_NE(m.recall("router admin page")[0].content.find("192.168.1.1"), std::string::npos);
+
+    // The Memory page stores what the user typed, words or not.
+    EXPECT_NO_THROW(m.remember("192.168.1.1"));
+}
+
 TEST(MemoryStoreTest, SensitiveEntriesStayOutOfDefaultListings) {
     MemoryStore m(":memory:");
     m.remember("Has a dentist appointment on Friday", "reminder", "", "", true);

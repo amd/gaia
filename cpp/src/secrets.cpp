@@ -3,6 +3,8 @@
 
 #include "gaia/secrets.h"
 
+#include "windows_name.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -735,7 +737,11 @@ std::string redactFileText(const std::string& text) {
 bool holdsCredentials(const std::string& text) { return !text.empty() && redactFileText(text) != text; }
 
 bool isCredentialFileName(const std::string& name) {
+#ifdef _WIN32
+    const std::string lowered = lowerCopy(detail::windowsOpenedName(name));
+#else
     const std::string lowered = lowerCopy(name);
+#endif
     return credentialFileNames().count(lowered) > 0 || credentialFileExtensions().count(extensionOf(lowered)) > 0;
 }
 

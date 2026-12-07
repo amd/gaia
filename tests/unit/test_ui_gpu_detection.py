@@ -284,6 +284,76 @@ def test_system_status_gives_no_start_command_for_gaias_own_server(
     assert body["start_instruction"] is None
 
 
+def _no_lemonade_found(monkeypatch):
+    """A PC where GAIA finds no Lemonade install and runs no server of its own."""
+    from gaia.llm.lemonade_launcher import LemonadeTooling
+
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.configured_lemonade_url", lambda: None
+    )
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_launcher.gaia_runs_lemonade", lambda base_url=None: False
+    )
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_launcher._macos_app_installed", lambda: False
+    )
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_launcher.resolve_lemonade",
+        lambda: LemonadeTooling(found=False, kind="modern"),
+    )
+    monkeypatch.setattr("gaia.ui.routers.system._answered_urls", set())
+
+
+@pytest.mark.allow_network
+def test_a_stopped_server_that_answered_before_is_not_called_not_installed(
+    stub_lemonade, monkeypatch
+):
+    """A server the user runs themselves stopped: it is installed, so no setup."""
+    from gaia.llm.lemonade_launcher import OTHER_SERVER_START_HINT
+
+    _no_lemonade_found(monkeypatch)
+    client = TestClient(create_app(db_path=":memory:"))
+    stub_lemonade({"/health": {}, "/models": {"data": []}, "/system-info": {}})
+    assert client.get("/api/system/status").json()["lemonade_running"] is True
+
+    stub_lemonade({})  # every probe 404s: the server stopped
+    body = client.get("/api/system/status").json()
+
+    assert body["lemonade_running"] is False
+    assert body["start_command"] is None
+    assert "gaia init" not in body["start_instruction"]
+    assert "not installed" not in body["start_instruction"]
+    assert body["start_instruction"].endswith(OTHER_SERVER_START_HINT)
+
+
+@pytest.mark.allow_network
+def test_a_server_never_seen_still_gets_setup(stub_lemonade, monkeypatch):
+    """Nothing answered and nothing is installed: setup is the right remedy."""
+    from gaia.llm.lemonade_launcher import NOT_INSTALLED_START_HINT
+
+    _no_lemonade_found(monkeypatch)
+    stub_lemonade({})
+    body = TestClient(create_app(db_path=":memory:")).get("/api/system/status").json()
+
+    assert body["lemonade_running"] is False
+    assert body["start_instruction"] == NOT_INSTALLED_START_HINT
+
+
+@pytest.mark.allow_network
+def test_a_server_seen_at_another_address_does_not_count(stub_lemonade, monkeypatch):
+    """Only the address GAIA uses now proves an install."""
+    from gaia.llm.lemonade_launcher import NOT_INSTALLED_START_HINT
+
+    _no_lemonade_found(monkeypatch)
+    monkeypatch.setattr(
+        "gaia.ui.routers.system._answered_urls", {"http://10.0.0.9:9000/api/v1"}
+    )
+    stub_lemonade({})
+    body = TestClient(create_app(db_path=":memory:")).get("/api/system/status").json()
+
+    assert body["start_instruction"] == NOT_INSTALLED_START_HINT
+
+
 @pytest.mark.parametrize("fixture,expected_name,expected_vram", REAL_PAYLOADS)
 @pytest.mark.allow_network
 def test_system_status_reports_gpu(
