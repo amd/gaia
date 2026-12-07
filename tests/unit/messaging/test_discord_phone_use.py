@@ -551,3 +551,45 @@ def test_a_windows_path_names_only_the_file_in_the_note(tmp_path):
     note = _texts(ad)[-1]
     assert "secret plan.docx" in note
     assert "Users" not in note
+
+
+def test_full_access_sends_a_file_the_model_names_without_asking(tmp_path, monkeypatch):
+    """GAIA_AUTO_APPROVE_TOOLS is Full access: no note, the file goes."""
+    doc = tmp_path / "chart.png"
+    doc.write_bytes(b"png")
+    monkeypatch.setattr(da, "auto_approve_env_enabled", lambda: True)
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    turn = _turn(ad, clock, "summarise this web page")
+    ad._on_agent_event({"type": "final", "answer": f"Summary.\n[[send: {doc}]]"}, turn)
+
+    assert _files(ad) == [doc.resolve()]
+    assert not any("Not sent" in t for t in _texts(ad))
+
+
+def test_full_access_still_keeps_key_files_on_the_pc(tmp_path, monkeypatch):
+    (tmp_path / "id_rsa").write_text("secret")
+    monkeypatch.setattr(da, "auto_approve_env_enabled", lambda: True)
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    turn = _turn(ad, clock, "hello")
+    ad._on_agent_event(
+        {"type": "final", "answer": f"[[send: {tmp_path / 'id_rsa'}]]"}, turn
+    )
+
+    assert _files(ad) == []
+
+
+@pytest.mark.parametrize(
+    "question", ["send me the report", "attach my notes", "can I get that PDF?"]
+)
+def test_a_file_the_user_asked_for_goes_with_no_prompt(tmp_path, question):
+    doc = tmp_path / "report.pdf"
+    doc.write_bytes(b"%PDF")
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    turn = _turn(ad, clock, question)
+    ad._on_agent_event({"type": "final", "answer": f"[[send: {doc}]]"}, turn)
+
+    assert _files(ad) == [doc.resolve()]
+    assert not any("Not sent" in t or "Allow" in t for t in _texts(ad))

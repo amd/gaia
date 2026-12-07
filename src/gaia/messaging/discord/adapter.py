@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Set, Tuple
 
+from gaia.agents.base.console import auto_approve_env_enabled
 from gaia.automations import outbox
 from gaia.automations import runner as automations
 from gaia.automations import tick as automation_tick
@@ -1781,7 +1782,8 @@ class DiscordAdapter:
         if not failed and SEND_MARK.search(answer):
             asked = [raw.strip("`\"' ") for raw in SEND_MARK.findall(answer)]
             answer = re.sub(r"\n{3,}", "\n\n", SEND_MARK.sub("", answer)).strip()
-            if FILE_ASK.search(target.question):
+            # Full access sends what the model names, as it runs any tool.
+            if FILE_ASK.search(target.question) or auto_approve_env_enabled():
                 only_files = not answer
                 answer = answer or "-# Sent."
             else:
@@ -1791,8 +1793,7 @@ class DiscordAdapter:
                     len(asked),
                 )
                 names = ", ".join(
-                    f"`{neutralize(PureWindowsPath(raw).name or raw)}`"
-                    for raw in asked
+                    f"`{neutralize(PureWindowsPath(raw).name or raw)}`" for raw in asked
                 )
                 note = (
                     f"-# Not sent: {names}. You didn't ask for a file, so it "

@@ -5479,8 +5479,8 @@ class MemoryStore:
                 if matches:
                     best = min(
                         matches,
-                        key=lambda r: abs(
-                            (_as_datetime(r[3]) - said_at).total_seconds()
+                        key=lambda r, at=said_at: abs(
+                            (_as_datetime(r[3]) - at).total_seconds()
                         ),
                     )
                     doomed.append(best[0])

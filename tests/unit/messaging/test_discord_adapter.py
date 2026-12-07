@@ -1443,9 +1443,7 @@ def test_a_lapsed_grant_asks_again():
     ],
 )
 def test_a_grant_without_a_sound_time_is_not_in_force(grant):
-    state.write_json(
-        state.always_path(), {"owner_id": OWNER, "grants": {_GH: grant}}
-    )
+    state.write_json(state.always_path(), {"owner_id": OWNER, "grants": {_GH: grant}})
     assert state.always_keys(OWNER) == set()
     assert state.always_labels() == []
 
