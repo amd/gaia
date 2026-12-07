@@ -98,14 +98,14 @@ def test_preflight_recommends_the_model_chat_will_load(
     The wizard said "Gemma-4-E4B is downloaded and ready" on a Strix Halo whose
     chat then asked for the 23 GB Qwen3.6 nobody had pulled.
     """
-    default_model["model"] = "Qwen3.6-35B-A3B-GGUF"
+    default_model["model"] = "Qwen4-35B-A3B-GGUF"
     monkeypatch.setattr(onboarding_mod, "_probe_lemonade_devices", _stub_devices())
     monkeypatch.setattr(compatibility, "detect_total_memory_gb", lambda: 64.0)
     monkeypatch.setattr(compatibility, "detect_free_disk_gb", lambda _p: 500.0)
 
     body = client.get("/api/onboarding/preflight").json()
 
-    assert body["recommended_model"] == "Qwen3.6-35B-A3B-GGUF"
+    assert body["recommended_model"] == "Qwen4-35B-A3B-GGUF"
     assert body["required_disk_gb"] > 23.3
 
 
@@ -113,7 +113,7 @@ def test_preflight_recommends_the_model_chat_will_load(
 def test_preflight_blocks_when_the_default_model_does_not_fit_on_disk(
     client, monkeypatch, default_model
 ):
-    default_model["model"] = "Qwen3.6-35B-A3B-GGUF"
+    default_model["model"] = "Qwen4-35B-A3B-GGUF"
     monkeypatch.setattr(onboarding_mod, "_probe_lemonade_devices", _stub_devices())
     monkeypatch.setattr(compatibility, "detect_total_memory_gb", lambda: 64.0)
     monkeypatch.setattr(compatibility, "detect_free_disk_gb", lambda _p: 10.0)

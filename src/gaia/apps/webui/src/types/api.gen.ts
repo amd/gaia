@@ -158,6 +158,7 @@ export interface ApiSchemas {
   TaskCreate: TaskCreate;
   TaskStatusUpdate: TaskStatusUpdate;
   TemperatureUsage: TemperatureUsage;
+  ThinkingRequest: ThinkingRequest;
   ToolConfirmRequest: ToolConfirmRequest;
   TurnRouteResponse: TurnRouteResponse;
   TurnSummaryCost: TurnSummaryCost;
@@ -1855,6 +1856,13 @@ export interface TaskCreate {
 export interface TaskStatusUpdate {
   result?: string | null;
   status: string;
+}
+/**
+ * ``level`` None returns the model to its own default.
+ */
+export interface ThinkingRequest {
+  level?: string | null;
+  model: string;
 }
 /**
  * Request body for the tool confirmation endpoint.

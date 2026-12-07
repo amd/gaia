@@ -3505,7 +3505,7 @@ class TestModelSmokeTest:
         client.health_check.return_value = {
             "all_models_loaded": [
                 {
-                    "model_name": "Qwen3.6-35B-A3B-GGUF",
+                    "model_name": "Qwen4-35B-A3B-GGUF",
                     "type": "llm",
                     "recipe_options": {"ctx_size": 1 << 20},
                 }
@@ -3517,14 +3517,14 @@ class TestModelSmokeTest:
     def test_reasoning_only_reply_passes(self):
         ok, error = self._cmd()._test_model_inference(
             self._client({"content": "", "reasoning_content": "The user wants"}),
-            "Qwen3.6-35B-A3B-GGUF",
+            "Qwen4-35B-A3B-GGUF",
         )
         assert (ok, error) == (True, None)
 
     def test_an_empty_reply_still_fails(self):
         ok, error = self._cmd()._test_model_inference(
             self._client({"content": "", "reasoning_content": ""}),
-            "Qwen3.6-35B-A3B-GGUF",
+            "Qwen4-35B-A3B-GGUF",
         )
         assert (ok, error) == (False, "Empty response")
 
@@ -3605,7 +3605,7 @@ class TestHardwareChatModel(unittest.TestCase):
 
     def _client(self, system_info, have=()):
         client = MagicMock()
-        client.health_check.return_value = {"status": "ok", "version": "2026.44.1"}
+        client.health_check.return_value = {"status": "ok", "version": "2026.50.3"}
         client.get_system_info.return_value = system_info
         client.check_model_available.side_effect = lambda m: m in have
         client.ensure_model_downloaded.return_value = True

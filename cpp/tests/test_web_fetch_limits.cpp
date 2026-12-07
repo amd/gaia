@@ -521,3 +521,162 @@ TEST(WebFetchTimeLimit, ALookupLeftBehindFinishesSafelyAndTheNextOneStillWorks) 
     EXPECT_TRUE(c.resolved);
     EXPECT_FALSE(c.blocked.empty());
 }
+
+// ---- GAIA_WEB_ALLOWED_HOSTS ------------------------------------------------
+// The Python agent's rule: a host named there may reach loopback, and nothing else changes.
+
+namespace {
+
+struct AllowedHosts {
+    explicit AllowedHosts(const char* v) { setEnv("GAIA_WEB_ALLOWED_HOSTS", v); }
+    ~AllowedHosts() { setEnv("GAIA_WEB_ALLOWED_HOSTS", ""); }
+};
+
+bool refused(const json& r) { return r.value("status", "") == "error" && has(r.value("error", ""), "Refused"); }
+
+}  // namespace
+
+TEST(WebAllowedHosts, AListedHostIsFetchedOnLoopback) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("fixture page", "text/plain"); });
+    page.start();
+    AllowedHosts allowed("127.0.0.1");
+    const json r = fetch("http" + page.at("/p"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("text", ""), "fixture page");
+    EXPECT_EQ(page.hits.load(), 1);
+}
+
+TEST(WebAllowedHosts, EntriesAreTrimmedAndMatchedOneByOne) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("ok", "text/plain"); });
+    page.start();
+    AllowedHosts allowed(" example.test ,\t127.0.0.1 , ");
+    const json r = fetch("http" + page.at("/p"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+}
+
+TEST(WebAllowedHosts, AnUnlistedHostOnLoopbackIsStillRefused) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("x", "text/plain"); });
+    page.start();
+    const std::string port = std::to_string(page.port);
+    // Matched as written: the address another spelling or name reaches does not count.
+    for (const char* list : {"localhost", "127.0.0.2", "127.0.0.10", "127.0.0.1.nip.io", "2130706433"}) {
+        AllowedHosts allowed(list);
+        const json r = fetch("http://127.0.0.1:" + port + "/p");
+        EXPECT_TRUE(refused(r)) << list << ": " << r.dump();
+    }
+    {
+        AllowedHosts allowed("127.0.0.1");
+        for (const std::string& url : {"http://127.1:" + port + "/p", "http://2130706433:" + port + "/p",
+                                       "http://[::1]:" + port + "/p", "http://localhost:" + port + "/p"}) {
+            EXPECT_TRUE(refused(fetch(url))) << url;
+        }
+    }
+    EXPECT_EQ(page.hits.load(), 0);
+}
+
+TEST(WebAllowedHosts, EmptyOrBlankValuesAllowNothing) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("x", "text/plain"); });
+    page.start();
+    for (const char* list : {"", " ", ",", " , ,\t", "*", "0.0.0.0"}) {
+        AllowedHosts allowed(list);
+        const json r = fetch("http" + page.at("/p"));
+        EXPECT_TRUE(refused(r)) << "'" << list << "': " << r.dump();
+    }
+    EXPECT_EQ(page.hits.load(), 0);
+}
+
+TEST(WebAllowedHosts, AListedHostOnAPrivateLinkLocalOrMetadataAddressIsStillRefused) {
+    LookupCounter counter;
+    const char* hosts[] = {"10.0.0.1", "192.168.1.1", "172.16.0.1", "100.64.0.1", "169.254.169.254", "0.0.0.0",
+                           "fe80::1", "fd00::1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe"};
+    std::string list;
+    for (const char* h : hosts) list += std::string(list.empty() ? "" : ",") + h;
+    AllowedHosts allowed(list.c_str());
+    for (const char* h : hosts) {
+        const std::string host(h);
+        const std::string authority = host.find(':') != std::string::npos ? "[" + host + "]" : host;
+        const json r = fetch("http://" + authority + "/latest/meta-data/");
+        EXPECT_TRUE(refused(r)) << host << ": " << r.dump();
+        EXPECT_FALSE(WebTools::checkHost(host, {}, true).blocked.empty()) << host;
+    }
+    EXPECT_EQ(counter.lookups.load(), 0);
+}
+
+TEST(WebAllowedHosts, OnlyLoopbackIsLetThroughByTheScreen) {
+    for (const char* host : {"127.0.0.1", "127.255.255.254", "::1", "localhost"}) {
+        const WebTools::HostCheck open = WebTools::checkHost(host, {}, true);
+        EXPECT_TRUE(open.resolved) << host;
+        EXPECT_TRUE(open.blocked.empty()) << host << " refused as " << open.blocked;
+        EXPECT_FALSE(WebTools::checkHost(host).blocked.empty()) << host << " passed without being listed";
+    }
+}
+
+TEST(WebAllowedHosts, ARedirectFromAnAllowedHostToABlockedAddressIsRefused) {
+    LocalServer page;
+    page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("landed", "text/plain"); });
+    page.srv.Get("/to-self", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("/p"); });
+    page.srv.Get("/to-metadata", [](const httplib::Request&, httplib::Response& res) {
+        res.set_redirect("http://169.254.169.254/latest/meta-data/");
+    });
+    page.srv.Get("/to-private", [](const httplib::Request&, httplib::Response& res) {
+        res.set_redirect("http://10.0.0.1/admin");
+    });
+    page.srv.Get("/to-unlisted-name", [&page](const httplib::Request&, httplib::Response& res) {
+        res.set_redirect("http://localhost:" + std::to_string(page.port) + "/p");
+    });
+    page.start();
+    AllowedHosts allowed("127.0.0.1");
+
+    const json self = fetch("http" + page.at("/to-self"));
+    EXPECT_EQ(self.value("text", ""), "landed") << self.dump();
+    for (const char* path : {"/to-metadata", "/to-private", "/to-unlisted-name"}) {
+        const int before = page.hits.load();
+        const json r = fetch("http" + page.at(path));
+        EXPECT_TRUE(refused(r)) << path << ": " << r.dump();
+        EXPECT_EQ(page.hits.load(), before + 1) << path << ": only the redirect itself was served";
+    }
+}
+
+TEST(WebAllowedHosts, WebSearchReachesAListedLoopbackEndpointAndRefusesAnUnlistedOne) {
+    LocalServer page;
+    page.srv.Post("/html/", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content("<html><body>no results</body></html>", "text/html");
+    });
+    page.start();
+    setEnv("GAIA_WEB_SEARCH_URL", ("http" + page.at("/html/")).c_str());
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    {
+        AllowedHosts allowed("");
+        const json r = reg.executeTool("web_search", {{"query", "anything"}});
+        EXPECT_TRUE(refused(r)) << r.dump();
+        EXPECT_EQ(page.hits.load(), 0);
+    }
+    {
+        AllowedHosts allowed("127.0.0.1");
+        const json r = reg.executeTool("web_search", {{"query", "anything"}});
+        EXPECT_FALSE(refused(r)) << r.dump();
+        EXPECT_GE(page.hits.load(), 1);
+    }
+    setEnv("GAIA_WEB_SEARCH_URL", "");
+}
+
+TEST(WebAllowedHosts, OpenUrlOpensAListedLoopbackHostAndRefusesTheRest) {
+    std::vector<std::string> opened;
+    ToolRegistry reg;
+    reg.registerTool(WebTools::openUrl([&](const std::string& url) {
+        opened.push_back(url);
+        return true;
+    }));
+    AllowedHosts allowed("127.0.0.1,169.254.169.254");
+    EXPECT_EQ(reg.executeTool("open_url", {{"url", "http://127.0.0.1:4200/"}}).value("status", ""), "success");
+    for (const char* url : {"http://169.254.169.254/", "http://[::1]:4200/", "http://10.0.0.1/"}) {
+        EXPECT_TRUE(refused(reg.executeTool("open_url", {{"url", url}}))) << url;
+    }
+    ASSERT_EQ(opened.size(), 1u);
+    EXPECT_EQ(opened[0], "http://127.0.0.1:4200/");
+}

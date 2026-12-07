@@ -26,7 +26,7 @@ from gaia.ui.sidecar import daemon_client
 from gaia.ui.sidecar.profiles import GAIA_PROFILE
 from gaia.ui.sse_handler import SSEOutputHandler
 
-LOCAL_MODEL = "Qwen3.6-35B-A3B-GGUF"
+LOCAL_MODEL = "Qwen4-35B-A3B-GGUF"
 ANSWER = "The door code on line 211 is 7351-ORCA."
 
 

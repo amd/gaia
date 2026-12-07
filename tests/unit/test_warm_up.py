@@ -105,7 +105,7 @@ class _Agent(Agent):
 
     def __init__(self):  # pylint: disable=super-init-not-called
         self.chat = _Chat()
-        self.model_id = "Qwen3.6-35B-A3B-GGUF"
+        self.model_id = "Qwen4-35B-A3B-GGUF"
         self.tool_loader = None
         self.applied = []
         self._active_tool_filter = None
@@ -152,7 +152,7 @@ def test_warm_up_primes_with_the_real_prompt_and_a_one_token_budget():
         "tools": [{"name": "read_file"}],
         "max_tokens": 1,
     }
-    assert steps == ["Loading Qwen3.6-35B-A3B-GGUF and reading its instructions"]
+    assert steps == ["Loading Qwen4-35B-A3B-GGUF and reading its instructions"]
     assert "seconds" in result
 
 

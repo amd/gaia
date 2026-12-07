@@ -299,6 +299,9 @@ class GaiaConfig:
         context_sizes: Context window, in tokens, the user chose per local
             model in the Agent UI (model id -> tokens). Every load of that
             model uses it; a model not listed gets GAIA's automatic size.
+        thinking_levels: How hard a local model thinks before it answers, as
+            the user chose per model in the Agent UI (model id -> level). A
+            model not listed thinks as it does by default.
         undo_retention_days: Keep the copies that let a turn's file changes be
             undone for this many days.
         undo_max_mb: Keep at most this many megabytes of those copies; the
@@ -391,6 +394,7 @@ class GaiaConfig:
     llamacpp_backend: Optional[str] = None
     cloud_reasoning_effort: str = "off"
     context_sizes: Dict[str, int] = field(default_factory=dict)
+    thinking_levels: Dict[str, str] = field(default_factory=dict)
     undo_retention_days: int = 7
     undo_max_mb: int = 500
     skipped_models: List[str] = field(default_factory=list)
@@ -750,6 +754,18 @@ class GaiaConfig:
                 "hand, or delete the key to go back to automatic sizes."
             )
 
+    @staticmethod
+    def _check_thinking_levels(value: Any, config_file: Path) -> None:
+        if not isinstance(value, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and v.strip()
+            for k, v in value.items()
+        ):
+            raise GaiaConfigError(
+                f"GAIA config at {config_file}: 'thinking_levels' must map model ids "
+                f'to a level such as "low" or "high", but it is {value!r}. Fix it '
+                "by hand, or delete the key to go back to each model's default."
+            )
+
     @classmethod
     def field_names(cls) -> List[str]:
         """Return the configurable field names (drives the CLI ``config`` cmd)."""
@@ -860,6 +876,8 @@ class GaiaConfig:
             )
         if "context_sizes" in data:
             cls._check_context_sizes(data["context_sizes"], config_file)
+        if "thinking_levels" in data:
+            cls._check_thinking_levels(data["thinking_levels"], config_file)
         if "skipped_models" in data:
             skipped = data["skipped_models"]
             if not isinstance(skipped, list) or not all(
@@ -1147,6 +1165,11 @@ class GaiaConfig:
         if key == "context_sizes":
             raise GaiaConfigError(
                 "context_sizes is set per model: choose a context size in the "
+                "Agent UI under Settings › Agent & model, or edit config.json by hand."
+            )
+        if key == "thinking_levels":
+            raise GaiaConfigError(
+                "thinking_levels is set per model: choose a thinking level in the "
                 "Agent UI under Settings › Agent & model, or edit config.json by hand."
             )
         setattr(self, key, self._coerce(key, value))

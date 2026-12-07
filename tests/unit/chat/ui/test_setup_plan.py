@@ -55,7 +55,7 @@ class _FakeLemonade:
     """A running Lemonade on a PC with *capacity*; *downloaded* models are on disk."""
 
     def __init__(
-        self, capacity, downloaded=(), version="2026.44.1", ram_gb=None, carve_out=None
+        self, capacity, downloaded=(), version="2026.50.3", ram_gb=None, carve_out=None
     ):
         self.capacity = capacity
         self.downloaded = set(downloaded)
@@ -112,7 +112,7 @@ class _FakeLemonade:
 def running(monkeypatch):
     """Point the plan at a fake running server on *capacity*."""
 
-    def use(capacity, downloaded=(), version="2026.44.1", ram_gb=None, carve_out=None):
+    def use(capacity, downloaded=(), version="2026.50.3", ram_gb=None, carve_out=None):
         fake = _FakeLemonade(capacity, downloaded, version, ram_gb, carve_out)
         monkeypatch.setattr(sp, "_client", lambda url: fake)
         return fake
@@ -268,6 +268,13 @@ def test_use_mine_on_a_big_pc_names_the_large_model_and_its_real_size(running):
     assert plan["memory_gb"] == round(96 * GB_PER_GIB)
 
 
+def test_an_older_lemonade_on_a_big_pc_plans_gemma(running):
+    running(BIG_GPU, version="2026.44.1")
+    plan = sp.build_plan()
+    assert plan["chat_model"]["id"] == DEFAULT_MODEL_NAME
+    assert LARGE_DEFAULT_MODEL_NAME not in _plan_ids(plan)
+
+
 def test_chat_on_a_cloud_model_plans_no_local_chat_download(running, config_file):
     """Settings must not arm a 23 GB download nobody chose while chat runs in the cloud."""
     running(BIG_GPU)
@@ -301,9 +308,9 @@ def test_options_say_which_models_fit(running):
 
 
 def test_options_show_the_size_settings_shows(running, monkeypatch):
-    """A server that lists GiB (5.56, 21.7) still reads 5.97 and 23.3 GB here."""
+    """A server that lists GiB (5.56, 34.59) still reads 5.97 and 37.1 GB here."""
     fake = running(BIG_GPU)
-    gib = {LARGE_DEFAULT_MODEL_NAME: 21.7, DEFAULT_MODEL_NAME: 5.56}
+    gib = {LARGE_DEFAULT_MODEL_NAME: 34.59, DEFAULT_MODEL_NAME: 5.56}
     listed = fake.list_models
     monkeypatch.setattr(
         fake,
@@ -316,7 +323,7 @@ def test_options_show_the_size_settings_shows(running, monkeypatch):
     )
     options = {o["id"]: o for o in sp.build_plan()["options"]}
     assert options[DEFAULT_MODEL_NAME]["size_gb"] == 5.97
-    assert options[LARGE_DEFAULT_MODEL_NAME]["size_gb"] == 23.3
+    assert options[LARGE_DEFAULT_MODEL_NAME]["size_gb"] == 37.1
 
 
 def test_picking_the_smaller_model_saves_it_and_drops_the_large_download(

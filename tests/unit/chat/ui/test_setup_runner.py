@@ -375,9 +375,9 @@ def test_setup_output_removes_ansi_codes_from_the_model_and_details_log():
 
 def test_describe_reads_the_chat_model_setup_chose():
     progress = sr.describe(
-        "   Chat model: Qwen3.6-35B-A3B-GGUF — this PC has 32 GB for models (AMD iGPU)"
+        "   Chat model: Qwen4-35B-A3B-GGUF — this PC has 32 GB for models (AMD iGPU)"
     )
-    assert progress is not None and progress.chat_model == "Qwen3.6-35B-A3B-GGUF"
+    assert progress is not None and progress.chat_model == "Qwen4-35B-A3B-GGUF"
     assert progress.phase is None and not progress.text
     mine = sr.describe(
         "   Chat model: Gemma-4-E4B-it-GGUF (default_model in ~/.gaia/config.json)"
@@ -433,10 +433,10 @@ def test_steps_never_promise_a_download_size_setup_has_not_chosen():
 
 
 def test_view_names_the_chat_model_once_setup_picks_it():
-    run = sr.SetupRun(False, phase=sr.PHASE_MODELS, chat_model="Qwen3.6-35B-A3B-GGUF")
+    run = sr.SetupRun(False, phase=sr.PHASE_MODELS, chat_model="Qwen4-35B-A3B-GGUF")
     view = run.view()
-    assert view["chat_model"] == "Qwen3.6-35B-A3B-GGUF"
-    assert "Qwen3.6-35B-A3B-GGUF" in view["steps"][1]["detail"]
+    assert view["chat_model"] == "Qwen4-35B-A3B-GGUF"
+    assert "Qwen4-35B-A3B-GGUF" in view["steps"][1]["detail"]
 
 
 def test_server_only_lists_just_the_server_step():
@@ -701,7 +701,7 @@ def test_a_failed_server_only_run_fails_like_any_run(monkeypatch):
 def test_a_run_follows_the_chat_model_and_the_users_server(monkeypatch):
     output = (
         "Step 1/5: Starting Lemonade Server...\n"
-        "   Chat model: Qwen3.6-35B-A3B-GGUF — this PC has 32 GB for models\n"
+        "   Chat model: Qwen4-35B-A3B-GGUF — this PC has 32 GB for models\n"
         "Step 2/5: Downloading models for 'gaia' profile...\n"
     ).encode()
     _popen(monkeypatch, _FakeProc(io.BytesIO(output)))
@@ -712,9 +712,9 @@ def test_a_run_follows_the_chat_model_and_the_users_server(monkeypatch):
     runner = sr.SetupRunner()
     runner.start(skip_chat_model=False, chat_model_for=_local_chat)
     view = _wait_done(runner)
-    assert view["chat_model"] == "Qwen3.6-35B-A3B-GGUF"
+    assert view["chat_model"] == "Qwen4-35B-A3B-GGUF"
     assert view["steps"][0]["label"] == "Use your Lemonade Server"
-    assert "Qwen3.6-35B-A3B-GGUF" in view["steps"][1]["detail"]
+    assert "Qwen4-35B-A3B-GGUF" in view["steps"][1]["detail"]
 
 
 def test_init_error_lines_are_not_wrapped_at_80_columns(monkeypatch):
@@ -1362,7 +1362,7 @@ def test_progress_is_still_read_through_colour_codes():
 
 GEMMA = "Gemma-4-E4B-it-GGUF"
 EMBED = "user.embeddinggemma-300m-GGUF"
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 
 
 def _plan_event(**extra):
