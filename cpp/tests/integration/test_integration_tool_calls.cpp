@@ -49,6 +49,7 @@ gaia::AgentConfig toolConfig(int maxSteps = 5) {
     cfg.maxSteps = maxSteps;
     cfg.silentMode = true;
     cfg.temperature = 0.0;  // deterministic tool selection
+    cfg.nativeToolCalls = gaia::NativeToolCalls::Always;
     return cfg;
 }
 
