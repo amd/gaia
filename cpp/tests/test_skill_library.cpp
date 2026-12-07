@@ -14,6 +14,13 @@
 #include <random>
 #include <string>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using namespace gaia;
 namespace fs = std::filesystem;
 
@@ -238,6 +245,40 @@ TEST(SkillLibraryTest, InstallValidatesCopiesAndReplaces) {
     EXPECT_THROW(SkillLibrary::removeInstalled("../etc", dest), SkillError);
 }
 
+#ifdef _WIN32
+TEST(SkillLibraryTest, InstallAndRemoveUnderANonAsciiUserProfile) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard profile("USERPROFILE");
+    gaia.clear();
+    config.clear();
+    TempTree t;
+    const fs::path profilePath = t.path() / fs::u8path("perfil-\xD0\x96");
+    fs::create_directories(profilePath);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+
+    const fs::path userSkills = profilePath / ".gaia" / "skills";
+    EXPECT_EQ(fs::u8path(SkillLibrary::userRoot()), userSkills);
+
+    const fs::path sourceDir = t.path() / "src" / "data-explore";
+    fs::create_directories(sourceDir);
+    std::ofstream(sourceDir / "SKILL.md")
+        << "---\nname: data-explore\ndescription: Explore a CSV.\n---\n\nVersion one.\n";
+
+    const std::string where =
+        SkillLibrary::installFromFolder(sourceDir.u8string(), SkillLibrary::userRoot(), true);
+    EXPECT_EQ(fs::u8path(where), userSkills / "data-explore");
+    EXPECT_TRUE(fs::is_regular_file(userSkills / "data-explore" / "SKILL.md"));
+
+    SkillLibrary lib({SkillRoot{"user", SkillLibrary::userRoot(), true, false}});
+    ASSERT_EQ(lib.skills().count("data-explore"), 1u);
+    EXPECT_NE(lib.loadFull("data-explore").body.find("Version one."), std::string::npos);
+
+    EXPECT_TRUE(SkillLibrary::removeInstalled("data-explore", SkillLibrary::userRoot()));
+    EXPECT_FALSE(fs::exists(userSkills / "data-explore"));
+}
+#endif
+
 TEST(SkillLibraryTest, AHubInstallRefusesANameThatIsNotPlain) {
     // Refused before any request: the name reaches the unpack command line.
     for (const char* name : {"", "x'; touch pwned; '", "a$b", "a b", "-rf", "../x", "a.b"}) {
@@ -300,3 +341,35 @@ TEST(SkillLibraryTest, InstallRefusesInvalidSkills) {
                                                  (t.path() / "dest").string()),
                  SkillError);
 }
+
+#ifdef _WIN32
+// The bundled skills ship beside gaiacpp.exe, so the root follows the running
+// executable's folder (GetModuleFileNameW), not the process's current folder.
+TEST(SkillLibraryTest, BundledRootIsBesideTheExecutableNotTheWorkingFolder) {
+    wchar_t exe[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    ASSERT_GT(n, 0u);
+    ASSERT_LT(n, static_cast<DWORD>(MAX_PATH));
+    const fs::path expected = fs::path(std::wstring(exe, n)).parent_path() / "skills";
+
+    const fs::path before = fs::current_path();
+    const fs::path elsewhere = fs::temp_directory_path() /
+                               ("gaia-skill-exe-cwd-" + std::to_string(GetCurrentProcessId()));
+    fs::create_directories(elsewhere);
+    fs::current_path(elsewhere);
+    const std::vector<SkillRoot> roots = SkillLibrary::defaultRoots();
+    fs::current_path(before);
+    std::error_code ec;
+    fs::remove_all(elsewhere, ec);
+
+    bool seen = false;
+    for (const auto& root : roots) {
+        if (root.label != "agent-bundled") continue;
+        seen = true;
+        EXPECT_EQ(fs::path(root.path), expected) << "the bundled root follows the executable, not the working folder";
+        EXPECT_TRUE(root.listed);
+        EXPECT_FALSE(root.readOnly);
+    }
+    EXPECT_TRUE(seen) << "defaultRoots has no agent-bundled root";
+}
+#endif

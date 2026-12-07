@@ -16,6 +16,7 @@ import pytest
 
 openpyxl = pytest.importorskip("openpyxl")
 
+pytest.importorskip("pypdf", reason="needs the [rag] extra")
 from gaia.rag.sdk import RAGSDK  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "xlsx"

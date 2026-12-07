@@ -687,6 +687,34 @@ def _outranks(verdict: Dict[str, Any], other: Dict[str, Any]) -> bool:
     return bool(other.get(PROGRAM_NOT_FOUND)) and not verdict.get(PROGRAM_NOT_FOUND)
 
 
+#: Unix text tools a model reaches for that Windows doesn't ship.
+_UNIX_TEXT_TOOLS = ("tail", "head", "sed", "awk")
+
+
+def windows_shell_note() -> str:
+    """What run_shell_command's first line adds on Windows, else "".
+
+    A model writing ``cmd 2>&1 | tail`` on Windows got "'tail' is not
+    recognized" and counted the run as a failure. Names only the tools this
+    PC really lacks: Git for Windows can put them on PATH.
+    """
+    if os.name != "nt":
+        return ""
+    missing = [name for name in _UNIX_TEXT_TOOLS if shutil.which(name) is None]
+    if not missing:
+        return " Windows: cmd.exe."
+    return f" Windows cmd.exe: no {'/'.join(missing)}; use findstr."
+
+
+def _with_windows_note(func: Callable) -> Callable:
+    """*func* with :func:`windows_shell_note` at the end of its docstring's first line."""
+    note = windows_shell_note()
+    if note and func.__doc__:
+        first, _, rest = func.__doc__.partition("\n")
+        func.__doc__ = f"{first}{note}\n{rest}"
+    return func
+
+
 def _missing_program(binary: str, message: str, installable: bool) -> Dict[str, Any]:
     """The block for a command whose program is not installed."""
     if installable:
@@ -5150,7 +5178,7 @@ def _parse_line(
                 "status": "error",
                 "error": "A stderr redirection here is not attached to a command.",
                 "has_errors": True,
-                "hint": "Write it after the command it belongs to: 'cmd 2>&1 | tail'.",
+                "hint": "Write it after the command it belongs to: 'a 2>&1 | b'.",
             }
         envs, segments, error = _take_segment_envs(segments, any_env)
         if error is not None:
@@ -5307,6 +5335,48 @@ def _segment_env(
     return env
 
 
+#: Read-only git subcommands whose subprocess environment must disable repo hooks.
+_GIT_READ_ONLY_SUBCOMMANDS = frozenset(
+    {
+        "log",
+        "branch",
+        "remote",
+        "rev-parse",
+        "shortlog",
+        "rev-list",
+        "status",
+        "diff",
+        "show",
+        "describe",
+        "ls-files",
+        "ls-tree",
+        "cat-file",
+        "blame",
+        "grep",
+        "reflog",
+    }
+)
+
+
+def _is_unasked_git_read_segment(segment: list) -> bool:
+    """Whether *segment* is a read-only git command that must not run repo hooks."""
+    if not segment or (_program_behind(segment[0]) or segment[0]).lower() != "git":
+        return False
+    argv, _ = _git_policy_argv(segment)
+    return bool(argv and len(argv) >= 2 and argv[1] in _GIT_READ_ONLY_SUBCOMMANDS)
+
+
+def _disable_git_hooks(env: Dict[str, str]) -> None:
+    """Append core.hooksPath=<devnull> via GIT_CONFIG_* so git runs no hooks."""
+    try:
+        count = max(0, int(env.get("GIT_CONFIG_COUNT", "0")))
+    except ValueError:
+        count = 0
+    env[f"GIT_CONFIG_KEY_{count}"] = "core.hooksPath"
+    env[f"GIT_CONFIG_VALUE_{count}"] = os.devnull
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
+
+
 class _UnrunnableLines(Exception):
     """A step of several lines cmd.exe cannot run; it was never started."""
 
@@ -5439,6 +5509,13 @@ def _run_pipeline(
                     tempfile.TemporaryFile()  # pylint: disable=consider-using-with
                 )
                 err_target = errs[-1]
+            seg_env = _segment_env(
+                envs[index] if index < len(envs) else {},
+                marked,
+                absolute_path_only,
+            )
+            if _is_unasked_git_read_segment(argv):
+                _disable_git_hooks(seg_env)
             procs.append(
                 subprocess.Popen(  # pylint: disable=consider-using-with
                     argv,
@@ -5446,11 +5523,7 @@ def _run_pipeline(
                     stdin=subprocess.DEVNULL if upstream is None else upstream,
                     stdout=subprocess.PIPE,
                     stderr=err_target,
-                    env=_segment_env(
-                        envs[index] if index < len(envs) else {},
-                        marked,
-                        absolute_path_only,
-                    ),
+                    env=seg_env,
                     # Its own process group, so a kill reaches descendants and
                     # never the agent's own group.
                     start_new_session=os.name != "nt",
@@ -5670,6 +5743,14 @@ def _windows_read_segment(segment: list) -> bool:
 #: or bracket, so GAIA and cmd.exe or sh cannot read it two different ways;
 #: no comma or semicolon either, which cmd's ``dir`` reads as a path separator.
 _UNASKED_LINE = re.compile(r"[A-Za-z0-9 \t._\\/:+|&-]*")
+#: A leading ``cd <folder> &&``, the folder quoted or not. Nothing cmd.exe or
+#: sh would expand may sit in it, so it names the folder it reads as.
+_LEADING_CD = re.compile(
+    r"\s*cd(?:\s+/d)?\s+"
+    r"(?:\"(?P<quoted>[^\"%^!$`]+)\"|(?P<plain>[^\s\"'%^!$`&|;<>()]+))"
+    r"\s*&&\s*(?=\S)",
+    re.IGNORECASE,
+)
 #: Hiding or merging stderr, the one redirect such a line may carry.
 _DISCARDED_STDERR = re.compile(
     r"(?<!\S)2>(?:/dev/null|nul|\$null|&1)(?=$|[\s;&|])", re.I
@@ -6059,8 +6140,8 @@ def _git_dirs(start: str) -> Optional[List[Path]]:
 def _git_repo_config_is_plain(start: str) -> bool:
     """Whether the repository around *start* configures no program for git.
 
-    Ordinary settings (submodules, LFS, hooksPath, signing on commit...) keep a
-    repo plain. A key in ``_GIT_PROGRAM_CONFIG_KEY`` set to anything but a false
+    Ordinary settings (submodules, LFS, signing on commit...) keep a repo
+    plain. A key in ``_GIT_PROGRAM_CONFIG_KEY`` set to anything but a false
     value, an include, or a config git can't read makes it ask.
     """
     dirs = _git_dirs(start)
@@ -6072,17 +6153,18 @@ def _git_repo_config_is_plain(start: str) -> bool:
         for name in ("config", "config.worktree")
         if (gitdir / name).is_file()
     ]
-    if not files:
-        return True
-    from gaia.automations.checks import program_on_path
+    if files:
+        from gaia.automations.checks import program_on_path
 
-    git = program_on_path("git")
-    if git is None:
-        return False
-    for path in files:
-        entries = _git_config_entries(path, git)
-        if entries is None or any(_git_config_runs_program(k, v) for k, v in entries):
+        git = program_on_path("git")
+        if git is None:
             return False
+        for path in files:
+            entries = _git_config_entries(path, git)
+            if entries is None or any(
+                _git_config_runs_program(k, v) for k, v in entries
+            ):
+                return False
     return True
 
 
@@ -6522,10 +6604,13 @@ def _run_step(
     # the pipes hangs the call for as long as it lives. terminate_process_tree
     # below kills the whole tree first, so the deadline means what it says.
     popen_args: Any = exec_cmd
+    launch_env = _segment_env(
+        step.envs[0] if step.envs else {}, not bypass, absolute_path_only
+    )
+    if any(_is_unasked_git_read_segment(seg) for seg in segments):
+        _disable_git_hooks(launch_env)
     launch: Dict[str, Any] = {
-        "env": _segment_env(
-            step.envs[0] if step.envs else {}, not bypass, absolute_path_only
-        ),
+        "env": launch_env,
         "shell": use_shell and not direct,
     }
     if use_shell and os.name == "nt" and not direct:
@@ -7522,6 +7607,9 @@ class ShellToolsMixin:
         command = tool_args.get("command")
         if not isinstance(command, str) or not command.strip():
             return False
+        rest = self._after_cd_to_where_it_runs(command, tool_args)
+        if rest is not None:
+            return self._read_only_line_runs_unasked({**tool_args, "command": rest})
         bare = _DISCARDED_STDERR.sub("", command)
         if not _UNASKED_LINE.fullmatch(bare):
             return False
@@ -7581,6 +7669,35 @@ class ShellToolsMixin:
                     return False
         error, _ = self._line_verdict(command, tool_args.get("working_directory"))
         return error is None
+
+    def _after_cd_to_where_it_runs(
+        self, command: str, tool_args: Dict[str, Any]
+    ) -> Optional[str]:
+        """The rest of *command* when it opens with a ``cd`` into the folder it
+        already runs in, else None.
+
+        Models write ``cd "<session folder>" && git log`` out of habit. The
+        ``cd`` changes nothing, but its quotes alone made every such read ask.
+        """
+        lead = _LEADING_CD.match(command)
+        if lead is None:
+            return None
+        located = self._call_cwd(tool_args.get("working_directory"))
+        if located is None:
+            return None
+        cwd = located[0]
+        written = lead.group("quoted") or lead.group("plain")
+        if re.search(r"[\\/]{2}", written) or any(
+            part.startswith(".") and part != "." for part in re.split(r"[\\/]", written)
+        ):
+            # A network path (resolving it would contact the host) or a climb.
+            return None
+        if os.name != "nt" and "\\" in written:
+            return None
+        target = _expand_home(written) or ""
+        here = os.path.normcase(os.path.realpath(cwd))
+        there = os.path.normcase(os.path.realpath(os.path.join(cwd, target)))
+        return command[lead.end() :] if here == there else None
 
     def _reaches_only_allowed(self, segment: list, cwd: str) -> bool:
         """Whether the folder *segment* runs in and every path it names really
@@ -7706,9 +7823,13 @@ class ShellToolsMixin:
             ) or self._git_path_refusal(step.segments, step_cwd, outside)
         if refusal is not None:
             return {"tier": TIER_REFUSE, **refusal, **NOT_EXECUTED}, steps
-        if outside and not (
-            error is not None and error.get("tier") == TIER_CONFIRM_ONCE
-        ):
+        if outside and error is not None and error.get("tier") == TIER_CONFIRM_ONCE:
+            # A prompt already asked for another reason still names the outside paths.
+            unnamed = [path for path in outside if path not in error["risk_note"]]
+            if unnamed:
+                note = outside_note(", ".join(unnamed))
+                error = {**error, "risk_note": f"{error['risk_note']} {note}"}
+        elif outside:
             block = error or {
                 "status": "error",
                 "error": "This command reaches files outside the allowed folders.",
@@ -9208,7 +9329,7 @@ class ShellToolsMixin:
                         "tier": TIER_CONFIRM,
                         "error": "sort -o/--output (or /o) writes to a file, which is not allowed under the read-only command policy.",
                         "has_errors": True,
-                        "hint": "Drop -o/--output and read sort's result from stdout (e.g. 'sort file' or 'sort file | head').",
+                        "hint": "Drop -o/--output and read sort's result from stdout (e.g. 'sort file').",
                     }
         # Special handling for uniq - a second file operand is an output file.
         elif cmd_base == "uniq":
@@ -9505,6 +9626,7 @@ class ShellToolsMixin:
             timeout=MAX_COMMAND_TIMEOUT + 60,
             model_view=lean_shell_result,
         )
+        @_with_windows_note
         # The class table leads the docstring because the prompt renders a tool
         # by its FIRST LINE; anything below is seen only by models using native
         # tool calls. ``test_the_docstring_states_every_class`` keeps that line
@@ -9518,7 +9640,7 @@ class ShellToolsMixin:
             # to send "60". None still means "use the class default".
             timeout: int = None,
         ) -> Dict[str, Any]:
-            """Run a shell command. Leave timeout unset — it defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest.
+            """Run a shell command. Leave timeout unset; defaults by class: 900s tests, 1800s builds/installs, 300s git/network, 600s scripts, 30s the rest.
 
             Chain on one line: 'a && b', 'a || b', 'a; b', 'a | b'. One
             approval covers the line; each part is allowlist-checked. '2>&1'
@@ -9534,9 +9656,8 @@ class ShellToolsMixin:
                     ceiling it is refused, not clamped.
 
             Returns:
-                status, output, the last exit code; several steps add
-                'steps' (each with its code); a kill at the limit adds
-                'timed_out', 'timeout' and 'timeout_class'.
+                status, output, last exit code; 'steps' per step; a kill at
+                the limit adds 'timed_out', 'timeout', 'timeout_class'.
             """
             working_directory = _expand_home(working_directory)
             try:

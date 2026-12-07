@@ -2166,7 +2166,7 @@ def test_a_loaded_npu_model_is_never_reported_unrunnable(npu_blocked):
     assert providers.local_unavailable_reason(_NPU) is None
 
 
-_QWEN_35B = "Qwen3.6-35B-A3B-GGUF"
+_QWEN_35B = "Qwen4-35B-A3B-GGUF"
 _PC_16GB = {
     "Physical Memory": "16.00 GB",
     "devices": {},

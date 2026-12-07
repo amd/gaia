@@ -11,8 +11,6 @@ src/gaia/browser/session.py:home_join 1
 src/gaia/cli.py:home_join 4
 src/gaia/cli.py:tilde_path 2
 src/gaia/code_index/sdk.py:tilde_path 1
-src/gaia/connectors/activations.py:home_join 2
-src/gaia/connectors/grants.py:home_join 1
 src/gaia/daemon/paths.py:home_join 1
 src/gaia/engineering/service.py:home_join 1
 src/gaia/engineering/store.py:home_join 1

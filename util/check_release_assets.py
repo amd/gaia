@@ -47,6 +47,10 @@ from release_tag import ReleaseTag, parse_tag  # noqa: E402
 
 WINDOWS_SETUP_PLATFORM = "win-x64"
 INSTALLER_SUMS = "gaia-installers-SHA256SUMS.txt"
+# The one-line installers themselves, which the updater checks against
+# INSTALLER_SUMS before running. A release that publishes checksums for the
+# packages but not for these ships an unverified installer.
+INSTALLERS = ("install.sh", "install.ps1")
 _TUI_PLATFORMS = (
     "linux-amd64",
     "linux-arm64",
@@ -93,6 +97,7 @@ def promised_assets(rel: ReleaseTag, windows_setup: bool = True) -> list[str]:
         *TUI_FILES,
         *CORE_FILES,
         *GAIACPP_FILES,
+        *INSTALLERS,
         INSTALLER_SUMS,
     ]
     for platform in sorted(artifacts.ARTIFACTS):

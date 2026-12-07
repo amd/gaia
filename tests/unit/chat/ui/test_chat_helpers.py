@@ -1808,7 +1808,7 @@ class TestGuardModelTitles:
         assert self._titling_model(guard) == "Gemma-4-E4B-it-GGUF"
 
     @pytest.mark.parametrize(
-        "model", ["Qwen3.6-35B-A3B-GGUF", "openai.gpt-5", "anthropic.claude-opus-5"]
+        "model", ["Qwen4-35B-A3B-GGUF", "openai.gpt-5", "anthropic.claude-opus-5"]
     )
     def test_chat_and_cloud_models_title_themselves(self, model):
         assert self._titling_model(model) == model
@@ -1989,7 +1989,7 @@ class TestRunsOnThisPc:
         "model",
         [
             "Gemma-4-E4B-it-GGUF",
-            "Qwen3.6-35B-A3B-GGUF",
+            "Qwen4-35B-A3B-GGUF",
             "user.Qwen3.8-Flash-Next-GGUF",
             "gemma4-it-e2b-FLM",
         ],

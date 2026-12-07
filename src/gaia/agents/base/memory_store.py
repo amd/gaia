@@ -2084,10 +2084,13 @@ class MemoryStore:
         context: str | None,
         limit: int = 10,
         newest_first: bool = False,
+        workspace: Optional[str] = None,
     ) -> List[Dict]:
         """Get non-sensitive knowledge by category for a specific context AND global.
 
-        ``context=None`` reads every context. Single query that replaces two
+        ``context=None`` reads every context; with *workspace* set, every
+        context except another workspace's (``workspace:...``), so their rows
+        don't use up *limit*. Single query that replaces two
         sequential get_by_category() calls in _get_context_items() — avoids the
         2-round-trips-per-category overhead during system prompt construction.
         ``newest_first`` orders by when a row was last confirmed instead of by
@@ -2097,13 +2100,22 @@ class MemoryStore:
             "updated_at DESC" if newest_first else "confidence DESC, updated_at DESC"
         )
         if context is None:
+            only_this_workspace = (
+                "AND (context IS NULL OR substr(context, 1, 10) != 'workspace:'"
+                " OR context = ?)"
+                if workspace is not None
+                else ""
+            )
             sql = f"""
                 SELECT {self._KNOWLEDGE_COLS} FROM knowledge
                 WHERE category = ? AND sensitive = 0 AND superseded_by IS NULL
+                      {only_this_workspace}
                 ORDER BY {order}
                 LIMIT ?
             """
-            params = (category, limit)
+            params = (
+                (category, limit) if workspace is None else (category, workspace, limit)
+            )
         elif context == "global":
             sql = f"""
                 SELECT {self._KNOWLEDGE_COLS} FROM knowledge
@@ -5319,6 +5331,8 @@ class MemoryStore:
                     self._conn.execute(f"INSERT INTO {fts}({fts}) VALUES('optimize')")
                 # No conversation is left to relearn from.
                 self._conn.execute("DELETE FROM forgotten")
+                # A suggestion nobody approved is still the user's own words.
+                self._conn.execute("DELETE FROM skill_deltas WHERE status = 'staged'")
                 # Session goals are the user's own first message; the marks
                 # stay so learned procedures are not distilled again.
                 self._conn.execute(
@@ -5404,6 +5418,13 @@ class MemoryStore:
                 tool_deleted = self._conn.execute(
                     "DELETE FROM tool_history WHERE session_id = ?", (session_id,)
                 ).rowcount
+                # A suggestion from this chat that nobody approved quotes it.
+                self._conn.execute(
+                    "DELETE FROM skill_deltas WHERE status = 'staged' AND "
+                    "CASE WHEN json_valid(provenance) "
+                    "THEN json_extract(provenance, '$.session') END = ?",
+                    (session_id,),
+                )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()

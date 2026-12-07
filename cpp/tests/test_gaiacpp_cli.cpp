@@ -161,6 +161,25 @@ TEST_F(GaiacppCli, StepLogHasALinePerCallEvenWhenTheTurnFails) {
     EXPECT_EQ(kinds, (std::vector<std::string>{"llm", "tool", "llm_error"}));
 }
 
+TEST_F(GaiacppCli, LearningOutsideTheSidecarIsRefusedNotIgnored) {
+    bench::MockLlmServer mock;
+    const gaia::ProcessResult r = run(mock, "", " --learning");
+    EXPECT_NE(r.exitCode, 0);
+    EXPECT_NE(r.stderr_output.find("--learning only works when gaiacpp runs as the GAIA daemon's sidecar"),
+              std::string::npos)
+        << r.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
+TEST_F(GaiacppCli, ARunMarksItselfBusyForOtherGaiacppProcessesAndClearsTheMarkWhenDone) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    ASSERT_EQ(run(mock, "").exitCode, 0);
+    const fs::path marks = dir_ / "gaia-home" / "cache" / "gaiacpp-turns";
+    ASSERT_TRUE(fs::is_directory(marks)) << "the run never said it was mid-turn";
+    EXPECT_TRUE(fs::is_empty(marks)) << "a finished run still looks busy to an idle review";
+}
+
 TEST_F(GaiacppCli, TurnLogAppendsAcrossRuns) {
     const fs::path log = dir_ / "turns.jsonl";
     for (int i = 0; i < 2; ++i) {
@@ -730,10 +749,10 @@ TEST_F(GaiacppCli, AHostedModelThroughLemonadeGetsTheProvidersWindowUnlessOneIsG
     std::ofstream(dir_ / "work" / "second.txt") << "another file, so the prompt states how much there is to read";
     auto windowIn = [](const bench::MockLlmServer& mock) {
         const json body = json::parse(mock.receivedBodies().back());
-        const std::string system = body["messages"][0]["content"].get<std::string>();
+        const std::string asked = body["messages"].back()["content"].get<std::string>();
         const std::string marker = "Your context window holds ";
-        const size_t at = system.find(marker);
-        return at == std::string::npos ? std::string("(not stated)") : system.substr(at + marker.size(), 7);
+        const size_t at = asked.find(marker);
+        return at == std::string::npos ? std::string("(not stated)") : asked.substr(at + marker.size(), 7);
     };
     {
         bench::MockLlmServer mock;
@@ -752,6 +771,41 @@ TEST_F(GaiacppCli, AHostedModelThroughLemonadeGetsTheProvidersWindowUnlessOneIsG
         mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
         ASSERT_EQ(run(mock, "").exitCode, 0);
         EXPECT_EQ(windowIn(mock), "32768 t") << "a local model keeps the default";
+    }
+}
+
+TEST_F(GaiacppCli, AModelGaiaListsStartsAtItsOwnSmallestWindowUnlessOneIsGiven) {
+    std::ofstream(dir_ / "work" / "second.txt") << "another file, so the run states how much there is to read";
+    auto windowIn = [](const bench::MockLlmServer& mock) {
+        const std::string sent = mock.receivedBodies().back();
+        const std::string marker = "Your context window holds ";
+        const size_t at = sent.find(marker);
+        return at == std::string::npos ? std::string("(not stated)") : sent.substr(at + marker.size(), 7);
+    };
+    const char* kListed = R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","downloaded":true},{"id":"Qwen3-8B-GGUF","downloaded":true}]})";
+    {
+        bench::MockLlmServer mock;
+        mock.setModelsList(kListed);
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", " -m Qwen4-35B-A3B-GGUF");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_EQ(windowIn(mock), "65536 t") << "32768 is below the window GAIA loads this model with";
+    }
+    {
+        bench::MockLlmServer mock;
+        mock.setModelsList(kListed);
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", " -m Qwen3-8B-GGUF");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_EQ(windowIn(mock), "32768 t") << "a smaller listed window never lowers the default";
+    }
+    {
+        bench::MockLlmServer mock;
+        mock.setModelsList(kListed);
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", " -m Qwen4-35B-A3B-GGUF --ctx-size 20000");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_EQ(windowIn(mock), "20000 t") << "a window that was asked for is kept";
     }
 }
 
@@ -1203,7 +1257,7 @@ TEST_F(GaiacppCli, ABadEffortIsRefusedBeforeAnyRequest) {
              {" --effort HIGH", {}}, {" --effort \"very high\"", {}}, {"", {{"GAIA_REASONING_EFFORT", "Hi!"}}}}) {
         const gaia::ProcessResult r = run(mock, "", args, env);
         EXPECT_EQ(r.exitCode, 2) << args << ": " << r.stderr_output;
-        EXPECT_NE(r.stderr_output.find("such as low, medium or high"), std::string::npos) << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("such as low or high"), std::string::npos) << r.stderr_output;
     }
     const gaia::ProcessResult missing = run(mock, "", " --effort");
     EXPECT_EQ(missing.exitCode, 2) << missing.stderr_output;
@@ -1215,6 +1269,25 @@ TEST_F(GaiacppCli, ABadEffortIsRefusedBeforeAnyRequest) {
     EXPECT_NE(typed.stderr_output.find("\"reasoningEffort\" must be a string"), std::string::npos)
         << typed.stderr_output;
     EXPECT_EQ(mock.requestCount(), 0);
+}
+
+// A model's chat template decides which levels it takes, so the refusal only comes back with the
+// first request. The body is a real one, from Lemonade's llama-server.
+TEST_F(GaiacppCli, AnEffortTheModelRefusesEndsTheRunNamingTheLevelsItTakes) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        R"({"error":{"code":400,"details":{"backend":"llama-server","response":{"error":{"code":400,)"
+        R"("message":"reasoning_effort \"medium\" is not supported by the chat template, supported levels: low, high, xhigh",)"
+        R"("type":"invalid_request_error"}}},"message":"reasoning_effort \"medium\" is not supported by the chat template, )"
+        R"(supported levels: low, high, xhigh","status_code":400,"type":"invalid_request_error"}})",
+        400);
+    const gaia::ProcessResult r = run(mock, "", " --effort medium");
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    const std::string said = r.stdout_output + r.stderr_output;
+    EXPECT_NE(said.find("does not take reasoning effort \\\"medium\\\""), std::string::npos) << said;
+    EXPECT_NE(said.find("It takes: low, high, xhigh."), std::string::npos) << said;
+    EXPECT_NE(said.find("--effort or GAIA_REASONING_EFFORT"), std::string::npos) << said;
+    EXPECT_EQ(mock.requestCount(), 1) << "a refused setting is not retried";
 }
 
 // A plain OpenAI-compatible endpoint (not Lemonade) that logs every request it gets: with the
