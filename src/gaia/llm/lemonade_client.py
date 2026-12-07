@@ -109,6 +109,7 @@ from gaia.ports import (
     terminate_pid,
 )
 from gaia.utils import awake_clock, perf_trace
+from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 from gaia.version import base_version, parse_version
 
@@ -5376,7 +5377,7 @@ class OwnedServerProcess:
             return
         if sys.platform.startswith("win"):
             subprocess.run(
-                ["taskkill", "/F", "/PID", str(self.pid), "/T"],
+                [taskkill_exe(), "/F", "/PID", str(self.pid), "/T"],
                 shell=False,
                 check=False,
                 **windows_hidden_popen_kwargs(),

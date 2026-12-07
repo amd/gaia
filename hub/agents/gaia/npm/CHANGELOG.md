@@ -10,6 +10,10 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Changed
 
+- **Windows sidecar shutdown runs System32's `taskkill`.** The tree kill used
+  to launch `taskkill` by bare name, which Windows looks up in the working
+  folder first. It now runs `%SystemRoot%\System32\taskkill.exe` and says so
+  when that can't be found.
 - **SKILL.md names Qwen4-35B-A3B as the large default.** `gaia init` now picks
   `Qwen4-35B-A3B-GGUF`, replacing Qwen3.6-35B-A3B, on a 64 GB+ Strix Halo or a
   48 GB GPU (Lemonade 2026.50.3+).
