@@ -163,7 +163,10 @@ TEST(WindowsFileNames, EverySpellingWindowsResolvesToACredentialFileIsRefused) {
     std::cout << "[oracle] " << spellings.size() << " spellings, " << resolvedToCredential
               << " landed on a credential file, " << missed << " not refused, " << shortNamesTried
               << " short names read\n";
-    fs::remove_all(dir);
+    // A scanner can still hold one of the 1,800 files; a leftover temp folder isn't a test failure.
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    if (ec) std::cout << "[oracle] left " << dir.string() << " behind: " << ec.message() << "\n";
 }
 
 #else
