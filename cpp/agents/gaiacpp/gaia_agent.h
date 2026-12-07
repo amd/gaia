@@ -148,6 +148,19 @@ public:
     /// Image files (PNG, JPEG, GIF, WebP, BMP) among `paths`, by extension.
     static std::vector<std::string> imageFiles(const std::vector<std::string>& paths);
 
+    /// Connects the MCP servers the user set up in GAIA (`serversPath`, its mcp_servers.json) that
+    /// are on for the flagship in the activations ledger at `activationsPath`, as the Python
+    /// flagship does. A server that can't start doesn't stop the agent: the user is told at the
+    /// next turn, and the model every turn.
+    /// @return That notice, or "" when every server that should be connected is.
+    std::string connectUserMcpServers(const std::string& serversPath, const std::string& activationsPath);
+
+    /// The same, from `<GAIA home>/mcp_servers.json` and GAIA's activations ledger.
+    std::string connectUserMcpServers();
+
+    /// True once either file connectUserMcpServers() read has changed since it read them.
+    bool mcpSettingsChanged() const;
+
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
     ~GaiaAgent() override;
@@ -375,6 +388,11 @@ private:
     std::unique_ptr<LemonadeClient> visionClient_;
     std::string turnVisionModel_;        // see setVisionReader
     std::string turnVisionUnavailable_;
+    // Why MCP servers the user set up have no tools, and the copy the user was last shown.
+    std::string mcpNotice_;
+    std::string mcpNoticeShown_;
+    std::vector<std::string> mcpSettingsPaths_;
+    std::string mcpSettingsAtConnect_;
     // analyze_image off for the rest of the run, and why: the model can't take images, or every
     // try so far failed. Later calls answer at once instead of spending another request.
     // All of it is for one vision model: another model (a /model switch, --vision-model) starts over.

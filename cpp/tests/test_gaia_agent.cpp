@@ -64,6 +64,85 @@ AgentConfig cfgFor(const bench::MockLlmServer& mock) {
 
 }  // namespace
 
+namespace {
+
+struct WarningCapture : SilentConsole {
+    std::vector<std::string> warnings;
+    void printWarning(const std::string& m) override { warnings.push_back(m); }
+};
+
+void writeText(const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+}
+
+}  // namespace
+
+// The servers the user set up in GAIA reach the flagship by Python's rules, and one that can't
+// start is named to the user once and to the model every turn.
+TEST(GaiaAgentTest, ConnectsTheUsersMcpServersByThePythonFlagshipsRules) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path servers = w.path / "mcp_servers.json";
+    const fs::path ledger = w.path / "activations.json";
+    const std::string bogus = R"({"command": "gaia-no-such-mcp-server-binary"})";
+    writeText(servers, R"({"mcpServers": {)"
+                       R"("added": )" + bogus + "," +
+                       R"("added-off": )" + bogus + "," +
+                       R"("mcp-memory": )" + bogus + "," +
+                       R"("mcp-git": )" + bogus + "," +
+                       R"("switched-off": {"command": "gaia-no-such-mcp-server-binary", "disabled": true}}})");
+    writeText(ledger, R"({"version": 1, "activations": {)"
+                      R"("added-off": {"installed:gaia": false}, "mcp-git": {"installed:gaia": true}}})");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto capture = std::make_unique<WarningCapture>();
+    WarningCapture* seen = capture.get();
+    agent.setOutputHandler(std::move(capture));
+
+    const std::string notice = agent.connectUserMcpServers(servers.u8string(), ledger.u8string());
+
+    // Tried: a server the user added, and a catalog connector turned on for the flagship.
+    EXPECT_NE(notice.find("added ("), std::string::npos) << notice;
+    EXPECT_NE(notice.find("mcp-git ("), std::string::npos) << notice;
+    EXPECT_NE(notice.find("Check mcp-git in Settings > Connectors"), std::string::npos) << notice;
+    EXPECT_NE(notice.find("added is set up in " + servers.u8string()), std::string::npos) << notice;
+    // Never tried: turned off in the ledger, a catalog connector never turned on, and a disabled entry.
+    EXPECT_EQ(notice.find("added-off"), std::string::npos) << notice;
+    EXPECT_EQ(notice.find("mcp-memory"), std::string::npos) << notice;
+    EXPECT_EQ(notice.find("switched-off"), std::string::npos) << notice;
+
+    mock.pushResponse(answer("ok"));
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("hi");
+    agent.processQuery("again");
+    ASSERT_EQ(seen->warnings.size(), 1u) << "shown once, not every turn";
+    EXPECT_EQ(seen->warnings[0], notice);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_NE(bodies.back().find("MCP servers the user set up that have no tools this session"), std::string::npos);
+    EXPECT_FALSE(agent.mcpSettingsChanged());
+    writeText(ledger, R"({"version": 1, "activations": {"added": {"installed:gaia": false}}})");
+    EXPECT_TRUE(agent.mcpSettingsChanged());
+}
+
+TEST(GaiaAgentTest, NoMcpServerFileMeansNoNotice) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    EXPECT_EQ(agent.connectUserMcpServers((w.path / "none.json").u8string(), (w.path / "a.json").u8string()), "");
+}
+
+TEST(GaiaAgentTest, ABrokenServerFileIsReportedNotFatal) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path servers = w.path / "mcp_servers.json";
+    writeText(servers, "{not json");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string notice = agent.connectUserMcpServers(servers.u8string(), (w.path / "a.json").u8string());
+    EXPECT_NE(notice.find("MCP servers not loaded. Loading them failed:"), std::string::npos) << notice;
+    EXPECT_NE(notice.find("not valid JSON"), std::string::npos) << notice;
+}
+
 TEST(GaiaAgentTest, ClaimedFilesAreFound) {
     auto f = GaiaAgent::claimedFiles(
         "Done. I saved the table to `totals.md` and wrote out/summary.csv. "

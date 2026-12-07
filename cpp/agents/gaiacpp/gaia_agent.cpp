@@ -297,6 +297,88 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
     return out;
 }
 
+namespace {
+
+// Each file's size and write time, so a server turned on or off shows as a change.
+std::string fileStamps(const std::vector<std::string>& paths) {
+    std::string out;
+    for (const auto& p : paths) {
+        std::error_code ec;
+        const fs::path path = fs::u8path(p);
+        const auto size = fs::file_size(path, ec);
+        if (ec) {
+            out += "-;";
+            continue;
+        }
+        const auto written = fs::last_write_time(path, ec);
+        out += std::to_string(static_cast<unsigned long long>(size)) + ":" +
+               (ec ? "-" : std::to_string(static_cast<long long>(written.time_since_epoch().count()))) + ";";
+    }
+    return out;
+}
+
+std::string joinNames(const std::vector<std::string>& names) {
+    std::string out;
+    for (const auto& n : names) out += (out.empty() ? "" : ", ") + n;
+    return out;
+}
+
+}  // namespace
+
+std::string GaiaAgent::connectUserMcpServers() {
+    const std::string servers = (fs::u8path(MCPRegistry::configDir()) / "mcp_servers.json").u8string();
+    std::string activations;
+    try {
+        activations = mcpActivationsPath();
+    } catch (const MCPRegistryError& e) {
+        std::error_code ec;
+        mcpNotice_ = fs::exists(fs::u8path(servers), ec) ? "MCP servers not loaded. Loading them failed: " +
+                                                               std::string(e.what())
+                                                         : "";
+        return mcpNotice_;
+    }
+    return connectUserMcpServers(servers, activations);
+}
+
+std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, const std::string& activationsPath) {
+    mcpNotice_.clear();
+    mcpSettingsPaths_ = {serversPath, activationsPath};
+    mcpSettingsAtConnect_ = fileStamps(mcpSettingsPaths_);
+    std::error_code ec;
+    if (!fs::exists(fs::u8path(serversPath), ec) && !ec) return "";
+    const MCPRegistry registry(std::vector<std::string>{serversPath});
+    std::vector<std::string> names;
+    try {
+        names = registry.listServers();
+        const json ledger = loadMcpActivations(activationsPath);
+        const auto failed = connectMcpServers(
+            registry, [&ledger](const std::string& id) { return isMcpServerActive(id, kFlagshipAgentId, ledger); });
+        if (failed.empty()) return "";
+        // Worded as the Python flagship words it (chat_agent.py), so the user reads one message on either agent.
+        std::string reasons;
+        std::vector<std::string> connectors, handAdded;
+        const auto& catalog = connectorCatalogIds();
+        for (const auto& [id, why] : failed) {
+            reasons += (reasons.empty() ? "" : "; ") + id + " (" + (why.empty() ? "it did not answer" : why) + ")";
+            (std::find(catalog.begin(), catalog.end(), id) != catalog.end() ? connectors : handAdded).push_back(id);
+        }
+        mcpNotice_ = "MCP servers that could not start: " + reasons + ".";
+        if (!connectors.empty()) mcpNotice_ += " Check " + joinNames(connectors) + " in Settings > Connectors.";
+        if (!handAdded.empty()) {
+            mcpNotice_ += " " + joinNames(handAdded) + (handAdded.size() == 1 ? " is" : " are") + " set up in " +
+                          serversPath + ": check the command and settings there.";
+        }
+    } catch (const MCPRegistryError& e) {
+        mcpNotice_ = "MCP servers not loaded" + (names.empty() ? std::string() : ": " + joinNames(names)) +
+                     ". Loading them failed: " + e.what();
+    }
+    return mcpNotice_;
+}
+
+bool GaiaAgent::mcpSettingsChanged() const {
+    return !mcpSettingsPaths_.empty() && fileStamps(mcpSettingsPaths_) != mcpSettingsAtConnect_;
+}
+
 void GaiaAgent::registerTools() {
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
@@ -1265,6 +1347,10 @@ void GaiaAgent::onTurnEnd() {
 }
 
 void GaiaAgent::onTurnStart() {
+    if (!mcpNotice_.empty() && mcpNotice_ != mcpNoticeShown_) {
+        console().printWarning(mcpNotice_);
+        mcpNoticeShown_ = mcpNotice_;
+    }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
@@ -1368,7 +1454,13 @@ std::string GaiaAgent::turnContext() const {
     }
     // The folder's files go here, not in the system prompt: a prompt that changed with every file
     // written would make the model read the whole conversation again.
-    return note + "Current time: " + current;
+    std::string context = note + "Current time: " + current;
+    // So the model doesn't tell the user a server they set up doesn't exist.
+    if (!mcpNotice_.empty()) {
+        context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
+                   mcpNotice_;
+    }
+    return context;
 }
 
 std::string GaiaAgent::systemContext() const {
