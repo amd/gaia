@@ -971,6 +971,18 @@ class SDToolsMixin:
                     user_target / image_path.name if target_is_folder else user_target
                 )
                 if saved_to.resolve() != image_path.resolve():
+                    denied = path_access.write_access_error(
+                        self, saved_to, content_size=len(image_bytes)
+                    )
+                    if denied is not None:
+                        error_msg = str(
+                            denied.get("error")
+                            or f"Write access denied for {saved_to}."
+                        )
+                        if console and hasattr(console, "print_error"):
+                            console.print_error(error_msg)
+                        logger.error(error_msg)
+                        return {**denied, "kept_at": str(image_path)}
                     try:
                         copy_for_user(image_path, saved_to, "generate_image")
                     except (CopyFailed, SnapshotError) as exc:

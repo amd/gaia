@@ -516,6 +516,51 @@ class TestSDOutputPath:
         assert ok["status"] == "success"
         assert Path(ok["saved_to"]).is_file()
 
+    def test_folder_output_validates_final_saved_to_before_copy(
+        self, tmp_path, mock_lemonade_client
+    ):
+        from gaia.security import PathValidator
+
+        cache_dir = tmp_path / "cache"
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        out_dir = workspace / "out"
+        out_dir.mkdir()
+        mock_lemonade_client.generate_image.return_value = {
+            "data": [{"b64_json": _png_b64()}]
+        }
+
+        class RejectFinalTargetValidator(PathValidator):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.checked_paths = []
+
+            def validate_write(self, path, content_size=0):
+                self.checked_paths.append(Path(path))
+                if Path(path).name != "image.png":
+                    return False, f"Blocked target {path}"
+                return super().validate_write(path, content_size=content_size)
+
+        mixin = SDToolsMixin()
+        mixin.working_directory = str(workspace)
+        validator = RejectFinalTargetValidator(allowed_paths=[str(workspace)])
+        mixin.path_validator = validator
+        mixin.init_sd(output_dir=str(cache_dir))
+
+        result = mixin._generate_image("a red apple", output_path="out/")
+
+        assert result["status"] == "error"
+        assert "Blocked target" in result["error"]
+        assert "kept_at" in result
+        kept = Path(result["kept_at"])
+        assert kept.is_file()
+        expected_final = (out_dir / kept.name).resolve()
+        assert validator.checked_paths == [
+            (out_dir / "image.png").resolve(),
+            expected_final,
+        ]
+        assert not expected_final.exists()
+
     def test_copy_failure_returns_error_with_kept_at(
         self, tmp_path, mock_lemonade_client
     ):
