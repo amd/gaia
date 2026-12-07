@@ -219,6 +219,42 @@ TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_Approved) {
     EXPECT_EQ(result["ran"], true);
 }
 
+// A pre-approval answers before the callback; what it declines is put to the callback as before.
+TEST_F(ToolRegistryTest, APreApprovalAnswersBeforeTheCallback) {
+    std::vector<std::string> asked;
+    registry.setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    registry.setPreApproval([](const ToolInfo& tool, const json&) { return tool.name != "asked"; });
+    for (const char* name : {"pre_approved", "asked"}) {
+        ToolInfo info;
+        info.name = name;
+        info.description = "Guarded tool";
+        info.policy = ToolPolicy::CONFIRM;
+        info.callback = [](const json&) -> json { return json{{"ran", true}}; };
+        registry.registerTool(std::move(info));
+    }
+    ToolInfo denied;
+    denied.name = "denied_by_policy";
+    denied.description = "Never runs";
+    denied.policy = ToolPolicy::DENY;
+    denied.callback = [](const json&) -> json { return json{{"ran", true}}; };
+    registry.registerTool(std::move(denied));
+
+    EXPECT_EQ(registry.executeTool("denied_by_policy", json::object())["status"], "error");
+    EXPECT_EQ(registry.executeTool("pre_approved", json::object())["ran"], true);
+    EXPECT_TRUE(asked.empty());
+    EXPECT_EQ(registry.executeTool("asked", json::object())["status"], "denied");
+    EXPECT_EQ(asked, std::vector<std::string>{"asked"});
+
+    // A pre-check refusal still wins.
+    registry.setPreCheck([](const ToolInfo&, const json&) -> std::optional<json> {
+        return json{{"status", "error"}, {"error", "refused"}};
+    });
+    EXPECT_EQ(registry.executeTool("pre_approved", json::object())["error"], "refused");
+}
+
 TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_AlwaysAllow) {
     // Use a temp dir so the test doesn't touch the real store
     auto store = std::make_shared<AllowedToolsStore>(

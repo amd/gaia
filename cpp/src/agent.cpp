@@ -828,6 +828,42 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
     for (auto& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return tail == kSuffix;
 }
+
+// The text inside <think>...</think> in a streamed reply, one token at a time. A tag split
+// across tokens is held back until the next token completes or rules it out.
+class ThinkTagReader {
+public:
+    std::string insideOf(const std::string& token) {
+        std::string text = held_ + token;
+        held_.clear();
+        std::string inside;
+        size_t i = 0;
+        while (i < text.size()) {
+            const std::string marker = inThink_ ? "</think>" : "<think>";
+            const size_t at = text.find(marker, i);
+            if (at == std::string::npos) {
+                size_t keep = 0;
+                for (size_t k = (std::min)(marker.size() - 1, text.size() - i); k > 0; --k) {
+                    if (text.compare(text.size() - k, k, marker, 0, k) == 0) {
+                        keep = k;
+                        break;
+                    }
+                }
+                if (inThink_) inside += text.substr(i, text.size() - i - keep);
+                held_ = text.substr(text.size() - keep);
+                break;
+            }
+            if (inThink_) inside += text.substr(i, at - i);
+            inThink_ = !inThink_;
+            i = at + marker.size();
+        }
+        return inside;
+    }
+
+private:
+    bool inThink_ = false;
+    std::string held_;
+};
 } // namespace
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
@@ -933,9 +969,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         size_t reasonedWords = 0;
         bool inWord = false;
         auto nextReport = std::chrono::steady_clock::now();  // the first piece says reasoning began
-        lemonade_.setReasoningCallback([&](const std::string& piece) {
-            if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
-            console_->printReasoningDelta(piece);
+        auto countReasoning = [&](const std::string& piece) {
             for (const unsigned char ch : piece) {
                 const bool space = std::isspace(ch) != 0;
                 if (!space && !inWord) ++reasonedWords;
@@ -945,7 +979,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             if (now < nextReport) return;
             nextReport = now + std::chrono::seconds(2);
             console_->printReasoningProgress(reasonedWords);
+        };
+        lemonade_.setReasoningCallback([&](const std::string& piece) {
+            if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+            console_->printReasoningDelta(piece);
+            countReasoning(piece);
         });
+        // A server that leaves the thinking in the reply text, inside <think> tags, gets the same progress.
+        ThinkTagReader thinkTags;
         // A file being written shows as it grows rather than only once it is saved.
         ToolDraftReporter drafts(
             [this](const std::string& name) {
@@ -971,9 +1012,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
-                [this, &accumulated](const std::string& token) {
+                [this, &accumulated, &thinkTags, &countReasoning](const std::string& token) {
                     if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
                     accumulated += token;
+                    const std::string thought = thinkTags.insideOf(token);
+                    if (!thought.empty()) countReasoning(thought);
                     console_->printStreamToken(token);
                 },
                 streamedToolCalls,
@@ -1613,6 +1656,26 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
 // ---- MCP Integration ----
 
 bool Agent::connectMcpServer(const std::string& name, const json& config) {
+    std::string why;
+    return connectMcpServer(name, config, why);
+}
+
+std::map<std::string, std::string> Agent::connectMcpServers(
+    const MCPRegistry& registry, const std::function<bool(const std::string&)>& active) {
+    std::map<std::string, std::string> failed;
+    for (const auto& id : registry.listServers()) {
+        if (registry.isDisabled(id) || !active(id)) continue;
+        try {
+            std::string why;
+            if (!connectMcpServer(id, registry.require(id), why)) failed[id] = why;
+        } catch (const MCPRegistryError& e) {
+            failed[id] = e.what();
+        }
+    }
+    return failed;
+}
+
+bool Agent::connectMcpServer(const std::string& name, const json& config, std::string& why) {
     bool debugMode;
     {
         std::lock_guard<std::mutex> lock(configMutex_);
@@ -1621,7 +1684,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
     try {
         auto client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, 30, debugMode));
         if (!client->connect()) {
-            console_->printError("Failed to connect to MCP server '" + name + "': " + client->lastError());
+            why = client->lastError();
+            console_->printError("Failed to connect to MCP server '" + name + "': " + why);
             return false;
         }
 
@@ -1668,7 +1732,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         return true;
 
     } catch (const std::exception& e) {
-        console_->printError("Error connecting to MCP server '" + name + "': " + e.what());
+        why = e.what();
+        console_->printError("Error connecting to MCP server '" + name + "': " + why);
         return false;
     }
 }

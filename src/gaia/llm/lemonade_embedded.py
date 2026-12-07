@@ -58,6 +58,7 @@ from gaia.env import child_env
 from gaia.llm.display_adapters import iter_display_adapters
 from gaia.logger import get_logger
 from gaia.utils.archive import ArchiveError, safe_extract
+from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
     popen_outliving_job,
@@ -2438,7 +2439,7 @@ class EmbeddedLemonade:
         try:
             if platform.system() == "Windows":
                 subprocess.run(
-                    ["taskkill", "/PID", str(pid), "/T", "/F"],
+                    [taskkill_exe(), "/PID", str(pid), "/T", "/F"],
                     check=True,
                     capture_output=True,
                     timeout=30,

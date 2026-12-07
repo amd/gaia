@@ -4,6 +4,7 @@
 #include "gaia/session.h"
 
 #include "gaia/security.h"
+#include "replace_file.h"
 
 #include <algorithm>
 #include <atomic>
@@ -227,11 +228,8 @@ void SessionStore::save(const std::string& id, const std::vector<Message>& histo
             throw std::runtime_error("Failed to write session file: " + tmp);
         }
     }
-    fs::rename(fs::u8path(tmp), fs::u8path(path), ec);
-    if (ec) {
-        const std::string why = ec.message();
-        std::error_code cleanup;
-        fs::remove(fs::u8path(tmp), cleanup);
+    const std::string why = detail::replaceFile(fs::u8path(tmp), fs::u8path(path));
+    if (!why.empty()) {
         throw std::runtime_error("Failed to move the saved session into place at '" + path + "': " + why);
     }
 }

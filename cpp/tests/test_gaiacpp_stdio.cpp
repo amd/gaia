@@ -380,6 +380,7 @@ struct Start {
     bool streaming = false;
     bool fullAccess = false;
     bool acceptEdits = false;
+    bool preApproveTools = false;
     bool memory = false;
     bool shell = false;
     std::function<bool()> hostAlive;
@@ -435,6 +436,7 @@ protected:
         StdioOptions so;
         so.fullAccess = s.fullAccess;
         so.acceptEdits = s.acceptEdits;
+        so.preApproveTools = s.preApproveTools;
         so.agentVersion = "9.9.9";
         so.editRoots = {work_.string()};
         so.memory = s.memory;
@@ -1390,6 +1392,32 @@ TEST_F(GaiacppStdio, FullAccessAtLaunchSkipsPrompts) {
     ask("write it");
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_TRUE(fs::exists(out));
+    EXPECT_EQ(count("needs_confirmation"), 0u);
+}
+
+// GAIA_AUTO_APPROVE_TOOLS: a write runs with no prompt and a command that changes things is refused
+// with none, until full access, which goes further, is turned on.
+TEST_F(GaiacppStdio, AutoApproveToolsSkipsPromptsButKeepsTheShellReadOnly) {
+    const fs::path out = work_ / "pre-approved.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Wrote it."));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Made it."));
+    Start s;
+    s.shell = true;
+    s.preApproveTools = true;
+    start(s);
+    ask("write it");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_TRUE(fs::exists(out));
+    EXPECT_FALSE(fs::exists(work_ / "made")) << "mkdir ran under pre-approval";
+    EXPECT_EQ(count("needs_confirmation"), 0u);
+
+    control({{"gaia_control", "full_access"}, {"enabled", true}});
+    ask("make the folder");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_TRUE(fs::exists(work_ / "made")) << "full access runs it";
     EXPECT_EQ(count("needs_confirmation"), 0u);
 }
 
@@ -2693,10 +2721,11 @@ protected:
         if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
         const std::string cmd = bin + " --stdio " + flags + " < stdin.txt";
         // The endpoint arrives the way the terminal UI passes it; the missing
-        // config path keeps the user's own settings out.
+        // config path and GAIA home keep the user's own settings and MCP servers out.
         const std::map<std::string, std::string> env = {
             {"LEMONADE_BASE_URL", baseUrl + "/api/v1"},
-            {"GAIACPP_CONFIG", (dir_ / "no-config.json").string()}};
+            {"GAIACPP_CONFIG", (dir_ / "no-config.json").string()},
+            {"GAIA_HOME", (dir_ / "gaia-home").string()}};
         return ProcessRunner::run(cmd, 120000, (dir_ / "work").string(), env, 1 << 20);
     }
 
@@ -2708,7 +2737,8 @@ protected:
         argv.insert(argv.end(), flags.begin(), flags.end());
         std::map<std::string, std::string> env = {
             {"LEMONADE_BASE_URL", baseUrl + "/api/v1"},
-            {"GAIACPP_CONFIG", (dir_ / "no-config.json").string()}};
+            {"GAIACPP_CONFIG", (dir_ / "no-config.json").string()},
+            {"GAIA_HOME", (dir_ / "gaia-home").string()}};
         for (const auto& [name, value] : extraEnv) env[name] = value;
         return std::make_unique<PipedChild>(argv, env, cwd.empty() ? dir_ / "work" : cwd, dir_ / "stderr.txt");
     }
@@ -2773,6 +2803,35 @@ TEST_F(GaiacppStdioBinary, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACal
     EXPECT_NE(refusals["analyze_image"].find("/features"), std::string::npos) << r.stdout_output;
     EXPECT_NE(refusals["query_documents"].find("Document search is turned off"), std::string::npos) << r.stdout_output;
     EXPECT_NE(refusals["query_documents"].find("/features"), std::string::npos) << r.stdout_output;
+}
+
+// A server connected in GAIA that can't start is named to the user and the model; the turn still runs.
+TEST_F(GaiacppStdioBinary, AnMcpServerConnectedInGaiaThatFailsIsReported) {
+    fs::create_directories(dir_ / "gaia-home");
+    {
+        std::ofstream out(dir_ / "gaia-home" / "mcp_servers.json", std::ios::binary);
+        out << R"({"mcpServers": {"ghost": {"command": "gaia-no-such-mcp-server-binary"}}})";
+    }
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("ok"));
+    const ProcessResult r = run(mock.baseUrl(), kQuietFlags, {json{{"gaia_query", "hi"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    bool told = false;
+    std::string answered;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        if (e.value("type", "") == "status" &&
+            e.value("message", "").find("MCP servers that could not start: ghost (") != std::string::npos) {
+            told = true;
+        }
+        if (isTerminal(e)) answered = e.value("answer", "");
+    }
+    EXPECT_TRUE(told) << r.stdout_output;
+    EXPECT_EQ(answered, "ok") << r.stdout_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_NE(bodies[0].find("MCP servers the user set up that have no tools this session"), std::string::npos);
 }
 
 TEST_F(GaiacppStdioBinary, SpeaksTheProtocolOverRealPipes) {

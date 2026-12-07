@@ -42,6 +42,7 @@ GAIA_API std::string redactFileText(const std::string& text);
 GAIA_API bool holdsCredentials(const std::string& text);
 
 /// True for a file the agent may not read by name: ".env", "id_rsa", "*.pem" and the like.
+/// On Windows the name is judged as Windows opens it, so ".env." and ".env::$DATA" count.
 GAIA_API bool isCredentialFileName(const std::string& name);
 
 /// "" when the agent may open @p path; else why a credential file stays closed. Judged by
