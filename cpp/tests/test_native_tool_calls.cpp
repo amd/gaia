@@ -465,7 +465,7 @@ TEST(NativeToolCallsTest, Qwen35_2BThinksOnFirstReplyOnlyAndSwitchesSampling) {
                                                                  {"type", "function"},
                                                                  {"function",
                                                                   {{"name", "echo"},
-                                                                   {"arguments", R"({"text":"hi"})"}}}}})}}},
+                                                                   {"arguments", R"({"message":"hi"})"}}}}})}}},
                                   {"finish_reason", "tool_calls"}}})}}
                                           .dump();
     bench::MockLlmServer mock;
@@ -571,6 +571,48 @@ TEST(NativeToolCallsTest, Qwen35_2BStopsThinkingAfterLengthCutOff) {
     ASSERT_EQ(bodies.size(), 2u);
     EXPECT_EQ(json::parse(bodies[0])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
     EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+}
+
+TEST(NativeToolCallsTest, Qwen35_2BThinksOnceOnFirstToolFailureOnly) {
+    const std::string failCall = json{
+        {"choices", json::array({{{"message",
+                                   {{"role", "assistant"},
+                                    {"content", nullptr},
+                                    {"tool_calls", json::array({{{"id", "call_err"},
+                                                                 {"type", "function"},
+                                                                 {"function",
+                                                                  {{"name", "flaky"},
+                                                                   {"arguments", "{}"}}}}})}}},
+                                  {"finish_reason", "tool_calls"}}})}}
+                                     .dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(failCall);      // step 1: first reply -> thinks
+    mock.pushResponse(failCall);      // step 2: first error recovery -> thinks once
+    mock.pushResponse(kPlainAnswer);  // step 3: second error recovery -> thinking stays off
+
+    class FailingToolAgent : public ToolAgent {
+    public:
+        using ToolAgent::ToolAgent;
+        void registerTools() override {
+            ToolInfo info;
+            info.name = "flaky";
+            info.description = "Always errors";
+            info.callback = [](const json&) -> json {
+                return {{"status", "error"}, {"error", "rate limited"}};
+            };
+            toolRegistry().registerTool(std::move(info));
+        }
+    };
+
+    FailingToolAgent agent(makeCfg(mock.baseUrl(), "Qwen3.5-2B-GGUF"));
+    agent.initForTest();
+    agent.processQuery("look up data", 5);
+
+    const auto& bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_EQ(json::parse(bodies[0])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_EQ(json::parse(bodies[2])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
 }
 
 TEST(ModelRegistryTest, OnlyQwen35_2BAndItsTextTwinThinkFirstReply) {

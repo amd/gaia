@@ -2621,6 +2621,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // follow-up) so it picks the right call, then turns thinking off so it does not loop.
     constexpr int kFirstReplyThinkingTokens = 4096;
     bool firstReplyDone = false;
+    bool errorRecoveryThought = false;
     bool thinkingCutOff = false;
     int lastLimit = cfg.replyTokenLimit();
     std::string llmError;       // the model call failure that ended the loop
@@ -2730,6 +2731,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // ---- Error Recovery ----
         if (executionState_ == AgentState::ERROR_RECOVERY) {
             console_->printStateInfo("ERROR RECOVERY: Handling previous error");
+            if (!errorRecoveryThought) {
+                errorRecoveryThought = true;
+                firstReplyDone = false;
+            }
 
             Message errorMsg;
             errorMsg.role = MessageRole::USER;

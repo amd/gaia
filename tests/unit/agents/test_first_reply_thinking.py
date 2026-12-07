@@ -107,3 +107,63 @@ def test_midturn_followup_stays_non_thinking_after_a_cut_off():
     agent._followup_queue.put("also compare ethereum")
     assert agent._drain_followups([], []) == 1
     assert _thinks(agent._reasoning_request_kwargs()) is None
+
+
+def test_the_2b_thinks_once_on_first_tool_failure_only(monkeypatch):
+    import json
+    from unittest.mock import MagicMock, patch
+
+    from gaia.agents.base.tools import tool
+
+    monkeypatch.setenv("GAIA_AGENT_VERIFY_EDITS", "0")
+
+    class _RecoveryAgent(Agent):
+        def _get_system_prompt(self) -> str:
+            return "You are a test agent."
+
+        def _register_tools(self) -> None:
+            @tool
+            def flaky_lookup(query: str) -> dict:
+                """Look up a query."""
+                return {"status": "error", "error": f"rate limited: {query}"}
+
+    seen_thinking = []
+    replies = iter(
+        [
+            json.dumps(
+                {
+                    "thought": "try lookup",
+                    "goal": "look up",
+                    "tool": "flaky_lookup",
+                    "tool_args": {"query": "a"},
+                }
+            ),
+            json.dumps(
+                {
+                    "thought": "try again",
+                    "goal": "recover",
+                    "tool": "flaky_lookup",
+                    "tool_args": {"query": "b"},
+                }
+            ),
+            json.dumps({"thought": "give up", "answer": "Could not reach search."}),
+        ]
+    )
+
+    def _fake_send(*_args, **kwargs):
+        seen_thinking.append(_thinks(kwargs))
+        return SimpleNamespace(
+            text=next(replies), stats=None, finish_reason="stop", tool_calls=None
+        )
+
+    with patch("gaia.agents.base.agent.AgentSDK") as mock_sdk_cls:
+        mock_sdk = MagicMock()
+        mock_sdk.effective_model = TINY_DEFAULT_MODEL_NAME
+        mock_sdk.send_messages.side_effect = _fake_send
+        mock_sdk_cls.return_value = mock_sdk
+        agent = _RecoveryAgent(silent_mode=True, skip_lemonade=True, max_steps=6)
+        agent.streaming = False
+        result = agent.process_query("look up benchmarks")
+
+    assert result["result"] == "Could not reach search."
+    assert seen_thinking == [True, True, None]
