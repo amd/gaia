@@ -5053,3 +5053,61 @@ TEST_F(GaiacppSidecar, ARequestWithTheTokenStillHasItsBodyRead) {
     EXPECT_TRUE(detail.is_object() && detail["detail"].is_string()) << wrong->body;
     EXPECT_EQ(mock().requestCount(), 1);
 }
+
+TEST_F(GaiacppSidecar, MemoryDashboardStatsRecordRecallsAndToolCalls) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    // Turn 1: remember a fact, read an existing file (success), read a missing file (error).
+    mock().pushResponse(toolReply("remember", {{"fact", "Favorite roaster is Velvet Bean"}, {"category", "fact"}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "missing.txt").string()}}));
+    mock().pushResponse(answerReply("Saved and checked files."));
+    Turn t1(port_, queryBody("r-ms-1", "save and read",
+                             {{"session_id", "s-ms-1"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t1.waitDone()) << t1.describe();
+    ASSERT_EQ(t1.status(), 200) << t1.describe();
+
+    // Turn 2 (new session): recall the fact -> increments use_count.
+    mock().pushResponse(toolReply("recall", {{"query", "Velvet"}}));
+    mock().pushResponse(answerReply("Velvet Bean."));
+    Turn t2(port_, queryBody("r-ms-2", "what roaster?", {{"session_id", "s-ms-2"}}));
+    ASSERT_TRUE(t2.waitDone()) << t2.describe();
+    ASSERT_EQ(t2.status(), 200) << t2.describe();
+
+    // Turn 3 (private chat): recall + file_read must NOT bump use_count or write tool_history.
+    mock().pushResponse(toolReply("recall", {{"query", "Velvet"}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    mock().pushResponse(answerReply("Private check done."));
+    Turn t3(port_, queryBody("r-ms-3", "private check",
+                             {{"session_id", "s-ms-priv"},
+                              {"memory", "private"},
+                              {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t3.waitDone()) << t3.describe();
+    ASSERT_EQ(t3.status(), 200) << t3.describe();
+
+    // Dashboard listing must NOT bump use_count.
+    const auto listed = send("GET", "/v1/gaia/memory", bearer());
+    ASSERT_TRUE(listed);
+    ASSERT_EQ(listed->status, 200) << listed->body;
+
+    gaia::Database raw((root_ / "home" / "memory.db").string());
+    {
+        auto s = raw.prepare("SELECT COALESCE(SUM(use_count), 0) FROM knowledge");
+        ASSERT_TRUE(s.step());
+        EXPECT_EQ(s.columnInt(0), 1) << "only the non-private recall tool call should count";
+    }
+    {
+        auto s = raw.prepare("SELECT COUNT(*), SUM(CASE WHEN success=1 THEN 1 ELSE 0 END), "
+                             "SUM(CASE WHEN success=0 THEN 1 ELSE 0 END) "
+                             "FROM tool_history WHERE executed = 1");
+        ASSERT_TRUE(s.step());
+        EXPECT_EQ(s.columnInt(0), 2) << "2 non-memory tool calls (file_read x2), excluding remember/recall & private chat";
+        EXPECT_EQ(s.columnInt(1), 1);
+        EXPECT_EQ(s.columnInt(2), 1);
+    }
+    {
+        auto s = raw.prepare("SELECT COUNT(*) FROM tool_history WHERE tool_name IN ('remember', 'recall')");
+        ASSERT_TRUE(s.step());
+        EXPECT_EQ(s.columnInt(0), 0);
+    }
+}

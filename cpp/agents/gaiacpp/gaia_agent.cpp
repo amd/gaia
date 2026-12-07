@@ -390,7 +390,9 @@ void GaiaAgent::registerTools() {
         skills_->registerTools(toolRegistry());
         skillToolsRegistered_ = true;
     }
-    if (memory_) memory_->registerTools(toolRegistry());
+    if (memory_) {
+        memory_->registerTools(toolRegistry(), [this] { return !memoryOff() && !memoryPrivate(); });
+    }
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(checkCliSetupTool());
     {
@@ -1264,7 +1266,31 @@ void GaiaAgent::onTurnEnd() {
     }
 }
 
+void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
+    if (!memory_ || memoryOff() || memoryPrivate() || memorySessionId_.empty()) return;
+    static const std::set<std::string> kMemoryTools = {
+        "remember", "recall", "update_memory", "forget", "forget_everything", "search_past_conversations"};
+    if (kMemoryTools.count(call.name) > 0) return;
+    try {
+        const double execSec = std::max(0.0, call.wallSeconds - call.approvalWaitSeconds);
+        const int durationMs = static_cast<int>(execSec * 1000.0 + 0.5);
+        memory_->logToolCall(memorySessionId_, call.name, call.args, call.output,
+                             call.succeeded && call.executed, call.executed, call.error, durationMs,
+                             turnEraseCount_);
+    } catch (const std::exception& e) {
+        std::cerr << "gaiacpp: could not log tool call '" << call.name << "' to memory: " << e.what() << std::endl;
+    }
+}
+
 void GaiaAgent::onTurnStart() {
+    turnEraseCount_.reset();
+    if (memory_ && !memoryOff() && !memoryPrivate()) {
+        try {
+            turnEraseCount_ = memory_->eraseCount();
+        } catch (const std::exception& e) {
+            std::cerr << "gaiacpp: could not read memory erase_count: " << e.what() << std::endl;
+        }
+    }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.

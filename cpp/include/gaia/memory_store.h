@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -73,8 +74,11 @@ public:
                          bool sensitive = false, const std::string& dueAt = "");
 
     /// Keyword search when `query` is set, else the newest entries; filters optional.
+    /// When `countAsUse` is true, each returned row bumps use_count, confidence (+0.02,
+    /// max 1.0) and last_used, matching Python's MemoryStore.recall(count_as_use=True).
     std::vector<MemoryEntry> recall(const std::string& query = "", const std::string& category = "",
-                                    int limit = 10, bool includeSensitive = false);
+                                    int limit = 10, bool includeSensitive = false,
+                                    bool countAsUse = false);
 
     /// false when there is no such memory. Throws std::invalid_argument for a
     /// credential, or a memory the user set up under Memory › Profile setup.
@@ -85,6 +89,14 @@ public:
     /// Keeps one turn of a chat for search_past_conversations. Empty text, and
     /// a chat the user has deleted, keep nothing.
     void storeTurn(const std::string& sessionId, const std::string& role, const std::string& content);
+
+    /// Records one non-memory tool call in the shared `tool_history` table for
+    /// Memory › Advanced stats. Skips deleted sessions and drops writes if all
+    /// memory was erased since `eraseCount`.
+    void logToolCall(const std::string& sessionId, const std::string& toolName, const json& args,
+                     const std::string& resultSummary, bool success, bool executed = true,
+                     const std::string& error = "", std::optional<int> durationMs = std::nullopt,
+                     std::optional<std::int64_t> eraseCount = std::nullopt);
 
     /// Turns matching every word of `query` (else any word), newest-first
     /// when there is no query; `days` and the ISO bounds narrow by time.
@@ -125,7 +137,9 @@ public:
     std::string promptBlock(int limit = 10);
 
     /// remember, recall, update_memory, forget, search_past_conversations.
-    void registerTools(ToolRegistry& registry);
+    /// When `writesAllowed` returns false (e.g. a private chat), `recall` still
+    /// reads memories without incrementing their retrieval counters.
+    void registerTools(ToolRegistry& registry, std::function<bool()> writesAllowed = {});
 
     /// `iso` as the Python store writes a due date: with a time and the local
     /// offset. Throws std::invalid_argument when it is not an ISO 8601 date.

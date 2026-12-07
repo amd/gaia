@@ -841,6 +841,7 @@ private:
         o.shell = s.shell;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
+        agent->setMemorySessionId(s.temporary ? "" : s.id);
         s.launchEffort = agent->config().reasoningEffort;  // GAIA_REASONING_EFFORT, read by the constructor
         // The constructor applies GAIA_CONTEXT_SIZE; the launch flag beats it.
         if (opts_.ctxSize > 0 && agent->config().contextSize != opts_.ctxSize) {
