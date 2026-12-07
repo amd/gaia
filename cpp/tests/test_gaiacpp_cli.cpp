@@ -755,6 +755,41 @@ TEST_F(GaiacppCli, AHostedModelThroughLemonadeGetsTheProvidersWindowUnlessOneIsG
     }
 }
 
+TEST_F(GaiacppCli, AModelGaiaListsStartsAtItsOwnSmallestWindowUnlessOneIsGiven) {
+    std::ofstream(dir_ / "work" / "second.txt") << "another file, so the run states how much there is to read";
+    auto windowIn = [](const bench::MockLlmServer& mock) {
+        const std::string sent = mock.receivedBodies().back();
+        const std::string marker = "Your context window holds ";
+        const size_t at = sent.find(marker);
+        return at == std::string::npos ? std::string("(not stated)") : sent.substr(at + marker.size(), 7);
+    };
+    const char* kListed = R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","downloaded":true},{"id":"Qwen3-8B-GGUF","downloaded":true}]})";
+    {
+        bench::MockLlmServer mock;
+        mock.setModelsList(kListed);
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", " -m Qwen4-35B-A3B-GGUF");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_EQ(windowIn(mock), "65536 t") << "32768 is below the window GAIA loads this model with";
+    }
+    {
+        bench::MockLlmServer mock;
+        mock.setModelsList(kListed);
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", " -m Qwen3-8B-GGUF");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_EQ(windowIn(mock), "32768 t") << "a smaller listed window never lowers the default";
+    }
+    {
+        bench::MockLlmServer mock;
+        mock.setModelsList(kListed);
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", " -m Qwen4-35B-A3B-GGUF --ctx-size 20000");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_EQ(windowIn(mock), "20000 t") << "a window that was asked for is kept";
+    }
+}
+
 TEST_F(GaiacppCli, TheReplyLimitFollowsTheLoadedWindowUnlessOneIsGiven) {
     auto limitIn = [](const bench::MockLlmServer& mock) {
         return json::parse(mock.receivedBodies().back()).value("max_tokens", 0);

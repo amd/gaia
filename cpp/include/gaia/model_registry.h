@@ -58,6 +58,10 @@ GAIA_API std::optional<bool> knownToolCalling(const std::string& modelId);
 /// so an agent keeps its no-tools default for a server that reports nothing.
 GAIA_API std::optional<bool> propsToolCalling(const nlohmann::json& props);
 
+/// The smallest context window GAIA loads ``modelId`` with, or 0 for a model it
+/// does not list. Mirrors ``min_ctx_size`` in Python's ``MODELS``.
+GAIA_API int knownMinContext(const std::string& modelId);
+
 /// Whether ``modelId`` runs with thinking on, sent as
 /// ``chat_template_kwargs.enable_thinking`` on every request. Mirrors
 /// ``thinking`` in Python's ``MODELS`` and matches ids the way Python does:

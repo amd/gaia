@@ -60,6 +60,24 @@ def test_the_cpp_thinking_table_matches_python():
     )
 
 
+def test_the_cpp_smallest_windows_match_python():
+    text = REGISTRY.read_text(encoding="utf-8")
+    body = text[
+        text.index("kMinContext = {") : text.index("for (const auto& [id, tokens]")
+    ]
+    cpp = {
+        m["id"]: int(m["tokens"])
+        for m in re.finditer(r'\{"(?P<id>[^"]+)",\s*(?P<tokens>\d+)\}', body)
+    }
+    python: dict[str, int] = {}
+    for r in MODELS.values():
+        python.setdefault(r.model_id, r.min_ctx_size)
+    assert cpp == python, (
+        "kMinContext in cpp/src/model_registry.cpp and MODELS' min_ctx_size "
+        "differ; mirror the change in the same commit"
+    )
+
+
 def test_the_cpp_thinking_levels_match_python():
     text = REGISTRY.read_text(encoding="utf-8")
     body = text[text.index("kThinkingLevels = {") : text.index("kNoChoice;")]
