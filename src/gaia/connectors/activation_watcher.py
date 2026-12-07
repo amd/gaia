@@ -7,7 +7,7 @@ out-of-process activation writes (#1226).
 The HTTP router and any SDK code running inside the UI-server process emit the
 event in-process via ``gaia.connectors.api.activate`` / ``deactivate``. But the
 ``gaia connectors activations`` CLI runs as a *separate* process and writes the
-same ``~/.gaia/connectors/activations.json`` ledger directly, so its change
+same ``<gaia_home>/connectors/activations.json`` ledger directly, so its change
 never reaches the server's SSE clients. This watcher closes that gap: the
 long-running server polls the ledger and emits one event per changed
 ``(connector_id, agent_id)`` pair, so an open Agent UI Settings tab updates
