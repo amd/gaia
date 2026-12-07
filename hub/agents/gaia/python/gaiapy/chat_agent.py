@@ -686,7 +686,13 @@ _AGENT_UI_SCHEDULE_LINE = (
     '**Scheduled tasks** in the sidebar (schedules like "every 6h", "daily at '
     '9am", "every monday at 3pm"). For a recurring request, point the user '
     "there and help them word a valid schedule and prompt; never say scheduling "
-    "is unavailable. This replaces any **UNSUPPORTED:** entry for scheduling."
+    "is unavailable."
+)
+
+#: Every other front end has no scheduler, unless the calendar skill is offered.
+_NO_SCHEDULE_LINE = (
+    "Recurring tasks: scheduling is not available here. Say so and link "
+    "https://github.com/amd/gaia/issues/new?template=feature_request.md ."
 )
 
 
@@ -2458,9 +2464,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         # Only advertise web and media tools the profile registers.
         # List only what this session lacks; a contradicting line wins on Gemma.
         lacking = ["cloud storage", "file conversion", "live collaboration"]
-        # Never by front end: all of them share this prompt's cached read.
-        if not self._offers_calendar():
-            lacking.insert(0, "scheduling")
+        # Scheduling differs by front end, so it is said in session_context.
         # The core email tools only read; sending comes with the send-email skill.
         reads_email = bool(FEATURE_TOOLS["email"] & set(self._tools_registry))
         if not reads_email:
@@ -2527,7 +2531,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         spec = get_profile_spec(getattr(self.config, "prompt_profile", "full"))
         if spec.early_return:
             return ""
-        return _AGENT_UI_SCHEDULE_LINE if self._offers_scheduling() else ""
+        if self._offers_scheduling():
+            return _AGENT_UI_SCHEDULE_LINE
+        return "" if self._offers_calendar() else _NO_SCHEDULE_LINE
 
     def get_session_folders_system_prompt(self) -> str:
         """This session's folders and scratch directory, in ``session_context``."""
