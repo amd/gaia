@@ -9,6 +9,19 @@ Clears a standing backlog of open PRs by dispatching worktree-isolated subagents
 after round, until nothing mergeable is left open. It's a loop: new PRs land, held PRs come
 back with fixes, and CI sometimes breaks under the whole batch. Budget for several rounds.
 
+## Guiding rule: spend as little maintainer attention as possible
+
+The maintainer's attention is the scarcest resource, so agents resolve everything they can.
+
+- **A fixer fixes the gap.** When a PR has a fixable gap, a fixer pushes the fix to its branch
+  (a contributor's branch only when `maintainerCanModify` is true; otherwise one precise
+  comment), then an independent verifier re-verifies and merges. The fixer never merges.
+- **Escalate only genuine decisions:** product or scope calls, security policy, a final-release
+  tag, conflicting instructions, or something no agent can resolve. Never for routine holds,
+  CI flakes, conflicts or review findings an agent can fix.
+- **When escalating,** ask one plain question with a recommended answer, batch the questions,
+  and report outcomes in a few lines, not status narration.
+
 ## A round, in order
 
 1. **Sync** your worktree to `origin/main` (below).
@@ -91,8 +104,8 @@ The maintainer's own asks outrank other work at the same impact.
 
 Batch small fixes about 12 to one verifier, grouped by area, duplicate pairs first. It merges
 only clean PRs, closes the weaker PR of a duplicate pair, and pushes nothing (a mechanical
-keep-both conflict in tests, locale files or a CHANGELOG excepted). Anything not ready goes in
-a NOT-READY report naming the exact blocker and the fix needed.
+keep-both conflict in tests, locale files or a CHANGELOG excepted). A PR that isn't ready goes
+to a fixer with the exact blocker, then back to a verifier.
 
 ## Express lane for low-risk bug fixes
 
@@ -126,8 +139,8 @@ approval doesn't clear a PR on your hold list; check the list first.
 
 ## Verification
 
-- **Cap fix-then-verify loops at about 3 rounds**, then hold for the maintainer with the exact
-  trade-off. When each patch trades one bug for another, change approach.
+- **Cap fix-then-verify loops at about 3 rounds**, then escalate one question with the exact
+  trade-off and a recommendation. When each patch trades one bug for another, change approach.
 - **Heuristic and answer-check changes:** run branch and `main` over a corpus. A new false
   positive blocks; misses `main` also has go in one follow-up issue.
 - **Security fixes:** a new false refusal of common usage blocks, the same as a bypass.
@@ -185,9 +198,9 @@ once. Each prompt carries:
 5. **Fork vs. same-repo.** Check `headRepositoryOwner` before assuming push access.
    Same-repo branches: a fixer may push; it then hands off to a verifier. A maintainer's fork:
    push to the fork remote, never to `amd/gaia`, never force. An outside contributor's fork:
-   merging `main` in only, unless the maintainer asks for a fix; then push only when
-   `maintainerCanModify` is true, include an adversarial test, and credit the contributor. A
-   push to the wrong remote is deleted and redone.
+   a fixer pushes only when `maintainerCanModify` is true, with an adversarial test and a
+   comment crediting the contributor; otherwise one precise comment. A push to the wrong
+   remote is deleted and redone.
 6. **The eval gate.** A diff touching a system prompt, tool docstring, tool schema, tool
    registration, retry/recovery prompts, grounding logic or other model-visible text needs a
    real `gaia eval agent` (or `gaia eval tasks`) result before merge. Green CI without it is a
@@ -198,7 +211,8 @@ once. Each prompt carries:
    off; a verifier merges by the recipe.
 8. **Hold instead of merge** when a fix is incomplete: a confirmation that can approve more
    than it showed, a wrongly keyed cache, a half-closed leak, a race narrowed rather than
-   closed, a doc deletion hiding a still-supported surface. State exactly what's missing.
+   closed, a doc deletion hiding a still-supported surface. A fixer closes the gap; hold only
+   what no agent can fix, stating exactly what's missing.
 9. **High risk:** over ~5k lines, cross-cutting, security-sensitive, or stacked. Bring it to a
    clean, green, conflict-free state and hunt bugs, but it never rides a patch milestone and
    never merges without the maintainer's explicit sign-off.
@@ -218,8 +232,8 @@ checking another subagent hasn't already filed it.
 ## Community PRs
 
 Outside contributors' PRs come first each round, get a line-by-line security review, and get
-the `community` label. Don't push code to their branch unless the maintainer asks (see dispatch
-item 5); otherwise leave one friendly, precise comment saying what's missing. When a bot
+the `community` label. A fixer pushes to their branch only when `maintainerCanModify` is true
+(see dispatch item 5); otherwise leave one friendly, precise comment saying what's missing. When a bot
 autofix duplicates a contributor's open PR, keep the contributor's and close the bot's with a
 pointer. Engage per `github-issue-response` → *Community engagement*; the coordinator thanks
 contributors only after their work lands.
@@ -277,6 +291,7 @@ owns, and tell it when you merge something in its area.
 
 ## End state
 
-A round is done when every open PR is merged or held with a specific, re-checked reason. Report
-the held list one line per PR, grouped by reason (eval gate unmet / incomplete fix / security
-gap / review finding open / waiting on author / needs sign-off).
+A round is done when every open PR is merged or held with a specific, re-checked reason.
+Report outcomes in a few lines: what merged, then the held list one line per PR grouped by
+reason (eval gate unmet / waiting on author / needs a maintainer decision), with any
+questions batched at the end, each with a recommended answer.
