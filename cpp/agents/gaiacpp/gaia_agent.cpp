@@ -551,8 +551,7 @@ void GaiaAgent::registerTools() {
                     std::vector<CallSeen> seen;
                     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output});
                     std::vector<std::string> places = foldersInUse();
-                    std::error_code ec;
-                    places.push_back(fs::current_path(ec).u8string());
+                    places.push_back(workingFolder());
                     const std::string table = unreadTable(advised, seen, places);
                     std::lock_guard<std::mutex> lock(turnListingMu_);
                     if (!table.empty() && turnTablesPointedAt_.insert(table).second) {
@@ -1314,11 +1313,11 @@ void GaiaAgent::onTurnStart() {
         std::lock_guard<std::mutex> lock(helperMu_);
         helperTotals_ = HelperTotals{};
     }
-    std::error_code ec;
-    std::string listing = folderListing(fs::current_path(ec));
+    const fs::path here = fs::u8path(workingFolder());
+    std::string listing = folderListing(here);
     // Only an agent that can hand work out needs to know how much reading there is.
     std::string size = toolRegistry().hasTool("delegate_task") && toolRegistry().isEnabled("delegate_task")
-                           ? textSizeOf(fs::current_path(ec))
+                           ? textSizeOf(here)
                            : std::string();
     std::vector<std::string> hostile = hostileNames(foldersInUse());
     const std::string stated = lastFolderNote(history());
@@ -1371,12 +1370,21 @@ std::string GaiaAgent::turnContext() const {
     return note + "Current time: " + current;
 }
 
+std::string GaiaAgent::workingFolder() const {
+    {
+        std::lock_guard<std::mutex> lock(workingFolderMu_);
+        if (!workingFolder_.empty()) return workingFolder_;
+    }
+    std::error_code ec;
+    return fs::current_path(ec).u8string();
+}
+
 std::string GaiaAgent::systemContext() const {
     std::ostringstream out;
     out << "\n\n## Environment\n";
     std::error_code ec;
     // UTF-8, not the code page: the prompt goes into a JSON request body.
-    out << "- Working directory: " << fs::current_path(ec).u8string() << "\n";
+    out << "- Working directory: " << workingFolder() << "\n";
     if (const std::string home = userHomeFolder(); !home.empty()) {
         out << "- The user's own folders (Documents, Desktop, Downloads) are under " << home
             << ". When the user names one of them, use its full path there, not the working directory, even "
@@ -1396,7 +1404,7 @@ std::string GaiaAgent::systemContext() const {
         out << "- Folders you may use:";
         if (options_.workspaceRoots.empty()) {
             // Empty under GAIA_ALLOWED_PATHS means it left no folder, not the working one.
-            out << (envAllowedPaths() ? " none (GAIA_ALLOWED_PATHS leaves no folder)" : " " + fs::current_path(ec).u8string());
+            out << (envAllowedPaths() ? " none (GAIA_ALLOWED_PATHS leaves no folder)" : " " + workingFolder());
         }
         for (const auto& r : options_.workspaceRoots) out << " " << r;
         {
@@ -1497,7 +1505,7 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
     index.policy = ToolPolicy::ALLOW;
     index.callback = [this, ws](const json& a) -> json {
         std::error_code ec;
-        const std::string root = a.value("path", fs::current_path(ec).u8string());
+        const std::string root = a.value("path", workingFolder());
         if (ws) {
             const std::string why = ws->checkPath(root);
             if (!why.empty()) return {{"status", "error"}, {"error", why}};
@@ -4184,7 +4192,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     std::error_code ec;
     std::vector<fs::path> roots;
     for (const auto& r : foldersInUse()) roots.emplace_back(fs::u8path(r));
-    if (roots.empty()) roots.push_back(fs::current_path(ec));
+    const fs::path here = fs::u8path(workingFolder());
+    if (roots.empty()) roots.push_back(here);
 
     const auto& calls = turnToolCalls();
 
@@ -4227,7 +4236,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         for (const auto& root : roots) {
             // A file the user allowed by itself is its own root.
             if (root.filename() == path.filename() && fs::is_regular_file(root, ec) &&
-                (!path.has_parent_path() || fs::equivalent(fs::current_path(ec) / path, root, ec))) {
+                (!path.has_parent_path() || fs::equivalent(here / path, root, ec))) {
                 return root;
             }
             if (fs::exists(root / path, ec)) return root / path;

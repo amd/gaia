@@ -126,6 +126,8 @@ json turnRecord(const json& telemetry) {
 
 constexpr auto kKeepalive = std::chrono::seconds(10);
 constexpr int kStreamWorkers = 64;
+// Set while this thread's chat holds the working folder for a tool call.
+thread_local bool holdingFolder = false;
 // Every open turn's stream holds a worker; the rest stay free for approvals and cancels.
 constexpr size_t kMaxOpenTurns = 32;
 constexpr size_t kMaxSessions = 256;      // idle chats beyond this are forgotten, oldest first
@@ -296,7 +298,7 @@ struct Session {
     bool temporary = false;  // no session_id: dropped after its one turn
     std::mutex agentMu;      // held to swap `agent` and by readers on other threads
     std::unique_ptr<GaiaAgent> agent;
-    std::unique_lock<std::timed_mutex>* turnLock = nullptr;  // the sidecar-wide turn lock while this chat holds it
+    std::unique_lock<std::timed_mutex>* turnLock = nullptr;  // the working-folder lock while this chat holds it
     SidecarConsole* console = nullptr;  // owned by agent
     std::atomic<bool> busy{false};
     std::atomic<bool> bypass{false};
@@ -1770,20 +1772,10 @@ private:
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
                      reasoning, undoRequested, hasTurns, workdir]() mutable {
-            // One chat works at a time: the working folder is process-wide. A
-            // chat waiting on its user lets go of it (see confirm()).
-            std::unique_lock<std::timed_mutex> turnLock(turnsMu_, std::defer_lock);
-            // A turn stopped while it waits behind another chat's turn gives its place up.
-            for (;;) {
-                // A chat whose user has just answered an approval goes ahead of turns not yet started.
-                if (approvalsReturning_.load() > 0) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                } else if (turnLock.try_lock_for(std::chrono::milliseconds(100))) {
-                    break;
-                }
-                if (run->cancelled) break;
-            }
-            const bool started = turnLock.owns_lock();
+            // The working folder is process-wide, so a chat holds it while it sets up and while a
+            // tool runs (toolRunner below); the model answers chats side by side.
+            std::unique_lock<std::timed_mutex> turnLock(folderMu_, std::defer_lock);
+            const bool started = takeFolder(*run, turnLock);
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             if (started) busy.emplace();
@@ -1932,6 +1924,34 @@ private:
                     ~StopLimiter() { stop(); }
                 } stopLimiter{limitMu, limitCv, turnOver, limiter};
                 GaiaAgent* liveAgent = s->agent.get();
+                liveAgent->setToolRunner([this, s, run](const std::function<json()>& tool) -> json {
+                    if (holdingFolder) return tool();  // a tool another tool runs
+                    std::unique_lock<std::timed_mutex> lock(folderMu_, std::defer_lock);
+                    if (!takeFolder(*run, lock)) throw std::runtime_error("stopped before the tool ran");
+                    struct Release {
+                        Session& s;
+                        ~Release() {
+                            s.turnLock = nullptr;
+                            holdingFolder = false;
+                        }
+                    } release{*s};
+                    holdingFolder = true;
+                    s->turnLock = &lock;
+                    // Another chat's tool may have moved the process since this chat's last one.
+                    if (!s->shellDir.empty()) {
+                        std::error_code ec;
+                        fs::current_path(fs::u8path(s->shellDir), ec);
+                        if (ec) {
+                            throw std::runtime_error("Can't use " + s->shellDir +
+                                                     " as the working folder: " + ec.message());
+                        }
+                    }
+                    return tool();
+                });
+                struct ClearToolRunner {
+                    GaiaAgent* agent;
+                    ~ClearToolRunner() { agent->setToolRunner(nullptr); }
+                } clearToolRunner{liveAgent};
                 liveAgent->setFollowupTakenCallback([run](const std::string& msg) {
                     run->push({{"type", "followup_taken"}, {"text", msg}});
                 });
@@ -1963,6 +1983,8 @@ private:
                         }
                     }
                 } clearFollowupHook{*run, liveAgent};
+                s->turnLock = nullptr;
+                turnLock.unlock();
                 json r = s->agent->processQuery(text, maxSteps);
                 stopLimiter.stop();  // a finished answer is never relabelled as stopped at the limit
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -2141,6 +2163,7 @@ private:
             s.shellDir = dir;
         }
         if (!requestedWorkdir.empty()) s.workingDirectory = requestedWorkdir;
+        if (s.agent) s.agent->setWorkingFolder(dir);
         return "";
     }
 
@@ -2356,7 +2379,7 @@ private:
                 continue;
             }
             // A chat that starts now waits for this lock, and the review ends at its next poll.
-            std::unique_lock<std::timed_mutex> turn(turnsMu_, std::try_to_lock);
+            std::unique_lock<std::timed_mutex> turn(folderMu_, std::try_to_lock);
             if (!turn.owns_lock() || turnsOpen()) continue;
             std::string detail;
             SkillLearner::Outcome outcome = SkillLearner::Outcome::Failed;
@@ -2416,8 +2439,21 @@ private:
     std::map<std::string, std::shared_ptr<Run>> runs_;
     std::set<std::string> earlyCancels_;
     std::deque<std::string> earlyCancelOrder_;
-    std::timed_mutex turnsMu_;
-    std::atomic<int> approvalsReturning_{0};  // chats waiting to take turnsMu_ back after an approval
+    std::timed_mutex folderMu_;               // the process's working folder: see takeFolder()
+    std::atomic<int> approvalsReturning_{0};  // chats waiting to take folderMu_ back after an approval
+
+    // Waits for the working folder; a chat whose user has just answered an approval goes first.
+    // False when the run is stopped while it waits.
+    bool takeFolder(const Run& run, std::unique_lock<std::timed_mutex>& lock) {
+        for (;;) {
+            if (approvalsReturning_.load() > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            } else if (lock.try_lock_for(std::chrono::milliseconds(100))) {
+                return true;
+            }
+            if (run.cancelled) return false;
+        }
+    }
     SkillLearner learner_;
     std::thread learnerThread_;
     std::atomic<bool> stopLearning_{false};

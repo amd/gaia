@@ -240,6 +240,10 @@ public:
     /// Seconds one model request may take, asked before each request; unset = the client's own limit.
     void setRequestTimeout(std::function<int()> seconds) { requestTimeout_ = std::move(seconds); }
 
+    /// Runs each tool call through `runner`, which calls the tool it is given: a host that
+    /// shares process-wide state, such as the working folder, between agents holds it here.
+    void setToolRunner(std::function<json(const std::function<json()>&)> runner) { toolRunner_ = std::move(runner); }
+
     /// Check whether a cancel has been requested.
     bool isCancelled() const { return cancelRequested(); }
 
@@ -585,6 +589,7 @@ private:
     std::function<bool()> cancelCheck_;
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
+    std::function<json(const std::function<json()>&)> toolRunner_;
     bool cancelRequested() const { return cancelled_.load() || (cancelCheck_ && cancelCheck_()); }
 
     // Mid-turn follow-up queue guarded by followupMutex_.

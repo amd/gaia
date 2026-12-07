@@ -2001,28 +2001,105 @@ TEST_F(GaiacppSidecar, CancelDuringTheModelCallDoesNotWaitForTheModel) {
     held.release();
 }
 
-TEST_F(GaiacppSidecar, AQueuedTurnThatIsStoppedGivesItsPlaceUp) {
-    Hold& held = hold();  // the first chat's turn holds the sidecar until released
-    mock().pushResponse(answerReply("First chat answered."));
+TEST_F(GaiacppSidecar, AnotherChatAnswersWhileTheFirstChatWaitsOnTheModel) {
+    Hold& held = hold();  // the first chat's model call answers only when released
+    mock().pushResponse(answerReply("Second chat answered."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
-    Turn first(port_, queryBody("run-q1", "think hard", {{"session_id", "chat-first"}}));
+    Turn first(port_, queryBody("run-p1", "think hard", {{"session_id", "chat-first"}}));
     ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << first.describe();
-    Turn second(port_, queryBody("run-q2", "wait your turn", {{"session_id", "chat-second"}}));
-    ASSERT_TRUE(waitUntil([&] { return !second.raw().empty(); }, seconds(30))) << second.describe();
-
-    auto cancel = send("POST", "/v1/gaia/query/run-q2/cancel", bearer());
-    ASSERT_TRUE(cancel);
-    ASSERT_EQ(cancel->status, 200) << cancel->body;
-    ASSERT_TRUE(second.waitDone(seconds(10))) << "a stopped turn kept waiting behind another chat: " << second.describe();
+    Turn second(port_, queryBody("run-p2", "quick one", {{"session_id", "chat-second"}}));
+    ASSERT_TRUE(second.waitDone(seconds(30))) << "the second chat waited for the first: " << second.describe();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(second.events(), "final")) << second.describe();
-    EXPECT_EQ(second.events().back()["answer"], "");
-    EXPECT_EQ(mock().requestCount(), 1) << "the stopped turn must not have reached the model";
+    EXPECT_EQ(second.events().back()["answer"], "Second chat answered.");
+    EXPECT_FALSE(first.waitDone(seconds(0))) << first.describe();
 
     held.release();
     ASSERT_TRUE(first.waitDone()) << first.describe();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(first.events(), "final")) << first.describe();
 }
+
+#ifndef _WIN32
+TEST_F(GaiacppSidecar, ATurnStoppedWhileAnotherChatsToolRunsGivesItsPlaceUp) {
+    // A tool holds the process's working folder, so a chat starting meanwhile waits for it.
+    const fs::path started = root_ / "tool-started";
+    mock().pushResponse(toolReply("bash_execute", {{"command", "touch '" + started.string() + "' && sleep 5"}}));
+    mock().pushResponse(answerReply("First chat answered."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    // Full access: an approval card would hand the folder back while it waits.
+    Turn first(port_, queryBody("run-q1", "take a while",
+                                {{"surface", "cli"}, {"full_access", true}}));
+    ASSERT_TRUE(waitUntil([&] { return fs::exists(started); }, seconds(30))) << first.describe();
+    Turn second(port_, queryBody("run-q2", "wait your turn", {{"session_id", "chat-second"}}));
+    ASSERT_TRUE(waitUntil(
+        [&] {
+            auto r = send("POST", "/v1/gaia/query/run-q2/followup", bearer(), R"({"text":"x"})");
+            return r && r->status == 409;
+        },
+        seconds(3)))
+        << "the second turn was never registered: " << second.describe();
+
+    auto cancel = send("POST", "/v1/gaia/query/run-q2/cancel", bearer());
+    ASSERT_TRUE(cancel);
+    ASSERT_EQ(cancel->status, 200) << cancel->body;
+    ASSERT_TRUE(second.waitDone(seconds(3))) << "a stopped turn kept waiting behind another chat: " << second.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(second.events(), "final")) << second.describe();
+    EXPECT_EQ(second.events().back()["answer"], "");
+    EXPECT_EQ(mock().requestCount(), 1) << "the stopped turn must not have reached the model";
+
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(first.events(), "final")) << first.describe();
+    EXPECT_EQ(first.events().back()["answer"], "First chat answered.");
+}
+
+TEST_F(GaiacppSidecar, EachChatsToolRunsInThatChatsOwnFolder) {
+    const fs::path other = root_ / "other";
+    fs::create_directories(other);
+    std::ofstream(other / "note.txt") << "hello from the other folder";
+    // Chat A's first model call is held while chat B runs a tool in its own folder.
+    std::promise<void> releaseA;
+    struct ReleaseAtEnd {
+        std::promise<void>& p;
+        bool done = false;
+        void now() {
+            if (!done) p.set_value();
+            done = true;
+        }
+        ~ReleaseAtEnd() { now(); }
+    } releaseAtEnd{releaseA};
+    mock().holdNextResponse(releaseA.get_future().share(), toolReply("file_read", {{"path", "note.txt"}}));
+    mock().pushResponse(toolReply("file_read", {{"path", "note.txt"}}));
+    mock().pushResponse(answerReply("B read its note."));
+    mock().pushResponse(answerReply("A read its note."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn a(port_, queryBody("run-fa", "read note",
+                            {{"session_id", "chat-a"},
+                             {"working_directory", work_.string()},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << a.describe();
+    Turn b(port_, queryBody("run-fb", "read note",
+                            {{"session_id", "chat-b"},
+                             {"working_directory", other.string()},
+                             {"allowed_paths", json::array({other.string()})}}));
+    ASSERT_TRUE(b.waitDone()) << b.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(b.events(), "final")) << b.describe();
+    const int bRead = indexOf(b.events(), "tool_result");
+    ASSERT_GE(bRead, 0) << b.describe();
+    EXPECT_NE(b.events()[bRead]["data"].dump().find("hello from the other folder"), std::string::npos)
+        << b.events()[bRead].dump();
+
+    // B left the process in its folder; A's relative read must still find A's own note.
+    releaseAtEnd.now();
+    ASSERT_TRUE(a.waitDone()) << a.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(a.events(), "final")) << a.describe();
+    const int aRead = indexOf(a.events(), "tool_result");
+    ASSERT_GE(aRead, 0) << a.describe();
+    EXPECT_NE(a.events()[aRead]["data"].dump().find("hello from the work folder"), std::string::npos)
+        << a.events()[aRead].dump();
+}
+#endif
 
 TEST_F(GaiacppSidecar, CancelThatArrivesBeforeItsQueryStillStopsIt) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -2281,9 +2358,9 @@ TEST_F(GaiacppSidecar, ATurnWithoutASessionIsAddressedByItsRunIdWhileItRuns) {
 }
 
 TEST_F(GaiacppSidecar, TurnsBeyondTheQueueBoundGet503AndApprovalsStillGetThrough) {
-    hold();  // the first turn to run never finishes, so every accepted turn stays open
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
     constexpr int kSent = 40;
+    for (int i = 0; i < kSent; ++i) hold();  // no model call finishes, so every accepted turn stays open
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
     constexpr int kAccepted = 32;
     std::vector<std::unique_ptr<Turn>> turns;
     for (int i = 0; i < kSent; ++i) {
@@ -3696,10 +3773,17 @@ TEST_F(GaiacppSidecar, InvalidWorkingDirectoryIsRejectedAndDoesNotPoisonSession)
     // A folder that vanishes after request acceptance fails its turn without poisoning the session's folder.
     const fs::path vanishing = root_ / "vanishing";
     fs::create_directories(vanishing);
-    const int beforeBlock = mock().requestCount();
-    Hold& held = hold();
-    Turn blocker(port_, queryBody("r-wd-blocker", "hold turn lock", {{"session_id", "chat-wd-blocker"}}));
-    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() > beforeBlock; }, seconds(30))) << blocker.describe();
+    // Another chat's tool holds the process's working folder, so the next turn waits to set up.
+#ifdef _WIN32
+    mock().pushResponse(toolReply("bash_execute", {{"command", "ping -n 6 127.0.0.1 > nul"}}));
+#else
+    mock().pushResponse(toolReply("bash_execute", {{"command", "sleep 5"}}));
+#endif
+    mock().pushResponse(answerReply("Blocker done."));
+    Turn blocker(port_, queryBody("r-wd-blocker", "hold the working folder",
+                                  {{"surface", "cli"}, {"full_access", true}}));
+    ASSERT_TRUE(waitUntil([&] { return indexOf(blocker.events(), "tool_call") >= 0; }, seconds(30)))
+        << blocker.describe();
 
     Turn vanishTurn(port_, queryBody("r-wd-vanish", "switch folder",
                                      {{"session_id", "chat-wd-keep"}, {"working_directory", vanishing.string()}}));
@@ -3711,7 +3795,6 @@ TEST_F(GaiacppSidecar, InvalidWorkingDirectoryIsRejectedAndDoesNotPoisonSession)
         seconds(15)))
         << "queued turn was never registered: " << vanishTurn.describe();
     fs::remove_all(vanishing);
-    held.release();
 
     ASSERT_TRUE(blocker.waitDone()) << blocker.describe();
     ASSERT_TRUE(vanishTurn.waitDone()) << vanishTurn.describe();

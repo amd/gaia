@@ -1583,7 +1583,8 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
     try {
-        result = tools_.executeTool(toolName, toolArgs);
+        const auto run = [&] { return tools_.executeTool(toolName, toolArgs); };
+        result = toolRunner_ ? toolRunner_(run) : run();
     } catch (const std::exception& e) {
         result = json{{"status", "error"}, {"error", std::string("Tool '") + toolName + "' failed: " + e.what()}};
     }
