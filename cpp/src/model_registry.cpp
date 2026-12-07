@@ -155,6 +155,18 @@ std::optional<bool> knownThinking(const std::string& modelId) {
     return std::nullopt;
 }
 
+const std::vector<std::string>& knownThinkingLevels(const std::string& modelId) {
+    static const std::vector<std::pair<std::string, std::vector<std::string>>> kThinkingLevels = {
+        {"Qwen4-35B-A3B-GGUF", {"low", "high", "xhigh"}},
+    };
+    static const std::vector<std::string> kNoChoice;
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
+    for (const auto& [id, levels] : kThinkingLevels) {
+        if (normalizedModelId(id) == wanted) return levels;
+    }
+    return kNoChoice;
+}
+
 bool isCompactModel(const std::string& modelId) {
     static const std::vector<std::string> kCompact = {
         // feature_tier="compact" in Python's MODELS

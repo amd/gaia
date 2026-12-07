@@ -845,6 +845,7 @@ def relay_query(
     reasoning: bool = False,
     vision_model: Optional[str] = None,
     vision_unavailable: Optional[str] = None,
+    reasoning_effort: Optional[str] = None,
     ctx_size: Optional[int] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
@@ -884,6 +885,11 @@ def relay_query(
     *vision_model* — the model that reads pictures this turn, and
     *vision_unavailable* — why none can, for a sidecar that lists
     ``capabilities.vision_model`` (gaiacpp). At most one is set.
+    *reasoning_effort* — how hard the model thinks this turn, for a sidecar
+    that lists ``capabilities.reasoning_effort`` (gaiacpp).
+
+    *ctx_size* — the context window the turn's model is loaded with, for a
+    sidecar that lists ``capabilities.ctx_size`` (gaiacpp).
 
     *documents* — absolute paths of the chat's attached files, for a sidecar
     the caller has established takes them (``profiles.documents_supported``).
@@ -986,6 +992,8 @@ def relay_query(
         body["vision_model"] = vision_model
     if vision_unavailable is not None:
         body["vision_unavailable"] = vision_unavailable
+    if reasoning_effort is not None:
+        body["reasoning_effort"] = reasoning_effort
     if ctx_size is not None:
         body["ctx_size"] = ctx_size
 
