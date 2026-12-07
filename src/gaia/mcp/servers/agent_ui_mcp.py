@@ -31,9 +31,9 @@ from gaia.mcp.servers.agent_ui_control import (
     REMOTE_TOKEN_ENV,
     RemoteBindError,
     TurnRegistry,
+    loopback_app,
     remote_app,
     remote_token,
-    transport_security_settings,
 )
 from gaia.ports import AGENT_UI_PORT
 from gaia.ui.api_token import UITokenError, auth_headers
@@ -1228,18 +1228,14 @@ def run_http(
     trusts any ``http://localhost:*`` origin -- is too loose, and a
     non-loopback bind is served only with a bearer token.
     """
-    if token:
-        import uvicorn
+    import uvicorn
 
+    if token:
         uvicorn.run(remote_app(mcp, host, token), host=host, port=port)
         return
     remote_token(host, False, None)  # loopback only without a token
-    mcp.run(
-        transport="streamable-http",
-        host=host,
-        port=port,
-        transport_security=transport_security_settings(host),
-    )
+    # Not mcp.run(): its own uvicorn can't arm the listener guard.
+    uvicorn.run(loopback_app(mcp, host), host=host, port=port)
 
 
 def main():
