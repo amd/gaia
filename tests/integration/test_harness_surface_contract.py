@@ -773,7 +773,9 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
         return send(f"{said} please", decide)
 
     wrote = turn("auto-write", write_call(harness, inside, "pre-approved"))
-    assert inside.exists(), (wrote.said, wrote.prompts, wrote.events[-8:])
+    assert inside.exists(), [
+        {k: str(v)[:300] for k, v in e.items() if k != "delta"} for e in wrote.events
+    ]
     assert inside.read_text(encoding="utf-8") == "pre-approved", wrote.said
     assert not wrote.prompts, wrote.prompts
     if surface == "print":
