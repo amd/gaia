@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
+
 ### Changed
 
 - **SKILL.md names Qwen4-35B-A3B as the large default.** `gaia init` now picks
