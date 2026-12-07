@@ -3265,6 +3265,49 @@ def _relayed_vision_reader(
     return model, _agent_ui_wording(why) if why else None
 
 
+def _relayed_thinking_level(proxy, agent_type: str, model_id: str | None) -> str | None:
+    """The thinking level the user chose for *model_id*, for gaiacpp to send.
+
+    None for the Python agent, whose model client reads the same setting.
+
+    Raises:
+        ThinkingChoiceError: a level is saved and this gaiacpp cannot take it,
+            or the model no longer lists it.
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.thinking_choice import ThinkingChoiceError, saved_thinking_level
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None
+    level = saved_thinking_level(model_id)
+    if level is not None and proxy.capabilities().get("reasoning_effort") is not True:
+        raise ThinkingChoiceError(
+            f"{model_id} is set to the {level} thinking level, which this version "
+            "of the agent can't apply. Choose Automatic under Settings › Agent & "
+            "model, or update GAIA."
+        )
+    return level
+
+
+def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | None:
+    """The window gaiacpp should load *model_id* with this turn, as this PC sizes it.
+
+    gaiacpp loads its own model, and without this reloads it at its launch
+    window after an idle unload or a crash. None for the Python agent, which
+    sizes its own loads, for a cloud model, and for a gaiacpp too old to take one.
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.lemonade_client import resolve_ctx_size
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None
+    if not model_id or _ui_cloud_provider(model_id):
+        return None
+    if proxy.capabilities().get("ctx_size") is not True:
+        return None
+    return resolve_ctx_size(model_id)
+
+
 def _dispatch_sidecar_query(
     sse_handler,
     request: ChatRequest,
@@ -3336,6 +3379,7 @@ def _dispatch_sidecar_query(
     from gaia.daemon.sidecars.errors import SidecarError
     from gaia.llm.lemonade_client import LemonadeClientError
     from gaia.llm.model_fit import ModelFitError
+    from gaia.llm.thinking_choice import ThinkingChoiceError
     from gaia.ui.sidecar import daemon_client
     from gaia.ui.sidecar.relay import AGENT_FAILED, relay_query
 
@@ -3640,6 +3684,45 @@ def _dispatch_sidecar_query(
         )
         return
 
+    try:
+        thinking_level = _relayed_thinking_level(proxy, agent_type, model_id)
+    except ThinkingChoiceError as exc:
+        sse_handler._emit({"type": "agent_error", "content": str(exc)})
+        return
+    except (SidecarError, requests.exceptions.RequestException) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Couldn't ask the {profile.display_name} agent whether it "
+                    f"takes a thinking level, so this turn was stopped: {exc}. "
+                    "Send the message again; if it keeps failing, restart the "
+                    "agent from its card."
+                ),
+            }
+        )
+        return
+
+    try:
+        ctx_size = _relayed_ctx_size(proxy, agent_type, model_id)
+    except (
+        LemonadeClientError,
+        ModelFitError,
+        GaiaConfigError,
+        SidecarError,
+        requests.exceptions.RequestException,
+    ) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Could not work out the context window for {model_id}, so "
+                    f"this turn was stopped: {exc}"
+                ),
+            }
+        )
+        return
+
     run_id = str(uuid.uuid4())
     inbox = None
     if (
@@ -3713,6 +3796,8 @@ def _dispatch_sidecar_query(
             reasoning=reasoning_supported(profile, handle.api_version),
             vision_model=vision_model,
             vision_unavailable=vision_unavailable,
+            reasoning_effort=thinking_level,
+            ctx_size=ctx_size,
             max_steps=max_steps,
             turns=relayed_turns,
             turns_complete=turns_complete,

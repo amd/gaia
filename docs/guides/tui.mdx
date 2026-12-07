@@ -280,14 +280,14 @@ Lemonade stores models on is underneath.
   Choose your models                                 step 3 of 3 · part 1 of 3
   ────────────────────────────────────────────────────────────────────────────
   Chat
-  > (•) Qwen3.6 35B A3B        Verified 23.3 GB   * recommended
-        Answers your chats and reads images. Needs about 27.1 GB of memory;
-        this PC has 32.0 GB for models.
+  > (•) Qwen4 35B A3B          Verified 37.1 GB   * recommended
+        Answers your chats and reads images. Needs about 41.6 GB of memory;
+        this PC has 48.0 GB for models.
     ( ) Gemma 4 E4B            Verified 6.0 GB
     ( ) gpt-oss 20B            Untested 12.1 GB
     ( ) gpt-oss 120B           Untested 63.4 GB   [!] won't fit
   Reading images
-  Handled by Qwen3.6 35B A3B · Nothing more to download
+  Handled by Qwen4 35B A3B · Nothing more to download
     Choose a different vision model
   Documents and memory
     [x] EmbeddingGemma 300M    Verified 330 MB    * recommended
@@ -296,9 +296,9 @@ Lemonade stores models on is underneath.
     [ ] Text to speech                  330 MB
     [ ] Creating images                 6.5 GB
 
-  Default chat: Qwen3.6 35B A3B
+  Default chat: Qwen4 35B A3B
   [ ] Keep trying if the connection drops (up to 2 minutes)  t
-  Download 23.6 GB · free on C: 200.0 GB · after 176.4 GB
+  Download 37.4 GB · free on C: 200.0 GB · after 162.6 GB
   Also downloads Model runtime, Python packages. Press v to see everything.
   ────────────────────────────────────────────────────────────────────────────
   a recommended · v everything · space choose · enter continue · esc back
@@ -367,9 +367,9 @@ or Already here.
 ```
   Downloading models                                 step 3 of 3 · part 2 of 3
   ────────────────────────────────────────────────────────────────────────────
-  > [..] ⣟ Qwen3.6 35B A3B      ██████▎░░░░░░░░░░░  2.1/23.3 GB  149 MB/s  3 min
+  > [..] ⣟ Qwen4 35B A3B        ██████▎░░░░░░░░░░░  2.1/37.1 GB  149 MB/s  4 min
     [ ]    EmbeddingGemma 300M  queued · 330 MB · From huggingface.co/google/…
-  Overall ██▏░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 7% · 2.1/23.6 GB · about 3 min left
+  Overall █▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 6% · 2.1/37.4 GB · about 4 min left
   [ok] GAIA's model server  Ready · 7 MB · From github.com/lemonade-sdk/lemon…
   [..] Model runtime        In progress · 141 MB · From github.com/ggml-org/l…
   [ ]  Python packages      Waiting · Size shown when it starts · From pypi.o…
@@ -405,11 +405,11 @@ test shows as a row, and setup is ready only when the ones it needs have passed.
   ────────────────────────────────────────────────────────────────────────────
   Tests done: 2 of 2 ██████████████████████████████ 100%
   [ok] Model server answers                                   Passed, 3 s
-  [!]  Chat: loads and answers · Qwen3.6 35B A3B              Failed
+  [!]  Chat: loads and answers · Qwen4 35B A3B                Failed
         Lemonade answered 500: llama-server exited while loading the model.
 
   Something didn't work, so GAIA isn't ready yet. Your downloads are safe.
-  Press x to download Qwen3.6 35B A3B again.
+  Press x to download Qwen4 35B A3B again.
   ────────────────────────────────────────────────────────────────────────────
   m choose another model · x download again · r test again · esc back
 ```
@@ -1338,7 +1338,7 @@ what is installed.
 **Model server** line, and `/provider` shows the same under **Local**:
 
 ```text
-Model server:        Lemonade 2026.41.1 (GAIA's own) at localhost:51234 · Qwen3.6-35B-A3B-GGUF on Vulkan (default), 64K ctx
+Model server:        Lemonade 2026.41.1 (GAIA's own) at localhost:51234 · Qwen4-35B-A3B-GGUF on Vulkan (default), 64K ctx
 ```
 
 `(default)` means Lemonade picked the backend; `unknown` means this Lemonade

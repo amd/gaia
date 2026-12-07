@@ -44,7 +44,7 @@ The default chat model follows the hardware. `DEFAULT_MODEL_LADDER`, largest fir
 
 | Constant | Model | Where `gaia init` picks it |
 |----------|-------|----------------------------|
-| `LARGE_DEFAULT_MODEL_NAME` | `Qwen3.6-35B-A3B-GGUF` | A GPU that holds it (64 GB+ Strix Halo, 32 GB GPU) |
+| `LARGE_DEFAULT_MODEL_NAME` | `Qwen4-35B-A3B-GGUF` | A GPU that holds ~42 GB (64 GB+ Strix Halo, 48 GB GPU); needs Lemonade 2026.50.3+ |
 | `DEFAULT_MODEL_NAME` | `Gemma-4-E4B-it-GGUF` (~8.5 GB) | 24 GB+ PCs and 10 GB+ GPUs |
 | `SMALL_DEFAULT_MODEL_NAME` | `Qwen3.5-4B-GGUF` | An 8 GB GPU |
 | `TINY_DEFAULT_MODEL_NAME` | `Qwen3.5-2B-GGUF` | The floor, on PCs with 16 GB of RAM or less |
@@ -95,7 +95,7 @@ lemonade run <model>
 # GAIA side
 gaia init                              # Installs Lemonade + downloads models
 gaia llm "query"                       # Smoke test
-gaia llm "query" --model Qwen3.6-35B-A3B-GGUF
+gaia llm "query" --model Qwen4-35B-A3B-GGUF
 gaia llm "query" --base-url http://remote:13305/api/v1
 ```
 

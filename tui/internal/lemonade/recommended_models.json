@@ -8,13 +8,13 @@
   },
   "models": [
     {
-      "id": "Qwen3.6-35B-A3B-GGUF",
+      "id": "Qwen4-35B-A3B-GGUF",
       "provider": "local",
-      "label": "Qwen3.6 35B A3B",
-      "note": "default where a GPU holds it (~27 GB for models); faster than Flash, with vision",
-      "size_gb": 23.3,
+      "label": "Qwen4 35B A3B",
+      "note": "default on a 64 GB+ Strix Halo or a 48 GB+ GPU (~42 GB for models); faster than Flash, with vision",
+      "size_gb": 37.1,
       "min_ctx_size": 65536,
-      "kv_bytes_per_token": 20480
+      "kv_bytes_per_token": 25600
     },
     {
       "id": "Qwen3.8-Flash-Next-GGUF",
@@ -72,10 +72,19 @@
       "kv_bytes_per_token": 22528
     },
     {
+      "id": "Qwen3.6-35B-A3B-GGUF",
+      "provider": "local",
+      "label": "Qwen3.6 35B A3B",
+      "note": "optional: the default before Qwen4; smaller (~27 GB for models), with vision",
+      "size_gb": 23.3,
+      "min_ctx_size": 65536,
+      "kv_bytes_per_token": 20480
+    },
+    {
       "id": "Muse-Glimmer-30B-GGUF",
       "provider": "local",
       "label": "Muse Glimmer 30B",
-      "note": "optional: Meta's agent model, with vision; dense, so slower than Qwen3.6 on Strix Halo; needs ~24 GB for models",
+      "note": "optional: Meta's agent model, with vision; dense, so slower than Qwen4 on Strix Halo; needs ~24 GB for models",
       "size_gb": 21.36,
       "min_ctx_size": 65536,
       "kv_bytes_per_token": 13312

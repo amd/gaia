@@ -1230,6 +1230,16 @@ export interface ContextChoice {
     reload?: { started: boolean; reason: 'busy' | 'warm_up' | 'already_loaded' | 'restarting' | 'not_gaias_server' | null } | null;
 }
 
+/** GET/PUT /api/providers/local/thinking — the levels a local model takes; none means no choice. */
+export interface ThinkingChoice {
+    model: string;
+    display_name: string;
+    chosen: string | null;
+    /** A saved level the model no longer takes; chat refuses it until it is reset. */
+    stale?: string | null;
+    options: string[];
+}
+
 /** GET /api/providers/local/status — the sidebar pill's popover. */
 export interface LocalModelStatus {
     state: 'loaded' | 'warming' | 'idle' | 'stopped';
