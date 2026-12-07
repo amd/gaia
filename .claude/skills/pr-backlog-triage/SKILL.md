@@ -330,3 +330,24 @@ fact). Summarize the held list for the user with one line per PR naming the
 concrete reason, grouped by reason category (eval-gate unmet / incomplete fix /
 security gap / review finding open / waiting on author), so a human can scan it in seconds rather
 than re-deriving why each one is still open.
+
+## Milestones, labels and assignees
+
+Every open PR and issue a round touches leaves with a milestone, labels and, where the rules
+below say so, an assignee. Metadata only: this never closes, comments or edits a body.
+
+- **Assign the maintainer to issues being actively worked:** any open issue in the release
+  being cut, any issue with an open fix PR or a running agent or eval, and any release
+  blocker. Issues the maintainer filed are theirs too. Bot-filed issues get the maintainer
+  only when they're p0 or p1.
+- **Assign PRs to their author** when the author is a repo collaborator. Outside
+  contributors can't be assigned; leave those PRs unassigned and never assign them issues
+  they didn't open.
+- **Label** with a type (`bug`, `enhancement`, `documentation`, `tests`, `ci`), an area, and
+  a priority. `p0` means actively worked right now, not "important". Add `community` to
+  every outside contributor's PR and issue.
+- **Milestone** by the patch rubric: the release being cut only takes release blockers and
+  near-ready important fixes; everything else goes to the next patch, the polish
+  milestone, the engineering milestone (CI, tests, docs, deps), or a feature milestone. A
+  merged PR moves to the milestone of the release it ships in. An issue and the PR that
+  fixes it share a milestone.
