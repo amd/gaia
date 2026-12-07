@@ -2683,7 +2683,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::string notes;
         if (answerSentBack) {
             const std::optional<std::string> still = unresolvedClaims(answer);
-            if (still && !still->empty()) notes = *still;
+            if (still && !still->empty()) {
+                notes = *still;
+                // A claim still untrue after the send-back is not a finished task either.
+                incomplete = true;
+            }
         }
         const std::optional<std::string> unconfirmed = unconfirmedClaims(answer);
         if (unconfirmed && !unconfirmed->empty()) {
