@@ -2992,6 +2992,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Message assistantMsg;
         assistantMsg.role = MessageRole::ASSISTANT;
         assistantMsg.content = response;
+        const size_t assistantMessageIndex = messages.size();
         messages.push_back(assistantMsg);
 
         // Parse response
@@ -3103,6 +3104,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // ---- Handle tool call ----
         if (parsed.toolName.has_value()) {
+            if (cancelRequested()) {
+                messages.erase(messages.begin() + static_cast<std::ptrdiff_t>(assistantMessageIndex));
+                finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+                break;
+            }
             std::string toolName = parsed.toolName.value();
             json toolArgs = parsed.toolArgs.value_or(json::object());
             if (toolArgs.is_null()) toolArgs = json::object();

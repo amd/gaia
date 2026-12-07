@@ -1321,12 +1321,22 @@ TEST(ApiServerTest, MoreStalledConnectionsThanWorkersAreDroppedAndTheServerRecov
 TEST(ApiServerTest, TurnsWhoseClientsLeaveFreeTheServerEveryTime) {
     Harness h;
     for (int i = 0; i < 12; ++i) {
-        h.mock.pushDelayedResponse(kEchoThenAnswer, 200, 400);
+        std::promise<void> release;
+        h.mock.holdNextResponse(release.get_future().share(), kEchoThenAnswer);
         {
-            httplib::Client cli("127.0.0.1", h.server->port());
-            cli.set_read_timeout(0, 100 * 1000);
-            ASSERT_FALSE(cli.Post("/v1/chat/completions", chatBody(userOnly("hi")), "application/json"));
+            RawConn cli(h.server->port());
+            const std::string body = chatBody(userOnly("hi"));
+            const std::string request =
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+                "\r\n\r\n" + body;
+            ASSERT_TRUE(cli.send(request));
+            ASSERT_TRUE(waitFor([&] { return h.mock.requestCount() >= i + 1; }, 5000))
+                << "turn " << i << " never reached the model";
         }
+        ASSERT_TRUE(waitFor([&] { return h.agent->isCancelled(); }, 5000))
+            << "turn " << i << " did not observe the disconnected client";
+        release.set_value();
         ASSERT_TRUE(waitFor([&] { return !serverBusy(h); }, 15000)) << "turn " << i << " never ended";
     }
     EXPECT_EQ(h.agent->echoCalls.load(), 0) << "a tool ran for a client that had left";
