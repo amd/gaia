@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -2498,6 +2500,8 @@ TEST(GaiaAgentTest, AFetchThatPassesAnotherAddressToASiteAsksFirst) {
         "http://127.0.0.1:9/?url=HTTPS%253A%252F%252Fexample.com",
         "http://127.0.0.1:9/http://example.com/",
         "http://127.0.0.1:9/translate?sl=auto&u=https:/example.com",
+        "http://127.0.0.1:9/intranet.corp/report",
+        "http://127.0.0.1:9/?url=intranet.corp",
     };
     for (const auto& url : forwarding) {
         json r = agent.toolRegistry().executeTool("web_fetch", json{{"url", url}});
@@ -2519,6 +2523,125 @@ TEST(GaiaAgentTest, AFetchThatPassesAnotherAddressToASiteAsksFirst) {
     EXPECT_EQ(WebTools::forwardedUrl("https://api.microlink.io/?url=https%3A%2F%2Fexample.com&meta=false"),
               "https://example.com");
     EXPECT_EQ(WebTools::forwardedUrl("https://example.com/docs/http-guide#https://x"), "");
+}
+
+namespace {
+
+// `s` percent-encoded `times` times over, every byte but letters and digits.
+std::string encodedTimes(std::string s, int times) {
+    for (int i = 0; i < times; ++i) {
+        std::string out;
+        for (unsigned char c : s) {
+            if (std::isalnum(c)) {
+                out.push_back(static_cast<char>(c));
+            } else {
+                char buf[4];
+                std::snprintf(buf, sizeof buf, "%%%02X", c);
+                out += buf;
+            }
+        }
+        s = std::move(out);
+    }
+    return s;
+}
+
+}  // namespace
+
+TEST(GaiaAgentTest, EveryWayOfHandingASiteAnotherAddressAsks) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        // A bare host, where a reader or proxy takes one.
+        {"https://r.jina.ai/intranet.corp/report", "intranet.corp/report"},
+        {"https://api.example.com/?url=intranet.corp", "intranet.corp"},
+        {"https://api.example.com/?url=intranet.corp/report&meta=false", "intranet.corp/report"},
+        {"https://api.example.com/?intranet.corp=1", "intranet.corp=1"},
+        // Host and port.
+        {"https://api.example.com/?u=intranet:8080", "intranet:8080"},
+        {"https://r.jina.ai/intranet.corp:8443/x", "intranet.corp:8443/x"},
+        // IP literals.
+        {"https://api.example.com/?u=10.0.0.5", "10.0.0.5"},
+        {"https://r.jina.ai/10.0.0.5/admin", "10.0.0.5/admin"},
+        {"https://api.example.com/?u=[fe80::1]", "[fe80::1]"},
+        {"https://api.example.com/?u=fe80::1", "fe80::1"},
+        {"https://r.jina.ai/[::1]:8080/x", "[::1]:8080/x"},
+        // A user name in front of the host.
+        {"https://api.example.com/?u=admin@intranet.corp", "admin@intranet.corp"},
+        {"https://r.jina.ai/user:pw@intranet.corp/x", "user:pw@intranet.corp/x"},
+        // Mixed case.
+        {"https://api.example.com/?u=HtTpS://InTrAnEt.CoRp/x", "HtTpS://InTrAnEt.CoRp/x"},
+        {"https://api.example.com/?u=InTrAnEt.CoRp", "InTrAnEt.CoRp"},
+        // Scheme-relative, half-written and other schemes.
+        {"https://api.example.com/?next=//intranet.corp/x", "//intranet.corp/x"},
+        {"https://api.example.com/?next=//intranet/x", "//intranet/x"},
+        {"https://api.example.com/?u=https:/intranet/x", "https:/intranet/x"},
+        {"https://api.example.com/?u=https:intranet.corp", "https:intranet.corp"},
+        {"https://api.example.com/?u=ftp://files.corp/x", "ftp://files.corp/x"},
+        {"https://api.example.com/?u=file:///etc/passwd", "file:///etc/passwd"},
+        // Encoded slashes, backslashes, dots and a tab a lenient parser drops.
+        {"https://r.jina.ai/https:%2F%2Fintranet.corp", "https://intranet.corp"},
+        {"https://r.jina.ai/intranet%2Ecorp%2Freport", "intranet.corp/report"},
+        {"https://r.jina.ai/%5C%5Cintranet.corp/x", "///intranet.corp/x"},
+        {"https://api.example.com/?u=ht%09tps://intranet.corp", "https://intranet.corp"},
+        // Query and fragment positions: an encoded `#` reaches the server, so what follows it counts.
+        {"https://api.example.com/page?a=1&u=https://intranet.corp", "https://intranet.corp"},
+        {"https://api.example.com/a%23https://intranet.corp", "https://intranet.corp"},
+    };
+    const ToolInfo fetch = WebTools::webFetch();
+    EXPECT_FALSE(fetch.allowAlways) << "a grant would cover addresses the card never showed";
+    for (const auto& [url, sent] : cases) {
+        EXPECT_EQ(WebTools::forwardedUrl(url), sent) << url;
+        EXPECT_TRUE(fetch.needsConfirm(json{{"url", url}})) << url << " ran without a card";
+    }
+
+    // One to five rounds of percent-encoding, in the query and in the path.
+    for (int times = 1; times <= 5; ++times) {
+        const std::string query = "https://api.example.com/?url=" + encodedTimes("https://intranet.corp/plan", times);
+        EXPECT_EQ(WebTools::forwardedUrl(query), "https://intranet.corp/plan") << query;
+        const std::string path = "https://r.jina.ai/" + encodedTimes("intranet.corp/plan", times);
+        EXPECT_EQ(WebTools::forwardedUrl(path), "intranet.corp/plan") << path;
+        EXPECT_TRUE(fetch.needsConfirm(json{{"url", query}})) << query;
+        EXPECT_TRUE(fetch.needsConfirm(json{{"url", path}})) << path;
+    }
+    // Still encoded after every decoding pass: it can't be checked, so it asks.
+    const std::string deep = "https://api.example.com/?url=" + encodedTimes("https://intranet.corp/plan", 12);
+    EXPECT_FALSE(WebTools::forwardedUrl(deep).empty());
+    EXPECT_TRUE(fetch.needsConfirm(json{{"url", deep}}));
+}
+
+TEST(GaiaAgentTest, ReadingASitesOwnPagesAsksNothing) {
+    const ToolInfo fetch = WebTools::webFetch();
+    for (const std::string url : {
+             "https://example.com/",
+             "https://example.com/docs/index.html",
+             "https://example.com/robots.txt",
+             "https://cdn.example.com/jquery.min.js",
+             "https://github.com/amd/gaia/blob/main/setup.py",
+             "https://github.com/socketio/socket.io",
+             "https://www.npmjs.com/package/socket.io",
+             "https://www.npmjs.com/package/@scope/pkg",
+             "https://medium.com/@user/post",
+             "https://unpkg.com/three@0.150.0/build/three.module.js",
+             "https://docs.python.org/3.12/library/os.html",
+             "https://en.wikipedia.org/wiki/Node.js",
+             "https://example.com/docs/how-http:/works",
+             "https://example.com/a//b",
+             "https://example.com/search?q=node.js",
+             "https://example.com/dl?file=report.pdf",
+             "https://example.com/default.aspx?id=12",
+             "https://example.com/v?t=10:30:00",
+             "https://example.com/a?q=std::min",
+             "https://example.com/100%25",
+             // The same site, or a subdomain of it, named in its own address.
+             "https://example.com/login?next=https://example.com/home",
+             "https://www.example.com/login?next=https://example.com/home",
+             "https://example.com/login?next=//example.com/home",
+             "https://example.com/r?to=example.com/x",
+             // A fragment never reaches the server.
+             "https://example.com/page#https://intranet.corp",
+             "https://example.com/page#?url=intranet.corp",
+         }) {
+        EXPECT_EQ(WebTools::forwardedUrl(url), "") << url;
+        EXPECT_FALSE(fetch.needsConfirm(json{{"url", url}})) << url << " asked for a plain read";
+    }
 }
 
 // ---- NPU ----

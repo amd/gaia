@@ -435,8 +435,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const detail = field.text;
     // A call GAIA's own checks don't cover is approved on its exact text, once:
     // show that text unwrapped, the folder it runs in, and its risk note.
-    // Hidden characters are marked in the agent's text, before the translation adds its own bidi isolates;
-    // a forwarding note marks them in its two addresses, which the card keeps left to right.
+    // Hidden characters are marked before translation adds its own bidi isolates; a forwarding note's two addresses stay LTR.
     const rawNote = typeof args._risk_note === 'string' ? args._risk_note : '';
     const forwarded = isForwardedNote(rawNote);
     const riskNote = !rawNote ? ''
