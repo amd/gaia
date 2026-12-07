@@ -902,7 +902,7 @@ class TestSystemStatus:
         catalog = {
             "data": [
                 {"id": "gemma4-it-e4b-FLM", "downloaded": True, "size": 9.1},
-                {"id": "Qwen3.6-35B-A3B-GGUF", "downloaded": True, "size": 23.3},
+                {"id": "Qwen4-35B-A3B-GGUF", "downloaded": True, "size": 37.1},
             ]
         }
 
@@ -918,17 +918,17 @@ class TestSystemStatus:
         mock_client.__aexit__ = AsyncMock(return_value=False)
         mock_httpx_cls.return_value = mock_client
 
-        client.put("/api/settings", json={"custom_model": "Qwen3.6-35B-A3B-GGUF"})
+        client.put("/api/settings", json={"custom_model": "Qwen4-35B-A3B-GGUF"})
         data = client.get("/api/system/status").json()
         assert data["model_loaded"] == "gemma4-it-e4b-FLM"
-        assert data["default_model_name"] == "Qwen3.6-35B-A3B-GGUF"
+        assert data["default_model_name"] == "Qwen4-35B-A3B-GGUF"
         assert data["expected_model_loaded"] is False
         assert data["model_downloaded"] is True
-        assert data["default_model_size_gb"] == 23.3
+        assert data["default_model_size_gb"] == 37.1
 
     @patch("httpx.AsyncClient")
     def test_system_status_sizes_match_setup(self, mock_httpx_cls, client):
-        """Lemonade's 21.7 (GiB) for Qwen3.6 reads as GAIA's 23.3 GB; a model
+        """Lemonade's 34.59 (GiB) for Qwen4 reads as GAIA's 37.1 GB; a model
         GAIA has no figure for keeps Lemonade's."""
         mock_client = AsyncMock()
 
@@ -952,7 +952,7 @@ class TestSystemStatus:
         catalog = {
             "data": [
                 {"id": "TinyModel-0.5B-GGUF", "downloaded": True, "size": 0.4},
-                {"id": "Qwen3.6-35B-A3B-GGUF", "downloaded": True, "size": 21.7},
+                {"id": "Qwen4-35B-A3B-GGUF", "downloaded": True, "size": 34.59},
             ]
         }
 
@@ -968,10 +968,10 @@ class TestSystemStatus:
         mock_client.__aexit__ = AsyncMock(return_value=False)
         mock_httpx_cls.return_value = mock_client
 
-        client.put("/api/settings", json={"custom_model": "Qwen3.6-35B-A3B-GGUF"})
+        client.put("/api/settings", json={"custom_model": "Qwen4-35B-A3B-GGUF"})
         data = client.get("/api/system/status").json()
         assert data["model_size_gb"] == 0.4
-        assert data["default_model_size_gb"] == 23.3
+        assert data["default_model_size_gb"] == 37.1
 
     @pytest.mark.parametrize(
         "query, expected",
@@ -1201,17 +1201,17 @@ class TestCustomModelIsTheChosenModel:
     def test_omitting_the_custom_model_leaves_the_last_model(self, client):
         from gaia.config import GaiaConfig
 
-        GaiaConfig.save_keys({"last_model": "Qwen3.6-35B-A3B-GGUF"})
+        GaiaConfig.save_keys({"last_model": "Qwen4-35B-A3B-GGUF"})
         client.put("/api/settings", json={"agent_mode": "manual"})
 
-        assert GaiaConfig.load().last_model == "Qwen3.6-35B-A3B-GGUF"
+        assert GaiaConfig.load().last_model == "Qwen4-35B-A3B-GGUF"
 
     def test_an_unwritable_config_fails_the_save_and_keeps_the_old_model(
         self, client, db
     ):
         from gaia.config import GaiaConfigError
 
-        db.set_setting("custom_model", "Qwen3.6-35B-A3B-GGUF")
+        db.set_setting("custom_model", "Qwen4-35B-A3B-GGUF")
         read_only = GaiaConfigError("config.json is read-only.")
         with (
             patch("gaia.config.GaiaConfig.save_keys", side_effect=read_only),
@@ -1223,7 +1223,7 @@ class TestCustomModelIsTheChosenModel:
 
         assert resp.status_code == 500
         assert "read-only" in resp.json()["detail"]
-        assert db.get_setting("custom_model") == "Qwen3.6-35B-A3B-GGUF"
+        assert db.get_setting("custom_model") == "Qwen4-35B-A3B-GGUF"
 
     def test_a_cloud_model_is_refused_while_local_only_is_on(
         self, client, db, monkeypatch, tmp_path
@@ -1233,7 +1233,7 @@ class TestCustomModelIsTheChosenModel:
 
         monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
         local_only.set_policy("local_ai_only")
-        GaiaConfig.save_keys({"last_model": "Qwen3.6-35B-A3B-GGUF"})
+        GaiaConfig.save_keys({"last_model": "Qwen4-35B-A3B-GGUF"})
 
         resp = client.put(
             "/api/settings", json={"custom_model": "fireworks.glm-5p3-flash"}
@@ -1241,7 +1241,7 @@ class TestCustomModelIsTheChosenModel:
 
         assert resp.status_code == 409
         assert "Local only is on" in resp.json()["detail"]
-        assert GaiaConfig.load().last_model == "Qwen3.6-35B-A3B-GGUF"
+        assert GaiaConfig.load().last_model == "Qwen4-35B-A3B-GGUF"
         assert db.get_setting("custom_model") is None
 
     def test_a_cloud_model_only_the_server_lists_is_refused_under_local_only(
@@ -1253,7 +1253,7 @@ class TestCustomModelIsTheChosenModel:
 
         monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
         local_only.set_policy("local_ai_only")
-        GaiaConfig.save_keys({"last_model": "Qwen3.6-35B-A3B-GGUF"})
+        GaiaConfig.save_keys({"last_model": "Qwen4-35B-A3B-GGUF"})
         asked = []
 
         def model_list(method, path, payload=None):
@@ -1277,7 +1277,7 @@ class TestCustomModelIsTheChosenModel:
         )
         assert "Settings > Privacy" in detail and "gaia config" not in detail
         assert asked == [("GET", "models?show_all=true")]
-        assert GaiaConfig.load().last_model == "Qwen3.6-35B-A3B-GGUF"
+        assert GaiaConfig.load().last_model == "Qwen4-35B-A3B-GGUF"
         assert db.get_setting("custom_model") is None
 
     def test_a_listed_cloud_model_retyped_in_another_case_is_refused_under_local_only(
@@ -1723,14 +1723,14 @@ class TestNetworkPolicySetting:
         assert turned_on.json()["policy_notices"] == []
         assert picks and db.get_setting("custom_model") == picks[0]
         assert not picks[0].startswith("fireworks.")
-        db.set_setting("custom_model", "Qwen3.6-35B-A3B-GGUF")
+        db.set_setting("custom_model", "Qwen4-35B-A3B-GGUF")
         assert (
             client.put(
                 "/api/settings", json={"network_policy": "local_ai_only"}
             ).status_code
             == 200
         )
-        assert db.get_setting("custom_model") == "Qwen3.6-35B-A3B-GGUF"
+        assert db.get_setting("custom_model") == "Qwen4-35B-A3B-GGUF"
 
     def test_local_only_clears_a_discovered_cloud_custom_model(
         self, client, db, monkeypatch, tmp_path

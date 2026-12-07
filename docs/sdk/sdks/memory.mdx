@@ -537,7 +537,7 @@ Memory reaches the model in two parts, and neither is in the system prompt:
 | **Stable section** | `get_memory_system_prompt()` | Session context, at the start of the session's first user message | No -- frozen for the session; a forget or edit of a shown item re-renders it |
 | **Dynamic context** | `get_memory_dynamic_context()` | Prepended to user message each turn | Yes -- current time, upcoming items, relevant memories, recalled procedures |
 
-The system prompt and tool list then stay byte-identical across fresh sessions of the same agent, so an inference engine (like Lemonade Server) reuses its cache for them even when memory changed since the last chat. Hybrid models such as Qwen3.6 can resume only from a checkpoint at a user-message start, never from inside the system prompt, so per-session text there would make every new chat re-read the whole prompt.
+The system prompt and tool list then stay byte-identical across fresh sessions of the same agent, so an inference engine (like Lemonade Server) reuses its cache for them even when memory changed since the last chat. Hybrid models such as Qwen4 can resume only from a checkpoint at a user-message start, never from inside the system prompt, so per-session text there would make every new chat re-read the whole prompt.
 
 The session context holds every fragment named in `Agent.VOLATILE_PROMPT_FRAGMENTS` — memory, loaded skills, the project map or working directory, and (for the chat agents) the session's folders and scratch directory. `Agent.session_context` returns it; every request carries it, fenced, at the start of its first user message:
 
@@ -1003,10 +1003,10 @@ class RememberBot(MemoryMixin, Agent):
 
     def __init__(self):
         self.init_memory(context="global")
-        super().__init__(
-            name="RememberBot",
-            system_prompt="You are a helpful assistant with persistent memory.",
-        )
+        super().__init__()
+
+    def _get_system_prompt(self) -> str:
+        return "You are a helpful assistant with persistent memory."
 
     def _register_tools(self):
         super()._register_tools()
@@ -1020,13 +1020,19 @@ result = agent.process_query("My name is Alex and I prefer concise answers")
 # Next session, the session context includes these automatically
 ```
 
+<Note>
+  `Agent.__init__` takes no `name` or `system_prompt` argument. Subclasses
+  override `_get_system_prompt()` for their own instructions, and
+  `MemoryMixin` contributes the memory section on top of it.
+</Note>
+
 ### Switching Contexts
 
 ```python
 class WorkPersonalAgent(MemoryMixin, Agent):
     def __init__(self, context="work"):
         self.init_memory(context=context)
-        super().__init__(name="DualContext")
+        super().__init__()
 
     def _register_tools(self):
         super()._register_tools()
@@ -1090,7 +1096,7 @@ class TestAgent(MemoryMixin, Agent):
             db_path=Path("./test_memory.db"),
             context="testing",
         )
-        super().__init__(name="TestAgent")
+        super().__init__()
 
     def _register_tools(self):
         super()._register_tools()

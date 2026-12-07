@@ -155,6 +155,7 @@ public:
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
+    std::string getSystemPromptTail() const override { return systemContext(); }
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
@@ -350,8 +351,7 @@ private:
 
     Options options_;
     mutable std::mutex turnListingMu_;
-    std::optional<std::string> turnListing_;  // unset until the first turn starts
-    std::string turnTextSize_;                // how much text the working folder holds, in words for the prompt
+    std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each

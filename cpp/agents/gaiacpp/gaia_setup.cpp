@@ -4,6 +4,7 @@
 #include "gaia_setup.h"
 
 #include "gaia/keyring.h"
+#include "gaia/model_registry.h"
 #include "path_utils.h"
 
 #include <algorithm>
@@ -277,6 +278,44 @@ fs::path gaiaConfigFile() {
     }
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "config.json";
+}
+
+std::string savedThinkingLevel(const std::string& modelId) {
+    // Lemonade lists a user-added model with and without its "user." prefix.
+    const auto key = [](std::string id) {
+        id = trim(id);
+        std::transform(id.begin(), id.end(), id.begin(), [](unsigned char c) { return std::tolower(c); });
+        return id.rfind("user.", 0) == 0 ? id.substr(5) : id;
+    };
+    const fs::path path = gaiaConfigFile();
+    const json cfg = readJsonObject(path);
+    const auto levels = cfg.find("thinking_levels");
+    if (levels == cfg.end() || levels->is_null() || modelId.empty()) return "";
+    const std::string fix = " Choose a thinking level under Settings > Agent & model, or remove \"thinking_levels\" "
+                            "from the file.";
+    if (!levels->is_object()) {
+        throw std::runtime_error("GAIA's settings at " + path.u8string() +
+                                 ": \"thinking_levels\" must map model ids to a level." + fix);
+    }
+    for (const auto& [name, level] : levels->items()) {
+        if (key(name) != key(modelId)) continue;
+        if (!level.is_string() || trim(level.get<std::string>()).empty() ||
+            !validReasoningEffort(trim(level.get<std::string>()))) {
+            throw std::runtime_error("GAIA's settings at " + path.u8string() + ": the thinking level for " + name +
+                                     " must be one word such as low or high, got " + level.dump() + "." + fix);
+        }
+        const std::string chosen = trim(level.get<std::string>());
+        const auto& taken = knownThinkingLevels(modelId);
+        if (std::find(taken.begin(), taken.end(), chosen) == taken.end()) {
+            std::string list;
+            for (const auto& l : taken) list += (list.empty() ? "" : ", ") + l;
+            throw std::runtime_error("The thinking level saved for " + name + " (\"" + chosen +
+                                     "\") is not one it takes (" + (list.empty() ? "it offers no choice" : list) +
+                                     "). Reset it, or choose another level, in Settings > Agent & model.");
+        }
+        return chosen;
+    }
+    return "";
 }
 
 GaiaServer runningGaiaServer() {

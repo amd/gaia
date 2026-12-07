@@ -131,7 +131,7 @@ for the version you have.
 ## 5. Prerequisites — the `gaia` CLI and a local Lemonade server
 
 The terminal UI starts the GAIA daemon from the **Python `gaia` CLI**, which this
-package does not install. It must be on `PATH` and be **0.27.2 or newer**: without
+package does not install. It must be on `PATH` and be **0.28.0 or newer**: without
 it the daemon never comes up, and an older one starts but cannot run this agent
 (see [Gotchas](#gotchas--read-before-debugging)). Install it with
 `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows:
@@ -146,8 +146,9 @@ does not install. Required before any query succeeds:
    own Lemonade when it starts it; a Lemonade you run yourself is refused below
    that version, and the `hint` says so.
 2. The machine's default chat model downloaded — run `gaia init`. It picks
-   `Qwen3.6-35B-A3B-GGUF` where a GPU holds it (~27 GB for models,
-   weights plus context cache — a 64 GB+ Strix Halo or a 32 GB GPU) and
+   `Qwen4-35B-A3B-GGUF` where a GPU holds it (~42 GB for models,
+   weights plus context cache — a 64 GB+ Strix Halo or a 48 GB GPU; needs
+   Lemonade 2026.50.3+) and
    `Gemma-4-E4B-it-GGUF` on 24 GB+ PCs and 10–24 GB GPUs, `Qwen3.5-4B-GGUF` on an
    8 GB GPU, and `Qwen3.5-2B-GGUF` on PCs with 16 GB of RAM or less (CPU-only
    included), and records the pick as
@@ -811,7 +812,7 @@ There is no silent null.
   temp dir) is dropped, and a **shared** bin directory is moved to the end
   instead of removed, so the `python3` / `lemonade-server` / real `gaia` beside
   it stay reachable. If the Python CLI isn't installed anywhere, the daemon never
-  comes up. It must also be **0.27.2+**: an older core's daemon starts fine but
+  comes up. It must also be **0.28.0+**: an older core's daemon starts fine but
   cannot run this agent, which reads as a UI with a dead agent rather than as
   a version problem.
 - **The TUI is installed as `gaia-cli`, never `gaia`** — the terminal-hub artifact

@@ -609,7 +609,7 @@ class TestDistillationThinking:
     @pytest.mark.parametrize(
         "model_id,expected",
         [
-            ("Qwen3.6-35B-A3B-GGUF", {"enable_thinking": False}),
+            ("Qwen4-35B-A3B-GGUF", {"enable_thinking": False}),
             ("Gemma-4-E4B-it-GGUF", None),
         ],
     )

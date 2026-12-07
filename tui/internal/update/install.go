@@ -37,15 +37,10 @@ const (
 	KindRpm Kind = "rpm"
 )
 
-// installerSums is the checksum file each release publishes for its
-// platform installers.
+// installerSums is the checksum file each release publishes for its platform
+// installers and one-line installers, so an install.sh or install.ps1 can be
+// checked before it runs.
 const installerSums = "gaia-installers-SHA256SUMS.txt"
-
-// installScriptURL is where the one-line installer of a release tag lives:
-// the copy committed at that tag, so the script run is the one that shipped
-// with the release rather than whatever the site serves today. Formatted with
-// the tag and the script name. Swapped by tests.
-var installScriptURL = "https://raw.githubusercontent.com/amd/gaia/%s/installer/scripts/%s"
 
 // Swapped by tests.
 var (
@@ -54,6 +49,8 @@ var (
 	goarch     = runtime.GOARCH
 	lookPath   = exec.LookPath
 	ownsFile   = packageOwns
+	// releaseForScript finds the release InstallCLI installs from.
+	releaseForScript = GetRelease
 	// startDetached opens the Windows setup without waiting for it.
 	startDetached = func(path string) error { return exec.Command(path).Start() }
 	// windowsSetupDir is where the GAIA Windows setup installed the terminal
@@ -205,7 +202,22 @@ func Installable(r Release, kind Kind) bool {
 	if kind == "" || kind == KindScript {
 		_, bin := scriptBinary(r)
 		_, sums := r.Asset(tuiSums)
-		return bin && sums
+		if !bin || !sums {
+			return false
+		}
+		if kind == KindScript {
+			// The one-line installer is checked against the release's checksum
+			// file before it runs, so a release that ships no installer, or
+			// whose checksum file does not name it, is not offered as an
+			// update to a script install.
+			if _, ok := r.AssetFrom(installerSums, installScriptName()); !ok {
+				return false
+			}
+			if _, ok := r.Asset(installerSums); !ok {
+				return false
+			}
+		}
+		return true
 	}
 	if _, err := installerAsset(r, kind); err != nil {
 		return false
@@ -291,6 +303,19 @@ func NewPlan(r Release, pin bool) (Plan, error) {
 	if _, ok := r.Asset(sums); !ok {
 		return Plan{}, fmt.Errorf("GAIA %s publishes no %s, so it cannot be verified — pick another release at %s", r.Tag, sums, ReleasesPage)
 	}
+	if kind == KindScript {
+		// The one-line installer is what runs, and it is checked against the
+		// release's checksum file, so a release that ships no installer, or
+		// whose checksum file does not name it, cannot be planned: failing
+		// here keeps GAIA open instead of exiting it for an install that
+		// would only fail.
+		if _, ok := r.AssetFrom(installerSums, installScriptName()); !ok {
+			return Plan{}, fmt.Errorf("GAIA %s publishes no %s for %s, so its installer cannot be verified — pick another release at %s", r.Tag, installScriptName(), installerSums, ReleasesPage)
+		}
+		if _, ok := r.Asset(installerSums); !ok {
+			return Plan{}, fmt.Errorf("GAIA %s publishes no %s, so its installer cannot be verified — pick another release at %s", r.Tag, installerSums, ReleasesPage)
+		}
+	}
 	return Plan{Tag: r.Tag, Kind: kind, Release: r, Pin: pin}, nil
 }
 
@@ -359,7 +384,7 @@ func RunPending(ctx context.Context, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "Installing GAIA %s…\n", p.Tag)
 	var err error
 	if p.Kind == KindScript {
-		err = runScript(ctx, p.Tag, stdout, stderr)
+		err = runScript(ctx, p.Release, stdout, stderr)
 	} else {
 		err = runPackage(ctx, p, stdout, stderr)
 	}
@@ -385,18 +410,24 @@ func RunPending(ctx context.Context, stdout, stderr io.Writer) error {
 	return nil
 }
 
-// scriptCommand downloads the one-line installer into dir and returns the
-// command that runs it pinned to tag.
-func scriptCommand(ctx context.Context, dir, tag string) (*exec.Cmd, error) {
-	if !ValidTag(tag) {
-		return nil, fmt.Errorf("%q is not a GAIA release tag (expected v<major>.<minor>.<patch>[-rcN]), so there is no installer to run for it", tag)
-	}
-	name := "install.sh"
+// installScriptName is the one-line installer asset for this OS, which the
+// release puts in its checksum file under this name.
+func installScriptName() string {
 	if goos == "windows" {
-		name = "install.ps1"
+		return "install.ps1"
 	}
-	script := filepath.Join(dir, name)
-	if err := downloadScript(ctx, fmt.Sprintf(installScriptURL, tag, name), script); err != nil {
+	return "install.sh"
+}
+
+// scriptCommand downloads the release's one-line installer, verifies it against
+// the release's checksums, and returns the command that runs it pinned to the
+// release tag.
+func scriptCommand(ctx context.Context, dir string, r Release) (*exec.Cmd, error) {
+	if !ValidTag(r.Tag) {
+		return nil, fmt.Errorf("%q is not a GAIA release tag (expected v<major>.<minor>.<patch>[-rcN]), so there is no installer to run for it", r.Tag)
+	}
+	script, err := downloadVerified(ctx, dir, r, installScriptName(), "installer script", io.Discard)
+	if err != nil {
 		return nil, err
 	}
 	var cmd *exec.Cmd
@@ -405,7 +436,7 @@ func scriptCommand(ctx context.Context, dir, tag string) (*exec.Cmd, error) {
 	} else {
 		cmd = exec.CommandContext(ctx, "sh", script)
 	}
-	cmd.Env = append(os.Environ(), "GAIA_RELEASE_TAG="+tag)
+	cmd.Env = append(os.Environ(), "GAIA_RELEASE_TAG="+r.Tag)
 	return cmd, nil
 }
 
@@ -428,7 +459,11 @@ func InstallCLI(ctx context.Context, out io.Writer) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	cmd, err := scriptCommand(ctx, dir, TagFor(Current))
+	r, err := releaseForScript(ctx, TagFor(Current))
+	if err != nil {
+		return err
+	}
+	cmd, err := scriptCommand(ctx, dir, r)
 	if err != nil {
 		return err
 	}
@@ -440,15 +475,15 @@ func InstallCLI(ctx context.Context, out io.Writer) error {
 	return nil
 }
 
-// runScript re-runs the one-line installer pinned to tag.
-func runScript(ctx context.Context, tag string, stdout, stderr io.Writer) error {
+// runScript re-runs the one-line installer pinned to the release tag.
+func runScript(ctx context.Context, r Release, stdout, stderr io.Writer) error {
 	dir, err := os.MkdirTemp("", "gaia-update-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
 
-	cmd, err := scriptCommand(ctx, dir, tag)
+	cmd, err := scriptCommand(ctx, dir, r)
 	if err != nil {
 		return err
 	}
@@ -518,8 +553,7 @@ func runPackage(ctx context.Context, p Plan, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	sums, ok := p.Release.Asset(installerSums)
-	if !ok {
+	if _, ok := p.Release.Asset(installerSums); !ok {
 		return fmt.Errorf("GAIA %s publishes no %s, so its installer cannot be verified", p.Tag, installerSums)
 	}
 	dir, err := os.MkdirTemp("", "gaia-update-")
@@ -534,23 +568,9 @@ func runPackage(ctx context.Context, p Plan, stdout, stderr io.Writer) error {
 			os.RemoveAll(dir)
 		}
 	}()
-	sumsPath := filepath.Join(dir, installerSums)
-	if err := download(ctx, sums.URL, sumsPath); err != nil {
-		return err
-	}
-	want, err := checksumFor(sumsPath, asset.Name)
+	file, err := downloadVerified(ctx, dir, p.Release, asset.Name, "installer", stdout)
 	if err != nil {
 		return err
-	}
-	file := filepath.Join(dir, asset.Name)
-	fmt.Fprintf(stdout, "Downloading %s…\n", asset.Name)
-	if err := download(ctx, asset.URL, file); err != nil {
-		return err
-	}
-	if got, err := sha256File(file); err != nil {
-		return err
-	} else if got != want {
-		return fmt.Errorf("%s does not match its published checksum (expected %s, got %s) — refusing to install it; retry, and report it at https://github.com/amd/gaia/issues if it persists", asset.Name, want, got)
 	}
 
 	var cmd *exec.Cmd
@@ -583,22 +603,41 @@ func runPackage(ctx context.Context, p Plan, stdout, stderr io.Writer) error {
 	return nil
 }
 
-// scriptClient follows a redirect only on the scheme and host it started on:
-// the installer script runs unverified, so it must come from where it was
-// asked for.
-var scriptClient = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
-	first := via[0].URL
-	if req.URL.Scheme != first.Scheme || !strings.EqualFold(req.URL.Host, first.Host) {
-		return fmt.Errorf("refusing a redirect from %s to %s: the installer script must come from %s", first, req.URL, first.Host)
+// downloadVerified downloads the release's checksum file and the release file
+// it names, checks the copy against that checksum, and returns the copy's path.
+// What runs next is the file the release published, or nothing runs: a checksum
+// that is missing means the release did not publish one, and a mismatch means
+// the copy is not the one the release shipped.
+func downloadVerified(ctx context.Context, dir string, r Release, name, what string, stdout io.Writer) (string, error) {
+	sums, ok := r.Asset(installerSums)
+	if !ok {
+		return "", fmt.Errorf("GAIA %s publishes no %s, so its %s cannot be verified", r.Tag, installerSums, what)
 	}
-	if len(via) >= 10 {
-		return errors.New("stopped after 10 redirects")
+	sumsPath := filepath.Join(dir, installerSums)
+	if err := download(ctx, sums.URL, sumsPath); err != nil {
+		return "", err
 	}
-	return nil
-}}
-
-func downloadScript(ctx context.Context, url, dest string) error {
-	return fetchTo(ctx, scriptClient, url, dest)
+	want, err := checksumFor(sumsPath, name)
+	if err != nil {
+		return "", err
+	}
+	asset, ok := r.Asset(name)
+	if !ok {
+		return "", fmt.Errorf("GAIA %s publishes no %s, so its %s cannot be verified", r.Tag, name, what)
+	}
+	file := filepath.Join(dir, name)
+	if stdout != nil {
+		fmt.Fprintf(stdout, "Downloading %s…\n", name)
+	}
+	if err := download(ctx, asset.URL, file); err != nil {
+		return "", err
+	}
+	if got, err := sha256File(file); err != nil {
+		return "", err
+	} else if got != want {
+		return "", fmt.Errorf("%s does not match its published checksum (expected %s, got %s) — refusing to install it; retry, and report it at https://github.com/amd/gaia/issues if it persists", name, want, got)
+	}
+	return file, nil
 }
 
 func download(ctx context.Context, url, dest string) error {
