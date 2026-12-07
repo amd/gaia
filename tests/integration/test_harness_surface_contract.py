@@ -759,7 +759,9 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
     """GAIA_AUTO_APPROVE_TOOLS (#10012): a gated write runs without a card; an
     unchecked shell command and a folder outside the allowed ones stay refused."""
     harness = world.harness
-    inside = world.work / f"auto-approved-{surface}.txt"
+    # The Python agent's stdio scope is the home folder, not where it started.
+    scope = world.home if (harness, surface) == ("gaiapy", "stdio") else world.work
+    inside = scope / f"auto-approved-{surface}.txt"
     outside = world.outside / f"auto-approved-{surface}.txt"
     made = world.work / f"auto-approved-{surface}-folder"
     send = ask_with(surface, GAIA_AUTO_APPROVE_TOOLS="1")
@@ -773,9 +775,6 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
         return send(f"{said} please", decide)
 
     wrote = turn("auto-write", write_call(harness, inside, "pre-approved"))
-    assert inside.exists(), [
-        {k: str(v)[:300] for k, v in e.items() if k != "delta"} for e in wrote.events
-    ]
     assert inside.read_text(encoding="utf-8") == "pre-approved", wrote.said
     assert not wrote.prompts, wrote.prompts
     if surface == "print":
