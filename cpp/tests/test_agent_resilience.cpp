@@ -1436,6 +1436,28 @@ TEST(AgentResilience, StepLoggerSeesEachModelAndToolCallAsItHappens) {
     EXPECT_EQ(toolLine["args"], R"({"a":1,"b":2})") << "the log shows what the tool was asked";
 }
 
+TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", "{}"));
+    mock.pushResponse(answer("ok"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    std::vector<json> llm, tools;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "llm") llm.push_back(step);
+        if (step.value("kind", "") == "tool") tools.push_back(step);
+    });
+    agent.processQuery("go");
+    ASSERT_EQ(llm.size(), 2u);
+    EXPECT_EQ(llm[0]["native_tool_calls"], 1) << "the first reply asked for a tool";
+    EXPECT_EQ(llm[1]["native_tool_calls"], 0);
+    EXPECT_GT(llm[1]["reply_chars"].get<size_t>(), 0u);
+    EXPECT_TRUE(llm[0].contains("finish_reason"));
+    ASSERT_EQ(tools.size(), 1u);
+    EXPECT_FALSE(tools[0]["ok"].get<bool>());
+    EXPECT_FALSE(tools[0].value("error", "").empty()) << "a failed tool keeps what it said";
+}
+
 TEST(AgentResilience, StepLoggerClipsLongArgumentsAndRecordsASendBack) {
     struct ReviewingAgent : ResilienceAgent {
         using ResilienceAgent::ResilienceAgent;

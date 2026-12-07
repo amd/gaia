@@ -2633,6 +2633,43 @@ TEST_F(GaiacppSidecar, ReadingAnAttachedFileThroughTheShellAsksNothingButItsNeig
     EXPECT_EQ(readFile(report), "revenue 4471\n") << "the denied write ran";
 }
 
+TEST_F(GaiacppSidecar, EachTurnLogsItsModelAndToolCallsAndHowItEnded) {
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    mock().pushResponse(answerReply("It says hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-steplog", "read the note",
+                            {{"session_id", "chat-steplog"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    // The end line is written after the stream's last event; give it a moment.
+    std::string log;
+    for (int i = 0; i < 100 && log.find("turn run-steplog end") == std::string::npos; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        log = readFile(root_ / "sidecar.stderr");
+    }
+    EXPECT_NE(log.find("turn run-steplog session chat-steplog"), std::string::npos) << log;
+    EXPECT_NE(log.find("model="), std::string::npos) << log;
+    std::vector<json> steps;
+    json end;
+    std::istringstream lines(log);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.rfind("step run-steplog ", 0) == 0) steps.push_back(json::parse(line.substr(17)));
+        if (line.rfind("turn run-steplog end ", 0) == 0) end = json::parse(line.substr(21));
+    }
+    ASSERT_EQ(steps.size(), 3u) << log;  // model, tool, model
+    EXPECT_EQ(steps[0]["kind"], "llm");
+    EXPECT_EQ(steps[0]["native_tool_calls"], 0) << "this mock model writes its tool calls as text";
+    EXPECT_EQ(steps[1]["kind"], "tool");
+    EXPECT_EQ(steps[1]["name"], "file_read");
+    EXPECT_TRUE(steps[1]["ok"].get<bool>()) << steps[1].dump();
+    EXPECT_EQ(steps[2]["native_tool_calls"], 0);
+    ASSERT_TRUE(end.is_object()) << log;
+    EXPECT_EQ(end["outcome"], "answered");
+    EXPECT_EQ(end["model_calls"], 2);
+    EXPECT_EQ(end["tool_calls"], 1);
+    EXPECT_EQ(end["tool_failures"], 0);
+}
+
 TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderRaisesTheFolderCard) {
     // Not under the temp folder: commands may always read system folders.
     struct Scratch {

@@ -45,7 +45,7 @@ from typing import (
 
 import requests
 
-from gaia.credential_shapes import redact_url_userinfo
+from gaia.credential_shapes import redact_credentials, redact_url_userinfo
 from gaia.env import child_env, load_env
 from gaia.harness_modes import (
     COMPACT_CONTEXT,
@@ -9117,6 +9117,15 @@ class LemonadeClient:
             endpoint=_endpoint_label(self.base_url),
             body=body,
         )
+        # The user's message never repeats the provider's body; the log keeps it so a fix can start from it.
+        if body is not None:
+            text = body if isinstance(body, str) else json.dumps(body, default=str)
+            log.warning(
+                "Cloud call to %s failed (HTTP %s); provider said: %s",
+                model,
+                status,
+                redact_credentials(text)[:1000],
+            )
         if (
             status == 400
             and reasoning_effort is not None
