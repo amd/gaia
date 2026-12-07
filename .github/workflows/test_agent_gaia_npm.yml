@@ -158,7 +158,7 @@ jobs:
         # Same extras the flagship agent's own PR workflow tests, so a pass here
         # predicts the shape a developer installs.
         run: |
-          uv pip install --system -e "$GITHUB_WORKSPACE[api,rag]"
+          uv pip install --system -e "${GITHUB_WORKSPACE}[api,rag]"
           uv pip install --system -e "$GITHUB_WORKSPACE/hub/agents/gaia/python"
 
       - name: Setup Node.js
