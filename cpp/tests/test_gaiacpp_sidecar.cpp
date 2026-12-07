@@ -722,6 +722,52 @@ TEST_F(GaiacppSidecar, ReasoningProgressUsesSingularWordForOneWord) {
     EXPECT_TRUE(found) << "no 1-word reasoning status was reported: " << t.describe();
 }
 
+// Some servers leave the thinking in the reply text; a long think still shows as progress (#9988).
+namespace {
+std::vector<json> reasoningStatuses(const std::vector<json>& events) {
+    std::vector<json> found;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "status" && e.value("phase", "") == "reasoning") found.push_back(e);
+    }
+    return found;
+}
+
+std::string contentPieces(const std::vector<std::string>& pieces) {
+    std::string stream;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const json finish = i + 1 == pieces.size() ? json("stop") : json(nullptr);
+        stream += "data: " +
+                  json{{"choices", json::array({{{"index", 0}, {"delta", {{"content", pieces[i]}}}, {"finish_reason", finish}}})}}
+                      .dump() +
+                  "\n\n";
+    }
+    return stream + "data: [DONE]\n\n";
+}
+}  // namespace
+
+TEST_F(GaiacppSidecar, ThinkingInsideThinkTagsShowsReasoningProgress) {
+    mock().enableSseStreaming(true);
+    // Both tags split across tokens.
+    mock().pushSseStream(contentPieces({"<thi", "nk>planning the essay", " now</th", "ink>Essay."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-think-tags", "write an essay", {{"session_id", "chat-think-tags"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto statuses = reasoningStatuses(t.events());
+    ASSERT_FALSE(statuses.empty()) << "no reasoning progress for <think> text: " << t.describe();
+    EXPECT_EQ(statuses.front().value("words", 0), 3) << t.describe();
+    EXPECT_EQ(statuses.front().value("message", ""), "Reasoning - 3 words so far") << t.describe();
+}
+
+TEST_F(GaiacppSidecar, AnAnswerWithoutThinkTagsShowsNoReasoningProgress) {
+    mock().enableSseStreaming(true);
+    // "<thinking>" and a lone "<" are not a <think> tag.
+    mock().pushSseStream(contentPieces({"Wrap it in a <think", "ing> tag, or use a < sign", "."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-no-think", "how do I tag it", {{"session_id", "chat-no-think"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_TRUE(reasoningStatuses(t.events()).empty()) << t.describe();
+}
+
 // The Agent UI saves streamed reasoning as the reply's Thought row; a turn that asks for it gets it.
 TEST_F(GaiacppSidecar, StreamedReasoningReachesATurnThatAsksForIt) {
     mock().enableSseStreaming(true);
