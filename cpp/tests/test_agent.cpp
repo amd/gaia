@@ -546,3 +546,39 @@ TEST(AgentTest, FollowupRefusedOnFinalAllowedStep) {
     EXPECT_EQ(res["status"], "success");
     EXPECT_EQ(mock.requestCount(), 1);
 }
+
+TEST(AgentTest, ToolRunnerReceivesResolvedInfoAndExcludesRunnerWaitFromWallTime) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(bench::kToolCall);
+    mock.pushResponse(bench::kDefaultAnswer);
+
+    MockAgent agent(mockLoopConfig(mock, 4));
+    const ToolInfo* echoInfo = agent.tools().findTool("echo");
+    const ToolInfo* readOutInfo = agent.tools().findTool("read_tool_output");
+    ASSERT_NE(echoInfo, nullptr);
+    ASSERT_NE(readOutInfo, nullptr);
+    EXPECT_TRUE(echoInfo->usesWorkingFolder);
+    EXPECT_FALSE(readOutInfo->usesWorkingFolder);
+
+    std::string seenTool;
+    bool seenUsesFolder = false;
+    agent.setToolRunner([&](const ToolInfo* tool, const std::function<json()>& run) -> json {
+        if (tool) {
+            seenTool = tool->name;
+            seenUsesFolder = tool->usesWorkingFolder;
+        }
+        // Simulate waiting on a shared lock before the tool runs.
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        return run();
+    });
+
+    const json res = agent.processQuery("call echo");
+    EXPECT_EQ(res["status"], "success");
+    EXPECT_EQ(seenTool, "echo");
+    EXPECT_TRUE(seenUsesFolder);
+    ASSERT_TRUE(res.contains("telemetry") && res["telemetry"]["tool_calls"].is_array());
+    ASSERT_EQ(res["telemetry"]["tool_calls"].size(), 1u);
+    const double wall = res["telemetry"]["tool_calls"][0].value("wall_s", -1.0);
+    EXPECT_GE(wall, 0.0);
+    EXPECT_LT(wall, 0.12) << "toolRunner wait time must not be charged to tool wall_s";
+}

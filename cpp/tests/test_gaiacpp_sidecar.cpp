@@ -2052,6 +2052,7 @@ TEST_F(GaiacppSidecar, ATurnStoppedWhileAnotherChatsToolRunsGivesItsPlaceUp) {
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(first.events(), "final")) << first.describe();
     EXPECT_EQ(first.events().back()["answer"], "First chat answered.");
 }
+#endif
 
 TEST_F(GaiacppSidecar, EachChatsToolRunsInThatChatsOwnFolder) {
     const fs::path other = root_ / "other";
@@ -2099,7 +2100,113 @@ TEST_F(GaiacppSidecar, EachChatsToolRunsInThatChatsOwnFolder) {
     EXPECT_NE(a.events()[aRead]["data"].dump().find("hello from the work folder"), std::string::npos)
         << a.events()[aRead].dump();
 }
-#endif
+
+TEST_F(GaiacppSidecar, DelegateTaskDoesNotBlockAnotherChat) {
+    const fs::path other = root_ / "other";
+    fs::create_directories(other);
+    std::ofstream(other / "note.txt") << "hello from the other folder";
+    // Chat A delegates work; its helper's model call is held while Chat B runs a full turn with a tool.
+    std::promise<void> releaseHelper;
+    struct ReleaseAtEnd {
+        std::promise<void>& p;
+        bool done = false;
+        void now() {
+            if (!done) p.set_value();
+            done = true;
+        }
+        ~ReleaseAtEnd() { now(); }
+    } releaseAtEnd{releaseHelper};
+    mock().pushResponse(toolReply("delegate_task", {{"tasks", json::array({{{"task", "check note.txt"}}})}}));
+    mock().holdNextResponse(releaseHelper.get_future().share(), answerReply("Helper finished."));
+    mock().pushResponse(toolReply("file_read", {{"path", "note.txt"}}));
+    mock().pushResponse(answerReply("Chat B finished."));
+    mock().pushResponse(answerReply("Chat A finished."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn a(port_, queryBody("run-da", "delegate check",
+                            {{"session_id", "chat-da"},
+                             {"working_directory", work_.string()},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 2; }, seconds(30))) << a.describe();
+
+    Turn b(port_, queryBody("run-db", "read note",
+                            {{"session_id", "chat-db"},
+                             {"working_directory", other.string()},
+                             {"allowed_paths", json::array({other.string()})}}));
+    ASSERT_TRUE(b.waitDone(seconds(30))) << "delegate_task blocked another chat: " << b.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(b.events(), "final")) << b.describe();
+    const int bRead = indexOf(b.events(), "tool_result");
+    ASSERT_GE(bRead, 0) << b.describe();
+    EXPECT_NE(b.events()[bRead]["data"].dump().find("hello from the other folder"), std::string::npos)
+        << b.events()[bRead].dump();
+    EXPECT_EQ(b.events().back()["answer"], "Chat B finished.");
+    EXPECT_FALSE(a.waitDone(seconds(0))) << a.describe();
+
+    releaseAtEnd.now();
+    ASSERT_TRUE(a.waitDone()) << a.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(a.events(), "final")) << a.describe();
+    EXPECT_EQ(a.events().back()["answer"], "Chat A finished.");
+}
+
+TEST_F(GaiacppSidecar, HelperReadsStayInTheirChatsOwnFolderWhileAnotherChatRuns) {
+    const fs::path other = root_ / "other";
+    fs::create_directories(other);
+    std::ofstream(other / "note.txt") << "hello from the other folder";
+    // Chat A's helper is held before its relative file_read while Chat B switches to `other`.
+    std::promise<void> releaseHelper;
+    struct ReleaseAtEnd {
+        std::promise<void>& p;
+        bool done = false;
+        void now() {
+            if (!done) p.set_value();
+            done = true;
+        }
+        ~ReleaseAtEnd() { now(); }
+    } releaseAtEnd{releaseHelper};
+    mock().pushResponse(toolReply(
+        "delegate_task",
+        {{"tasks", json::array({{{"task", "read note.txt"}, {"paths", json::array({"note.txt"})}}})}}));
+    mock().holdNextResponse(releaseHelper.get_future().share(), toolReply("file_read", {{"path", "note.txt"}}));
+    mock().pushResponse(toolReply("file_read", {{"path", "note.txt"}}));
+    mock().pushResponse(answerReply("Chat B read other."));
+    mock().pushResponse(answerReply("Helper read work note."));
+    mock().pushResponse(answerReply("Chat A done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn a(port_, queryBody("run-ha", "delegate read",
+                            {{"session_id", "chat-ha"},
+                             {"working_directory", work_.string()},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 2; }, seconds(30))) << a.describe();
+
+    Turn b(port_, queryBody("run-hb", "read note",
+                            {{"session_id", "chat-hb"},
+                             {"working_directory", other.string()},
+                             {"allowed_paths", json::array({other.string()})}}));
+    ASSERT_TRUE(b.waitDone(seconds(30))) << b.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(b.events(), "final")) << b.describe();
+    const int bRead = indexOf(b.events(), "tool_result");
+    ASSERT_GE(bRead, 0) << b.describe();
+    EXPECT_NE(b.events()[bRead]["data"].dump().find("hello from the other folder"), std::string::npos)
+        << b.events()[bRead].dump();
+
+    // B left the process in `other`; A's helper must still read from `work_`.
+    releaseAtEnd.now();
+    ASSERT_TRUE(a.waitDone()) << a.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(a.events(), "final")) << a.describe();
+    EXPECT_EQ(a.events().back()["answer"], "Chat A done.");
+
+    const auto sent = modelRequests();
+    ASSERT_GE(sent.size(), 6u);
+    std::string helperPrompt;
+    for (const auto& m : sent[1]["messages"]) {
+        if (m.contains("content") && m["content"].is_string()) helperPrompt += m["content"].get<std::string>() + "\n";
+    }
+    EXPECT_NE(helperPrompt.find(work_.u8string()), std::string::npos) << helperPrompt;
+    const std::string helperAfterRead = sent[4].dump();
+    EXPECT_NE(helperAfterRead.find("hello from the work folder"), std::string::npos) << helperAfterRead;
+    EXPECT_EQ(helperAfterRead.find("hello from the other folder"), std::string::npos) << helperAfterRead;
+}
 
 TEST_F(GaiacppSidecar, CancelThatArrivesBeforeItsQueryStillStopsIt) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());

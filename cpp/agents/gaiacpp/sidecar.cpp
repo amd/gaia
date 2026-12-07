@@ -458,14 +458,24 @@ void dropRemovedPassages(std::vector<Message>& history, const std::map<std::stri
 }
 
 // Earlier direct reads keep a detached file's text; the model must not answer from it.
-void dropDetachedReads(std::vector<Message>& history, const std::set<std::string>& detached) {
+void dropDetachedReads(std::vector<Message>& history, const std::set<std::string>& detached,
+                       const std::string& workingFolder = "") {
     if (detached.empty()) return;
     static const std::regex pathField(R"re("path"\s*:\s*"((?:[^"\\]|\\.)*)")re");
     static const std::string textResult = "[Result from file_read]: ";
-    auto key = [](const std::string& p) {
+    const fs::path base = workingFolder.empty() ? fs::path() : fs::u8path(workingFolder);
+    auto key = [&base](const std::string& p) {
         std::error_code ec;
-        const fs::path abs = fs::absolute(fs::u8path(p), ec);
-        return (ec ? fs::u8path(p) : abs).lexically_normal().u8string();
+        const fs::path raw = fs::u8path(p);
+        fs::path abs;
+        if (raw.is_absolute()) {
+            abs = raw;
+        } else if (!base.empty()) {
+            abs = base / raw;
+        } else {
+            abs = fs::absolute(raw, ec);
+        }
+        return (ec ? raw : abs).lexically_normal().u8string();
     };
     std::set<std::string> gone;
     for (const auto& p : detached) gone.insert(key(p));
@@ -1772,52 +1782,58 @@ private:
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
                      reasoning, undoRequested, hasTurns, workdir]() mutable {
-            // The working folder is process-wide, so a chat holds it while it sets up and while a
-            // tool runs (toolRunner below); the model answers chats side by side.
-            std::unique_lock<std::timed_mutex> turnLock(folderMu_, std::defer_lock);
-            const bool started = takeFolder(*run, turnLock);
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
-            if (started) busy.emplace();
-            if (started) s->turnLock = &turnLock;
             const auto t0 = std::chrono::steady_clock::now();
             json terminal;
             std::vector<std::string> withheld;
-            if (!started) {
+            if (run->cancelled) {
                 terminal = {{"type", "final"}, {"answer", ""}};
             } else try {
-                {
-                    // A new agent reads project skills from where the process stands: the last chat's folder.
-                    std::error_code moveEc;
-                    const std::string folder = chatFolder(*s, workdir);
-                    if (!folder.empty()) fs::current_path(folder, moveEc);
-                }
+                busy.emplace();
+                // Probe the model server before taking folderMu_ so network latency never stalls other chats.
                 const ModelServer server = modelServer();
                 {
                     LemonadeClient probe(server.baseUrl);
                     probe.setApiKey(server.apiKey);
+                    probe.setAbortCheck([run] { return run->cancelled.load(); });
                     bool nothing = false;
                     const std::string down = serverDownReason(probe, server.origin, surfaceOf(run->surface), &nothing);
                     if (!down.empty()) throw ServerDown(down, nothing);
                 }
-                ensureAgent(*s, server);
-                if (s->temporary) {
-                    // A launch flag withholds as much as the run's own.
-                    if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
-                    if ((s->noSkills || opts_.noSkills) && !SkillLibrary().skills().empty()) {
-                        withheld.insert(withheld.end(), {"list_skills", "load_skill"});
+                if (run->cancelled) throw std::runtime_error("cancelled");
+                // Hold folderMu_ only for setup that reads or changes fs::current_path
+                // (SkillLibrary discovery and enterWorkingDirectory).
+                {
+                    std::unique_lock<std::timed_mutex> setupLock(folderMu_, std::defer_lock);
+                    if (!takeFolder(*run, setupLock)) throw std::runtime_error("cancelled");
+                    {
+                        // A new agent reads project skills from where the process stands: the last chat's folder.
+                        std::error_code moveEc;
+                        const std::string folder = chatFolder(*s, workdir);
+                        if (!folder.empty()) fs::current_path(folder, moveEc);
                     }
-                    if (opts_.noMemory) withheld.insert(withheld.end(), {"forget", "recall", "remember", "update_memory"});
-                    if (opts_.noDocuments) {
-                        withheld.insert(withheld.end(), {"index_codebase", "index_document", "list_indexed_documents",
-                                                         "query_documents", "search_code"});
-                    }
-                    if (opts_.noVision) withheld.push_back("analyze_image");
-                    if (!s->disallowedTools.empty()) {
-                        for (const auto& n : withholdTools(*s->agent, s->disallowedTools)) {
-                            if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
+                    ensureAgent(*s, server);
+                    if (s->temporary) {
+                        // A launch flag withholds as much as the run's own.
+                        if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
+                        if ((s->noSkills || opts_.noSkills) && !SkillLibrary().skills().empty()) {
+                            withheld.insert(withheld.end(), {"list_skills", "load_skill"});
+                        }
+                        if (opts_.noMemory) withheld.insert(withheld.end(), {"forget", "recall", "remember", "update_memory"});
+                        if (opts_.noDocuments) {
+                            withheld.insert(withheld.end(), {"index_codebase", "index_document", "list_indexed_documents",
+                                                             "query_documents", "search_code"});
+                        }
+                        if (opts_.noVision) withheld.push_back("analyze_image");
+                        if (!s->disallowedTools.empty()) {
+                            for (const auto& n : withholdTools(*s->agent, s->disallowedTools)) {
+                                if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
+                            }
                         }
                     }
+                    const std::string folderProblem = enterWorkingDirectory(*s, workdir);
+                    if (!folderProblem.empty()) throw std::runtime_error(folderProblem);
                 }
                 {
                     std::lock_guard<std::mutex> lock(s->currentMu);
@@ -1836,8 +1852,6 @@ private:
                                   << std::endl;
                     }
                 }
-                const std::string folderProblem = enterWorkingDirectory(*s, workdir);
-                if (!folderProblem.empty()) throw std::runtime_error(folderProblem);
                 if (undoRequested) {
                     s->console->emit({{"type", "status"},
                                       {"message", "Undo may not work for this turn: gaiacpp doesn't record file changes yet."}});
@@ -1890,7 +1904,7 @@ private:
                 s->agent->setVisionReader(visionModel, visionUnavailable);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 if (DocumentIndex* docs = s->agent->documents()) dropRemovedPassages(history, docs->files());
-                dropDetachedReads(history, gone);
+                dropDetachedReads(history, gone, s->agent->workingFolder());
                 s->agent->setHistory(history);
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
@@ -1924,8 +1938,9 @@ private:
                     ~StopLimiter() { stop(); }
                 } stopLimiter{limitMu, limitCv, turnOver, limiter};
                 GaiaAgent* liveAgent = s->agent.get();
-                liveAgent->setToolRunner([this, s, run](const std::function<json()>& tool) -> json {
-                    if (holdingFolder) return tool();  // a tool another tool runs
+                liveAgent->setToolRunner([this, s, run](const ToolInfo* tool, const std::function<json()>& runTool) -> json {
+                    if (!tool || !tool->enabled || !tool->usesWorkingFolder) return runTool();
+                    if (holdingFolder) return runTool();  // a tool another tool runs
                     std::unique_lock<std::timed_mutex> lock(folderMu_, std::defer_lock);
                     if (!takeFolder(*run, lock)) throw std::runtime_error("stopped before the tool ran");
                     struct Release {
@@ -1946,7 +1961,7 @@ private:
                                                      " as the working folder: " + ec.message());
                         }
                     }
-                    return tool();
+                    return runTool();
                 });
                 struct ClearToolRunner {
                     GaiaAgent* agent;
@@ -1983,8 +1998,6 @@ private:
                         }
                     }
                 } clearFollowupHook{*run, liveAgent};
-                s->turnLock = nullptr;
-                turnLock.unlock();
                 json r = s->agent->processQuery(text, maxSteps);
                 stopLimiter.stop();  // a finished answer is never relabelled as stopped at the limit
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -2070,7 +2083,6 @@ private:
                 s->current.reset();
             }
             s->turnLock = nullptr;
-            if (turnLock.owns_lock()) turnLock.unlock();
             {
                 std::lock_guard<std::mutex> lock(runsMu_);
                 runs_.erase(run->id);  // the stream keeps its own reference

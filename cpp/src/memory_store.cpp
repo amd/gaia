@@ -898,6 +898,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
         {"sensitive", ToolParamType::BOOLEAN, false, "true to keep it out of default listings."},
     };
     remember.policy = ToolPolicy::ALLOW;
+    remember.usesWorkingFolder = false;
     remember.callback = [this](const json& a) -> json {
         try {
             const std::string id =
@@ -922,6 +923,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
          "Include entries marked sensitive in a listing; a search always includes them."},
     };
     recall.policy = ToolPolicy::ALLOW;
+    recall.usesWorkingFolder = false;
     recall.callback = [this](const json& a) -> json {
         json items = json::array();
         const std::string query = a.value("query", "");
@@ -942,6 +944,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     update.parameters = {{"id", ToolParamType::STRING, true, "Memory id."},
                          {"fact", ToolParamType::STRING, true, "The corrected statement."}};
     update.policy = ToolPolicy::ALLOW;
+    update.usesWorkingFolder = false;
     update.callback = [this](const json& a) -> json {
         try {
             if (!this->update(a.value("id", ""), a.value("fact", ""))) {
@@ -959,6 +962,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     forget.description = "Delete one remembered fact by id (from recall).";
     forget.parameters = {{"id", ToolParamType::STRING, true, "Memory id."}};
     forget.policy = ToolPolicy::ALLOW;
+    forget.usesWorkingFolder = false;
     forget.callback = [this](const json& a) -> json {
         try {
             if (!this->forget(a.value("id", ""))) {
@@ -984,6 +988,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
         {"time_to", ToolParamType::STRING, false, "ISO 8601 end."},
     };
     past.policy = ToolPolicy::ALLOW;
+    past.usesWorkingFolder = false;
     past.callback = [this](const json& a) -> json {
         const std::string query = a.value("query", "");
         const int days = a.value("days", 0);

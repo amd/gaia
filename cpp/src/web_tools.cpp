@@ -838,6 +838,7 @@ ToolInfo WebTools::openUrl(UrlOpener opener) {
     if (!opener) opener = openInBrowser;
     info.callback = [opener](const json& args) { return doOpenUrl(args, opener); };
     info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
     return info;
 }
 
@@ -893,6 +894,7 @@ ToolInfo WebTools::webSearch() {
     };
     info.callback = [](const json& args) { return doWebSearch(args); };
     info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
     return info;
 }
 
@@ -1171,6 +1173,7 @@ ToolInfo WebTools::webFetch(std::shared_ptr<WebPageCache> cache) {
     info.callback = [cache](const json& args) { return doWebFetch(args, cache); };
     // Reading a page asks nothing, as on Full-featured; internet off refuses it before it runs.
     info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
     return info;
 }
 

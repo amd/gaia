@@ -1522,6 +1522,7 @@ void Agent::registerBuiltinTools() {
         "Read part of an earlier tool output that was clipped or removed from the "
         "conversation. Use the output_id named in the clipped output.";
     info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
     info.parameters = {
         {"output_id", ToolParamType::INTEGER, true, "The id named in the clipped output."},
         {"offset", ToolParamType::INTEGER, false, "Character offset to start at (default 0)."},
@@ -1576,27 +1577,49 @@ std::string clippedArgs(const json& args) {
 } // namespace
 
 json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
-    const auto started = std::chrono::steady_clock::now();
-    const auto startedOnDisk = std::filesystem::file_time_type::clock::now();
+    const ToolInfo* tool = nullptr;
+    std::string resolvedName;
+    if (tools_.offNotice(toolName).empty()) {
+        tool = tools_.findTool(toolName);
+        if (tool) {
+            resolvedName = tool->name;
+        } else {
+            resolvedName = tools_.resolveName(toolName);
+            if (!resolvedName.empty()) tool = tools_.findTool(resolvedName);
+        }
+    }
+    const std::string& recordedName = resolvedName.empty() ? toolName : resolvedName;
+
+    auto startedOnDisk = std::filesystem::file_time_type::clock::now();
+    double wall = 0.0;
     toolApprovalWait_ = 0.0;
     json result;
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
     try {
-        const auto run = [&] { return tools_.executeTool(toolName, toolArgs); };
-        result = toolRunner_ ? toolRunner_(run) : run();
+        const auto run = [&] {
+            // Start the clock once any host runner (e.g. working-folder lock wait) hands off to the tool.
+            const auto started = std::chrono::steady_clock::now();
+            startedOnDisk = std::filesystem::file_time_type::clock::now();
+            struct StopClock {
+                std::chrono::steady_clock::time_point start;
+                double& elapsed;
+                ~StopClock() {
+                    elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                }
+            } stopClock{started, wall};
+            return tools_.executeTool(toolName, toolArgs);
+        };
+        result = toolRunner_ ? toolRunner_(tool, run) : run();
     } catch (const std::exception& e) {
         result = json{{"status", "error"}, {"error", std::string("Tool '") + toolName + "' failed: " + e.what()}};
     }
-    const double wall =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    const std::string resolved = tools_.resolveName(toolName);
     // Masked here, before the console, the step log and the model read it.
-    result = redactToolResult(resolved.empty() ? toolName : resolved, std::move(result));
+    result = redactToolResult(recordedName, std::move(result));
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
     if (output.size() > 20000) output.resize(utf8Boundary(output, 20000));
-    turnToolCalls_.push_back({resolved.empty() ? toolName : resolved, toolArgs,
+    turnToolCalls_.push_back({recordedName, toolArgs,
                               !toolFailure(result).has_value(), turnStep_, wall, startedOnDisk,
                               std::move(output), std::min(toolApprovalWait_, wall)});
     if (stepLogger_) {

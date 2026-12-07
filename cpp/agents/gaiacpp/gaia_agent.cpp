@@ -195,6 +195,7 @@ void GaiaAgent::registerLearningTools() {
         "asks what GAIA learned or wants to review suggestions. It returns ids, not the suggested text: "
         "review_skill_suggestion shows each one to the user.";
     list.policy = ToolPolicy::ALLOW;
+    list.usesWorkingFolder = false;
     list.callback = [this](const json&) -> json {
         json items = json::array();
         for (const SkillDelta& d : SkillLearner::pending(*memory_)) {
@@ -245,6 +246,7 @@ void GaiaAgent::registerLearningTools() {
     dismiss.atomic = true;
     dismiss.policy = ToolPolicy::CONFIRM;
     dismiss.allowAlways = false;
+    dismiss.usesWorkingFolder = false;
     dismiss.callback = [this](const json& args) -> json {
         const std::string id = args.value("id", "");
         if (!SkillLearner::dismiss(*memory_, id)) {
@@ -263,6 +265,7 @@ void GaiaAgent::registerLearningTools() {
     undo.atomic = true;
     undo.policy = ToolPolicy::CONFIRM;
     undo.allowAlways = false;
+    undo.usesWorkingFolder = false;
     undo.callback = [this](const json& args) -> json {
         const std::string skill = args.value("skill", "");
         if (skill.find_first_not_of(" \t\r\n") == std::string::npos) {
@@ -674,6 +677,7 @@ void GaiaAgent::registerLoopControlTools() {
         "or pause. Use it only in a background goal run. It does not create, save or schedule a goal, and "
         "in a chat it is refused; the user adds goals in the Agent UI under Memory > Goals.";
     info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
     info.parameters = {
         {"state",
          ToolParamType::STRING,
@@ -1530,6 +1534,7 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
                          {"top_k", ToolParamType::INTEGER, false, "Snippets (default 8, max 25)."},
                          {"file", ToolParamType::STRING, false, "Only files whose path contains this."}};
     search.policy = ToolPolicy::ALLOW;
+    search.usesWorkingFolder = false;
     search.callback = [this](const json& a) -> json {
         if (code_->files().empty()) {
             return {{"status", "error"}, {"error", "The codebase isn't indexed yet. Call index_codebase first."}};
@@ -1554,6 +1559,7 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         "total chunks, files tracked, and retrieval mode.";
     status.parameters = {};
     status.policy = ToolPolicy::ALLOW;
+    status.usesWorkingFolder = false;
     status.callback = [this](const json& /*a*/) -> json {
         const auto files = code_->files();
         size_t totalChunks = 0;
@@ -1576,6 +1582,7 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         "Remove the in-memory code index so the next index_codebase call builds a fresh index.";
     clear.parameters = {};
     clear.policy = ToolPolicy::ALLOW;
+    clear.usesWorkingFolder = false;
     clear.callback = [this](const json& /*a*/) -> json {
         const size_t clearedFiles = code_->files().size();
         code_->clear();

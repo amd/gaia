@@ -42,7 +42,8 @@ HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
 /// delegate_task, so a helper cannot start another.
 class HelperAgent : public Agent {
 public:
-    HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace);
+    HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace,
+                std::string workingFolder = "");
 
     /// The tools a helper is built with, in registration order.
     static const std::vector<std::string>& toolNames();
@@ -54,6 +55,7 @@ protected:
 
 private:
     std::shared_ptr<const Workspace> workspace_;
+    std::string workingFolder_;
 };
 
 }  // namespace gaia

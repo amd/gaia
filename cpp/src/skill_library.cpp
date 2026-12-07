@@ -230,6 +230,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         "List the skills installed on this machine (name, description, where it is installed, "
         "loaded or not), plus any SKILL.md that failed to parse.";
     list.policy = ToolPolicy::ALLOW;
+    list.usesWorkingFolder = false;
     list.callback = [this](const json&) -> json {
         json items = json::array();
         for (const auto& [name, s] : skills_) {
@@ -252,6 +253,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         "the skill covers, then follow the instructions.";
     load.parameters = {{"name", ToolParamType::STRING, true, "Skill name, as listed."}};
     load.policy = ToolPolicy::ALLOW;
+    load.usesWorkingFolder = false;
     load.callback = [this](const json& args) -> json {
         const std::string name = args.value("name", "");
         Skill s;

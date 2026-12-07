@@ -760,6 +760,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         {"file", ToolParamType::STRING, false, "Only search files whose path contains this."},
     };
     query.policy = ToolPolicy::ALLOW;
+    query.usesWorkingFolder = false;
     query.callback = [this, mode](const json& args) -> json {
         if (files().empty()) {
             // A document taken off the chat lands here too: never steer the model back to it.
@@ -792,6 +793,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     list.name = "list_indexed_documents";
     list.description = "List the documents indexed so far and how many passages each has.";
     list.policy = ToolPolicy::ALLOW;
+    list.usesWorkingFolder = false;
     list.callback = [this, mode](const json&) -> json {
         json items = json::array();
         for (const auto& [f, n] : files()) items.push_back({{"file", f}, {"chunks", n}});

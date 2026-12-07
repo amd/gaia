@@ -73,8 +73,9 @@ HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
 
 // ---- HelperAgent ----
 
-HelperAgent::HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace)
-    : Agent(config), workspace_(std::move(workspace)) {
+HelperAgent::HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace,
+                         std::string workingFolder)
+    : Agent(config), workspace_(std::move(workspace)), workingFolder_(std::move(workingFolder)) {
     // The parent's settings as they are, not as this process's environment would reset them.
     setConfig(config);
     setOutputHandler(std::make_unique<SilentConsole>(true));
@@ -102,6 +103,7 @@ void HelperAgent::registerTools() {
 
 std::string HelperAgent::getSystemPrompt() const {
     std::error_code ec;
+    const std::string dir = !workingFolder_.empty() ? workingFolder_ : fs::current_path(ec).u8string();
     std::string prompt =
         "You are a helper working for another AI agent. Your one task is in the user message. "
         "You can only read: file_read returns a file's text and file_search finds files by name "
@@ -119,7 +121,7 @@ std::string HelperAgent::getSystemPrompt() const {
         "plainly what you could not find or read: the agent that asked will rely on your answer "
         "and will not read the files again. Keep it short.\n\n"
         "## Environment\n- Working directory: " +
-        fs::current_path(ec).u8string() + "\n";
+        dir + "\n";
     if (workspace_ && !workspace_->roots().empty()) {
         prompt += "- Folders you may read:";
         for (const auto& root : workspace_->roots()) prompt += " " + root;
@@ -147,6 +149,7 @@ ToolInfo GaiaAgent::delegateTaskTool() {
         "only its task, so make the brief complete.";
     info.policy = ToolPolicy::ALLOW;
     info.wideResult = true;
+    info.usesWorkingFolder = false;
     ToolParameter tasks;
     tasks.name = "tasks";
     tasks.type = ToolParamType::ARRAY;
@@ -213,6 +216,8 @@ json GaiaAgent::delegateTasks(const json& args) {
                        std::to_string(kMaxHelperTasks) +
                        " one call takes. Group the work into fewer tasks, or call again for the rest.");
     }
+    const std::string baseFolder = workingFolder();
+    const ToolRunner runner = toolRunner();
     std::vector<Task> tasks;
     for (size_t i = 0; i < list.size(); ++i) {
         const std::string where = "Nothing ran. Task " + std::to_string(i + 1);
@@ -227,7 +232,15 @@ json GaiaAgent::delegateTasks(const json& args) {
                 for (const auto& p : item["paths"]) {
                     if (!p.is_string()) return refusal(where + ": every entry of \"paths\" must be a string.");
                     std::error_code ec;
-                    const fs::path full = fs::absolute(fs::u8path(p.get<std::string>()), ec).lexically_normal();
+                    const fs::path raw = fs::u8path(p.get<std::string>());
+                    fs::path full;
+                    if (raw.is_absolute()) {
+                        full = raw.lexically_normal();
+                    } else if (!baseFolder.empty()) {
+                        full = (fs::u8path(baseFolder) / raw).lexically_normal();
+                    } else {
+                        full = fs::absolute(raw, ec).lexically_normal();
+                    }
                     if (ec) return refusal(where + ": " + p.get<std::string>() + " is not a usable path.");
                     if (workspace_) {
                         const std::string why = workspace_->checkPath(full.u8string());
@@ -369,7 +382,8 @@ json GaiaAgent::delegateTasks(const json& args) {
             if (isCancelled()) {
                 fail("cancelled", "");
             } else {
-                HelperAgent helper(cfg, workspace_);
+                HelperAgent helper(cfg, workspace_, baseFolder);
+                if (runner) helper.setToolRunner(runner);
                 const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
                 std::atomic<bool> timedOut{false};
                 helper.setCancelCheck([this, deadline, &timedOut] {
