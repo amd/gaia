@@ -18049,6 +18049,22 @@ Do NOT wrap conversational replies in JSON.
         # it. After the step-cap call above, so that call's time is counted.
         timing_summary = step_timer.finish()
 
+        # The time limit, not the user, stopped this reply: report the limit,
+        # as the step-boundary stop does, instead of an empty "cancelled" turn.
+        if cancelled_by_console and self._time_limit_passed():
+            cancelled_by_console = False
+            time_limit_reached = True
+            self._turn_stop_hint = STOP_CANCELLED
+            cancel_event = getattr(self, "_cancel_event", None)
+            final_answer = getattr(cancel_event, "message", None) or (
+                "The request was stopped at its time limit before it finished."
+            )
+            latest = self._latest_findings(conversation)
+            if latest:
+                final_answer += f"\n\nWhat I had found so far:\n{latest}"
+            # Nothing has printed it, and the console is how callers receive it.
+            loop_break_answer_unprinted = True
+
         # Cancelled mid-generation via the Agent UI Stop: end the turn
         # with empty text so it doesn't rehydrate as a completed answer and the
         # empty-answer classification skips persistence. Returned
