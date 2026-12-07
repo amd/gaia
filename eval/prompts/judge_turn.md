@@ -117,7 +117,6 @@ Flag any anomalies (informational only):
 - `no_stats`: stats missing or all zeros
 - `low_throughput`: tokens_per_second < 5.0
 - `high_latency`: time_to_first_token > 5.0s
-- `token_explosion`: input_tokens > 4000
 
 ## OUTPUT FORMAT
 
@@ -141,7 +140,7 @@ Flag any anomalies (informational only):
     "time_to_first_token": N.NNN or null,
     "input_tokens": N or null,
     "output_tokens": N or null,
-    "flags": [] or ["no_stats", "low_throughput", "high_latency", "token_explosion"]
+    "flags": [] or ["no_stats", "low_throughput", "high_latency"]
   }
 }
 ```
