@@ -134,6 +134,9 @@ public:
     /// Number of POSTs to /api/v1/load seen so far.
     int loadRequestCount() const { return loadCount_.load(); }
 
+    /// Number of POSTs to /api/v1/unload seen so far.
+    int unloadRequestCount() const { return unloadCount_.load(); }
+
     /// Body GET /api/v1/health answers with from now on.
     void setHealth(const std::string& body) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -196,7 +199,16 @@ private:
             ++loadCount_;
             res.status = loadStatus_.load();
             std::lock_guard<std::mutex> lk(mu_);
+            if (res.status == 200) reportModelLoaded_ = true;
             res.set_content(res.status == 200 ? kLoadOk : loadError_, "application/json");
+        });
+
+        server_->Post("/api/v1/unload", [this](const httplib::Request&, httplib::Response& res) {
+            ++unloadCount_;
+            std::lock_guard<std::mutex> lk(mu_);
+            reportModelLoaded_ = false;
+            health_.clear();
+            res.set_content(R"({"status":"ok"})", "application/json");
         });
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
@@ -389,6 +401,7 @@ private:
     std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
     std::atomic<int> loadCount_{0};
+    std::atomic<int> unloadCount_{0};
     std::atomic<bool> sseStreaming_{false};
 };
 
