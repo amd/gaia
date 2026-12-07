@@ -364,10 +364,10 @@ class AgentSidecarManager:
         if binary is None:
             looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
             raise SidecarSpawnError(
-                "Cannot start the GAIA agent: gaiacpp is chosen as the agent but "
-                f"it is not installed on this PC (looked in: {looked}). Download "
-                "it in Settings › Agent & model, or switch back to the Python "
-                f"agent there. Sidecar logs: {self.log_dir}."
+                "Cannot start the GAIA agent: it is gaiacpp, which is not "
+                f"installed on this PC (looked in: {looked}). Download it in "
+                "Settings › Agent & model or run `gaia init`, or switch to the "
+                f"Python agent there. Sidecar logs: {self.log_dir}."
             )
         try:
             self.installed_binary_version = fetch.native_flagship_version(binary)

@@ -3742,7 +3742,7 @@ func (m ChatModel) agentIdentity() string {
 	}
 	if m.nativeAgent() {
 		// Two programs can answer as this agent; say which one is.
-		identity += " (" + catalog.HarnessLabel(catalog.NativeAgentBinary) + " · Beta)"
+		identity += " (" + catalog.HarnessLabel(catalog.NativeAgentBinary) + ")"
 	}
 	return identity
 }

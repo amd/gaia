@@ -1265,6 +1265,7 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
     from gaia.config import GaiaConfig
     from gaia.daemon.sidecars import fetch
     from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.harnesses import default_harness
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.sidecar import daemon_client
 
@@ -1283,7 +1284,7 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
                 ),
             },
         )
-    if saved is None and choice == fetch.PYTHON_FLAGSHIP:
+    if saved is None and choice == default_harness():
         # Already what runs here; saving it makes the terminal UI use it too.
         GaiaConfig.save_key("flagship_agent", choice)
         return

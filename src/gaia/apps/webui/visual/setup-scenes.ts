@@ -217,7 +217,7 @@ const RUN_AGENT_FAILED = {
 };
 // The model passed; the real chat ran on the chosen gaiacpp, which could not reach the model server.
 const NATIVE_SAID = 'the model server at http://127.0.0.1:13305/api/v1 did not answer (connection refused).';
-const NATIVE_CHAT_FAILED = `The test chat runs on gaiacpp, the beta agent, and it didn't answer: ${NATIVE_SAID.slice(0, -1)}. Qwen3.6 35B A3B passed its own test, so the model isn't the problem. Finish setup on the Python agent, or test again. The setup report has the details.`;
+const NATIVE_CHAT_FAILED = `The test chat runs on gaiacpp, and it didn't answer: ${NATIVE_SAID.slice(0, -1)}. Qwen3.6 35B A3B passed its own test, so the model isn't the problem. Finish setup on the Python agent, or test again. The setup report has the details.`;
 const RUN_NATIVE_AGENT_FAILED = {
     ...RUN, state: 'failed', error: NATIVE_CHAT_FAILED, models: DONE_ROWS,
     tests: [

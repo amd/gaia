@@ -30,9 +30,18 @@ type FlagshipAgent struct {
 	Path   string
 }
 
-// Program is the program name the saved choice runs, or "" with no choice.
+// Effective is the choice that runs: the saved one, else the default
+// (catalog.DefaultFlagshipChoice: gaiacpp on a PC a release builds it for).
+func (f FlagshipAgent) Effective() string {
+	if f.Choice == "" {
+		return catalog.DefaultFlagshipChoice()
+	}
+	return f.Choice
+}
+
+// Program is the program name the effective choice runs.
 func (f FlagshipAgent) Program() string {
-	return FlagshipAgentProgram(f.Choice)
+	return FlagshipAgentProgram(f.Effective())
 }
 
 // FlagshipAgentProgram maps a saved choice to the program catalog selects by.

@@ -369,7 +369,7 @@ def test_a_chat_that_fails_on_gaiacpp_blames_the_agent_not_the_model(monkeypatch
     assert row["agent"] == "gaiacpp"
     assert row["agent_error"] == _SIDECAR_WHY
     assert row["error"] == problem
-    assert "gaiacpp, the beta agent" in problem
+    assert "runs on gaiacpp, and it didn't answer" in problem
     assert "could not be read. " in problem and ".." not in problem
     assert "Finish setup on the Python agent" in problem
     assert "choose another chat model" not in problem
