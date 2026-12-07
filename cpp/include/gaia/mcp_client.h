@@ -189,6 +189,7 @@ private:
     [[noreturn]] void rethrowHttpError(const HttpError& e, const std::string& method);
 
     std::string url_;
+    std::string displayUrl_;  // url_ with its sign-in part and secret query values redacted
     int timeout_;
     bool debug_;
     int requestId_ = 0;
