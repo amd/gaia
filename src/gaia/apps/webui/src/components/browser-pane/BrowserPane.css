@@ -215,7 +215,8 @@
 }
 
 .bp-notice.is-load-failed,
-.bp-notice.is-blocked {
+.bp-notice.is-blocked,
+.bp-notice.is-auth-blocked {
     color: var(--danger);
     background: var(--danger-dim);
 }
@@ -275,6 +276,11 @@
 .bp-agent-strip.is-paused,
 .bp-agent-strip.is-private {
     background: var(--bg-secondary);
+}
+
+.bp-agent-strip.is-login {
+    background: var(--accent-dim);
+    color: var(--text-primary);
 }
 
 .bp-chip {
@@ -472,6 +478,63 @@
 }
 
 .bp-devserver-actions .bp-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+/* ── Signed-in sites menu ──────────────────────────────────────────── */
+
+.bp-signed-sites-empty {
+    margin: 0;
+    padding: 4px 8px 8px;
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+    line-height: 1.4;
+}
+
+.bp-signed-site {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: var(--radius-sm);
+}
+
+.bp-signed-site + .bp-signed-site {
+    border-top: 1px solid var(--border-light);
+}
+
+.bp-signed-site-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: var(--fs-ui);
+}
+
+.bp-signed-site-name {
+    overflow: hidden;
+    font-weight: 500;
+    color: var(--text-primary);
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    white-space: nowrap;
+}
+
+.bp-signed-site-count {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+}
+
+.bp-signed-site-actions {
+    display: flex;
+    gap: 6px;
+}
+
+.bp-signed-site-actions .bp-chip {
     display: inline-flex;
     align-items: center;
     gap: 4px;

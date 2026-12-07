@@ -14,6 +14,8 @@ import { SKILL_MENU_ID, SkillCommandMenu, skillOptionId } from './SkillCommandMe
 import { SkillTip, useCloseOnScroll, type TipAnchor } from './SkillMention';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { findSkillCommand, namesASkill } from '../utils/skillCommand';
+import { mergeWithBuiltinCommands } from '../utils/builtinCommands';
+import { browserPaneApi } from '../stores/browserPaneStore';
 import type { Attachment } from '../types';
 import './Composer.css';
 
@@ -89,10 +91,15 @@ export function Composer({
         textareaRef.current?.focus();
     }, [onChange, textareaRef, value, skillMenu.word]);
 
-    // The skill that runs on send, marked in the text like Claude Code marks it.
-    const skills = useInstalledSkills(namesASkill(value));
-    const command = useMemo(() => (skills ? findSkillCommand(value, skills) : null), [value, skills]);
-    const commandSkill = command ? skills?.get(command.name) : undefined;
+    // The skill or built-in command that runs on send, marked in the text.
+    const hasSlash = namesASkill(value);
+    const skills = useInstalledSkills(hasSlash);
+    const allCommands = useMemo(
+        () => (hasSlash ? mergeWithBuiltinCommands(skills, !!browserPaneApi(), (key) => t(key)) : null),
+        [hasSlash, skills, t],
+    );
+    const command = useMemo(() => (allCommands ? findSkillCommand(value, allCommands) : null), [value, allCommands]);
+    const commandSkill = command ? allCommands?.get(command.name) : undefined;
     const mirrorRef = useRef<HTMLDivElement>(null);
     const [tipAt, setTipAt] = useState<TipAnchor | null>(null);
     const hideTip = useCallback(() => setTipAt(null), []);

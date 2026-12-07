@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { stripIsolates } from '../../i18n/registry';
 import { tEn, translator } from '../../i18n/useT';
-import { localizeContextReason, localizeLiveStatus } from '../liveStatus';
+import { localizeContextReason, localizeLiveStatus, localizeNarration } from '../liveStatus';
 import { SEND_WAITING_NOTICE_TEXT } from '../../services/api';
 
 const ar = (label: string) => stripIsolates(localizeLiveStatus(translator('ar'), label));
@@ -156,5 +156,13 @@ describe('localizeLiveStatus', () => {
 
     it('recognises the lines the UI itself writes', () => {
         expect(ar(SEND_WAITING_NOTICE_TEXT)).toContain('بانتظار أن يبدأ GAIA');
+    });
+
+    it('localizes browser_wait_for_login narration with detail in Arabic', () => {
+        const line = 'Waiting for sign-in in browser: Sign in to GitHub';
+        expect(localizeNarration(tEn, line)).toBe(line);
+        const arabic = stripIsolates(localizeNarration(translator('ar'), line));
+        expect(arabic).toContain('بانتظار تسجيل الدخول في المتصفح');
+        expect(arabic).toContain('Sign in to GitHub');
     });
 });

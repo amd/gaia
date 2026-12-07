@@ -1535,3 +1535,51 @@ class TestDuckDuckGoFailuresAreNotEmptyResults:
 
         assert "No results found" not in str(result)
         assert "429" in str(result)
+
+
+class TestSnapshotHrefRendering:
+    """Snapshot JS and renderer carry clean link hrefs for anchor elements."""
+
+    def test_render_includes_href_arrow_and_caps_at_max_length(self):
+        from gaia.browser.snapshot import MAX_HREF_CHARS, render
+
+        long_url = "https://example.com/" + "a" * 250
+        snap = {
+            "title": "Docs",
+            "url": "https://example.com/",
+            "elements": [
+                {
+                    "ref": "g1e1",
+                    "role": "link",
+                    "name": "Guide",
+                    "href": "https://example.com/guide",
+                },
+                {
+                    "ref": "g1e2",
+                    "role": "link",
+                    "name": "Long",
+                    "href": long_url,
+                },
+                {
+                    "ref": "g1e3",
+                    "role": "button",
+                    "name": "Submit",
+                },
+            ],
+            "text": "",
+        }
+        out = render(snap, include_text=False)
+        assert 'g1e1 link "Guide" -> https://example.com/guide' in out
+        assert f'g1e2 link "Long" -> {long_url[:MAX_HREF_CHARS]}' in out
+        assert long_url not in out
+        assert 'g1e3 button "Submit"' in out
+        assert 'g1e3 button "Submit" ->' not in out
+
+    def test_snapshot_js_filters_noisy_hrefs_and_caps_length(self):
+        from gaia.browser.snapshot import _SNAPSHOT_JS, MAX_HREF_CHARS, snapshot_args
+
+        assert snapshot_args(1)["maxHrefChars"] == MAX_HREF_CHARS
+        assert "javascript:" in _SNAPSHOT_JS
+        assert "mailto:" in _SNAPSHOT_JS
+        assert "startsWith('#')" in _SNAPSHOT_JS
+        assert "rec.href" in _SNAPSHOT_JS

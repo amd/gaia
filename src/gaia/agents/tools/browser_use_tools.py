@@ -1169,7 +1169,15 @@ class BrowserUseToolsMixin:
             mixin._note_location(snap)
             mixin._note_elements(snap)
 
-        def _open(url: str) -> str:
+        def _open(url: str = "") -> str:
+            if not url.strip():
+                pane = mixin._pane()
+                if pane is None:
+                    raise _Refused(
+                        "Error: url is required when no GAIA desktop browser pane is attached."
+                    )
+                pane.show_pane()
+                return f"{pane.where}\nGAIA Browser pane is open beside this chat."
             if url.lower().startswith("file:"):
                 from gaia.browser.dev_servers import (
                     dev_server_offered,
@@ -1205,18 +1213,19 @@ class BrowserUseToolsMixin:
             return f"{driver.where}\n{render(snap)}"
 
         @tool(atomic=True, registry=shared)
-        def browser_open(url: str) -> str:
-            """Open a URL in a real browser and list its interactive elements.
+        def browser_open(url: str = "") -> str:
+            """Open GAIA's browser pane, or load a URL and list its interactive elements.
 
-            Use when a page needs JavaScript or is behind a login; prefer
-            fetch_page for plain articles and docs — far faster, no browser.
+            Omit url to launch and reveal GAIA desktop's side browser pane without
+            navigating anywhere yet. Pass an http:// or https:// URL to load it;
+            prefer fetch_page for plain articles and docs — far faster, no browser.
             Reuses a saved sign-in for the site when one exists.
 
             Returns the title, URL, numbered element refs (e1, e2 — pass to
             browser_click and browser_type), and the readable page text.
 
             Args:
-                url: Full URL to open (must start with http:// or https://)
+                url: Optional http:// or https:// URL to open. Omit to open the browser pane.
             """
             return _answer("browser_open", _open, url)
 
