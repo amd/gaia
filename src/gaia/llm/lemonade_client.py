@@ -2880,7 +2880,7 @@ def requested_thinking(
 
 
 #: Cloud providers known to accept ``chat_template_kwargs.enable_thinking``.
-_THINKING_SWITCH_PROVIDERS = frozenset({"fireworks"})
+_THINKING_SWITCH_PROVIDERS = frozenset({"fireworks", "amd"})
 
 
 def no_thinking_kwargs(model_id: Optional[str]) -> Dict[str, Any]:
@@ -2891,9 +2891,9 @@ def no_thinking_kwargs(model_id: Optional[str]) -> Dict[str, Any]:
     returns nothing. Empty for local models whose template has no thinking switch
     (``requested_thinking`` is None). A cloud model gets ``reasoning_effort=None``
     so no configured effort is added and it runs in its provider's own mode;
-    DeepSeek on Fireworks also gets the thinking switch off, since it reasons
-    hard by default (7,274 of 8,192 tokens on one reply) and Fireworks accepts
-    the switch. Other providers, such as an added OpenAI-compatible one, may
+    DeepSeek on Fireworks or the AMD gateway also gets the thinking switch off,
+    since it reasons hard by default (7,274 of 8,192 tokens on one reply) and
+    both accept the switch. Other providers, such as an added OpenAI-compatible one, may
     reject the unknown ``chat_template_kwargs`` field (HTTP 400), so they never
     get it.
     """

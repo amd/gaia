@@ -815,6 +815,14 @@ def test_side_request_reaches_lemonade_with_thinking_off(monkeypatch, stream):
                 "reasoning_effort": None,
             },
         ),
+        # The AMD gateway's DeepSeek is the default cheap model: keep it off too.
+        (
+            "amd.DeepSeek-V4.1-Flash",
+            {
+                "chat_template_kwargs": {"enable_thinking": False},
+                "reasoning_effort": None,
+            },
+        ),
         (None, {}),
     ],
 )
@@ -849,9 +857,15 @@ def test_side_request_to_an_added_provider_carries_no_template_kwargs(
     assert "reasoning_effort" not in body
 
 
+@pytest.mark.parametrize(
+    "model", ["fireworks.deepseek-v4p1-flash", "amd.DeepSeek-V4.1-Flash"]
+)
 @pytest.mark.parametrize("stream", [False, True])
-def test_side_request_to_fireworks_deepseek_turns_thinking_off(monkeypatch, stream):
-    model = "fireworks.deepseek-v4p1-flash"
+def test_side_request_to_a_known_deepseek_turns_thinking_off(
+    monkeypatch, stream, model
+):
+    """Fireworks and the AMD gateway accept the switch; the gateway's DeepSeek
+    is the default cheap model, so its side calls must keep thinking off."""
     body = _sent_body(monkeypatch, model, stream, **no_thinking_kwargs(model))
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
     assert "reasoning_effort" not in body
