@@ -1064,6 +1064,12 @@ int StdioServer::run() {
         agent_.setToolConfirmCallback(
             [this](const std::string& tool, const json& args) { return confirm(tool, args); });
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
+        if (options_.preApproveTools) {
+            agent_.setPreApproval([this] {
+                std::lock_guard<std::mutex> lock(mutex_);
+                return !fullAccess_;
+            });
+        }
         // A cancel that lands before the agent resets its own flag still holds.
         agent_.setCancelCheck([this] { return cancelled_.load(); });
         if (options_.fullAccess) {

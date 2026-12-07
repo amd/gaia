@@ -38,6 +38,7 @@ class GaiaAgent;
 struct StdioOptions {
     bool fullAccess = false;   // approval prompts off
     bool acceptEdits = false;  // file edits inside editRoots run without asking
+    bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
     bool dev = false;          // step-by-step status lines
     std::string agentVersion;
     std::vector<std::string> editRoots;  // empty = the working directory

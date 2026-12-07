@@ -36,6 +36,7 @@
 #include <gaia/security.h>
 #include <gaia/session.h>
 
+#include "auto_approve.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "learning.h"
@@ -133,6 +134,7 @@ struct Cli {
     int maxHelpers = -1;  // -1 = not given
     std::optional<double> temperature;
     bool skipPermissions = false;
+    bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS, read at startup
     bool yes = false;
     bool noWeb = false;
     bool bareWeb = false;  // --bare: no web_search/web_fetch, shell fetches still allowed
@@ -967,6 +969,7 @@ int runMcp(const Cli& cli) {
     agent.setUnattendedRemedy(
         "Use your MCP client's own file tools, or, if you configured gaiacpp manually, "
         "add --dangerously-skip-permissions to that server's arguments.");
+    if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
     server.run();
@@ -1019,6 +1022,7 @@ int runStdio(const Cli& cli) {
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
         so.acceptEdits = cli.acceptEdits;
+        so.preApproveTools = cli.preApproveTools;
         so.dev = cli.dev;
         so.agentVersion = GAIACPP_VERSION;
         // UTF-8, as the server reads it: workspaceRoots holds the code page's spelling.
@@ -1075,6 +1079,7 @@ int runPrint(const Cli& cli) {
         return skip ? gaia::ToolConfirmResult::ALLOW_ONCE : gaia::ToolConfirmResult::UNATTENDED;
     });
     agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
+    if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
         try { connectMcpServers(agent, settings); } catch (...) { std::cout.rdbuf(saved); throw; }
@@ -1239,6 +1244,8 @@ int runInteractive(const Cli& cli) {
         agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
             return gaia::ToolConfirmResult::ALLOW_ONCE;
         });
+    } else if (cli.preApproveTools) {
+        agent.setPreApproval([] { return true; });
     }
     connectMcpServers(agent, settings);
     gaia::ReplRunner repl(agent);
@@ -1406,6 +1413,8 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
+        // Before any tool runs: a command's environment must not be able to turn it on.
+        cli.preApproveTools = gaia::autoApproveToolsFromEnvironment();
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
         if (cli.mode == Cli::Mode::Interactive &&
             (!gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN_FILE").empty() || !gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN").empty())) {
@@ -1424,6 +1433,7 @@ int main(int argc, char** argv) {
             }
             so.featureTier = std::move(tier);
             so.noMemory = cli.noMemory;
+            so.preApproveTools = cli.preApproveTools;
             so.noWeb = cli.noWeb;
             so.noSkills = cli.noSkills;
             so.noLearnedSkills = cli.noLearnedSkills;

@@ -334,6 +334,18 @@ Set `GAIA_STEP_LOG` to a file path to get one line per model call and tool call 
 
 With `-p` and no prompt argument, the prompt is read from stdin until it closes. Pass `--` before a flag-shaped prompt (such as `--help`), and pass either an inline prompt or `--prompt-file`, not both.
 
+### Pre-approving tools with `GAIA_AUTO_APPROVE_TOOLS`
+
+An unattended harness (CI, the `gaia_*` eval lanes) sets `GAIA_AUTO_APPROVE_TOOLS=1` in the environment that starts `gaiacpp`, and `gaiacpp` applies it the way the Python agent does, in every mode: `-p`, `--mcp`, `--stdio`, the Agent UI sidecar and the REPL.
+
+- Tools that would show an approval card run without one: file writes and edits, automations, MCP tools and the rest. Each is logged on stderr.
+- The shell keeps its read-only commands. A command that changes something, or one GAIA can't check, is refused without a card, and the model is told to use `file_write` or `file_edit` instead, or to give the user the command.
+- It never grants a path outside the allowed folders: where someone can answer, the folder card is still shown, and otherwise the call is refused.
+- An install (`install_cli`) and a change to what GAIA learned about a skill still need a person.
+- `1`, `true`, `yes` and `on` (any case) turn it on. Any other value leaves it off; one that isn't `0`, `false`, `no` or `off` is reported on stderr. It is read once, at start, so a command the agent runs can't turn it on.
+
+`--dangerously-skip-permissions`, a run's `skip_permissions`, and full access go further than the variable, so while one of them is on it decides instead.
+
 ## MCP server mode
 
 `gaiacpp --mcp` serves the agent's tools over the Model Context Protocol on stdin and stdout, so a program that already has its own agent and model can call them. No model is contacted. It answers `initialize`, `ping`, `tools/list` and `tools/call`; logs go to stderr.
