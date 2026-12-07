@@ -9,8 +9,8 @@
 //
 // Requires: lemonade-server running at GAIA_CPP_BASE_URL
 //           (default http://localhost:13305/api/v1) with a tool-calling model
-//           available. Uses GAIA_CPP_TEST_MODEL (default
-//           Qwen3-4B-Instruct-2507-GGUF); override with GAIA_CPP_TOOL_MODEL.
+//           available. Defaults to Gemma-4-E4B-it-GGUF; override with
+//           GAIA_CPP_TOOL_MODEL.
 //
 // Build:
 //   cmake -B build -S cpp -DGAIA_BUILD_INTEGRATION_TESTS=ON
@@ -34,8 +34,7 @@
 namespace {
 
 std::string toolModel() {
-    return gaia::getEnvVar("GAIA_CPP_TOOL_MODEL",
-                           gaia::getEnvVar("GAIA_CPP_TEST_MODEL", "Qwen3-4B-Instruct-2507-GGUF"));
+    return gaia::getEnvVar("GAIA_CPP_TOOL_MODEL", "Gemma-4-E4B-it-GGUF");
 }
 
 std::string baseUrl() {
@@ -49,7 +48,6 @@ gaia::AgentConfig toolConfig(int maxSteps = 5) {
     cfg.maxSteps = maxSteps;
     cfg.silentMode = true;
     cfg.temperature = 0.0;  // deterministic tool selection
-    cfg.nativeToolCalls = gaia::NativeToolCalls::Always;
     return cfg;
 }
 

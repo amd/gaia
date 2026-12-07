@@ -408,6 +408,7 @@ jobs:
         timeout-minutes: 30
         env:
           GAIA_CPP_TEST_MODEL: Qwen3-4B-Instruct-2507-GGUF
+          GAIA_CPP_TOOL_MODEL: Gemma-4-E4B-it-GGUF
           GAIA_CPP_BASE_URL: http://localhost:13305/api/v1
         run: |
           try {
@@ -421,6 +422,12 @@ jobs:
               $health = Invoke-RestMethod -Uri "http://localhost:13305/api/v1/health" -Method GET -TimeoutSec 10
               if ($health.status -ne "ok") { throw "Lemonade health check failed" }
               Write-Host "[OK] Lemonade Server ready with Qwen3-4B-Instruct-2507-GGUF"
+
+              # Native tool-call tests need Gemma; keep Qwen loaded for the rest of the suite.
+              $pullOutput = & lemonade pull $env:GAIA_CPP_TOOL_MODEL 2>&1
+              $pullExit = $LASTEXITCODE
+              if ($pullOutput) { $pullOutput | ForEach-Object { Write-Host "  $_" } }
+              if ($pullExit -ne 0) { throw "Pull of tool-call model '$env:GAIA_CPP_TOOL_MODEL' failed (exit $pullExit)" }
 
               $env:GAIA_CPP_TEST_MODEL = "Qwen3-4B-Instruct-2507-GGUF"
               $env:GAIA_CPP_BASE_URL   = "http://localhost:13305/api/v1"
