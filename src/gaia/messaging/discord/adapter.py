@@ -38,7 +38,7 @@ import time
 import unicodedata
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Set, Tuple
 
 from gaia.automations import outbox
@@ -233,6 +233,12 @@ SEND_MARK = re.compile(r"^[ \t]*\[\[send:\s*(.+?)\s*\]\][ \t]*$", re.MULTILINE)
 APP_DATA_FOLDERS = frozenset({"appdata", "library"})
 #: Files sent from one reply, so a confused model cannot flood the DM.
 MAX_SENDS_PER_REPLY = 5
+#: Words in the user's own message that ask for a file, so a ``[[send: …]]``
+#: line a model was talked into writing sends nothing unasked.
+FILE_ASK = re.compile(
+    r"\b(?:send|attach|attachment|share|upload|files?|documents?|pdfs?)\b",
+    re.IGNORECASE,
+)
 _BUTTON_DECISIONS = {
     BUTTON_ALLOW: DECISION_ALLOW,
     BUTTON_ALWAYS: DECISION_ALWAYS,
@@ -1775,8 +1781,25 @@ class DiscordAdapter:
         if not failed and SEND_MARK.search(answer):
             asked = [raw.strip("`\"' ") for raw in SEND_MARK.findall(answer)]
             answer = re.sub(r"\n{3,}", "\n\n", SEND_MARK.sub("", answer)).strip()
-            only_files = not answer
-            answer = answer or "-# Sent."
+            if FILE_ASK.search(target.question):
+                only_files = not answer
+                answer = answer or "-# Sent."
+            else:
+                audit.warning(
+                    "Did not send %d file(s) to Discord: the user's message did "
+                    "not ask for a file",
+                    len(asked),
+                )
+                names = ", ".join(
+                    f"`{neutralize(PureWindowsPath(raw).name or raw)}`"
+                    for raw in asked
+                )
+                note = (
+                    f"-# Not sent: {names}. You didn't ask for a file, so it "
+                    'stays on your PC. Say "send me <file>" to get it.'
+                )
+                answer = f"{answer}\n\n{note}" if answer else note
+                asked = []
         # A failure is shown as it is: it is not an alert's news, nor silence.
         if target.answer_filter is not None and not failed:
             kept = target.answer_filter(answer)

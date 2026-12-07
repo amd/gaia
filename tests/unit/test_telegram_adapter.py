@@ -50,7 +50,7 @@ async def test_unknown_user_is_refused_before_session_creation(monkeypatch, capl
     reply_text = AsyncMock()
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=99999),
-        message=SimpleNamespace(reply_text=reply_text),
+        message=SimpleNamespace(chat_type="private", reply_text=reply_text),
     )
 
     def fail_if_session_created(user_id):
@@ -73,7 +73,7 @@ async def test_unknown_user_is_refused_by_start_command(caplog):
     reply_text = AsyncMock()
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=99999),
-        message=SimpleNamespace(reply_text=reply_text),
+        message=SimpleNamespace(chat_type="private", reply_text=reply_text),
     )
 
     with caplog.at_level(logging.WARNING, logger="gaia.messaging.telegram"):
@@ -89,7 +89,7 @@ async def test_allowed_user_gets_start_greeting():
     reply_text = AsyncMock()
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=12345),
-        message=SimpleNamespace(reply_text=reply_text),
+        message=SimpleNamespace(chat_type="private", reply_text=reply_text),
     )
 
     await adapter._handle_start(update, None)
@@ -120,6 +120,7 @@ async def test_allowed_user_streams_accumulated_response(monkeypatch):
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=12345),
         message=SimpleNamespace(
+            chat_type="private",
             text="hello",
             photo=[],
             document=None,
@@ -163,6 +164,7 @@ def _streaming_adapter(monkeypatch):
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=12345),
         message=SimpleNamespace(
+            chat_type="private",
             text="hello",
             photo=[],
             document=None,
@@ -407,6 +409,7 @@ async def test_photo_ingest_is_included_in_session_input(monkeypatch, tmp_path):
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=12345),
         message=SimpleNamespace(
+            chat_type="private",
             text="What is shown here?",
             photo=[photo],
             document=None,
@@ -456,6 +459,7 @@ async def test_document_ingest_failure_is_visible_in_session_input(
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=12345),
         message=SimpleNamespace(
+            chat_type="private",
             text="Summarize this",
             photo=[],
             document=document,
@@ -501,6 +505,7 @@ async def test_photo_ingest_failure_is_visible_in_session_input(monkeypatch, tmp
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=12345),
         message=SimpleNamespace(
+            chat_type="private",
             text="Describe this",
             photo=[photo],
             document=None,
@@ -550,6 +555,7 @@ async def test_document_ingest_success_is_included_in_session_input(
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=12345),
         message=SimpleNamespace(
+            chat_type="private",
             text="Review this",
             photo=[],
             document=document,
@@ -601,6 +607,7 @@ async def test_unsupported_media_type_replies_directly(monkeypatch, media_type):
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=12345),
         message=SimpleNamespace(
+            chat_type="private",
             text="",
             photo=[],
             document=None,
@@ -627,6 +634,7 @@ def _text_update(user_id, text, reply):
     return SimpleNamespace(
         effective_user=SimpleNamespace(id=user_id),
         message=SimpleNamespace(
+            chat_type="private",
             text=text,
             photo=[],
             document=None,
@@ -727,6 +735,7 @@ def _document_update(file_id, file_name, download):
     return SimpleNamespace(
         effective_user=SimpleNamespace(id=12345),
         message=SimpleNamespace(
+            chat_type="private",
             text="",
             photo=[],
             document=document,

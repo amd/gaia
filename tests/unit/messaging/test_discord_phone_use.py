@@ -113,7 +113,7 @@ def test_a_reply_that_is_only_a_file_still_says_something(tmp_path):
     doc.write_text("x")
     ad, clock = make(upload_roots=[str(tmp_path)])
     ad.on_ready()
-    turn = _turn(ad, clock)
+    turn = _turn(ad, clock, "send me the file")
     ad._on_agent_event({"type": "final", "answer": f"[[send: `{doc}`]]"}, turn)
     assert _files(ad) == [doc.resolve()]
     assert _texts(ad)[-1] == "-# Sent."
@@ -209,7 +209,7 @@ def test_a_file_that_must_not_leave_is_refused_out_loud(tmp_path, name, why):
         (tmp_path / name).write_text("secret")
     ad, clock = make(upload_roots=[str(tmp_path)])
     ad.on_ready()
-    turn = _turn(ad, clock)
+    turn = _turn(ad, clock, "send me the file")
     ad._on_agent_event(
         {"type": "final", "answer": f"[[send: {tmp_path / name}]]"}, turn
     )
@@ -225,7 +225,7 @@ def test_a_file_outside_the_allowed_folders_is_refused(tmp_path):
     allowed.mkdir()
     ad, clock = make(upload_roots=[str(allowed)])
     ad.on_ready()
-    turn = _turn(ad, clock)
+    turn = _turn(ad, clock, "send me the file")
     ad._on_agent_event({"type": "final", "answer": f"[[send: {outside}]]"}, turn)
     assert _files(ad) == []
     assert any("outside the folders" in t for t in _texts(ad))
@@ -239,7 +239,7 @@ def test_one_reply_cannot_flood_the_dm(tmp_path):
         lines.append(f"[[send: {item}]]")
     ad, clock = make(upload_roots=[str(tmp_path)])
     ad.on_ready()
-    turn = _turn(ad, clock)
+    turn = _turn(ad, clock, "send me the file")
     ad._on_agent_event({"type": "final", "answer": "\n".join(lines)}, turn)
     assert len(_files(ad)) == da.MAX_SENDS_PER_REPLY
 
@@ -389,7 +389,7 @@ def test_a_refusal_is_the_last_word_about_the_file(tmp_path):
     allowed.mkdir()
     ad, clock = make(upload_roots=[str(allowed)])
     ad.on_ready()
-    turn = _turn(ad, clock)
+    turn = _turn(ad, clock, "send me the file")
     answer = "Sending it." + chr(10) + f"[[send: {outside}]]"
     ad._on_agent_event({"type": "final", "answer": answer}, turn)
     assert _texts(ad)[-2] == "Sending it."
@@ -422,7 +422,7 @@ def test_a_sign_in_file_under_home_is_never_sent(tmp_path, monkeypatch, where):
     secret.write_text("token")
     ad, clock = make()
     ad.on_ready()
-    turn = _turn(ad, clock)
+    turn = _turn(ad, clock, "send me the file")
     ad._on_agent_event({"type": "final", "answer": f"[[send: {secret}]]"}, turn)
     assert _files(ad) == []
     assert any("hidden or app-settings folder" in t for t in _texts(ad)), _texts(ad)
@@ -435,7 +435,7 @@ def test_an_ordinary_file_under_home_is_still_sent(tmp_path, monkeypatch):
     doc.write_bytes(b"%PDF")
     ad, clock = make()
     ad.on_ready()
-    turn = _turn(ad, clock)
+    turn = _turn(ad, clock, "send me the file")
     ad._on_agent_event({"type": "final", "answer": f"[[send: {doc}]]"}, turn)
     assert _files(ad) == [doc.resolve()]
 
@@ -448,7 +448,7 @@ def test_a_folder_the_user_picked_is_theirs_to_send_from(tmp_path, monkeypatch):
     report.write_text("a,b")
     ad, clock = make(upload_roots=[str(picked)])
     ad.on_ready()
-    turn = _turn(ad, clock)
+    turn = _turn(ad, clock, "send me the file")
     ad._on_agent_event({"type": "final", "answer": f"[[send: {report}]]"}, turn)
     assert _files(ad) == [report.resolve()]
 
@@ -481,3 +481,73 @@ def test_a_silenced_run_sends_no_files():
     sent_before = len(ad.transport.sent)
     ad._finish(target, "[[send: C:/nowhere/a.txt]]")
     assert len(ad.transport.sent) == sent_before
+
+
+# ----------------------------------------------------------------------
+# A file goes only when the user asked for one this turn
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "summarise this web page",
+        "what's on my calendar?",
+        "do it",
+        "resend nothing please",
+        "profiles and filesystems",
+    ],
+)
+def test_a_send_line_the_user_did_not_ask_for_sends_nothing(tmp_path, question):
+    doc = tmp_path / "taxes.pdf"
+    doc.write_bytes(b"%PDF")
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    turn = _turn(ad, clock, question)
+    answer = f"Here is the summary.\n[[send: {doc}]]"
+    ad._on_agent_event({"type": "final", "answer": answer}, turn)
+
+    assert _files(ad) == []
+    note = _texts(ad)[-1]
+    assert "Here is the summary." in note
+    assert "Not sent" in note and "taxes.pdf" in note
+    assert "[[send" not in note
+
+
+def test_an_unasked_reply_that_is_only_files_says_why_nothing_came(tmp_path):
+    docs = [tmp_path / f"{n}.txt" for n in ("a", "b")]
+    for d in docs:
+        d.write_text("x")
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    turn = _turn(ad, clock, "what's the weather?")
+    answer = "\n".join(f"[[send: {d}]]" for d in docs)
+    ad._on_agent_event({"type": "final", "answer": answer}, turn)
+
+    assert _files(ad) == []
+    assert "-# Sent." not in _texts(ad)
+    assert "a.txt" in _texts(ad)[-1] and "b.txt" in _texts(ad)[-1]
+
+
+def test_a_scheduled_run_sends_no_file_from_a_send_line(tmp_path):
+    """No user message started it, so nobody asked for a file."""
+    doc = tmp_path / "a.txt"
+    doc.write_text("x")
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    target = da.ReplyTarget(channel_id="D1", message_id="", question="")
+    ad._finish(target, f"Done.\n[[send: {doc}]]")
+
+    assert _files(ad) == []
+
+
+def test_a_windows_path_names_only_the_file_in_the_note(tmp_path):
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    turn = _turn(ad, clock, "hello")
+    answer = r"[[send: C:\Users\me\Documents\secret plan.docx]]"
+    ad._on_agent_event({"type": "final", "answer": answer}, turn)
+
+    note = _texts(ad)[-1]
+    assert "secret plan.docx" in note
+    assert "Users" not in note
