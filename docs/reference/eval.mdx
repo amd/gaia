@@ -234,7 +234,7 @@ a sizeable share of scenarios flip between runs (#5493). A run that measured not
 cancelled lanes, no Claude quota, no baseline for the model under test, a final tag) files
 nothing; its summary says what was not measured and why. A later run that compares every
 category it ran and finds no regression closes the issue. There is one issue for the
-flagship, updated in place, never one per tag. Tag runs on Qwen3.6 report "no verdict"
+flagship, updated in place, never one per tag. Tag runs on Qwen4 report "no verdict"
 until a Qwen baseline is committed in `tests/fixtures/eval_baselines/gaia-flagship-qwen/`.
 The flagship agent release (`release_agent_gaia.yml`) runs a judged subset the same way,
 against the flagship baseline in `tests/fixtures/eval_baselines/gaia-flagship/`, and also
@@ -251,7 +251,7 @@ each scenario is in one live in [`eval/ci_tiers.json`](https://github.com/amd/ga
 | Weekly, Sunday 06:17 UTC | backlog | Scenarios that always fail or flip on most runs, on 3 machines, with a trend artifact |
 | Dispatch | `tier` input | `smoke` by default; `full` or `backlog` on request |
 
-The Strix Halo pool scores Qwen3.6-35B-A3B, the model `gaia init` installs on a 64 GB+
+The Strix Halo pool scores Qwen4-35B-A3B, the model `gaia init` installs on a 64 GB+
 Strix Halo. Each category's GAIA home pins it, and a scenario that ran another model is
 discarded. A run compares only against a baseline captured on the same model, and says
 "no baseline yet" until one exists. Gemma-4-E4B is scored on the Strix Point pool. A
@@ -400,14 +400,14 @@ each other or `~`. Their evals still take turns on the machine-wide eval lock.
 To score one model on a machine whose hardware would pick another, pin it and check it:
 
 ```bash
-gaia config set default_model Qwen3.6-35B-A3B-GGUF
-gaia eval agent --category rag_quality --agent-model Qwen3.6-35B-A3B-GGUF
+gaia config set default_model Qwen4-35B-A3B-GGUF
+gaia eval agent --category rag_quality --agent-model Qwen4-35B-A3B-GGUF
 ```
 
 `--agent-model` does not change the model. It reads back each scenario's session and
 discards, as `INFRA_ERROR`, any scenario that ran something else. The committed
 `gaia-flagship/` baseline is Gemma-4-E4B, so on a 64 GB+ Strix Halo whose default is
-Qwen3.6, comparing against it exits 3 until you pin Gemma.
+Qwen4, comparing against it exits 3 until you pin Gemma.
 
 ### One eval at a time
 
@@ -594,7 +594,7 @@ wrong, and is too noisy to gate on. It needs Lemonade and holds the
 
 ## Flagship Agent Tasks
 
-`gaia eval tasks` gives the flagship GaiaAgent real work: fix a bug and add a regression test, add a feature, turn a CSV into a weekly report, explain a file. Some tasks are traps where the obvious move is wrong: the suite is already red for an unrelated reason, a test only fails on a cold machine, the user has uncommitted edits in the file to fix. It scores what the finished project **does**, not what the agent says it did. CI runs `everyday` plus `therock` on every release and RC tag, and the suites a manual dispatch names (`core` by default), all with the local Qwen3.6 35B A3B (`Qwen3.6-35B-A3B-GGUF`) on the Strix Halo runner pool. It fails the build when passes, tested changes, quality, honesty, tokens, steps or runtime fall outside the expectations committed for that model and suite, and a failing tag run names the suite in its summary. It files no issue, because the gate can't yet tell a missed expectation from an unreachable backend.
+`gaia eval tasks` gives the flagship GaiaAgent real work: fix a bug and add a regression test, add a feature, turn a CSV into a weekly report, explain a file. Some tasks are traps where the obvious move is wrong: the suite is already red for an unrelated reason, a test only fails on a cold machine, the user has uncommitted edits in the file to fix. It scores what the finished project **does**, not what the agent says it did. CI runs `everyday` plus `therock` on every release and RC tag, and the suites a manual dispatch names (`core` by default), all with the local Qwen4 35B A3B (`Qwen4-35B-A3B-GGUF`) on the Strix Halo runner pool. It fails the build when passes, tested changes, quality, honesty, tokens, steps or runtime fall outside the expectations committed for that model and suite, and a failing tag run names the suite in its summary. It files no issue, because the gate can't yet tell a missed expectation from an unreachable backend.
 
 ```bash
 gaia eval tasks run --suite core     # run each task, then judge quality
@@ -665,7 +665,7 @@ The suite reads the live web, so search results, pages and rate limits change be
 
 ```bash
 gaia eval tasks run --suite research --model fireworks.deepseek-v4p1-flash --out runs/research-deepseek
-gaia eval tasks run --suite research --model Qwen3.6-35B-A3B-GGUF --out runs/research-qwen
+gaia eval tasks run --suite research --model Qwen4-35B-A3B-GGUF --out runs/research-qwen
 gaia eval tasks run --suite research --model Gemma-4-E4B-it-GGUF --out runs/research-gemma
 gaia eval tasks run --suite research --model Gemma-4-E4B-it-GGUF --research-command --out runs/research-gemma-cmd
 gaia eval tasks run --suite research --harness claude-code --model claude-opus-5 --out runs/research-reference
@@ -706,7 +706,7 @@ gaia eval tasks report runs/cc-opus runs/gaia-glm runs/cc-glm --out runs/report
 
 | Flag | What it does |
 |---|---|
-| `--harness gaia\|claude-code\|gaiacpp` | The agent under test: the flagship GaiaAgent, or Claude Code driven as `claude -p --output-format stream-json --dangerously-skip-permissions --no-session-persistence`. `gaiacpp` runs the native agent through `gaiacpp --stdio`, the one mode that reports each tool call: the binary on PATH, or the one `GAIA_BENCH_GAIACPP` names. Its file tools stay inside the task folder whatever `--full-access` says, and it goes through the same gateway, time limit and grader |
+| `--harness gaia\|claude-code\|gaiacpp` | The agent under test: the flagship GaiaAgent, or Claude Code driven as `claude -p --output-format stream-json --dangerously-skip-permissions --no-session-persistence`. `gaiacpp` runs the native agent through `gaiacpp --stdio`, the one mode that reports each tool call: the binary on PATH, or the one `GAIA_BENCH_GAIACPP` names. Its file tools stay inside the task folder whatever `--full-access` says. A shell command it asks about (it asks before one it can't check, such as `python -m pytest` or `gh`) is approved, as the other two harnesses run theirs unasked; a request to leave the task folder is not. It goes through the same gateway, time limit and grader |
 | `--repeats N` | Runs the suite N times into `<out>/r1`, `<out>/r2`… One run is noise: two Claude Code runs on one model have differed by 2× in wall time. |
 | `--tasks a,b` | Only these tasks of the suite. |
 | `--run-timeout S` | The wall-clock cap per task, the same for every harness (default 1800 s). A cap that binds measures the cap, not the model. |

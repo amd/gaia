@@ -243,6 +243,9 @@ class RelayProfile:
     #: with their tool calls) and a ``final`` carries ``model_messages``.
     #: ``None`` means the relay sends text ``context`` only.
     min_turns_api_version: Optional[Tuple[int, int]] = None
+    #: Contract version from which ``/query`` takes ``turns_complete``: the
+    #: relay sends the whole chat so the agent can summarize older turns.
+    min_complete_turns_api_version: Optional[Tuple[int, int]] = None
     #: Contract version from which ``/query`` takes ``reasoning`` and streams the
     #: model's reasoning as ``reasoning`` events. ``None`` means the relay never asks.
     min_reasoning_api_version: Optional[Tuple[int, int]] = None
@@ -577,6 +580,8 @@ GAIA_PROFILE = RelayProfile(
     ),
     # 2.25 added /query's turns field and final.model_messages.
     min_turns_api_version=(2, 25),
+    # 2.34 added /query's turns_complete.
+    min_complete_turns_api_version=(2, 34),
     # 2.26 added /sessions/{id}/grants.
     min_grants_api_version=(2, 26),
     # 2.27 added GET /sessions/{id}/tools.
@@ -775,6 +780,15 @@ def session_id_supported(profile: RelayProfile, api_version: Optional[str]) -> b
     Same evidence rule as :func:`api_version_supported`: no version, no claim.
     """
     floor = profile.min_session_id_api_version
+    return floor is not None and _meets(api_version, floor)
+
+
+def complete_turns_supported(profile: RelayProfile, api_version: Optional[str]) -> bool:
+    """True when *api_version* takes ``/query``'s ``turns_complete`` field.
+
+    Same evidence rule as :func:`api_version_supported`: no version, no claim.
+    """
+    floor = profile.min_complete_turns_api_version
     return floor is not None and _meets(api_version, floor)
 
 

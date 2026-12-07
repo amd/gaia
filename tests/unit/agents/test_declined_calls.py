@@ -406,3 +406,37 @@ def test_a_change_only_in_indentation_is_another_call():
         is None
     )
     assert declined.declined("write_file", {**before, "content": "if x: y()"}) is None
+
+
+# ------------------------------------------------- a call outside the folder
+
+
+def test_a_declined_call_outside_the_folder_points_back_into_it(tmp_path):
+    """Told only "not that", the model stopped instead of using its own folder."""
+    from gaia.agents.base.call_risk import RISK_NOTE_ARG
+
+    console = _DenyShellConsole()
+    agent = _agent(console, tmp_path)
+    agent.working_directory = str(tmp_path)
+    note = "Reads or changes files outside this project: /elsewhere/x.py."
+    agent.confirmation_args_for_call = lambda _name, args: {
+        **args,
+        RISK_NOTE_ARG: note,
+    }
+
+    result = agent._execute_tool("run_shell_command", _shell("python /elsewhere/x.py"))
+
+    assert result["status"] == "denied"
+    assert result["hint"].startswith(DECLINED_HINT)
+    assert "outside this chat's folder" in result["hint"]
+    assert str(tmp_path.resolve()) in result["hint"]
+    assert "Do the step inside the folder instead" in result["hint"]
+
+
+def test_a_declined_call_inside_the_folder_keeps_the_plain_hint(tmp_path):
+    console = _DenyShellConsole()
+    agent = _agent(console, tmp_path)
+
+    result = agent._execute_tool("run_shell_command", _shell("python x.py"))
+
+    assert result["hint"] == DECLINED_HINT

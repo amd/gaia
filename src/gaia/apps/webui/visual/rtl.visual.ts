@@ -2669,6 +2669,38 @@ test('resource usage strip', async ({ page }) => {
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar.png' });
 });
 
+test.describe('on a touch screen', () => {
+    // A touch device reports hover: none, where each stat's close button always shows.
+    test.use({ hasTouch: true, isMobile: true });
+    for (const lang of ['en', 'ar'] as const) {
+        test(`no stat's close button covers its label (${lang})`, async ({ page }) => {
+            await open(page, `#${ANSWER_SESSION}`, lang, withResourceStrip);
+            expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
+            const tiles = page.locator('.resource-strip li[data-kind]');
+            await expect(tiles).toHaveCount(10);
+            const covered = await tiles.evaluateAll((items) =>
+                items.flatMap((li) => {
+                    const x = li.querySelector('.resource-tile-x')?.getBoundingClientRect();
+                    const label = li.querySelector('.resource-label');
+                    if (!x || !label) return [];
+                    // The text a person sees: not the full name kept for screen readers.
+                    const seen = [...label.childNodes].filter((n) => !(n instanceof Element && n.classList.contains('resource-sr-only')));
+                    const hit = seen.some((node) => {
+                        const range = document.createRange();
+                        range.selectNodeContents(node);
+                        return [...range.getClientRects()].some(
+                            (r) => r.width > 0 && r.left < x.right && r.right > x.left && r.top < x.bottom && r.bottom > x.top,
+                        );
+                    });
+                    return hit ? [label.textContent ?? ''] : [];
+                }),
+            );
+            expect(covered).toEqual([]);
+            await page.screenshot({ path: `visual/test-results/resource-strip-touch-${lang}.png` });
+        });
+    }
+});
+
 test('closing the resource usage strip says how to bring it back', async ({ page }) => {
     await withPanelOpen(page);
     await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);
@@ -4524,6 +4556,7 @@ for (const locale of ['ar', 'en']) {
         test('the model in use and its controls sit above the list', async ({ page }) => {
             await openModelPage(page, locale);
             await expect(page.locator('#ctx-size')).toBeVisible();
+            await expect(page.locator('#thinking-level')).toBeVisible();
             const pane = await page.locator('.settings-scroll').boundingBox();
             const context = await page.locator('#ctx-size').boundingBox();
             expect(context!.y + context!.height).toBeLessThan(pane!.y + pane!.height);

@@ -103,11 +103,11 @@ public:
     /// Hold the next /chat/completions response until `release` is ready.
     /// Used to deterministically test concurrent entry: the first call
     /// blocks inside the handler while the second thread attempts entry.
-    /// The handler consumes this hold once and returns the default answer.
-    void holdNextResponse(std::shared_future<void> release) {
+    /// The handler consumes this hold once and returns the queued response.
+    void holdNextResponse(std::shared_future<void> release, const std::string& body = kDefaultAnswer) {
         std::lock_guard<std::mutex> lk(mu_);
         QueuedResponse qr;
-        qr.body = kDefaultAnswer;
+        qr.body = body;
         qr.status = 200;
         qr.releaseHold = std::move(release);
         responseQueue_.push_back(std::move(qr));

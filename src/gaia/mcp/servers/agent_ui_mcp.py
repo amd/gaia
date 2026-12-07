@@ -672,8 +672,9 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
         steps, tool_calls and agent_elapsed_s come from the agent's answer
         event; tokens_in, tokens_out, tokens_per_second and
-        time_to_first_token_s from the done event (the final model call --
-        the numbers the UI footer shows); turn_output_tokens and
+        time_to_first_token_s from the done event (the numbers the UI footer
+        shows; time_to_first_token_s is the turn's first model call);
+        turn_output_tokens and
         turn_input_tokens sum the whole turn. wall_s is measured here. A
         value nobody reported is null, never a made-up zero.
         """

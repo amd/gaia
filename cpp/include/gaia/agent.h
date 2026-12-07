@@ -375,6 +375,10 @@ protected:
     /// last; with native tool calls (no format section) it ends the prompt instead.
     virtual std::string toolCallRule() const { return ""; }
 
+    /// What differs from one session to the next (the folder, the date). It goes
+    /// after the tool list, so a model server can reuse everything before it.
+    virtual std::string getSystemPromptTail() const { return ""; }
+
     /// Selector hook: which skill set fits this launch's runtime state?
     ///
     /// Called only when no explicit set was requested — an explicit choice must

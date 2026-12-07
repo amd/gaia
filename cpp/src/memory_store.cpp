@@ -352,7 +352,7 @@ std::string MemoryStore::defaultPath() {
     // and skills) skips a blank value like Python's gaia_home() does.
     const auto override = [](const char* var) {
         if (!paths::isSet(var)) return std::string();
-        const std::string value = paths::normalize(getEnvVar(var));
+        const std::string value = paths::normalize(paths::envValue(var));
         if (value.empty()) {
             const std::string example = std::string(var) == "GAIA_MEMORY_DB"
                                             ? std::string(var) + "=/tmp/gaia-test/memory.db"
@@ -365,13 +365,13 @@ std::string MemoryStore::defaultPath() {
     };
     if (const std::string db = override("GAIA_MEMORY_DB"); !db.empty()) return db;
     if (const std::string home = override("GAIA_HOME"); !home.empty()) {
-        return (fs::path(home) / "memory.db").string();
+        return (fs::u8path(home) / "memory.db").u8string();
     }
     // Python's resolve_memory_db_path() does not read GAIA_CONFIG_DIR, so the
     // fallback is ~/.gaia even when gaiaHome() would follow that override.
     const std::string base = paths::defaultGaiaHome();
     if (base.empty()) throw std::runtime_error("Can't place the memory store: HOME is not set");
-    return (fs::path(base) / "memory.db").string();
+    return (fs::u8path(base) / "memory.db").u8string();
 }
 
 const std::vector<std::string>& MemoryStore::categories() {
@@ -439,7 +439,7 @@ MemoryStore::MemoryStore(const std::string& path) {
         db_ = std::make_unique<Database>(Database::inMemory());
     } else {
         std::error_code ec;
-        fs::create_directories(fs::path(path).parent_path(), ec);
+        fs::create_directories(fs::u8path(path).parent_path(), ec);
         db_ = std::make_unique<Database>(path);
     }
     ensureSchema(*db_);
@@ -447,7 +447,7 @@ MemoryStore::MemoryStore(const std::string& path) {
 }
 
 void MemoryStore::importOldStore(const std::string& path) {
-    const fs::path old = fs::path(path).parent_path() / "memory-cpp.db";
+    const fs::path old = fs::u8path(path).parent_path() / "memory-cpp.db";
     std::error_code ec;
     if (!fs::exists(old, ec)) return;
     auto imported = [this] {
@@ -465,7 +465,7 @@ void MemoryStore::importOldStore(const std::string& path) {
         Database::Options ro;
         ro.readOnly = true;
         ro.walMode = false;
-        Database src(old.string(), ro);
+        Database src(old.u8string(), ro);
         if (src.tableExists("knowledge")) {
             auto s = src.prepare(
                 "SELECT category, content, domain, entity, sensitive, created_at, updated_at FROM knowledge");

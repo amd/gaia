@@ -290,6 +290,24 @@ def test_the_dispatcher_runs_as_a_module_too():
     assert "two transports" in result.stdout, "the transport help must lead"
 
 
+def test_the_package_runs_as_a_module_too():
+    """`python -m gaiapy` must reach the same dispatcher as the console script.
+
+    The npm launcher's real-sidecar suite starts the source agent this way, and
+    a package without ``__main__`` exits silently under ``-m``.
+    """
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, "-m", "gaiapy", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert "usage:" in result.stdout.lower(), result.stdout + result.stderr
+    assert "two transports" in result.stdout, "the transport help must lead"
+
+
 def test_the_freeze_entry_runs_a_python_file_before_building_the_agent(tmp_path):
     """The frozen binary is the only Python a release user has (#5088).
 

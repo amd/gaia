@@ -119,10 +119,10 @@ std::string MCPRegistry::configDir() {
 }
 
 std::vector<std::string> MCPRegistry::defaultSearchPaths() {
-    fs::path dir(configDir());
+    fs::path dir(fs::u8path(configDir()));
     // Lowest precedence first: `mcp_servers.json` is the file `gaia connectors`
     // maintains and the Python runtime reads, so it wins over `mcp.json`.
-    return {(dir / "mcp.json").string(), (dir / "mcp_servers.json").string()};
+    return {(dir / "mcp.json").u8string(), (dir / "mcp_servers.json").u8string()};
 }
 
 MCPRegistry::MCPRegistry() : MCPRegistry(defaultSearchPaths()) {}
@@ -148,7 +148,7 @@ std::string MCPRegistry::writeTargetPath() const {
 /// means we could not tell — which is not the same as "not configured".
 bool MCPRegistry::pathExists(const std::string& path) {
     std::error_code ec;
-    bool present = fs::exists(path, ec);
+    bool present = fs::exists(fs::u8path(path), ec);
     if (ec) {
         throw MCPRegistryError(
             "Could not check for an MCP server config at " + path + ": " + ec.message() +
@@ -192,7 +192,7 @@ void MCPRegistry::ensureLoadedLocked() const {
     for (const auto& path : searchPaths_) {
         if (!pathExists(path)) continue;
 
-        std::ifstream in(path);
+        std::ifstream in(fs::u8path(path));
         if (!in) {
             throw MCPRegistryError(
                 "MCP server config at " + path + " exists but could not be opened. "

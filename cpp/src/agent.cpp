@@ -674,6 +674,9 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     } else if (!rule.empty()) {
         oss << "\n" << rule << "\n";
     }
+    // Last, so every line before it is the same in every session and stays reusable.
+    const std::string tail = getSystemPromptTail();
+    if (!tail.empty()) oss << "\n" << tail << "\n";
 
     return oss.str();
 }
@@ -1162,6 +1165,29 @@ bool isContextOverflow(const std::exception& e) {
     return false;
 }
 
+// What to tell the user when the server refuses the effort we sent; empty for any other failure.
+std::string unsupportedEffortRemedy(const HttpError& e, const std::string& effort) {
+    if (effort.empty() || e.status() != 400) return {};
+    const std::string said = e.body().empty() ? std::string(e.what()) : e.body();
+    if (said.find("reasoning_effort") == std::string::npos || said.find("not supported") == std::string::npos) {
+        return {};
+    }
+    const size_t at = said.find("supported levels:");
+    const std::string how = " with --effort or GAIA_REASONING_EFFORT (or reasoningEffort in the settings file), "
+                            "or leave it unset.";
+    if (at == std::string::npos) return "Set a level it takes" + how;
+    const size_t from = at + std::string("supported levels:").size();
+    size_t to = from;
+    while (to < said.size() && (std::isalnum(static_cast<unsigned char>(said[to])) || said[to] == ',' ||
+                                said[to] == ' ' || said[to] == '-' || said[to] == '_')) {
+        ++to;
+    }
+    std::string levels = said.substr(from, to - from);
+    levels.erase(0, levels.find_first_not_of(' '));
+    levels.erase(levels.find_last_not_of(' ') + 1);
+    return levels.empty() ? "Set a level it takes" + how : "It takes: " + levels + ". Set one of those" + how;
+}
+
 // Many lines of comma- or tab-separated values: rows copied out of a data file.
 bool looksLikePastedRows(const std::string& text) {
     std::string t = text;
@@ -1394,6 +1420,11 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             // A server that answered (5xx, 429, an unreadable reply) gets every retry; one that
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
             const auto* http = dynamic_cast<const HttpError*>(&e);
+            if (const std::string remedy = http ? unsupportedEffortRemedy(*http, cfg.reasoningEffort) : "";
+                !remedy.empty()) {
+                throw std::runtime_error("The model " + cfg.modelId + " does not take reasoning effort \"" +
+                                         cfg.reasoningEffort + "\". " + remedy);
+            }
             const int retries = http && http->status() == 0 ? std::min(cfg.llmRetries, 3) : cfg.llmRetries;
             if (attempt >= retries || !isTransientLlmFailure(e)) throw;
             ++attempt;
@@ -2197,17 +2228,21 @@ void repairToolCallPairing(std::vector<Message>& messages) {
 const char* const kStoppedReplyNote =
     "(The user stopped this reply before it finished. Don't continue it unless they ask again.)";
 
-void appendStopNote(std::vector<Message>& messages) {
+// So does a request whose reply failed: the next turn answers both, however short the new ask.
+const char* const kFailedReplyNote =
+    "(This reply failed before it finished, and the user was told. Don't answer that request unless they ask again.)";
+
+void appendReplyNote(std::vector<Message>& messages, const char* text) {
     if (!messages.empty() && messages.back().role == MessageRole::ASSISTANT &&
         messages.back().toolCalls.empty() && !messages.back().parts.has_value()) {
         Message& last = messages.back();
         if (!last.content.empty()) last.content += "\n\n";
-        last.content += kStoppedReplyNote;
+        last.content += text;
         return;
     }
     Message note;
     note.role = MessageRole::ASSISTANT;
-    note.content = kStoppedReplyNote;
+    note.content = text;
     messages.push_back(std::move(note));
 }
 
@@ -3036,6 +3071,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Message assistantMsg;
         assistantMsg.role = MessageRole::ASSISTANT;
         assistantMsg.content = response;
+        const size_t assistantMessageIndex = messages.size();
         messages.push_back(assistantMsg);
 
         // Parse response
@@ -3147,6 +3183,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         // ---- Handle tool call ----
         if (parsed.toolName.has_value()) {
+            if (cancelRequested()) {
+                messages.erase(messages.begin() + static_cast<std::ptrdiff_t>(assistantMessageIndex));
+                finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+                break;
+            }
             std::string toolName = parsed.toolName.value();
             json toolArgs = parsed.toolArgs.value_or(json::object());
             if (toolArgs.is_null()) toolArgs = json::object();
@@ -3404,7 +3445,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     repairToolCallPairing(messages);
     const bool stopped = cancelRequested();
-    if (stopped) appendStopNote(messages);
+    if (stopped) {
+        appendReplyNote(messages, kStoppedReplyNote);
+    } else if (failed && !llmError.empty() && !messages.empty() && messages.back().role != MessageRole::ASSISTANT) {
+        appendReplyNote(messages, kFailedReplyNote);
+    }
     conversationHistory_ = messages;
 
     json result = {

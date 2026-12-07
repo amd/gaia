@@ -623,6 +623,12 @@ export interface Settings {
     dynamic_tools: boolean;
     /** True when GAIA_DYNAMIC_TOOLS locks the value — the toggle reflects the effective value and disables. */
     dynamic_tools_locked: boolean;
+    /** Summarize a long chat's older turns instead of dropping them: GAIA_HISTORY_COMPACTION when set, else config.json. */
+    history_compaction: boolean;
+    /** True when GAIA_HISTORY_COMPACTION sets it, so the switch cannot change it. */
+    history_compaction_locked: boolean;
+    /** True in Light mode, which always drops older turns whatever the switch says. */
+    history_compaction_light: boolean;
     /** Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else config.json. */
     developer_mode: boolean;
     /** True when GAIA_DEVELOPER_MODE sets it. */
@@ -1236,6 +1242,16 @@ export interface ContextChoice {
     note: string | null;
     /** On PUT for a loaded model: whether GAIA started reloading it at the new size. */
     reload?: { started: boolean; reason: 'busy' | 'warm_up' | 'already_loaded' | 'restarting' | 'not_gaias_server' | null } | null;
+}
+
+/** GET/PUT /api/providers/local/thinking — the levels a local model takes; none means no choice. */
+export interface ThinkingChoice {
+    model: string;
+    display_name: string;
+    chosen: string | null;
+    /** A saved level the model no longer takes; chat refuses it until it is reset. */
+    stale?: string | null;
+    options: string[];
 }
 
 /** GET /api/providers/local/status — the sidebar pill's popover. */

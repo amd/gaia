@@ -1106,6 +1106,44 @@ bool followsLinks(const std::vector<std::string>& words) {
     return false;
 }
 
+#ifdef _WIN32
+// The word grep takes as its pattern, or 0 when an option gives it (-e, -f) or may have taken a word.
+// GNU grep reads options after plain words too, so every word is checked before the first plain one counts.
+size_t grepPatternIndex(const std::vector<std::string>& words) {
+    size_t first = 0;
+    for (size_t i = 1; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        if (w.size() < 2 || w[0] != '-') {
+            if (first == 0) first = i;
+            continue;
+        }
+        if (w == "--") {
+            if (first != 0) return first;
+            return i + 1 < words.size() ? i + 1 : 0;
+        }
+        if (w[1] == '-') {
+            const size_t eq = w.find('=');
+            const std::string name = w.substr(0, eq);
+            // Without = it may take the next word; --file and --regexp (--reg, --rege...) give the pattern.
+            if (eq == std::string::npos || name == "--file") return 0;
+            if (name.size() >= 5 && std::string("--regexp").rfind(name, 0) == 0) return 0;
+            continue;
+        }
+        if (w.find_first_of("ef") != std::string::npos) return 0;
+        if (std::string("ABCmdD").find(w.back()) != std::string::npos) ++i;  // its value is the next word
+    }
+    return first;
+}
+
+// True when word `i` is text the program prints or searches for, never a file it opens.
+bool namesNoFile(const std::vector<std::string>& words, size_t i) {
+    const std::string& program = words[0];
+    if (program == "echo" || program == "basename" || program == "dirname") return true;
+    // The shell fills an unquoted wildcard in with file names before grep sees it.
+    if (program != "grep" || words[i].find_first_of("*?[") != std::string::npos) return false;
+    return i == grepPatternIndex(words);
+}
+#endif
 // Entries one command's credential check may look at; past that the command is asked about.
 constexpr size_t kMaxCredentialScan = 20000;
 
@@ -1277,7 +1315,10 @@ bool Workspace::holdsLinks(const std::string& path) {
 }
 
 bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& segments,
-                                const std::string& cwd) const {
+                                const std::string& cwd, bool posixShell) const {
+#ifndef _WIN32
+    (void)posixShell;
+#endif
     const std::vector<std::string> roots = this->roots();
     const Inside inside = [&roots](const std::string& abs) {
         return std::any_of(roots.begin(), roots.end(), [&](const std::string& r) { return under(abs, r); });
@@ -1336,6 +1377,11 @@ bool Workspace::readsStayInside(const std::vector<std::vector<std::string>>& seg
             }
             if (w[0] == '~' && w != "~" && w.rfind("~/", 0) != 0) return false;  // ~other-user
             if (outsideNetworkPath(w, roots)) return false;
+#ifdef _WIN32
+            // Git Bash serves these from the clipboard, the registry and its own folders, where no folder check reaches.
+            if (posixShell && isGitBashDevicePath(w)) return false;
+            if (posixShell && w[0] == '/' && fromShellPath(w)[0] == '/' && !namesNoFile(words, i)) return false;
+#endif
             const bool wildcard = w.find_first_of("*?[") != std::string::npos;
             // What grep searches for is no file, unless the shell fills a wildcard in with file names.
             const bool searchText = i == pattern && !wildcard;

@@ -291,6 +291,21 @@ If the current prompt leaves no history budget, GAIA warns and sends no older
 turns; saved evidence remains intact. Switching to a model without native tool
 calling replays recorded calls and results as text.
 
+### Long chats are summarized
+
+Once a chat nears the model's history budget, GAIA folds its oldest turns into one
+summary instead of dropping them: your questions quoted in your own words, then a
+short account of what was found, decided and changed. The chat says "Summarized N
+earlier turns so this conversation can keep going; the full messages are still
+saved." The summary stays the same until the next fold, many turns later, so the
+turns in between stay fast. If a summary can't be written, the chat says why and
+the oldest turns drop out of view as described above.
+
+This is on by default. Turn it off under Settings › Memory (**Summarize long
+chats**). It never runs in Light mode, or when the history budget is under 4K
+tokens (a context window under about 8K), where the oldest turns drop as before.
+A smaller context window, including one you set, makes it fold sooner.
+
 ### See how full the context is
 
 Once the model's context window is more than half full, a meter beside the

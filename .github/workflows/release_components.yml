@@ -577,6 +577,11 @@ jobs:
             echo "::error::installer/tui/artifacts.py named no installers to attach. Nothing was attached."
             exit 1
           fi
+          # The one-line installers are release assets now: the updater checks
+          # them against this checksum file before running them, so they must be
+          # published here, checksummed, with the packages they fetch.
+          cp installer/scripts/install.sh installer/scripts/install.ps1 dist/
+          printf '%s\n' dist/install.sh dist/install.ps1 >> files.txt
           mapfile -t files < files.txt
           (cd dist && sha256sum "${files[@]#dist/}") > dist/gaia-installers-SHA256SUMS.txt
           cat dist/gaia-installers-SHA256SUMS.txt

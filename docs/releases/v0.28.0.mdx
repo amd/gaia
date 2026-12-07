@@ -1,0 +1,99 @@
+---
+title: "v0.28.0"
+description: "Qwen4-35B-A3B as the large default model, long chats summarized instead of trimmed, fuller context windows, and many fixes to the native agent, approvals and the desktop app."
+---
+
+# GAIA v0.28.0 Release Notes
+
+## What's New
+
+- **Qwen4-35B-A3B is the large default model** — `gaia init` sets it up on a 64 GB+ Strix Halo or a 48 GB GPU, and moves a PC it had put on Qwen3.6 to Qwen4 where Qwen4 fits. A 32 GB GPU now defaults to Gemma, and Qwen3.6 stays selectable. (PRs [#9897](https://github.com/amd/gaia/pull/9897), [#9957](https://github.com/amd/gaia/pull/9957))
+- **Thinking follows each model** — GAIA turns a model's thinking on or off the way that model expects, and a request's own `reasoning_effort` sets the matching switch on models that have one. (PR [#9897](https://github.com/amd/gaia/pull/9897))
+- **Long chats keep their early turns** — once a chat outgrows the model's window, its oldest turns are folded into a summary that quotes your questions, instead of being dropped. On by default except in Light mode; turn it off under Settings › Memory. (PR [#9712](https://github.com/amd/gaia/pull/9712))
+- **Models keep the context window sized for your PC** — Fast and light no longer loads a local model at 32K, and keeps the app's window after the model reloads. Cloud chats size their history to the model's own window. (PRs [#9951](https://github.com/amd/gaia/pull/9951), [#9948](https://github.com/amd/gaia/pull/9948), [#9907](https://github.com/amd/gaia/pull/9907))
+- **Faster replies on Fast and light** — a changed file or a new folder no longer makes the model re-read the whole chat. (PR [#9945](https://github.com/amd/gaia/pull/9945))
+- **Attached pictures work on cloud chats in Fast and light** — a local image model reads them. (PR [#9902](https://github.com/amd/gaia/pull/9902))
+- **Lemonade 2026.50.3** — required for Qwen4; an older Lemonade is not offered it and setup says to update. (PRs [#9909](https://github.com/amd/gaia/pull/9909), [#9957](https://github.com/amd/gaia/pull/9957))
+
+## Bug Fixes
+
+- **Quitting GAIA stops its background service** — the daemon exits 30 s after the last app closes, and a second one never starts for the same home. (PR [#9863](https://github.com/amd/gaia/pull/9863))
+- **A "no" to one step no longer ends a folder-scoped task** — scratch files stay in the chat's folder. (PR [#9857](https://github.com/amd/gaia/pull/9857))
+- **Fewer needless approval cards** — read-only `git` after a `cd` into the chat's folder runs unasked, and writing to a set length no longer counts words in a shell. (PRs [#9866](https://github.com/amd/gaia/pull/9866), [#9944](https://github.com/amd/gaia/pull/9944))
+- **Approval cards show what matters** — a long command no longer pushes the buttons off-screen, and a `python -c` card names paths outside the project. (PRs [#9850](https://github.com/amd/gaia/pull/9850), [#9851](https://github.com/amd/gaia/pull/9851))
+- **A new chat can start offline** — the Internet switch is on the new-chat box. (PR [#9859](https://github.com/amd/gaia/pull/9859))
+- **Memory keeps project facts in their project** and stores no claims about what a file contains. (PR [#9862](https://github.com/amd/gaia/pull/9862))
+- **Windows models are no longer pointed at `tail`, `head` or pandas they don't have.** (PR [#9865](https://github.com/amd/gaia/pull/9865))
+- **A failed reply is not answered again on the next turn**, and Copy on a stopped turn copies what it wrote. (PRs [#9947](https://github.com/amd/gaia/pull/9947), [#9860](https://github.com/amd/gaia/pull/9860))
+- **Chat titles make one attempt** instead of retrying a failed request for up to two minutes. (PR [#9871](https://github.com/amd/gaia/pull/9871))
+- **Chats with hundreds of attached documents answer in seconds**, not minutes. (PR [#9931](https://github.com/amd/gaia/pull/9931))
+- **Fast and light is hardened** — credential-file reads ask first, request and download limits apply everywhere, detached programs end at a command's limit, and tool results are masked in MCP server mode. (PRs [#9876](https://github.com/amd/gaia/pull/9876), [#9869](https://github.com/amd/gaia/pull/9869), [#9874](https://github.com/amd/gaia/pull/9874), [#9875](https://github.com/amd/gaia/pull/9875), [#9858](https://github.com/amd/gaia/pull/9858), [#9867](https://github.com/amd/gaia/pull/9867), [#9861](https://github.com/amd/gaia/pull/9861), [#9864](https://github.com/amd/gaia/pull/9864), [#9872](https://github.com/amd/gaia/pull/9872), [#9873](https://github.com/amd/gaia/pull/9873))
+- **Fast and light finds your GAIA folder on Windows** through `USERPROFILE` and `GAIA_CONFIG_DIR` the way Python does. (PRs [#9926](https://github.com/amd/gaia/pull/9926), [#9922](https://github.com/amd/gaia/pull/9922))
+- **The Hardware Advisor example sees GPU memory on Linux.** (PR [#9935](https://github.com/amd/gaia/pull/9935))
+- **The missing-skills-link hint is translated** on branches with a `/` in their name. (PR [#9736](https://github.com/amd/gaia/pull/9736))
+
+## Contributors
+
+Thanks to the community members who contributed to this release:
+
+- [@tylerbea](https://github.com/tylerbea) — cloud chat history sized to the model's window, and pictures on cloud chats in Fast and light (PRs [#9907](https://github.com/amd/gaia/pull/9907), [#9902](https://github.com/amd/gaia/pull/9902))
+- [@bniladridas](https://github.com/bniladridas) — Windows `USERPROFILE` and `GAIA_CONFIG_DIR` parity in gaiacpp, and C++ test coverage (PRs [#9926](https://github.com/amd/gaia/pull/9926), [#9922](https://github.com/amd/gaia/pull/9922), [#9920](https://github.com/amd/gaia/pull/9920))
+- [@mangeshraut712](https://github.com/mangeshraut712) — docs, test coverage and a bounded reasoning budget for CLI smoke tests (PRs [#9980](https://github.com/amd/gaia/pull/9980), [#9976](https://github.com/amd/gaia/pull/9976), [#9968](https://github.com/amd/gaia/pull/9968), [#9967](https://github.com/amd/gaia/pull/9967), [#9970](https://github.com/amd/gaia/pull/9970), [#9977](https://github.com/amd/gaia/pull/9977), [#9978](https://github.com/amd/gaia/pull/9978))
+- [@KrBeTect2025](https://github.com/KrBeTect2025) — faster grant checks for chats with many documents (PR [#9931](https://github.com/amd/gaia/pull/9931))
+- [@joshuaraja1](https://github.com/joshuaraja1) — the translated skills-link hint (PR [#9736](https://github.com/amd/gaia/pull/9736))
+- [@yyydddkkk](https://github.com/yyydddkkk) — MCPAgent CI that fails when its test matrix does (PR [#9925](https://github.com/amd/gaia/pull/9925))
+
+## Full Changelog
+
+**48 commits** since v0.27.2:
+
+- `6332496506` — feat(llm): make Qwen4-35B-A3B the large default model (#9897)
+- `eff856b147` — ci: give CLI smoke commands a bounded reasoning budget (#9980)
+- `eb2bd97b74` — docs: describe when the Features notice appears (#9976)
+- `97d08a4324` — docs: clarify the state relocated by GAIA_CONFIG_DIR (#9968)
+- `9ffeca9c31` — test: isolate Python lookup in unattended refusal coverage (#9967)
+- `61e288587c` — test: cover GAIA-home and foreign-link scratch guards (#9970)
+- `c406b3e2ae` — test: cover daemon work after the last app closes (#9977)
+- `48df6bc97a` — test: cover flagship readiness probes over HTTP (#9978)
+- `9f3196f14f` — ci(cpp): say whether the STX runner or the tests failed, and on which runner (#9964)
+- `280b99c4fd` — test(eval): a scenario that fails on a tool call for writing to a length (#9950)
+- `9a0f70c8b8` — test(hardware): gaiacpp behind the app under stress on a real model (#9949)
+- `ffc2237f3b` — docs(claude): gaiacpp is the flagship harness; test on it first (#9939)
+- `a54f69f152` — feat(agent): summarize a chat's older turns instead of dropping them (#9712)
+- `00833ed4cf` — fix(agent): keep scratch in the chat's folder so a "no" doesn't end the task (#9857)
+- `e5700bf00a` — fix(memory): keep extracted project facts in their workspace, and no file contents (#9862)
+- `ca1ecd8067` — fix(tools): stop pointing Windows models at tail, head and pandas they don't have (#9865)
+- `aa5ff16213` — fix(eval): the task benchmark answers gaiacpp's approval cards (#9943)
+- `8c7c337456` — fix(gaiacpp): read Windows USERPROFILE through the wide API (#9926)
+- `bcc6041236` — fix(examples): the hardware advisor uses the GPU memory Lemonade reports (#9935)
+- `79c6687d6d` — fix(skills): translate slashed-branch link hint (#9736)
+- `bcabfd1e91` — fix(gaiacpp): check index_document and Git Bash paths like other reads (#9867)
+- `2987f31c46` — docs(release): list all 110 v0.27.2 commits in the notes (#9919)
+- `82f02d8215` — test(cli): don't depend on pid 4242 being free in the mcp stop test (#9918)
+- `3b3fbf919c` — fix(gaiacpp): keep each remembered entry on one prompt line (#9872)
+- `9f461e38c0` — fix(gaiacpp): clean every console line and show what an automation runs (#9873)
+- `df4e36d821` — perf(security): check a path against its own grant first (#9931)
+- `4cfa8dd70a` — fix(gaiacpp): mask tool results in MCP server mode like every other path (#9858)
+- `96a1121528` — fix(ui): ask once for a chat title instead of retrying a failed request (#9871)
+- `97514dda5b` — ci(mcp): fail MCPAgent summary when its test matrix fails (#9925)
+- `5ca6928087` — fix(gaiacpp): resolve GAIA_CONFIG_DIR the way Python does (#9922)
+- `74bb155812` — fix(gaiacpp): keep HTML-to-text linear on pages with unterminated entities (#9861)
+- `cd08c97903` — test(cpp): cover Windows venv, % and the bundled skill root (#9920)
+- `2abaa3cb45` — deps(lemonade): bump to 2026.50.3 (#9909)
+- `6e17ee44a0` — fix(gaiacpp): apply request limits to chunked bodies and headers, and stop a turn whose client left (#9869)
+- `2f43c1b0bc` — feat(gaiacpp): suggest skill corrections while idle, for a person to approve (#9814)
+- `0b57b2473a` — fix(ui): keep a permission card's buttons on screen for a long command (#9850)
+- `a955f55d80` — fix(shell): name outside paths on a python -c approval card (#9851)
+- `c3feee7c22` — fix(ui): switch the internet off before a new chat's first message (#9859)
+- `3f9b964150` — fix(ui): copy what a stopped turn wrote, not "Cancelled." (#9860)
+- `2d4a1a64f8` — fix(daemon): exit after the last app closes, and never run two per home (#9863)
+- `dff1640156` — fix(cpp): keep a streamed tool call's decoded arguments, and end a model reply that never finishes (#9864)
+- `a04979a65c` — fix(shell): run read-only git unasked after a cd into the folder it runs in (#9866)
+- `933083c76f` — fix(gaiacpp): give web_fetch a limit on the whole download, and read every form of an address the same way (#9874)
+- `690b526feb` — fix(gaiacpp): end detached programs at a command's limit; harden the machine lock (#9875)
+- `ef3bbf3f51` — fix(gaiacpp): ask before shell reads that patterns or recursive search point at credential files (#9876)
+- `15ad5213f0` — fix(history): fit cloud chat history to the model's real window (#9907)
+- `9f305bfefa` — fix(gaiacpp): read attached pictures with a local image model on cloud chats (#9902)
+- `f4f32ca668` — build(deps-dev): bump autoprefixer from 10.7.0 to 10.7.1 in /website in the standalone-npm-dependencies group across 1 directory (#9912)
+
+Full Changelog: [v0.27.2...v0.28.0](https://github.com/amd/gaia/compare/v0.27.2...v0.28.0)
