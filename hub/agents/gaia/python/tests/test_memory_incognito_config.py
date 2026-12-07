@@ -27,8 +27,8 @@ def get_embedder(tmp_path, monkeypatch):
         patch.object(MemoryMixin, "_get_embedder", mock),
         patch.object(MemoryMixin, "_get_embedding_cache") as cache,
         patch.object(MemoryMixin, "_backfill_embeddings", return_value=0),
-        patch.object(MemoryMixin, "_rebuild_faiss_index", return_value=None),
-        patch.object(MemoryMixin, "_rebuild_proc_faiss_index", return_value=None),
+        patch.object(MemoryMixin, "_rebuild_vector_index", return_value=None),
+        patch.object(MemoryMixin, "_rebuild_proc_vector_index", return_value=None),
         patch(
             "gaia.agents.base.memory._system_context_is_enabled",
             return_value=False,

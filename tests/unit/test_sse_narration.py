@@ -165,6 +165,7 @@ class TestDeriveNarration:
             ("install_cli", {}, "Installing tool"),
             ("search_tools", {}, "Looking up tools"),
             ("wait_for_condition", {}, "Waiting for condition"),
+            ("open_url", {}, "Opening link"),
         ],
     )
     def test_known_shapes(self, tool, args, expected):

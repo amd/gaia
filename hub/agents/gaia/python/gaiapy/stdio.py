@@ -11,7 +11,7 @@ cannot occur because the layers are not there.
 Two properties matter and both come from the process being long-lived:
 
 * **The agent is built once.** Construction costs ~42s (embedding validation,
-  two FAISS index rebuilds, scratchpad DB, filesystem index, web client); the
+  two vector index rebuilds, scratchpad DB, filesystem index, web client); the
   turn itself costs ~2.5s. Building per request made every turn pay the 42s.
 * **Anything the agent learns persists.** ``Agent.loaded_skills`` in particular:
   a skill activated in one turn is still active in the next, because it is the

@@ -279,8 +279,10 @@ func TestAgentProgramSwitchEndToEnd(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	tui.waitFor(map[string]any{"state": map[string]any{"view": control.ViewChat}, "contains": "(Fast and light · Beta)", "timeout_ms": 20000})
-	// The transcript comes back once the new agent has warmed up.
-	tui.waitFor(map[string]any{"contains": "Downloaded gaiacpp 0.27.0", "timeout_ms": 20000})
+	// The download line shows before the warm-up stage covers it, so wait on
+	// the queued /agent, which only answers once the new agent is ready.
+	tui.run("/agent")
+	tui.waitFor(map[string]any{"contains": "Beta · running now · your saved choice", "timeout_ms": 20000})
 	if n := downloads.Load(); n != 1 {
 		t.Fatalf("gaiacpp was downloaded %d times, want once", n)
 	}

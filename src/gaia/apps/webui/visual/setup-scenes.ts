@@ -167,6 +167,13 @@ const RUN_AGENT_COMPONENT_FAILED = {
     models: [row(EMBED_ID, ['embedding'], 'ready', 330e6, 330e6), row(GEMMA_ID, ['chat', 'vision'], 'ready', 5.97e9, 5.97e9)],
     overall: { bytes_done: 6.3e9, bytes_total: 6.3e9, speed_bps: 0, eta_s: null, percent: 100, failed: 0 },
 };
+// Every model is down; the GAIA assistant, which reports no bytes, is still coming.
+const RUN_AGENT_COMING = {
+    ...RUN,
+    components: { server: 'done', backend: 'done', agent: 'active' },
+    models: [row(EMBED_ID, ['embedding'], 'verifying', 330e6, 330e6), row(GEMMA_ID, ['chat', 'vision'], 'verifying', 5.97e9, 5.97e9)],
+    overall: { bytes_done: 6.3e9, bytes_total: 6.3e9, speed_bps: 0, eta_s: null, percent: 100, failed: 0 },
+};
 const RUN_LONG = {
     ...RUN,
     models: [row(QWEN_ID, ['chat', 'vision'], 'downloading', 7.6e9, 23.3e9)],
@@ -855,6 +862,11 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'download-agent-failed',
         answers: { status: RUN_AGENT_COMPONENT_FAILED },
         reach: (page) => expect(page.locator('.setup-content.is-failed .setup-content-failure button')).toBeVisible(),
+    },
+    {
+        name: 'download-agent-coming',
+        answers: { status: RUN_AGENT_COMING },
+        reach: (page) => expect(page.locator('.dl-overall-line')).toContainText(/GAIA/),
     },
     {
         name: 'download-long',

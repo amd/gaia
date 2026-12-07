@@ -524,6 +524,51 @@ export interface BridgeOps {
       | { server: DevServerState }
       | { server: DevServerState; lines: string[]; matched: number; total: number };
   };
+  /**
+   * GAIA's own commands, run by terminal-manager.cjs and shown in the panel's GAIA tab.
+   * run needs this chat open in the window; read, input and stop follow the run it
+   * started. read answers with what was printed since the last answer.
+   */
+  terminal: {
+    req:
+      | { sessionId: string; op: "status" | "reveal" }
+      | { sessionId: string; op: "run"; spec: TerminalSpec }
+      | { sessionId: string; op: "read"; runId: string; waitMs: number }
+      | { sessionId: string; op: "input"; runId: string; data: string }
+      | { sessionId: string; op: "stop"; runId: string };
+    res:
+      | { enabled: boolean; attached: boolean; liveRun: { runId: string; display: string; seconds: number; ended: boolean } | null }
+      | { runId: string }
+      | TerminalAnswer
+      | { typed: boolean }
+      | { revealed: boolean };
+  };
+}
+
+/** One approved command, exactly as the agent would start it itself. */
+export interface TerminalSpec {
+  file: string;
+  /** One command line on Windows, else a list of arguments. */
+  args: string | string[];
+  /** Only what the command adds to this PC's environment. */
+  env: Record<string, string>;
+  pathPrepend: string[];
+  /** Drop PATH entries that mean the command's own folder (the agent's rule for unasked reads). */
+  pathAbsoluteOnly: boolean;
+  cwd: string;
+  /** The command as the user would read it. */
+  display: string;
+  timeoutSeconds: number;
+}
+
+export interface TerminalAnswer {
+  output: string;
+  exitCode: number | null;
+  running: boolean;
+  stopped: boolean;
+  lastLine: string;
+  /** Set when its time limit ran out and the desktop app stopped it. */
+  timedOut?: boolean;
 }
 
 export type BridgeOp = keyof BridgeOps;
@@ -551,7 +596,12 @@ export type BridgeErrorCode =
   | "dialog_open"
   | "dev_server_failed"
   | "port_in_use"
-  | "no_such_server";
+  | "no_such_server"
+  // GAIA's own commands in the terminal (terminal-manager.cjs).
+  | "no_such_run"
+  | "secret_prompt"
+  | "terminal_busy"
+  | "terminal_off";
 
 export interface BridgeErrorReply {
   error: { code: BridgeErrorCode; message: string; data: Record<string, unknown> };

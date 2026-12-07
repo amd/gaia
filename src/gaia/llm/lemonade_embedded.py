@@ -99,10 +99,10 @@ _MACHINE_ALIASES = {
 # install() fail loudly; tests/integration/test_lemonade_embeddable_assets.py
 # checks them against the live release so CI catches the omission first.
 EMBEDDABLE_SHA256: Dict[str, str] = {
-    "lemonade-embeddable-2026.48.3-windows-x64.zip": "20ae1c153188e039c98fab24e5d98709f8b655860cc1d62dd41e8881e0dae9c7",
-    "lemonade-embeddable-2026.48.3-ubuntu-x64.tar.gz": "9552749597fc6bae03f37794bd157d2388cbd488f7ad9bab6098d8918e57470d",
-    "lemonade-embeddable-2026.48.3-ubuntu-arm64.tar.gz": "c30ddbdf031d7899d619cf1a3cf96e51d55c381879cb2635d48b02a77310acaf",
-    "lemonade-embeddable-2026.48.3-macos-arm64.tar.gz": "d0a78d095bd6a4c2403993cf5b65d97acc1b311b72663818609062860a38d8cf",
+    "lemonade-embeddable-2026.50.3-windows-x64.zip": "6e008fdb448d0a96454a30e72256c89f0a8ee0bf6794b6956eafcab8fa92c550",
+    "lemonade-embeddable-2026.50.3-ubuntu-x64.tar.gz": "d1704b1b8fd2d8bf5b0f868b3620d7b00cbbc3a9cc1466e5e984e34992609c70",
+    "lemonade-embeddable-2026.50.3-ubuntu-arm64.tar.gz": "e8cb628a95376ffabab8414adc6bbda7386e07a3a8bfe428da79f0564f3608d9",
+    "lemonade-embeddable-2026.50.3-macos-arm64.tar.gz": "c031bed917968775eeb64253d2c2e36970cb5c13f3cc58ca71d95ad4a41ab345",
 }
 
 # lemond reads these from <config_dir>/config.json.
@@ -517,14 +517,14 @@ def vulkan_workarounds() -> Dict[str, str]:
         if version is None:
             log.info(
                 "%s reports no readable driver version (%r); leaving Vulkan coopmat "
-                "on. If Qwen3.6 crashes on its first token, update the AMD driver "
+                "on. If the chat model crashes on its first token, update the AMD driver "
                 "or set GGML_VK_DISABLE_COOPMAT=1.",
                 name,
                 version_text,
             )
         elif version <= _COOPMAT_BROKEN_THROUGH:
             log.info(
-                "%s driver %s is old enough to crash Qwen3.6 under Vulkan coopmat; "
+                "%s driver %s is old enough to crash a Qwen model under Vulkan coopmat; "
                 "turning coopmat off. Updating the AMD driver keeps it on and faster.",
                 name,
                 version_text,
@@ -1221,6 +1221,7 @@ class EmbeddedLemonade:
             DEFAULT_EMBEDDING_MODEL,
             EMBEDDER_LLAMACPP_ARGS,
             manages_embedder_backend,
+            without_gpu_token_embd,
         )
 
         path = self.config_dir / "recipe_options.json"
@@ -1255,6 +1256,11 @@ class EmbeddedLemonade:
                 )
                 del entry["llamacpp_backend"]
             args = str(entry.get("llamacpp_args") or "")
+            if entry.get("llamacpp_backend") != "vulkan":
+                # The token-table override names a Vulkan device.
+                args = without_gpu_token_embd(args)
+                if args:
+                    entry["llamacpp_args"] = args
             if "--ubatch-size" not in args:
                 entry["llamacpp_args"] = f"{args} {EMBEDDER_LLAMACPP_ARGS}".strip()
             options[model] = entry

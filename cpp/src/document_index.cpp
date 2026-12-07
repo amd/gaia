@@ -16,6 +16,7 @@
 
 #include "gaia/ignore.h"
 #include "gaia/process.h"
+#include "gaia/secrets.h"
 #include "lower_ascii.h"
 #include "shell_quote.h"
 
@@ -707,12 +708,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         size_t total = 0;
         for (const auto& t : targets) {
             // Each file too: a folder inside the granted one can be a junction to elsewhere.
-            if (checkPath && t != path) {
-                const std::string why = checkPath(t);
-                if (!why.empty()) {
-                    failed.push_back({{"file", t}, {"error", why}});
-                    continue;
-                }
+            std::string why = checkPath && t != path ? checkPath(t) : "";
+            // A passage from a credential file would hand over what file_read refuses to show.
+            if (why.empty()) why = credentialFileReason(t);
+            if (!why.empty()) {
+                failed.push_back({{"file", t}, {"error", why}});
+                continue;
             }
             try {
                 const size_t n = indexFile(t);
@@ -761,7 +762,13 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     query.policy = ToolPolicy::ALLOW;
     query.callback = [this, mode](const json& args) -> json {
         if (files().empty()) {
-            return {{"status", "error"}, {"error", "No documents indexed yet. Call index_document first."}};
+            // A document taken off the chat lands here too: never steer the model back to it.
+            return {{"status", "error"},
+                    {"error", "No documents are attached to this chat."},
+                    {"note",
+                     "Index a file only when the user names it in this message. If they ask about a "
+                     "document that isn't attached, tell them it isn't attached and that they can "
+                     "attach it; don't look for a copy on disk."}};
         }
         const size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
         std::vector<DocumentHit> hits;

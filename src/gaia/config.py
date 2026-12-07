@@ -274,6 +274,12 @@ class GaiaConfig:
             many minutes, so its memory goes back to the system. 0 keeps it
             running until ``gaia daemon stop``. Never applies to a server
             ``LEMONADE_BASE_URL`` names.
+        hidden_idle_unload_minutes: Unload every model from GAIA's own Lemonade
+            Server once every open GAIA app has had its window hidden (in the
+            tray or minimised) and the server has served no request for this
+            many minutes, so a GAIA left in the tray gives its memory back.
+            The next message loads the model again. 0 keeps models loaded for
+            as long as an app is open.
         llamacpp_backend: The llama.cpp backend GAIA asks Lemonade for when it
             loads a local chat model. Only ``TESTED_LLAMACPP_BACKENDS``
             (``vulkan``) can be set; a value saved before a backend was
@@ -293,6 +299,9 @@ class GaiaConfig:
         context_sizes: Context window, in tokens, the user chose per local
             model in the Agent UI (model id -> tokens). Every load of that
             model uses it; a model not listed gets GAIA's automatic size.
+        thinking_levels: How hard a local model thinks before it answers, as
+            the user chose per model in the Agent UI (model id -> level). A
+            model not listed thinks as it does by default.
         undo_retention_days: Keep the copies that let a turn's file changes be
             undone for this many days.
         undo_max_mb: Keep at most this many megabytes of those copies; the
@@ -323,6 +332,12 @@ class GaiaConfig:
             form, and move to every tool at most once, so the first reply reads
             less and the prompt cache survives. Applies to new sessions.
             ``GAIA_DYNAMIC_TOOLS`` overrides it.
+        history_compaction: Summarize a chat's older turns into one note once
+            they outgrow the model's context window, instead of dropping them
+            from its view. Never applies in Light mode (``harness_mode``),
+            which keeps dropping them. ``GAIA_HISTORY_COMPACTION`` (``on`` or
+            ``off``) overrides both. See
+            :mod:`gaia.agents.base.history_compaction`.
         developer_mode: Let GAIA work on its own source: the flagship loads
             its engineering skill and tools. Runs only on a DeepSeek model
             served by Fireworks; see :mod:`gaia.developer_mode`.
@@ -375,9 +390,11 @@ class GaiaConfig:
     lemonade_api_key_stored: bool = False
     lemonade_env_url_ignored: Optional[str] = None
     lemonade_idle_timeout_minutes: int = 15
+    hidden_idle_unload_minutes: int = 15
     llamacpp_backend: Optional[str] = None
     cloud_reasoning_effort: str = "off"
     context_sizes: Dict[str, int] = field(default_factory=dict)
+    thinking_levels: Dict[str, str] = field(default_factory=dict)
     undo_retention_days: int = 7
     undo_max_mb: int = 500
     skipped_models: List[str] = field(default_factory=list)
@@ -389,6 +406,7 @@ class GaiaConfig:
     read_aloud_speed: int = 100
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
+    history_compaction: bool = True
     developer_mode: bool = False
     developer_coder: str = "gaia"
     developer_coder_model: Optional[str] = None
@@ -406,6 +424,9 @@ class GaiaConfig:
     harness_parts: Dict[str, bool] = field(default_factory=dict)
     #: The user has been told once that GAIA picked a mode below Full.
     features_notice_seen: bool = False
+    #: The mode the last launch ran, automatic or chosen. ``None`` until the
+    #: first launch: nothing earlier ran, so there is no drop to tell about.
+    harness_last_mode: Optional[str] = None
 
     #: Field values as last read from or written to the file (not a field).
     _loaded: ClassVar[Optional[dict]] = None
@@ -733,6 +754,18 @@ class GaiaConfig:
                 "hand, or delete the key to go back to automatic sizes."
             )
 
+    @staticmethod
+    def _check_thinking_levels(value: Any, config_file: Path) -> None:
+        if not isinstance(value, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and v.strip()
+            for k, v in value.items()
+        ):
+            raise GaiaConfigError(
+                f"GAIA config at {config_file}: 'thinking_levels' must map model ids "
+                f'to a level such as "low" or "high", but it is {value!r}. Fix it '
+                "by hand, or delete the key to go back to each model's default."
+            )
+
     @classmethod
     def field_names(cls) -> List[str]:
         """Return the configurable field names (drives the CLI ``config`` cmd)."""
@@ -843,6 +876,8 @@ class GaiaConfig:
             )
         if "context_sizes" in data:
             cls._check_context_sizes(data["context_sizes"], config_file)
+        if "thinking_levels" in data:
+            cls._check_thinking_levels(data["thinking_levels"], config_file)
         if "skipped_models" in data:
             skipped = data["skipped_models"]
             if not isinstance(skipped, list) or not all(
@@ -858,6 +893,10 @@ class GaiaConfig:
             from gaia.llm.custom_models import validate_entries
 
             validate_entries(data["custom_models"], config_file)
+        if "cloud_providers" in data:
+            from gaia.llm.cloud_providers import validate_entries as check_providers
+
+            check_providers(data["cloud_providers"], config_file)
         kwargs = {k: v for k, v in data.items() if k in known}
         if "llamacpp_backend" in kwargs:
             kwargs["llamacpp_backend"] = cls._check_llamacpp_backend(
@@ -1126,6 +1165,11 @@ class GaiaConfig:
         if key == "context_sizes":
             raise GaiaConfigError(
                 "context_sizes is set per model: choose a context size in the "
+                "Agent UI under Settings › Agent & model, or edit config.json by hand."
+            )
+        if key == "thinking_levels":
+            raise GaiaConfigError(
+                "thinking_levels is set per model: choose a thinking level in the "
                 "Agent UI under Settings › Agent & model, or edit config.json by hand."
             )
         setattr(self, key, self._coerce(key, value))

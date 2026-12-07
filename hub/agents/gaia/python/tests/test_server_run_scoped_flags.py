@@ -593,6 +593,22 @@ def test_an_unrestricted_run_offers_every_tool(built):
     assert "skill_discovery" not in agents[-1].kwargs
 
 
+def test_cli_denial_verdict_attaches_all_skipped_tools_on_recovery():
+    from gaiapy import server
+
+    from gaia.agents.base.console import SilentConsole
+
+    handler = SilentConsole()
+    handler.deny_tool_execution("run_shell_command", "no", unattended=True)
+    handler.deny_tool_execution("write_file", "no", unattended=True)
+    handler.note_tool_succeeded()
+
+    final = server._cli_denial_verdict({"type": "final", "answer": "done"}, handler)
+    assert final.get("failed") is not True
+    assert final["skipped_tools"] == ["run_shell_command", "write_file"]
+    assert "'write_file'" in final["answer"]
+
+
 # --- time limit -----------------------------------------------------------
 
 

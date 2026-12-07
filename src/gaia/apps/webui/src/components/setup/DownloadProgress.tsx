@@ -4,7 +4,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, ChevronRight, Pause, RotateCw } from 'lucide-react';
 import { useT, type Translate } from '../../i18n/useT';
-import type { SetupModelProgress, SetupModelState, SetupRunStatus } from '../../types';
+import type { SetupComponent, SetupModelProgress, SetupModelState, SetupRunStatus } from '../../types';
 import { ConfirmSheet } from './ConfirmSheet';
 import { FollowLog } from './FollowLog';
 import { SetupFooter } from './SetupFooter';
@@ -361,7 +361,15 @@ export function DownloadProgress({ status, names, freeGb = null, onCancel, onRet
     const active = downloadsActive(status);
     const cancelled = models.filter((m) => m.state === 'cancelled');
     const failed = overall?.failed ?? models.filter((m) => m.state === 'failed').length;
-    const pct = overall?.percent ?? 0;
+    // The GAIA assistant and other components report no bytes, so the models
+    // can reach 100% while one of them is still downloading.
+    const running = status.state === 'running' || status.state === 'verifying';
+    // Setup installs one component at a time.
+    const comingPart = running
+        ? (Object.keys(status.components ?? {}) as SetupComponent['id'][]).find((id) => status.components?.[id] === 'active')
+        : undefined;
+    const waitingOnPart = comingPart != null && (overall?.percent ?? 0) >= 100;
+    const pct = waitingOnPart ? 99 : overall?.percent ?? 0;
     const cancel = () => {
         if ((overall?.bytes_done ?? 0) > CONFIRM_CANCEL_BYTES) setConfirmCancel(true);
         else onCancel?.();
@@ -371,7 +379,9 @@ export function DownloadProgress({ status, names, freeGb = null, onCancel, onRet
         say('setup.progress.overallPct', { n: String(pct) }),
         overall && overall.bytes_total > 0 ? say('setup.progress.of', { done: formatBytes(overall.bytes_done), total: formatBytes(overall.bytes_total) }) : null,
         active && overallEstimate?.speed ? ltrIn(t.locale, formatSpeed(overallEstimate.speed)) : null,
-        active ? (overallEstimate?.eta != null ? say('setup.progress.left', { eta: formatEta(overallEstimate.eta, say) }) : say('setup.progress.estimating')) : null,
+        waitingOnPart
+            ? say('setup.progress.waitingFor', { name: say(`setup.component.${comingPart}`) })
+            : active && pct < 100 ? (overallEstimate?.eta != null ? say('setup.progress.left', { eta: formatEta(overallEstimate.eta, say) }) : say('setup.progress.estimating')) : null,
         failed > 0 ? say('setup.progress.failedCount', { n: String(failed) }) : null,
     ].filter(Boolean).join(' · '));
 

@@ -428,11 +428,11 @@ def _replay_cloud_key(model_id: str) -> bool:
     """
     import requests
 
-    from gaia.llm.cloud_keys import PROVIDERS, CloudKeyError, reconnect_provider
+    from gaia.llm.cloud_keys import CloudKeyError, known_providers, reconnect_provider
     from gaia.llm.gateway import GatewayError
 
-    provider = str(model_id or "").lower().split(".", 1)[0]
-    if "." not in str(model_id or "") or provider not in PROVIDERS:
+    provider = str(model_id or "").split(".", 1)[0]
+    if "." not in str(model_id or "") or provider not in known_providers():
         return False
     from gaia.llm.local_only import CloudDisabledError
 

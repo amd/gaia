@@ -86,10 +86,11 @@ class SkillLinkError(SkillError):
 class SkillLinkNotFoundError(SkillLinkError):
     """The download URL answered 404."""
 
-    def __init__(self, message: str, link: str):
+    def __init__(self, message: str, link: str, hint: Optional[str] = None):
         super().__init__(message)
         #: The link named in *message*, for a surface that words the error itself.
         self.link = link
+        self.hint = hint
 
 
 _PRIVATE_REPO = (
@@ -353,13 +354,16 @@ def fetch_library(
     except SkillLinkNotFoundError as exc:
         # Name the link the user pasted, not the archive URL it resolved to.
         message = f"Nothing found at {source.link}. {_PRIVATE_REPO}"
-        if source.repo and re.search(r"/(tree|blob)/", source.link):
+        slashed_branch = bool(source.repo and re.search(r"/(tree|blob)/", source.link))
+        if slashed_branch:
             message += (
                 f" If the branch name in {source.link} contains a '/', the "
                 "link can't tell it from the folder: paste the repository link "
                 "instead, or a link on a branch without a '/'."
             )
-        raise SkillLinkNotFoundError(message, source.link) from exc
+        raise SkillLinkNotFoundError(
+            message, source.link, hint="slashed_branch" if slashed_branch else None
+        ) from exc
     try:
         pin = _archive_pin(archive, source)
     except zipfile.BadZipFile as exc:
