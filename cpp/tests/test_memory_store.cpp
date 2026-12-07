@@ -345,14 +345,50 @@ TEST(MemoryStoreTest, Tools) {
     EXPECT_EQ(reg.executeTool("forget", json{{"id", r["id"]}})["status"], "success");
 }
 
-// Forgetting asks for no approval, as on the Python agent: with no confirm callback it still deletes.
-TEST(MemoryStoreTest, ForgetNeedsNoApproval) {
+// Deleting or rewriting a memory asks first: unasked, declined or unattended, the memory stays as it was.
+TEST(MemoryStoreTest, ForgetAndUpdateAskBeforeChangingAMemory) {
     MemoryStore m(":memory:");
     ToolRegistry reg;
     m.registerTools(reg);
+    for (const char* name : {"forget", "update_memory"}) {
+        EXPECT_EQ(reg.findTool(name)->policy, ToolPolicy::CONFIRM) << name;
+    }
+    EXPECT_EQ(reg.findTool("remember")->policy, ToolPolicy::ALLOW) << "saving a new fact still runs unasked";
     const json saved = reg.executeTool("remember", json{{"fact", "Likes oat milk"}});
     ASSERT_EQ(saved["status"], "success");
-    EXPECT_EQ(reg.executeTool("forget", json{{"id", saved["id"]}})["status"], "success");
+    const std::string id = saved["id"].get<std::string>();
+    const auto unchanged = [&] {
+        const auto hits = m.recall("oat milk");
+        return m.count() == 1u && !hits.empty() && hits[0].content == "Likes oat milk";
+    };
+
+    // No confirm callback (a headless run with nobody to ask) fails closed.
+    EXPECT_NE(reg.executeTool("forget", json{{"id", id}})["status"], "success");
+    EXPECT_NE(reg.executeTool("update_memory", json{{"id", id}, {"fact", "Likes soy milk"}})["status"], "success");
+    EXPECT_TRUE(unchanged());
+
+    std::vector<std::string> asked;
+    ToolConfirmResult answer = ToolConfirmResult::UNATTENDED;
+    reg.setConfirmCallback([&](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return answer;
+    });
+    for (ToolConfirmResult no : {ToolConfirmResult::UNATTENDED, ToolConfirmResult::DENY}) {
+        answer = no;
+        EXPECT_NE(reg.executeTool("forget", json{{"id", id}})["status"], "success");
+        EXPECT_NE(reg.executeTool("update_memory", json{{"id", id}, {"fact", "Likes soy milk"}})["status"], "success");
+        EXPECT_TRUE(unchanged());
+    }
+    EXPECT_EQ(asked, (std::vector<std::string>{"forget", "update_memory", "forget", "update_memory"}));
+
+    // A yes runs it.
+    ToolRegistry approved;
+    m.registerTools(approved);
+    approved.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    EXPECT_EQ(approved.executeTool("update_memory", json{{"id", id}, {"fact", "Likes soy milk"}})["status"],
+              "success");
+    EXPECT_EQ(m.recall("soy milk")[0].content, "Likes soy milk");
+    EXPECT_EQ(approved.executeTool("forget", json{{"id", id}})["status"], "success");
     EXPECT_EQ(m.count(), 0u);
 }
 

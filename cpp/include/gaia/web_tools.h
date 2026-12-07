@@ -88,8 +88,8 @@ public:
     /// open_url: open a public http(s) URL in the default web browser, the
     /// Python agent's tool of the same name. The address gets web_fetch's
     /// screen (GAIA_WEB_FETCH_ALLOW_PRIVATE=1 lifts it, GAIA_WEB_ALLOWED_HOSTS
-    /// lets a named host reach loopback). Policy: ALLOW, as on
-    /// the Python agent. `opener` replaces the browser launch (tests).
+    /// lets a named host reach loopback). Policy: CONFIRM: the page opens
+    /// signed in to the user's sites. `opener` replaces the browser launch (tests).
     static ToolInfo openUrl(UrlOpener opener = nullptr);
 
     /// HTML to readable text: drops script/style/head, turns block tags into

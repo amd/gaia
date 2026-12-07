@@ -968,7 +968,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     update.description = "Replace the text of a remembered fact (by id from recall) when it changed.";
     update.parameters = {{"id", ToolParamType::STRING, true, "Memory id."},
                          {"fact", ToolParamType::STRING, true, "The corrected statement."}};
-    update.policy = ToolPolicy::ALLOW;
+    update.policy = ToolPolicy::CONFIRM;
     update.callback = [this](const json& a) -> json {
         if (auto refused = bareValueRefusal(a.value("fact", ""))) return *refused;
         try {
@@ -986,7 +986,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     forget.name = "forget";
     forget.description = "Delete one remembered fact by id (from recall).";
     forget.parameters = {{"id", ToolParamType::STRING, true, "Memory id."}};
-    forget.policy = ToolPolicy::ALLOW;
+    forget.policy = ToolPolicy::CONFIRM;
     forget.callback = [this](const json& a) -> json {
         try {
             if (!this->forget(a.value("id", ""))) {

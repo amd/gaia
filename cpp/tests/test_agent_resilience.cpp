@@ -597,7 +597,7 @@ TEST(WebToolsTest, DetectsDuckDuckGoChallengePagesAndRejectsEmptyQuery) {
     EXPECT_NE(r["error"].get<std::string>().find("empty"), std::string::npos);
 }
 
-TEST(WebToolsTest, OpenUrlOpensAPublicLinkWithoutACardAndRefusesTheRest) {
+TEST(WebToolsTest, OpenUrlAsksBeforeOpeningAPublicLinkAndRefusesTheRest) {
     std::vector<std::string> opened;
     bool browserStarts = true;
     ToolRegistry reg;
@@ -605,17 +605,36 @@ TEST(WebToolsTest, OpenUrlOpensAPublicLinkWithoutACardAndRefusesTheRest) {
         opened.push_back(url);
         return browserStarts;
     }));
+    EXPECT_EQ(reg.findTool("open_url")->policy, ToolPolicy::CONFIRM);
+
+    // No one to ask: nothing opens.
+    json unasked = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}});
+    EXPECT_NE(unasked["status"], "success") << unasked.dump();
+    EXPECT_TRUE(opened.empty());
+
     int cards = 0;
+    ToolConfirmResult answer = ToolConfirmResult::UNATTENDED;
     reg.setConfirmCallback([&](const std::string&, const json&) {
         ++cards;
-        return ToolConfirmResult::DENY;
+        return answer;
     });
+    // Nobody at the screen (a headless run): asked, not opened.
+    EXPECT_NE(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_TRUE(opened.empty());
+    EXPECT_EQ(cards, 1);
 
+    answer = ToolConfirmResult::DENY;
+    json declined = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/declined"}});
+    EXPECT_EQ(declined["status"], "denied") << declined.dump();
+    EXPECT_TRUE(opened.empty());
+    EXPECT_EQ(cards, 2);
+
+    answer = ToolConfirmResult::ALLOW_ONCE;
     json r = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}});
     EXPECT_EQ(r["status"], "success") << r.dump();
     ASSERT_EQ(opened.size(), 1u);
     EXPECT_EQ(opened[0], "https://93.184.216.34/page");
-    EXPECT_EQ(cards, 0);
+    EXPECT_EQ(cards, 3);
 
     for (const char* url : {"http://127.0.0.1:4200/", "file:///etc/passwd", "javascript:alert(1)",
                             "https://example.com/a b"}) {

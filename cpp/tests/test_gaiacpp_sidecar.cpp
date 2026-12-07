@@ -4915,20 +4915,25 @@ TEST_F(GaiacppSidecar, OnlyASavedChatWithMemoryOnIsKeptForPastChatSearch) {
     }
 }
 
-// Shells and programs the agent starts inherit the sidecar's environment: the daemon's token and
+// Shells and programs the agent starts inherit the sidecar's environment: the daemon's tokens and
 // GAIA's model key must not be in it, on any OS.
 TEST_F(GaiacppSidecar, ShellsTheAgentStartsNeverSeeTheSidecarsSecrets) {
     const bool posixShell = !gaia::BashTools::detectShell().empty();
     // Only names are printed, so masking a value can't hide a variable that got through.
     const std::string listNames =
         posixShell ? "env | grep -E '^(GAIA_GAIA_SIDECAR_TOKEN|LEMONADE_API_KEY|GAIA_HOST_CUSTODY_SECRET|"
+                     "GAIA_MODEL_BROKER_TOKEN|GAIA_MODEL_BROKER_TOKEN_FILE|GAIA_ENGINEERING_TOKEN|"
                      "GAIA_TEST_VISIBLE_SETTING)=' | cut -d= -f1"
                    : "set | findstr /B /C:\"GAIA_GAIA_SIDECAR_TOKEN=\" /C:\"LEMONADE_API_KEY=\" "
-                     "/C:\"GAIA_HOST_CUSTODY_SECRET=\" /C:\"GAIA_TEST_VISIBLE_SETTING=\"";
+                     "/C:\"GAIA_HOST_CUSTODY_SECRET=\" /C:\"GAIA_MODEL_BROKER_TOKEN\" "
+                     "/C:\"GAIA_ENGINEERING_TOKEN=\" /C:\"GAIA_TEST_VISIBLE_SETTING=\"";
     mock().pushResponse(toolReply("bash_execute", {{"command", listNames}}));
     mock().pushResponse(answerReply("Listed."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"LEMONADE_API_KEY", std::string("lemonade-key-value-5150")},
                                           {"GAIA_HOST_CUSTODY_SECRET", std::string("custody-secret-value-6262")},
+                                          {"GAIA_MODEL_BROKER_TOKEN", std::string("broker-token-value-8484")},
+                                          {"GAIA_MODEL_BROKER_TOKEN_FILE", std::string("broker-token-file-9595")},
+                                          {"GAIA_ENGINEERING_TOKEN", std::string("engineering-token-value-1616")},
                                           {"GAIA_TEST_VISIBLE_SETTING", std::string("plain-value-7373")}}));
 
     Turn t(port_, queryBody("run-env-names", "which variables are set", {{"full_access", true}}));
@@ -4942,12 +4947,15 @@ TEST_F(GaiacppSidecar, ShellsTheAgentStartsNeverSeeTheSidecarsSecrets) {
     const std::string printed = data.is_object() ? data.value("stdout", "") : "";
     EXPECT_NE(printed.find("GAIA_TEST_VISIBLE_SETTING"), std::string::npos)
         << "the probe must see the environment it was started with: " << data.dump();
-    for (const char* secret : {"GAIA_GAIA_SIDECAR_TOKEN", "LEMONADE_API_KEY", "GAIA_HOST_CUSTODY_SECRET"}) {
+    for (const char* secret : {"GAIA_GAIA_SIDECAR_TOKEN", "LEMONADE_API_KEY", "GAIA_HOST_CUSTODY_SECRET",
+                               "GAIA_MODEL_BROKER_TOKEN", "GAIA_ENGINEERING_TOKEN"}) {
         EXPECT_EQ(printed.find(secret), std::string::npos) << secret << " reached the shell: " << printed;
     }
     for (const auto& body : mock().receivedBodies()) {
         for (const std::string value : {std::string(kToken), std::string("lemonade-key-value-5150"),
-                                        std::string("custody-secret-value-6262")}) {
+                                        std::string("custody-secret-value-6262"),
+                                        std::string("broker-token-value-8484"), std::string("broker-token-file-9595"),
+                                        std::string("engineering-token-value-1616")}) {
             EXPECT_EQ(body.find(value), std::string::npos) << "a secret reached the model";
         }
     }

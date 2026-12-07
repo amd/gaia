@@ -837,7 +837,8 @@ ToolInfo WebTools::openUrl(UrlOpener opener) {
     info.parameters = {{"url", ToolParamType::STRING, true, "Public http:// or https:// URL to open"}};
     if (!opener) opener = openInBrowser;
     info.callback = [opener](const json& args) { return doOpenUrl(args, opener); };
-    info.policy = ToolPolicy::ALLOW;
+    // The page loads in the user's own browser, signed in to their sites, so the user sees the link first.
+    info.policy = ToolPolicy::CONFIRM;
     return info;
 }
 
