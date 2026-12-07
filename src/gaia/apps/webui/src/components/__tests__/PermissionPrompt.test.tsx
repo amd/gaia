@@ -4,10 +4,18 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionPrompt } from '../PermissionPrompt';
-import { useNotificationStore, PATH_ACCESS_TOOL } from '../../stores/notificationStore';
+import { useNotificationStore, PATH_ACCESS_TOOL, permissionPromptText } from '../../stores/notificationStore';
+import { translator } from '../../i18n/useT';
+import { enMessages } from '../../i18n/locales/en';
 import { useChatStore } from '../../stores/chatStore';
 import type { GaiaNotification } from '../../types/agent';
 import parity from './fixtures/approval-text-parity.json';
+
+/** The approved email's header, as label and value pairs. */
+function facts(): string[][] {
+    const items = [...screen.getByTestId('perm-mail-header').children].map((el) => el.textContent ?? '');
+    return items.reduce<string[][]>((rows, text, i) => (i % 2 === 0 ? [...rows, [text]] : (rows[rows.length - 1].push(text), rows)), []);
+}
 
 const originalRespond = useNotificationStore.getState().respondToPermission;
 const respond = vi.fn();
@@ -30,6 +38,15 @@ afterEach(() => {
 });
 
 describe('PermissionPrompt', () => {
+    it('names the site a browser pane read would show the model', () => {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'browser_snapshot', toolLabel: 'running browser snapshot',
+            toolArgs: { _site: 'https://example.org' },
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByRole('alertdialog')).toHaveTextContent('https://example.org');
+    });
+
     it.each([
         ['from the args', 'send_now', { _exact_text: 'To: a@b.co\nSubject: Hi\n\nFull body' }, ''],
         ['from a relayed summary', 'send_now', {}, 'To: a@b.co\nSubject: Hi\n\nFull body'],
@@ -38,9 +55,50 @@ describe('PermissionPrompt', () => {
     ])('shows an email whole, %s, with no way to approve a shortened one', (_name, tool, toolArgs, summary) => {
         useNotificationStore.getState().addNotification(request({ tool, toolArgs, summary }));
         render(<PermissionPrompt sessionId="chat-1" />);
-        expect(screen.getByTestId('perm-exact-text').textContent).toBe('To: a@b.co\nSubject: Hi\n\nFull body');
+        expect(facts()).toEqual([['To', 'a@b.co'], ['Subject', 'Hi']]);
+        expect(screen.getByTestId('perm-exact-text').textContent).toBe('Full body');
         expect(screen.queryByRole('button', { name: /Show all/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /always/i })).not.toBeInTheDocument();
+    });
+
+    it('names the sending account on its own row, left to right', () => {
+        const text = 'From: jane.work@example.com\nTo: priya@example.com\nCc: sam@example.com\nSubject: Deck\n\nAttached.';
+        useNotificationStore.getState().addNotification(request({ tool: 'send_now', toolArgs: { _exact_text: text } }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(facts()).toEqual([['From', 'jane.work@example.com'], ['To', 'priya@example.com'], ['Cc', 'sam@example.com'], ['Subject', 'Deck']]);
+        const from = screen.getByTestId('perm-mail-header').querySelector('.perm-mail-from bdi');
+        expect(from).toHaveAttribute('dir', 'ltr');
+        expect(screen.getByTestId('perm-exact-text').textContent).toBe('Attached.');
+    });
+
+    it('keeps a note above the header, and shows text it cannot read as a header whole', () => {
+        useNotificationStore.getState().addNotification(request({ tool: 'send_now', toolArgs: { _exact_text: 'Hidden characters shown.\n\nTo: a@b.co\nSubject: Hi\n\nBody' } }));
+        const { unmount } = render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByText('Hidden characters shown.')).toBeInTheDocument();
+        expect(facts()).toEqual([['To', 'a@b.co'], ['Subject', 'Hi']]);
+        unmount();
+        useNotificationStore.setState({ notifications: [] });
+        useNotificationStore.getState().addNotification(request({ tool: 'send_now', toolArgs: { _exact_text: 'To: a@b.co\nX-Odd: 1\n\nBody' } }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-mail-header')).not.toBeInTheDocument();
+        expect(screen.getByTestId('perm-exact-text').textContent).toBe('To: a@b.co\nX-Odd: 1\n\nBody');
+    });
+
+    it('reads the header behind two notes, and keeps both notes', () => {
+        const text = 'Hidden characters shown.\n\nAttachments were too large.\n\nFrom: jane@example.com\nTo: a@b.co\nSubject: Hi\n\nBody';
+        useNotificationStore.getState().addNotification(request({ tool: 'send_now', toolArgs: { _exact_text: text } }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(facts()).toEqual([['From', 'jane@example.com'], ['To', 'a@b.co'], ['Subject', 'Hi']]);
+        expect(screen.getByText(/Hidden characters shown\.\s+Attachments were too large\./)).toBeInTheDocument();
+        expect(screen.getByTestId('perm-exact-text').textContent).toBe('Body');
+    });
+
+    it('shows notes with no header after them whole', () => {
+        const text = 'First note.\n\nSecond note.\n\nJust a body, no header.';
+        useNotificationStore.getState().addNotification(request({ tool: 'send_now', toolArgs: { _exact_text: text } }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-mail-header')).not.toBeInTheDocument();
+        expect(screen.getByTestId('perm-exact-text').textContent).toBe(text);
     });
 
     it.each(['update_draft', 'send-email/update_draft'])('shows a relayed draft edit whole (%s)', (tool) => {
@@ -80,6 +138,21 @@ describe('PermissionPrompt', () => {
         render(<PermissionPrompt sessionId="chat-1" />);
         expect(screen.getByTestId('perm-code').textContent).toBe('print(1)\nprint(2)');
         expect(screen.queryByRole('button', { name: /Show all/ })).not.toBeInTheDocument();
+    });
+
+    it.each(['run_python', 'execute_python_file'])('says what a %s card cannot vouch for', (tool) => {
+        const toolArgs = tool === 'run_python' ? { code: 'print(1)' } : { file_path: 'C:\\p\\job.py' };
+        useNotificationStore.getState().addNotification(request({ tool, toolArgs }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByTestId('perm-code-risk')).toHaveTextContent(
+            "Can run any code with your permissions. GAIA checks the code's text, not what it does when it runs.",
+        );
+    });
+
+    it('shows no code note on a shell card, which carries its own', () => {
+        useNotificationStore.getState().addNotification(request({ toolArgs: { command: 'git status' } }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-code-risk')).not.toBeInTheDocument();
     });
 
     it('collapses long code and shows every line on "Show all"', () => {
@@ -502,7 +575,8 @@ describe('PermissionPrompt heading and question in the UI language', () => {
 
     it.each([
         ['file', 'write_file on notes.txt', 'السماح دائمًا بـ كتابة ملف notes.txt في هذه المحادثة'],
-        ['folder', 'write_file on files in /private/tmp/plans', 'السماح دائمًا بـ كتابة ملف في /private/tmp/plans في هذه المحادثة'],
+        ['folder', 'write_file on files in /private/tmp/plans', 'السماح دائمًا بـ كتابة ملف في plans في هذه المحادثة'],
+        ['changes', 'changes to files in /private/tmp/plans', 'السماح دائمًا بـ تغيير الملفات في plans في هذه المحادثة'],
     ])('words the file-write question and its always button in Arabic with no English (%s)', (_kind, alwaysScope, button) => {
         useChatStore.setState({ locale: 'ar' });
         useNotificationStore.getState().addNotification(request({
@@ -521,10 +595,156 @@ describe('PermissionPrompt heading and question in the UI language', () => {
         expect(always).toBe(button);
     });
 
+    it('keeps the English bracketed gloss in English on Arabic tool prompts', () => {
+        useChatStore.setState({ locale: 'ar' });
+        const notice = request({
+            tool: 'edit_file',
+            toolLabel: 'editing file',
+            toolArgs: {},
+            alwaysScope: 'edit_file on notes.txt',
+        });
+        useNotificationStore.getState().addNotification(notice);
+        render(<PermissionPrompt sessionId="chat-1" />);
+        const heading = screen.getByRole('heading');
+        const headingGloss = stripIsolates(heading.querySelector('small')?.textContent ?? '').trim();
+        expect(headingGloss).toBe('(Allow editing file?)');
+        expect(headingGloss).not.toMatch(/[\u0600-\u06FF]/);
+
+        const { question } = permissionPromptText(notice, translator('ar'));
+        const questionGloss = stripIsolates(question).match(/\([^)]*\)/)?.[0] ?? '';
+        expect(questionGloss).toBe('(GAIA needs your OK before editing file.)');
+        expect(questionGloss).not.toMatch(/[\u0600-\u06FF]/);
+
+        const alwaysBtn = screen.getAllByRole('button').find((b) => b.textContent?.includes('السماح دائمًا'));
+        const alwaysGloss = stripIsolates(alwaysBtn?.querySelector('small')?.textContent ?? '').trim();
+        expect(alwaysGloss).toBe('(Always allow editing file notes.txt in this chat)');
+        expect(alwaysGloss).not.toMatch(/[\u0600-\u06FF]/);
+    });
+
+    it('uses grammatical Portuguese infinitives on approval prompts while keeping gerunds for live steps', () => {
+        useChatStore.setState({ locale: 'pt-BR' });
+        const notice = request({
+            tool: 'write_file',
+            toolLabel: 'writing file',
+            toolArgs: {},
+            alwaysScope: 'write_file on notes.txt',
+        });
+        useNotificationStore.getState().addNotification(notice);
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByRole('heading')).toHaveTextContent('Permitir gravar arquivo?');
+        expect(permissionPromptText(notice, translator('pt-BR')).question).toBe(
+            'O GAIA precisa da sua autorização antes de gravar arquivo.',
+        );
+        const alwaysBtn = screen.getAllByRole('button').find((b) => b.textContent?.includes('Sempre permitir'));
+        expect(alwaysBtn).toHaveTextContent('Sempre permitir gravar arquivo notes.txt nesta conversa');
+        expect(translator('pt-BR').bare('tool.write_file.active')).toBe('Gravando arquivo');
+    });
+
+    it.each([
+        ['en', 'Allow creating an automation?', 'GAIA needs your OK before creating an automation.'],
+        ['es-419', '¿Permitir crear una automatización?', 'GAIA necesita tu aprobación antes de crear una automatización.'],
+        ['pt-BR', 'Permitir criar uma automação?', 'O GAIA precisa da sua autorização antes de criar uma automação.'],
+    ] as const)('asks to create an automation in plain words in %s, not with the backend label', (locale, heading, question) => {
+        const notice = request({ tool: 'create_automation', toolLabel: 'Creating automation', toolArgs: {} });
+        expect(permissionPromptText(notice, translator(locale))).toEqual({ heading, question });
+    });
+
+    it('asks about an automation in Arabic with no English in the sentence', () => {
+        const notice = request({ tool: 'pause_automation', toolLabel: 'Pausing automation', toolArgs: {} });
+        const heading = stripIsolates(permissionPromptText(notice, translator('ar')).heading).replace(/\([^)]*\)/g, '').trim();
+        expect(heading).toBe('هل تسمح بـ إيقاف مهمة تلقائية مؤقتًا؟');
+    });
+
+    it('gives every tool with a live step label an approval phrase too', () => {
+        // Without one the approval card falls back to the step label ("Allow Creating…?").
+        const generic = new Set(['default', 'mcp', 'named']);
+        const keys = Object.keys(enMessages);
+        const missing = keys
+            .map((k) => /^tool\.([A-Za-z0-9_]+)\.active$/.exec(k)?.[1])
+            .filter((name): name is string => !!name && !generic.has(name) && !keys.includes(`tool.${name}.action`));
+        expect(missing).toEqual([]);
+    });
+
     it('words a path prompt that backs an allowed call as a follow-up', () => {
         useNotificationStore.getState().addNotification(request({ tool: PATH_ACCESS_TOOL, toolArgs: { path: 'C:\\new.txt' }, pathFollowUp: true }));
         render(<PermissionPrompt sessionId="chat-1" />);
         expect(screen.getByRole('heading')).toHaveTextContent('Also let GAIA use this location?');
         expect(screen.getByRole('alertdialog')).toHaveTextContent('To do what you just allowed, GAIA also needs C:\\new.txt, which doesn\'t exist yet.');
+    });
+
+    it('shows cadence, days, and instructions on create_automation instead of collapsing to args.name', () => {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'create_automation',
+            toolLabel: 'Creating an automation',
+            summary: 'Create summary "Daily Notes" (every 3h)',
+            toolArgs: {
+                name: 'Daily Notes',
+                every: '3h',
+                days: 'mon-fri',
+                quiet: '22:00-07:00',
+                prompt: 'Summarize my notes.',
+            },
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        const items = [...screen.getByTestId('perm-automation').children].map((el) => el.textContent ?? '');
+        const rows = items.reduce<string[][]>((acc, text, i) => (i % 2 === 0 ? [...acc, [text]] : (acc[acc.length - 1].push(text), acc)), []);
+        expect(rows).toEqual([
+            ['Name', 'Daily Notes'],
+            ['When', 'Every 3 hours on weekdays'],
+            ['Quiet hours', '22:00-07:00'],
+            ['Instructions', 'Summarize my notes.'],
+        ]);
+        expect(screen.getByRole('alertdialog').querySelector('.perm-card-command')).toBeNull();
+    });
+
+    it('shows a weekday 8am automation as one phrase, not Every 1d, When 8am and Days mon-fri', () => {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'create_automation',
+            toolLabel: 'Creating an automation',
+            summary: 'Create summary "Seattle weather" (every 1d, at 8am)',
+            toolArgs: { name: 'Seattle weather', every: '1d', at: '8am', days: 'mon-fri', prompt: 'Summarize the weather.' },
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        const items = [...screen.getByTestId('perm-automation').children].map((el) => el.textContent ?? '');
+        expect(items).toContain('Weekdays at 8:00 AM');
+        expect(items).not.toContain('1d');
+        expect(items).not.toContain('mon-fri');
+    });
+
+    it('shows target, new name, check command, and alert mode on edit_automation, falling back to summary when args are absent', () => {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'edit_automation',
+            toolLabel: 'Editing an automation',
+            summary: 'Edit automation "CI Watch"',
+            toolArgs: {
+                ref: 'CI Watch',
+                name: 'Main CI Watch',
+                every: '15m',
+                alert: true,
+                check: 'gh run list --limit 1',
+            },
+        }));
+        const { unmount } = render(<PermissionPrompt sessionId="chat-1" />);
+        const items = [...screen.getByTestId('perm-automation').children].map((el) => el.textContent ?? '');
+        const rows = items.reduce<string[][]>((acc, text, i) => (i % 2 === 0 ? [...acc, [text]] : (acc[acc.length - 1].push(text), acc)), []);
+        expect(rows).toEqual([
+            ['Automation', 'CI Watch'],
+            ['New name', 'Main CI Watch'],
+            ['When', 'Every 15 minutes'],
+            ['Mode', 'Alert only when needed'],
+            ['Check command', 'gh run list --limit 1'],
+        ]);
+        unmount();
+
+        useNotificationStore.setState({ notifications: [] });
+        useNotificationStore.getState().addNotification(request({
+            tool: 'create_automation',
+            toolLabel: 'Creating an automation',
+            summary: 'Create reminder "Call Sam" (at 5pm): Call Sam',
+            toolArgs: {},
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-automation')).not.toBeInTheDocument();
+        expect(screen.getByRole('alertdialog')).toHaveTextContent('Create reminder "Call Sam" (at 5pm): Call Sam');
     });
 });

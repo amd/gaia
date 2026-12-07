@@ -199,7 +199,7 @@ class TestNpuProfilePick:
         with pytest.raises(ModelFitError, match="no available AMD NPU.*--profile npu"):
             lc.recommend_npu_chat_model(FakeClient(NO_NPU))
 
-    def test_init_downloads_the_pick_and_the_flm_embedder(self):
+    def test_init_downloads_the_pick_and_the_gpu_embedder(self):
         choice = resolve_init_chat_model(
             FakeClient(STRIX_HALO_128),
             reset_corrupt=False,
@@ -207,7 +207,7 @@ class TestNpuProfilePick:
             profile="npu",
         )
         ids = with_chat_model("npu", INIT_PROFILES["npu"]["models"], lambda: choice)
-        assert ids == [lc.NPU_DEFAULT_MODEL_NAME, "embed-gemma-300m-FLM"]
+        assert ids == [lc.NPU_DEFAULT_MODEL_NAME, "user.embeddinggemma-300m-GGUF"]
 
 
 class TestProfileSwitch:
@@ -354,16 +354,14 @@ class TestGpuStaysTheDefault:
         assert (cfg.default_model, cfg.last_model) == (None, lc.DEFAULT_MODEL_NAME)
 
     def test_profile_npu_replaces_a_gpu_default(self):
-        assert self._record("npu", "Qwen3.6-35B-A3B-GGUF") == lc.NPU_DEFAULT_MODEL_NAME
+        assert self._record("npu", "Qwen4-35B-A3B-GGUF") == lc.NPU_DEFAULT_MODEL_NAME
 
     def test_profile_npu_leaves_a_cloud_default(self):
         assert self._record("npu", "claude-sonnet-5") == "claude-sonnet-5"
 
     def test_plain_init_never_replaces_a_users_model(self):
         assert (
-            self._record(
-                "gaia", lc.NPU_DEFAULT_MODEL_NAME, picked="Qwen3.6-35B-A3B-GGUF"
-            )
+            self._record("gaia", lc.NPU_DEFAULT_MODEL_NAME, picked="Qwen4-35B-A3B-GGUF")
             == lc.NPU_DEFAULT_MODEL_NAME
         )
 
@@ -422,6 +420,8 @@ class TestPlainInitEnablesTheNpu:
         monkeypatch.setattr(
             "gaia.llm.lemonade_client.LemonadeClient", lambda **kw: client
         )
+        # GAIA's own server: a configured URL is the user's, where init installs nothing.
+        monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
         cmd = InitCommand(profile="gaia", yes=True)
         installs = []
         monkeypatch.setattr(

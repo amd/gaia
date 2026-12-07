@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 # The flagship scenario eval on the model most users run: Gemma-4-E4B-it-GGUF
-# (DEFAULT_MODEL_NAME, every PC too small for Qwen3.6-35B), on the Strix Point
-# pool. eval_flagship.yml scores Qwen3.6-35B-A3B on Strix Halo (#5505).
+# (DEFAULT_MODEL_NAME, every PC too small for Qwen4-35B), on the Strix Point
+# pool. eval_flagship.yml scores Qwen4-35B-A3B on Strix Halo (#5505).
 #
 # The model is pinned, not left to the hardware default, and every scorecard
 # records it; `--compare` refuses a baseline captured on another model. The
@@ -13,8 +13,8 @@
 # ------------------------------------------------------------------------------
 # The Strix Point pool is shared with the RAG retrieval benchmark
 # (eval_retrieval.yml, up to 8 h), the RAG integration tests (test_rag.yml) and
-# the C++ integration tests (build_cpp.yml); the last two run on PRs, and the
-# email eval is gone. Its jobs from 2026-10-05
+# the C++ integration tests (build_cpp.yml); the last two run on PRs. Its jobs
+# from 2026-10-05
 # to 10-21 ran on six hosts, five of them on 10-21. Over that window no pool job
 # was running about 97% of the time, and the most at once was three.
 #

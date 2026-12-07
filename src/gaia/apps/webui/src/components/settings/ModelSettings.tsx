@@ -3,17 +3,22 @@
 
 import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Cloud, Cpu, Loader2, Trash2 } from 'lucide-react';
+import { ChevronDown, Cloud, Cpu, Loader2, Plus, Trash2 } from 'lucide-react';
 import * as api from '../../services/api';
-import { useModelStore, displayModelName, distinctModelLabels, sameModelId } from '../../stores/modelStore';
+import * as providersApi from '../../services/providersApi';
+import { useModelStore, displayModelName, distinctModelLabels, sameModelId, syncModelAfterSettingChange } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useT, type Translate } from '../../i18n/useT';
 import { providerName, providerNotice } from '../../utils/providerText';
+import { setVisibleInterval } from '../../utils/visibleInterval';
+import { AddCloudProvider } from './AddCloudProvider';
 import { AddCustomModel } from './AddCustomModel';
 import { ErrorNotice, isServerDown } from './ErrorNotice';
 import { LocalModelsSections } from './LocalModelsSections';
 import { ModelInUse } from './ModelInUse';
 import { ModelRow } from './ModelRow';
+import { AgentChoice } from '../setup/AgentChoice';
+import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { isDownloading } from '../modelMeta';
 import { modelServerHealth } from '../../services/statusPoll';
@@ -30,7 +35,7 @@ function maskedKey(p: ProviderInfo, t: Translate): string {
     return `••••••••••••••••••••${p.key_hint ? ` ${p.key_hint}` : ''}`;
 }
 
-/** Local vs Fireworks AI vs AMD LLM Gateway, keys, and the model list — the TUI's /provider. */
+/** Local, Fireworks AI, the AMD LLM Gateway or an added provider; keys and the model list — the TUI's /provider. */
 export function ModelSettings() {
     const t = useT();
     const active = useModelStore((s) => s.active);
@@ -42,7 +47,11 @@ export function ModelSettings() {
     const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const requested = useChatStore((s) => s.settingsProvider);
-    const [chosen, setChosen] = useState<ProviderId>(requested ?? active?.provider ?? 'local');
+    const [chosen, setChosenProvider] = useState<ProviderId>(requested ?? active?.provider ?? 'local');
+    // The Add provider tab is open instead of a provider's card.
+    const [adding, setAdding] = useState(false);
+    const [confirmRemoveProvider, setConfirmRemoveProvider] = useState(false);
+    const setChosen = useCallback((id: ProviderId) => { setAdding(false); setChosenProvider(id); }, []);
     const [models, setModels] = useState<ProviderModel[] | null>(null);
     const [modelsError, setModelsError] = useState<string | null>(null);
     const [query, setQuery] = useState('');
@@ -54,6 +63,8 @@ export function ModelSettings() {
     const [busy, setBusy] = useState<string | null>(null);
     const [memory, setMemory] = useState<string | null>(null);
     const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+    // A notice that must outlive the tab switch that follows it (provider added or removed).
+    const carriedNotice = useRef<{ ok: boolean; text: string } | null>(null);
     const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
     const [justAdded, setJustAdded] = useState(false);
     const [inUseRow, setInUseRow] = useState<ProviderModel | null>(null);
@@ -102,11 +113,14 @@ export function ModelSettings() {
         }
         try {
             const r = await api.listProviderModels(id);
+            // A list that arrives after the user switched tabs belongs to another provider.
+            if (chosenRef.current !== id) return;
             rememberNames(r.models);
             setModels(r.models);
             setMemory(r.memory_gb ? `${r.memory_gb} GB (${r.memory_source})` : r.capacity_error ?? null);
             if (r.blocked) setModelsError(t('settings.privacy.localOnlyBlocked'));
         } catch (err) {
+            if (chosenRef.current !== id) return;
             setModelsError(err instanceof Error ? err.message : String(err));
         }
     }, [rememberNames, t]);
@@ -116,19 +130,20 @@ export function ModelSettings() {
     const awaitingPermission = !!providers?.some((p) => p.key_state === 'waiting_for_os_permission');
     useEffect(() => {
         if (!awaitingPermission) return;
-        const timer = setInterval(() => { void loadProviders(); }, DOWNLOAD_POLL_MS);
-        return () => clearInterval(timer);
+        return setVisibleInterval(() => { void loadProviders(); }, DOWNLOAD_POLL_MS);
     }, [awaitingPermission, loadProviders]);
     const activeProvider = active?.provider;
-    useEffect(() => { if (activeProvider && !requested) setChosen(activeProvider); }, [activeProvider, requested]);
+    useEffect(() => { if (activeProvider && !requested) setChosen(activeProvider); }, [activeProvider, requested, setChosen]);
     useEffect(() => {
         setKey('');
         setReplacingKey(false);
         setConfirmForget(false);
-        setNotice(null);
+        setNotice(carriedNotice.current);
+        carriedNotice.current = null;
         setQuery('');
         setShowAllFireworksModels(false);
         setJustAdded(false);
+        setConfirmRemoveProvider(false);
     }, [chosen]);
     useEffect(() => {
         if (connected) void loadModels(chosen);
@@ -186,6 +201,32 @@ export function ModelSettings() {
         }
     }, [chosen, loadProviders, refreshActive, t]);
 
+    const providerAdded = useCallback(async (id: string, name: string) => {
+        await loadProviders();
+        carriedNotice.current = { ok: true, text: t('settings.providers.added', { name }) };
+        setChosen(id);
+    }, [loadProviders, setChosen, t]);
+
+    const removeProvider = useCallback(async () => {
+        if (!provider) return;
+        const name = provider.name;
+        const modelBefore = useModelStore.getState().active?.model;
+        setBusy('remove-provider');
+        setConfirmRemoveProvider(false);
+        setNotice(null);
+        try {
+            await providersApi.removeProvider(provider.id);
+            await loadProviders();
+            carriedNotice.current = { ok: true, text: t('settings.providers.removed', { name }) };
+            setChosen('local');
+            await syncModelAfterSettingChange(modelBefore);
+        } catch (err) {
+            setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
+        } finally {
+            setBusy(null);
+        }
+    }, [loadProviders, provider, setChosen, t]);
+
     const use = useCallback(async (model: string) => {
         setBusy(model);
         setNotice(null);
@@ -215,6 +256,7 @@ export function ModelSettings() {
     }, [loadModels]);
 
     const remove = useCallback(async (model: string) => {
+        const modelBefore = useModelStore.getState().active?.model;
         setBusy(`rm:${model}`);
         setNotice(null);
         try {
@@ -224,13 +266,14 @@ export function ModelSettings() {
                 : r.cleared.includes('default_model') ? 'settings.model.removedDefault' : 'settings.model.removed';
             setNotice({ ok: true, text: t(removed, { name: r.display_name }) });
             await loadModels('local', true);
-            await refreshActive();
+            // Removing the model in use puts chat back on the default, which loads now.
+            await syncModelAfterSettingChange(modelBefore);
         } catch (err) {
             setNotice({ ok: false, text: err instanceof Error ? err.message : String(err) });
         } finally {
             setBusy(null);
         }
-    }, [loadModels, refreshActive, t]);
+    }, [loadModels, t]);
 
     const added = useCallback(async (name: string) => {
         setNotice({ ok: true, text: t('settings.model.added', { name }) });
@@ -246,8 +289,7 @@ export function ModelSettings() {
     }, [anyDownloading, refreshActive]);
     useEffect(() => {
         if (chosen !== 'local' || !anyDownloading) return;
-        const timer = setInterval(() => { void loadModels('local', true); }, DOWNLOAD_POLL_MS);
-        return () => clearInterval(timer);
+        return setVisibleInterval(() => { void loadModels('local', true); }, DOWNLOAD_POLL_MS);
     }, [anyDownloading, chosen, loadModels]);
 
     // Keeps the in-use model's device and size on screen while another provider's tab is open.
@@ -278,6 +320,7 @@ export function ModelSettings() {
     const toDownload = visibleRunnable.filter((m) => !m.downloaded);
     const readyModels = (models ?? []).filter((m) => m.available !== false && m.downloaded);
     const ranked = readyModels.filter(inCollapsedView);
+    const removing = confirmRemove ? (models ?? []).find((m) => m.id === confirmRemove) ?? null : null;
     const switchChoices = chosen === 'fireworks' && ranked.some((m) => m.rank !== null) ? ranked : readyModels;
 
     const renderRow = (m: ProviderModel) => (
@@ -288,12 +331,9 @@ export function ModelSettings() {
             current={isCurrent(m)}
             remote={!!provider?.remote}
             busy={busy}
-            confirmingRemove={confirmRemove === m.id}
             onUse={() => void use(m.id)}
             onDownload={() => void download(m.id)}
             onAskRemove={() => setConfirmRemove(m.id)}
-            onKeep={() => setConfirmRemove(null)}
-            onRemove={() => void remove(m.id)}
             onNpuRecheck={() => void loadModels(chosen, true)}
         />
     );
@@ -301,6 +341,8 @@ export function ModelSettings() {
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.model')}</h2>
+
+            <AgentChoice inSettings />
 
             <ModelInUse
                 row={listedInUse ?? (sameModelId(inUseRow?.id, active?.model) ? inUseRow : null)}
@@ -317,18 +359,36 @@ export function ModelSettings() {
                         key={p.id}
                         type="button"
                         role="radio"
-                        aria-checked={chosen === p.id}
-                        className={`provider-tab${chosen === p.id ? ' is-active' : ''}${offline(p) || blocked(p) ? ' is-disabled' : ''}`}
+                        aria-checked={!adding && chosen === p.id}
+                        className={`provider-tab${!adding && chosen === p.id ? ' is-active' : ''}${offline(p) || blocked(p) ? ' is-disabled' : ''}`}
                         onClick={() => setChosen(p.id)}
                         disabled={(offline(p) || blocked(p)) && chosen !== p.id}
-                        title={blocked(p) ? t('settings.privacy.localOnlyBlocked') : offline(p) ? p.network?.detail ?? undefined : undefined}
+                        title={blocked(p) ? t('settings.privacy.localOnlyBlocked') : offline(p) ? t('setup.key.gatewayOff') : undefined}
                     >
                         {p.remote ? <Cloud size={14} aria-hidden="true" /> : <Cpu size={14} aria-hidden="true" />}
                         <span>{providerName(t, p)}</span>
                         {p.remote && p.models_discovered && <span className="provider-tab-dot" aria-label={t('settings.key.connectedDot')} />}
                     </button>
                 ))}
+                {providers && (
+                    <button
+                        type="button"
+                        role="radio"
+                        aria-checked={adding}
+                        className={`provider-tab provider-tab-add${adding ? ' is-active' : ''}`}
+                        onClick={() => { setAdding(true); setNotice(null); }}
+                    >
+                        <Plus size={14} aria-hidden="true" />
+                        <span>{t('settings.providers.add')}</span>
+                    </button>
+                )}
             </RadioGroup>
+
+            {adding && (
+                <section className="settings-card" aria-label={t('settings.providers.addTitle')}>
+                    <AddCloudProvider taken={(providers ?? []).map((p) => p.id)} onAdded={(id, name) => void providerAdded(id, name)} />
+                </section>
+            )}
 
             {!providers && !loadError && (
                 <p className="settings-hint" role="status">
@@ -340,9 +400,28 @@ export function ModelSettings() {
                 <ErrorNotice message={loadError} onRetry={() => { void loadProviders(); void loadModels(chosen); }} />
             )}
 
-            {provider && (
+            {provider && !adding && (
                 <section className="settings-card" aria-label={providerName(t, provider)}>
                     {provider.remote && <p className="settings-note"><bdi>{providerNotice(t, provider)}</bdi></p>}
+                    {provider.custom && <p className="settings-hint">{t('settings.providers.unverified')}</p>}
+
+                    {provider.custom && (
+                        <div className="settings-field">
+                            <div className="settings-row settings-row-between">
+                                <span className="settings-label">{t('settings.providers.address')}</span>
+                                <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    onClick={() => setConfirmRemoveProvider(true)}
+                                    disabled={busy !== null}
+                                >
+                                    {busy === 'remove-provider' ? <Loader2 size={13} className="spin" /> : <Trash2 size={13} aria-hidden="true" />}{' '}
+                                    {t('settings.providers.remove')}
+                                </button>
+                            </div>
+                            <bdi dir="ltr" className="settings-hint">{provider.base_url}</bdi>
+                        </div>
+                    )}
 
                     <details className="settings-more">
                         <summary><ChevronDown size={13} className="settings-disclosure-chevron" aria-hidden="true" /> {t('settings.model.howItWorks')}</summary>
@@ -352,7 +431,7 @@ export function ModelSettings() {
                         {local && memory && <p className="settings-hint">{t('settings.model.memory', { memory })}</p>}
                     </details>
 
-                    {provider.remote && !connected && (
+                    {provider.remote && !provider.custom && !connected && (
                         <div className="settings-field">
                             <span className="settings-label">{t('settings.model.prices')}</span>
                             <CloudPrices provider={provider.id} />
@@ -435,13 +514,7 @@ export function ModelSettings() {
                                             {t('settings.key.reconnect')}
                                         </button>
                                     )}
-                                    {(provider.key_source !== 'environment' || provider.key_from_gaia_env) && (confirmForget ? (
-                                        <>
-                                            <span className="settings-hint">{t('settings.key.removeAsk')}</span>
-                                            <button type="button" className="btn-danger" onClick={() => void forget()} disabled={busy !== null}>{t('settings.models.remove')}</button>
-                                            <button type="button" className="btn-secondary" onClick={() => setConfirmForget(false)}>{t('settings.models.keep')}</button>
-                                        </>
-                                    ) : (
+                                    {(provider.key_source !== 'environment' || provider.key_from_gaia_env) && (
                                         <>
                                             <button type="button" className="btn-secondary" onClick={() => setReplacingKey(true)} disabled={busy !== null}>{t('settings.key.replace')}</button>
                                             {provider.key_source !== 'environment' && (
@@ -457,7 +530,7 @@ export function ModelSettings() {
                                                 </button>
                                             )}
                                         </>
-                                    ))}
+                                    )}
                                 </div>
                             ) : (
                                 <div className="settings-row">
@@ -576,6 +649,42 @@ export function ModelSettings() {
 
                     {provider.remote && <SpendingLimit />}
                 </section>
+            )}
+            {removing && (
+                <ConfirmSheet
+                    title={t('settings.models.removeTitle', { name: labels[removing.id] ?? removing.id })}
+                    confirmLabel={removing.downloaded ? t('settings.model.removeDownload') : t('settings.models.remove')}
+                    cancelLabel={t('settings.models.keep')}
+                    danger
+                    onConfirm={() => { setConfirmRemove(null); void remove(removing.id); }}
+                    onCancel={() => setConfirmRemove(null)}
+                >
+                    {removing.downloaded && <p>{t('settings.model.removeDownloadBody')}</p>}
+                </ConfirmSheet>
+            )}
+            {confirmRemoveProvider && provider?.custom && (
+                <ConfirmSheet
+                    title={t('settings.providers.removeAsk', { name: provider.name })}
+                    confirmLabel={t('settings.providers.remove')}
+                    cancelLabel={t('settings.models.keep')}
+                    danger
+                    onConfirm={() => void removeProvider()}
+                    onCancel={() => setConfirmRemoveProvider(false)}
+                >
+                    <p>{t('settings.providers.removeBody', { name: provider.name })}</p>
+                </ConfirmSheet>
+            )}
+            {confirmForget && provider && (
+                <ConfirmSheet
+                    title={t('settings.key.removeAsk')}
+                    confirmLabel={t('settings.key.remove')}
+                    cancelLabel={t('settings.models.keep')}
+                    danger
+                    onConfirm={() => void forget()}
+                    onCancel={() => setConfirmForget(false)}
+                >
+                    <p>{t('settings.key.removeBody', { name: provider.name })}</p>
+                </ConfirmSheet>
             )}
         </div>
     );

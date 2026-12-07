@@ -86,6 +86,27 @@ class SkillLinkError(SkillError):
 class SkillLinkNotFoundError(SkillLinkError):
     """The download URL answered 404."""
 
+    def __init__(self, message: str, link: str, hint: Optional[str] = None):
+        super().__init__(message)
+        #: The link named in *message*, for a surface that words the error itself.
+        self.link = link
+        self.hint = hint
+
+
+_PRIVATE_REPO = (
+    "Check the link — a private repository can't be read without signing in."
+)
+
+
+#: How a GAIA app user adds a skill they have a copy of: no terminal involved.
+APP_LOCAL_COPY_REMEDY = (
+    "If you have a copy of the skill, put its folder in the skills folder "
+    "inside .gaia in your home folder."
+)
+
+#: The same, for someone at the gaia command line.
+CLI_LOCAL_COPY_REMEDY = "Add it from a local copy with 'gaia skill import <folder>'."
+
 
 class SkillLinkChangedError(SkillLinkError):
     """What the link serves now is not what the user previewed."""
@@ -184,6 +205,11 @@ def resolve_link(link: str) -> LinkSource:
     if bare.startswith(("github.com/", "skills.sh/")):
         bare = "https://" + bare
     parsed = urlparse(bare)
+    if "://" not in bare:
+        raise SkillLinkError(
+            f"{link!r} doesn't look like a link. Paste a full https:// GitHub, "
+            "skills.sh or .zip link."
+        )
     if parsed.scheme != "https":
         raise SkillLinkError(
             f"Refusing {link!r}: only https links are accepted, because a skill "
@@ -272,10 +298,9 @@ def _download(url: str, destination: Path) -> Path:
     except requests.HTTPError as exc:
         status = exc.response.status_code if exc.response is not None else None
         if status == 404:
+            # Neutral: each surface adds the local-copy remedy its user can follow.
             raise SkillLinkNotFoundError(
-                f"Nothing found at {url}. Check the link — a private repository "
-                "can't be read without signing in, so add it from a local copy with "
-                "'gaia skill import <folder>'."
+                f"Nothing found at {url}. {_PRIVATE_REPO}", url
             ) from exc
         raise SkillLinkError(f"Could not download {url}: {exc}.") from exc
     except (requests.RequestException, IOError) as exc:
@@ -327,13 +352,18 @@ def fetch_library(
     try:
         archive = _download(source.download_url, workdir / "library.zip")
     except SkillLinkNotFoundError as exc:
-        if source.repo and re.search(r"/(tree|blob)/", source.link):
-            raise SkillLinkNotFoundError(
-                f"{exc} If the branch name in {source.link} contains a '/', the "
+        # Name the link the user pasted, not the archive URL it resolved to.
+        message = f"Nothing found at {source.link}. {_PRIVATE_REPO}"
+        slashed_branch = bool(source.repo and re.search(r"/(tree|blob)/", source.link))
+        if slashed_branch:
+            message += (
+                f" If the branch name in {source.link} contains a '/', the "
                 "link can't tell it from the folder: paste the repository link "
                 "instead, or a link on a branch without a '/'."
-            ) from exc
-        raise
+            )
+        raise SkillLinkNotFoundError(
+            message, source.link, hint="slashed_branch" if slashed_branch else None
+        ) from exc
     try:
         pin = _archive_pin(archive, source)
     except zipfile.BadZipFile as exc:

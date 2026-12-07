@@ -9,12 +9,12 @@ import uuid
 
 import pytest
 
-pytest.importorskip("gaia_agent")
+pytest.importorskip("gaiapy")
 
 from fastapi.testclient import TestClient  # noqa: E402
-from gaia_agent import caller_auth  # noqa: E402
-from gaia_agent import server as server_mod  # noqa: E402
-from gaia_agent import session_registry as sr  # noqa: E402
+from gaiapy import caller_auth  # noqa: E402
+from gaiapy import server as server_mod  # noqa: E402
+from gaiapy import session_registry as sr  # noqa: E402
 
 from gaia.ui import turn_insights  # noqa: E402
 
@@ -27,7 +27,7 @@ class _Agent:
         self.console = None
         self.conversation_history = []
         self._cancel_event = None
-        self.model_id = "Qwen3.6-35B-A3B-GGUF"
+        self.model_id = "Qwen4-35B-A3B-GGUF"
         self.result = result if result is not None else {"answer": "Paris."}
 
     def process_query(self, query, max_steps=None):
@@ -42,6 +42,7 @@ def built(monkeypatch):
     caller_auth.reset()
     monkeypatch.delenv(caller_auth.TOKEN_FILE_ENV_VAR, raising=False)
     monkeypatch.delenv(caller_auth.TOKEN_ENV_VAR, raising=False)
+    monkeypatch.setenv(caller_auth.ALLOW_NO_TOKEN_ENV_VAR, "1")
     state = {"result": None}
 
     def build(**kw):
@@ -135,7 +136,7 @@ def test_final_carries_the_next_calls_context(built, measured):
     assert final["context"] == {
         "window": 65536,
         "used": 1234,
-        "model": "Qwen3.6-35B-A3B-GGUF",
+        "model": "Qwen4-35B-A3B-GGUF",
     }
     [call] = measured
     # The pushed turn, then this turn with its answer: what the next push carries.
@@ -340,7 +341,7 @@ def test_a_slow_tail_cannot_take_the_record_or_measurement_with_it(
     assert final["context"] == {
         "window": 65536,
         "used": 1234,
-        "model": "Qwen3.6-35B-A3B-GGUF",
+        "model": "Qwen4-35B-A3B-GGUF",
     }
     assert "context_error" not in final
     [call] = measured
@@ -405,7 +406,7 @@ def test_a_no_turns_final_does_not_wait_for_the_run_tail(built, measured, monkey
     assert final["context"] == {
         "window": 65536,
         "used": 1234,
-        "model": "Qwen3.6-35B-A3B-GGUF",
+        "model": "Qwen4-35B-A3B-GGUF",
     }
     assert "model_messages" not in final
     assert "performance" not in final
@@ -476,3 +477,83 @@ def test_a_relayed_chat_is_measured_in_whole_turns_with_its_tool_results(
     assert final["type"] == "final"
     [call] = measured
     assert call["turns"] == earlier + [newest]
+
+
+# ── final.route (contract 2.29) ──────────────────────────────────────────────
+
+_ROUTE = {"model": "amd.Claude-Strong", "reason": "find_defects", "sticky": False}
+
+
+class _Decision:
+    def __init__(self, record):
+        self.record = record
+
+    def as_record(self):
+        return dict(self.record)
+
+
+def test_the_contract_advertises_final_route():
+    major, minor = (int(x) for x in server_mod.API_VERSION.split(".")[:2])
+    assert (major, minor) >= (2, 29)
+
+
+def test_final_carries_a_hybrid_turns_route(built, measured):
+    client, state = built
+    state["result"] = {"answer": "Paris.", "route": dict(_ROUTE)}
+
+    assert _final(client)["route"] == _ROUTE
+
+
+def test_a_failed_hybrid_turn_still_names_its_route(built, measured):
+    """A failed turn that began answering is billed; its route says to whom."""
+    client, state = built
+    state["result"] = {"answer": "Gone.", "model_failed": True, "route": _ROUTE}
+
+    final = _final(client)
+
+    assert final["failed"] is True and final["route"] == _ROUTE
+
+
+def test_route_is_read_from_the_agent_while_the_run_tail_is_running(built, measured):
+    """``final`` can go out before the loop returns; the route is decided earlier."""
+    client, state = built
+
+    def routed(self, query, max_steps=None):
+        self.hybrid_router = object()
+        self.last_route = _Decision(_ROUTE)
+        return {"answer": "Paris."}
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_Agent, "process_query", routed)
+        final = _final(client)
+
+    assert final["route"] == _ROUTE
+
+
+def test_a_turn_without_routing_sends_no_route(built, measured):
+    client, _state = built
+
+    assert "route" not in _final(client)
+
+
+def test_a_stale_route_after_leaving_hybrid_is_not_sent(built, measured):
+    """``/model <id>`` ends routing; the last hybrid turn's route must not linger."""
+    client, _state = built
+
+    def named(self, query, max_steps=None):
+        self.hybrid_router = None
+        self.last_route = _Decision(_ROUTE)
+        return {"answer": "Paris."}
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_Agent, "process_query", named)
+        final = _final(client)
+
+    assert "route" not in final
+
+
+def test_a_route_that_is_not_an_object_is_not_sent(built, measured):
+    client, state = built
+    state["result"] = {"answer": "Paris.", "route": "amd.Claude-Strong"}
+
+    assert "route" not in _final(client)

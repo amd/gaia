@@ -11,6 +11,7 @@ build if any of it is there anyway.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 from pathlib import Path
 
@@ -18,10 +19,7 @@ import pytest
 
 PACKAGING = Path(__file__).resolve().parents[1] / "packaging"
 WORKFLOW = (
-    Path(__file__).resolve().parents[5]
-    / ".github"
-    / "workflows"
-    / "build_flagship_sidecar.yml"
+    Path(__file__).resolve().parents[5] / ".github" / "workflows" / "build_gaiapy.yml"
 )
 
 
@@ -47,6 +45,8 @@ GPL_MODULES = [
     "dbm.gnu",
     "dbm.ndbm",
 ]
+#: nis links libtirpc, whose Kerberos chain carries LGPL libkeyutils.
+LGPL_MODULES = ["nis"]
 
 
 # ---------------------------------------------------------------------------
@@ -54,8 +54,8 @@ GPL_MODULES = [
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("module", GPL_MODULES)
-def test_freeze_excludes_gpl_module(module):
+@pytest.mark.parametrize("module", GPL_MODULES + LGPL_MODULES)
+def test_freeze_excludes_copyleft_module(module):
     assert module in freeze.EXCLUDES
     assert freeze.is_excluded(module)
 
@@ -109,8 +109,9 @@ def test_the_build_drops_hidden_imports_of_excluded_modules(tmp_path, monkeypatc
     monkeypatch.setitem(sys.modules, "PyInstaller.__main__", pyinstaller_main)
     monkeypatch.setattr(freeze, "HERE", tmp_path)
     monkeypatch.setattr(freeze, "_verify_collect_targets", lambda: None)
+    monkeypatch.setattr(freeze, "system_alsa_only", contextlib.nullcontext)
     monkeypatch.setattr(
-        freeze, "script_hidden_imports", lambda: ["readline", "dbm.gnu", "csv"]
+        freeze, "script_hidden_imports", lambda: ["readline", "dbm.gnu", "nis", "csv"]
     )
     monkeypatch.setattr(freeze, "skill_code_hidden_imports", lambda: [])
 
@@ -127,8 +128,8 @@ def test_the_build_drops_hidden_imports_of_excluded_modules(tmp_path, monkeypatc
         captured[i + 1] for i, a in enumerate(captured) if a == "--exclude-module"
     ]
     assert "csv" in hidden
-    assert "readline" not in hidden and "dbm.gnu" not in hidden
-    assert set(GPL_MODULES) <= set(excluded)
+    assert not {"readline", "dbm.gnu", "nis"} & set(hidden)
+    assert set(GPL_MODULES + LGPL_MODULES) <= set(excluded)
 
 
 def test_pymupdf_is_not_a_script_library():
@@ -166,6 +167,10 @@ def test_pymupdf_is_not_a_script_library():
         "pymupdf\\mupdfcpp64.dll",
         "PyMuPDF/_mupdf.pyd",
         "libmupdf.so.26",
+        "sherpa_onnx.libs/libasound-fb5348bf.so.2.0.0",
+        "libasound.so.2",
+        "libkeyutils.so.1",
+        "libkeyutils.so.1.10",
     ],
 )
 def test_forbidden_content_is_flagged(name):
@@ -245,25 +250,60 @@ def test_the_release_build_runs_the_check_on_the_frozen_binary():
 @pytest.mark.parametrize(
     "name",
     [
-        "libquadmath-2284e583-a9307bba.so.0.0.0",
-        "numpy.libs/libquadmath-2284e583.so.0.0.0",
         "libasound-fb5348bf.so.2.0.0",
         "libkeyutils.so.1",
+        "numpy.libs/libquadmath-2284e583.so.0.0.0",
+        "numpy.libs/libgfortran-040039e1-0352e75f.so.5.0.0",
     ],
 )
-def test_reviewed_lgpl_libraries_are_reported(name):
-    found = check.reviewed_lgpl_entries([name])
+def test_no_lgpl_library_is_an_accepted_exception_any_more(name):
+    """Every library once on the reviewed list now fails the build instead."""
+    assert check.REVIEWED_LGPL == ()
+    assert check.reviewed_lgpl_entries([name]) == []
+    assert [n for n, _ in check.forbidden_entries([name])] == [name]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "libquadmath-2284e583-a9307bba.so.0.0.0",
+        "numpy.libs/libquadmath-2284e583.so.0.0.0",
+        "faiss_cpu.libs/libgfortran-040039e1.so.5.0.0",
+        "numpy.libs\\libgfortran-040039e1-0352e75f.so.5.0.0",
+    ],
+)
+def test_the_fortran_runtime_fails_the_build(name):
+    found = check.forbidden_entries([name])
     assert [n for n, _ in found] == [name]
-    assert "LGPL" in found[0][1]
+    assert "numpy>=2.5.5" in found[0][1]  # names the pin that keeps it out
+    assert check.reviewed_lgpl_entries([name]) == []
 
 
-def test_reviewed_lgpl_list_never_shadows_a_forbidden_library():
-    names = ["libreadline.so.8", "libgdbm.so.6", "libquadmath.so.0"]
-    assert [n for n, _ in check.forbidden_entries(names)] == [
-        "libgdbm.so.6",
-        "libreadline.so.8",
-    ]
-    assert [n for n, _ in check.reviewed_lgpl_entries(names)] == ["libquadmath.so.0"]
+@pytest.mark.parametrize("workflow", ["build_gaiapy.yml", "build_core.yml"])
+def test_every_freeze_lane_pins_a_numpy_without_the_fortran_runtime(workflow):
+    """numpy 2.5.4 and older vendor libgfortran/libquadmath on Linux."""
+    text = (WORKFLOW.parent / workflow).read_text(encoding="utf-8")
+    installs = text.split("uv pip install --python .venv-freeze")[1:]
+    assert installs, f"{workflow} has no freeze install"
+    for block in installs:
+        command = block.split("\n\n", 1)[0]  # the install, up to the next step
+        assert '"numpy>=2.5.5"' in command, f"{workflow} freeze install lacks the pin"
+
+
+def test_a_bundled_fortran_runtime_fails_main(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(
+        check,
+        "bundle_entry_names",
+        lambda _path: ["numpy.libs/libquadmath-2284e583.so.0.0.0"],
+    )
+    assert check.main([str(tmp_path / "gaia-agent")]) == 1
+    assert "libquadmath" in capsys.readouterr().err
+
+
+def test_libkeyutils_fails_the_build_rather_than_being_reported():
+    found = dict(check.forbidden_entries(["libkeyutils.so.1"]))
+    assert "LGPL-2.1" in found["libkeyutils.so.1"]
+    assert check.reviewed_lgpl_entries(["libkeyutils.so.1"]) == []
 
 
 def test_permissive_libraries_are_neither_forbidden_nor_reported():
@@ -273,13 +313,16 @@ def test_permissive_libraries_are_neither_forbidden_nor_reported():
         "libgcc_s.so.1",
         "libstdc++.so.6",
         "libpython3.12.so.1.0",
+        "libtirpc.so.3",
+        "libkrb5.so.3",
+        "libgssapi_krb5.so.2",
     ]
     assert check.forbidden_entries(names) == []
     assert check.reviewed_lgpl_entries(names) == []
 
 
 def test_a_binary_without_licence_notices_is_flagged():
-    assert check.missing_notices(["numpy", "gaia_agent/gaia-agent.yaml"]) == list(
+    assert check.missing_notices(["numpy", "gaiapy/gaia-agent.yaml"]) == list(
         check.REQUIRED_NOTICES
     )
 

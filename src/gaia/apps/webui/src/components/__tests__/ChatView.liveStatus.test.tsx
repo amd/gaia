@@ -111,7 +111,9 @@ async function driveSend() {
 /** A running tool is named once, on its own row, with no live line repeating it. */
 async function runningRow(text: string) {
     await waitFor(() => expect(document.querySelector('.flow-tool.active .flow-tool-label')?.textContent).toBe(text));
+    // The row is the one readout, and GAIA's eyes sit in its icon slot.
     expect(document.querySelector('.thinking-indicator')).toBeNull();
+    expect(document.querySelector('.flow-tool.active .step-glyph .gaia-eyes')).not.toBeNull();
 }
 
 /** The live line at the end of the timeline, saying what the model is doing between steps. */
@@ -359,6 +361,31 @@ describe('mid-turn notes', () => {
         });
         await waitFor(() => expect(useChatStore.getState().streamingContent).toBe('The ledger balances.'));
         expect(screen.queryByText('The ledger bal')).not.toBeInTheDocument();
+    });
+
+    it('shows one answer when a check replaces the first one (#8696)', async () => {
+        const draft = 'The command was declined, so nothing ran.';
+        const checked = 'junk2.txt is still there: the command was declined.';
+        await driveSend();
+        act(() => {
+            capturedCallbacks!.onChunk({ type: 'chunk', content: draft } as StreamEvent);
+        });
+        await waitFor(() => expect(useChatStore.getState().streamingContent).toBe(draft));
+        act(() => {
+            emit({ type: 'status', status: 'working', phase: 'answer_check', message: 'Checking the answer', retracts_answer: true });
+            emit({ type: 'tool_start', tool: 'read_file', detail: 'junk2.txt' });
+        });
+        await waitFor(() => expect(useChatStore.getState().streamingContent).toBe(''));
+        expect(useChatStore.getState().liveStatus).not.toBe(null);
+        act(() => {
+            capturedCallbacks!.onChunk({ type: 'chunk', content: checked } as StreamEvent);
+        });
+
+        // The draft is gone for good: not the answer, not a note, not a "cut off" warning.
+        await waitFor(() => expect(useChatStore.getState().streamingContent).toBe(checked));
+        expect(screen.queryByText(draft)).not.toBeInTheDocument();
+        expect(document.querySelector('.flow-note')).toBeNull();
+        expect(document.querySelector('.flow-warning')).toBeNull();
     });
 
     it('ends the reasoning once the answer starts streaming', async () => {

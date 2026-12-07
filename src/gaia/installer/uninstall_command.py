@@ -196,6 +196,7 @@ _USER_DATA_NAMES = (
     "seeder",
     "catalog-cache.json",
     "backend.pid",
+    "backend-pids",
 )
 
 
@@ -227,6 +228,8 @@ def _purge_paths(home: Optional[Path] = None) -> List[Path]:
         gaia / "core",
         gaia / "app-core",
         gaia / "traces",
+        # Data the removed email agent left behind; nothing reads it any more.
+        gaia / "email",
     ]
 
 
@@ -309,7 +312,8 @@ def _credential_deleters() -> List[tuple]:
     # pylint: disable=import-outside-toplevel
     # Registers the providers.
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
-    from gaia.connectors import store
+    from gaia.config import GaiaConfigError
+    from gaia.connectors import accounts, store
     from gaia.connectors.registry import REGISTRY
     from gaia.llm import cloud_keys
     from gaia.llm.lemonade_choice import API_KEY_SECRET_NAME
@@ -321,7 +325,10 @@ def _credential_deleters() -> List[tuple]:
             continue
         provider = spec.id
         deleters.append(
-            (f"{provider} sign-in", lambda p=provider: store.delete_connection(p))
+            (
+                f"{provider} sign-ins",
+                lambda p=provider: accounts.remove_all_accounts(p),
+            )
         )
         deleters.append(
             (
@@ -329,7 +336,17 @@ def _credential_deleters() -> List[tuple]:
                 lambda p=provider: store.clear_provider_credentials(p),
             )
         )
-    for provider in cloud_keys.PROVIDERS:
+    try:
+        providers = cloud_keys.known_providers()
+    except GaiaConfigError as exc:
+        providers = cloud_keys.PROVIDERS
+
+        def _report(e: Exception = exc) -> None:
+            raise e
+
+        # Reported with the other failures; the built-in keys are still removed.
+        deleters.append(("API keys of cloud providers you added", _report))
+    for provider in providers:
         deleters.append(
             (f"{provider} API key", lambda p=provider: cloud_keys.forget_key(p))
         )
@@ -1053,7 +1070,7 @@ def _should_skip_prompt(yes: bool) -> bool:
 
     NOTE: This applies to Tier 2 (``--venv``) only. ``--purge`` adds an
     extra guardrail in :func:`run` that refuses to proceed on non-TTY stdin
-    without an explicit ``--yes`` — see ``_refuse_silent_purge``.
+    without an explicit ``--yes`` (the inline guard before ``build_plan``).
     """
     if yes:
         return True

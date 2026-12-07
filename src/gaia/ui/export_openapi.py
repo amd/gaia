@@ -13,6 +13,9 @@ Usage::
 
     # CI drift check — non-zero exit if the committed file is stale:
     python -m gaia.ui.export_openapi --check
+
+Run it from the repo root of the checkout ``gaia`` is imported from; it refuses
+(exit 2) elsewhere. From another worktree, set ``PYTHONPATH`` to its ``src``.
 """
 
 from __future__ import annotations
@@ -22,6 +25,8 @@ import json
 import sys
 from pathlib import Path
 from typing import Any, Dict
+
+from gaia.ui._export_checkout import require_matching_checkout
 
 ARTIFACT_PATH = (
     Path(__file__).resolve().parents[1]
@@ -43,7 +48,26 @@ def build_schemas() -> Dict[str, Any]:
     from gaia.ui.server import create_app
 
     app = create_app(db_path=":memory:")
-    return app.openapi()["components"]["schemas"]
+    schemas = app.openapi()["components"]["schemas"]
+    _drop_binary_format(schemas)
+    return schemas
+
+
+def _drop_binary_format(node: Any) -> None:
+    """Strip ``format: binary`` beside ``contentMediaType`` in place.
+
+    FastAPI 0.165.1 started emitting both on upload fields while 0.165.0 emits
+    only ``contentMediaType``; dropping the redundant one keeps the snapshot
+    identical across versions.
+    """
+    if isinstance(node, dict):
+        if "contentMediaType" in node and node.get("format") == "binary":
+            del node["format"]
+        for value in node.values():
+            _drop_binary_format(value)
+    elif isinstance(node, list):
+        for item in node:
+            _drop_binary_format(item)
 
 
 def render(schemas: Dict[str, Any]) -> str:
@@ -58,6 +82,10 @@ def main(argv: list[str] | None = None) -> int:
         help="exit non-zero if the committed schema file is stale",
     )
     args = parser.parse_args(argv)
+
+    refused = require_matching_checkout("gaia.ui.export_openapi")
+    if refused is not None:
+        return refused
 
     rendered = render(build_schemas())
     if args.check:

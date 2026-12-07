@@ -236,7 +236,10 @@ def test_autonomous_execution_restores_and_persists_real_database(monkeypatch, f
     loop = AgentLoop()
     loop._db = db
     monkeypatch.setattr(loop, "_get_actionable_goals", lambda: [])
-    asyncio.run(loop._execute_tick(session["id"], session, []))
+    monkeypatch.setattr(loop, "_settle_goal", lambda *a: None)
+    monkeypatch.setattr(loop, "_fail_goals", lambda *a: None)
+    goal = SimpleNamespace(priority="high", title="t", description="")
+    asyncio.run(loop._execute_tick(session["id"], session, [goal]))
     assert captured == [_trace()]
     rows = db.get_context_messages(session["id"])
     assert rows[-1]["role"] == "autonomous"
@@ -258,13 +261,13 @@ def test_budget_follows_device_and_reserves_overhead(monkeypatch, device, expect
         chat=SimpleNamespace(config=SimpleNamespace(max_tokens=8192)),
     )
     selection = MagicMock(return_value=[])
-    monkeypatch.setattr("gaia.agents.base.history.select_history", selection)
+    monkeypatch.setattr("gaia.agents.base.history.fit_agent_turns", selection)
     helpers._restore_model_history(agent, db, session, "query")
-    assert selection.call_args.args[1] == expected
+    assert selection.call_args.args[2] == expected
     agent.system_prompt = "very large system prompt"
     monkeypatch.setattr("gaia.agents.base.history.count_tokens", lambda _: 20000)
     helpers._restore_model_history(agent, db, session, "query")
-    assert selection.call_args.args[1] == min(
+    assert selection.call_args.args[2] == min(
         expected, (32768 if device == "npu" else 65536) - 30240
     )
     db.close()
@@ -318,8 +321,8 @@ def test_switching_to_a_smaller_model_streams_the_cut(monkeypatch):
 
 
 def test_a_relayed_chat_says_once_when_older_turns_leave_the_view(monkeypatch):
-    from gaia.ui.email_sidecar import daemon_client, relay
-    from gaia.ui.email_sidecar.profiles import GAIA_PROFILE
+    from gaia.ui.sidecar import daemon_client, relay
+    from gaia.ui.sidecar.profiles import GAIA_PROFILE
 
     proxy = SimpleNamespace(init=lambda: (200, {}))
     handle = SimpleNamespace(api_version="2.17", proxy=lambda: proxy)
@@ -479,15 +482,16 @@ def test_cloud_history_budget_does_not_reserve_the_reply_in_its_input_budget(
     monkeypatch,
 ):
     """A 64K input budget minus a 32K reply reserve left ~12K for a 1M-token model's history."""
-    from gaia.agents.base.history import history_budget
+    from gaia.agents.base.history import CLOUD_DEFAULT_CTX, history_budget
 
     monkeypatch.setattr("gaia.agents.base.history.count_tokens", lambda _: 20000)
+    monkeypatch.setattr("gaia.llm.lemonade_client.cloud_model_info", lambda _m: None)
     agent = SimpleNamespace(
         model_id="fireworks.deepseek-v4p1-flash",
         system_prompt="large",
         chat=SimpleNamespace(config=SimpleNamespace(max_tokens=32768)),
     )
-    assert history_budget(agent, "q") == 32768
+    assert history_budget(agent, "q") == CLOUD_DEFAULT_CTX // 2
 
 
 def test_local_history_budget_still_reserves_the_reply(monkeypatch):
@@ -502,3 +506,21 @@ def test_local_history_budget_still_reserves_the_reply(monkeypatch):
         chat=SimpleNamespace(config=SimpleNamespace(max_tokens=32768)),
     )
     assert history_budget(agent, "q") == 65536 - 20000 - 32768 - 2048
+
+
+def test_restoring_history_hands_this_turns_stop_to_the_summary(monkeypatch):
+    import threading
+
+    db = ChatDatabase(":memory:")
+    session = db.create_session()["id"]
+    agent = SimpleNamespace(
+        device="gpu",
+        system_prompt="small",
+        chat=SimpleNamespace(config=SimpleNamespace(max_tokens=8192)),
+    )
+    stop = threading.Event()
+    fit = MagicMock(return_value=[])
+    monkeypatch.setattr("gaia.agents.base.history.fit_agent_turns", fit)
+    helpers._restore_model_history(agent, db, session, "query", cancel=stop)
+    assert fit.call_args.kwargs["cancel"] is stop
+    db.close()

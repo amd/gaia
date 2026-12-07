@@ -333,6 +333,12 @@ _MEMORY_SYMBOL_RE = re.compile(
     r"(?<![a-z0-9_])[+-][0-9]+|[a-z][a-z0-9]*[+#]+(?![a-z0-9_])",
     re.IGNORECASE,
 )
+#: Whether ``_MEMORY_SYMBOL_RE.search`` would match, anchored on the last letter
+#: before the suffix so no start position rescans a long alphanumeric run.
+_HAS_MEMORY_SYMBOL_RE = re.compile(
+    r"(?<![a-z0-9_])[+-][0-9]|[a-z][0-9]*[+#](?:[+#]|(?![a-z0-9_]))",
+    re.IGNORECASE,
+)
 
 
 def _memory_tokens(text: str) -> list[str]:
@@ -474,7 +480,7 @@ def _word_overlap(text1: str, text2: str) -> float:
     A subset of a longer text still counts as a match — appropriate for dedup.
     Filler words don't count, so "I am ..." and "User is ..." overlap fully.
     """
-    if _MEMORY_SYMBOL_RE.search(text1) or _MEMORY_SYMBOL_RE.search(text2):
+    if _HAS_MEMORY_SYMBOL_RE.search(text1) or _HAS_MEMORY_SYMBOL_RE.search(text2):
         words1 = set(_memory_tokens(text1))
         words2 = set(_memory_tokens(text2))
     else:
@@ -745,7 +751,7 @@ CREATE TABLE IF NOT EXISTS procedures (
     provenance      TEXT,                       -- JSON {source:'synthesized', from_sessions:[...]}
     version         TEXT NOT NULL DEFAULT '1.0.0',
     enabled         INTEGER NOT NULL DEFAULT 1, -- disable without delete (blocks recall)
-    embedding       BLOB,                       -- over when_to_use; its OWN FAISS index
+    embedding       BLOB,                       -- over when_to_use; its OWN vector index
     superseded_by   TEXT,                       -- set on supersede (higher success rate)
     created_at      TEXT NOT NULL,
     last_used_at    TEXT
@@ -1232,8 +1238,8 @@ class MemoryStore:
     )
 
     #: Extended column list that includes the embedding BLOB.  Only used by
-    #: methods that need to return embeddings to the caller (e.g. for FAISS
-    #: index building or reconciliation).
+    #: methods that need to return embeddings to the caller (e.g. to build the
+    #: vector index, or for reconciliation).
     _KNOWLEDGE_COLS_WITH_EMBEDDING = (
         "id, category, content, domain, source, confidence, metadata, "
         "use_count, context, sensitive, entity, created_at, updated_at, "
@@ -1242,7 +1248,7 @@ class MemoryStore:
 
     #: Procedure column list (v3).  Excludes the ``embedding`` BLOB so routine
     #: queries stay light; ``_PROCEDURE_COLS_WITH_EMBEDDING`` appends it for the
-    #: FAISS-index builder.  Order matches ``_row_to_procedure_dict``.
+    #: vector-index builder.  Order matches ``_row_to_procedure_dict``.
     _PROCEDURE_COLS = (
         "id, name, when_to_use, markdown_body, tools_required, tool_sequence, "
         "success_count, attempt_count, provenance, version, enabled, "
@@ -2078,10 +2084,13 @@ class MemoryStore:
         context: str | None,
         limit: int = 10,
         newest_first: bool = False,
+        workspace: Optional[str] = None,
     ) -> List[Dict]:
         """Get non-sensitive knowledge by category for a specific context AND global.
 
-        ``context=None`` reads every context. Single query that replaces two
+        ``context=None`` reads every context; with *workspace* set, every
+        context except another workspace's (``workspace:...``), so their rows
+        don't use up *limit*. Single query that replaces two
         sequential get_by_category() calls in _get_context_items() — avoids the
         2-round-trips-per-category overhead during system prompt construction.
         ``newest_first`` orders by when a row was last confirmed instead of by
@@ -2091,13 +2100,22 @@ class MemoryStore:
             "updated_at DESC" if newest_first else "confidence DESC, updated_at DESC"
         )
         if context is None:
+            only_this_workspace = (
+                "AND (context IS NULL OR substr(context, 1, 10) != 'workspace:'"
+                " OR context = ?)"
+                if workspace is not None
+                else ""
+            )
             sql = f"""
                 SELECT {self._KNOWLEDGE_COLS} FROM knowledge
                 WHERE category = ? AND sensitive = 0 AND superseded_by IS NULL
+                      {only_this_workspace}
                 ORDER BY {order}
                 LIMIT ?
             """
-            params = (category, limit)
+            params = (
+                (category, limit) if workspace is None else (category, workspace, limit)
+            )
         elif context == "global":
             sql = f"""
                 SELECT {self._KNOWLEDGE_COLS} FROM knowledge
@@ -4016,7 +4034,7 @@ class MemoryStore:
                 ``{"source": "synthesized", "from_sessions": [...]}``.
             version: SemVer string; freshly synthesized procedures are "1.0.0".
             enabled: False disables recall without deleting the row.
-            embedding: 768-float32 BLOB over ``when_to_use`` (its own FAISS index).
+            embedding: 768-float32 BLOB over ``when_to_use`` (its own vector index).
             skill_id: existing procedure id to update; None inserts a new row.
             erase_count: :meth:`erase_count` when the work producing this
                 procedure began; if all memory was erased since, nothing is
@@ -4154,7 +4172,7 @@ class MemoryStore:
                 recall path passes this so a disabled procedure is never returned.
             include_superseded: when False (default) exclude superseded rows.
             with_embedding: when True include the ``embedding`` BLOB in each dict
-                (used to build the procedures FAISS index); otherwise omit it.
+                (used to build the procedures vector index); otherwise omit it.
             limit: maximum rows to return.
 
         Returns:
@@ -4435,13 +4453,16 @@ class MemoryStore:
     def search_deltas(
         self,
         base_name: str | None = None,
-        scope: str | None = None,
+        scope: str | Sequence[str] | None = None,
         status: str | None = None,
         delta_id: str | None = None,
         include_superseded: bool = False,
         limit: int | None = 200,
     ) -> List[Dict]:
         """Return delta rows as dicts, oldest first.
+
+        *scope* may name several scopes; rows from any of them come back in
+        one chronological list.
 
         Chronological because resolution replays them in order: the last write
         to a section is the one that wins.
@@ -4461,9 +4482,11 @@ class MemoryStore:
         if base_name:
             clauses.append("base_name = ?")
             params.append(base_name)
+        if isinstance(scope, str):
+            scope = [scope]
         if scope:
-            clauses.append("scope = ?")
-            params.append(scope)
+            clauses.append(f"scope IN ({', '.join('?' for _ in scope)})")
+            params.extend(scope)
         if status:
             clauses.append("status = ?")
             params.append(status)
@@ -4612,6 +4635,126 @@ class MemoryStore:
             except Exception:
                 self._conn.rollback()
                 raise
+
+    @staticmethod
+    def _learned_delta_filter(
+        agent: str | None, skill: str | None
+    ) -> tuple[str, List[Any]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if agent:
+            clauses.append("scope = ?")
+            params.append(agent)
+        if skill:
+            clauses.append("base_name = ?")
+            params.append(skill)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, params
+
+    def _scrub_deleted_pages_locked(self, previous_secure_delete: int) -> None:
+        """Vacuum and truncate the WAL so deleted rows cannot be read from disk."""
+        try:
+            self._conn.execute("VACUUM")
+            busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        except sqlite3.OperationalError as e:
+            raise MemoryScrubError(
+                f"Memory at {self._db_path} was erased, but the deleted text "
+                f"could not be scrubbed from the file ({e}). Close other GAIA "
+                "windows and erase again."
+            ) from e
+        finally:
+            self._conn.execute(f"PRAGMA secure_delete={previous_secure_delete}")
+        if busy:
+            raise MemoryScrubError(
+                f"Memory at {self._db_path} was erased, but another connection "
+                "kept its write-ahead log from being cleared, so deleted text "
+                "may remain there. Close other GAIA windows and erase again."
+            )
+
+    def count_learned(
+        self,
+        *,
+        agent: str | None = None,
+        skill: str | None = None,
+    ) -> Dict[str, int]:
+        """Count learned ``skill_deltas`` and ``procedures`` matching the filters."""
+        delta_where, delta_params = self._learned_delta_filter(agent, skill)
+        with self._locked():
+            delta_count = self._conn.execute(
+                f"SELECT COUNT(*) FROM skill_deltas {delta_where}",
+                delta_params,
+            ).fetchone()[0]
+            proc_count = 0
+            if not agent:
+                if skill:
+                    proc_count = self._conn.execute(
+                        "SELECT COUNT(*) FROM procedures WHERE name = ?",
+                        (skill,),
+                    ).fetchone()[0]
+                else:
+                    proc_count = self._conn.execute(
+                        "SELECT COUNT(*) FROM procedures"
+                    ).fetchone()[0]
+            return {
+                "skill_deltas": int(delta_count or 0),
+                "procedures": int(proc_count or 0),
+            }
+
+    def forget_learned(
+        self,
+        *,
+        agent: str | None = None,
+        skill: str | None = None,
+    ) -> Dict[str, int]:
+        """Hard-delete learned rows and their embeddings for user-initiated erasure.
+
+        Unlike ``archive_delta`` or ``supersede_delta`` (learning retirement,
+        which archives rows for lineage and keeps content on disk), this
+        permanently deletes matching ``skill_deltas`` rows (and ``procedures``
+        rows when *agent* is omitted) along with their stored embedding blobs,
+        then vacuums and truncates the WAL so deleted text cannot be read back.
+        """
+        delta_where, delta_params = self._learned_delta_filter(agent, skill)
+
+        with self._locked():
+            secure_delete = self._conn.execute("PRAGMA secure_delete").fetchone()[0]
+            self._conn.execute("PRAGMA secure_delete=ON")
+            try:
+                if delta_where:
+                    self._conn.execute(
+                        "UPDATE skill_deltas SET superseded_by = NULL "
+                        f"WHERE superseded_by IN (SELECT id FROM skill_deltas {delta_where})",
+                        delta_params,
+                    )
+                deleted_deltas = self._conn.execute(
+                    f"DELETE FROM skill_deltas {delta_where}",
+                    delta_params,
+                ).rowcount
+
+                deleted_procs = 0
+                if not agent:
+                    if skill:
+                        # Leave predecessors' superseded_by dangling: they are matched
+                        # by meaning, can carry another name, and must stay retired.
+                        deleted_procs = self._conn.execute(
+                            "DELETE FROM procedures WHERE name = ?",
+                            (skill,),
+                        ).rowcount
+                    else:
+                        deleted_procs = self._conn.execute(
+                            "DELETE FROM procedures"
+                        ).rowcount
+
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                self._conn.execute(f"PRAGMA secure_delete={secure_delete}")
+                raise
+            self._scrub_deleted_pages_locked(secure_delete)
+            return {
+                "skill_deltas": int(deleted_deltas or 0),
+                "procedures": int(deleted_procs or 0),
+            }
 
     def touch_deltas(self, delta_ids: List[str], when: str | None = None) -> int:
         """Stamp ``last_used_at`` on deltas that applied this session."""
@@ -5188,6 +5331,8 @@ class MemoryStore:
                     self._conn.execute(f"INSERT INTO {fts}({fts}) VALUES('optimize')")
                 # No conversation is left to relearn from.
                 self._conn.execute("DELETE FROM forgotten")
+                # A suggestion nobody approved is still the user's own words.
+                self._conn.execute("DELETE FROM skill_deltas WHERE status = 'staged'")
                 # Session goals are the user's own first message; the marks
                 # stay so learned procedures are not distilled again.
                 self._conn.execute(
@@ -5204,25 +5349,7 @@ class MemoryStore:
                 self._conn.rollback()
                 self._conn.execute(f"PRAGMA secure_delete={secure_delete}")
                 raise
-            try:
-                self._conn.execute("VACUUM")
-                busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[
-                    0
-                ]
-            except sqlite3.OperationalError as e:
-                raise MemoryScrubError(
-                    f"Memory at {self._db_path} was erased, but the deleted text "
-                    f"could not be scrubbed from the file ({e}). Close other GAIA "
-                    "windows and erase again."
-                ) from e
-            finally:
-                self._conn.execute(f"PRAGMA secure_delete={secure_delete}")
-            if busy:
-                raise MemoryScrubError(
-                    f"Memory at {self._db_path} was erased, but another connection "
-                    "kept its write-ahead log from being cleared, so deleted text "
-                    "may remain there. Close other GAIA windows and erase again."
-                )
+            self._scrub_deleted_pages_locked(secure_delete)
         logger.info(
             "[MemoryStore] cleared all: knowledge=%d tool_history=%d conversations=%d",
             knowledge_deleted,
@@ -5291,6 +5418,13 @@ class MemoryStore:
                 tool_deleted = self._conn.execute(
                     "DELETE FROM tool_history WHERE session_id = ?", (session_id,)
                 ).rowcount
+                # A suggestion from this chat that nobody approved quotes it.
+                self._conn.execute(
+                    "DELETE FROM skill_deltas WHERE status = 'staged' AND "
+                    "CASE WHEN json_valid(provenance) "
+                    "THEN json_extract(provenance, '$.session') END = ?",
+                    (session_id,),
+                )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()

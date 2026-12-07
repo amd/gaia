@@ -3,6 +3,8 @@
 
 /** Notification types, and the slice of the Electron preload API the UI uses. */
 
+import type { GaiaBrowserPaneAPI } from '../../services/browser-pane/contract';
+
 // ── Notification Types ───────────────────────────────────────────────────
 
 export type NotificationType =
@@ -224,10 +226,48 @@ export interface GaiaInstallBridge {
   openLogFile: () => Promise<{ ok: boolean; message: string | null }>;
 }
 
+/** The terminal panel's shells, run by the desktop app (services/terminal-manager.cjs). */
+export interface GaiaTerminalBridge {
+  open: (options: { cwd?: string; cols: number; rows: number }) => Promise<{
+    id: string;
+    shellName: string;
+    cwd: string;
+    /** False when the shell can't report when a command ends. */
+    integrated: boolean;
+  }>;
+  write: (id: string, data: string) => void;
+  resize: (id: string, cols: number, rows: number) => void;
+  close: (id: string) => Promise<void>;
+  onData: (cb: (event: { id: string; data: string }) => void) => () => void;
+  onExit: (cb: (event: { id: string; exitCode: number }) => void) => () => void;
+  /** Say whether GAIA may run its commands here; resolves the ones it already has. */
+  agentRuns: (enabled: boolean) => Promise<AgentTerminalRun[]>;
+  onAgent: (cb: (event: AgentTerminalEvent) => void) => () => void;
+}
+
+/** One of GAIA's commands that the desktop app is running or has just run. */
+export interface AgentTerminalRun {
+  id: string;
+  sessionId: string;
+  display: string;
+  running: boolean;
+  exitCode: number | null;
+  stopped: boolean;
+  /** Its screen so far, for a reloaded window to show again. */
+  screen: string;
+}
+
+export type AgentTerminalEvent =
+  | { kind: 'start'; id: string; sessionId: string; display: string }
+  | { kind: 'end'; id: string; exitCode: number | null; stopped: boolean }
+  | { kind: 'reveal'; id: string | null; sessionId?: string };
+
 declare global {
   interface Window {
+    gaiaTerminal?: GaiaTerminalBridge;
     gaiaAPI?: GaiaElectronAPI;
     gaiaWindow?: GaiaWindowFrame;
+    gaiaBrowserPane?: GaiaBrowserPaneAPI;
     gaiaInstall?: GaiaInstallBridge;
   }
 }

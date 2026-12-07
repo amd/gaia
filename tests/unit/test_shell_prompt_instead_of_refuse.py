@@ -18,6 +18,7 @@ import os
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from unittest.mock import patch
@@ -351,17 +352,18 @@ def test_an_auto_approving_run_refuses_rather_than_widening(repo, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Full access in a relayed Agent UI chat: gated commands are asked about
+# Prompts pre-approved with the shell gates kept on: gated commands are asked about
 # ---------------------------------------------------------------------------
 
 
 def _full_access_chat(*, watched: bool = True) -> SSEOutputHandler:
-    """The handler a sidecar ``/query`` builds for a Full access chat.
+    """The handler of a host that pre-approves prompts but keeps the shell gates on.
 
-    Over the socket Full access pre-approves prompts but keeps the shell gates
-    on (#3373); ``watched`` is the caller declaring a person can answer.
+    ``PermissionState(lifts_shell_gates=False)``; ``watched`` is the caller
+    declaring a person can answer. A sidecar session's own Full access lifts
+    the gates (``test_full_access_runs_anything``).
     """
-    stdio = pytest.importorskip("gaia_agent.stdio")
+    stdio = pytest.importorskip("gaiapy.stdio")
     handler = SSEOutputHandler()
     stdio.PermissionState(full_access=True, lifts_shell_gates=False).attach(handler)
     handler.answers_confirmations = watched
@@ -424,6 +426,38 @@ def test_a_full_access_chat_asks_once_for_a_one_time_line(repo):
     assert len(_prompts(second_events)) == 1
     assert second["status"] == "denied"
     assert (repo / "ran.txt").read_text() == "x"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="cmd.exe runs only the first line")
+def test_a_full_access_chat_asks_for_a_heredoc_and_runs_every_line(repo):
+    command = "cat <<'EOF' > hd_notes.txt\nhello heredoc\nEOF"
+    handler = _full_access_chat()
+    agent = _agent(handler)
+
+    result, events = _drive(
+        agent, handler, _shell(command, repo), on_prompt=_answer(handler)
+    )
+
+    [request] = _prompts(events)
+    [wire] = CanonicalTranslator(run_id="r", agent_id="gaia").translate(request)
+    assert wire["summary"].startswith(command + "\n")
+    assert result["status"] == "success", result
+    assert (repo / "hd_notes.txt").read_text() == "hello heredoc\n"
+
+
+def test_a_full_access_chat_refuses_a_heredoc_hiding_a_delete(repo):
+    command = "cat <<'EOF' > out.txt\nhello\nEOF\nrm -rf a.txt"
+    handler = _full_access_chat()
+    agent = _agent(handler)
+
+    result, events = _drive(
+        agent, handler, _shell(command, repo), on_prompt=_answer(handler)
+    )
+
+    assert _prompts(events) == []
+    assert result["status"] == "error" and result["executed"] is False
+    assert (repo / "a.txt").exists()
+    assert not (repo / "out.txt").exists()
 
 
 def test_a_full_access_chat_runs_a_safe_command_unasked(repo):
@@ -522,6 +556,64 @@ def test_a_prompt_nobody_answers_refuses(repo):
     assert _staged(repo) == {"tracked.txt"}
 
 
+def test_a_timed_out_prompt_is_not_asked_again_in_the_same_turn(repo):
+    """One unanswered prompt held a chat for 20 minutes by being re-asked (#7999)."""
+    handler = SSEOutputHandler()
+    handler.confirm_timeout_seconds = 0.3
+    agent = _agent(handler)
+    _drive(agent, handler, _shell("git add a.txt", repo))
+
+    started = time.monotonic()
+    again, again_events = _drive(agent, handler, _shell("git add a.txt", repo))
+
+    assert _prompts(again_events) == []
+    assert time.monotonic() - started < 0.3
+    assert again["status"] == "denied" and again["timed_out"] is True
+    assert "Don't ask again" in again["error"] and "git add a.txt" in again["error"]
+    assert _staged(repo) == {"tracked.txt"}
+
+
+def test_a_timeout_does_not_stop_a_different_call_being_asked(repo):
+    """Nobody said no, so another action may still be put to the user."""
+    handler = SSEOutputHandler()
+    handler.confirm_timeout_seconds = 0.3
+    agent = _agent(handler)
+    _drive(agent, handler, _shell("git add a.txt", repo))
+
+    result, events = _drive(
+        agent, handler, _shell("git add b.txt", repo), on_prompt=_answer(handler)
+    )
+
+    assert len(_prompts(events)) == 1
+    assert result["status"] == "success", result
+
+
+def test_the_first_timeout_tells_the_model_to_stop_asking(repo):
+    handler = SSEOutputHandler()
+    handler.confirm_timeout_seconds = 0.3
+    agent = _agent(handler)
+
+    result, _ = _drive(agent, handler, _shell("git add a.txt", repo))
+
+    assert "Don't ask again in this request" in result["error"]
+
+
+def test_a_new_turn_asks_again_after_a_timeout(repo):
+    handler = SSEOutputHandler()
+    handler.confirm_timeout_seconds = 0.3
+    agent = _agent(handler)
+    _drive(agent, handler, _shell("git add a.txt", repo))
+
+    agent._turn_seq += 1  # what process_query does as a turn opens
+    result, events = _drive(
+        agent, handler, _shell("git add a.txt", repo), on_prompt=_answer(handler)
+    )
+
+    assert len(_prompts(events)) == 1
+    assert result["status"] == "success", result
+    assert _staged(repo) == {"tracked.txt", "a.txt"}
+
+
 def test_an_answer_to_a_different_prompt_is_not_consent(repo):
     handler = SSEOutputHandler()
     handler.confirm_timeout_seconds = 0.5
@@ -551,11 +643,37 @@ def test_an_answer_to_a_different_prompt_is_not_consent(repo):
 # ---------------------------------------------------------------------------
 
 
+def _python_runs(name: str) -> bool:
+    # Run the PATH match, not the bare name: Windows would find the venv's
+    # python beside this interpreter before searching PATH at all.
+    found = shutil.which(name)
+    if found is None:
+        return False
+    try:
+        probe = subprocess.run([found, "-c", ""], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
+
+
 def _python() -> str:
-    for name in ("python", "python3"):
-        if shutil.which(name):
+    """A ``python`` name the shell tool can really run from this test's PATH.
+
+    Windows' "python" can be the Store alias stub, which only prints "Python
+    was not found". Then this interpreter's folder goes first on PATH; the
+    autouse ``_restore_environ`` fixture undoes that after the test.
+    """
+    names = ("python", "python3")
+    for name in names:
+        if _python_runs(name):
             return name
-    pytest.skip("needs a python on PATH")
+    os.environ["PATH"] = os.pathsep.join(
+        [os.path.dirname(sys.executable), os.environ.get("PATH", "")]
+    )
+    for name in names:
+        if _python_runs(name):
+            return name
+    pytest.skip(f"no runnable python on PATH, nor beside {sys.executable}")
 
 
 ONCE_CASES = [
@@ -603,7 +721,10 @@ def test_a_policy_refusal_becomes_a_one_time_prompt(repo, command, note):
     assert risk_line == note
 
     assert result["status"] == "denied"
-    assert result["hint"] == DECLINED_HINT
+    assert result["hint"].startswith(DECLINED_HINT)
+    # A no to a call outside the folder points back into it.
+    outside = "outside this chat's folder" in result["hint"]
+    assert outside == note.startswith("Reads or changes files outside")
 
 
 def test_an_outside_path_is_named_and_approved_before_the_run(repo, monkeypatch):
@@ -632,6 +753,44 @@ def test_an_outside_path_is_named_and_approved_before_the_run(repo, monkeypatch)
     assert result["status"] == "success", result
     assert "outside" in result["stdout"]
     assert result["approved_once"] is True
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "{python} -c \"exec(open(r'{script}').read())\"",
+        'PYTHONPATH={folder} {python} -c "import buildwb"',
+    ],
+)
+def test_python_c_still_names_the_outside_path(repo, monkeypatch, shape):
+    """A `python -c` prompt names an outside path in its code or its PYTHONPATH."""
+    from gaia.security import PathValidator
+
+    monkeypatch.setattr("gaia.security._system_temp_roots", lambda: set())
+    project = repo / "project"
+    project.mkdir()
+    scratch = repo / "gaia-scratch-1234"
+    scratch.mkdir()
+    (scratch / "buildwb.py").write_text("print('ran')\n")
+    folder = str(scratch.resolve())
+    script = str(scratch.resolve() / "buildwb.py")
+    command = shape.format(python=_python(), script=script, folder=folder)
+    handler = SSEOutputHandler()
+    agent = _agent(handler)
+    agent.path_validator = PathValidator(allowed_paths=[str(project)])
+
+    result, events = _drive(
+        agent,
+        handler,
+        {"command": command, "working_directory": str(project)},
+        on_prompt=_answer(handler, approved=False),
+    )
+
+    [request] = _prompts(events)
+    note = request["args"][RISK_NOTE_ARG]
+    assert note.startswith(NOTE_UNINSPECTABLE)
+    assert note.endswith(outside_note(script if "exec" in shape else folder))
+    assert result["status"] == "denied"
 
 
 def test_approve_once_runs_the_exact_line_once(repo):
@@ -779,7 +938,10 @@ def test_the_remaining_hard_refusals_never_prompt(repo, command):
     result, events = _drive(agent, handler, _shell(command, repo))
 
     assert _prompts(events) == [], f"{command!r} reached the prompt"
-    assert result["status"] == "error"
+    # A policy no is "denied" by GAIA, never a user's no.
+    assert result["status"] == "error" or (
+        result["status"] == "denied" and result.get("denied_by") == "policy"
+    )
     assert result["executed"] is False
     assert result.get("tier", TIER_REFUSE) == TIER_REFUSE
     assert _staged(repo) == {"tracked.txt"}

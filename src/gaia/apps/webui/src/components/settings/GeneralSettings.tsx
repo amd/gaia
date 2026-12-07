@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { RadioGroup } from '../RadioGroup';
+import { ResourceChoices } from '../ResourceChoices';
 import { useChatStore } from '../../stores/chatStore';
 import { useResourceMonitorStore } from '../../stores/resourceMonitorStore';
 import type { ThemePreference } from '../../utils/theme';
@@ -10,6 +11,7 @@ import { SettingsDisclosure } from './SettingsDisclosure';
 import { UpdatesSection } from './UpdatesSection';
 import { DEFAULT_CUSTOM, PALETTES, type CustomColors, type PaletteId } from '../../utils/palette';
 import { formatShortcut } from '../../utils/platform';
+import { visibleShortcuts } from '../ShortcutsDialog';
 import { LOCALES, localeOptionLabel, type MessageKey } from '../../i18n/registry';
 import { useT } from '../../i18n/useT';
 
@@ -31,16 +33,6 @@ const PALETTE_NAME: Record<PaletteId, MessageKey> = {
     dusk: 'palette.dusk',
     custom: 'settings.colors.custom',
 };
-
-const SHORTCUTS: Array<[string, MessageKey]> = [
-    ['Enter', 'settings.shortcut.send'],
-    ['Shift+Enter', 'settings.shortcut.newLine'],
-    ['Esc', 'settings.shortcut.stop'],
-    ['Mod+Shift+O', 'settings.shortcut.newChat'],
-    ['Mod+K', 'settings.shortcut.search'],
-    ['Mod+B', 'settings.shortcut.sidebar'],
-    ['Mod+,', 'settings.shortcut.settings'],
-];
 
 export function GeneralSettings() {
     const t = useT();
@@ -109,6 +101,9 @@ export function GeneralSettings() {
                 </label>
                 <span className="settings-hint" id="resources-hint">{t('resources.settingsHint')}</span>
             </div>
+            <SettingsDisclosure title={t('resources.choose')} titleId="resource-choices-label">
+                <ResourceChoices />
+            </SettingsDisclosure>
             <SettingsDisclosure title={t('settings.colors')} titleId="palette-label" defaultOpen={palette === 'custom'}>
                 <RadioGroup className="palette-grid" aria-labelledby="palette-label">
                     {PALETTES.map((p) => (
@@ -159,10 +154,10 @@ export function GeneralSettings() {
             <UpdatesSection />
             <SettingsDisclosure title={t('settings.shortcuts')}>
                 <dl className="shortcut-list">
-                    {SHORTCUTS.map(([keys, what]) => (
-                        <div key={keys} className="shortcut-row">
-                            <dt><kbd>{formatShortcut(keys)}</kbd></dt>
-                            <dd>{t(what)}</dd>
+                    {visibleShortcuts().map(({ label, keys }) => (
+                        <div key={label} className="shortcut-row">
+                            <dt><kbd dir="ltr">{formatShortcut(keys)}</kbd></dt>
+                            <dd>{t(label)}</dd>
                         </div>
                     ))}
                 </dl>

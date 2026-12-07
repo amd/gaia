@@ -31,7 +31,7 @@ from gaia.agents.base.system_context import (
     collect_system_info as _real_collect_system_info,
 )
 from gaia.llm.lemonade_client import SIDE_SLOT
-from tests.unit.faiss_support import require_faiss
+from gaia.utils.vector_index import METRIC_INNER_PRODUCT, FlatIndex
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -176,7 +176,7 @@ def _mock_v2_init_context():
                     return_value=np.random.rand(768).astype(np.float32),
                 ),
                 patch.object(MemoryMixin, "_backfill_embeddings", return_value=0),
-                patch.object(MemoryMixin, "_rebuild_faiss_index", return_value=None),
+                patch.object(MemoryMixin, "_rebuild_vector_index", return_value=None),
                 patch.object(
                     MemoryMixin,
                     "reconcile_memory",
@@ -231,7 +231,7 @@ def mixin_host(tmp_db_path):
             return_value=np.random.rand(768).astype(np.float32),
         ),
         patch.object(MemoryMixin, "_backfill_embeddings", return_value=0),
-        patch.object(MemoryMixin, "_rebuild_faiss_index", return_value=None),
+        patch.object(MemoryMixin, "_rebuild_vector_index", return_value=None),
         patch.object(
             MemoryMixin,
             "reconcile_memory",
@@ -1727,6 +1727,31 @@ class TestToolExecutionLogging:
         assert rows[0]["success"] == 0
         assert rows[0]["executed"] is False
         assert rows[0]["error"] == error
+
+    def test_tool_docs_go_to_the_model_not_the_tool_history(
+        self, mixin_host, monkeypatch
+    ):
+        """A malformed call's ``tool_docs`` reach the caller but stay out of the log."""
+        docs = "[Tool docs: write_file]\nPARAMETERS_SHOULD_NOT_BE_LOGGED"
+
+        def malformed(self_arg, name, args):
+            return {
+                "status": "error",
+                "error_type": "invalid_arguments",
+                "error": "missing path",
+                "tool_docs": docs,
+            }
+
+        monkeypatch.setattr(FakeAgent, "_execute_tool", malformed)
+
+        result = mixin_host._execute_tool("write_file", {})
+
+        assert result["tool_docs"] == docs
+        rows = mixin_host.memory_store.get_tool_history("write_file")
+        assert len(rows) == 1
+        assert "missing path" in rows[0]["result_summary"]
+        assert "PARAMETERS_SHOULD_NOT_BE_LOGGED" not in rows[0]["result_summary"]
+        assert "tool_docs" not in rows[0]["result_summary"]
 
     def test_execute_tool_logs_failure(self, mixin_host):
         """_execute_tool logs failed tool calls with error details."""
@@ -3795,7 +3820,7 @@ class TestMemoryReconciliation:
 
     def test_reconcile_memory_returns_dict_with_expected_keys(self, recon_host):
         """reconcile_memory() returns a dict with all expected keys."""
-        # No FAISS index → returns zeros immediately (real code path)
+        # No vector index → returns zeros immediately (real code path)
         result = recon_host.reconcile_memory()
         assert isinstance(result, dict)
         assert result == {
@@ -4220,78 +4245,74 @@ class TestQueryComplexityClassification:
         assert mixin_host._classify_query_complexity("") == 3
 
 
-try:
-    import faiss as _faiss
+class TestVectorDedupOnAdd:
+    """Test that _vector_add skips duplicate IDs."""
 
-    _HAS_FAISS = True
-except ImportError:
-    _faiss = None
-    _HAS_FAISS = False
-
-
-@pytest.mark.skipif(not _HAS_FAISS, reason="faiss-cpu not installed")
-class TestFAISSDedupOnAdd:
-    """Test that _faiss_add skips duplicate IDs."""
-
-    def test_faiss_add_skips_duplicate(self, mixin_host):
+    def test_vector_add_skips_duplicate(self, mixin_host):
         """Adding the same ID twice doesn't create a duplicate entry."""
 
-        mixin_host._faiss_index = _faiss.IndexFlatIP(768)
-        mixin_host._faiss_id_map = []
+        mixin_host._vector_index = FlatIndex(768, METRIC_INNER_PRODUCT)
+        mixin_host._vector_id_map = []
 
         vec = np.random.rand(768).astype(np.float32)
         vec = vec / np.linalg.norm(vec)
 
-        mixin_host._faiss_add("test-id-1", vec.copy())
-        assert mixin_host._faiss_index.ntotal == 1
+        mixin_host._vector_add("test-id-1", vec.copy())
+        assert mixin_host._vector_index.ntotal == 1
 
         # Adding same ID again should be a no-op
-        mixin_host._faiss_add("test-id-1", vec.copy())
-        assert mixin_host._faiss_index.ntotal == 1
-        assert len(mixin_host._faiss_id_map) == 1
+        mixin_host._vector_add("test-id-1", vec.copy())
+        assert mixin_host._vector_index.ntotal == 1
+        assert len(mixin_host._vector_id_map) == 1
 
 
-@pytest.mark.skipif(not _HAS_FAISS, reason="faiss-cpu not installed")
-class TestFAISSRemove:
-    """Test FAISS remove handles edge cases."""
+class TestVectorRemove:
+    """Test vector-index remove handles edge cases."""
 
-    def test_faiss_remove_nonexistent_is_noop(self, mixin_host):
+    def test_vector_remove_nonexistent_is_noop(self, mixin_host):
         """Removing a non-existent ID doesn't crash."""
-        mixin_host._faiss_index = _faiss.IndexFlatIP(768)
-        mixin_host._faiss_id_map = []
+        mixin_host._vector_index = FlatIndex(768, METRIC_INNER_PRODUCT)
+        mixin_host._vector_id_map = []
         # Should not raise
-        mixin_host._faiss_remove("nonexistent-id")
+        mixin_host._vector_remove("nonexistent-id")
 
-    def test_faiss_remove_single_item(self, mixin_host):
+    def test_vector_remove_single_item(self, mixin_host):
         """Removing the only item leaves an empty index."""
-        mixin_host._faiss_index = _faiss.IndexFlatIP(768)
-        mixin_host._faiss_id_map = []
+        mixin_host._vector_index = FlatIndex(768, METRIC_INNER_PRODUCT)
+        mixin_host._vector_id_map = []
 
         vec = np.random.rand(768).astype(np.float32)
         vec = vec / np.linalg.norm(vec)
-        mixin_host._faiss_add("only-id", vec)
-        assert mixin_host._faiss_index.ntotal == 1
+        mixin_host._vector_add("only-id", vec)
+        assert mixin_host._vector_index.ntotal == 1
 
-        mixin_host._faiss_remove("only-id")
-        assert mixin_host._faiss_index.ntotal == 0
-        assert len(mixin_host._faiss_id_map) == 0
+        mixin_host._vector_remove("only-id")
+        assert mixin_host._vector_index.ntotal == 0
+        assert len(mixin_host._vector_id_map) == 0
 
-    def test_faiss_remove_preserves_other_items(self, mixin_host):
+    def test_vector_remove_preserves_other_items(self, mixin_host):
         """Removing one item preserves the others."""
-        mixin_host._faiss_index = _faiss.IndexFlatIP(768)
-        mixin_host._faiss_id_map = []
+        mixin_host._vector_index = FlatIndex(768, METRIC_INNER_PRODUCT)
+        mixin_host._vector_id_map = []
 
+        vecs = []
         for i in range(3):
             vec = np.random.rand(768).astype(np.float32)
             vec = vec / np.linalg.norm(vec)
-            mixin_host._faiss_add(f"id-{i}", vec)
-        assert mixin_host._faiss_index.ntotal == 3
+            vecs.append(vec)
+            mixin_host._vector_add(f"id-{i}", vec)
+        assert mixin_host._vector_index.ntotal == 3
 
-        mixin_host._faiss_remove("id-1")
-        assert mixin_host._faiss_index.ntotal == 2
-        assert "id-0" in mixin_host._faiss_id_map
-        assert "id-2" in mixin_host._faiss_id_map
-        assert "id-1" not in mixin_host._faiss_id_map
+        mixin_host._vector_remove("id-1")
+        assert mixin_host._vector_index.ntotal == 2
+        assert "id-0" in mixin_host._vector_id_map
+        assert "id-2" in mixin_host._vector_id_map
+        assert "id-1" not in mixin_host._vector_id_map
+        # Each surviving id still points at its own vector, not its neighbour's.
+        for i in (0, 2):
+            top_id, score = mixin_host._vector_search(vecs[i], 1)[0]
+            assert top_id == f"id-{i}"
+            assert score == pytest.approx(1.0, abs=1e-5)
 
 
 class TestRecallTimeRangeOnly:
@@ -4335,8 +4356,8 @@ class TestEmbedTextNormalization:
         assert abs(norm - 1.0) < 1e-5, f"Expected unit norm, got {norm}"
 
 
-class TestProceduresFaissIndex:
-    """Phase 0b — the procedures FAISS index is separate from the knowledge index."""
+class TestProceduresVectorIndex:
+    """Phase 0b — the procedures vector index is separate from the knowledge index."""
 
     def _blob(self):
         from gaia.agents.base.memory import EMBEDDING_DIM, _embedding_to_blob
@@ -4346,26 +4367,24 @@ class TestProceduresFaissIndex:
     def test_rebuild_builds_independently_of_knowledge_index(self, mixin_host):
         """Rebuilding the procedures index indexes procedures only, leaving the
         knowledge index object untouched."""
-        require_faiss()
         pid = mixin_host.memory_store.put_skill(
             name="proc-one",
             when_to_use="trigger one",
             markdown_body="# body",
             embedding=self._blob(),
         )
-        # Sentinel proves _rebuild_proc_faiss_index never reaches the knowledge index.
-        mixin_host._faiss_index = "SENTINEL_KNOWLEDGE_INDEX"
+        # Sentinel proves _rebuild_proc_vector_index never reaches the knowledge index.
+        mixin_host._vector_index = "SENTINEL_KNOWLEDGE_INDEX"
 
-        mixin_host._rebuild_proc_faiss_index()
+        mixin_host._rebuild_proc_vector_index()
 
-        assert mixin_host._proc_faiss_index is not None
-        assert mixin_host._proc_faiss_index.ntotal == 1
-        assert mixin_host._proc_faiss_id_map == [pid]
-        assert mixin_host._faiss_index == "SENTINEL_KNOWLEDGE_INDEX"
+        assert mixin_host._proc_vector_index is not None
+        assert mixin_host._proc_vector_index.ntotal == 1
+        assert mixin_host._proc_vector_id_map == [pid]
+        assert mixin_host._vector_index == "SENTINEL_KNOWLEDGE_INDEX"
 
     def test_disabled_procedure_excluded_from_index(self, mixin_host):
         """A disabled procedure is not indexed, so it can never be recalled."""
-        require_faiss()
         enabled_id = mixin_host.memory_store.put_skill(
             name="enabled-proc",
             when_to_use="recall me",
@@ -4380,42 +4399,39 @@ class TestProceduresFaissIndex:
             enabled=False,
         )
 
-        mixin_host._rebuild_proc_faiss_index()
+        mixin_host._rebuild_proc_vector_index()
 
-        assert mixin_host._proc_faiss_id_map == [enabled_id]
-        assert mixin_host._proc_faiss_index.ntotal == 1
+        assert mixin_host._proc_vector_id_map == [enabled_id]
+        assert mixin_host._proc_vector_index.ntotal == 1
 
     def test_empty_when_no_procedures(self, mixin_host):
         """With zero procedures the index builds empty (a no-op cost)."""
-        require_faiss()
-        mixin_host._rebuild_proc_faiss_index()
-        assert mixin_host._proc_faiss_index.ntotal == 0
-        assert mixin_host._proc_faiss_id_map == []
+        mixin_host._rebuild_proc_vector_index()
+        assert mixin_host._proc_vector_index.ntotal == 0
+        assert mixin_host._proc_vector_id_map == []
 
-    def test_proc_faiss_add_is_idempotent(self, mixin_host):
-        """_proc_faiss_add() appends once and skips a duplicate id."""
-        require_faiss()
+    def test_proc_vector_add_is_idempotent(self, mixin_host):
+        """_proc_vector_add() appends once and skips a duplicate id."""
         from gaia.agents.base.memory import EMBEDDING_DIM
 
-        mixin_host._rebuild_proc_faiss_index()  # start from an empty index
+        mixin_host._rebuild_proc_vector_index()  # start from an empty index
         vec = np.random.rand(EMBEDDING_DIM).astype(np.float32)
 
-        mixin_host._proc_faiss_add("proc_new", vec)
-        mixin_host._proc_faiss_add("proc_new", vec)  # duplicate — must be skipped
+        mixin_host._proc_vector_add("proc_new", vec)
+        mixin_host._proc_vector_add("proc_new", vec)  # duplicate — must be skipped
 
-        assert mixin_host._proc_faiss_index.ntotal == 1
-        assert mixin_host._proc_faiss_id_map == ["proc_new"]
+        assert mixin_host._proc_vector_index.ntotal == 1
+        assert mixin_host._proc_vector_id_map == ["proc_new"]
 
     def test_init_memory_sets_proc_index_state(self, mixin_host):
         """init_memory() builds an empty procedures index when there are none.
 
         Proves Step 4b ran in the real init path (with a live store) — the
-        index is an empty FAISS object, not the uninitialized None state.
+        index is an empty index object, not the uninitialized None state.
         """
-        require_faiss()
-        assert mixin_host._proc_faiss_index is not None
-        assert mixin_host._proc_faiss_index.ntotal == 0
-        assert mixin_host._proc_faiss_id_map == []
+        assert mixin_host._proc_vector_index is not None
+        assert mixin_host._proc_vector_index.ntotal == 0
+        assert mixin_host._proc_vector_id_map == []
 
 
 # Valid intermediate distiller output → name "triage-support-ticket".
@@ -4475,7 +4491,6 @@ class TestSynthesizeSkills:
 
     def test_creates_procedure_with_provenance_and_indexes_it(self, mixin_host):
         """3 qualifying sessions → one procedures row with correct provenance."""
-        require_faiss()
         store = mixin_host._memory_store
         sids = ["sess_a1", "sess_b2", "sess_c3"]
         for sid in sids:
@@ -4492,8 +4507,8 @@ class TestSynthesizeSkills:
         assert rows[0]["provenance"]["source"] == "synthesized"
         assert set(rows[0]["provenance"]["from_sessions"]) == set(sids)
         # The new when_to_use vector was added to the SEPARATE procedures index.
-        assert mixin_host._proc_faiss_index.ntotal == 1
-        assert rows[0]["id"] in mixin_host._proc_faiss_id_map
+        assert mixin_host._proc_vector_index.ntotal == 1
+        assert rows[0]["id"] in mixin_host._proc_vector_id_map
 
     def test_embedder_failure_reraises(self, mixin_host):
         """Fail-loud: an embedder failure during synthesis propagates (no fallback)."""
@@ -4567,7 +4582,6 @@ class TestSynthesizeSkills:
 
     def test_rerun_is_noop_and_never_deletes(self, mixin_host):
         """Reconcile issues NOOP on a re-run — the row is kept, never duplicated."""
-        require_faiss()
         store = mixin_host._memory_store
         for sid in ["s1", "s2", "s3"]:
             _seed_qualifying_session(store, sid, "triage a ticket")
@@ -4590,7 +4604,6 @@ class TestSynthesizeSkills:
         the two candidates differ only by name — the exact regression the fix
         targets.  Under the old exact-name match this produced 2 enabled rows.
         """
-        require_faiss()
         store = mixin_host._memory_store
         goal = "Summarize my unread emails"
 
@@ -4691,7 +4704,7 @@ def _seed_procedure(
         enabled=enabled,
     )
     if rebuild:
-        host._rebuild_proc_faiss_index()
+        host._rebuild_proc_vector_index()
     return pid
 
 
@@ -4711,7 +4724,6 @@ class TestRecallSkill:
 
     def test_recall_returns_matching_procedure_full_body(self, mixin_host):
         """A goal matching a stored procedure recalls it with the FULL body."""
-        require_faiss()
         body = "# Triage\n1. pull docs\n2. read log\n## Edge cases\n- escalate"
         _seed_procedure(mixin_host, name="triage-support-ticket", body=body)
 
@@ -4728,7 +4740,6 @@ class TestRecallSkill:
 
     def test_recall_stamps_last_used_at(self, mixin_host):
         """Recalling a procedure records last_used_at (status 'Last recalled')."""
-        require_faiss()
         pid = _seed_procedure(mixin_host, name="touched-proc")
         store = mixin_host._memory_store
         assert store.search_skills(skill_id=pid)[0]["last_used_at"] is None
@@ -4739,7 +4750,6 @@ class TestRecallSkill:
 
     def test_recall_carries_the_row_id(self, mixin_host):
         """The recalled procedure names its row, so its outcome can be counted."""
-        require_faiss()
         pid = _seed_procedure(mixin_host, name="counted-proc")
 
         (skill,) = mixin_host.recall_skill("any goal")
@@ -4748,7 +4758,6 @@ class TestRecallSkill:
 
     def test_a_declined_turn_counts_against_the_recalled_procedure(self, mixin_host):
         """A person declining in a recalled turn is a failed attempt (#2865)."""
-        require_faiss()
         pid = mixin_host._memory_store.put_skill(
             name="counted-proc",
             when_to_use="Triage a ticket.",
@@ -4758,7 +4767,7 @@ class TestRecallSkill:
             attempt_count=9,
             embedding=_embedding_to_blob_for(mixin_host, "Triage a ticket."),
         )
-        mixin_host._rebuild_proc_faiss_index()
+        mixin_host._rebuild_proc_vector_index()
 
         with patch.object(
             FakeAgent,
@@ -4771,7 +4780,6 @@ class TestRecallSkill:
         assert (row["success_count"], row["attempt_count"]) == (9, 10)
 
     def test_a_turn_with_no_prompt_leaves_the_record_alone(self, mixin_host):
-        require_faiss()
         pid = _seed_procedure(mixin_host, name="counted-proc")
 
         mixin_host.process_query("triage this ticket")
@@ -4786,13 +4794,11 @@ class TestRecallSkill:
 
     def test_empty_index_returns_empty(self, mixin_host):
         """With zero procedures the index is empty → recall returns []."""
-        require_faiss()
-        assert mixin_host._proc_faiss_index.ntotal == 0
+        assert mixin_host._proc_vector_index.ntotal == 0
         assert mixin_host.recall_skill("any goal") == []
 
     def test_disabled_procedure_not_recalled(self, mixin_host):
         """A disabled procedure is excluded from the index → never recalled."""
-        require_faiss()
         _seed_procedure(mixin_host, name="enabled-proc")
         _seed_procedure(mixin_host, name="disabled-proc", enabled=False)
 
@@ -4807,11 +4813,10 @@ class TestRecallSkill:
         disabled after the index was built is excluded at read time — before any
         rebuild.
         """
-        require_faiss()
         pid = _seed_procedure(mixin_host, name="proc-x")
         assert [s.name for s in mixin_host.recall_skill("goal")] == ["proc-x"]
 
-        # Disable WITHOUT rebuilding the FAISS index (it still maps to pid).
+        # Disable WITHOUT rebuilding the vector index (it still maps to pid).
         mixin_host._memory_store.put_skill(
             skill_id=pid,
             name="proc-x",
@@ -4824,7 +4829,6 @@ class TestRecallSkill:
 
     def test_superseded_procedure_not_recalled(self, mixin_host):
         """A superseded procedure is excluded at fetch time (include_superseded=False)."""
-        require_faiss()
         old_id = _seed_procedure(mixin_host, name="proc-y")
         # Mark it superseded by a (notional) newer id, without rebuilding.
         mixin_host._memory_store.supersede_skill(old_id, "proc_newer")
@@ -4833,7 +4837,6 @@ class TestRecallSkill:
 
     def test_below_tau_match_is_dropped(self, mixin_host):
         """A nearest neighbour below SIMILARITY_TAU is not injected (unrelated goal)."""
-        require_faiss()
         from gaia.agents.base.memory import EMBEDDING_DIM, _embedding_to_blob
 
         e1 = np.zeros(EMBEDDING_DIM, dtype=np.float32)
@@ -4847,14 +4850,13 @@ class TestRecallSkill:
             markdown_body="# B\n1. s\n## Edge cases\n- e",
             embedding=_embedding_to_blob(e1),
         )
-        mixin_host._rebuild_proc_faiss_index()
+        mixin_host._rebuild_proc_vector_index()
 
         with patch.object(type(mixin_host), "_embed_text", return_value=e2):
             assert mixin_host.recall_skill("completely unrelated goal") == []
 
     def test_at_tau_match_is_kept(self, mixin_host):
         """A match at/above SIMILARITY_TAU IS recalled (positive control for tau)."""
-        require_faiss()
         from gaia.agents.base.memory import EMBEDDING_DIM, _embedding_to_blob
 
         e1 = np.zeros(EMBEDDING_DIM, dtype=np.float32)
@@ -4866,7 +4868,7 @@ class TestRecallSkill:
             markdown_body="# B\n1. s\n## Edge cases\n- e",
             embedding=_embedding_to_blob(e1),
         )
-        mixin_host._rebuild_proc_faiss_index()
+        mixin_host._rebuild_proc_vector_index()
 
         with patch.object(type(mixin_host), "_embed_text", return_value=e1):
             skills = mixin_host.recall_skill("the matching goal")
@@ -4879,7 +4881,6 @@ class TestRecallSkill:
         Recall is an enhancement on the hot path: a transient embedder hiccup
         must degrade to the pre-synthesis behavior, never crash the user's turn.
         """
-        require_faiss()
         _seed_procedure(mixin_host)  # index non-empty so recall reaches the embed step
 
         with patch.object(
@@ -4897,10 +4898,9 @@ class TestRecallSkill:
 
     def test_top_k_caps_results(self, mixin_host):
         """recall_skill returns at most top_k procedures."""
-        require_faiss()
         for i in range(4):
             _seed_procedure(mixin_host, name=f"proc-{i}", rebuild=False)
-        mixin_host._rebuild_proc_faiss_index()
+        mixin_host._rebuild_proc_vector_index()
 
         assert len(mixin_host.recall_skill("goal", top_k=2)) == 2
 
@@ -4911,7 +4911,6 @@ class TestRecallSkill:
         1.0 drops it and a tau of 0.0 keeps it — proving the injection path's
         pre-resolved threshold is honored.
         """
-        require_faiss()
         _seed_procedure(mixin_host, name="proc-tau")
 
         assert mixin_host.recall_skill("goal", similarity_tau=1.5) == []
@@ -5143,13 +5142,12 @@ class TestRecallOnceProcedureCache:
     """_refresh_recalled_skills recalls once and caches both consumers (#1451).
 
     The tool-loader SKILL signal reuses the per-turn recall cache rather than
-    issuing a second recall_skill (embed + FAISS) call — that reuse is what keeps
+    issuing a second recall_skill (embed + vector search) call — that reuse is what keeps
     Part 3 free on TTFT, so it is guarded here.
     """
 
     def test_refresh_caches_recalled_skills_for_the_loader(self, mixin_host):
         """The matched DistilledProcedure objects are cached, and their tools flatten+dedupe."""
-        require_faiss()
         _seed_procedure(
             mixin_host,
             name="triage-proc",
@@ -5164,7 +5162,6 @@ class TestRecallOnceProcedureCache:
 
     def test_recall_runs_once_for_both_consumers(self, mixin_host):
         """recall_skill fires exactly once per turn; both consumers read the cache."""
-        require_faiss()
         _seed_procedure(mixin_host, name="proc-x", tools_required=["read_file"])
 
         with patch.object(
@@ -5180,8 +5177,7 @@ class TestRecallOnceProcedureCache:
 
     def test_off_state_caches_empty_and_skips_settings_read(self, mixin_host):
         """Empty index → no settings read, empty caches (the zero-cost off-state)."""
-        require_faiss()
-        assert mixin_host._proc_faiss_index.ntotal == 0
+        assert mixin_host._proc_vector_index.ntotal == 0
 
         with patch("gaia.agents.base.memory._load_memory_settings") as mock_settings:
             mixin_host._refresh_recalled_skills("any goal")
@@ -5251,7 +5247,7 @@ def composing_host(tmp_db_path):
             return_value=np.random.rand(768).astype(np.float32),
         ),
         patch.object(MemoryMixin, "_backfill_embeddings", return_value=0),
-        patch.object(MemoryMixin, "_rebuild_faiss_index", return_value=None),
+        patch.object(MemoryMixin, "_rebuild_vector_index", return_value=None),
         patch.object(
             MemoryMixin,
             "reconcile_memory",
@@ -5285,7 +5281,6 @@ class TestRecalledSkillInjection:
         The recalled set changes from turn to turn; carried in the system prompt
         it made the server re-read the whole conversation whenever it did.
         """
-        require_faiss()
         composing_host._memory_post_init_pending = False  # isolate from synthesis
         _seed_procedure(
             composing_host,
@@ -5308,7 +5303,6 @@ class TestRecalledSkillInjection:
         procedures, the composed system prompt is byte-identical to a build
         without procedural memory.
         """
-        require_faiss()
         composing_host._memory_post_init_pending = False
 
         before = composing_host.system_prompt
@@ -5321,7 +5315,6 @@ class TestRecalledSkillInjection:
 
     def test_injection_removed_when_recall_set_empties(self, composing_host):
         """Disabling the only match drops it from the next turn's message."""
-        require_faiss()
         composing_host._memory_post_init_pending = False
         pid = _seed_procedure(
             composing_host,
@@ -5339,7 +5332,7 @@ class TestRecalledSkillInjection:
             markdown_body="# B\n1. step\n## Edge cases\n- e",
             enabled=False,
         )
-        composing_host._rebuild_proc_faiss_index()
+        composing_host._rebuild_proc_vector_index()
 
         assert "proc-x" not in composing_host.process_query("goal two")["result"]
         assert composing_host._recalled_skill_prompt == ""
@@ -5435,7 +5428,7 @@ class TestStableMemorySectionIsFrozen:
 # The live flagship store reported procedures: {total: 5, active: 4,
 # last_recalled: None} — a procedure written by skill synthesis had never once
 # been recalled, despite near-verbatim repeats of its trigger phrase occurring
-# well after it was stored. The wiring itself (put_skill -> FAISS index ->
+# well after it was stored. The wiring itself (put_skill -> vector index ->
 # recall_skill -> _refresh_recalled_skills -> the turn's memory context) turned
 # out to be intact — TestRecalledSkillInjection
 # above already proves it end to end. What was genuinely missing: recall_skill
@@ -5454,7 +5447,6 @@ class TestRecallEndToEndReachesThePrompt:
     """
 
     def test_put_skill_is_recalled_into_the_turn(self, composing_host):
-        require_faiss()
         from gaia.agents.base.memory import _embedding_to_blob
 
         composing_host._memory_post_init_pending = False  # isolate from synthesis
@@ -5470,7 +5462,7 @@ class TestRecallEndToEndReachesThePrompt:
             tools_required=["shell"],
             embedding=_embedding_to_blob(composing_host._embed_text(trigger)),
         )
-        composing_host._rebuild_proc_faiss_index()
+        composing_host._rebuild_proc_vector_index()
         assert (
             composing_host._memory_store.search_skills(skill_id=pid)[0]["last_used_at"]
             is None
@@ -5499,7 +5491,6 @@ class TestRecallSkillObservability:
     """
 
     def test_below_tau_miss_logs_the_score_and_tau(self, mixin_host, caplog):
-        require_faiss()
         from gaia.agents.base.memory import EMBEDDING_DIM, _embedding_to_blob
 
         e1 = np.zeros(EMBEDDING_DIM, dtype=np.float32)
@@ -5513,7 +5504,7 @@ class TestRecallSkillObservability:
             markdown_body="# B\n1. s\n## Edge cases\n- e",
             embedding=_embedding_to_blob(e1),
         )
-        mixin_host._rebuild_proc_faiss_index()
+        mixin_host._rebuild_proc_vector_index()
 
         with patch.object(type(mixin_host), "_embed_text", return_value=e2):
             with caplog.at_level(
@@ -5527,7 +5518,6 @@ class TestRecallSkillObservability:
         assert "tau=" in caplog.text.lower()
 
     def test_hit_logs_the_matched_procedure_name(self, mixin_host, caplog):
-        require_faiss()
         pid = _seed_procedure(mixin_host, name="triage-support-ticket")
 
         with caplog.at_level(logging.INFO, logger="gaia.agents.base.procedural_memory"):
@@ -5541,8 +5531,7 @@ class TestRecallSkillObservability:
     def test_empty_index_logs_distinctly_from_a_below_tau_miss(
         self, mixin_host, caplog
     ):
-        require_faiss()
-        assert mixin_host._proc_faiss_index.ntotal == 0
+        assert mixin_host._proc_vector_index.ntotal == 0
 
         with caplog.at_level(logging.INFO, logger="gaia.agents.base.procedural_memory"):
             result = mixin_host.recall_skill("any goal")
@@ -5596,7 +5585,6 @@ class TestRecallReducesToolSteps:
     """
 
     def test_recalled_recipe_cuts_tool_steps_vs_baseline(self, composing_host):
-        require_faiss()
         composing_host._memory_post_init_pending = False  # isolate from synthesis
 
         needed = ["query_documents", "read_file", "remember"]
@@ -5886,10 +5874,11 @@ class TestBackgroundExtraction:
 
     @staticmethod
     def _stored_contents(host):
-        return [
-            item["content"]
-            for item in host._memory_store.get_by_category("fact", context="global")
-        ]
+        # Any context: an extracted fact is filed under the turn's workspace.
+        rows = host._memory_store._conn.execute(
+            "SELECT content FROM knowledge WHERE category = 'fact'"
+        ).fetchall()
+        return [row[0] for row in rows]
 
     def test_another_workspaces_lesson_stays_out_of_the_extraction_prompt(
         self, bg_host
@@ -6374,7 +6363,7 @@ def test_side_request_hides_calls_from_the_turn_recorder_on_its_thread_only():
 # Side requests turn a thinking model's reasoning off
 # ===========================================================================
 
-_THINKING_MODEL = "Qwen3.6-35B-A3B-GGUF"
+_THINKING_MODEL = "Qwen4-35B-A3B-GGUF"
 _NO_THINKING = {"enable_thinking": False}
 
 
@@ -6480,7 +6469,6 @@ class TestSideRequestsDisableThinking:
     def test_reconciliation_turns_thinking_off(self, host):
         from gaia.agents.base.memory import _embedding_to_blob
 
-        require_faiss()
         vec = np.ones(host._embedding_dim, dtype=np.float32)
         items = [
             {
@@ -6490,9 +6478,13 @@ class TestSideRequestsDisableThinking:
                 "created_at": "2026-01-01T00:00:00",
                 "metadata": {},
             }
-            for item_id in ("k-a", "k-b")
+            # Real rows: reconciliation fails loudly when it cannot mark a pair.
+            for item_id in (
+                host._memory_store.store(category="fact", content=content)
+                for content in ("User deploys on Fridays", "User reviews on Mondays")
+            )
         ]
-        host._faiss_index = MagicMock(ntotal=2)
+        host._vector_index = MagicMock(ntotal=2)
         host.chat = _chat_for(_THINKING_MODEL, text='{"relationship": "neutral"}')
 
         with patch.object(
@@ -6576,7 +6568,6 @@ class TestSideRequestsDropReasoning:
     def test_reconciliation(self, host, shape):
         from gaia.agents.base.memory import _embedding_to_blob
 
-        require_faiss()
         vec = np.ones(host._embedding_dim, dtype=np.float32)
         items = [
             {
@@ -6586,9 +6577,13 @@ class TestSideRequestsDropReasoning:
                 "created_at": "2026-01-01T00:00:00",
                 "metadata": {},
             }
-            for item_id in ("k-a", "k-b")
+            # Real rows: reconciliation fails loudly when it cannot mark a pair.
+            for item_id in (
+                host._memory_store.store(category="fact", content=content)
+                for content in ("User deploys on Fridays", "User reviews on Mondays")
+            )
         ]
-        host._faiss_index = MagicMock(ntotal=2)
+        host._vector_index = MagicMock(ntotal=2)
         reply = _with_reasoning(shape, '{"relationship": "reinforce"}')
         host.chat = _chat_for("Gemma-4-E4B-it-GGUF", reply)
 

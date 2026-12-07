@@ -2,14 +2,28 @@
 // SPDX-License-Identifier: MIT
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
-import type { Components } from 'react-markdown';
-import { Copy, Check, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText } from 'lucide-react';
+import type { Components, Options as MarkdownOptions } from 'react-markdown';
+import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal } from 'lucide-react';
+import { useTerminalStore } from '../stores/terminalStore';
+import { offerCommand } from '../terminal/terminalActions';
+import { runnableCommand } from '../utils/shellCommand';
 import ReactMarkdown from 'react-markdown';
-import { SAFE_DISALLOWED_ELEMENTS, joinAttachmentLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
+import { SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
+import { AttachmentLink } from './AttachmentLink';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import temml from 'temml';
+import 'temml/dist/Temml-Local.css';
 import remarkWindowsPaths from '../utils/remarkWindowsPaths';
-import { remarkSoftBreaks } from '../utils/remarkSoftBreaks';
-import { AgentActivity } from './AgentActivity';
+import { remarkDocumentBreaks, remarkSoftBreaks } from '../utils/remarkSoftBreaks';
+import { remarkKeepIndent } from '../utils/remarkKeepIndent';
+import { remarkSkillCommand } from '../utils/remarkSkillCommand';
+import { useInstalledSkills } from '../utils/installedSkills';
+import { namesASkill } from '../utils/skillCommand';
+import { SkillMention } from './SkillMention';
+import { normalizeMathDelimiters } from '../utils/mathDelimiters';
+import { remarkNumericColumns } from '../utils/remarkNumericColumns';
+import { AgentActivity, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
@@ -19,22 +33,32 @@ import { AnswerStats, type TurnEnding } from './AnswerStats';
 import { displayModelName, useInferencePlace, useModelNames } from '../stores/modelStore';
 import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../utils/modelWait';
 import { localizeLiveStatus } from '../utils/liveStatus';
-import type { Message, AgentStep, RenderCardData } from '../types';
+import { eyesPhase, finalGlyph, replyMood, type EyesGlyph } from '../utils/gaiaEyes';
+import { LiveEyes, MoodEyes } from './StepGlyph';
+import type { Message, AgentStep, RenderCardData, SkillInfo } from '../types';
 import { TurnChanges } from './TurnChanges';
+import { DocumentCards } from './artifact-pane/DocumentCards';
+import { ranChangingTool } from '../hooks/useSessionProgram';
 import { ReadAloudButton, ReadAloudError, ReadAloudNote } from './ReadAloudButton';
 import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from './TroubleshootingReport';
-import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, sizeLabel } from './LongContent';
+import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, messageExcerpt, sizeLabel } from './LongContent';
+import { SentElementChips } from './browser-pane/ElementChip';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
-import type { MessageKey } from '../i18n/registry';
+import type { MessageKey, MessageRef } from '../i18n/registry';
 import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
+import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
+import { describeFailedTurn, failedTurnDetails } from '../utils/failedTurn';
+import { splitUploadedImages } from '../utils/messageImages';
+import { ImageThumbs } from './ImageThumbs';
 import {
     buildCitationIndex, docForToken, findCitations, findPages,
-    type CitationIndex, type FoundPage, type LibraryDoc,
+    type CitationIndex, type CitedDoc, type FoundPage,
 } from '../utils/citations';
 import './MessageBubble.css';
+import { visibleName, markStrayDirection } from './CalendarApproval';
 
 interface MessageBubbleProps {
     message: Message;
@@ -90,7 +114,7 @@ interface MessageBubbleProps {
  * "Reasoning — 38 words so far"), or "Thinking..." until the first one arrives.
  * One calm line in the UI font; the whole label shows at once.
  */
-function ThinkingIndicator({ active, label, awaitingUser = false }: { active: boolean; label?: string | null; awaitingUser?: boolean }) {
+function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain' }: { active: boolean; label?: string | null; awaitingUser?: boolean; glyph?: EyesGlyph }) {
     const t = useT();
     const text = awaitingUser ? t('activity.waiting') : (label ? localizeLiveStatus(t, label) : t('msg.thinking'));
     const elapsed = useElapsedSeconds(active, text);
@@ -99,18 +123,22 @@ function ThinkingIndicator({ active, label, awaitingUser = false }: { active: bo
     const modelWaitElapsed = useElapsedSeconds(waitingOnModel);
     const place = useInferencePlace();
 
-    if (!active) return null;
+    // Her mood often arrives with the answer's first words: the eyes stay to play it, then fold away.
+    if (!active) return <MoodEyes glyph={glyph} />;
 
     const showModelWaitHint = waitingOnModel && modelWaitElapsed >= MODEL_WAIT_HINT_S;
 
     return (
         <span className={`thinking-indicator${!awaitingUser ? ' is-live' : ''}`}>
-            <span className="thinking-indicator-text">{text}</span>
-            {!awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
-                <span className="thinking-indicator-elapsed"> · <bdi dir="ltr">{elapsed}s</bdi></span>
-            )}
+            <span className="step-glyph is-live" aria-hidden="true"><LiveEyes phase={eyesPhase(label, awaitingUser)} /></span>
+            <span>
+                <span className="thinking-indicator-text">{text}</span>
+                {!awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
+                    <span className="thinking-indicator-elapsed"> · <bdi dir="ltr">{elapsed}s</bdi></span>
+                )}
+            </span>
             {showModelWaitHint && (
-                <span className="thinking-indicator-hint" role="status">{t(place?.remote === false ? 'live.localModelWaitHint' : 'live.modelWaitHint')}</span>
+                <span className="thinking-indicator-hint" role="status">{place?.remote === false ? t('live.localModelWaitHint', { n: String(MODEL_WAIT_HINT_S) }) : t('live.modelWaitHint')}</span>
             )}
         </span>
     );
@@ -138,6 +166,13 @@ const MODEL_FAILURE_RE = /^The model (?:call failed|stopped responding) at step 
 
 export function isModelFailure(content: string): boolean {
     return MODEL_FAILURE_RE.test(content.trimStart());
+}
+
+/** The agent's own crash or start failure, which ends by naming its log folder (relay `stream_ended_text`). */
+const AGENT_LOG_DIR_RE = /[\\/]agents[\\/][^\\/\s]+[\\/]logs\b/;
+
+export function namesAgentLog(content: string): boolean {
+    return AGENT_LOG_DIR_RE.test(content);
 }
 
 const CHAT_REPORT_CLASSES: ReportClasses = {
@@ -351,10 +386,6 @@ const KNOWN_CODE_LANGS = new Set([
     'matlab', 'octave', 'fortran', 'cobol', 'pascal', 'delphi', 'ada',
     'assembly', 'asm', 'nasm', 'wasm', 'solidity', 'sol', 'verilog', 'vhdl',
     'text', 'txt', 'plaintext', 'diff', 'patch', 'log',
-    // Retired fence-payload tags (#2109 cutover): cards now arrive via
-    // tool_result.render, never fences. Kept ONLY so pre-cutover session
-    // history shows those payloads as fenced JSON code blocks, not bare prose.
-    'email_pre_scan', 'email-pre-scan',
 ]);
 
 /**
@@ -454,6 +485,22 @@ function formatFullTimestamp(iso: string, t: Translate): string {
     });
 }
 
+/** "11:13 PM" today, "Yesterday, 4:10 PM", "Nov 9, 4:10 PM" this year, with the year before that. */
+export function formatShortTimestamp(iso: string, t: Translate, now: Date = new Date()): string {
+    if (!iso) return '';
+    const when = new Date(iso);
+    const locale = dateLocale(t);
+    const time = when.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
+    const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const daysAgo = Math.round((dayStart(now) - dayStart(when)) / 86_400_000);
+    if (daysAgo === 0) return time;
+    if (daysAgo === 1) return t('msg.yesterdayAt', { time });
+    return when.toLocaleString(locale, {
+        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+        ...(when.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
+    });
+}
+
 /** What the server persists for a turn stopped before it wrote any text (_empty_answer_outcome). */
 const SERVER_CANCELLED_TEXT = 'Cancelled.';
 
@@ -462,6 +509,9 @@ const CUT_OFF_NOTICES: ReadonlyArray<readonly [string, MessageKey]> = [
     ['This answer was interrupted when GAIA closed. Send again to retry.', 'msg.cutOff.interrupted'],
     ['This answer was interrupted before it finished. Send again to retry.', 'msg.cutOff.cancelled'],
     ['This answer ended before GAIA could save a reply. Send again to retry.', 'msg.cutOff.noReply'],
+    // gaia/ui/scheduler.py: a run its schedule's deletion or pause stopped.
+    ['This run was stopped because its schedule was deleted.', 'msg.cutOff.scheduleDeleted'],
+    ['This run was stopped because its schedule was paused.', 'msg.cutOff.schedulePaused'],
 ];
 
 /** restart_recovery.tools_ran_notice, the line the server puts just above a cut-off notice. */
@@ -483,6 +533,18 @@ export function splitCutOff(content: string): CutOff | null {
     const tools = TOOLS_RAN_RE.exec(text);
     if (tools) text = text.slice(0, tools.index).trimEnd();
     return { body: text, notice: hit[1], tools: tools ? tools[1] : null };
+}
+
+/** Map comma-separated internal tool IDs from restart_recovery into localized action labels. */
+function formatCutOffTools(
+    rawTools: string,
+    say: (key: MessageKey, params?: MessageRef['params']) => string,
+): string {
+    const labels = rawTools
+        .split(',')
+        .map((name) => toolActionLabel(name, say))
+        .filter(Boolean);
+    return Array.from(new Set(labels)).join(', ');
 }
 
 /** How an assistant turn ended short of an answer, or undefined when it answered. */
@@ -582,9 +644,16 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         const steps = dropAnswerDrafts(agentSteps, message.content);
         return isStreaming ? { steps, echoed: false, endedBy: null } : dropErrorsEchoedInAnswer(steps, message.content);
     }, [agentSteps, message.content, message.role, isStreaming]);
-    const isError = message.role === 'assistant' && (echo.echoed || message.failed === true || isErrorContent(message.content));
+    const isError = message.role === 'assistant'
+        && (echo.echoed || message.failed === true || message.stalled === true || isErrorContent(message.content));
     const place = useInferencePlace();
     const showServerLog = useLogsStore((s) => s.show);
+    const openSettings = useChatStore((s) => s.openSettings);
+    const jumpToSetting = useChatStore((s) => s.jumpToSetting);
+    const failedTurn = useMemo(
+        () => (isError && !isStreaming ? describeFailedTurn(message.content) : null),
+        [isError, isStreaming, message.content],
+    );
     const stopState = message.role === 'assistant'
         ? message.stopState ?? (message.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined)
         : undefined;
@@ -596,23 +665,51 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const endedBy = cutOff ? null : echo.endedBy;
     // What the user typed is never agent output — render it verbatim.
     // Memoized because the assistant path runs a brace-depth parser.
+    const userParts = useMemo(
+        () => (message.role === 'user' ? splitUploadedImages(message.content) : null),
+        [message.content, message.role],
+    );
     const cleanedContent = useMemo(
         () => {
-            if (message.role === 'user') return message.content;
+            if (userParts) return markStrayDirection(userParts.text);
             const body = cutOff
                 ? cutOff.body
                 : endedBy ? message.content.trimEnd().slice(0, -endedBy.length) : message.content;
             return cleanToolCallContent(body, Boolean(isStreaming));
         },
-        [message.content, message.role, isStreaming, cutOff, endedBy],
+        [message.content, userParts, isStreaming, cutOff, endedBy],
     );
+    // What the user typed marks the skill command it ran; an answer is left as written.
+    const namesSkill = userParts !== null && namesASkill(userParts.text);
+    const installed = useInstalledSkills(namesSkill);
+    const userSkills = namesSkill ? installed : null;
+    // What GAIA's eyes settle on once the reply is done: a strong reaction's icon,
+    // a question mark when it ends on a question, otherwise the brain.
+    const settledMood = useMemo(
+        () => (message.role === 'assistant' && !isStreaming ? replyMood(cleanedContent) : null),
+        [message.role, isStreaming, cleanedContent],
+    );
+    const final = message.role === 'assistant' && !isError
+        ? finalGlyph(settledMood, isStreaming ? '' : cleanedContent)
+        : 'brain';
+    // Where this turn's mood and icon live: on its last thought, or on a line of their own.
+    // Decided once, so nothing appears or moves when the reply finishes.
+    const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent), [echo.steps, cleanedContent]);
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
+    // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
+    const stoppedNotes = useMemo(
+        () => (stopState && !hasAnswerText && !isStreaming
+            ? (echo.steps ?? []).filter((s) => s.type === 'commentary').map((s) => s.detail?.trim() ?? '').filter(Boolean).join('\n\n')
+            : ''),
+        [stopState, hasAnswerText, isStreaming, echo.steps],
+    );
     const summaryFiles = message.turnSummary?.files;
     const writtenFiles = useMemo(() => summaryFiles?.map((f) => f.path) ?? [], [summaryFiles]);
     const readAloudId = `${message.session_id}:${message.id}`;
-    const [copied, setCopied] = useState(false);
+    const [copyState, copy] = useCopyFeedback();
     const [confirmDelete, setConfirmDelete] = useState(false);
     const collapsibleUser = message.role === 'user' && isLongUserMessage(message.content);
+    const excerpt = useMemo(() => (collapsibleUser ? messageExcerpt(message.content) : null), [collapsibleUser, message.content]);
     const [userExpanded, setUserExpanded] = useState(false);
     const userBodyId = useId();
     const userBodyRef = useRef<HTMLDivElement>(null);
@@ -627,36 +724,18 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         scrollAfterCollapseRef.current = false;
         userBodyRef.current?.scrollIntoView?.({ block: 'nearest' });
     }, [userExpanded]);
-    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const deleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // Clean up timers on unmount to avoid setState on unmounted component
     useEffect(() => {
         return () => {
-            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
             if (deleteTimerRef.current) clearTimeout(deleteTimerRef.current);
         };
     }, []);
 
     const handleCopy = useCallback(() => {
-        const text = message.role === 'assistant' ? plainAnswerText(cleanedContent) : message.content;
-        if (navigator.clipboard?.writeText) {
-            navigator.clipboard.writeText(text).catch(() => {});
-        } else {
-            // Fallback for non-HTTPS contexts (common for localhost)
-            const textarea = document.createElement('textarea');
-            textarea.value = text;
-            textarea.style.position = 'fixed';
-            textarea.style.opacity = '0';
-            document.body.appendChild(textarea);
-            textarea.select();
-            document.execCommand('copy');
-            document.body.removeChild(textarea);
-        }
-        setCopied(true);
-        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
-    }, [cleanedContent, message.content, message.role]);
+        copy(message.role === 'assistant' ? plainAnswerText(hasAnswerText ? cleanedContent : stoppedNotes) : message.content);
+    }, [copy, cleanedContent, hasAnswerText, stoppedNotes, message.content, message.role]);
 
     const handleDelete = useCallback(() => {
         if (!confirmDelete) {
@@ -741,14 +820,14 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {message.role === 'assistant' && !isError && hasAnswerText && (
                                 <ReadAloudButton messageId={readAloudId} content={cleanedContent} />
                             )}
-                            {hasAnswerText && (
+                            {(hasAnswerText || stoppedNotes) && (
                                 <button
-                                    className={`msg-copy ${copied ? 'copied' : ''}`}
+                                    className={`msg-copy ${copyState === 'idle' ? '' : copyState}`}
                                     onClick={handleCopy}
-                                    title={copied ? t('msg.copied') : t('msg.copy')}
-                                    aria-label={copied ? t('msg.copiedAria') : t('msg.copy')}
+                                    title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('msg.copy')}
+                                    aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('msg.copy')}
                                 >
-                                    {copied ? <Check size={12} /> : <Copy size={12} />}
+                                    {copyState === 'copied' ? <Check size={12} /> : copyState === 'failed' ? <AlertCircle size={12} /> : <Copy size={12} />}
                                 </button>
                             )}
                             {/* Delete button */}
@@ -776,14 +855,20 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             toolStatus={isStreaming ? toolStatus : null}
                             answer={isStreaming ? undefined : cleanedContent}
                             liveLine={isStreaming && (
-                                <ThinkingIndicator active={!!agentStepsActive || !cleanedContent} label={liveStatus} awaitingUser={awaitingUser} />
+                                <ThinkingIndicator active={!!agentStepsActive || !cleanedContent} label={liveStatus} awaitingUser={awaitingUser} glyph={final} />
                             )}
+                            // Only once the live line is gone: while it shows, it has the eyes.
+                            moodHost={finalOnTimeline && (isStreaming ? !agentStepsActive && !!cleanedContent : latest)}
+                            finalGlyph={final}
                         />
+                    )}
+                    {message.role === 'assistant' && !isStreaming && !finalOnTimeline && (
+                        <MoodEyes glyph={final} playMood={latest} />
                     )}
                     {isError && (
                         <div className="error-banner">
                             <AlertTriangle size={14} />
-                            <span>{t('msg.error')}</span>
+                            <span>{t(failedTurn && failedTurn.kind !== 'unknown' ? `failedTurn.${failedTurn.kind}.title` : 'msg.error')}</span>
                         </div>
                     )}
                     {/* Structured cards (#2108) — finalized message.cards wins;
@@ -792,6 +877,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     {(message.cards ?? cards)?.map((card, i) => (
                         <RenderCard key={i} render={card.render} data={card.data} />
                     ))}
+                    {message.page_elements && message.page_elements.length > 0 && (
+                        <SentElementChips elements={message.page_elements} />
+                    )}
                     {/* The cursor is a streaming indicator, not decoration — it never
                         outlives the write. See docs/spec/gaia-design-language.mdx. */}
                     {editing && onEdit ? (
@@ -805,13 +893,21 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         />
                     ) : collapsibleUser ? (
                         <>
-                            <div
-                                ref={userBodyRef}
-                                id={userBodyId}
-                                className={`msg-collapsible${userExpanded ? '' : ' is-collapsed'}`}
-                            >
-                                <RenderedContent content={cleanedContent} />
-                            </div>
+                            {!userExpanded && excerpt ? (
+                                <div ref={userBodyRef} id={userBodyId} className="msg-excerpt md-content">
+                                    <div className="msg-excerpt-lines" dir="auto">{excerpt.head}</div>
+                                    <div className="msg-excerpt-gap">{t.plural('msg.moreLines', excerpt.hidden)}</div>
+                                    <div className="msg-excerpt-lines" dir="auto">{excerpt.tail}</div>
+                                </div>
+                            ) : (
+                                <div
+                                    ref={userBodyRef}
+                                    id={userBodyId}
+                                    className={`msg-collapsible${userExpanded ? '' : ' is-collapsed'}`}
+                                >
+                                    <RenderedContent content={cleanedContent} skills={userSkills} keepIndent={message.role === 'user'} />
+                                </div>
+                            )}
                             <ExpandToggle
                                 expanded={userExpanded}
                                 onToggle={toggleUserExpanded}
@@ -821,9 +917,19 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                 className="msg-expand-toggle"
                             />
                         </>
+                    ) : failedTurn?.raw ? (
+                        <>
+                            <p className="msg-failed-lead">{t(`failedTurn.${failedTurn.kind}.body`)}</p>
+                            <details className="msg-failed-details">
+                                <summary>{t('failedTurn.details')}</summary>
+                                <RenderedContent content={failedTurnDetails(cleanedContent)} />
+                            </details>
+                        </>
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
-                        <RenderedContent content={cleanedContent} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} />
+                        <RenderedContent content={cleanedContent} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
                     )}
+                    {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} />}
+                    {!editing && userParts && <ImageThumbs images={userParts.images} />}
                     {pendingDrop && !isStreaming && (
                         <div className="msg-drop-confirm" role="alertdialog" aria-labelledby={`${userBodyId}-drop`}>
                             <span id={`${userBodyId}-drop`}>{t.plural('msg.dropLater', laterCount)}</span>
@@ -852,7 +958,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     {cutOff && (
                         <p className="msg-cut-off" role="note">
                             {t.compose((say) => (cutOff.tools
-                                ? `${say('msg.cutOff.toolsRan', { tools: cutOff.tools })} ${say(cutOff.notice)}`
+                                ? `${say('msg.cutOff.toolsRan', { tools: formatCutOffTools(cutOff.tools, say) })} ${say(cutOff.notice)}`
                                 : say(cutOff.notice)))}
                         </p>
                     )}
@@ -871,8 +977,29 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {t('msg.tryAgain')}
                         </button>
                     )}
-                    {/* A local model failed: what Lemonade and its backend wrote says why. */}
-                    {(isError || (message.role === 'assistant' && isModelFailure(message.content))) && !isStreaming && place?.remote === false && (
+                    {failedTurn?.sections.map((section) => (
+                        <button
+                            key={section}
+                            type="button"
+                            className="msg-try-again"
+                            onClick={() => {
+                                const target = failedTurn?.targets[section];
+                                if (target) jumpToSetting({ section, target });
+                                else openSettings(section);
+                            }}
+                        >
+                            <Settings size={12} aria-hidden="true" />
+                            {t.compose((say) => say('failedTurn.openSettings', { tab: say(`settings.section.${section}`) }))}
+                        </button>
+                    ))}
+                    {/* The agent itself stopped: its own log says why, not the model server's. */}
+                    {(isError || endedBy) && !isStreaming && namesAgentLog(endedBy ?? message.content) ? (
+                        <button type="button" className="msg-try-again" onClick={() => showServerLog('agent')}>
+                            <ScrollText size={12} aria-hidden="true" />
+                            {t('logs.agentLog')}
+                        </button>
+                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && !isStreaming && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
+                        /* A local model failed: what Lemonade and its backend wrote says why. Older turns fall back to the picked model. */
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.serverLog')}
@@ -889,18 +1016,31 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     {message.role === 'assistant' && !isStreaming && (message.stats || latencyMs != null || message.created_at) && (
                         <div className="msg-stats" aria-label={t('msg.about')}>
                             {message.created_at && (
-                                <span className="msg-stats-ts" title={t('msg.timestamp')}>
-                                    {formatFullTimestamp(message.created_at, t)}
+                                <span className="msg-stats-ts" title={formatFullTimestamp(message.created_at, t)}>
+                                    {formatShortTimestamp(message.created_at, t)}
                                 </span>
                             )}
                             {message.stats?.retried && message.stats.model && (
                                 <span title={`This answer was kept from Retry with… (${message.stats.model})`}>{displayModelName(message.stats.model)}</span>
                             )}
+                            {!message.stats?.retried && message.stats?.route?.model && (
+                                <span className="msg-stats-route" title={t('msg.route', { reason: message.stats.route.reason ?? '' })}>
+                                    {displayModelName(message.stats.route.model)}
+                                </span>
+                            )}
                             <AnswerStats latencyMs={latencyMs} stats={message.stats} ended={turnEnding(message.content, stopState, isError || Boolean(endedBy))} />
                         </div>
                     )}
+                    {message.role === 'assistant' && !isStreaming && message.stats?.route?.degraded && message.stats.route.notice && (
+                        <div className="msg-route-notice" role="status">{message.stats.route.notice}</div>
+                    )}
                     {message.role === 'assistant' && !isStreaming && message.id > 0 && message.session_id && (
-                        <TurnChanges sessionId={message.session_id} messageId={message.id} />
+                        <TurnChanges
+                            sessionId={message.session_id}
+                            messageId={message.id}
+                            ranChangingTool={ranChangingTool(agentSteps)}
+                            agentProgram={message.agentProgram}
+                        />
                     )}
                     {message.role === 'assistant' && <ReadAloudNote messageId={readAloudId} />}
                     {message.role === 'assistant' && <ReadAloudError messageId={readAloudId} />}
@@ -916,7 +1056,7 @@ const StreamingContext = createContext(false);
 /** Custom code block with copy button; a long one opens collapsed to a preview. */
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
     const t = useT();
-    const [copied, setCopied] = useState(false);
+    const [copyState, copy] = useCopyFeedback();
     const [expanded, setExpanded] = useState(false);
     const streaming = useContext(StreamingContext);
     const bodyId = useId();
@@ -924,47 +1064,36 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
     // While streaming, cap as soon as the preview fills so the block never grows and then shrinks.
     const collapsible = lines > (streaming ? CODE_PREVIEW_LINES : CODE_COLLAPSE_LINES);
     const collapsed = collapsible && !expanded;
-    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    useEffect(() => {
-        return () => {
-            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        };
-    }, []);
-
-    const handleCopy = useCallback(() => {
-        if (navigator.clipboard?.writeText) {
-            navigator.clipboard.writeText(code).catch(() => {});
-        } else {
-            // Fallback for non-HTTPS contexts (common for localhost)
-            const textarea = document.createElement('textarea');
-            textarea.value = code;
-            textarea.style.position = 'fixed';
-            textarea.style.opacity = '0';
-            document.body.appendChild(textarea);
-            textarea.select();
-            document.execCommand('copy');
-            document.body.removeChild(textarea);
-        }
-        setCopied(true);
-        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
-    }, [code]);
+    const terminalAvailable = useTerminalStore((s) => s.available);
+    // Offered once the answer has finished, so a half-streamed command is never typed.
+    const command = terminalAvailable && !streaming ? runnableCommand(lang, code) : null;
 
     return (
         // Code reads left to right even inside an Arabic answer.
         <div className={`code-block${collapsed ? ' is-collapsed' : ''}`} dir="ltr">
             <div className="code-header">
                 <span className="code-lang">{lang || 'code'}</span>
-                <button
-                    className={`code-copy ${copied ? 'copied' : ''}`}
-                    onClick={handleCopy}
-                    title={copied ? t('msg.copied') : t('code.copy')}
-                    aria-label={copied ? t('msg.copiedAria') : t('code.copyAria')}
-                >
-                    {copied ? <Check size={13} /> : <Copy size={13} />}
-                    <span>{copied ? t('code.copied') : t('code.copy')}</span>
-                </button>
+                <div className="code-actions">
+                    <button
+                        className={`code-copy ${copyState === 'idle' ? '' : copyState}`}
+                        onClick={() => copy(code)}
+                        title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}
+                        aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copyAria')}
+                    >
+                        {copyState === 'copied' ? <Check size={13} /> : copyState === 'failed' ? <AlertCircle size={13} /> : <Copy size={13} />}
+                        <span>{copyState === 'copied' ? t('code.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}</span>
+                    </button>
+                    {command && (
+                        <button
+                            className="code-copy code-run"
+                            onClick={() => offerCommand(command)}
+                            title={t('terminal.runTitle')}
+                        >
+                            <SquareTerminal size={13} aria-hidden="true" />
+                            <span>{t('terminal.run')}</span>
+                        </button>
+                    )}
+                </div>
             </div>
             <pre id={bodyId}><code>{code}</code></pre>
             {collapsible && (
@@ -1036,13 +1165,13 @@ function FilePathLink({ path, label }: { path: string; label?: string }) {
             className="file-path-link"
             dir="ltr"
             onClick={handleClick}
-            title={`Open in file explorer: ${path}`}
+            title={`Open in file explorer: ${visibleName(path)}`}
             role="button"
             tabIndex={0}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick(e as unknown as React.MouseEvent); } }}
         >
             <FolderOpen size={12} className="file-path-icon" />
-            {label ?? path}
+            {visibleName(label ?? path)}
         </span>
     );
 }
@@ -1083,7 +1212,7 @@ function linkifyFilePaths(text: string): React.ReactNode {
 const CitationContext = createContext<CitationIndex>(buildCitationIndex([]));
 
 /** A cited library document; opens at `page` (the first page cited after it, when there is one). */
-function CitationLink({ doc, page, t }: { doc: LibraryDoc; page?: number; t: Translate }) {
+function CitationLink({ doc, page, t }: { doc: CitedDoc; page?: number; t: Translate }) {
     return (
         <a
             className="citation-link"
@@ -1091,17 +1220,17 @@ function CitationLink({ doc, page, t }: { doc: LibraryDoc; page?: number; t: Tra
             target="_blank"
             rel="noopener noreferrer"
             dir="ltr"
-            title={page ? t('citation.openPage', { page }) : t('citation.open', { name: doc.filename })}
+            title={page ? t('citation.openPage', { page }) : t('citation.open', { name: visibleName(doc.label) })}
             data-doc-id={doc.id}
             data-page={page}
         >
             <FileText size={12} className="citation-icon" aria-hidden="true" />
-            {doc.filename}
+            {visibleName(doc.label)}
         </a>
     );
 }
 
-function PageLink({ doc, page, label, t }: { doc: LibraryDoc; page: number; label: string; t: Translate }) {
+function PageLink({ doc, page, label, t }: { doc: CitedDoc; page: number; label: string; t: Translate }) {
     return (
         <a
             className="citation-page"
@@ -1128,14 +1257,14 @@ function leadingPages(index: CitationIndex, text: string): FoundPage[] {
  * path linked as before. `carried` is a document named just before this run
  * (in inline code), whose pages may open the run.
  */
-function citeText(text: string, index: CitationIndex, t: Translate, carried: LibraryDoc | null): React.ReactNode {
+function citeText(text: string, index: CitationIndex, t: Translate, carried: CitedDoc | null): React.ReactNode {
     // A filename that ends a longer path stays inside that path's chip.
     const paths = findFilePaths(text);
     const citations = findCitations(index, text).filter(
         (c) => !paths.some((p) => p.start < c.start && c.start < p.start + p.path.length),
     );
     const parts: Array<{ start: number; end: number; node: React.ReactNode }> = [];
-    const addPages = (doc: LibraryDoc, pages: FoundPage[], offset: number) => {
+    const addPages = (doc: CitedDoc, pages: FoundPage[], offset: number) => {
         for (const pg of pages) {
             const start = offset + pg.start;
             const end = offset + pg.end;
@@ -1163,7 +1292,7 @@ function citeText(text: string, index: CitationIndex, t: Translate, carried: Lib
 }
 
 /** The library document an inline-code span names (a filename or a path to one), or null. */
-function inlineCodeDoc(index: CitationIndex, children: React.ReactNode): LibraryDoc | null {
+function inlineCodeDoc(index: CitationIndex, children: React.ReactNode): CitedDoc | null {
     return typeof children === 'string' ? docForToken(index, children) : null;
 }
 
@@ -1177,7 +1306,7 @@ function Linkified({ children }: { children?: React.ReactNode }) {
     const index = useContext(CitationContext);
     const t = useT();
     const items = React.Children.toArray(children);
-    let carried: LibraryDoc | null = null;
+    let carried: CitedDoc | null = null;
     const out = items.map((child, i) => {
         if (typeof child === 'string') {
             const node = citeText(child, index, t, carried);
@@ -1199,11 +1328,46 @@ function Linkified({ children }: { children?: React.ReactNode }) {
     return <>{out}</>;
 }
 
+/**
+ * A formula, drawn as MathML. A formula that does not parse shows its source
+ * in the error colour, with the reason on hover, rather than vanishing.
+ */
+function MathFormula({ tex, display }: { tex: string; display: boolean }) {
+    const html = useMemo(
+        () => temml.renderToString(tex, { displayMode: display, throwOnError: false, errorColor: 'var(--danger)' }),
+        [tex, display],
+    );
+    const ref = useRef<HTMLElement | null>(null);
+    const [wide, setWide] = useState(false);
+    // A formula can't wrap: one wider than its line gets a line of its own that scrolls.
+    useLayoutEffect(() => {
+        const el = ref.current;
+        if (display || !el) return;
+        const measure = () => {
+            const math = el.firstElementChild;
+            // An inline ancestor (bold, a link) has no width of its own.
+            let block = el.parentElement;
+            while (block && block.clientWidth === 0) block = block.parentElement;
+            if (math && block) setWide(math.getBoundingClientRect().width > block.clientWidth);
+        };
+        measure();
+        const column = el.closest('.md-content');
+        if (!column || typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(column);
+        return () => observer.disconnect();
+    }, [html, display]);
+    const Tag = display ? 'div' : 'span';
+    const className = display ? 'md-math md-math-display' : wide ? 'md-math md-math-wide' : 'md-math';
+    return <Tag ref={ref as React.Ref<never>} className={className} dir="ltr" dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
 // `node` is the markdown AST; spread onto <code> it renders as node="[object Object]".
-function InlineCode({ className: _className, children, node: _node, ...props }: React.ComponentProps<'code'> & { node?: unknown }) {
+function InlineCode({ className, children, node: _node, ...props }: React.ComponentProps<'code'> & { node?: unknown }) {
     const index = useContext(CitationContext);
     const writtenFiles = useContext(WrittenFilesContext);
     const t = useT();
+    if (className?.includes('math-inline')) return <MathFormula tex={String(children)} display={false} />;
     // A filename here outside a block Linkified handles (e.g. inside **bold**).
     const doc = inlineCodeDoc(index, children);
     if (doc) return <CitationLink doc={doc} t={t} />;
@@ -1231,9 +1395,6 @@ const MARKDOWN_COMPONENTS: Components = {
     code: InlineCode,
     // Fenced code blocks: react-markdown wraps them in <pre><code>.
     // Extract the language and code text, render as CodeBlock.
-    // (The fence→card mount for email_pre_scan was retired at the
-    // #2109 cutover — cards arrive via tool_result.render now;
-    // pre-cutover history renders those fences as code blocks.)
     pre({ children }) {
         // children is <code className="language-xxx">...</code>
         const codeChild = React.Children.toArray(children)[0];
@@ -1242,6 +1403,7 @@ const MARKDOWN_COMPONENTS: Components = {
             const className = codeProps?.className || '';
             const match = /language-([\w-]+)/.exec(className);
             const codeString = String(codeProps?.children || '').replace(/\n$/, '');
+            if (className.includes('math-display')) return <MathFormula tex={codeString} display />;
             const lang = match?.[1] || '';
             return (
                 <CodeBlock
@@ -1263,6 +1425,7 @@ const MARKDOWN_COMPONENTS: Components = {
     },
     // Links open in new tab
     a({ href, children }) {
+        if (isUploadUrl(href)) return <AttachmentLink href={href}>{children}</AttachmentLink>;
         return (
             <a
                 href={href}
@@ -1310,19 +1473,49 @@ const MARKDOWN_COMPONENTS: Components = {
         return <hr className="md-hr" />;
     },
     // Table cells set no dir: the table's dir="auto" skips any cell that has its own.
-    td({ children }) {
-        return <td><Linkified>{children}</Linkified></td>;
+    // The markdown's own alignment arrives as `style`, a numbers column as `className`.
+    td({ children, className, style }) {
+        return <td className={className} style={style}><Linkified>{children}</Linkified></td>;
     },
-    th({ children }) {
-        return <th><Linkified>{children}</Linkified></th>;
+    th({ children, className, style }) {
+        return <th className={className} style={style}><Linkified>{children}</Linkified></th>;
     },
 };
 
+type PluggableList = NonNullable<MarkdownOptions['remarkPlugins']>;
+
+/** A user message's markdown, with the skill command that ran marked (remarkSkillCommand). */
+const USER_MARKDOWN_COMPONENTS = {
+    ...MARKDOWN_COMPONENTS,
+    'gaia-skill': ({ name, description, children }: { name: string; description: string; children?: React.ReactNode }) => (
+        <SkillMention name={name} description={description}>{children}</SkillMention>
+    ),
+} as Components;
+
 const NO_WRITTEN_FILES: readonly string[] = [];
 
-export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES }: { content: string; showCursor?: boolean; isStreaming?: boolean; writtenFiles?: readonly string[] }) {
+// Single dollars are money ("$5 and $10"); normalizeMathDelimiters turns real maths into `$$`.
+const REMARK_MATH: [typeof remarkMath, { singleDollarTextMath: boolean }] = [remarkMath, { singleDollarTextMath: false }];
+
+export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false, keepIndent = false }: {
+    content: string;
+    showCursor?: boolean;
+    isStreaming?: boolean;
+    writtenFiles?: readonly string[];
+    /** For what the user typed: marks the skill command that ran. */
+    skills?: ReadonlyMap<string, SkillInfo> | null;
+    /** The content is a Markdown file, whose hard-wrapped lines are one paragraph. */
+    file?: boolean;
+    /** The user's own text: lines keep the spaces they were typed with. */
+    keepIndent?: boolean;
+}) {
     const documents = useChatStore((s) => s.documents);
     const citations = useMemo(() => buildCitationIndex(documents), [documents]);
+    const markdown = useMemo(() => normalizeMathDelimiters(content), [content]);
+    const remarkPlugins = useMemo(() => {
+        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, ...(keepIndent ? [remarkKeepIndent] : []), file ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
+        return skills ? [...base, [remarkSkillCommand, { skills }]] as PluggableList : base;
+    }, [skills, file, keepIndent]);
     if (!content && !showCursor) return null;
     if (!content && showCursor) return <span className="cursor" />;
 
@@ -1332,12 +1525,12 @@ export function RenderedContent({ content, showCursor, isStreaming = false, writ
         <WrittenFilesContext.Provider value={writtenFiles}>
         <div className="md-content">
             <ReactMarkdown
-                remarkPlugins={[remarkGfm, remarkWindowsPaths, remarkSoftBreaks]}
+                remarkPlugins={remarkPlugins}
                 disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}
                 urlTransform={safeUrlTransform}
-                components={MARKDOWN_COMPONENTS}
+                components={skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
             >
-                {content}
+                {markdown}
             </ReactMarkdown>
             {showCursor && <span className="cursor" />}
         </div>

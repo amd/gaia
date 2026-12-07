@@ -15,6 +15,7 @@
  *   power:*          — Keep the PC awake while a chat turn runs (#5226)
  *   dialog:*         — The OS folder picker
  *   backend:*        — Backend restarts after a crash (services/backend-supervisor.cjs)
+ *   terminal:*       — The terminal panel's shells (services/terminal-manager.cjs)
  */
 
 const { contextBridge, ipcRenderer } = require("electron");
@@ -70,6 +71,25 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
   },
 });
 
+// ── Terminal panel (services/terminal-manager.cjs) ──────────────────────
+// Desktop only: the web build has no preload, so a browser tab never gets a shell.
+contextBridge.exposeInMainWorld("gaiaTerminal", {
+  /** Start a shell. Resolves { id, shellName, cwd, integrated }. */
+  open: (options) => ipcRenderer.invoke("terminal:open", options),
+  write: (id, data) => ipcRenderer.send("terminal:write", { id, data }),
+  resize: (id, cols, rows) => ipcRenderer.send("terminal:resize", { id, cols, rows }),
+  close: (id) => ipcRenderer.invoke("terminal:close", id),
+  onData: (cb) => onEvent("terminal:data", cb),
+  onExit: (cb) => onEvent("terminal:exit", cb),
+  /**
+   * Say whether GAIA may run its own commands here, and get the ones already
+   * running (after a reload): [{ id, sessionId, display, running, exitCode, stopped, screen }].
+   */
+  agentRuns: (enabled) => ipcRenderer.invoke("terminal:agent-runs", enabled),
+  /** GAIA's commands: { kind: "start"|"end"|"reveal", id, ... }. */
+  onAgent: (cb) => onEvent("terminal:agent", cb),
+});
+
 // ── Window frame ─────────────────────────────────────────────────────────
 // Says whether the app draws its own top row and where the native controls sit in it.
 contextBridge.exposeInMainWorld("gaiaWindow", {
@@ -81,6 +101,34 @@ contextBridge.exposeInMainWorld("gaiaWindow", {
   titleBar: { darwin: "mac", win32: "overlay" }[process.platform] || "native",
   /** Match the native window controls to the app: { color, symbolColor } as #rrggbb. */
   setColors: (colors) => ipcRenderer.invoke("window:set-titlebar-colors", colors),
+});
+
+// ── Browser pane ─────────────────────────────────────────────────────────
+// Channel names match CHANNELS in services/browser-pane/ipc.cjs (a sandboxed
+// preload can't require it). Types: services/browser-pane/contract.d.ts.
+contextBridge.exposeInMainWorld("gaiaBrowserPane", {
+  getState: () => ipcRenderer.invoke("pane:get-state"),
+  onState: (cb) => onEvent("pane:state", cb),
+  onCommand: (cb) => onEvent("pane:command", cb),
+  setBounds: (rect) => ipcRenderer.send("pane:set-bounds", rect),
+  setView: (chat, visible) => ipcRenderer.send("pane:set-view", chat, visible),
+  claimDraft: (sessionId) => ipcRenderer.send("pane:claim-draft", sessionId),
+  forgetChat: (sessionId) => ipcRenderer.send("pane:forget-chat", sessionId),
+  setOccluded: (occluded) => ipcRenderer.invoke("pane:set-occluded", occluded),
+  openTab: (url) => ipcRenderer.invoke("pane:open-tab", url),
+  closeTab: (tabId) => ipcRenderer.invoke("pane:close-tab", tabId),
+  selectTab: (tabId) => ipcRenderer.invoke("pane:select-tab", tabId),
+  navigate: (tabId, url) => ipcRenderer.invoke("pane:navigate", tabId, url),
+  history: (tabId, action) => ipcRenderer.invoke("pane:history", tabId, action),
+  toggleDevTools: (tabId) => ipcRenderer.invoke("pane:toggle-devtools", tabId),
+  clearBrowsingData: () => ipcRenderer.invoke("pane:clear-data"),
+  openExternal: (tabId) => ipcRenderer.invoke("pane:open-external", tabId),
+  setControl: (tabId, control) => ipcRenderer.invoke("pane:set-control", tabId, control),
+  setViewport: (tabId, choice) => ipcRenderer.invoke("pane:set-viewport", tabId, choice),
+  togglePicking: () => ipcRenderer.invoke("pane:toggle-picking"),
+  onPicked: (cb) => onEvent("pane:picked", cb),
+  stopDevServer: (key) => ipcRenderer.invoke("pane:stop-dev-server", key),
+  answerDialog: (tabId, accept, text) => ipcRenderer.invoke("pane:answer-dialog", tabId, accept, text),
 });
 
 // ── Backend install (Phase A) ───────────────────────────────────────────
@@ -147,14 +195,23 @@ contextBridge.exposeInMainWorld("gaiaUpdater", {
   /** Go back to the version before the last update, and pin it. */
   revertUpdate: () => ipcRenderer.invoke("gaia:update:revert"),
 
+  /** Setup finished on this version: remember it as the one to come back to. */
+  markSetupWorked: () => ipcRenderer.invoke("gaia:update:setup-worked"),
+
+  /** Go back to the last version setup finished on, and pin it. */
+  revertToLastWorking: () => ipcRenderer.invoke("gaia:update:revert-to-working"),
+
   /**
    * Resume normal auto-updates — clears the version pin set by installVersion.
    * Resolves with the updated state.
    */
   resumeUpdates: () => ipcRenderer.invoke("gaia:update:resume"),
 
-  /** Turn auto-update on or off (persisted; off by default). Resolves with the state. */
-  setAutoUpdate: (enabled) => ipcRenderer.invoke("gaia:update:set-auto-update", enabled),
+  /** Save the update mode: "ask" (the default), "auto" or "manual". Resolves with the state. */
+  setUpdateMode: (mode) => ipcRenderer.invoke("gaia:update:set-mode", mode),
+
+  /** "Not now": stop the chip asking about the offered version. Settings still offers it. */
+  skipUpdate: () => ipcRenderer.invoke("gaia:update:skip"),
 
   /** Offer release candidates as updates (independent of auto-update). Resolves with the state. */
   setIncludePrereleases: (enabled) =>

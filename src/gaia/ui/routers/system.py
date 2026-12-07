@@ -9,10 +9,12 @@ import logging
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from gaia.llm.lemonade_client import (
@@ -138,11 +140,17 @@ async def _pull_body(model_name: str) -> Dict[str, Any]:
 # touching callers.
 _download_progress: Dict[str, Dict[str, Any]] = {}
 _download_progress_lock = threading.Lock()
-_DOWNLOAD_PROGRESS_TTL = 30.0  # seconds to retain a terminal entry post-finish
+# A completed entry lingers this long so a poll can see 100%; a failed one
+# stays until the next pull of that model, because Settings may already be
+# closed and no poll was running when the failure arrived.
+_DOWNLOAD_PROGRESS_TTL = 30.0
 
 
 def _set_download_progress(model_name: str, payload: Dict[str, Any]) -> None:
     with _download_progress_lock:
+        # Reinsert so the map is ordered oldest to newest; the status surface
+        # takes the newest when no download belongs to the chat's model.
+        _download_progress.pop(model_name, None)
         _download_progress[model_name] = payload
 
 
@@ -164,21 +172,48 @@ def _get_download_progress(model_name: str) -> Optional[Dict[str, Any]]:
         return dict(entry) if entry else None
 
 
-def _clear_download_progress(model_name: str) -> None:
-    with _download_progress_lock:
-        _download_progress.pop(model_name, None)
-
-
 async def _evict_progress_after_ttl(model_name: str) -> None:
-    """Delay-evict a terminal progress entry so the frontend's poll cycle
-    has a chance to observe the ``complete`` / ``error`` state once.
-    Without this, a fast download finishes between two polls and the UI
-    misses the "complete" beat entirely.
+    """Retire a finished entry so a completed download doesn't linger.
+
+    A failed entry stays until the next pull of that model replaces it: the
+    failure has to outlive Settings closing and a hidden window's stopped poll,
+    and a retry then overwrites it with a fresh ``starting``. Only ``complete``
+    is retired, so an old eviction or a cancelled one can never erase a live
+    retry's progress.
     """
     try:
         await asyncio.sleep(_DOWNLOAD_PROGRESS_TTL)
     finally:
-        _clear_download_progress(model_name)
+        with _download_progress_lock:
+            entry = _download_progress.get(model_name)
+            if entry and entry.get("state") == "complete":
+                _download_progress.pop(model_name, None)
+
+
+def _surface_download_progress(
+    target_model: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """The pull the app chrome should show: one in flight, else a failure.
+
+    A download started from Settings is for a model the chat may not be using,
+    so looking only at ``target_model`` hides it and its failure. Prefer the
+    chat's own pull, then the most recent other one. A completed entry has
+    nothing to show; the model list carries that state.
+    """
+    with _download_progress_lock:
+        entries = list(_download_progress.items())
+    for states in (("starting", "downloading"), ("error",)):
+        candidates = [
+            (name, entry) for name, entry in entries if entry.get("state") in states
+        ]
+        if not candidates:
+            continue
+        if target_model:
+            for name, entry in reversed(candidates):
+                if _model_ids_match(name, target_model):
+                    return dict(entry)
+        return dict(candidates[-1][1])
+    return None
 
 
 def _parse_pull_event_block(block: str) -> Optional[Dict[str, Any]]:
@@ -231,6 +266,20 @@ def _install_npu_backend(model_name: str) -> None:
     from gaia.llm.lemonade_client import LemonadeClient
 
     LemonadeClient(verbose=False).ensure_npu_backend(model_name)
+
+
+def _interrupted_reason(exc: BaseException) -> str:
+    """A readable reason when the transport's own message is empty.
+
+    A dropped stream often raises ``ReadError`` or ``RemoteProtocolError``
+    with no text, which used to render as ``Download stream interrupted: ``.
+    """
+    detail = str(exc).strip()
+    if detail:
+        return detail
+    if type(exc).__name__ in {"ReadError", "RemoteProtocolError", "ConnectError"}:
+        return "the connection to the model server closed"
+    return type(exc).__name__
 
 
 async def _stream_lemonade_pull(
@@ -455,6 +504,22 @@ async def _stream_lemonade_pull(
                             logger.error(
                                 "Pull stream error for %s: %s", model_name, err_msg
                             )
+                # Only "complete" retires, so a stream that just ends must not
+                # leave the download showing as running forever.
+                current = _get_download_progress(model_name)
+                if current and current.get("state") in ("starting", "downloading"):
+                    logger.error("Pull stream ended early for %s", model_name)
+                    _set_download_progress(
+                        model_name,
+                        {
+                            **current,
+                            "state": "error",
+                            "message": (
+                                "Download stream interrupted: the model server "
+                                "ended the download before it finished"
+                            ),
+                        },
+                    )
     except LemonadeClientError as exc:
         logger.error("NPU backend not ready for %s: %s", model_name, exc)
         _set_download_progress(
@@ -484,7 +549,7 @@ async def _stream_lemonade_pull(
                 "total_files": 0,
                 "downloaded_bytes": 0,
                 "total_bytes": 0,
-                "message": f"Download stream interrupted: {exc}",
+                "message": f"Download stream interrupted: {_interrupted_reason(exc)}",
             },
         )
     finally:
@@ -555,11 +620,64 @@ def _loaded_chat_entry(
 # Most the Lemonade probes in /api/system/status may take together.
 _STATUS_PROBE_BUDGET_S = 20.0
 
+# The daemon start of GAIA's own stopped server that a status poll asked for.
+_own_server_restart: Optional[threading.Thread] = None
+_own_server_restart_failed_at: Optional[float] = None
+# How long a failed start waits before a poll asks again.
+_OWN_SERVER_RESTART_RETRY_S = 30.0
+
+
+def _gaia_lemonade_is_stopped() -> bool:
+    """True when this install runs GAIA's own server and it is not running.
+
+    Its address is then not probed: only its recorded, running server is it.
+    """
+    from gaia.llm.lemonade_client import running_embedded_lemonade_url
+    from gaia.llm.lemonade_launcher import gaia_runs_lemonade
+
+    return gaia_runs_lemonade() and running_embedded_lemonade_url() is None
+
+
+def _restart_gaia_lemonade() -> None:
+    """Have the daemon start GAIA's own server again, one start at a time."""
+    global _own_server_restart
+    if _own_server_restart is not None and _own_server_restart.is_alive():
+        return
+    failed_at = _own_server_restart_failed_at
+    if (
+        failed_at is not None
+        and time.monotonic() - failed_at < _OWN_SERVER_RESTART_RETRY_S
+    ):
+        return
+
+    def _start() -> None:
+        global _own_server_restart_failed_at
+        from gaia.daemon.errors import DaemonError
+        from gaia.llm.lemonade_manager import LemonadeManager
+
+        try:
+            LemonadeManager.start_embedded_if_stopped()
+        except DaemonError as exc:
+            _own_server_restart_failed_at = time.monotonic()
+            logger.warning("Could not restart GAIA's model server: %s", exc)
+        except Exception:
+            _own_server_restart_failed_at = time.monotonic()
+            raise
+        else:
+            _own_server_restart_failed_at = None
+
+    logger.warning("GAIA's model server has stopped; asking the daemon to start it")
+    _own_server_restart = threading.Thread(
+        target=_start, name="gaia-lemonade-restart", daemon=True
+    )
+    _own_server_restart.start()
+
 
 @router.get("/api/system/status", response_model=SystemStatus)
 async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     """Check system readiness (Lemonade, models, disk space)."""
     from gaia.config import GaiaConfigError
+    from gaia.installer.model_choice import download_size_gb
     from gaia.llm.lemonade_choice import LemonadeChoiceError
 
     # The config names the Lemonade server, so a broken one is reported, not raised.
@@ -577,13 +695,16 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     # renders the same answer. Never fatal: a banner losing its hint is far
     # better than the status endpoint failing.
     try:
-        from gaia.llm.lemonade_launcher import describe_start_hint
+        from gaia.llm.lemonade_launcher import describe_start_hint, gaia_runs_lemonade
 
-        # Resolve WITH the required ctx so the rendered command carries it;
-        # callers must print it verbatim, never append their own flag.
-        hint = describe_start_hint(_MIN_CONTEXT_SIZE)
-        status.start_instruction = hint.instruction
-        status.start_command = hint.command
+        # GAIA starts its own server by itself; the app has nothing to tell
+        # the user to run, so its own "it starts on its own" line shows.
+        if not gaia_runs_lemonade():
+            # Resolve WITH the required ctx so the rendered command carries it;
+            # callers must print it verbatim, never append their own flag.
+            hint = describe_start_hint(_MIN_CONTEXT_SIZE)
+            status.start_instruction = hint.instruction
+            status.start_command = hint.command
     except Exception as exc:  # noqa: BLE001
         logger.warning("system status: could not resolve the start hint: %s", exc)
 
@@ -613,6 +734,10 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
         # Failures of the supplementary probes below: transport, bad JSON, or
         # an unexpected payload shape.
         probe_errors = (httpx.HTTPError, ValueError, TypeError, AttributeError)
+
+        if _gaia_lemonade_is_stopped():
+            _restart_gaia_lemonade()
+            raise httpx.ConnectError("GAIA's own model server is not running")
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             base_url = resolve_lemonade_base_url()
@@ -658,7 +783,9 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                     if models_resp.status_code == 200:
                         for m in _catalog_entries(models_resp.json()):
                             if m.get("id") == status.model_loaded:
-                                status.model_size_gb = m.get("size")
+                                status.model_size_gb = download_size_gb(
+                                    status.model_loaded, m.get("size")
+                                )
                                 status.model_labels = m.get("labels")
                             if "embed" in (m.get("id") or "").lower():
                                 status.embedding_model_loaded = True
@@ -742,9 +869,9 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                                     # "not downloaded" banner can show an
                                     # accurate hint instead of a hard-coded
                                     # number that drifts with model changes.
-                                    cat_size = m.get("size")
-                                    if cat_size is not None:
-                                        status.default_model_size_gb = float(cat_size)
+                                    status.default_model_size_gb = download_size_gb(
+                                        _target, m.get("size")
+                                    )
                                     break
                             # Model not found in catalog → treat as not downloaded
                             if status.model_downloaded is None:
@@ -930,7 +1057,8 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
         _shutil = sys.modules.get("gaia.ui.server", sys.modules[__name__])
         _shutil_mod = getattr(_shutil, "shutil", shutil)
         usage = _shutil_mod.disk_usage(Path.home())
-        status.disk_space_gb = round(usage.free / (1024**3), 1)
+        # Decimal GB, the unit setup and the model sizes use.
+        status.disk_space_gb = round(usage.free / 1e9, 1)
         _probe_ok("disk")
     except OSError as exc:
         _probe_failed(status, "disk", f"Could not read free disk space: {exc}")
@@ -982,15 +1110,16 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
         else:
             status.init_state = "ready"
         status.init_tasks = [
-            InitTaskInfo(name=j.name, status=j.status.value) for j in visible
+            InitTaskInfo(name=j.name, step=j.step, status=j.status.value)
+            for j in visible
         ]
 
     # ── Live download progress ──────────────────────────────────────────
-    # Surfaced for whichever model the UI cares about (custom override
-    # wins, else the registered default). Looking up by model name keeps
-    # us decoupled from concurrent pulls of unrelated models.
+    # Surface a download the user can see anywhere: the chat's own pull when
+    # one runs, else the most recent pull, such as the one Settings started
+    # for another model. A failure stays until that model's next pull.
     target_model = db.get_setting("custom_model") or default_model
-    progress_dict = _get_download_progress(target_model)
+    progress_dict = _surface_download_progress(target_model)
     if progress_dict:
         status.download_progress = DownloadProgress(**progress_dict)
 
@@ -1093,6 +1222,274 @@ async def _check_model_status(model_name: str) -> ModelStatus:
     return status
 
 
+def _flagship_agent_setting() -> tuple[str, bool]:
+    """``(flagship_agent, gaiacpp_available)`` for the settings response."""
+    from gaia.daemon.sidecars import fetch
+
+    return fetch.saved_flagship(), fetch.native_flagship() is not None
+
+
+def _busy_chats(db: ChatDatabase) -> List[Dict[str, Any]]:
+    """The chats with a turn in flight, each with its title and whether it waits on the user."""
+    chats = []
+    for sid in run_manager.active_sessions():
+        run = run_manager.get(sid)
+        handler = run.handler if run is not None else None
+        session = db.get_session(sid) or {}
+        chats.append(
+            {
+                "id": sid,
+                "title": session.get("title") or "",
+                "waiting": bool(handler is not None and handler.waiting_on()),
+            }
+        )
+    return chats
+
+
+def _chat_busy_message(chats: List[Dict[str, Any]]) -> str:
+    """Words the refusal to switch agents while *chats* are in flight."""
+    names = ", ".join(f"\u201c{c['title'] or 'New Chat'}\u201d" for c in chats)
+    if all(c["waiting"] for c in chats):
+        return (
+            f"GAIA is waiting for your answer in {names}, and switching agents now "
+            "would cut that off. Answer or stop it, then switch."
+        )
+    return (
+        "GAIA is answering in a chat, and switching agents now would cut "
+        f"that answer off. Let it finish or stop it, then switch. In flight: {names}."
+    )
+
+
+def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
+    """Save the agent choice and stop the running agent so the next message starts the new one."""
+    from gaia.config import GaiaConfig
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.ui.security import FLAGSHIP_AGENT_ID
+    from gaia.ui.sidecar import daemon_client
+
+    saved = GaiaConfig.load().flagship_agent
+    if choice == saved:
+        return
+    if choice == fetch.NATIVE_FLAGSHIP and fetch.native_flagship() is None:
+        looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "status": "gaiacpp_not_installed",
+                "message": (
+                    "gaiacpp is not installed on this PC, so it cannot be the agent "
+                    f"yet (looked in: {looked}). Download it first."
+                ),
+            },
+        )
+    if saved is None and choice == fetch.PYTHON_FLAGSHIP:
+        # Already what runs here; saving it makes the terminal UI use it too.
+        GaiaConfig.save_key("flagship_agent", choice)
+        return
+    from gaia.ui.setup_runner import runner as setup_runner
+
+    setup = setup_runner.status() or {}
+    if setup.get("state") in ("running", "verifying"):
+        # Setup's own test chat runs on the agent; stopping it fails setup.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "status": "agent_switch_setup_busy",
+                "message": (
+                    "GAIA is still setting up and testing the agent. Switch once "
+                    "setup has finished."
+                ),
+            },
+        )
+    chats = _busy_chats(db)
+    if chats:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "status": "agent_switch_chat_busy",
+                "message": _chat_busy_message(chats),
+                "chats": chats,
+            },
+        )
+    GaiaConfig.save_key("flagship_agent", choice)
+    logger.info("Flagship agent set: %s", choice)
+    try:
+        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+    except SidecarError as e:
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "status": "agent_stop_failed",
+                "agent": choice,
+                "error": str(e),
+                "message": (
+                    f"The agent choice was saved as {choice}, but the agent that is "
+                    f"running could not be stopped: {e} Restart GAIA to switch."
+                ),
+            },
+        ) from e
+
+
+def _developer_mode_fields(db: ChatDatabase, flagship_agent: str) -> Dict[str, Any]:
+    """Developer mode for the settings response, judged for a new chat."""
+    from gaia import developer_mode
+    from gaia.config import GaiaConfigError
+    from gaia.llm.hybrid import HybridConfigError
+
+    from ..database import resolved_default_model
+
+    try:
+        asked, locked = developer_mode.requested()
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    chosen = (db.get_setting("custom_model") or "").strip()
+    try:
+        model: Optional[str] = chosen or resolved_default_model()
+    except (GaiaConfigError, HybridConfigError):
+        # No model a new chat could start on, so none that developer mode fits.
+        model = None
+    state = developer_mode.resolve(model, flagship_agent, asked=asked)
+    import os
+
+    from gaia.agents.base.model_features import TIERS
+    from gaia.config import GaiaConfig
+    from gaia.engineering import coder
+
+    # A hand-edited value GAIA cannot use is shown with its reason, so the pane
+    # still opens and choosing again repairs it.
+    problems = []
+    try:
+        chosen_coder = developer_mode.saved_coder()
+    except ValueError as e:
+        chosen_coder = developer_mode.DEFAULT_CODER
+        problems.append(str(e))
+    try:
+        coder_model = developer_mode.saved_coder_model()
+    except ValueError as e:
+        coder_model = developer_mode.RECOMMENDED_MODEL
+        problems.append(str(e))
+    env_tier = os.environ.get("GAIA_FEATURE_TIER", "").strip().lower()
+    tier, tier_locked = (
+        (env_tier, True) if env_tier else (GaiaConfig.load().feature_tier or "", False)
+    )
+    if tier not in ("", *TIERS):
+        problems.append(
+            f"The saved tool set {tier!r} is not one GAIA has; choose one below."
+            if not tier_locked
+            else f"GAIA_FEATURE_TIER={tier!r} is not a tool set GAIA has; "
+            f"set it to one of {', '.join(sorted(TIERS))} or unset it."
+        )
+        tier = ""
+    return {
+        "developer_settings_error": " ".join(problems),
+        "feature_tier": tier,
+        "feature_tier_locked": tier_locked,
+        "developer_coder": chosen_coder,
+        "developer_coder_model": coder_model,
+        "developer_coder_models": list(developer_mode.CODER_MODELS),
+        "developer_coder_claude_code_installed": coder.claude_code_installed(),
+        "developer_mode": asked,
+        "developer_mode_locked": locked,
+        "developer_mode_blocked_by": state.blocked_by,
+        "developer_mode_chat_model": model,
+        "developer_mode_recommended_model": developer_mode.RECOMMENDED_MODEL,
+    }
+
+
+def _set_developer_coder(name: str) -> None:
+    """Save who does a fix; the next fix reads it, so nothing restarts."""
+    from gaia import developer_mode
+    from gaia.config import GaiaConfig
+    from gaia.engineering import coder
+
+    if name == developer_mode.CODER_CLAUDE_CODE and not coder.claude_code_installed():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The Claude Code CLI (`claude`) is not on this PC's PATH. Install "
+                "it from https://claude.com/claude-code and sign in, then choose "
+                "it again."
+            ),
+        )
+    GaiaConfig.save_key(developer_mode.CODER_CONFIG_KEY, name)
+    logger.info("Developer coder saved: %s", name)
+
+
+def _set_feature_tier(tier: str) -> None:
+    """Save the forced tier and stop the idle agent so the next message picks it up."""
+    from gaia import developer_mode
+    from gaia.agents.base.model_features import TIER_CONFIG_KEY
+    from gaia.config import GaiaConfig
+
+    wanted = tier or None
+    if GaiaConfig.load().feature_tier == wanted:
+        return
+    if wanted and not developer_mode.is_requested():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Forcing a tool set is a developer-mode setting. Turn on "
+                "Developer mode first, then choose it again."
+            ),
+        )
+    GaiaConfig.save_key(TIER_CONFIG_KEY, wanted)
+    logger.info("Feature tier saved: %s", wanted or "follow the model")
+    _stop_idle_flagship(f"The feature tier was saved as {wanted or 'follow the model'}")
+
+
+def _set_developer_coder_model(model_id: str) -> None:
+    from gaia import developer_mode
+    from gaia.config import GaiaConfig
+
+    try:
+        developer_mode.check_coder_model(model_id)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    GaiaConfig.save_key(developer_mode.CODER_MODEL_CONFIG_KEY, model_id)
+    logger.info("Developer coder model saved: %s", model_id)
+
+
+def _stop_idle_flagship(saved: str) -> None:
+    """Stop the flagship agent so the next message builds one with the new setting.
+
+    *saved* words the setting for the error, e.g. "Developer mode was saved as on".
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.ui.security import FLAGSHIP_AGENT_ID
+    from gaia.ui.sidecar import daemon_client
+
+    if run_manager.active_sessions():
+        # Stopping the agent now would cut that answer off; new chats read the
+        # saved value, and the chat that is answering keeps its own.
+        return
+    try:
+        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+    except SidecarError as e:
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "status": "agent_stop_failed",
+                "message": (
+                    f"{saved}, but the agent that is running could not be "
+                    f"stopped: {e} Restart GAIA to apply it."
+                ),
+            },
+        ) from e
+
+
+def _set_developer_mode(enabled: bool) -> None:
+    """Save the switch and stop the idle agent so the next message picks it up."""
+    from gaia import developer_mode
+    from gaia.config import GaiaConfig
+
+    if GaiaConfig.load().developer_mode == enabled:
+        return
+    GaiaConfig.save_key(developer_mode.CONFIG_KEY, enabled)
+    logger.info("Developer mode saved: %s", enabled)
+    _stop_idle_flagship(f"Developer mode was saved as {'on' if enabled else 'off'}")
+
+
 def _resolve_dynamic_tools_setting() -> tuple[bool, bool]:
     """Return ``(effective, locked)`` for dynamic tool loading.
 
@@ -1115,19 +1512,47 @@ def _resolve_dynamic_tools_setting() -> tuple[bool, bool]:
     return GaiaConfig.load().dynamic_tools, False
 
 
+def _history_compaction_fields() -> Dict[str, bool]:
+    """The summarize-older-turns switch as the Settings pane shows it.
+
+    ``GAIA_HISTORY_COMPACTION`` decides when set (the switch is then locked);
+    otherwise the saved setting. Light mode never summarizes, so the pane says so.
+    """
+    from gaia import harness_modes
+    from gaia.agents.base.history_compaction import (
+        CONFIG_KEY,
+        UNSUMMARIZED_MODE,
+        compaction_env_override,
+    )
+    from gaia.config import GaiaConfig
+
+    try:
+        override = compaction_env_override()
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    return {
+        "history_compaction": (
+            override
+            if override is not None
+            else bool(getattr(GaiaConfig.load(), CONFIG_KEY))
+        ),
+        "history_compaction_locked": override is not None,
+        "history_compaction_light": harness_modes.current().mode == UNSUMMARIZED_MODE,
+    }
+
+
 @router.get("/api/settings", response_model=SettingsResponse)
 async def get_settings(db: ChatDatabase = Depends(get_db)):
     """Get current user settings with model status."""
-    custom_model = db.get_setting("custom_model")
-    context_size_str = db.get_setting("context_size")
-    context_size = int(context_size_str) if context_size_str else None
+    from .providers import custom_model_override
+
+    custom_model = custom_model_override(db)
     agent_mode = resolve_agent_mode(db)
     dynamic_tools, dynamic_tools_locked = _resolve_dynamic_tools_setting()
     logger.debug(
-        "Settings loaded: custom_model=%s, context_size=%s, agent_mode=%s, "
+        "Settings loaded: custom_model=%s, agent_mode=%s, "
         "dynamic_tools=%s (locked=%s)",
         custom_model,
-        context_size,
         agent_mode,
         dynamic_tools,
         dynamic_tools_locked,
@@ -1135,15 +1560,72 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
     model_status = await _check_model_status(custom_model) if custom_model else None
     from gaia.llm.local_only import cloud_blocked
 
+    flagship_agent, gaiacpp_available = _flagship_agent_setting()
     return SettingsResponse(
         custom_model=custom_model or None,
         model_status=model_status,
-        context_size=context_size,
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_history_compaction_fields(),
+        flagship_agent=flagship_agent,
+        gaiacpp_available=gaiacpp_available,
+        **_developer_mode_fields(db, flagship_agent),
         network_policy="local_ai_only" if cloud_blocked() else "cloud_allowed",
     )
+
+
+def _load_newly_selected_model(db: ChatDatabase) -> None:
+    """Load the model new turns now run; nothing else would until the next message."""
+    from gaia.config import GaiaConfigError
+
+    from .providers import LOCAL, provider_of
+
+    try:
+        model = (db.get_setting("custom_model") or "").strip() or _default_model_name()
+    except GaiaConfigError as e:
+        # The setting is saved; the next message reports the config and loads.
+        logger.warning("Not loading the newly selected model: %s", e)
+        return
+    if provider_of(model) == LOCAL:
+        warmup.request_warm_up("model setting", fresh=True, model=model)
+
+
+def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
+    """Pick the Local model for the user, as if they chose Local in the model menu.
+
+    Only a pick overrides the model a chat was saved on, so without one an open
+    cloud chat would keep its cloud model. A local pick is kept. Returns a
+    notice when the switch can't happen; the message is then refused instead.
+    """
+    from .._chat_helpers import _ui_cloud_provider
+    from . import providers
+
+    custom = (db.get_setting("custom_model") or "").strip()
+    if custom and not (
+        _ui_cloud_provider(custom) or custom.lower().startswith("claude")
+    ):
+        return None
+    db.set_setting("custom_model", None)
+    local = providers._active_view(db)
+    server_down = False
+    try:
+        if local["model"]:
+            providers.select_model(
+                providers.SelectModelRequest(model=local["model"]), db
+            )
+            return None
+        reason = local["config_error"]
+    except HTTPException as e:
+        reason = e.detail
+        # 503 is the providers router's "model server not answering".
+        server_down = e.status_code == 503
+    return {
+        "code": "saved_models_not_checked",
+        "severity": "warning",
+        "reason": f"the local model could not be picked: {reason}",
+        "cause": "model_server_down" if server_down else None,
+    }
 
 
 @router.put("/api/settings", response_model=SettingsResponse)
@@ -1155,14 +1637,12 @@ async def update_settings(
     """Update user settings.
 
     Setting ``custom_model`` to an **empty string** clears the override
-    and reverts to the default model. Sending ``null`` (or omitting the
-    field) is a no-op — by GAIA convention only explicit ``""`` clears.
+    and reverts to the model picked under Model (the default model when
+    there is no pick; see ``model_after_clearing_custom``). Sending
+    ``null`` (or omitting the field) is a no-op — by GAIA convention only explicit ``""`` clears.
     Pydantic *can* distinguish an explicit ``null`` from an unset field
     via ``model_fields_set``; we don't lean on that distinction here so
     clients have a single, simple rule (omit to keep, ``""`` to clear).
-
-    Setting ``context_size`` to null resets to the default (32768 tokens).
-    Non-null values must be >= 32768.
 
     Setting ``agent_mode`` controls background behaviour:
     'manual' | 'goal_driven' (default). 'autonomous' is rejected until its
@@ -1174,8 +1654,12 @@ async def update_settings(
         from gaia.config import GaiaConfig, GaiaConfigError
 
         from .providers import (
+            PICKED_MODEL_SETTING,
+            ProviderError,
+            _active_view,
+            _save_pick,
             clear_restore_notice,
-            provider_of,
+            model_after_clearing_custom,
             refuse_blocked_cloud_model,
         )
 
@@ -1183,39 +1667,31 @@ async def update_settings(
             refuse_blocked_cloud_model(value)
             logger.info("Custom model override set: %s", value)
         else:
-            logger.info("Custom model override cleared")
-            value = None
-        # last_model is what the flagship sidecar warms and the next start restores.
+            # Back to the model chosen under Model, as the field says.
+            value = model_after_clearing_custom(db)
+            logger.info("Custom model override cleared; running %s", value or "default")
+            if value:
+                db.set_setting(PICKED_MODEL_SETTING, value)
+        # last_model is what the flagship sidecar warms and the next start restores;
+        # a model saved here also moves the run mode, as a pick under Model does.
         try:
-            GaiaConfig.save_keys(
-                {
-                    "last_model": value,
-                    "last_provider": provider_of(value) if value else None,
-                }
-            )
-        except GaiaConfigError as e:
+            if value:
+                _save_pick(value, _active_view(db)["model"])
+            else:
+                GaiaConfig.save_keys({"last_model": None, "last_provider": None})
+        except (GaiaConfigError, ProviderError) as e:
             raise HTTPException(
                 status_code=500,
                 detail=f"The custom model was not saved: {e} Then save it again.",
             ) from e
+        previous = (db.get_setting("custom_model") or "").strip() or None
+        changed = (value is None) != (previous is None) or (
+            value is not None and not _model_ids_match(value, previous)
+        )
         db.set_setting("custom_model", value)
         clear_restore_notice()
-
-    # Only touch context_size when the field was explicitly included in the request.
-    if "context_size" in request.model_fields_set:
-        if request.context_size is None:
-            db.set_setting("context_size", None)
-            logger.info("Context size reset to default (%d)", _MIN_CONTEXT_SIZE)
-        else:
-            # Pydantic ge=32768 already rejects values below minimum at validation time,
-            # but guard here too in case the model is bypassed.
-            if request.context_size < _MIN_CONTEXT_SIZE:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"context_size must be >= {_MIN_CONTEXT_SIZE}",
-                )
-            db.set_setting("context_size", str(request.context_size))
-            logger.info("Context size set: %d tokens", request.context_size)
+        if changed:
+            _load_newly_selected_model(db)
 
     if "agent_mode" in request.model_fields_set and request.agent_mode is not None:
         mode = request.agent_mode.strip()
@@ -1249,6 +1725,55 @@ async def update_settings(
         GaiaConfig.save_key("dynamic_tools", request.dynamic_tools)
         logger.info("Dynamic tools setting persisted: %s", request.dynamic_tools)
 
+    if (
+        "history_compaction" in request.model_fields_set
+        and request.history_compaction is not None
+    ):
+        # Saved even while GAIA_HISTORY_COMPACTION decides, so it applies once unset.
+        from gaia.agents.base.history_compaction import CONFIG_KEY
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_key(CONFIG_KEY, request.history_compaction)
+        logger.info("Chat summaries setting saved: %s", request.history_compaction)
+
+    if (
+        "developer_mode" in request.model_fields_set
+        and request.developer_mode is not None
+    ):
+        # Changes what the agent on this PC may do, so only someone at it may ask.
+        security.require_local_pc(http_request)
+        await run_in_threadpool(_set_developer_mode, request.developer_mode)
+
+    if (
+        "developer_coder" in request.model_fields_set
+        and request.developer_coder is not None
+    ):
+        # Picks a program that runs with this user's permissions.
+        security.require_local_pc(http_request)
+        await run_in_threadpool(_set_developer_coder, request.developer_coder)
+
+    if "feature_tier" in request.model_fields_set and request.feature_tier is not None:
+        # Changes which tools the agent on this PC gets.
+        security.require_local_pc(http_request)
+        await run_in_threadpool(_set_feature_tier, request.feature_tier)
+
+    if (
+        "developer_coder_model" in request.model_fields_set
+        and request.developer_coder_model is not None
+    ):
+        security.require_local_pc(http_request)
+        await run_in_threadpool(
+            _set_developer_coder_model, request.developer_coder_model
+        )
+
+    if (
+        "flagship_agent" in request.model_fields_set
+        and request.flagship_agent is not None
+    ):
+        # Changes the program this PC runs, so only someone at this PC may ask.
+        security.require_local_pc(http_request)
+        await run_in_threadpool(_set_flagship_agent, request.flagship_agent, db)
+
     policy_warnings: List[str] = []
     policy_notices: List[Dict[str, Any]] = []
     if (
@@ -1265,32 +1790,31 @@ async def update_settings(
         policy_warnings = result["warnings"]
         policy_notices = result["notices"]
         if result["policy"] is local_only.NetworkPolicy.LOCAL_AI_ONLY:
-            # Preserve a local custom model; only a cloud selection would keep
-            # the UI pointing at a model the shared cleanup has removed.
-            from .._chat_helpers import _ui_cloud_provider
-
-            custom = (db.get_setting("custom_model") or "").strip()
-            if custom and (
-                _ui_cloud_provider(custom) or custom.lower().startswith("claude")
-            ):
-                db.set_setting("custom_model", None)
+            notice = _pick_local_under_local_only(db)
+            if notice:
+                policy_notices.append(notice)
+                policy_warnings.append(notice["reason"])
         logger.info("Network policy set: %s", result["policy"].value)
 
-    custom_model = db.get_setting("custom_model")
-    context_size_str = db.get_setting("context_size")
-    context_size = int(context_size_str) if context_size_str else None
+    from .providers import custom_model_override
+
+    custom_model = custom_model_override(db)
     agent_mode = resolve_agent_mode(db)
     dynamic_tools, dynamic_tools_locked = _resolve_dynamic_tools_setting()
     model_status = await _check_model_status(custom_model) if custom_model else None
     from gaia.llm.local_only import cloud_blocked
 
+    flagship_agent, gaiacpp_available = _flagship_agent_setting()
     return SettingsResponse(
         custom_model=custom_model or None,
         model_status=model_status,
-        context_size=context_size,
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_history_compaction_fields(),
+        flagship_agent=flagship_agent,
+        gaiacpp_available=gaiacpp_available,
+        **_developer_mode_fields(db, flagship_agent),
         network_policy="local_ai_only" if cloud_blocked() else "cloud_allowed",
         policy_warnings=policy_warnings,
         policy_notices=policy_notices,
@@ -1298,14 +1822,9 @@ async def update_settings(
 
 
 @router.get("/api/health")
-async def health(db: ChatDatabase = Depends(get_db)):
-    """Health check endpoint."""
-    stats = db.get_stats()
-    return {
-        "status": "ok",
-        "service": "gaia-agent-ui",
-        "stats": stats,
-    }
+async def health():
+    """Liveness probe. Needs no token, so it returns nothing about the user."""
+    return {"status": "ok", "service": "gaia-agent-ui"}
 
 
 def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
@@ -1315,26 +1834,27 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     ``custom_model`` is the user's chat model override, if any.
     """
     from gaia.config import GaiaConfig
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_client import (
         LemonadeClient,
         LemonadeClientError,
-        _read_embedded_lemonade_state,
+        gaia_lemonade_port,
     )
     from gaia.llm.model_server_info import describe_model_server, server_owner
 
     preferred = GaiaConfig.load().llamacpp_backend
     client = LemonadeClient(verbose=False)
     base_url = client.base_url
-    state = _read_embedded_lemonade_state()
-    owner = server_owner(base_url, state.get("port") if state else None)
+    owner = server_owner(base_url, gaia_lemonade_port())
     try:
         health = client.health_check(timeout=5)
     except LemonadeClientError as exc:
-        logger.info("model server: %s did not answer: %s", base_url, exc)
+        shown = redact_url_userinfo(base_url)
+        logger.info("model server: %s did not answer: %s", shown, exc)
         return ModelServerInfo(
             reachable=False,
-            error=f"Lemonade is not answering at {base_url}.",
-            base_url=base_url,
+            error=f"Lemonade is not answering at {shown}.",
+            base_url=shown,
             owner=owner,
             preferred_backend=preferred,
         )
@@ -1532,6 +2052,34 @@ def _running_index_ids(request: Request) -> List[str]:
     return ids
 
 
+class WindowVisibility(BaseModel):
+    """Whether the desktop app's window is out of sight."""
+
+    hidden: bool
+
+
+@router.post(
+    "/api/system/window-visibility",
+    response_model=WindowVisibility,
+    dependencies=[
+        Depends(security.require_ui_header),
+        Depends(security.require_local_pc),
+    ],
+)
+def window_visibility(body: WindowVisibility) -> WindowVisibility:
+    """The desktop app's window went to the tray or was minimised, or came back.
+
+    GAIA's daemon unloads the models of an app that has sat hidden and unused
+    (``hidden_idle_unload_minutes``); the next message loads them again. Only
+    the desktop app calls this: a browser tab never reports, so it always
+    counts as showing.
+    """
+    from gaia.llm.lemonade_service import set_window_hidden
+
+    set_window_hidden(body.hidden)
+    return body
+
+
 @router.get("/api/system/work-in-progress", response_model=WorkInProgress)
 async def work_in_progress(request: Request, db: ChatDatabase = Depends(get_db)):
     """Answers still being written, documents still being indexed, and setup still downloading.
@@ -1612,6 +2160,40 @@ class DownloadModelRequest(BaseModel):
     model_name: str
     force: bool = False
     load_after: bool = False
+
+
+def _dismiss_download_failure(model_name: str) -> int:
+    """Drop the failed entry for `model_name`; return how many were dropped.
+
+    Only ``error`` entries go: an active download for the same model, and every
+    other model's entry, must survive a dismissal.
+    """
+    with _download_progress_lock:
+        stale = [
+            name
+            for name, entry in _download_progress.items()
+            if entry.get("state") == "error" and _model_ids_match(name, model_name)
+        ]
+        for name in stale:
+            _download_progress.pop(name, None)
+    return len(stale)
+
+
+class DismissDownloadRequest(BaseModel):
+    model_name: str
+
+
+@router.post("/api/system/download-progress/dismiss")
+async def dismiss_download_failure(body: DismissDownloadRequest):
+    """Forget a failed download so its warning stays gone after a reload."""
+    model_name = body.model_name.strip()
+    if not model_name:
+        raise HTTPException(status_code=400, detail="model_name must not be empty")
+    cleared = _dismiss_download_failure(model_name)
+    return {
+        "status": "dismissed" if cleared else "unchanged",
+        "model": model_name,
+    }
 
 
 @router.post("/api/system/download-model", status_code=202)

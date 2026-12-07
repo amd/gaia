@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ..scheduler import DuplicateScheduleName, Scheduler
+from ..security import require_local_pc
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,22 @@ class UpdateScheduleRequest(BaseModel):
 
     status: Optional[str] = Field(
         None, description="New status: 'paused', 'active', or 'cancelled'"
+    )
+
+
+class EditScheduleRequest(BaseModel):
+    """Request to change when a scheduled task runs and what it asks."""
+
+    interval: str = Field(
+        ..., description="New schedule, in the words the create form accepts"
+    )
+    prompt: str = Field(..., description="New prompt to execute on each run")
+    timezone: Optional[str] = Field(
+        None,
+        description=(
+            "IANA time zone the schedule's times are in. Defaults to the "
+            "server machine's zone."
+        ),
     )
 
 
@@ -184,7 +201,14 @@ async def parse_schedule(request: ParseScheduleRequest):
     )
 
 
-@router.post("/api/schedules", response_model=ScheduleResponse)
+# A schedule keeps running unattended, so creating, editing, resuming or
+# running one is for the PC running GAIA; pausing, cancelling and deleting
+# stay open to mobile access.
+@router.post(
+    "/api/schedules",
+    response_model=ScheduleResponse,
+    dependencies=[Depends(require_local_pc)],
+)
 async def create_schedule(
     request: CreateScheduleRequest,
     scheduler: Scheduler = Depends(get_scheduler),
@@ -251,9 +275,12 @@ async def get_schedule(
 async def update_schedule(
     name: str,
     request: UpdateScheduleRequest,
+    http_request: Request,
     scheduler: Scheduler = Depends(get_scheduler),
 ):
     """Update a scheduled task (pause, resume, cancel)."""
+    if request.status == "active":
+        require_local_pc(http_request)
     try:
         if request.status == "paused":
             return await scheduler.pause_task(name)
@@ -272,7 +299,32 @@ async def update_schedule(
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.post("/api/schedules/{name:path}/run", response_model=ScheduleResponse)
+@router.patch(
+    "/api/schedules/{name:path}",
+    response_model=ScheduleResponse,
+    dependencies=[Depends(require_local_pc)],
+)
+async def edit_schedule(
+    name: str,
+    request: EditScheduleRequest,
+    scheduler: Scheduler = Depends(get_scheduler),
+):
+    """Change when a scheduled task runs and what it asks; its chat and history stay."""
+    try:
+        return await scheduler.edit_task(
+            name, interval=request.interval, prompt=request.prompt, tz=request.timezone
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Schedule '{name}' not found")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post(
+    "/api/schedules/{name:path}/run",
+    response_model=ScheduleResponse,
+    dependencies=[Depends(require_local_pc)],
+)
 async def run_schedule_now(
     name: str,
     scheduler: Scheduler = Depends(get_scheduler),

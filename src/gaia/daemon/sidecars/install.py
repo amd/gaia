@@ -35,6 +35,7 @@ a remedy.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
@@ -53,6 +54,7 @@ from gaia.daemon.sidecars.errors import (
     UnknownAgentError,
 )
 from gaia.logger import get_logger
+from gaia.retired_agents import RETIRED_AGENT_IDS
 
 logger = get_logger(__name__)
 
@@ -241,8 +243,7 @@ def _validate_agent_id(agent_id: str) -> None:
     if not isinstance(agent_id, str) or not _ID_RE.match(agent_id):
         raise UnknownAgentError(
             f"'{agent_id}' is not a valid agent id. Ids are 1-52 lowercase "
-            "alphanumeric characters with internal hyphens (e.g. 'email'). "
-            "Run `gaia hub list` for the installable ids."
+            "alphanumeric characters with internal hyphens (e.g. 'gaia')."
         )
 
 
@@ -337,9 +338,9 @@ def _require_supervised(
         f"no installable agent '{agent_id}'",
     )
     raise UnknownAgentError(
-        f"{lead} — installable: {installable}. See the full catalog with "
-        f"`gaia hub list`. (Developer note: an agent is installable here only "
-        f"once gaia.daemon.sidecars.spec.builtin_specs() has an entry for it.)"
+        f"{lead} — installable: {installable}. (Developer note: an agent is "
+        f"installable here only once gaia.daemon.sidecars.spec.builtin_specs() "
+        f"has an entry for it.)"
     )
 
 
@@ -417,6 +418,19 @@ def assert_no_live_process_in(install_dir: Path, agent_id: str) -> None:
     import psutil
 
     target = install_dir.resolve()
+    # Hundreds of processes share a few executables, and resolving a path
+    # costs a disk round trip on Windows.
+    inside: dict[str, bool] = {}
+
+    def runs_from_target(candidate: str) -> bool:
+        if candidate not in inside:
+            try:
+                Path(candidate).resolve().relative_to(target)
+                inside[candidate] = True
+            except (ValueError, OSError):
+                inside[candidate] = False
+        return inside[candidate]
+
     survivors = []
     # Attributes are read one at a time: inside process_iter, a read error
     # ends the whole scan.
@@ -429,15 +443,8 @@ def assert_no_live_process_in(install_dir: Path, agent_id: str) -> None:
         exe = _read_process(proc, "executable", proc.exe)
         argv = _read_process(proc, "command line", proc.cmdline)
         candidates = [exe or ""] + list(argv or [])[:2]
-        for candidate in candidates:
-            if not candidate:
-                continue
-            try:
-                Path(candidate).resolve().relative_to(target)
-            except (ValueError, OSError):
-                continue
+        if any(runs_from_target(candidate) for candidate in candidates if candidate):
             survivors.append(proc.pid)
-            break
     if survivors:
         unique = sorted(set(survivors))
         raise StopFailedError(
@@ -569,9 +576,7 @@ def start_install(
     try:
         installer_mod.ensure_trust_ack(agent_id, manifest, trusted=trusted)
     except installer_mod.TrustRequiredError as exc:
-        raise AgentTrustRequiredError(
-            f"{exc} From the CLI: `gaia hub install {agent_id} --trust`."
-        ) from exc
+        raise AgentTrustRequiredError(str(exc)) from exc
 
     # Checked before the sidecar is stopped: an update this core cannot run
     # must not take the running agent down.
@@ -727,7 +732,7 @@ def uninstall(
         # The installer names what failed and where to look; the third part of
         # the fail-loudly contract — what to DO next — is added here.
         raise AgentNotInstalledError(
-            f"{exc} See what is installed with `gaia hub list --installed`."
+            f"{exc} Nothing was removed; check the agent id."
         ) from exc
     except installer_mod.InstallError as exc:
         raise InstallFailedError(str(exc)) from exc
@@ -735,3 +740,118 @@ def uninstall(
         _release_slot(agent_id)
     installer_mod.clear_progress(agent_id)
     return {"agent_id": agent_id, "status": "uninstalled"}
+
+
+# ---------------------------------------------------------------------------
+# Retired agents
+# ---------------------------------------------------------------------------
+
+# The daemon has no spec for a retired agent, so an install left over from an
+# older GAIA could never start or be updated again.
+
+# What a Hub install or a fetched binary leaves in its folder, besides the binary.
+_RETIRED_INSTALL_NAMES = frozenset(
+    {
+        ".installed",
+        "gaia-agent.yaml",
+        "binaries.lock.json",
+        "site-packages",
+        "logs",
+        "_internal",
+    }
+)
+_RETIRED_INSTALL_SUFFIXES = (".lock", ".log", ".part", ".tmp")
+
+
+def _is_retired_binary(name: str, agent_id: str) -> bool:
+    stem = name[:-4] if name.lower().endswith(".exe") else name
+    return (
+        stem == f"{agent_id}-agent"
+        or stem.startswith(f"{agent_id}-agent-")
+        or stem.startswith(f"gaia-agent-{agent_id}")
+    )
+
+
+def _sentinel_names(agent_dir: Path, agent_id: str) -> bool:
+    try:
+        recorded = json.loads((agent_dir / ".installed").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(recorded, dict) and recorded.get("id") == agent_id
+
+
+def retired_install_verdict(agent_dir: Path, agent_id: str) -> Optional[str]:
+    """Why *agent_dir* is NOT the retired agent's own install, or ``None`` if it is.
+
+    ``~/.gaia/agents/<id>/`` is also where a person's own agent lives, so the
+    folder is deleted only when everything in it is something GAIA put there.
+    """
+    names = sorted(entry.name for entry in agent_dir.iterdir())
+    if "agent.py" in names:
+        return "it holds an agent.py, so it is someone's own agent"
+    proof = (
+        _sentinel_names(agent_dir, agent_id)
+        or "binaries.lock.json" in names
+        or any(_is_retired_binary(name, agent_id) for name in names)
+    )
+    if not proof:
+        return "nothing in it marks it as the agent GAIA installed"
+    foreign = [
+        name
+        for name in names
+        if name not in _RETIRED_INSTALL_NAMES
+        and not _is_retired_binary(name, agent_id)
+        and not name.endswith(_RETIRED_INSTALL_SUFFIXES)
+        and not name.startswith(".gaia-hub-tmp-")
+    ]
+    if foreign:
+        return f"it also holds files GAIA did not put there ({', '.join(foreign)})"
+    return None
+
+
+def remove_retired_agents(install_root: Optional[Path] = None) -> List[str]:
+    """Delete leftover installs of retired agents; return the ids removed.
+
+    Covers a Hub install and a lazily fetched binary alike — both live in
+    ``~/.gaia/agents/<id>/``. A folder that is not provably that install is
+    left alone and logged. So is one a live process still runs from, and the
+    next daemon start tries again.
+    """
+    import shutil
+
+    root = install_root or _installer().default_install_root()
+    removed: List[str] = []
+    for agent_id in RETIRED_AGENT_IDS:
+        agent_dir = root / agent_id
+        if not agent_dir.is_dir():
+            continue
+        try:
+            kept_because = retired_install_verdict(agent_dir, agent_id)
+        except OSError as exc:
+            kept_because = f"it could not be read ({exc})"
+        if kept_because:
+            logger.warning(
+                "daemon: left %s alone: GAIA no longer ships an '%s' agent, but "
+                "%s. Delete the folder yourself if you no longer need it.",
+                agent_dir,
+                agent_id,
+                kept_because,
+            )
+            continue
+        try:
+            assert_no_live_process_in(agent_dir, agent_id)
+            shutil.rmtree(agent_dir)
+        except (StopFailedError, OSError) as exc:
+            logger.error(
+                "daemon: could not remove the retired '%s' agent at %s: %s. "
+                "GAIA will try again at its next start.",
+                agent_id,
+                agent_dir,
+                exc,
+            )
+            continue
+        logger.info(
+            "daemon: removed the retired '%s' agent from %s", agent_id, agent_dir
+        )
+        removed.append(agent_id)
+    return removed

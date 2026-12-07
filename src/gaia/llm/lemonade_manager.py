@@ -14,6 +14,7 @@ import time
 from enum import Enum
 from typing import Any, Dict, Iterator, Optional, Tuple
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.llm.lemonade_client import (
     DEFAULT_CONTEXT_SIZE,
     DEFAULT_MODEL_NAME,
@@ -462,7 +463,7 @@ class LemonadeManager:
                 print("", file=sys.stderr)
             base_url = resolve_lemonade_base_url()
             print(
-                f"The server should be accessible at {base_url}/health",
+                f"The server should be accessible at {redact_url_userinfo(base_url)}/health",
                 file=sys.stderr,
             )
             print("Then try your command again.", file=sys.stderr)
@@ -552,7 +553,7 @@ class LemonadeManager:
         )
         loaded_desc = f"only non-LLM models loaded: {others}" if others else "no models"
         message = (
-            f"Lemonade Server at {base_url} has no LLM loaded ({loaded_desc}), so "
+            f"Lemonade Server at {redact_url_userinfo(base_url)} has no LLM loaded ({loaded_desc}), so "
             f"GAIA cannot confirm the {min_context_size}-token context it needs and "
             f"has no model to answer with.\n"
             f"To fix: run `gaia init` to install and load {_preload_model()}, or "
@@ -575,7 +576,7 @@ class LemonadeManager:
             quiet: Log only; skip the stderr message.
         """
         message = (
-            f"Lemonade Server at {base_url} is busy: it accepted the connection "
+            f"Lemonade Server at {redact_url_userinfo(base_url)} is busy: it accepted the connection "
             f"but did not answer a status check within {PROBE_TIMEOUT[1]:g}s, "
             "usually because it is loading a model for another app. Continuing; "
             "the first request waits until it is free. If it never answers, "
@@ -785,6 +786,8 @@ class LemonadeManager:
         elif min_context_size is None:
             min_context_size = resolve_ctx_size(device=device)
             if not is_cloud:
+                # Never resize the model this one is about to replace.
+                own_window_of = chat_model
                 # The window the chat model's own load gets when memory is short.
                 min_context_size = fit_ctx_to_free_memory(
                     chat_model, min_context_size, base_url
@@ -1126,7 +1129,7 @@ class LemonadeManager:
                     cls._log.info(
                         "Lemonade reachable at %s with no chat model loaded; "
                         "not loading %s (preload disabled by the caller)",
-                        client.base_url,
+                        redact_url_userinfo(client.base_url),
                         chat_model,
                     )
                     return True
@@ -1168,7 +1171,7 @@ class LemonadeManager:
                 cls._context_size = context_size_value
 
                 cls._log.debug(
-                    f"Lemonade ready at {cls._base_url} "
+                    f"Lemonade ready at {redact_url_userinfo(cls._base_url)} "
                     f"(context: {cls._context_size} tokens)"
                 )
 
@@ -1503,7 +1506,8 @@ class LemonadeManager:
         )
 
         cls._log.info(
-            "Lemonade server is not running at %s — starting it", client.base_url
+            "Lemonade server is not running at %s — starting it",
+            redact_url_userinfo(client.base_url),
         )
         if not quiet:
             print(
@@ -1530,7 +1534,7 @@ class LemonadeManager:
 
         if not quiet and result.started:
             print(
-                f"✅ Lemonade Server is up at {result.base_url} "
+                f"✅ Lemonade Server is up at {redact_url_userinfo(result.base_url)} "
                 f"({result.waited_seconds:.0f}s).",
                 flush=True,
             )
@@ -1635,7 +1639,7 @@ class LemonadeManager:
             raise LemonadeClientError(
                 f"Failed to preload Lemonade model {model!r} with "
                 f"ctx_size={requested_ctx} on idle server at "
-                f"{client.base_url}: {e}\n"
+                f"{redact_url_userinfo(client.base_url)}: {e}\n"
                 f"To recover manually: stop the running server, then restart it "
                 f"({describe_start_hint(requested_ctx).instruction}) and "
                 f"re-run your GAIA command.\n"
@@ -1783,7 +1787,7 @@ class LemonadeManager:
                 for m in new_status.loaded_models or []
             ):
                 raise LoadedModelMissingError(
-                    f"Lemonade at {client.base_url} accepted the load of "
+                    f"Lemonade at {redact_url_userinfo(client.base_url)} accepted the load of "
                     f"{model_id} at ctx_size={requested_ctx}, but its /health "
                     f"no longer lists {model_id}, so its context window is "
                     f"unknown. Another load may have evicted it. "
@@ -1864,11 +1868,11 @@ class LemonadeManager:
         attempts: int,
     ) -> str:
         return (
-            f"Lemonade at {base_url} was asked to load {model_id} with "
+            f"Lemonade at {redact_url_userinfo(base_url)} was asked to load {model_id} with "
             f"ctx_size={requested_ctx}, but reports a {reported_ctx}-token "
             f"window after {attempts} reload(s); GAIA needs {min_context_size}. "
             "Free memory by closing other models or apps, or lower the context "
-            "size in Settings > Model; GAIA tries the reload again after about "
+            "size in Settings > Agent & model; GAIA tries the reload again after about "
             f"a minute. {lemonade_log_hint(base_url)}"
         )
 

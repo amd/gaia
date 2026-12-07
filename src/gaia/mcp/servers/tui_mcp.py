@@ -9,10 +9,10 @@ reach a given state.
 
 The TUI boots straight into one agent -- splash, readiness gate, chat -- so
 there is nothing to browse and no agent to pick. The tools here are the generic
-drive-any-screen set; a launch is `gaia-tui` itself, and a different agent is
-`gaia-tui chat --agent <id>`.
+drive-any-screen set; a launch is `gaia-cli` itself, and a different agent is
+`gaia-cli chat --agent <id>`.
 
-The TUI must be started with its control server enabled (``gaia-tui --control``).
+The TUI must be started with its control server enabled (``gaia-cli --control``).
 That server binds loopback on an ephemeral port and advertises itself in
 ``~/.gaia/tui/control.json`` (mode 0600), so every tool here starts by
 discovering and validating that file rather than assuming a fixed port.
@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import requests
 
+from gaia.daemon.instance import pid_alive
 from gaia.logger import get_logger
 from gaia.mcp.ports import TUI_MCP_PORT
 
@@ -78,10 +79,10 @@ MAX_WAIT_MS = 10 * 60 * 1000
 #: never outlive the client's own HTTP timeout.
 MAX_INJECTION_DELAY_MS = 10_000
 
-#: The TUI ships as its own binary; ``gaia-tui`` is the packaged entry point and
-#: ``tui/bin/gaia-tui`` the source build. Both spellings are given because a remedy
+#: The TUI ships as its own binary; ``gaia-cli`` is the packaged entry point and
+#: ``tui/bin/gaia-cli`` the source build. Both spellings are given because a remedy
 #: the reader cannot actually run is not a remedy.
-_START_CMD = "gaia-tui --control (source build: ./tui/bin/gaia-tui --control)"
+_START_CMD = "gaia-cli --control (source build: ./tui/bin/gaia-cli --control)"
 START_HINT = f"Start one with: {_START_CMD}"
 RESTART_HINT = f"Restart it with: {_START_CMD}"
 
@@ -169,21 +170,6 @@ def read_control_file() -> Optional[Dict[str, Any]]:
         return None
 
 
-def pid_alive(pid: int) -> bool:
-    """True if *pid* refers to a running (non-zombie) process."""
-    import psutil
-
-    try:
-        return psutil.pid_exists(pid) and psutil.Process(pid).status() not in (
-            psutil.STATUS_ZOMBIE,
-            psutil.STATUS_DEAD,
-        )
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        # AccessDenied means the pid exists but belongs to another user; the
-        # token-authed probe below is the real check either way.
-        return bool(psutil.pid_exists(pid))
-
-
 def base_url_of(info: Dict[str, Any]) -> str:
     """Loopback base URL for a discovered control server."""
     return f"http://{info['host']}:{info['port']}"
@@ -254,7 +240,7 @@ def discover(
         return None, _err(
             f"The GAIA TUI control file at {disp} is malformed or unreadable, so it "
             f"cannot be trusted. Delete it and start a fresh TUI with: "
-            f"gaia-tui --control"
+            f"gaia-cli --control"
         )
 
     if info["host"] not in LOOPBACK_HOSTS:
@@ -456,7 +442,7 @@ def _summarize(status: Dict[str, Any]) -> str:
         return (
             "NOT ACCEPTING INPUT — the TUI's event loop is not running (still "
             "starting up, or the user quit it). Reads still work; keys and text "
-            "are refused. Start a fresh one with: gaia-tui --control"
+            "are refused. Start a fresh one with: gaia-cli --control"
         )
 
     overlay = state.get("overlay")

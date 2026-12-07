@@ -17,16 +17,16 @@ import pytest
 
 from gaia.agents.base import history
 from gaia.config import GaiaConfigError
-from gaia.llm.lemonade_client import GPU_CTX_SIZE, LemonadeClientError
+from gaia.llm.lemonade_client import LemonadeClientError
 from gaia.llm.model_fit import ModelFitError
 from gaia.llm.providers.claude import CLAUDE_CTX_SIZE
 from gaia.ui import _chat_helpers as helpers
-from gaia.ui.email_sidecar import daemon_client
-from gaia.ui.email_sidecar.profiles import EMAIL_PROFILE, GAIA_PROFILE
 from gaia.ui.models import ChatRequest
+from gaia.ui.sidecar import daemon_client
+from gaia.ui.sidecar.profiles import GAIA_PROFILE
 from gaia.ui.sse_handler import SSEOutputHandler
 
-LOCAL_MODEL = "Qwen3.6-35B-A3B-GGUF"
+LOCAL_MODEL = "Qwen4-35B-A3B-GGUF"
 ANSWER = "The door code on line 211 is 7351-ORCA."
 
 
@@ -212,26 +212,6 @@ def test_a_stable_cut_is_announced_once_per_chat(monkeypatch):
     assert second == []
 
 
-def test_the_email_sidecar_gets_the_same_history(monkeypatch):
-    _window(monkeypatch, 65536)
-    mail = "Forwarded thread:\n" + "From: a@example.com\n" * 900
-
-    bodies, cuts, _ = _relay(
-        monkeypatch,
-        [(mail, "Two senders.")],
-        profile=EMAIL_PROFILE,
-        api_version="2.4",
-        message="who else wrote?",
-    )
-
-    assert bodies[0]["query"] == "who else wrote?"
-    assert bodies[0]["context"] == [
-        {"role": "user", "content": mail},
-        {"role": "assistant", "content": "Two senders."},
-    ]
-    assert cuts == []
-
-
 def test_a_window_that_cannot_be_read_stops_the_turn_loudly(monkeypatch):
     def _broken(**_kw):
         raise LemonadeClientError("GAIA_CTX_SIZE must be a positive integer")
@@ -255,9 +235,11 @@ def test_relayed_budget_follows_the_in_process_window_policy(monkeypatch):
         history.relayed_history_budget("claude-opus-4", "q", cloud=False)
         == CLAUDE_CTX_SIZE // 2
     )
-    # Cloud: GAIA's 64K admission budget, with the reply outside it.
+    # Cloud with no window in the catalogue: GAIA's default, the reply outside it.
+    monkeypatch.setattr("gaia.llm.lemonade_client.cloud_model_info", lambda _m: None)
+    default = history.CLOUD_DEFAULT_CTX
     assert history.relayed_history_budget("fireworks.qwen3", "q", cloud=True) == min(
-        GPU_CTX_SIZE // 2, GPU_CTX_SIZE - 10 - 2048
+        default // 2, default - 10 - 2048
     )
     _window(monkeypatch, 16384)
     assert (

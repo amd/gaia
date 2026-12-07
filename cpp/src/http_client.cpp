@@ -2,11 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/http_client.h"
+#include "gaia/types.h"
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <exception>
+#include <functional>
 #include <iostream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <utility>
 
 #include <httplib.h>
@@ -33,6 +43,26 @@ std::size_t utf8SafeCut(const std::string& s, std::size_t limit) {
 std::string truncateForError(const std::string& body) {
     if (body.size() <= kMaxErrorBodyChars) return body;
     return body.substr(0, utf8SafeCut(body, kMaxErrorBodyChars)) + "… (truncated)";
+}
+
+int hexValue(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+std::string percentDecode(const std::string& s) {
+    std::string out;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size() && hexValue(s[i + 1]) >= 0 && hexValue(s[i + 2]) >= 0) {
+            out += static_cast<char>(hexValue(s[i + 1]) * 16 + hexValue(s[i + 2]));
+            i += 2;
+        } else {
+            out += s[i];
+        }
+    }
+    return out;
 }
 
 /// Reject header fields that would let a caller inject extra request lines.
@@ -143,6 +173,15 @@ std::string HttpResponse::header(const std::string& name, const std::string& fal
     return fallback;
 }
 
+std::string redactUrlCredentials(const std::string& url) {
+    const auto scheme = url.find("://");
+    const std::size_t start = scheme == std::string::npos ? 0 : scheme + 3;
+    const auto end = std::min(url.find_first_of("/?#", start), url.size());
+    const auto at = url.substr(start, end - start).rfind('@');
+    if (at == std::string::npos) return url;
+    return url.substr(0, start) + "***" + url.substr(start + at);
+}
+
 HttpError::HttpError(const std::string& message, std::string url, int status, std::string body)
     : std::runtime_error(message),
       url_(std::move(url)),
@@ -153,6 +192,21 @@ HttpError::HttpError(const std::string& message, std::string url, int status, st
 // Impl
 // ---------------------------------------------------------------------------
 
+namespace {
+// Shared by a caller that may stop waiting and the helper thread running its request.
+struct CancelState {
+    std::mutex              mu;
+    std::mutex              stopMu;                // held while the connection is being closed
+    std::condition_variable cv;
+    bool                    done      = false;
+    bool                    abandoned = false;     // the caller has gone: touch nothing of its
+    httplib::ClientImpl*    client    = nullptr;   // the request's connection while it is in flight
+    HttpResponse            response;
+    std::exception_ptr      error;
+};
+thread_local CancelState* tlsCancel = nullptr;
+}  // namespace
+
 struct HttpClient::Impl {
     HttpClientConfig config;
 
@@ -162,18 +216,112 @@ struct HttpClient::Impl {
         int         port = 80;
         bool        useSSL = false;
         std::string path;   // path sent on the wire
-        std::string url;    // full URL, for error messages and logging
+        std::string url;    // full URL without its sign-in part, for error messages and logging
+        std::string basicAuth;  // "Basic ..." from the URL's user:password@, or empty
     };
 
     explicit Impl(HttpClientConfig cfg) : config(std::move(cfg)) {}
 
+    /// A kept-open connection to one server (scheme, host and port).
+    struct Pooled {
+        std::unique_ptr<httplib::ClientImpl> cli;
+        bool busy = false;
+        std::chrono::steady_clock::time_point lastUsed{};
+    };
+
+    /// Hands out the server's kept connection for one request. While another
+    /// thread holds it, the request gets a connection of its own instead.
+    class Lease {
+    public:
+        Lease(Impl& impl, const Target& t) : impl_(impl) {
+            acquire(t);
+            if (tlsCancel != nullptr) {
+                std::lock_guard<std::mutex> lock(tlsCancel->mu);
+                tlsCancel->client = &client();
+            }
+        }
+        ~Lease() {
+            if (tlsCancel != nullptr) {
+                // Waits out a close in progress: it is using this connection.
+                std::lock_guard<std::mutex> stopping(tlsCancel->stopMu);
+                std::lock_guard<std::mutex> lock(tlsCancel->mu);
+                tlsCancel->client = nullptr;
+            }
+            if (pooled_ == nullptr) return;
+            std::lock_guard<std::mutex> lock(impl_.poolMutex);
+            pooled_->busy     = false;
+            pooled_->lastUsed = std::chrono::steady_clock::now();
+        }
+        Lease(const Lease&)            = delete;
+        Lease& operator=(const Lease&) = delete;
+
+        httplib::ClientImpl& client() { return pooled_ != nullptr ? *pooled_->cli : *own_; }
+
+    private:
+        void acquire(const Target& t) {
+            const std::string key = (t.useSSL ? "https://" : "http://") + t.host + ":" +
+                                    std::to_string(t.port);
+            std::lock_guard<std::mutex> lock(impl_.poolMutex);
+            auto it = impl_.pool.find(key);
+            if (it != impl_.pool.end() && it->second.busy) {
+                own_ = impl_.makeClient(t);
+                return;
+            }
+            if (it == impl_.pool.end()) {
+                if (impl_.pool.size() >= kMaxPooledServers) impl_.dropIdle();
+                it = impl_.pool.emplace(key, Pooled{impl_.makeClient(t), false}).first;
+            }
+            pooled_ = &it->second;
+            const auto idle = std::chrono::steady_clock::now() - pooled_->lastUsed;
+            if (idle > std::chrono::seconds(impl_.config.keepAliveIdleSec)) pooled_->cli->stop();
+            pooled_->busy = true;
+        }
+
+        Impl&                                impl_;
+        Pooled*                              pooled_ = nullptr;
+        std::unique_ptr<httplib::ClientImpl> own_;
+    };
+
+    // Caps open sockets when one client fetches from many different servers.
+    static constexpr std::size_t kMaxPooledServers = 8;
+
+    std::mutex                    poolMutex;
+    std::map<std::string, Pooled> pool; // node-based: a Lease's pointer stays valid
+
+    std::unique_ptr<httplib::ClientImpl> makeClient(const Target& t) const {
+        std::unique_ptr<httplib::ClientImpl> cli;
+        if (t.useSSL) {
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+            cli = std::make_unique<httplib::SSLClient>(t.host, t.port);
+            cli->enable_server_certificate_verification(config.verifyTls);
+            if (!config.caCertPath.empty()) cli->set_ca_cert_path(config.caCertPath);
+#else
+            throwTlsUnavailable(t);
+#endif
+        } else {
+            cli = std::make_unique<httplib::ClientImpl>(t.host, t.port);
+        }
+        cli->set_keep_alive(true);
+        // Responses are capped by HttpClientConfig::maxResponseBytes, not by httplib's default.
+        cli->set_payload_max_length(0);
+        if (!config.hostAddresses.empty()) cli->set_direct_hostname_addr_map(config.hostAddresses);
+        return cli;
+    }
+
+    void dropIdle() {
+        for (auto it = pool.begin(); it != pool.end();) {
+            it = it->second.busy ? std::next(it) : pool.erase(it);
+        }
+    }
+
     Target resolve(const std::string& path) const {
         const bool absolute = path.compare(0, 7, "http://") == 0 ||
                               path.compare(0, 8, "https://") == 0;
-        const std::string source = absolute ? path : config.baseUrl;
+        const std::string& full = absolute ? path : config.baseUrl;
+        const std::string source = redactUrlCredentials(full);
 
         Target t;
-        std::string rest = source;
+        std::string rest = full;
         std::string scheme = "http://";
         if (rest.compare(0, 8, "https://") == 0) {
             t.useSSL = true;
@@ -192,6 +340,12 @@ struct HttpClient::Impl {
             basePath  = rest.substr(slashPos);
         } else {
             authority = rest;
+        }
+        if (const auto at = authority.rfind('@'); at != std::string::npos) {
+            const std::string userinfo = percentDecode(authority.substr(0, at));
+            t.basicAuth = "Basic " + base64Encode(reinterpret_cast<const std::uint8_t*>(userinfo.data()),
+                                                  userinfo.size());
+            authority = authority.substr(at + 1);
         }
 
         // An IPv6 literal is bracketed, so only a colon after ']' is the port.
@@ -246,8 +400,9 @@ struct HttpClient::Impl {
 
     /// Merge default headers with per-request headers (request wins) and pull
     /// out Content-Type, which httplib takes as a separate argument.
-    httplib::Headers mergeHeaders(const HttpHeaders& requestHeaders, const std::string& url,
+    httplib::Headers mergeHeaders(const HttpHeaders& requestHeaders, const Target& t,
                                   std::string* contentTypeOut) const {
+        const std::string& url = t.url;
         // Header names are case-insensitive, so a request "Authorization" must
         // replace a default "authorization" instead of joining it on the wire.
         HttpHeaders merged = config.defaultHeaders;
@@ -255,6 +410,10 @@ struct HttpClient::Impl {
             auto existing = findHeader(merged, kv.first);
             if (existing != merged.end()) merged.erase(existing);
             merged.emplace(kv.first, kv.second);
+        }
+        // An explicit Authorization header (an API key) wins over the URL's sign-in part.
+        if (!t.basicAuth.empty() && findHeader(merged, "authorization") == merged.end()) {
+            merged.emplace("Authorization", t.basicAuth);
         }
 
         if (contentTypeOut != nullptr) {
@@ -304,7 +463,8 @@ struct HttpClient::Impl {
         response.body    = result->body;
         response.headers = convertHeaders(result->headers);
 
-        if (!response.ok()) {
+        const bool redirect = response.status >= 300 && response.status < 400;
+        if (!response.ok() && !(redirect && config.returnRedirects)) {
             throw HttpError(std::string(method) + " " + t.url + " returned HTTP " +
                                 std::to_string(response.status) +
                                 (response.body.empty()
@@ -322,6 +482,19 @@ struct HttpClient::Impl {
                             "http:// URL.",
                         t.url);
     }
+
+    HttpResponse doGet(const std::string& path, const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
+    HttpResponse doPost(const std::string& path, const std::string& body, const HttpHeaders& headers,
+                        int timeoutSec, int connectTimeoutSec, const HttpReplyLimits& limits = {});
+    HttpResponse doPostMultipart(const std::string& path, const std::vector<HttpMultipartPart>& parts,
+                                 const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
+    HttpResponse doPostStreaming(const std::string& path, const std::string& body, HttpChunkCallback onChunk,
+                                 const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
+
+    /// Runs `request` and returns its response. With a cancel check set it runs on a helper thread
+    /// while this one watches the check, and leaves that thread behind when the check fires.
+    static HttpResponse cancellable(const std::shared_ptr<Impl>& impl, const char* method,
+                                    const std::string& path, std::function<HttpResponse(Impl&)> request);
 };
 
 // ---------------------------------------------------------------------------
@@ -329,7 +502,7 @@ struct HttpClient::Impl {
 // ---------------------------------------------------------------------------
 
 HttpClient::HttpClient(const HttpClientConfig& config)
-    : impl_(std::make_unique<Impl>(config)) {
+    : impl_(std::make_shared<Impl>(config)) {
     if (config.timeoutSec <= 0 || config.connectTimeoutSec <= 0) {
         throw std::invalid_argument(
             "HttpClientConfig timeouts must be > 0 seconds (got timeoutSec=" +
@@ -350,13 +523,13 @@ HttpClient::~HttpClient() = default;
 // LemonadeClient's defaulted move would otherwise leave a live null.
 HttpClient::HttpClient(HttpClient&& other) noexcept
     : impl_(std::move(other.impl_)) {
-    other.impl_ = std::unique_ptr<Impl>(new Impl(HttpClientConfig{}));
+    other.impl_ = std::make_shared<Impl>(HttpClientConfig{});
 }
 
 HttpClient& HttpClient::operator=(HttpClient&& other) noexcept {
     if (this != &other) {
         impl_       = std::move(other.impl_);
-        other.impl_ = std::unique_ptr<Impl>(new Impl(HttpClientConfig{}));
+        other.impl_ = std::make_shared<Impl>(HttpClientConfig{});
     }
     return *this;
 }
@@ -376,90 +549,164 @@ void HttpClient::setDefaultHeader(const std::string& name, const std::string& va
     headers.emplace(name, value);
 }
 
+void HttpClient::removeDefaultHeader(const std::string& name) {
+    auto& headers = impl_->config.defaultHeaders;
+    auto existing = findHeader(headers, name);
+    if (existing != headers.end()) headers.erase(existing);
+}
+
 bool HttpClient::debug() const { return impl_->config.debug; }
 
 void HttpClient::setDebug(bool enabled) { impl_->config.debug = enabled; }
+void HttpClient::setCancelCheck(std::function<bool()> check) { impl_->config.cancelCheck = std::move(check); }
 
 // ---------------------------------------------------------------------------
 // Requests
 // ---------------------------------------------------------------------------
 
-HttpResponse HttpClient::get(const std::string& path, const HttpHeaders& headers,
+HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders& headers,
                              int timeoutSec, int connectTimeoutSec) {
-    const Impl::Target t = impl_->resolve(path);
-    const int readSec    = impl_->readTimeout(timeoutSec);
-    const int connectSec = impl_->connectTimeout(connectTimeoutSec);
-    const httplib::Headers hdrs = impl_->mergeHeaders(headers, t.url, nullptr);
-    impl_->logRequest("GET", t);
+    const Target t = resolve(path);
+    const int readSec    = readTimeout(timeoutSec);
+    const int connectSec = connectTimeout(connectTimeoutSec);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, nullptr);
+    logRequest("GET", t);
 
-    httplib::Result result;
-    if (t.useSSL) {
-#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
-        httplib::SSLClient cli(t.host, t.port);
-        cli.enable_server_certificate_verification(impl_->config.verifyTls);
-        if (!impl_->config.caCertPath.empty()) {
-            cli.set_ca_cert_path(impl_->config.caCertPath);
+    Lease lease(*this, t);
+    httplib::ClientImpl& cli = lease.client();
+    applyTimeouts(cli, connectSec, readSec);
+    cli.set_follow_location(config.followRedirects);
+    const std::size_t cap = config.maxResponseBytes;
+    if (cap > 0) {
+        HttpResponse capped;
+        bool over = false;
+        httplib::Result result = cli.Get(
+            t.path, hdrs,
+            [&](const httplib::Response& r) {
+                capped.status  = r.status;
+                capped.headers = convertHeaders(r.headers);
+                return true;
+            },
+            [&](const char* data, size_t n) {
+                const std::size_t room = cap - capped.body.size();
+                capped.body.append(data, std::min<std::size_t>(n, room));
+                over = n > room;
+                return !over;
+            });
+        if (over) {
+            cli.stop();  // the rest of the body is still on this connection
+            // A long error page is still an error, not the content that was asked for.
+            const bool redirect = capped.status >= 300 && capped.status < 400;
+            if (!capped.ok() && !(redirect && config.returnRedirects)) {
+                throw HttpError("GET " + t.url + " returned HTTP " + std::to_string(capped.status) + ": " +
+                                    truncateForError(capped.body),
+                                t.url, capped.status, capped.body);
+            }
+            return capped;
         }
-        applyTimeouts(cli, connectSec, readSec);
-        result = cli.Get(t.path, hdrs);
-#else
-        impl_->throwTlsUnavailable(t);
-#endif
-    } else {
-        httplib::Client cli(t.host, t.port);
-        applyTimeouts(cli, connectSec, readSec);
-        result = cli.Get(t.path, hdrs);
+        if (result) result->body = std::move(capped.body);
+        return finish("GET", t, result, connectSec, readSec);
     }
-    return impl_->finish("GET", t, result, connectSec, readSec);
+    httplib::Result result = cli.Get(t.path, hdrs);
+    return finish("GET", t, result, connectSec, readSec);
 }
 
-HttpResponse HttpClient::post(const std::string& path, const std::string& body,
+HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string& body,
                               const HttpHeaders& headers, int timeoutSec,
-                              int connectTimeoutSec) {
-    const Impl::Target t = impl_->resolve(path);
-    const int readSec    = impl_->readTimeout(timeoutSec);
-    const int connectSec = impl_->connectTimeout(connectTimeoutSec);
+                              int connectTimeoutSec, const HttpReplyLimits& limits) {
+    const Target t = resolve(path);
+    const int readSec    = readTimeout(timeoutSec);
+    const int connectSec = connectTimeout(connectTimeoutSec);
     std::string contentType = "application/json";
-    const httplib::Headers hdrs = impl_->mergeHeaders(headers, t.url, &contentType);
-    impl_->logRequest("POST", t);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, &contentType);
+    logRequest("POST", t);
 
-    httplib::Result result;
-    if (t.useSSL) {
-#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
-        httplib::SSLClient cli(t.host, t.port);
-        cli.enable_server_certificate_verification(impl_->config.verifyTls);
-        if (!impl_->config.caCertPath.empty()) {
-            cli.set_ca_cert_path(impl_->config.caCertPath);
-        }
-        applyTimeouts(cli, connectSec, readSec);
-        result = cli.Post(t.path, hdrs, body, contentType);
-#else
-        impl_->throwTlsUnavailable(t);
-#endif
-    } else {
-        httplib::Client cli(t.host, t.port);
-        applyTimeouts(cli, connectSec, readSec);
-        result = cli.Post(t.path, hdrs, body, contentType);
+    Lease lease(*this, t);
+    httplib::ClientImpl& cli = lease.client();
+    applyTimeouts(cli, connectSec, readSec);
+    cli.set_follow_location(false); // only GET follows redirects
+    if (limits.totalTimeoutSec <= 0 && limits.maxBytes == 0) {
+        httplib::Result result = cli.Post(t.path, hdrs, body, contentType);
+        return finish("POST", t, result, connectSec, readSec);
     }
-    return impl_->finish("POST", t, result, connectSec, readSec);
+
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(limits.totalTimeoutSec);
+    std::string received;
+    bool late = false;
+    bool over = false;
+    httplib::Request req;
+    req.method  = "POST";
+    req.path    = t.path;
+    req.headers = hdrs;
+    req.set_header("Content-Type", contentType);
+    req.body             = body;
+    req.content_receiver = [&](const char* data, std::size_t n, uint64_t, uint64_t) {
+        late = limits.totalTimeoutSec > 0 && std::chrono::steady_clock::now() >= deadline;
+        over = !late && limits.maxBytes > 0 && n > limits.maxBytes - received.size();
+        if (late || over) return false;
+        received.append(data, n);
+        return true;
+    };
+    httplib::Result result = cli.send(req);
+    if (late) {
+        throw HttpError("POST " + t.url + " failed: the reply was still arriving " +
+                            std::to_string(limits.totalTimeoutSec) +
+                            "s after the request was sent, so it was given up on (the server "
+                            "kept sending without finishing). Check that the service at this "
+                            "URL is working, then try again.",
+                        t.url);
+    }
+    if (over) {
+        throw HttpError("POST " + t.url + " stopped: the reply is larger than the " +
+                            std::to_string(limits.maxBytes) +
+                            "-byte limit set for one reply, so the rest was not read. Check "
+                            "that the URL is the service you meant; if replies this large are "
+                            "expected, raise the limit (HttpReplyLimits::maxBytes, or "
+                            "LemonadeClient::setMaxReplyBytes for a model reply).",
+                        t.url);
+    }
+    if (result) result->body = std::move(received);
+    return finish("POST", t, result, connectSec, readSec);
 }
 
-HttpResponse HttpClient::postStreaming(const std::string& path, const std::string& body,
+HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
+                                       const std::vector<HttpMultipartPart>& parts,
+                                       const HttpHeaders& headers, int timeoutSec,
+                                       int connectTimeoutSec) {
+    const Target t = resolve(path);
+    const int readSec    = readTimeout(timeoutSec);
+    const int connectSec = connectTimeout(connectTimeoutSec);
+    std::string ignoredType;
+    const httplib::Headers hdrs = mergeHeaders(headers, t, &ignoredType);
+    logRequest("POST", t);
+    httplib::UploadFormDataItems items;
+    for (const auto& p : parts) items.push_back({p.name, p.content, p.filename, p.contentType});
+
+    Lease lease(*this, t);
+    httplib::ClientImpl& cli = lease.client();
+    applyTimeouts(cli, connectSec, readSec);
+    cli.set_follow_location(false); // only GET follows redirects
+    httplib::Result result = cli.Post(t.path, hdrs, items);
+    return finish("POST", t, result, connectSec, readSec);
+}
+
+HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const std::string& body,
                                        HttpChunkCallback onChunk,
                                        const HttpHeaders& headers, int timeoutSec,
                                        int connectTimeoutSec) {
-    const Impl::Target t = impl_->resolve(path);
+    const Target t = resolve(path);
     if (!onChunk) {
         throw HttpError("postStreaming to " + t.url +
                             " requires a chunk callback (got an empty std::function).",
                         t.url);
     }
 
-    const int readSec    = impl_->readTimeout(timeoutSec);
-    const int connectSec = impl_->connectTimeout(connectTimeoutSec);
+    const int readSec    = readTimeout(timeoutSec);
+    const int connectSec = connectTimeout(connectTimeoutSec);
     std::string contentType = "application/json";
-    const httplib::Headers hdrs = impl_->mergeHeaders(headers, t.url, &contentType);
-    impl_->logRequest("POST (stream)", t);
+    const httplib::Headers hdrs = mergeHeaders(headers, t, &contentType);
+    logRequest("POST (stream)", t);
 
     int         status       = 0;
     bool        stoppedByCb  = false;
@@ -481,42 +728,35 @@ HttpResponse HttpClient::postStreaming(const std::string& path, const std::strin
             }
             return true; // drain the error body rather than hand it to the caller
         }
+        CancelState* cancel = tlsCancel;
+        if (cancel == nullptr) {
+            const bool keepGoing = onChunk(data, len);
+            if (!keepGoing) stoppedByCb = true;
+            return keepGoing;
+        }
+        // Held across the call, so the caller can't leave while its callback is running.
+        std::lock_guard<std::mutex> lock(cancel->mu);
+        if (cancel->abandoned) return false;
         const bool keepGoing = onChunk(data, len);
         if (!keepGoing) stoppedByCb = true;
         return keepGoing;
     };
 
-    auto buildAndSend = [&](auto& cli) {
-        applyTimeouts(cli, connectSec, readSec);
+    Lease lease(*this, t);
+    httplib::ClientImpl& cli = lease.client();
+    applyTimeouts(cli, connectSec, readSec);
+    cli.set_follow_location(false); // only GET follows redirects
 
-        httplib::Request req;
-        req.method  = "POST";
-        req.path    = t.path;
-        req.headers = hdrs;
-        req.set_header("Content-Type", contentType);
-        req.body             = body;
-        req.response_handler = responseHandler;
-        req.content_receiver = contentReceiver;
+    httplib::Request req;
+    req.method  = "POST";
+    req.path    = t.path;
+    req.headers = hdrs;
+    req.set_header("Content-Type", contentType);
+    req.body             = body;
+    req.response_handler = responseHandler;
+    req.content_receiver = contentReceiver;
 
-        return cli.send(req);
-    };
-
-    httplib::Result result;
-    if (t.useSSL) {
-#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
-        httplib::SSLClient cli(t.host, t.port);
-        cli.enable_server_certificate_verification(impl_->config.verifyTls);
-        if (!impl_->config.caCertPath.empty()) {
-            cli.set_ca_cert_path(impl_->config.caCertPath);
-        }
-        result = buildAndSend(cli);
-#else
-        impl_->throwTlsUnavailable(t);
-#endif
-    } else {
-        httplib::Client cli(t.host, t.port);
-        result = buildAndSend(cli);
-    }
+    httplib::Result result = cli.send(req);
 
     // A callback-requested stop surfaces as Error::Canceled — that is normal
     // completion (e.g. an SSE [DONE] sentinel), not a transport failure.
@@ -542,6 +782,104 @@ HttpResponse HttpClient::postStreaming(const std::string& path, const std::strin
     response.status  = status;
     response.headers = std::move(responseHeaders);
     return response; // body stayed with the callback
+}
+
+HttpResponse HttpClient::Impl::cancellable(const std::shared_ptr<Impl>& impl, const char* method,
+                                           const std::string& path,
+                                           std::function<HttpResponse(Impl&)> request) {
+    const std::function<bool()> check = impl->config.cancelCheck;
+    if (!check) return request(*impl);
+
+    auto state = std::make_shared<CancelState>();
+    std::thread worker([impl, state, request] {
+        tlsCancel = state.get();
+        HttpResponse       response;
+        std::exception_ptr error;
+        try {
+            response = request(*impl);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        tlsCancel = nullptr;
+        std::lock_guard<std::mutex> lock(state->mu);
+        state->response = std::move(response);
+        state->error    = error;
+        state->done     = true;
+        state->cv.notify_all();
+    });
+
+    std::unique_lock<std::mutex> lock(state->mu);
+    while (!state->cv.wait_for(lock, std::chrono::milliseconds(100), [&] { return state->done; })) {
+        lock.unlock();
+        const bool stop = check();
+        lock.lock();
+        if (!stop || state->done) continue;
+        state->abandoned = true;
+        // On a thread of its own: closing waits for a connection attempt in progress to finish.
+        std::thread([state] {
+            std::lock_guard<std::mutex> stopping(state->stopMu);
+            httplib::ClientImpl* client = nullptr;
+            {
+                std::lock_guard<std::mutex> held(state->mu);
+                client = state->client;
+            }
+            if (client != nullptr) client->stop();
+        }).detach();
+        // Closing the socket ends a blocked read on Linux and macOS, and the helper is back at once.
+        // On Windows it does not, so the helper is left to end with the server's reply or the timeout.
+        const bool back = state->cv.wait_for(lock, std::chrono::milliseconds(300), [&] { return state->done; });
+        lock.unlock();
+        if (back) worker.join();
+        else worker.detach();
+        throw HttpError(std::string(method) + " " + impl->resolve(path).url +
+                            " was cancelled before the server answered.",
+                        impl->resolve(path).url);
+    }
+    lock.unlock();
+    worker.join();
+    if (state->error) std::rethrow_exception(state->error);
+    return std::move(state->response);
+}
+
+HttpResponse HttpClient::get(const std::string& path, const HttpHeaders& headers,
+                             int timeoutSec, int connectTimeoutSec) {
+    return Impl::cancellable(impl_, "GET", path, [=](Impl& impl) {
+        return impl.doGet(path, headers, timeoutSec, connectTimeoutSec);
+    });
+}
+
+HttpResponse HttpClient::post(const std::string& path, const std::string& body,
+                              const HttpHeaders& headers, int timeoutSec,
+                              int connectTimeoutSec) {
+    return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
+        return impl.doPost(path, body, headers, timeoutSec, connectTimeoutSec);
+    });
+}
+
+HttpResponse HttpClient::postWithLimits(const std::string& path, const std::string& body,
+                                        const HttpReplyLimits& limits, const HttpHeaders& headers,
+                                        int timeoutSec, int connectTimeoutSec) {
+    return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
+        return impl.doPost(path, body, headers, timeoutSec, connectTimeoutSec, limits);
+    });
+}
+
+HttpResponse HttpClient::postMultipart(const std::string& path,
+                                       const std::vector<HttpMultipartPart>& parts,
+                                       const HttpHeaders& headers, int timeoutSec,
+                                       int connectTimeoutSec) {
+    return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
+        return impl.doPostMultipart(path, parts, headers, timeoutSec, connectTimeoutSec);
+    });
+}
+
+HttpResponse HttpClient::postStreaming(const std::string& path, const std::string& body,
+                                       HttpChunkCallback onChunk,
+                                       const HttpHeaders& headers, int timeoutSec,
+                                       int connectTimeoutSec) {
+    return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
+        return impl.doPostStreaming(path, body, onChunk, headers, timeoutSec, connectTimeoutSec);
+    });
 }
 
 } // namespace gaia

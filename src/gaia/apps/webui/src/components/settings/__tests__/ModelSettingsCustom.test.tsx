@@ -12,12 +12,15 @@ import { ModelSettings } from '../ModelSettings';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
+import * as thinkingApi from '../../../services/thinkingApi';
 import { mockSetupApis } from '../../../test/setupApiMocks';
 import type { ActiveModel, CustomModelReport, ProviderInfo, ProviderModel } from '../../../types';
 
 vi.mock('../../../services/api');
+vi.mock('../../../services/thinkingApi');
 
 const mockedApi = vi.mocked(api);
+const mockedThinking = vi.mocked(thinkingApi);
 
 const GEMMA = 'Gemma-4-E4B-it-GGUF';
 const ADDED = 'user.Qwen3-4B-Instruct-2507-Q4_K_M-GGUF';
@@ -83,6 +86,7 @@ beforeEach(() => {
     mockedApi.listProviderModels.mockImplementation(async () => ({
         provider: 'local', models, memory_gb: 112, memory_source: 'AMD iGPU', capacity_error: null,
     }));
+    mockedThinking.getThinkingChoice.mockResolvedValue({ model: 'm', display_name: 'm', chosen: null, options: [] });
     mockedApi.getContextChoice.mockRejectedValue(new Error('not needed'));
     mockedApi.getActiveModel.mockResolvedValue(ACTIVE);
 });
@@ -155,7 +159,7 @@ describe('ModelSettings custom models', () => {
     it('says the server is down in plain words when a link check cannot run', async () => {
         mockedApi.checkCustomModel.mockRejectedValue(new Error("not reachable (HTTPConnectionPool(host='127.0.0.1'): Max retries exceeded)"));
         await paste(URL);
-        expect(await screen.findByText("GAIA can't reach its model server")).toBeInTheDocument();
+        expect(await screen.findByText("The model server isn't answering")).toBeInTheDocument();
         const raw = screen.getByText(/HTTPConnectionPool/);
         expect((raw.closest('details') as HTMLDetailsElement).open).toBe(false);
     });
@@ -174,7 +178,10 @@ describe('ModelSettings custom models', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Remove Qwen3-4B Q4_K_M' }));
         expect(mockedApi.removeCustomModel).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByRole('button', { name: 'Remove and delete download' }));
+        const ask = screen.getByRole('alertdialog', { name: 'Remove Qwen3-4B Q4_K_M?' });
+        expect(ask).toHaveTextContent('Its downloaded files are deleted from this PC.');
+        expect(within(ask).getByRole('button', { name: 'Keep' })).toHaveFocus();
+        fireEvent.click(within(ask).getByRole('button', { name: 'Remove and delete download' }));
 
         await waitFor(() => expect(mockedApi.removeCustomModel).toHaveBeenCalledWith(ADDED));
         expect(await screen.findByText('Removed Qwen3-4B Q4_K_M and its download.')).toBeInTheDocument();

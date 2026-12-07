@@ -56,18 +56,17 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
       - name: Install everything GAIA ships
         shell: bash
         # Every user-facing extra, the agents, and the flagship binary's script
-        # libraries (see build_flagship_sidecar.yml). Dev/lint/eval/publish
+        # libraries (see build_gaiapy.yml). Dev/lint/eval/publish
         # extras are tooling and never ship.
         run: |
           uv venv .venv-licences --python 3.12
           uv pip install --python .venv-licences \
             -e ".[api,ui,rag,diarize,browser,mcp,image,telegram,slack,talk,youtube]" \
             -e hub/agents/gaia/python \
-            -e hub/agents/email/python \
             anthropic pandas matplotlib tiktoken
       - name: Check licences
         shell: bash
@@ -94,7 +93,6 @@ jobs:
           python util/check_licenses.py npm \
             src/gaia/apps/webui/package-lock.json \
             hub/agents/gaia/npm/package-lock.json \
-            hub/agents/email/npm/package-lock.json \
             --production-only src/vscode/gaia/package-lock.json
 
   go:

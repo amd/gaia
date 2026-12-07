@@ -36,6 +36,7 @@ from urllib.parse import urlparse
 import requests
 
 from gaia.config import GAIA_CONFIG_DIR
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.paths import _replace_file
 from gaia.llm.lemonade_client import (
     CLOUD_RECIPE,
@@ -54,7 +55,11 @@ from gaia.llm.local_only import (
     local_only_key_message,
 )
 from gaia.llm.retry import http_body_text
-from gaia.llm.surface_hints import TUI_GATEWAY_KEY_HINT, TUI_MODEL_SWITCH_HINT
+from gaia.llm.surface_hints import (
+    TUI_GATEWAY_INSTALL_HINT,
+    TUI_GATEWAY_KEY_HINT,
+    TUI_MODEL_SWITCH_HINT,
+)
 from gaia.logger import get_logger
 from gaia.version import LEMONADE_MIN_VERSION
 
@@ -163,7 +168,9 @@ def check_reachable(base_url: Optional[str] = None) -> None:
     """
     url = urlparse(base_url or DEFAULT_GATEWAY_BASE_URL)
     if not url.hostname:
-        raise ValueError(f"gateway URL {base_url!r} has no host to check")
+        raise ValueError(
+            f"gateway URL {redact_url_userinfo(base_url)!r} has no host to check"
+        )
     port = url.port or (80 if url.scheme == "http" else 443)
     try:
         socket.create_connection((url.hostname, port), timeout=REACH_TIMEOUT).close()
@@ -544,9 +551,10 @@ def recall_token() -> Optional[str]:
 
 def forget_token() -> bool:
     """Remove the remembered token. True when one was actually stored."""
-    from gaia.connectors.store import delete_secret
+    from gaia.connectors.store import delete_secret, secret_in_use
 
-    had = recall_token() is not None
+    # A weak keyring refuses the read but not the delete.
+    had = recall_token() is not None or secret_in_use(GATEWAY_SECRET_NAME)
     delete_secret(GATEWAY_SECRET_NAME)
     return had
 
@@ -670,7 +678,7 @@ def lemonade_token_with_source(
         if warn:
             log.warning(
                 f"{from_env[1]} in GAIA's environment is used only with AMD's "
-                f"gateway, and the registered one is {lemonade_url or registered}, "
+                f"gateway, and the registered one is {redact_url_userinfo(lemonade_url or registered)}, "
                 f"so GAIA did not give it to Lemonade. Run `gaia gateway auth` "
                 f"with a token for that gateway."
             )
@@ -797,7 +805,10 @@ class GatewayManager:
         refusal = setup_change_refusal(url, method, payload)
         if refusal:
             raise GatewayError(refusal)
-        self.log.debug(f"{method} {url}" + ("" if redact else f" {payload or ''}"))
+        self.log.debug(
+            f"{method} {redact_url_userinfo(url)}"
+            + ("" if redact else f" {payload or ''}")
+        )
         try:
             response = requests.request(
                 method,
@@ -808,7 +819,7 @@ class GatewayManager:
             )
         except requests.exceptions.RequestException as e:
             raise GatewayError(
-                f"Lemonade Server is not reachable at {base_url}: {e}. "
+                f"Lemonade Server is not reachable at {redact_url_userinfo(base_url)}: {e}. "
                 f"{describe_start_hint().instruction} "
                 f"Or point LEMONADE_BASE_URL at a server already running."
             ) from e
@@ -821,7 +832,7 @@ class GatewayManager:
             return response.json()
         except ValueError as e:
             raise GatewayError(
-                f"Lemonade returned a non-JSON response to {method} {url}: {e}"
+                f"Lemonade returned a non-JSON response to {method} {redact_url_userinfo(url)}: {e}"
             ) from e
 
     def _http_error(
@@ -853,15 +864,26 @@ class GatewayManager:
                 f"they need {GATEWAY_ENV_VAR} set to it in GAIA's environment too."
             )
         if response.status_code == 404 and "cloud" in url:
-            from gaia.llm.lemonade_launcher import describe_upgrade_hint
+            # Lemonade answers this until POST /install registers a provider:
+            # "Cloud provider 'amd' is not installed. Call POST /v1/install ..."
+            # It carries no type of its own, so the message is the only marker.
+            if "is not installed" in detail:
+                return GatewayError(
+                    f"Lemonade at {redact_url_userinfo(self.base_url)} has no cloud provider registered "
+                    f"for this gateway, so it cannot accept a token yet. "
+                    f"{TUI_GATEWAY_INSTALL_HINT}"
+                )
+            # An empty type is what an older server's 404 body looks like.
+            if error_type in ("", "not_found"):
+                from gaia.llm.lemonade_launcher import describe_upgrade_hint
 
-            return GatewayError(
-                f"Lemonade at {self.base_url} has no cloud-provider API, so it "
-                f"is older than v{LEMONADE_MIN_VERSION}, the oldest version GAIA "
-                f"supports. {describe_upgrade_hint(self.base_url)}"
-            )
+                return GatewayError(
+                    f"Lemonade at {redact_url_userinfo(self.base_url)} has no cloud-provider API, so it "
+                    f"is older than v{LEMONADE_MIN_VERSION}, the oldest version GAIA "
+                    f"supports. {describe_upgrade_hint(self.base_url)}"
+                )
         return GatewayError(
-            f"{method} {url} failed with HTTP {response.status_code}"
+            f"{method} {redact_url_userinfo(url)} failed with HTTP {response.status_code}"
             + (f": {detail}" if detail else "")
         )
 
@@ -890,7 +912,7 @@ class GatewayManager:
             # opt-in; the probe runs FIRST, so without this it is the one place
             # that puts the credential on the wire in the clear.
             raise GatewayError(
-                f"Refusing to send your gateway token to {url} over plaintext "
+                f"Refusing to send your gateway token to {redact_url_userinfo(url)} over plaintext "
                 f"HTTP, where anyone on the network path can read it. Use an "
                 f"https:// URL, or pass --allow-insecure-http if this is a "
                 f"trusted on-prem endpoint you control."
@@ -907,7 +929,7 @@ class GatewayManager:
             )
         except requests.exceptions.RequestException as e:
             raise GatewayError(
-                f"Could not reach the gateway at {url}: {e}. "
+                f"Could not reach the gateway at {redact_url_userinfo(url)}: {e}. "
                 f"Check the base URL and that you are on the network/VPN that "
                 f"can see it."
             ) from e
@@ -917,7 +939,7 @@ class GatewayManager:
             return None
         if response.status_code >= 400:
             raise GatewayError(
-                f"The gateway at {url} returned HTTP {response.status_code}. "
+                f"The gateway at {redact_url_userinfo(url)} returned HTTP {response.status_code}. "
                 f"Check that the base URL includes the API path "
                 f"(e.g. .../v1 — AMD's gateway serves /v1, not /api/v1)."
             )
@@ -925,7 +947,7 @@ class GatewayManager:
             body = response.json()
         except ValueError as e:
             raise GatewayError(
-                f"{url} did not return JSON, so it is not an OpenAI-compatible "
+                f"{redact_url_userinfo(url)} did not return JSON, so it is not an OpenAI-compatible "
                 f"models endpoint: {e}"
             ) from e
         entries = body.get("data") if isinstance(body, dict) else body
@@ -997,7 +1019,7 @@ class GatewayManager:
             health = self.client.health_check()
         except LemonadeClientError as e:
             raise GatewayError(
-                f"Lemonade at {base_url} did not answer its health check, so the "
+                f"Lemonade at {redact_url_userinfo(base_url)} did not answer its health check, so the "
                 f"gateway was not registered: {e}"
             ) from e
         version = health.get("version") if isinstance(health, dict) else None

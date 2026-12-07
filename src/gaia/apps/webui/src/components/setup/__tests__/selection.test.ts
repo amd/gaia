@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
     chatCandidates, extraModels, initialSelection, installedOnlyRows, mainRows, moreRows, overallFromPlan, recommendedSelection,
     chooseChat, pendingDownloads, pickChat, pickVision, resolveVision, savedVision, shortfall, skipChanges,
-    toggle, tooBig, totals, visionSkipped, VISION_NONE,
+    toggle, tooBig, onlyTight, totals, visionSkipped, VISION_NONE,
 } from '../selection';
 import {
     COLD_BIG, EMBED, FLM, GEMMA, GEMMA_CHAT, GPT_OSS, QWEN, QWEN_READS, SDXL, entry, gpuStatus, plan, progress, runStatus,
@@ -109,6 +109,18 @@ describe('ticking and the default chat model', () => {
         const p = plan([big, GEMMA, EMBED]);
         expect(tooBig(p.catalog!, initialSelection(p)).map((e) => e.id)).toEqual([QWEN.id]);
     });
+
+    it('asks before a chosen chat model that fits but leaves other apps little room', () => {
+        const tightGemma = { ...GEMMA_CHAT, fits: true, tight: true, need_gb: 9.0, capacity_gb: 10.7 };
+        const p = plan([tightGemma, EMBED]);
+        const chosen = { ...initialSelection(p), defaultChat: GEMMA.id };
+        const asks = tooBig(p.catalog!, chosen);
+        expect(asks.map((e) => e.id)).toEqual([GEMMA.id]);
+        expect(onlyTight(asks)).toBe(true);
+        // A tight model that is not the chat choice asks nothing.
+        expect(tooBig(p.catalog!, { ...chosen, defaultChat: 'other' })).toEqual([]);
+        expect(onlyTight([])).toBe(false);
+    });
 });
 
 describe('turning the selection into choices', () => {
@@ -146,25 +158,47 @@ describe('turning the selection into choices', () => {
 
 
 
-describe('download totals from one source', () => {
-    it('counts only what was left to download, as the models step did', () => {
-        // The embedder is on disk; Qwen was 7.6 GB in; Gemma is new.
+describe('overall download progress agrees with the rows', () => {
+    it('counts the bytes each row shows, a resumed partial included', () => {
+        // The embedder is on disk; Qwen was 7.6 GB in when this run started; Gemma is new.
         const p = plan([
             { ...QWEN, partial: true, partial_gb: 7.6, size_gb: 15.7 },
             GEMMA,
             { ...EMBED, downloaded: true, size_gb: 0 },
         ]);
-        const sel = initialSelection(p);
         const status = runStatus([
             progress({ id: EMBED.id, roles: ['embedding'], state: 'verifying', bytes_done: 0.3e9, bytes_total: 0.3e9 }),
             progress({ id: QWEN.id, state: 'downloading', bytes_done: 9.6e9, bytes_total: 23.3e9 }),
             progress({ id: GEMMA.id, roles: ['vision'], state: 'queued', bytes_total: 5.97e9 }),
         ]);
         const overall = overallFromPlan(status, p)!;
-        expect(overall.bytes_total / 1e9).toBeCloseTo(totals(p, sel).downloadGb!, 1);
-        // 2 GB of Qwen's remaining 15.7 GB have come since the start.
-        expect(overall.bytes_done / 1e9).toBeCloseTo(2.0, 1);
-        expect(overall.percent).toBe(Math.floor((2.0 / 21.67) * 100));
+        expect(overall.bytes_done / 1e9).toBeCloseTo(9.9, 1);
+        expect(overall.bytes_total / 1e9).toBeCloseTo(29.57, 1);
+        expect(overall.percent).toBe(Math.floor((9.9 / 29.57) * 100));
+    });
+
+    it('after Stop, counts models downloaded but not yet checked as done (#8797)', () => {
+        // The plan the download started from still lists them as not downloaded,
+        // and a model already on disk at the run's start reports no byte counts.
+        const p = plan([QWEN, EMBED, { ...EMBED, id: 'Whisper-Large-v3-Turbo', name: 'Whisper', size_gb: 1.6, full_size_gb: 1.6 }]);
+        const status = runStatus([
+            progress({ id: EMBED.id, roles: ['embedding'], state: 'unchecked', bytes_done: 0, bytes_total: 0 }),
+            progress({ id: QWEN.id, state: 'unchecked', bytes_done: 0, bytes_total: 0 }),
+            progress({ id: 'Whisper-Large-v3-Turbo', roles: ['speech'], state: 'cancelled', bytes_done: 0.56e9, bytes_total: 1.6e9 }),
+        ], { state: 'cancelled' });
+        const overall = overallFromPlan(status, p)!;
+        const total = (QWEN.full_size_gb! + EMBED.full_size_gb! + 1.6) * 1e9;
+        expect(overall.bytes_total).toBeCloseTo(total, -6);
+        expect(overall.bytes_done).toBeCloseTo(total - 1.04e9, -6);
+        expect(overall.percent).toBe(Math.floor(((total - 1.04e9) * 100) / total));
+    });
+
+    it('after a resume, never reads less than the rows already show (#8797)', () => {
+        const p = plan([{ ...QWEN, partial: true, partial_gb: 1.0, size_gb: 22.3 }]);
+        const status = runStatus([progress({ id: QWEN.id, state: 'downloading', bytes_done: 1.1e9, bytes_total: 23.3e9 })]);
+        const overall = overallFromPlan(status, p)!;
+        expect(overall.bytes_done).toBe(1.1e9);
+        expect(overall.bytes_total).toBe(23.3e9);
     });
 
     it('reads 100% when everything was already on this PC', () => {
@@ -289,5 +323,40 @@ describe('what is saved as vision_model', () => {
         const p = P();
         const sel = pickVision(pickChat(initialSelection(p), p.catalog!, GPT_OSS.id), p.catalog!, VISION_NONE);
         expect(savedVision(p.catalog!, sel)).toBeNull();
+    });
+});
+
+describe('reading images while chat runs on the NPU', () => {
+    const NPU_GEMMA = entry({ id: 'gemma4-it-e4b-FLM', name: 'Gemma 4 E4B NPU', recipe: 'flm', roles: ['chat'], reads_images: true, gaia_model: true, size_gb: 9.1 });
+    const OTHER_VISION = entry({ id: 'Qwen3-VL-4B-Instruct-GGUF', roles: ['vision'], chat_choice: false, gaia_model: false, size_gb: 3 });
+    const onNpu = (chat: typeof NPU_GEMMA, extra: Partial<SetupPlan> = {}) =>
+        plan([chat, GEMMA_CHAT, EMBED, OTHER_VISION], { chat_model: { id: chat.id, user_set: true, size_gb: 9.1, downloaded: false }, ...extra });
+
+    it('lets an NPU model that reads images read them, with no second model', () => {
+        const p = onNpu(NPU_GEMMA);
+        const sel = initialSelection(p);
+        expect(resolveVision(p.catalog!, sel)).toBe(NPU_GEMMA.id);
+        expect(pendingDownloads(p.catalog!, sel).map((e) => e.id)).not.toContain(GEMMA.id);
+        expect(savedVision(p.catalog!, sel)).toBeNull();
+    });
+
+    it('never loads a saved vision model beside the NPU model', () => {
+        const p = onNpu(NPU_GEMMA, { vision_model: OTHER_VISION.id });
+        const sel = initialSelection(p);
+        expect(resolveVision(p.catalog!, sel)).toBe(NPU_GEMMA.id);
+        expect(pendingDownloads(p.catalog!, sel).map((e) => e.id)).not.toContain(OTHER_VISION.id);
+        expect(savedVision(p.catalog!, sel)).toBeNull();
+    });
+
+    it('keeps Skip for now on the NPU', () => {
+        const p = onNpu(NPU_GEMMA);
+        expect(resolveVision(p.catalog!, pickVision(initialSelection(p), p.catalog!, VISION_NONE))).toBeNull();
+    });
+
+    it('turns reading images off for an NPU model that reads none', () => {
+        const p = onNpu({ ...FLM, reads_images: false });
+        const sel = initialSelection(p);
+        expect(resolveVision(p.catalog!, sel)).toBeNull();
+        expect(pendingDownloads(p.catalog!, sel).map((e) => e.id)).not.toContain(GEMMA.id);
     });
 });

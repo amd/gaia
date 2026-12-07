@@ -44,8 +44,8 @@
 #
 # THIS POOL IS WINDOWS. Every inline `run:` step below is PowerShell, and Python
 # setup goes through ./.github/actions/setup-venv (uv, Windows-aware) — the
-# lab-runner convention shared by email_scorecard_refresh.yml. Do NOT
-# reintroduce bash here: this workflow's first-ever execution died instantly on
+# lab-runner convention shared by gaia_scorecard_refresh.yml. Do NOT reintroduce
+# bash here: this workflow's first-ever execution died instantly on
 # `source .venv/bin/activate` because GitHub ran it through powershell.EXE, and
 # every other bash step in the job hit the same parser. Windows also breaks the
 # text-processing assumptions bash invites — the eval prints an `Output:` line
@@ -68,7 +68,8 @@
 # This mirrors how intentional regressions are handled elsewhere: the
 # `--allow-regression` flag in src/gaia/eval/scorecard_gate.py prints a
 # `::warning::` and returns 0 rather than pretending the regression did not
-# happen. Same idea, inverted default: report unless asked to enforce.
+# happen. Same idea, inverted default: report unless asked to
+# enforce.
 #
 # REPORT MODE COVERS "WORSE" AND "DIDN'T MEASURE" ALIKE — VISIBLY. `--compare`
 # scores only scenarios present on BOTH sides: scenarios that vanish from the
@@ -116,12 +117,12 @@
 # PREREQUISITES ON THE RUNNER. Lemonade is NOT assumed to be already running:
 # install-lemonade pins the runner to the expected LEMONADE_VERSION and
 # ensure-lemonade-running.ps1 starts it as a persistent Scheduled Task and warms
-# the model — exactly what email_scorecard_refresh.yml does. (An earlier
-# revision of this file claimed the lab workflows assume a persistent server and
-# start nothing; they do not, and that claim is what left this job with no way
-# to bring Lemonade up.) The GAIA UI backend is separate and NOT persistent, so
-# this workflow starts it itself — in the SAME shell session as the evals,
-# because a backgrounded child does not survive a GitHub Actions step boundary.
+# the model — exactly what gaia_scorecard_refresh.yml does. (An earlier revision
+# of this file assumed a persistent server and started nothing, which left this
+# job with no way to bring Lemonade up.) The GAIA UI
+# backend is separate and NOT persistent, so this workflow starts it itself — in
+# the SAME shell session as the evals, because a backgrounded child does not
+# survive a GitHub Actions step boundary.
 #
 # Lemonade must serve TWO models, not one. ensure-lemonade-running.ps1 warms
 # only the chat model, but rag_quality and context_retention answer out of RAG
@@ -155,7 +156,7 @@
 #   dispatch                   `tier` (default smoke), or a targeted selection
 #                                through `categories` / `scenarios`
 #
-# THE MODEL UNDER TEST on this pool is Qwen3.6-35B-A3B, what `gaia init`
+# THE MODEL UNDER TEST on this pool is Qwen4-35B-A3B, what `gaia init`
 # installs on a 64 GB+ Strix Halo, pinned in every category's GAIA home and
 # checked per scenario (--agent-model). It compares only against the Qwen
 # baseline (tests/fixtures/eval_baselines/gaia-flagship-qwen); until one is
@@ -216,14 +217,20 @@ on:
         type: choice
         options: [smoke, full, backlog]
         default: smoke
-      # Qwen is what a 64 GB+ Strix Halo runs. Gemma compares against the
+      # Qwen4 is what a 64 GB+ Strix Halo runs. Gemma compares against the
       # Gemma-on-Halo baseline: use it to re-run part of a Gemma tag run.
       model:
         description: 'Local model under test. Each compares only against its own baseline (eval/ci_tiers.json).'
         required: false
         type: choice
-        options: [Qwen3.6-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF]
-        default: Qwen3.6-35B-A3B-GGUF
+        options: [Qwen4-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF]
+        default: Qwen4-35B-A3B-GGUF
+      harness:
+        description: 'Agent harness to score (gaiapy or gaiacpp). Compares only against baselines for the same harness.'
+        required: false
+        type: choice
+        options: [gaiapy, gaiacpp]
+        default: gaiapy
       # Targeted runs. Blank both to run the `tier`. Validated by
       # util/eval_lane_matrix.py before any lane takes a lab machine.
       categories:
@@ -238,12 +245,12 @@ on:
 # NO WORKFLOW-LEVEL CONCURRENCY, deliberately. A group declared here is held by
 # the whole run, so every lane would wait on the one the first lane took and the
 # split would buy nothing — the same shape as the phantom-job bug this repo has
-# already paid for once (a caller holding the group its callee needed). Each
-# lane declares its own group at job level, where `matrix.lane` is in scope.
+# already paid for once (a caller holding the group its callee needed). Each lane declares its own group at job level,
+# where `matrix.lane` is in scope.
 #
 # `lemonade-eval` is gone from this file on purpose and must not come back. It
-# serialises by NAME across machines, which is right for the persistent pool the
-# email eval still runs on and wrong for the ephemeral one these lanes use.
+# serialises by NAME across machines, which is right for a persistent pool and
+# wrong for the ephemeral one these lanes use.
 
 permissions:
   contents: read
@@ -322,9 +329,9 @@ env:
   # job level (util/eval_lane_matrix.py).
   # Long-term memory surviving between categories makes a later category's score
   # depend on an earlier one's run order (convention: test_chat_agent.yml).
-  # The memory lane is the one place that state IS the subject, and it can opt
-  # back in safely because every category runs on its own fresh GAIA home (see
-  # the run step). Do not rely on the machine being
+  # The memory lane is the one place that state IS
+  # the subject, and it can opt back in safely because every category runs on
+  # its own fresh GAIA home (see the run step). Do not rely on the machine being
   # wiped: the runner's ~/.gaia survived between runs and leaked memory (rc16).
   #
   # Do NOT flip these here. Workflow scope would re-enable memory for every lane
@@ -400,6 +407,7 @@ jobs:
       outcomes: ${{ steps.build.outputs.outcomes }}
       selection: ${{ steps.build.outputs.selection }}
       tier: ${{ steps.build.outputs.tier }}
+      harness: ${{ steps.build.outputs.harness }}
       agent_model: ${{ steps.build.outputs.agent_model }}
       baseline_dir: ${{ steps.build.outputs.baseline_dir }}
     steps:
@@ -418,6 +426,7 @@ jobs:
         # inline in the script.
         env:
           EVAL_TIER: ${{ needs.eval-gate.outputs.tier }}
+          EVAL_HARNESS: ${{ github.event_name == 'workflow_dispatch' && inputs.harness || 'gaiapy' }}
           EVAL_AGENT_MODEL: ${{ github.event_name == 'workflow_dispatch' && inputs.model || '' }}
           EVAL_SELECT_CATEGORIES: ${{ github.event_name == 'workflow_dispatch' && inputs.categories || '' }}
           EVAL_SELECT_SCENARIOS: ${{ github.event_name == 'workflow_dispatch' && inputs.scenarios || '' }}
@@ -503,7 +512,7 @@ jobs:
       TASK_SUITES: ${{ github.event.inputs.task_suite || (github.event_name == 'push' && 'everyday therock') || 'core' }}
       # The local model the expectations were measured on. Changing it means
       # measuring and committing new expectations for it first.
-      TASK_MODEL: Qwen3.6-35B-A3B-GGUF
+      TASK_MODEL: Qwen4-35B-A3B-GGUF
       TASK_JUDGE_MODEL: claude-opus-5-5
       TASKS_OUT: eval-out\tasks
     steps:
@@ -532,9 +541,9 @@ jobs:
               exit 1
             }
           }
-          & $env:VENV_PY -c "import gaia, gaia_agent"
+          & $env:VENV_PY -c "import gaia, gaiapy"
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::$env:VENV_PY cannot import gaia / gaia_agent - the editable installs in the Setup Python Environment step are broken."
+            Write-Host "::error::$env:VENV_PY cannot import gaia / gaiapy - the editable installs in the Setup Python Environment step are broken."
             exit 1
           }
           $bare = (Get-Command python -ErrorAction SilentlyContinue).Source
@@ -760,7 +769,7 @@ jobs:
     #
     # `lemonade-eval` is deliberately NOT here. It is the lock label for the one
     # persistent Halo box, and holding it would put every lane back in a single
-    # queue. The email and publish workflows still use it; this one must not.
+    # queue. The publish workflows still use it; this one must not.
     runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
     defaults:
       run:
@@ -809,9 +818,9 @@ jobs:
     # lane finishing early costs nothing on a machine that is discarded anyway:
     #
     #   eval step (see above)                                          -> 360
-    #   setup on a COLD machine (venv, npm, Lemonade install + model)  ->  45
+    #   setup on a COLD machine (venv, npm, Lemonade install + model)  ->  65
     #   collect + scrub + integrity + compare + upload                 ->  15
-    #   job: 360+45+15                                                 -> 420
+    #   job: 360+65+15                                                 -> 440
     #
     # Serial, all 82 scenarios in one job, this was 347 min expected / 552 ceiling.
     # The split trades that for four ~2 h lanes that finish together.
@@ -828,7 +837,7 @@ jobs:
     # skips the `!cancelled()` collect/integrity/compare steps AND the upload,
     # which on an ephemeral machine destroys the partial results permanently.
     # That is how run 30869194618 threw away 124 min of rag_quality data.
-    timeout-minutes: 420
+    timeout-minutes: 440
     env:
       # The venv's interpreter and CLI by full path. A bare `python` resolves
       # through PATH, which a runner's own setup can put ahead of the venv.
@@ -848,6 +857,7 @@ jobs:
       # The local model under test, pinned in every category's GAIA home and
       # checked per scenario, and the baseline captured on that model. Both
       # from eval/ci_tiers.json via the lanes job, so they cannot disagree.
+      EVAL_HARNESS: ${{ needs.lanes.outputs.harness }}
       AGENT_MODEL: ${{ needs.lanes.outputs.agent_model }}
       BASELINE_DIR: ${{ needs.lanes.outputs.baseline_dir }}
       # Every run, tag runs included, fails on scenarios that errored before
@@ -968,9 +978,9 @@ jobs:
               exit 1
             }
           }
-          & $env:VENV_PY -c "import gaia, gaia_agent"
+          & $env:VENV_PY -c "import gaia, gaiapy"
           if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::$env:VENV_PY cannot import gaia / gaia_agent - the editable installs in the Setup Python Environment step are broken."
+            Write-Host "::error::$env:VENV_PY cannot import gaia / gaiapy - the editable installs in the Setup Python Environment step are broken."
             exit 1
           }
           $bare = (Get-Command python -ErrorAction SilentlyContinue).Source
@@ -1007,9 +1017,9 @@ jobs:
         uses: ./.github/actions/install-lemonade
 
       - name: Start Lemonade Server (version-matched, warmed)
-        # 15 min for the server and Gemma, plus up to 30 min to pull a 23 GB
-        # Qwen3.6 onto a fresh machine.
-        timeout-minutes: 50
+        # 15 min for the server and Gemma, plus up to 50 min to pull a 37 GB
+        # Qwen4 onto a fresh machine.
+        timeout-minutes: 65
         env:
           HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
           HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
@@ -1035,6 +1045,35 @@ jobs:
             }
             Write-Host "Pulled $env:AGENT_MODEL in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
           }
+
+      # Before any scenario, prove on this machine that the large default loads
+      # at GAIA's window, chats, calls a tool, reads an image and follows its
+      # thinking switch (tests/integration/test_large_default_model_live.py).
+      - name: Live checks for the model under test
+        if: env.AGENT_MODEL == 'Qwen4-35B-A3B-GGUF'
+        timeout-minutes: 20
+        env:
+          GAIA_LIVE_MODEL_CHECKS: '1'
+        run: |
+          & $env:VENV_PY -m pytest tests/integration/test_large_default_model_live.py -v -rA -p no:cacheprovider
+          if ($LASTEXITCODE -ne 0) { throw "Live checks for $env:AGENT_MODEL failed on this machine; the test output above names the check." }
+
+      - name: Build gaiacpp for dispatched ref
+        if: needs.lanes.outputs.harness == 'gaiacpp'
+        run: |
+          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+          $cmakeArgs = @('-B', 'cpp/build', '-S', 'cpp')
+          if ($vcpkg -and (Test-Path (Join-Path $vcpkg 'scripts/buildsystems/vcpkg.cmake'))) {
+            $cmakeArgs += "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake"
+          }
+          cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed for cpp/" }
+          cmake --build cpp/build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake build failed for cpp/" }
+          $bin = Get-ChildItem -Path 'cpp/build' -Recurse -Filter 'gaiacpp.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $bin) { throw "cmake build produced no gaiacpp.exe under cpp/build" }
+          "GAIA_GAIACPP_PATH=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Built gaiacpp: $bin"
 
       - name: Preflight — judge key, baselines, Lemonade
         env:
@@ -1194,9 +1233,15 @@ jobs:
             # The baseline must have been captured on the model under test.
             # eval/ci_tiers.json maps each model to its directory and a unit test
             # checks the meta, so this only fires if the two drift at runtime.
-            $metaModel = (Get-Content -Raw (Join-Path $env:BASELINE_DIR 'meta.json') | ConvertFrom-Json).model
+            $meta = Get-Content -Raw (Join-Path $env:BASELINE_DIR 'meta.json') | ConvertFrom-Json
+            $metaModel = $meta.model
+            $metaHarness = if ($meta.harness) { $meta.harness } else { 'gaiapy' }
             if ($metaModel -ne $env:AGENT_MODEL) {
               Write-Host "::error::$env:BASELINE_DIR was captured on '$metaModel', but this run scores '$env:AGENT_MODEL'. Comparing them would report the model swap as regressions. Fix the baselines map in eval/ci_tiers.json."
+              exit 1
+            }
+            if ($metaHarness -ne $env:EVAL_HARNESS) {
+              Write-Host "::error::$env:BASELINE_DIR was captured on harness '$metaHarness', but this run scores '$env:EVAL_HARNESS'. Comparing them would mix harnesses. Fix harness_baselines in eval/ci_tiers.json."
               exit 1
             }
             $noScorecards = @(Get-ChildItem $env:BASELINE_DIR -Filter 'scorecard_*.json').Count -eq 0
@@ -1520,7 +1565,7 @@ jobs:
         # integrity / compare / upload steps still running on the partial results.
         # A job-level timeout instead CANCELS, which skips every `!cancelled()`
         # step and discards the categories that did finish. See the budget
-        # derivation on the job above. Same convention as email_scorecard_refresh.yml.
+        # derivation on the job above.
         #
         # MUST stay below the job's timeout-minutes, or the job cancels first and
         # this is dead code - the 60 min gap is the setup + collect + upload the
@@ -1796,6 +1841,13 @@ jobs:
                 Write-Host "::error::Could not pin $env:AGENT_MODEL in $catHome for $category (NOT PINNED lines above). Refusing to score whatever model the home would fall back to."
                 exit 1
               }
+              if ($env:EVAL_HARNESS -and $env:EVAL_HARNESS -ne 'gaiapy') {
+                & $env:VENV_PY util/eval_gaia_home.py pin-harness --home $catHome --harness $env:EVAL_HARNESS
+                if ($LASTEXITCODE -ne 0) {
+                  Write-Host "::error::Could not pin harness $env:EVAL_HARNESS in $catHome for $category (NOT PINNED lines above). Refusing to score the default harness."
+                  exit 1
+                }
+              }
               # A tier machine holding memory beside other categories: the store
               # is live for `memory` alone. Set before this category's backend
               # starts, which is what reads it.
@@ -1858,8 +1910,12 @@ jobs:
               # lane records INFRA_ERROR, and the eval still exits 0 because it
               # produced a scorecard. Assert the id resolves BEFORE spending the
               # slot.
+              # Every Agent UI request but /api/health needs the API token.
+              $uiTokenFile = if ($env:GAIA_UI_TOKEN_FILE) { $env:GAIA_UI_TOKEN_FILE } elseif ($env:GAIA_HOME) { Join-Path $env:GAIA_HOME 'agent-ui-token' } else { Join-Path $HOME '.gaia\agent-ui-token' }
+              $uiHeaders = @{ "X-Gaia-UI" = "1"; "Authorization" = "Bearer $((Get-Content -Raw $uiTokenFile).Trim())" }
+
               try {
-                $agentList = Invoke-RestMethod -Uri "$env:BACKEND_URL/api/agents" -TimeoutSec 30 -ErrorAction Stop
+                $agentList = Invoke-RestMethod -Uri "$env:BACKEND_URL/api/agents" -Headers $uiHeaders -TimeoutSec 30 -ErrorAction Stop
               } catch {
                 Write-Host "::error::GET $env:BACKEND_URL/api/agents failed after the backend reported healthy: $($_.Exception.Message). Backend log follows."
                 Get-Content $outLog, $errLog -ErrorAction SilentlyContinue
@@ -1881,7 +1937,7 @@ jobs:
               if ($env:GAIA_MEMORY_DISABLED -eq '0') {
                 try {
                   $memory = Invoke-RestMethod -Method Put -Uri "$env:BACKEND_URL/api/memory/settings" `
-                    -Headers @{ "X-Gaia-UI" = "1" } -ContentType "application/json" `
+                    -Headers $uiHeaders -ContentType "application/json" `
                     -Body '{"memory_enabled": true}' -TimeoutSec 30 -ErrorAction Stop
                 } catch {
                   Write-Host "::error::PUT $env:BACKEND_URL/api/memory/settings failed: $($_.Exception.Message). This lane measures long-term memory and cannot run with it off. Backend log follows."
@@ -1900,7 +1956,7 @@ jobs:
               # ignored GAIA_MEMORY_DB would pass the check above and still read
               # the runner's real memory.
               try {
-                $stats = Invoke-RestMethod -Uri "$env:BACKEND_URL/api/memory/stats" -Headers @{ "X-Gaia-UI" = "1" } -TimeoutSec 30 -ErrorAction Stop
+                $stats = Invoke-RestMethod -Uri "$env:BACKEND_URL/api/memory/stats" -Headers $uiHeaders -TimeoutSec 30 -ErrorAction Stop
               } catch {
                 Write-Host "::error::GET $env:BACKEND_URL/api/memory/stats failed: $($_.Exception.Message). Without it there is no proof $category starts with empty memory."
                 exit 1
@@ -2504,6 +2560,16 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: flagship-tier-${{ needs.lanes.outputs.tier }}
+          path: tier/tier.json
+          retention-days: 90
+      # Which model the lanes measured. A PR that changes a default model needs
+      # one on its own commits (util/check_default_model_eval.py), so it is
+      # uploaded only when the lanes ran.
+      - name: Upload the model marker
+        if: needs.agent-eval.result == 'success' || needs.agent-eval.result == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: flagship-model-${{ needs.lanes.outputs.agent_model }}
           path: tier/tier.json
           retention-days: 90
 

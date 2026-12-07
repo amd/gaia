@@ -108,6 +108,16 @@ describe('Sidebar chat search', () => {
         expect(screen.getByRole('status')).toHaveTextContent('2 chats match');
     });
 
+    it('lets a snippet pick its own direction so an English match is not clipped in Arabic', async () => {
+        mockedApi.searchSessions.mockResolvedValue({ query: 'trip', results: [TRIP_IN_TAX] });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        await type('trip');
+        await settle();
+        const snippet = list().querySelector('.sb-row-snippet');
+        expect(snippet).toHaveTextContent('can I deduct the trip to the conference?');
+        expect(snippet).toHaveAttribute('dir', 'auto');
+    });
+
     it('drops results that belong to an older query', async () => {
         mockedApi.searchSessions.mockResolvedValue({ query: 'trip', results: [TRIP_IN_TAX] });
         render(<Sidebar onNewChat={vi.fn()} />);
@@ -165,6 +175,24 @@ describe('Sidebar chat search', () => {
         fireEvent.keyDown(searchbox(), { key: 'Escape' });
         expect(searchbox()).toHaveValue('');
         expect(within(list()).getByRole('button', { name: 'Fix the build' })).toBeInTheDocument();
+    });
+
+    it('Escape gives focus back to the message box the shortcut took it from (#7709)', async () => {
+        render(<><textarea className="composer-input" aria-label="Message" /><Sidebar onNewChat={vi.fn()} /></>);
+        const box = screen.getByLabelText('Message');
+        box.focus();
+        vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => { cb(0); return 0; });
+        act(() => { window.dispatchEvent(new CustomEvent('gaia:focus-search')); });
+        expect(searchbox()).toHaveFocus();
+        fireEvent.keyDown(searchbox(), { key: 'Escape' });
+        expect(box).toHaveFocus();
+    });
+
+    it('Escape goes to the message box when nothing had focus before the search', async () => {
+        render(<><textarea className="composer-input" aria-label="Message" /><Sidebar onNewChat={vi.fn()} /></>);
+        searchbox().focus();
+        fireEvent.keyDown(searchbox(), { key: 'Escape' });
+        expect(screen.getByLabelText('Message')).toHaveFocus();
     });
 
     it('says when nothing matches, only once the backend has answered', async () => {

@@ -75,15 +75,17 @@ describe('AnswerStats', () => {
     /** A footer line by its whole text; its numbers sit in their own `<bdi>`. */
     const line = (text: string) => (_: string, el: Element | null) => el?.tagName === 'SPAN' && el.textContent === text;
 
-    it('shows plain words, and the exact numbers on a click', () => {
+    it('shows how long it took, the rest on hover, and the exact numbers on a click', () => {
         render(<AnswerStats latencyMs={40_200} stats={stats} />);
-        const summary = screen.getByRole('button', { name: 'Answered in 40 s on your GPU · first word in 1 s' });
+        const summary = screen.getByRole('button', { name: 'Answered in 40 s on your GPU' });
+        expect(summary).toHaveAttribute('title', expect.stringContaining('Answered in 40 s on your GPU · first word in 1 s'));
         expect(summary).toHaveAttribute('title', expect.stringContaining('First token 1012 ms'));
         expect(screen.queryByText(line('68 → 510 tokens'))).not.toBeInTheDocument();
         expect(document.body).not.toHaveTextContent('TTFT');
 
         fireEvent.click(summary);
         expect(summary).toHaveAttribute('aria-expanded', 'true');
+        expect(summary).toHaveTextContent('Answered in 40 s on your GPU · first word in 1 s');
         expect(screen.getByText(line('Total time 40.2 s'))).toBeInTheDocument();
         expect(screen.getByText(line('First token 1012 ms'))).toBeInTheDocument();
         expect(screen.getByText(line('68 → 510 tokens'))).toBeInTheDocument();
@@ -97,6 +99,21 @@ describe('AnswerStats', () => {
         fireEvent.click(summary);
         expect(screen.queryByText(line('First token 1012 ms'))).not.toBeInTheDocument();
         expect(screen.getByText(line('Total time 1.0 s'))).toBeInTheDocument();
+    });
+
+    it('says how long the turn waited on the user, apart from its own time', () => {
+        render(<AnswerStats latencyMs={25_000} stats={{ ...stats, waiting_seconds: 80 }} />);
+        const summary = screen.getByRole('button', { name: 'Answered in 25 s on your GPU' });
+        expect(summary).toHaveAttribute('title', expect.stringContaining('Waited 1 min 20 s for you'));
+        fireEvent.click(summary);
+        expect(screen.getByText(line('Waited 1 min 20 s for you'))).toBeInTheDocument();
+        expect(screen.getByText(line('Total time 25.0 s'))).toBeInTheDocument();
+    });
+
+    it('says nothing about waiting when the turn never waited', () => {
+        render(<AnswerStats latencyMs={25_000} stats={stats} />);
+        fireEvent.click(screen.getByRole('button'));
+        expect(document.body).not.toHaveTextContent('Waited');
     });
 
     it('renders nothing with nothing measured', () => {
@@ -148,9 +165,9 @@ describe('AnswerStats in Arabic', () => {
         const { container } = render(<AnswerStats latencyMs={40_200} stats={stats} />);
         const summary = screen.getByRole('button');
         expect([...summary.querySelectorAll('bdi[dir="ltr"]')].map((b) => b.textContent))
-            .toEqual(['40 s', '1 s', '40 s', '1 s']);
+            .toEqual(['40 s', '40 s']);
         expect(read(summary.querySelector('.i18n-gloss')?.textContent))
-            .toBe('(Answered in 40 s on your GPU · first word in 1 s)');
+            .toBe('(Answered in 40 s on your GPU)');
         expect(summary.getAttribute('title')).not.toMatch(/[\uE000\uE001]/);
 
         fireEvent.click(summary);
@@ -161,5 +178,13 @@ describe('AnswerStats in Arabic', () => {
             'الرموز: 68 → 510 (68 → 510 tokens)',
             'رموز في الثانية: 38.1 (38.1 tokens/s)',
         ]);
+    });
+
+    it('translates the time the turn waited on the user', () => {
+        useChatStore.setState({ locale: 'ar' });
+        const { container } = render(<AnswerStats latencyMs={25_000} stats={{ ...stats, waiting_seconds: 80 }} />);
+        fireEvent.click(screen.getByRole('button'));
+        const lines = [...container.querySelectorAll(':scope > span')].slice(1).map((s) => read(s.textContent));
+        expect(lines).toContain('انتظر ردّك 1 min 20 s (Waited 1 min 20 s for you)');
     });
 });

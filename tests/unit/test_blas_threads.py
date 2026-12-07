@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Every GAIA process caps OpenBLAS's pool before numpy or faiss loads (#7291).
+"""Every GAIA process caps OpenBLAS's pool before numpy loads (#7291).
 
 Uncapped, OpenBLAS commits a buffer per hardware thread at load: ~5 GB per
 process on a 32-thread PC, and a dozen GAIA processes exhausted the commit limit.
@@ -29,19 +29,19 @@ FREEZE_SCRIPTS = [
 ]
 
 #: Every module a GAIA process starts from: console scripts, ``python -m``
-#: targets, and the flagship sidecar's transports. ``gaia_agent.entry`` imports
+#: targets, and the flagship sidecar's transports. ``gaiapy.entry`` imports
 #: nothing at module scope, so its ``main`` is run too.
 ENTRY_MODULES = [
     ("gaia.cli", False),
     ("gaia.ui.server", False),
     ("gaia.daemon.server", False),
     ("gaia.mcp.mcp_bridge", False),
-    ("gaia_agent.entry", True),
-    ("gaia_agent.stdio", False),
-    ("gaia_agent.server", False),
+    ("gaiapy.entry", True),
+    ("gaiapy.stdio", False),
+    ("gaiapy.server", False),
 ]
 
-# Records the environment at the moment numpy or faiss is first looked up, then
+# Records the environment at the moment numpy is first looked up, then
 # starts the entry point and imports numpy, as the process would later.
 _PROBE = textwrap.dedent("""
     import importlib, json, os, sys
@@ -50,7 +50,7 @@ _PROBE = textwrap.dedent("""
 
     class Probe:
         def find_spec(self, name, path=None, target=None):
-            if name in ("numpy", "faiss") and name not in seen:
+            if name == "numpy" and name not in seen:
                 seen[name] = os.environ.get("OPENBLAS_NUM_THREADS")
             return None
 
@@ -99,8 +99,8 @@ def test_a_user_set_pool_size_is_left_alone(name):
 def test_entry_point_caps_before_numpy_loads(module, run_main):
     if importlib.util.find_spec(module.split(".")[0]) is None:
         pytest.skip(f"{module} is not installed")
-    if module == "gaia_agent.server" and importlib.util.find_spec("fastapi") is None:
-        pytest.skip("gaia_agent.server needs the [ui] extra")
+    if module == "gaiapy.server" and importlib.util.find_spec("fastapi") is None:
+        pytest.skip("gaiapy.server needs the [ui] extra")
     result = subprocess.run(
         [sys.executable, "-c", _PROBE, module] + (["run-main"] if run_main else []),
         env=_clean_env(),

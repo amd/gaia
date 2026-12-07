@@ -4,7 +4,6 @@
 name: Test Electron Framework and Apps
 
 on:
-  workflow_call:
   push:
     branches: ["main"]
     paths:
@@ -98,7 +97,8 @@ jobs:
       - name: Install dependencies
         working-directory: src/gaia/apps/webui
         run: |
-          npm ci
+          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+          npx -y npm@11 ci
 
       # Also runs src/types/apiContract.ts, the hand-written vs generated API type drift guard.
       - name: Type-check
@@ -180,7 +180,8 @@ jobs:
 
       - name: Install the Agent UI's Electron
         working-directory: src/gaia/apps/webui
-        run: npm ci
+        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        run: npx -y npm@11 ci
 
       - name: Install xvfb
         if: runner.os == 'Linux'
@@ -199,7 +200,9 @@ jobs:
   test-summary:
     name: Test Summary
     runs-on: ubuntu-latest
-    if: always()
+    # Not always(): a superseded run is cancelled and its replacement reports. A
+    # child that was cancelled or timed out inside a live run fails this check.
+    if: ${{ !cancelled() }}
     needs: [test-electron-framework, test-webui-vitest, test-apps-integration, test-sigterm-quit]
 
     steps:
@@ -216,23 +219,25 @@ jobs:
           echo ""
 
           FAILED=false
+          # Only success, or a skip (a draft PR), counts as passing.
+          bad() { [[ "$1" != "success" && "$1" != "skipped" ]]; }
 
-          if [[ "${{ needs.test-electron-framework.result }}" == "failure" ]]; then
+          if bad "${{ needs.test-electron-framework.result }}"; then
             echo "❌ FAILED: Electron Framework tests"
             FAILED=true
           fi
 
-          if [[ "${{ needs.test-webui-vitest.result }}" == "failure" ]]; then
+          if bad "${{ needs.test-webui-vitest.result }}"; then
             echo "❌ FAILED: Agent UI Vitest component tests"
             FAILED=true
           fi
 
-          if [[ "${{ needs.test-apps-integration.result }}" == "failure" ]]; then
+          if bad "${{ needs.test-apps-integration.result }}"; then
             echo "❌ FAILED: Apps Integration tests"
             FAILED=true
           fi
 
-          if [[ "${{ needs.test-sigterm-quit.result }}" == "failure" ]]; then
+          if bad "${{ needs.test-sigterm-quit.result }}"; then
             echo "❌ FAILED: SIGTERM did not quit the Agent UI's Electron"
             FAILED=true
           fi

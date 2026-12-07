@@ -18,16 +18,36 @@ with open("src/gaia/version.py", encoding="utf-8") as fp:
 # wheels are not on PyPI, and an 'amd-gaia[agents]' extra naming them made pip
 # silently downgrade amd-gaia to the newest release without the extra (#2240).
 AGENT_WHEEL_PACKAGES = [
-    "gaia-agent-email",
     "gaia-agent-gaia",
 ]
 
 setup(
     name="amd-gaia",
     version=gaia_version,
-    description="GAIA is a lightweight agent framework designed for the edge and AI PCs.",
+    description=(
+        "AMD GAIA: open-source agent framework and SDK for building, running "
+        "and embedding local AI agents."
+    ),
     author="AMD",
     url="https://github.com/amd/gaia",
+    project_urls={
+        "Homepage": "https://amd-gaia.ai",
+        "Documentation": "https://amd-gaia.ai/docs",
+        "Release notes": "https://amd-gaia.ai/docs/releases",
+        "Issues": "https://github.com/amd/gaia/issues",
+    },
+    keywords=[
+        "ai-agents",
+        "local-ai",
+        "agent-framework",
+        "agent-harness",
+        "agent-sdk",
+        "local-llm",
+        "mcp",
+        "rag",
+        "amd",
+        "ryzen-ai",
+    ],
     license="MIT",
     license_files=["LICENSE.md", "THIRD_PARTY_NOTICES.md", "licenses/*"],
     package_dir={"": "src"},
@@ -45,7 +65,7 @@ setup(
         "gaia.daemon.sidecars",
         "gaia.ui",
         "gaia.ui.routers",
-        "gaia.ui.email_sidecar",
+        "gaia.ui.sidecar",
         "gaia.sidecar",
         "gaia.database",
         "gaia.talk",
@@ -93,7 +113,10 @@ setup(
         "gaia.skills.audit",
     ],
     package_data={
+        "gaia": ["harness_modes.json"],
+        "gaia.ui": ["release_highlights.json"],
         "gaia.eval.memory": ["scenarios/*.yaml"],
+        "gaia.eval.bench": ["swebench_verified_ids.json"],
         # Browser-mode Agent UI bundle. Recursive globs in package_data are
         # unreliable across setuptools versions, so we list shallow patterns
         # here and back them up with `recursive-include` in MANIFEST.in. The
@@ -131,7 +154,8 @@ setup(
         # get_connection_with_tls_context but has no such hook, so the SNI
         # would silently revert to the pinned IP.
         "requests>=2.32.3",
-        # RAG detects Windows-1256 / Shift-JIS / GBK text files with it.
+        # gaia.utils.text_decoding detects Windows-1256 / Shift-JIS / GBK text
+        # files with it, for the file tools, the Agent UI preview and RAG.
         "charset-normalizer>=3.0",
         # <1.0: openai checks any imported httpx for httpx.Timeout, which the
         # 1.0 pre-releases removed, so `pip install --pre` broke every chat turn.
@@ -140,7 +164,7 @@ setup(
         # HTTPS trusts the OS certificate store (gaia.tls), so a corporate
         # TLS-inspecting proxy's root works as it does for pip. 0.10 also
         # honours CA files loaded on top (certifi), so nothing stops verifying.
-        "truststore>=0.10.0",
+        "truststore>=0.10.3",
         "beautifulsoup4",
         # watchdog 7.0.0 starves Windows change delivery while a neighbouring
         # file is written continuously; stay on the known-good 6.x line until
@@ -171,8 +195,8 @@ setup(
         # build that cannot verify one would have to either refuse every signed
         # skill or skip the check — neither is acceptable for a base install.
         # Intel Macs stay <49: 49+ has no x86_64 macOS wheel and its sdist needs
-        # Rust. Elsewhere it is uncapped, so they keep 49/50's security fixes.
-        "cryptography>=42.0.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+        # Rust. Elsewhere 49 is the floor: older releases carry known advisories.
+        "cryptography>=49.0.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
         "cryptography>=42.0.0,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
         # gaia.daemon locks the sidecar launch-secret file down with an
         # owner-only NTFS DACL (#2250) — chmod 0600 is inert on Windows. Core,
@@ -194,6 +218,8 @@ setup(
         ],
         "api": [
             "fastapi>=0.115.0",
+            # <1.46: it made get_logger args keyword-only; FastAPI 0.165.1 passes them positionally.
+            "opentelemetry-api<1.46",
             "uvicorn>=0.32.0",
             "python-multipart>=0.0.9",
             # Async client for the /v1/<agent>/* daemon relay (#2178): the API
@@ -210,6 +236,8 @@ setup(
         ],
         "ui": [
             "fastapi>=0.115.0",
+            # <1.46: it made get_logger args keyword-only; FastAPI 0.165.1 passes them positionally.
+            "opentelemetry-api<1.46",
             "uvicorn>=0.32.0",
             "python-multipart>=0.0.9",
             "httpx>=0.27.0,<1.0",
@@ -218,19 +246,18 @@ setup(
             # the OS credential store (macOS Keychain, Windows DPAPI, Linux
             # SecretService). Pinned upper bound per supply-chain advisory.
             "keyring>=24.0.0,<26.0.0",
-            # RAG runtime deps — gaia.rag.sdk uses faiss/pypdf/pypdfium2/numpy and
+            # RAG runtime deps — gaia.rag.sdk uses pypdf/pypdfium2/numpy and
             # embeds via Lemonade (NOT sentence-transformers). See #845.
             # Version specifiers match the standalone "rag" extra.
-            "faiss-cpu>=1.7.0",
             "numpy>=1.24.0",
             "pypdfium2>=5.0.0,<6",
-            "pypdf>=6.20.0",
+            "pypdf>=6.21.0",
             "python-pptx>=0.6.21",
             "python-docx>=1.1.0",
             "openpyxl>=3.1.0",
             "reportlab>=4.0.0",
             # No torch / sentence-transformers: every model the UI uses is
-            # served by Lemonade, and torch's libomp aborts faiss on macOS.
+            # served by Lemonade.
         ],
         # Speaker diarization. Its own extra: this is a
         # ~29 MB native wheel (Apache-2.0; the onnxruntime it vendors is MIT)
@@ -272,7 +299,6 @@ setup(
             "pylint",
             "isort",
             "flake8",
-            "autoflake",
             "mypy",
             "bandit",
             # CVSS 4.0 scoring for the security-audit workflow (util/cvss4.py,
@@ -284,20 +310,16 @@ setup(
             # gaia.connectors runtime deps surfaced in [dev] so that
             # `pip install -e ".[dev]"` is sufficient to run the unit suite
             # without pulling in the heavier [ui] extra.
-            "httpx>=0.27.0,<0.29.0",
+            "httpx>=0.27.0,<0.30.0",
             "respx>=0.21.0,<0.24.0",
             "keyring>=24.0.0,<26.0.0",
             # Tokenizer proxy for the tool-prompt cost harness (#1448,
             # gaia.eval.tool_cost) so the budget test can count tokens.
             "tiktoken>=0.7.0,<1.0.0",
-            # OpenAPI response-body validation against the committed spec
-            # (tests/test_email_openapi_conformance.py, #1897).
-            "jsonschema>=4.0.0,<5.0.0",
         ],
         "eval": [
-            "bs4",
             "numpy>=2.0,<2.3.0",
-            "pypdf>=6.20.0",
+            "pypdf>=6.21.0",
             "reportlab",
             # Tool-prompt cost measurement (#1448): tiktoken cl100k_base proxy.
             "tiktoken>=0.7.0,<1.0.0",
@@ -325,12 +347,13 @@ setup(
         ],
         "rag": [
             # RAG embeds via Lemonade, not sentence-transformers — do NOT add it.
-            "faiss-cpu>=1.7.0",
+            # Vector search is exact numpy (gaia.utils.vector_index): do not add
+            # faiss-cpu back, its Linux wheel vendors LGPL/GPL Fortran runtimes.
             "numpy>=1.24.0",
             # PDF rendering and image extraction (PDFium; Apache-2.0/BSD-3).
             # PyMuPDF is AGPL-3.0 and must not come back.
             "pypdfium2>=5.0.0,<6",
-            "pypdf>=6.20.0",
+            "pypdf>=6.21.0",
             # Reading AND writing the common office formats. The read half is
             # what RAG needs; the write half is what the document skills need,
             # and this is the extra `gaia init --profile chat` installs. Without
@@ -347,7 +370,6 @@ setup(
             "pylint",
             "isort",
             "flake8",
-            "autoflake",
             "mypy",
             "bandit",
         ],
@@ -382,7 +404,6 @@ setup(
     entry_points={
         "console_scripts": [
             "gaia = gaia.cli:main",
-            "gaia-cli = gaia.cli:main",
             "gaia-mcp = gaia.mcp.mcp_bridge:main",
         ]
     },

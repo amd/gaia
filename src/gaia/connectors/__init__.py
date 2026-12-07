@@ -5,7 +5,7 @@ gaia.connectors — OAuth-bound external API access for any GAIA caller.
 
 This package implements OAuth 2.0 PKCE for desktop apps (RFC 7636/8252) with
 refresh tokens stored in the OS keychain (macOS Keychain, Windows DPAPI, Linux
-SecretService) and per-agent grants in ``~/.gaia/connectors/grants.json``.
+SecretService) and per-agent grants in ``<gaia_home>/connectors/grants.json``.
 
 The module is **self-contained**: SDK, CLI, and AgentUI are equal callers.
 Nothing about the OAuth flow, keyring storage, grants ledger, or token-fetch
@@ -79,6 +79,7 @@ _API_NAMES: frozenset[str] = frozenset(
         "import_forwarded_connection",
         "is_agent_active",
         "list_agent_activations",
+        "list_accounts",
         "list_agent_grants",
         "list_connections",
         "load_activations",
@@ -87,6 +88,7 @@ _API_NAMES: frozenset[str] = frozenset(
         "revoke_agent_grant",
         "revoke_connection",
         "revoke_connection_async",
+        "set_default_account",
         "start_authorization",
         "start_device_flow",
         "tripwire_check",

@@ -19,6 +19,8 @@ from gaia.skills.link import (
 )
 from gaia.skills.manager import SkillManager
 
+pytestmark = pytest.mark.usefixtures("user_terminal")
+
 CODELOAD = "https://codeload.github.com"
 
 
@@ -148,6 +150,19 @@ def test_a_zip_link_keeps_its_query_because_that_is_the_download_token():
 def test_unreadable_or_insecure_links_are_refused(pasted):
     with pytest.raises(SkillLinkError):
         resolve_link(pasted)
+
+
+@pytest.mark.parametrize("pasted", ["hello world", "my cool skill", "example.com/a/b"])
+def test_plain_words_get_a_paste_a_link_hint_not_an_https_lecture(pasted):
+    with pytest.raises(SkillLinkError) as err:
+        resolve_link(pasted)
+    assert "Paste a full https:// GitHub, skills.sh or .zip link" in str(err.value)
+    assert "unencrypted" not in str(err.value)
+
+
+def test_a_real_http_link_still_gets_the_https_explanation():
+    with pytest.raises(SkillLinkError, match="only https links are accepted"):
+        resolve_link("http://github.com/acme/skills")
 
 
 def _skill_md(name, body="Do the job carefully."):
@@ -593,17 +608,43 @@ def test_a_tree_link_that_404s_explains_slashed_branch_names(monkeypatch):
     from gaia.skills.link import SkillLinkNotFoundError, fetch_library
 
     def missing(url, destination):
-        raise SkillLinkNotFoundError(f"Nothing found at {url}.")
+        raise SkillLinkNotFoundError(f"Nothing found at {url}.", url)
 
     monkeypatch.setattr(skill_link, "_download", missing)
     source = resolve_link("https://github.com/acme/skills/tree/feature/x/skills")
-    with pytest.raises(SkillLinkNotFoundError, match="branch name"):
+    with pytest.raises(SkillLinkNotFoundError, match="branch name") as tree:
         fetch_library(source, Path(tempfile.mkdtemp()))
+    assert tree.value.hint == "slashed_branch"
+
+    blob = resolve_link("https://github.com/acme/skills/blob/feature/x/SKILL.md")
+    with pytest.raises(SkillLinkNotFoundError) as blob_error:
+        fetch_library(blob, Path(tempfile.mkdtemp()))
+    assert blob_error.value.hint == "slashed_branch"
 
     plain = resolve_link("acme/skills")
     with pytest.raises(SkillLinkNotFoundError) as exc:
         fetch_library(plain, Path(tempfile.mkdtemp()))
     assert "branch name" not in str(exc.value)
+    # Names what the user pasted, not the codeload archive it resolved to.
+    assert str(exc.value).startswith("Nothing found at acme/skills.")
+    assert exc.value.link == "acme/skills"
+    assert exc.value.hint is None
+
+
+def test_a_404_names_no_surfaces_remedy(monkeypatch):
+    """Each surface adds the remedy its own user can follow (#7973)."""
+    import requests
+
+    class _Missing:
+        def download(self, *args, **kwargs):
+            response = requests.Response()
+            response.status_code = 404
+            raise requests.HTTPError(response=response)
+
+    monkeypatch.setattr("gaia.web.client.WebClient", _Missing)
+    with pytest.raises(skill_link.SkillLinkNotFoundError) as exc:
+        skill_link._download("https://x/y.zip", Path(tempfile.mkdtemp()) / "a.zip")
+    assert "gaia skill" not in str(exc.value)
 
 
 # --- gaia skill add ----------------------------------------------------------
@@ -618,6 +659,24 @@ def _cli(argv, monkeypatch, manager):
     parser = argparse.ArgumentParser()
     skill_cli.add_subparser(parser.add_subparsers(dest="command"))
     return skill_cli.handle(parser.parse_args(["skill", *argv]))
+
+
+def test_cli_add_of_a_missing_link_points_at_skill_import(
+    monkeypatch, tmp_path, capsys
+):
+    def missing(*args, **kwargs):
+        raise skill_link.SkillLinkNotFoundError(
+            "Nothing found at https://x/y.", "https://x/y"
+        )
+
+    monkeypatch.setattr(skill_link, "preview_link", missing)
+    manager = SkillManager(
+        agent_skill_dirs=[], user_skills_root=tmp_path, include_claude_roots=False
+    )
+    code = _cli(["add", "acme/none"], monkeypatch, manager)
+
+    assert code != 0
+    assert "gaia skill import <folder>" in capsys.readouterr().err
 
 
 def test_cli_list_shows_permissions_findings_and_description(

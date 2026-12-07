@@ -67,15 +67,38 @@ export function useFollowScroll(
     }, [scrollRef, followRef, onDistance, userScrolling]);
 
     const onWheel = useCallback((e: ReactWheelEvent) => {
-        if (e.deltaY < 0) markUserScroll();
-        else if (e.deltaY > 0) clearUserScroll();
-    }, [markUserScroll, clearUserScroll]);
+        if (e.deltaY > 0) { clearUserScroll(); return; }
+        if (e.deltaY === 0) return;
+        markUserScroll();
+        // A wheel-up at the top fires no scroll event, so a chat opened there showed no jump button.
+        // Only at the top: one inside a nested scroller (tool activity) mustn't stop following.
+        const el = scrollRef.current;
+        if (!el || el.scrollTop > 0) return;
+        const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (dist <= AT_BOTTOM_PX) return;
+        followRef.current = false;
+        onDistance(dist);
+    }, [scrollRef, followRef, onDistance, markUserScroll, clearUserScroll]);
 
     // A press on the list itself is its scrollbar (either side, or an overlay one) or bare
     // padding; a press on content, like a card toggle, is not a scroll.
     const onPointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
         if (e.target === e.currentTarget) scrollbarHeldRef.current = true;
     }, []);
+
+    // A bar appearing above the list shrinks it without a scroll event: keep a follower at the end.
+    useEffect(() => {
+        const el = scrollRef.current;
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        let height = el.clientHeight;
+        const observer = new ResizeObserver(() => {
+            const shrank = el.clientHeight < height;
+            height = el.clientHeight;
+            if (shrank && followRef.current && !userScrolling()) el.scrollTop = el.scrollHeight;
+        });
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [scrollRef, followRef, userScrolling]);
 
     useEffect(() => {
         const release = () => { scrollbarHeldRef.current = false; };

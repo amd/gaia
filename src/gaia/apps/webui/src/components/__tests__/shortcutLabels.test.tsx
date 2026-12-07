@@ -31,13 +31,23 @@ describe('shortcut labels', () => {
     it('show ⌘ on macOS', () => {
         onPlatform('MacIntel');
         render(<GeneralSettings />);
-        expect(shortcutList()).toEqual(['Enter', '⇧Enter', 'Esc', '⇧⌘O', '⌘K', '⌘B', '⌘,']);
+        expect(shortcutList()).toEqual(['⇧⌘O', '⌘K', '⌘B', '⌘,', '⌘/', 'Enter', '⇧Enter', '↑', 'Esc']);
     });
 
     it('show Ctrl on Windows and Linux', () => {
         onPlatform('Win32');
         render(<GeneralSettings />);
-        expect(shortcutList()).toEqual(['Enter', 'Shift+Enter', 'Esc', 'Ctrl+Shift+O', 'Ctrl+K', 'Ctrl+B', 'Ctrl+,']);
+        expect(shortcutList()).toEqual(['Ctrl+Shift+O', 'Ctrl+K', 'Ctrl+B', 'Ctrl+,', 'Ctrl+/', 'Enter', 'Shift+Enter', '↑', 'Esc']);
+    });
+
+    it('marks every shortcut keycap dir="ltr" so RTL does not reverse key order', () => {
+        onPlatform('MacIntel');
+        render(<GeneralSettings />);
+        const kbds = Array.from(document.querySelectorAll('.shortcut-list kbd'));
+        expect(kbds.length).toBeGreaterThan(0);
+        for (const kbd of kbds) {
+            expect(kbd).toHaveAttribute('dir', 'ltr');
+        }
     });
 
     it('match the platform in sidebar tooltips', () => {

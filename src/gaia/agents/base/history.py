@@ -3,8 +3,10 @@
 
 """Model-facing conversation history, budgeted without splitting tool groups."""
 
+import functools
 import json
 import re
+import threading
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass
@@ -14,6 +16,34 @@ from gaia.agents.base.turn_metrics import count_tokens
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
+
+#: Prefix of the loop's answer checks (grounding, completion, edits, ...).
+CHECK_TAG = "[check:"
+
+
+def without_superseded_drafts(turn: list[dict]) -> list[dict]:
+    """*turn* without its answer checks and the draft answers they replaced.
+
+    The user never saw either. Replayed in a later turn they read as a question
+    still being worked on, and the model answers it again instead of the new one.
+    """
+    kept: list[dict] = []
+    for message in turn:
+        content = message.get("content")
+        if (
+            message.get("role") == "user"
+            and isinstance(content, str)
+            and content.startswith(CHECK_TAG)
+        ):
+            if (
+                kept
+                and kept[-1].get("role") == "assistant"
+                and not kept[-1].get("tool_calls")
+            ):
+                kept.pop()
+            continue
+        kept.append(message)
+    return kept
 
 
 class TurnMessages(list):
@@ -53,7 +83,7 @@ class TurnMessages(list):
                 )
             pending.clear()
 
-        for message in deepcopy(self.recorded):
+        for message in without_superseded_drafts(deepcopy(self.recorded)):
             if message.get("role") != "tool":
                 close_pending()
             if message.get("tool_calls"):
@@ -464,7 +494,8 @@ def transcript_turns(messages: list[dict]) -> list[list[dict]]:
         elif role in ("assistant", "autonomous"):
             recorded = message.get("model_messages")
             if recorded is not None:
-                turns.append(recorded)
+                # Turns saved before checks were dropped at record time.
+                turns.append(without_superseded_drafts(recorded))
             elif role == "assistant" and pending is not None:
                 turns.append(
                     [pending, {"role": "assistant", "content": message["content"]}]
@@ -519,6 +550,28 @@ def _is_cloud(agent: Any) -> bool:
 #: Reply room reserved when the answering agent's own setting is not known.
 DEFAULT_REPLY_TOKENS = 8192
 
+#: Window a cloud turn is admitted with when Lemonade's catalogue lists none.
+CLOUD_DEFAULT_CTX = 131_072
+
+#: The largest cloud window history is fitted to: every turn resends its
+#: history, so a larger window would make each message cost more for little gain.
+CLOUD_MAX_CTX = 262_144
+
+
+def cloud_context_window(model: Optional[str]) -> int:
+    """The window a turn on cloud *model* is admitted with.
+
+    The provider's own window from Lemonade's catalogue, up to
+    :data:`CLOUD_MAX_CTX`; :data:`CLOUD_DEFAULT_CTX` when the catalogue lists
+    none (Lemonade leaves ``max_context_window`` out for some provider models).
+    """
+    from gaia.llm.lemonade_client import cloud_model_info
+
+    listed = (cloud_model_info(model) or {}).get("ctx_size")
+    if isinstance(listed, int) and not isinstance(listed, bool) and listed > 0:
+        return min(listed, CLOUD_MAX_CTX)
+    return CLOUD_DEFAULT_CTX
+
 
 def model_context_window(
     model: Optional[str],
@@ -528,15 +581,14 @@ def model_context_window(
     cloud: bool = False,
 ) -> int:
     """The context window, in tokens, a turn on *model* is admitted with."""
-    from gaia.llm.lemonade_client import GPU_CTX_SIZE, resolve_ctx_size
+    from gaia.llm.lemonade_client import resolve_ctx_size
 
     if claude:
         from gaia.llm.providers.claude import CLAUDE_CTX_SIZE
 
         return CLAUDE_CTX_SIZE
     if cloud:
-        # Remote admission policy, not a claim about the provider's context ceiling.
-        return GPU_CTX_SIZE
+        return cloud_context_window(model)
     return resolve_ctx_size(model=model, device=device)
 
 
@@ -575,8 +627,7 @@ def context_window(agent: Any) -> int:
 
 
 def _reply_reserve(agent: Any) -> int:
-    # A cloud model's 64K is an input budget: the reply is written into the
-    # provider's own, far larger window, so it takes nothing from history here.
+    # History takes at most half a cloud window, so the reply needs no reserve here.
     if _is_cloud(agent) and not getattr(agent, "_use_claude", False):
         return 0
     # The cap actually sent per reply, which grows with a large local window.
@@ -643,7 +694,12 @@ def fit_pushed_history(
     """
     if not messages:
         return []
-    return select_history(pushed_turns(messages), history_budget(agent, query), on_cut)
+    from gaia.agents.base.history_compaction import pin_turns
+
+    turns = pin_turns(
+        agent, pushed_turns(messages), history_budget(agent, query), on_cut
+    )
+    return [message for turn in turns for message in turn]
 
 
 def fit_history_to_turn(
@@ -661,7 +717,28 @@ def fit_history_to_turn(
     budget = history_budget(agent, query)
     if sum(_turn_cost(turn) for turn in turns) <= budget:
         return messages
-    return select_history(turns, budget)
+    from gaia.agents.base.history_compaction import pin_turns
+
+    return [m for turn in pin_turns(agent, turns, budget) for m in turn]
+
+
+def fit_agent_turns(
+    agent: Any,
+    turns: list[list[dict[str, Any]]],
+    budget: int,
+    on_cut: Optional[Callable[[Any], None]] = None,
+    reporter: Optional[CutReporter] = None,
+    cancel: Optional[threading.Event] = None,
+) -> list[list[dict[str, Any]]]:
+    """``fit_turns`` over a chat's whole transcript, summarizing when that is on.
+
+    Only a caller holding every turn, first turn first, may use this; a
+    re-fit of a view already chosen uses ``pin_turns``. *cancel* is this
+    turn's Stop, which ends a summary the turn is waiting for.
+    """
+    from gaia.agents.base.history_compaction import compact_turns
+
+    return compact_turns(agent, turns, budget, on_cut, reporter, cancel)
 
 
 def pushed_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -928,6 +1005,17 @@ def context_usage(
     return usage
 
 
+def _locked(method):
+    """Run *method* under the history's lock: a host may run turns on any thread."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class SessionHistory(list):
     """A bounded model view backed by a complete, optionally durable transcript.
 
@@ -940,32 +1028,44 @@ class SessionHistory(list):
         from pathlib import Path
 
         super().__init__()
+        #: Names this transcript's conversation for its stored chat summaries.
+        self.scope: Optional[str] = (
+            f"transcript:{Path(path).resolve()}" if path is not None else None
+        )
         if path is not None:
             path = Path(path)
             path.parent.mkdir(parents=True, exist_ok=True)
             # Transcripts contain local file contents; keep new archives private.
             import os
 
-            fd = (
-                os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                if not path.exists()
-                else None
-            )
-            if fd is not None:
-                os.close(fd)
-        self._db = sqlite3.connect(str(path) if path is not None else ":memory:")
+            try:
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            except FileExistsError:
+                pass  # existing transcript, or another process just created it
+        self._lock = threading.RLock()
+        # Turns may run on a thread other than the one that opened the history.
+        self._db = sqlite3.connect(
+            str(path) if path is not None else ":memory:", check_same_thread=False
+        )
+        # owner: the process running a stand-in turn (gaia.utils.process_owner);
+        # NULL once the turn is recorded.
         self._db.execute(
-            "CREATE TABLE IF NOT EXISTS turns (id INTEGER PRIMARY KEY, messages TEXT NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS turns "
+            "(id INTEGER PRIMARY KEY, messages TEXT NOT NULL, owner TEXT)"
         )
         columns = {row[1] for row in self._db.execute("PRAGMA table_info(turns)")}
         if "owner" not in columns:
-            # The process running a stand-in turn (gaia.utils.process_owner);
-            # NULL once the turn is recorded.
-            self._db.execute("ALTER TABLE turns ADD COLUMN owner TEXT")
+            try:
+                self._db.execute("ALTER TABLE turns ADD COLUMN owner TEXT")
+            except sqlite3.OperationalError as exc:
+                # Another process migrated the same archive first.
+                if "duplicate column" not in str(exc):
+                    raise
         self._db.commit()
         self._cuts = CutReporter()
         self._pending: Optional[int] = None
 
+    @_locked
     def begin(self, messages: list[dict]) -> None:
         """Save a stand-in for the turn now starting, so the transcript has it
         even if the process is killed before the turn ends.
@@ -983,6 +1083,7 @@ class SessionHistory(list):
             )
         self._pending = cursor.lastrowid
 
+    @_locked
     def keep_pending(self) -> None:
         """Leave the stand-in as the turn's entry: it never finished."""
         if self._pending is not None:
@@ -992,6 +1093,7 @@ class SessionHistory(list):
                 )
         self._pending = None
 
+    @_locked
     def discard_pending(self) -> None:
         """Drop the stand-in of a turn that ended without being recorded."""
         if self._pending is None:
@@ -1000,6 +1102,7 @@ class SessionHistory(list):
             self._db.execute("DELETE FROM turns WHERE id = ?", (self._pending,))
         self._pending = None
 
+    @_locked
     def record(self, messages: list[dict]) -> None:
         """Persist a complete turn without modifying its native tool IDs."""
         payload = json.dumps(messages, ensure_ascii=False)
@@ -1015,6 +1118,7 @@ class SessionHistory(list):
                 self._db.execute("INSERT INTO turns(messages) VALUES (?)", (payload,))
         self._pending = None
 
+    @_locked
     def prepare(
         self,
         agent: Any,
@@ -1022,6 +1126,24 @@ class SessionHistory(list):
         on_cut: Optional[Callable[[HistoryCut], None]] = None,
     ) -> None:
         """Rebuild the bounded view for the currently selected model."""
+        turns = self.turns(agent)
+        agent._history_scope = self.scope
+        # Only a reporting rebuild moves the baseline; the others tell nobody.
+        self[:] = [
+            message
+            for turn in fit_agent_turns(
+                agent,
+                turns,
+                history_budget(agent, query),
+                on_cut,
+                self._cuts if on_cut is not None else None,
+            )
+            for message in turn
+        ]
+
+    @_locked
+    def turns(self, agent: Any) -> list[list[dict]]:
+        """Every finished turn, in the form the model view is chosen from."""
         from gaia.utils.process_owner import owner_is_gone
 
         # A running turn's stand-in, ours or another live process's, is for
@@ -1038,20 +1160,20 @@ class SessionHistory(list):
             and not agent._uses_native_tool_calls()
         ):
             turns = text_tool_history(turns)
-        # Only a reporting rebuild moves the baseline; the others tell nobody.
-        self[:] = select_history(
-            turns,
-            history_budget(agent, query),
-            on_cut,
-            self._cuts if on_cut is not None else None,
-        )
+        return turns
 
+    @_locked
     def clear(self) -> None:
         with self._db:
             self._db.execute("DELETE FROM turns")
+        if self.scope is not None:
+            from gaia.agents.base.history_compaction import forget_chat
+
+            forget_chat(self.scope)
         super().clear()
         self._cuts = CutReporter()
         self._pending = None
 
+    @_locked
     def close(self) -> None:
         self._db.close()

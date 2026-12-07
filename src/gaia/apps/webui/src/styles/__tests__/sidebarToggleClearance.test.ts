@@ -21,7 +21,7 @@ const CSS_SOURCES = import.meta.glob('/src/**/*.css', {
 const NARROW_QUERY = '@media (max-width: 768px)';
 
 /** Rows that can be the first thing under the floating sidebar button. */
-const TOP_ROWS = ['.app-notice', '.connection-banner', '.task-header', '.memory-dashboard-header'];
+const TOP_ROWS = ['.app-notice', '.connection-banner', '.task-header', '.memory-dashboard-header', '.usage-header'];
 
 function stripComments(css: string): string {
     return css.replace(/\/\*[\s\S]*?\*\//g, '');

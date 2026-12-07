@@ -84,6 +84,71 @@ def test_never_starts_while_a_chat_turn_runs():
     assert calls == []
 
 
+def test_a_pick_made_during_a_chat_turn_loads_when_the_turn_ends():
+    """It used to be dropped: the picked model stayed unloaded until a message."""
+    calls, busy = [], [True]
+    warmer = warmup.PrefixWarmer(lambda: calls.append(1) or {})
+    warmer.set_busy_check(lambda: busy[0])
+    assert warmer.request("model pick", fresh=True) is False
+
+    assert warmer.turn_ended() is False, "another chat is still answering"
+    busy[0] = False
+    assert warmer.turn_ended() is True
+    assert warmer.wait(5)
+    assert calls == [1]
+    assert warmer.turn_ended() is False, "the pick is loaded once, not per turn"
+
+
+def test_two_turns_ending_together_load_a_waiting_pick_once():
+    calls, busy = [], [True]
+    warmer = warmup.PrefixWarmer(lambda: calls.append(1) or {})
+    warmer.set_busy_check(lambda: busy[0])
+    warmer.request("model pick", fresh=True)
+    busy[0] = False
+    assert warmer.turn_ended() is True
+    assert warmer.turn_ended() is False
+    assert warmer.wait(5)
+    assert calls == [1]
+
+
+def test_a_turn_ending_starts_nothing_when_no_pick_waits():
+    calls, busy = [], [True]
+    warmer = warmup.PrefixWarmer(lambda: calls.append(1) or {})
+    warmer.set_busy_check(lambda: busy[0])
+    assert warmer.request("new chat") is False
+    busy[0] = False
+    assert warmer.turn_ended() is False
+    assert calls == []
+
+
+def test_a_pick_stops_the_warm_up_of_the_model_it_replaces():
+    job, release, calls = _gate_job({"seconds": 1.0})
+    warmer = warmup.PrefixWarmer(job)
+    warmer.request("startup")
+    warmer.set_target("gemma4-it-e4b-FLM", "npu")
+
+    warmer.request("model pick", fresh=True, model="Gemma-4-E4B-it-GGUF")
+
+    assert warmer.cancel.is_set()
+    release.set()
+    deadline = time.monotonic() + 5
+    while len(calls) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert warmer.wait(5)
+    assert calls == [1, 1]
+
+
+def test_a_pick_of_the_model_being_warmed_leaves_it_running():
+    job, release, _calls = _gate_job({"seconds": 1.0})
+    warmer = warmup.PrefixWarmer(job)
+    warmer.request("startup")
+    warmer.set_target("Gemma-4-E4B-it-GGUF", "gpu")
+    warmer.request("model pick", fresh=True, model="user.gemma-4-e4b-it-gguf")
+    assert not warmer.cancel.is_set()
+    release.set()
+    assert warmer.wait(5)
+
+
 def test_a_failure_is_reported_and_retried_next_time(monkeypatch):
     warnings = []
     monkeypatch.setattr(
@@ -174,9 +239,9 @@ def _turn(model):
     return waited
 
 
-@pytest.mark.parametrize("model", ["Qwen3.6-35B-A3B-GGUF", "user.qwen3.6-35b-a3b-gguf"])
+@pytest.mark.parametrize("model", ["Qwen4-35B-A3B-GGUF", "user.qwen4-35b-a3b-gguf"])
 def test_a_turn_on_the_warmed_model_waits_and_keeps_it(monkeypatch, model):
-    warmer, release = _warming(monkeypatch, "Qwen3.6-35B-A3B-GGUF")
+    warmer, release = _warming(monkeypatch, "Qwen4-35B-A3B-GGUF")
     waited = _turn(model)
     assert not waited.wait(0.3), "the turn must not race the warm-up"
     assert not warmer.cancel.is_set(), "the turn's own model must stay warming"
@@ -186,7 +251,7 @@ def test_a_turn_on_the_warmed_model_waits_and_keeps_it(monkeypatch, model):
 
 
 def test_a_default_model_turn_waits_for_the_warm_up(monkeypatch):
-    warmer, release = _warming(monkeypatch, "Qwen3.6-35B-A3B-GGUF")
+    warmer, release = _warming(monkeypatch, "Qwen4-35B-A3B-GGUF")
     waited = _turn(None)
     assert not waited.wait(0.3)
     assert not warmer.cancel.is_set()
@@ -196,7 +261,7 @@ def test_a_default_model_turn_waits_for_the_warm_up(monkeypatch):
 
 def test_a_turn_on_another_local_model_stops_the_warm_up(monkeypatch):
     """Waiting would only end with the warm-up loading over the turn's model."""
-    warmer, release = _warming(monkeypatch, "Qwen3.6-35B-A3B-GGUF")
+    warmer, release = _warming(monkeypatch, "Qwen4-35B-A3B-GGUF")
     try:
         waited = _turn("Gemma-4-E4B-it-GGUF")
         assert waited.wait(5), "the turn waited on another model's warm-up"
@@ -209,7 +274,7 @@ def test_a_turn_on_another_local_model_stops_the_warm_up(monkeypatch):
 def test_a_turn_on_another_model_waits_out_a_load_under_way(monkeypatch):
     """A load can't be stopped; starting the turn's own alongside it would find
     the memory still held and shrink the turn's window or refuse it."""
-    warmer, release = _warming(monkeypatch, "Qwen3.6-35B-A3B-GGUF")
+    warmer, release = _warming(monkeypatch, "Qwen4-35B-A3B-GGUF")
     warmer.set_phase("loading")
     try:
         waited = _turn("Gemma-4-E4B-it-GGUF")
@@ -223,7 +288,7 @@ def test_a_turn_on_another_model_waits_out_a_load_under_way(monkeypatch):
 
 
 def test_a_cloud_turn_does_not_wait_out_a_local_load(monkeypatch):
-    warmer, release = _warming(monkeypatch, "Qwen3.6-35B-A3B-GGUF")
+    warmer, release = _warming(monkeypatch, "Qwen4-35B-A3B-GGUF")
     warmer.set_phase("loading")
     try:
         assert _turn("fireworks.deepseek-v4p1-flash").wait(5)
@@ -237,7 +302,7 @@ def test_a_turn_before_the_warm_up_names_its_model_stops_once_it_does(monkeypatc
     try:
         waited = _turn("Gemma-4-E4B-it-GGUF")
         assert not waited.wait(0.3), "the warmed model may still be the turn's"
-        warmer.set_target("Qwen3.6-35B-A3B-GGUF", "gpu")
+        warmer.set_target("Qwen4-35B-A3B-GGUF", "gpu")
         assert waited.wait(5)
         assert warmer.cancel.is_set()
     finally:
@@ -246,7 +311,7 @@ def test_a_turn_before_the_warm_up_names_its_model_stops_once_it_does(monkeypatc
 
 
 def test_a_cloud_turn_stops_the_local_warm_up(monkeypatch):
-    warmer, release = _warming(monkeypatch, "Qwen3.6-35B-A3B-GGUF")
+    warmer, release = _warming(monkeypatch, "Qwen4-35B-A3B-GGUF")
     try:
         assert _turn("fireworks.deepseek-v4p1-flash").wait(5)
         assert warmer.cancel.is_set()
@@ -260,14 +325,14 @@ def test_a_new_warm_up_forgets_the_last_turns_model(monkeypatch):
     warmer = warmup.PrefixWarmer(job)
     monkeypatch.setattr(warmup, "_warmer", warmer)
     warmer.request("a")
-    warmer.set_target("Qwen3.6-35B-A3B-GGUF", "gpu")
+    warmer.set_target("Qwen4-35B-A3B-GGUF", "gpu")
     assert _turn("Gemma-4-E4B-it-GGUF").wait(5)
     release.set()
     warmer.wait(5)
     release.clear()
     assert warmer.request("b")
     try:
-        warmer.set_target("Qwen3.6-35B-A3B-GGUF", "gpu")
+        warmer.set_target("Qwen4-35B-A3B-GGUF", "gpu")
         assert not warmer.cancel.is_set()
     finally:
         release.set()
@@ -278,9 +343,9 @@ def test_the_status_names_the_model_and_device_being_loaded():
     job, release, _calls = _gate_job({"seconds": 1.0})
     warmer = warmup.PrefixWarmer(job)
     warmer.request("a")
-    warmer.set_target("Qwen3.6-35B-A3B-GGUF", "gpu")
+    warmer.set_target("Qwen4-35B-A3B-GGUF", "gpu")
     snap = warmer.snapshot()
-    assert (snap["model"], snap["device"]) == ("Qwen3.6-35B-A3B-GGUF", "gpu")
+    assert (snap["model"], snap["device"]) == ("Qwen4-35B-A3B-GGUF", "gpu")
     release.set()
     warmer.wait(5)
 
@@ -318,7 +383,7 @@ class _Lemonade:
     def list_models(self, show_all=False):
         if self.error:
             raise self.error
-        return {"data": [{"id": "Qwen3.6-35B-A3B-GGUF", "recipe": self.recipe}]}
+        return {"data": [{"id": "Qwen4-35B-A3B-GGUF", "recipe": self.recipe}]}
 
     def get_system_info(self, timeout=None):
         return {"recipes": {"llamacpp": {"default_backend": self.default_backend}}}
@@ -340,7 +405,7 @@ def test_device_follows_the_llamacpp_backend(monkeypatch, lemonade, chosen, devi
     from gaia.llm import lemonade_client
 
     monkeypatch.setattr(lemonade_client, "preferred_llamacpp_backend", lambda: chosen)
-    assert warmup._device_for(lemonade, "Qwen3.6-35B-A3B-GGUF") == device
+    assert warmup._device_for(lemonade, "Qwen4-35B-A3B-GGUF") == device
 
 
 def test_device_for_an_npu_model_and_an_unreachable_server():
@@ -348,7 +413,7 @@ def test_device_for_an_npu_model_and_an_unreachable_server():
 
     assert warmup._device_for(_Lemonade(), "gemma4-it-e2b-FLM") == "npu"
     down = _Lemonade(error=LemonadeClientError("down"))
-    assert warmup._device_for(down, "Qwen3.6-35B-A3B-GGUF") is None
+    assert warmup._device_for(down, "Qwen4-35B-A3B-GGUF") is None
 
 
 class _NoAgentsRegistry:
@@ -387,13 +452,15 @@ def test_a_catalog_cloud_model_is_never_warmed(monkeypatch):
     assert warmup._warm_new_chat_prefix(_EmptyDb()) is None
 
 
-def test_a_sidecar_flagship_is_skipped_without_a_traceback(monkeypatch, caplog):
+def test_a_sidecar_flagship_is_loaded_but_never_built(monkeypatch, caplog):
     """The Hub-installed flagship runs in its daemon sidecar; chat relays to it.
 
     Building it here raised from the registry's stand-in factory and logged a
-    traceback on every boot and every new chat.
+    traceback on every boot and every new chat. Its model is still loaded:
+    skipping that left a model picked in the app unloaded until the next message.
     """
     from gaia.agents.registry import AgentRegistry
+    from gaia.llm import lemonade_client
     from gaia.ui import _chat_helpers as chat
 
     registry = AgentRegistry()
@@ -404,10 +471,92 @@ def test_a_sidecar_flagship_is_skipped_without_a_traceback(monkeypatch, caplog):
 
     monkeypatch.setattr(registry, "create_agent", must_not_build)
     monkeypatch.setattr(chat, "_agent_registry", registry)
+    monkeypatch.setattr(warmup, "preload_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        lemonade_client.LemonadeClient,
+        "get_model_info",
+        lambda self, name: {"id": name, "downloaded": True},
+    )
+    monkeypatch.setattr(warmup, "_device_for", lambda client, model: "gpu")
+    loaded, targets = [], []
+    monkeypatch.setattr(
+        chat,
+        "_maybe_load_expected_model",
+        lambda model, **kwargs: loaded.append(model),
+    )
     with caplog.at_level(logging.INFO, logger=warmup.logger.name):
-        assert warmup._warm_new_chat_prefix(_EmptyDb()) is None
-    assert any("daemon sidecar" in r.getMessage() for r in caplog.records)
+        result = warmup._warm_new_chat_prefix(
+            _EmptyDb(), lambda model, device: targets.append((model, device))
+        )
+    model = warmup.new_chat_model(_EmptyDb(), registry)[0]
+    assert loaded == [model]
+    assert targets == [(model, "gpu")]
+    assert result["primed"] is False
     assert not any(r.exc_info for r in caplog.records)
+
+
+def test_a_sidecar_flagship_on_hybrid_loads_the_cheap_model(monkeypatch):
+    """Lemonade has no model called hybrid; loading it failed the pick."""
+    from gaia.agents.registry import AgentRegistry
+    from gaia.llm import hybrid, lemonade_client
+    from gaia.ui import _chat_helpers as chat
+
+    registry = AgentRegistry()
+    registry.register_sidecar("gaia", "GAIA", [])
+    monkeypatch.setattr(chat, "_agent_registry", registry)
+    monkeypatch.setattr(warmup, "preload_skip_reason", lambda: None)
+    monkeypatch.setattr(warmup, "new_chat_model", lambda db, registry: ("hybrid", None))
+    monkeypatch.setattr(
+        hybrid,
+        "start_model",
+        lambda m, *a, **k: "gemma4-it-e4b-FLM" if m == "hybrid" else m,
+    )
+    monkeypatch.setattr(
+        lemonade_client.LemonadeClient,
+        "get_model_info",
+        lambda self, name: {"id": name, "downloaded": True},
+    )
+    monkeypatch.setattr(
+        lemonade_client.LemonadeClient,
+        "get_status",
+        lambda self, **k: lemonade_client.LemonadeStatus(
+            running=True, loaded_models=[]
+        ),
+    )
+    monkeypatch.setattr(warmup, "_device_for", lambda client, model: "npu")
+    loaded = []
+    monkeypatch.setattr(
+        chat, "_maybe_load_expected_model", lambda model, **k: loaded.append(model)
+    )
+    warmup._warm_new_chat_prefix(_EmptyDb())
+    assert loaded == ["gemma4-it-e4b-FLM"]
+
+
+def test_a_sidecar_flagships_load_stops_for_a_turn_on_another_model(monkeypatch):
+    from gaia.agents.registry import AgentRegistry
+    from gaia.llm import lemonade_client
+    from gaia.ui import _chat_helpers as chat
+
+    registry = AgentRegistry()
+    registry.register_sidecar("gaia", "GAIA", [])
+    monkeypatch.setattr(chat, "_agent_registry", registry)
+    monkeypatch.setattr(warmup, "preload_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        lemonade_client.LemonadeClient,
+        "get_model_info",
+        lambda self, name: {"id": name, "downloaded": True},
+    )
+    monkeypatch.setattr(warmup, "_device_for", lambda client, model: "gpu")
+    loaded = []
+    monkeypatch.setattr(
+        chat,
+        "_maybe_load_expected_model",
+        lambda model, **kwargs: loaded.append(model),
+    )
+    cancel = threading.Event()
+    cancel.set()
+    assert warmup._warm_new_chat_prefix(_EmptyDb(), None, cancel) is None
+    assert loaded == []
 
 
 def test_the_eval_cloud_provider_is_never_warmed(monkeypatch):
@@ -443,9 +592,9 @@ def _prefix(messages, tools):
 
 @pytest.fixture
 def ui_flagship(monkeypatch, tmp_path):
-    pytest.importorskip("gaia_agent")
-    pytest.importorskip("gaia_agent")
-    from gaia_agent.chat_agent import ChatAgent
+    pytest.importorskip("gaiapy")
+    pytest.importorskip("gaiapy")
+    from gaiapy.chat_agent import ChatAgent
 
     from gaia.agents.base.memory import MemoryMixin
     from gaia.agents.base.tools import _TOOL_REGISTRY
@@ -458,6 +607,8 @@ def ui_flagship(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_PROJECT_MAP_AUTO_INDEX", "0")
     monkeypatch.setenv("LEMONADE_BASE_URL", "http://127.0.0.1:9/api/v1")
     monkeypatch.delenv("GAIA_DYNAMIC_TOOLS", raising=False)
+    # The unit lanes disable memory, which turns dynamic tools off; embeddings are faked below.
+    monkeypatch.delenv("GAIA_MEMORY_DISABLED", raising=False)
     monkeypatch.setattr(MemoryMixin, "_embed_text", lambda self, t: _fake_embedding(t))
     monkeypatch.setattr(
         ChatAgent,
@@ -622,3 +773,25 @@ def test_a_warm_up_stopped_mid_prompt_is_skipped(ui_flagship, monkeypatch):
 
     monkeypatch.setattr(_registry, "create_agent", create)
     assert warmup._warm_new_chat_prefix(db, None, threading.Event()) is None
+
+
+def test_the_warm_up_does_not_wait_for_mcp_servers_to_exit(ui_flagship, monkeypatch):
+    """A first turn waits on the warm-up, so its agent's MCP servers stop in the background."""
+    chat, _registry, _requests, _agents, db = ui_flagship
+    real_create = _registry.create_agent
+    closes = []
+
+    def create(*args, **kwargs):
+        agent = real_create(*args, **kwargs)
+        real_close = agent.close
+
+        def close(*, wait_for_mcp=True):
+            closes.append({"wait_for_mcp": wait_for_mcp})
+            real_close(wait_for_mcp=wait_for_mcp)
+
+        monkeypatch.setattr(agent, "close", close)
+        return agent
+
+    monkeypatch.setattr(_registry, "create_agent", create)
+    warmup._warm_new_chat_prefix(db)
+    assert closes == [{"wait_for_mcp": False}]

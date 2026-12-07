@@ -30,6 +30,8 @@ class MCPConfig:
       increasing priority:
       1. ``<gaia_home>/mcp_servers.json`` (global, loaded first as base)
       2. ``./mcp_servers.json``       (local, overlaid on top; wins on conflicts)
+         Only from a folder the user trusts (``gaia project trust add``) or
+         the running script's own folder; otherwise it is skipped with a warning.
       ``self.config_file`` is set to the local path when it exists, otherwise
       to the global path (determines where ``add_server`` / ``remove_server``
       writes).
@@ -59,6 +61,17 @@ class MCPConfig:
             # Auto-load with config stacking: global as base, local on top.
             global_path = mcp_servers_path()
             local_path = self._find_local_config()
+            untrusted_local: Optional[Path] = None
+            if local_path is not None and not self._local_config_allowed(local_path):
+                untrusted_local, local_path = local_path, None
+                logger.warning(
+                    "Skipped %s: its servers start programs, and %s is not a "
+                    "trusted folder. If you trust it, run `gaia project trust "
+                    "add %s` from your own terminal and start GAIA again.",
+                    untrusted_local,
+                    untrusted_local.parent,
+                    untrusted_local.parent,
+                )
 
             # Ensure the global config directory exists.
             global_path.parent.mkdir(parents=True, exist_ok=True)
@@ -80,7 +93,7 @@ class MCPConfig:
 
             # Use found local path for display, or CWD fallback if none found.
             display_local_path = (
-                local_path if local_path else Path.cwd() / "mcp_servers.json"
+                local_path or untrusted_local or Path.cwd() / "mcp_servers.json"
             )
 
             self.load_report = {
@@ -95,9 +108,35 @@ class MCPConfig:
                     "path": display_local_path,
                     "exists": local_path is not None,
                     "servers": list(local_servers.keys()),
+                    "untrusted": untrusted_local is not None,
                 },
                 "overrides": overrides,
             }
+
+    @staticmethod
+    def _local_config_allowed(path: Path) -> bool:
+        """Whether *path*, a folder's own ``mcp_servers.json``, may start servers.
+
+        The running script's own folder is the user's code already; any other
+        folder (a cloned repo GAIA was started in) must be one the user trusts.
+        """
+        main = sys.modules.get("__main__")
+        main_file = getattr(main, "__file__", None) if main else None
+        if main_file and Path(main_file).resolve().parent == path.resolve().parent:
+            return True
+        from gaia.project_trust import (
+            TRUSTED,
+            folder_trust,
+            resolve_project_folder,
+        )
+
+        folder = path.resolve().parent
+        candidates = {str(folder)}
+        try:
+            candidates.add(resolve_project_folder(folder))
+        except (OSError, ValueError) as e:
+            logger.debug("Could not resolve the project folder of %s: %s", folder, e)
+        return any(folder_trust(c) == TRUSTED for c in candidates)
 
     @staticmethod
     def _find_local_config() -> Optional[Path]:
@@ -132,8 +171,9 @@ class MCPConfig:
 
             raise ConnectorsError(
                 f"mcp_servers.json at {path} is corrupt: {e}. "
-                f"Inspect the file or remove it to start fresh; the connectors "
-                f"framework will recreate it on next configure()."
+                f"Fix the file, or remove it to start fresh: GAIA writes a new "
+                f"one the next time you connect an MCP server in Settings > "
+                f"Connectors."
             ) from e
         except OSError as e:
             from gaia.connectors.errors import ConnectorsError

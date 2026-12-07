@@ -26,6 +26,8 @@ from gaia.llm.lemonade_client import (
     LemonadeAuthError,
     LemonadeClient,
     LemonadeClientError,
+    users_llamacpp_args,
+    with_gpu_token_embd,
 )
 from gaia.llm.providers.lemonade import LemonadeProvider
 
@@ -61,6 +63,95 @@ def test_a_llamacpp_chat_load_gets_three_slots_and_no_ram_cache(client):
     assert sent["llamacpp_args"] == CHAT_LLAMACPP_ARGS
     for flag in ("--parallel 3", "--kv-unified", "--cache-ram 0"):
         assert flag in sent["llamacpp_args"]
+
+
+def test_the_load_limits_context_checkpoints():
+    # llama.cpp's default of 32 per slot let a long chat grow the server by
+    # 0.6 GB (Gemma-4-E4B) to 2 GB (Qwen3.6-35B) of host RAM.
+    flags = CHAT_LLAMACPP_ARGS.split()
+    assert 0 < int(flags[flags.index("--ctx-checkpoints") + 1]) < 32
+
+
+GPU = {"amd_igpu": {"name": "AMD Radeon(TM) 8060S Graphics", "available": True}}
+
+
+def _system(backend, devices=GPU):
+    return {"recipes": {"llamacpp": {"default_backend": backend}}, "devices": devices}
+
+
+@pytest.mark.parametrize(
+    "backend, devices, placed",
+    [
+        ("vulkan", GPU, True),
+        ("cpu", GPU, False),
+        ("rocm", GPU, False),
+        ("metal", GPU, False),
+        (None, GPU, False),
+        # No GPU: Lemonade's Vulkan build runs on the CPU and has no Vulkan0.
+        ("vulkan", {}, False),
+        ("vulkan", {"amd_igpu": {"available": False}}, False),
+    ],
+)
+def test_a_vulkan_chat_load_keeps_the_embedding_tables_on_the_gpu(
+    client, backend, devices, placed
+):
+    # llama.cpp otherwise holds them in host RAM: 2.2 GB for Gemma-4-E4B. Any
+    # other backend has no Vulkan0 buffer, and llama-server would not start.
+    system = _system(backend, devices)
+    with patch.object(client, "get_system_info", return_value=system):
+        sent = _sent_load(client, "Qwen3-30B-A3B-Instruct-2507-GGUF", ctx_size=65536)
+    expected = with_gpu_token_embd(CHAT_LLAMACPP_ARGS) if placed else CHAT_LLAMACPP_ARGS
+    assert sent["llamacpp_args"] == expected
+
+
+def test_the_users_backend_choice_decides_the_placement(client, monkeypatch):
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.preferred_llamacpp_backend", lambda: "vulkan"
+    )
+    with patch.object(client, "get_system_info", return_value=_system("cpu")):
+        sent = _sent_load(client, "Qwen3-30B-A3B-Instruct-2507-GGUF", ctx_size=65536)
+    assert sent["llamacpp_backend"] == "vulkan"
+    assert sent["llamacpp_args"] == with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
+
+
+def test_gaias_saved_flags_with_the_placement_are_not_the_users():
+    # Read as the user's, they would stop every later GAIA flag update.
+    saved = {
+        "recipe_options": {"llamacpp_args": with_gpu_token_embd(CHAT_LLAMACPP_ARGS)}
+    }
+    assert users_llamacpp_args(saved) is None
+
+
+def test_the_placement_is_added_once_and_never_over_a_users_override():
+    once = with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
+    assert with_gpu_token_embd(once) == once
+    assert with_gpu_token_embd("-ot blk=CPU") == "-ot blk=CPU"
+
+
+def test_the_load_skips_llama_cpps_warm_up_run():
+    # The warm-up left ~250 MB of GPU memory allocated per chat model, and the
+    # first reply's first token came no sooner with it.
+    assert "--no-warmup" in CHAT_LLAMACPP_ARGS.split()
+
+
+def test_the_load_stores_the_kv_cache_at_8_bits():
+    # Half the GPU memory of llama.cpp's 16-bit default; the agent evals for
+    # context retention and tool selection scored the same with it.
+    flags = CHAT_LLAMACPP_ARGS.split()
+    assert flags[flags.index("--cache-type-k") + 1] == "q8_0"
+    assert flags[flags.index("--cache-type-v") + 1] == "q8_0"
+
+
+@pytest.mark.parametrize("placed", [False, True])
+def test_gaias_previous_chat_flags_are_not_the_users(placed):
+    # Saved by an older GAIA; read as the user's, they would pin the 16-bit cache.
+    previous = (
+        "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+        "--ctx-checkpoints 16"
+    )
+    if placed:
+        previous = with_gpu_token_embd(previous)
+    assert users_llamacpp_args({"recipe_options": {"llamacpp_args": previous}}) is None
 
 
 def test_the_load_has_a_slot_for_every_pinned_request():
@@ -151,7 +242,9 @@ def test_a_known_recipe_reads_the_catalog_once_for_saved_args(client):
             client.load_model(
                 "Qwen3-30B-A3B-Instruct-2507-GGUF", ctx_size=65536, prompt=False
             )
-        assert len(rsps.calls) == 1
+        assert [c.request.url for c in rsps.calls if "/models" in c.request.url] == [
+            f"{BASE}/models?show_all=true"
+        ]
     assert post.call_args.args[1]["llamacpp_args"] == CHAT_LLAMACPP_ARGS
 
 

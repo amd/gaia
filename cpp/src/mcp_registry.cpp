@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/mcp_registry.h"
+#include "gaia/keyring.h"
+#include "path_utils.h"
 
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -43,6 +44,61 @@ std::string pythonStr(const json& value) {
     return value.dump();
 }
 
+/// Validate a Streamable HTTP entry. `${VAR}` in header values is left as-is:
+/// MCPClient::fromConfig() expands it at connect time, so a reconnect re-reads it.
+// A {"$keyring": "<service>:<name>"} value, read from the OS keyring. The
+// secret stays in memory: it is never written back to any config.
+std::string keyringValue(const std::string& id, const std::string& key, const json& ref,
+                         const std::string& where) {
+    if (!ref.is_string()) {
+        throw MCPRegistryError("MCP server '" + id + "': the $keyring reference for \"" + key +
+                               "\" must be a string" + where + ".");
+    }
+    try {
+        return resolveKeyringReference(ref.get<std::string>());
+    } catch (const std::exception& e) {
+        throw MCPRegistryError("MCP server '" + id + "' keeps \"" + key +
+                               "\" in the OS keyring" + where + ", and it couldn't be read: " +
+                               e.what());
+    }
+}
+
+json normalizeHttpEntry(const std::string& id, const json& entry, const std::string& where) {
+    const bool urlOk = entry.contains("url") && entry["url"].is_string() &&
+                       (entry["url"].get<std::string>().rfind("http://", 0) == 0 ||
+                        entry["url"].get<std::string>().rfind("https://", 0) == 0);
+    if (!urlOk) {
+        throw MCPRegistryError(
+            "MCP server '" + id + "' is an HTTP server but has no usable \"url\"" + where +
+            ". Set it to the server's MCP endpoint, e.g. "
+            "{\"type\": \"http\", \"url\": \"http://localhost:8000/mcp\"}.");
+    }
+
+    json out = entry;
+    json headers = json::object();
+    if (entry.contains("headers")) {
+        if (!entry["headers"].is_object()) {
+            throw MCPRegistryError(
+                "MCP server '" + id + "': \"headers\" must be an object of string values, got " +
+                typeName(entry["headers"]) + where + ".");
+        }
+        for (const auto& kv : entry["headers"].items()) {
+            const json& value = kv.value();
+            if (value.is_string()) {
+                headers[kv.key()] = value;
+            } else if (value.is_object() && value.contains("$keyring")) {
+                headers[kv.key()] = keyringValue(id, kv.key(), value["$keyring"], where);
+            } else {
+                throw MCPRegistryError(
+                    "MCP server '" + id + "': headers[\"" + kv.key() +
+                    "\"] must be a string, got " + typeName(value) + where + ".");
+            }
+        }
+    }
+    out["headers"] = std::move(headers);
+    return out;
+}
+
 } // anonymous namespace
 
 // ---------------------------------------------------------------------------
@@ -50,24 +106,23 @@ std::string pythonStr(const json& value) {
 // ---------------------------------------------------------------------------
 
 std::string MCPRegistry::configDir() {
-    const char* configured = std::getenv("GAIA_CONFIG_DIR");  // NOLINT(concurrency-mt-unsafe)
-    if (configured && *configured) return configured;
+    // Python's mcp_servers_path() lives under gaia_home(): GAIA_HOME, then
+    // GAIA_CONFIG_DIR, then ~/.gaia. The shared resolver trims whitespace and
+    // expands ~, $VAR / ${VAR} and %VAR% the same way everywhere else does.
+    const std::string home = paths::gaiaHome();
+    if (!home.empty()) return home;
 #ifdef _WIN32
-    const char* profile = std::getenv("USERPROFILE");  // NOLINT(concurrency-mt-unsafe)
-    std::string home = profile ? profile : "C:\\Users\\Default";
-    return home + "\\.gaia";
+    return "C:\\Users\\Default\\.gaia";
 #else
-    const char* home = std::getenv("HOME");  // NOLINT(concurrency-mt-unsafe)
-    std::string h = home ? home : "/tmp";
-    return h + "/.gaia";
+    return "/tmp/.gaia";
 #endif
 }
 
 std::vector<std::string> MCPRegistry::defaultSearchPaths() {
-    fs::path dir(configDir());
+    fs::path dir(fs::u8path(configDir()));
     // Lowest precedence first: `mcp_servers.json` is the file `gaia connectors`
     // maintains and the Python runtime reads, so it wins over `mcp.json`.
-    return {(dir / "mcp.json").string(), (dir / "mcp_servers.json").string()};
+    return {(dir / "mcp.json").u8string(), (dir / "mcp_servers.json").u8string()};
 }
 
 MCPRegistry::MCPRegistry() : MCPRegistry(defaultSearchPaths()) {}
@@ -93,7 +148,7 @@ std::string MCPRegistry::writeTargetPath() const {
 /// means we could not tell — which is not the same as "not configured".
 bool MCPRegistry::pathExists(const std::string& path) {
     std::error_code ec;
-    bool present = fs::exists(path, ec);
+    bool present = fs::exists(fs::u8path(path), ec);
     if (ec) {
         throw MCPRegistryError(
             "Could not check for an MCP server config at " + path + ": " + ec.message() +
@@ -137,7 +192,7 @@ void MCPRegistry::ensureLoadedLocked() const {
     for (const auto& path : searchPaths_) {
         if (!pathExists(path)) continue;
 
-        std::ifstream in(path);
+        std::ifstream in(fs::u8path(path));
         if (!in) {
             throw MCPRegistryError(
                 "MCP server config at " + path + " exists but could not be opened. "
@@ -228,22 +283,34 @@ json MCPRegistry::normalizeEntry(const std::string& id, const json& entry) const
         }
     }
 
-    // Same gate as Python's MCPClientManager: stdio is the only transport
-    // either runtime speaks. Saying so beats "has no usable command", which
+    // Naming an unsupported transport beats "has no usable command", which
     // sends the reader off fixing the wrong line.
+    std::string transport = "stdio";
     if (entry.contains("type")) {
         if (!entry["type"].is_string()) {
             throw MCPRegistryError(
                 "MCP server '" + id + "': \"type\" must be a string, got " +
                 typeName(entry["type"]) + where + ".");
         }
-        const std::string transport = entry["type"].get<std::string>();
-        if (transport != "stdio") {
+        transport = entry["type"].get<std::string>();
+        if (transport != "stdio" && transport != "http" && transport != "streamable-http") {
             throw MCPRegistryError(
                 "MCP server '" + id + "' uses the '" + transport + "' transport" + where +
-                ", and GAIA's MCP client only speaks stdio. Configure a stdio command for "
-                "this server, or drop it from the config.");
+                ", and GAIA's C++ MCP client only speaks stdio and http (Streamable HTTP). "
+                "Configure a stdio command or a Streamable HTTP url for this server, or drop "
+                "it from the config.");
         }
+    } else if (entry.contains("url")) {
+        if (entry.contains("command")) {
+            throw MCPRegistryError(
+                "MCP server '" + id + "' has both \"command\" and \"url\"" + where +
+                ". Set \"type\" to \"stdio\" or \"http\" to say which transport to use.");
+        }
+        transport = "http";
+    }
+
+    if (transport != "stdio") {
+        return normalizeHttpEntry(id, entry, where);
     }
 
     if (!entry.contains("command") || !entry["command"].is_string() ||
@@ -294,12 +361,7 @@ json MCPRegistry::normalizeEntry(const std::string& id, const json& entry) const
                 // Env values are strings to the OS; accept both spellings.
                 env[kv.key()] = pythonStr(value);
             } else if (value.is_object() && value.contains("$keyring")) {
-                throw MCPRegistryError(
-                    "MCP server '" + id + "' keeps its \"" + kv.key() +
-                    "\" value in the OS keyring (reference " + value["$keyring"].dump() +
-                    ")" + where + ", and this runtime has no keychain support — passing the "
-                    "reference through would hand the server a bogus credential. Launch this "
-                    "server from the Python runtime, which resolves keyring references.");
+                env[kv.key()] = keyringValue(id, kv.key(), value["$keyring"], where);
             } else {
                 throw MCPRegistryError(
                     "MCP server '" + id + "': env[\"" + kv.key() +

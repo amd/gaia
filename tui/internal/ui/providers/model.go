@@ -11,9 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/gaiamodel"
 	"github.com/amd/gaia/tui/internal/lemonade"
+	"github.com/amd/gaia/tui/internal/setupapi"
 	"github.com/amd/gaia/tui/internal/ui/theme"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -124,7 +126,9 @@ type Model struct {
 	addInput  textinput.Model
 	addReport *gaiamodel.Report
 	addQuant  string
-	removing  *lemonade.Entry
+	// addNeedsGAIA: no `gaia` command to check links with, so enter opens the install page.
+	addNeedsGAIA bool
+	removing     *lemonade.Entry
 	// focusID is the model to focus once the list next loads; afterRefresh
 	// the note to show then.
 	focusID      string
@@ -288,6 +292,11 @@ func (m Model) hasDetail() bool { return m.detail != "" && m.note == m.detailNot
 
 // restoreNote is the status line for a saved key that could not be handed back.
 func restoreNote(err error) (note, detail string) {
+	var start *daemon.StartError
+	if errors.As(err, &start) && start.NoCLI {
+		return "Saved keys need GAIA's background service, which this install doesn't include; a pasted key lasts this session.",
+			"No saved key could be restored: " + strings.TrimSuffix(err.Error(), ".") + ". " + keyAlternative + "."
+	}
 	detail = "Could not check for a saved key: " + strings.TrimSuffix(err.Error(), ".") +
 		". Until it is restored, a provider may show \"key needed\" while one is saved."
 	var b daemon.Briefer
@@ -375,7 +384,11 @@ func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) model
 			note = "Your added models aren't listed: " + err.Error()
 		}
 	}
-	entries, err := c.Catalog(ctx, provider, capacity, capErr, added...)
+	var npu lemonade.NPUVerdict
+	if provider == "local" {
+		npu = readNPUVerdict(ctx)
+	}
+	entries, err := c.Catalog(ctx, provider, capacity, capErr, npu, added...)
 	if provider == "local" && err == nil {
 		chosen, cerr := readChosenModels()
 		if cerr != nil {
@@ -384,6 +397,35 @@ func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) model
 		entries = lemonade.OnlyProvenNPU(entries, chosen)
 	}
 	return modelsMsg{source: c, entries: entries, capacity: line, err: err, note: note}
+}
+
+// newSetupAPI and planTimeout are hooks so tests reach no daemon.
+var (
+	newSetupAPI    = func() setupapi.API { return setupapi.NewAttachedDaemon() }
+	planTimeout    = 10 * time.Second
+	readNPUVerdict = func(ctx context.Context) lemonade.NPUVerdict { return readNPUVerdictFrom(ctx, newSetupAPI()) }
+)
+
+// readNPUVerdictFrom asks the daemon what it knows about this PC's NPU. A plan
+// that cannot be read is unknown, never "no NPU": the memory rule decides, and
+// only a known verdict may claim absence or unreadiness.
+func readNPUVerdictFrom(ctx context.Context, api setupapi.API) lemonade.NPUVerdict {
+	ctx, cancel := context.WithTimeout(ctx, planTimeout)
+	defer cancel()
+	plan, err := api.Plan(ctx)
+	if err != nil || plan.NPU == nil {
+		return lemonade.NPUVerdict{}
+	}
+	reasons := make([]string, 0, len(plan.NPU.Problems))
+	for _, p := range plan.NPU.Problems {
+		reasons = append(reasons, strings.TrimSpace(strings.TrimRight(p.Title+" "+p.Fix, ".")))
+	}
+	return lemonade.NPUVerdict{
+		Present: plan.NPU.Present,
+		Ready:   plan.NPU.Ready,
+		Known:   true,
+		Reasons: reasons,
+	}
 }
 
 func waitPull(ch chan tea.Msg) tea.Cmd {
@@ -426,6 +468,9 @@ func entryName(e lemonade.Entry, provider string) string {
 	if e.Recommended != nil && e.Recommended.Label != "" {
 		return e.Recommended.Label
 	}
+	if _, twin := catalog.VisionOriginal(e.Model.ID); twin && !e.Model.Cloud() {
+		return lemonade.LocalLabel(e.Model.ID)
+	}
 	return strings.TrimPrefix(e.Model.ID, provider+".")
 }
 
@@ -439,6 +484,8 @@ func entryStatus(e lemonade.Entry) string {
 		return "downloaded"
 	case e.FitUnknown:
 		return "fit unknown"
+	case e.Fits && e.Tight:
+		return fmt.Sprintf("download %.1f GB · tight", e.SizeGB())
 	case e.Fits:
 		return fmt.Sprintf("download %.1f GB", e.SizeGB())
 	case e.SizeGB() > 0:
@@ -544,7 +591,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case v.err != nil:
 			m = m.explain(v.err)
-		case v.restoreErr != nil:
+		case v.restoreErr != nil && (m.note == "" || wasWaiting):
+			// Shown when the picker opens; a re-read keeps the note on what just happened.
 			m = m.withDetail(restoreNote(v.restoreErr))
 		case wasWaiting:
 			m.note = ""
@@ -1089,6 +1137,9 @@ func (m Model) View() string {
 			if !selected.Selectable() && selected.Reason != "" {
 				lines = append(lines, dim.Render("Can't use: "+selected.Reason))
 			}
+			if selected.Selectable() && selected.Tight {
+				lines = append(lines, dim.Render(lemonade.TightNote))
+			}
 			if evidence := lemonade.Evidence(selected.Model.ID); evidence != "" {
 				lines = append(lines, "Measured: "+evidence)
 			}
@@ -1107,7 +1158,9 @@ func (m Model) View() string {
 			hint = "type to search · enter select · ctrl+a add from link · " + m.removeOrRefreshHint() + " · esc back"
 		}
 	}
-	if m.stage == "add" {
+	if m.stage == "add" && m.addNeedsGAIA {
+		hint = "enter open install page · esc back"
+	} else if m.stage == "add" {
 		hint = "enter check · esc back"
 		if m.addReport != nil && m.addReport.OK {
 			hint = "enter add · esc back"
