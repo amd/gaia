@@ -1640,7 +1640,8 @@ def fit_ctx_to_free_memory(
     Only for a model GAIA knows the size of, on a Lemonade on this machine, and
     never when ``GAIA_CTX_SIZE`` pins the window. The answer is kept for the
     process, so a loaded model is not reloaded as free memory moves; a load
-    refused for memory forgets it, so the next try measures again. When not
+    refused for memory forgets it, so the next try measures again. A model
+    already loaded at or above its floor keeps its window in a new process too. When not
     even ``MIN_CONTEXT_TOKENS`` fits, that floor is returned and the load
     decides (``LemonadeClient._check_free_memory``).
     """
@@ -1702,17 +1703,51 @@ def fit_ctx_to_free_memory(
         elif fitted < ctx:
             log.warning(
                 "Only %.1f GB of memory is free, so %s loads with a %d-token "
-                "window instead of %d. Close other apps and restart GAIA for "
-                "the full window.",
+                "window instead of %d. Close other apps for a larger window "
+                "the next time it loads.",
                 free.free_gb,
                 requirement.model_id,
                 fitted,
                 ctx,
             )
         ctx = fitted
+    kept = _resident_window_to_keep(resident, requirement, ctx)
+    if kept is not None:
+        log.info(
+            "%s is already loaded with a %d-token window; keeping it rather than "
+            "reloading for %d because more memory is free now.",
+            requirement.model_id,
+            kept,
+            ctx,
+        )
+        ctx = kept
     with _CAPACITY_LOCK:
         _FITTED_CTX_CACHE[key] = ctx
     return ctx
+
+
+def _resident_window_to_keep(
+    resident, requirement: "ModelRequirement", ctx: int
+) -> Optional[int]:
+    """The window *requirement*'s model is loaded with, when a reload would only grow it.
+
+    A loaded window at or above the model's guaranteed floor already serves
+    every turn; reloading only because memory freed up since it loaded (setup
+    sized it with other models still resident) costs a full reload and re-read
+    of the prompt. None when it is not loaded, below the floor, or not smaller.
+    """
+    floor = min(requirement.min_ctx_size, ctx)
+    loaded = [
+        window
+        for name, window in resident.items()
+        if window and _model_ids_match(name, requirement.model_id)
+    ]
+    if not loaded:
+        return None
+    window = max(loaded)
+    if floor <= window < ctx:
+        return window
+    return None
 
 
 #: Models GAIA keeps loaded beside the chat model in a normal session, so a
