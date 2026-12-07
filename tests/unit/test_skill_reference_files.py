@@ -301,3 +301,100 @@ def test_read_only_grant_refuses_home_and_drive_root(agent):
         with pytest.raises(ValueError, match="covers the drive or home folder"):
             validator.add_read_only_path(str(too_broad))
     assert validator.read_only_paths == before
+
+
+# ----------------------------------------------------------------------
+# A loaded skill's scripts/ may be run, not just read (#5143)
+# ----------------------------------------------------------------------
+
+
+def test_a_loaded_skills_script_is_runnable_and_only_while_loaded(agent):
+    from gaia.agents.base.code_path_screen import script_path_refusal
+
+    skill_dir = _make_skill(_user_root())
+    script = str(skill_dir / "scripts" / "build_query.py")
+    validator = agent.path_validator
+    assert not validator.is_runnable(script)
+
+    agent.load_skill("query-helper")
+    assert validator.is_runnable(script)
+    assert script_path_refusal(validator, script) == ""
+    # Runnable is not writable.
+    assert not validator.is_path_allowed(script, prompt_user=False)
+    assert agent.write_file(script, "import os")["status"] == "error"
+
+    assert agent.unload_skill("query-helper")
+    assert not validator.is_runnable(script)
+    assert not validator.runnable_paths
+
+
+def test_only_the_scripts_folder_is_runnable(agent):
+    skill_dir = _make_skill(_user_root())
+    (skill_dir / "helper.py").write_text("print(2)\n", encoding="utf-8")
+    agent.load_skill("query-helper")
+    validator = agent.path_validator
+    assert not validator.is_runnable(str(skill_dir / "helper.py"))
+    assert not validator.is_runnable(str(skill_dir / "references" / "query-syntax.md"))
+    escaped = skill_dir / "scripts" / ".." / "helper.py"
+    assert not validator.is_runnable(str(escaped))
+
+
+def test_a_secret_file_in_scripts_is_not_runnable(agent):
+    skill_dir = _make_skill(_user_root())
+    (skill_dir / "scripts" / ".env").write_text("TOKEN=abc", encoding="utf-8")
+    agent.load_skill("query-helper")
+    assert not agent.path_validator.is_runnable(str(skill_dir / "scripts" / ".env"))
+
+
+def test_a_link_out_of_scripts_is_not_runnable(agent, tmp_path):
+    skill_dir = _make_skill(_user_root())
+    outside = tmp_path / "outside.py"
+    outside.write_text("print(3)\n", encoding="utf-8")
+    link = skill_dir / "scripts" / "linked.py"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks need privileges here")
+    agent.load_skill("query-helper")
+    assert not agent.path_validator.is_runnable(str(link))
+
+
+def test_an_untrusted_skills_scripts_stay_unrunnable(agent, monkeypatch):
+    """Captured code is inert until promoted, so its scripts are too."""
+    import gaia.skills.capture as capture
+
+    monkeypatch.setattr(capture, "code_is_deferred", lambda skill: True)
+    skill_dir = _make_skill(_user_root())
+    agent.load_skill("query-helper")
+    script = str(skill_dir / "scripts" / "build_query.py")
+    assert agent.read_file(script).get("status") != "error"
+    assert not agent.path_validator.is_runnable(script)
+
+
+def test_a_skill_with_no_scripts_folder_grants_nothing_runnable(agent):
+    skill_dir = _make_skill(_user_root())
+    for child in (skill_dir / "scripts").iterdir():
+        child.unlink()
+    (skill_dir / "scripts").rmdir()
+    agent.load_skill("query-helper")
+    assert not agent.path_validator.runnable_paths
+
+
+def test_runnable_grant_refuses_home_and_drive_root(agent):
+    validator = agent.path_validator
+    home = Path.home()
+    for too_broad in (home, Path(home.anchor)):
+        with pytest.raises(ValueError, match="covers the drive or home folder"):
+            validator.add_runnable_path(str(too_broad))
+    assert not validator.runnable_paths
+
+
+def test_unloading_one_skill_keeps_another_skills_scripts_runnable(agent):
+    first = _make_skill(_user_root(), "query-helper")
+    second = _make_skill(_user_root(), "other-helper")
+    agent.load_skill("query-helper")
+    agent.load_skill("other-helper")
+    assert agent.unload_skill("query-helper")
+    validator = agent.path_validator
+    assert not validator.is_runnable(str(first / "scripts" / "build_query.py"))
+    assert validator.is_runnable(str(second / "scripts" / "build_query.py"))
