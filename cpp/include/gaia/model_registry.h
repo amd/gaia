@@ -69,6 +69,11 @@ GAIA_API int knownMinContext(const std::string& modelId);
 /// whose template has no such switch, so the request carries none.
 GAIA_API std::optional<bool> knownThinking(const std::string& modelId);
 
+/// The thinking levels ``modelId`` takes as a request's ``reasoning_effort``, or
+/// none for a model that offers no choice. Mirrors ``thinking_levels`` in Python's
+/// ``MODELS``.
+GAIA_API const std::vector<std::string>& knownThinkingLevels(const std::string& modelId);
+
 /// The sampling ``modelId``'s card publishes for the mode it runs in (temperature,
 /// top_p, top_k, min_p and penalties), or nothing for a model without a profile.
 /// Mirrors ``MODEL_SAMPLING_PROFILES`` in Python and picks the mode the way

@@ -5,6 +5,7 @@ import { useT } from '../../i18n/useT';
 import { useModelStore, displayModelName, sameModelId } from '../../stores/modelStore';
 import { ctxLabel } from '../modelMeta';
 import { ModelContextSize } from './ModelContextSize';
+import { ModelThinkingLevel } from './ModelThinkingLevel';
 import type { ProviderModel } from '../../types';
 
 interface Props {
@@ -77,6 +78,7 @@ export function ModelInUse({ row, providerName, choices, labels, disabled, onSwi
                 </div>
             )}
             {model && !remote && active?.downloaded !== false && <ModelContextSize model={model} />}
+            {model && !remote && active?.downloaded !== false && <ModelThinkingLevel model={model} />}
         </section>
     );
 }
