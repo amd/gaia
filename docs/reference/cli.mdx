@@ -2871,7 +2871,7 @@ gaia eval tasks swebench eval/results/eval-tasks-swebench   # Grade those predic
 
 ### Performance Visualization
 
-Plot llama.cpp server performance metrics from one or more log files. Plots are saved as images; pass `--show` to also display them interactively.
+Plot llama.cpp server performance metrics from one or more log files. Plots are saved as images; pass `--show` to also display them interactively. It runs from a [source install](/reference/dev) of GAIA, which has matplotlib; the installed app doesn't offer it.
 
 ```bash
 gaia perf-vis LOG_PATH [LOG_PATH ...] [--show]
@@ -3878,7 +3878,7 @@ gaia test --test-type TYPE [OPTIONS]
 
 ### YouTube Utilities
 
-Download transcripts from YouTube videos.
+Download transcripts from YouTube videos. It runs from a [source install](/reference/dev) of GAIA; the installed app doesn't offer it.
 
 ```bash
 gaia youtube --download-transcript URL [--output-path PATH]

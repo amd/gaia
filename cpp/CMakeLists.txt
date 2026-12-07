@@ -305,6 +305,7 @@ add_library(gaia_core
     src/document_index.cpp
     src/memory_store.cpp
     src/automation_store.cpp
+    src/replace_file.cpp
     src/media_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
@@ -540,6 +541,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp
         tests/test_secrets.cpp
+        tests/test_windows_file_names.cpp
         tests/test_mcp_http.cpp
         tests/test_agent_resilience.cpp
         tests/test_web_text.cpp

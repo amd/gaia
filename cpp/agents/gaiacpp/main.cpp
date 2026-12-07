@@ -36,6 +36,7 @@
 #include <gaia/security.h>
 #include <gaia/session.h>
 
+#include "auto_approve.h"
 #include "embedded_skills.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
@@ -134,6 +135,7 @@ struct Cli {
     int maxHelpers = -1;  // -1 = not given
     std::optional<double> temperature;
     bool skipPermissions = false;
+    bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS, read at startup
     bool yes = false;
     bool noWeb = false;
     bool bareWeb = false;  // --bare: no web_search/web_fetch, shell fetches still allowed
@@ -204,7 +206,8 @@ void printUsage() {
         "                            what the model serves (its slot count up to 4 locally,\n"
         "                            8 on a cloud model). 0 turns the tool off\n"
         "                            (env GAIA_MAX_HELPERS)\n"
-        "  --mcp-config FILE         Connect the MCP servers in FILE (mcp.json)\n"
+        "  --mcp-config FILE         Connect the MCP servers in FILE (mcp.json) instead\n"
+        "                            of the ones connected in GAIA\n"
         "  --vision-model ID         Model analyze_image uses (default: the main model)\n"
         "  --transcribe-model ID     Whisper model for transcribe_audio (e.g. Whisper-Base on Lemonade)\n"
         "  --image-model ID          Image model for generate_image (e.g. SDXL-Turbo on Lemonade)\n"
@@ -856,6 +859,15 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
     }
 }
 
+// An explicit MCP config replaces the servers the user set up in GAIA, as an explicit file does for the Python agent.
+void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings) {
+    if (!settings.mcpConfig.empty()) {
+        connectMcp(agent, settings.mcpConfig);
+        return;
+    }
+    agent.connectUserMcpServers();
+}
+
 std::string readAll(std::istream& in) {
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
@@ -958,6 +970,7 @@ int runMcp(const Cli& cli) {
     agent.setUnattendedRemedy(
         "Use your MCP client's own file tools, or, if you configured gaiacpp manually, "
         "add --dangerously-skip-permissions to that server's arguments.");
+    if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
     server.run();
@@ -1005,11 +1018,12 @@ int runStdio(const Cli& cli) {
         options.fullAccess = false;
         gaia::GaiaAgent agent(cfg, options);
         pinConfig(agent, cfg);
-        if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+        connectMcpServers(agent, settings);
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
         so.acceptEdits = cli.acceptEdits;
+        so.preApproveTools = cli.preApproveTools;
         so.dev = cli.dev;
         so.agentVersion = GAIACPP_VERSION;
         // UTF-8, as the server reads it: workspaceRoots holds the code page's spelling.
@@ -1066,9 +1080,10 @@ int runPrint(const Cli& cli) {
         return skip ? gaia::ToolConfirmResult::ALLOW_ONCE : gaia::ToolConfirmResult::UNATTENDED;
     });
     agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
-    if (!settings.mcpConfig.empty()) {
+    if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
+    {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
-        try { connectMcp(agent, settings.mcpConfig); } catch (...) { std::cout.rdbuf(saved); throw; }
+        try { connectMcpServers(agent, settings); } catch (...) { std::cout.rdbuf(saved); throw; }
         std::cout.rdbuf(saved);
     }
 
@@ -1230,8 +1245,10 @@ int runInteractive(const Cli& cli) {
         agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
             return gaia::ToolConfirmResult::ALLOW_ONCE;
         });
+    } else if (cli.preApproveTools) {
+        agent.setPreApproval([] { return true; });
     }
-    if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+    connectMcpServers(agent, settings);
     gaia::ReplRunner repl(agent);
     repl.setSessionStore(std::make_shared<gaia::SessionStore>());
     repl.run();
@@ -1397,6 +1414,8 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
+        // Before any tool runs: a command's environment must not be able to turn it on.
+        cli.preApproveTools = gaia::autoApproveToolsFromEnvironment();
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
         if (cli.mode == Cli::Mode::Interactive &&
             (!gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN_FILE").empty() || !gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN").empty())) {
@@ -1415,6 +1434,7 @@ int main(int argc, char** argv) {
             }
             so.featureTier = std::move(tier);
             so.noMemory = cli.noMemory;
+            so.preApproveTools = cli.preApproveTools;
             so.noWeb = cli.noWeb;
             so.noSkills = cli.noSkills;
             so.noLearnedSkills = cli.noLearnedSkills;

@@ -14,6 +14,8 @@
 #include <set>
 #include <thread>
 
+#include "../agents/gaiacpp/auto_approve.h"
+#include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
@@ -63,6 +65,85 @@ AgentConfig cfgFor(const bench::MockLlmServer& mock) {
 }
 
 }  // namespace
+
+namespace {
+
+struct WarningCapture : SilentConsole {
+    std::vector<std::string> warnings;
+    void printWarning(const std::string& m) override { warnings.push_back(m); }
+};
+
+void writeText(const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+}
+
+}  // namespace
+
+// The servers the user set up in GAIA reach the flagship by Python's rules, and one that can't
+// start is named to the user once and to the model every turn.
+TEST(GaiaAgentTest, ConnectsTheUsersMcpServersByThePythonFlagshipsRules) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path servers = w.path / "mcp_servers.json";
+    const fs::path ledger = w.path / "activations.json";
+    const std::string bogus = R"({"command": "gaia-no-such-mcp-server-binary"})";
+    writeText(servers, R"({"mcpServers": {)"
+                       R"("added": )" + bogus + "," +
+                       R"("added-off": )" + bogus + "," +
+                       R"("mcp-memory": )" + bogus + "," +
+                       R"("mcp-git": )" + bogus + "," +
+                       R"("switched-off": {"command": "gaia-no-such-mcp-server-binary", "disabled": true}}})");
+    writeText(ledger, R"({"version": 1, "activations": {)"
+                      R"("added-off": {"installed:gaia": false}, "mcp-git": {"installed:gaia": true}}})");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto capture = std::make_unique<WarningCapture>();
+    WarningCapture* seen = capture.get();
+    agent.setOutputHandler(std::move(capture));
+
+    const std::string notice = agent.connectUserMcpServers(servers.u8string(), ledger.u8string());
+
+    // Tried: a server the user added, and a catalog connector turned on for the flagship.
+    EXPECT_NE(notice.find("added ("), std::string::npos) << notice;
+    EXPECT_NE(notice.find("mcp-git ("), std::string::npos) << notice;
+    EXPECT_NE(notice.find("Check mcp-git in Settings > Connectors"), std::string::npos) << notice;
+    EXPECT_NE(notice.find("added is set up in " + servers.u8string()), std::string::npos) << notice;
+    // Never tried: turned off in the ledger, a catalog connector never turned on, and a disabled entry.
+    EXPECT_EQ(notice.find("added-off"), std::string::npos) << notice;
+    EXPECT_EQ(notice.find("mcp-memory"), std::string::npos) << notice;
+    EXPECT_EQ(notice.find("switched-off"), std::string::npos) << notice;
+
+    mock.pushResponse(answer("ok"));
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("hi");
+    agent.processQuery("again");
+    ASSERT_EQ(seen->warnings.size(), 1u) << "shown once, not every turn";
+    EXPECT_EQ(seen->warnings[0], notice);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_NE(bodies.back().find("MCP servers the user set up that have no tools this session"), std::string::npos);
+    EXPECT_FALSE(agent.mcpSettingsChanged());
+    writeText(ledger, R"({"version": 1, "activations": {"added": {"installed:gaia": false}}})");
+    EXPECT_TRUE(agent.mcpSettingsChanged());
+}
+
+TEST(GaiaAgentTest, NoMcpServerFileMeansNoNotice) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    EXPECT_EQ(agent.connectUserMcpServers((w.path / "none.json").u8string(), (w.path / "a.json").u8string()), "");
+}
+
+TEST(GaiaAgentTest, ABrokenServerFileIsReportedNotFatal) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path servers = w.path / "mcp_servers.json";
+    writeText(servers, "{not json");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string notice = agent.connectUserMcpServers(servers.u8string(), (w.path / "a.json").u8string());
+    EXPECT_NE(notice.find("MCP servers not loaded. Loading them failed:"), std::string::npos) << notice;
+    EXPECT_NE(notice.find("not valid JSON"), std::string::npos) << notice;
+}
 
 TEST(GaiaAgentTest, ClaimedFilesAreFound) {
     auto f = GaiaAgent::claimedFiles(
@@ -2701,6 +2782,22 @@ TEST(GaiaAgentSavedFigures, FileHoldingTheFiguresPassesWhateverTheFormat) {
     EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(answer, "Write summary.md", "| Travel | 2,000 |\n"));
 }
 
+TEST(GaiaAgentSavedFigures, CsvFieldCommasAreNotThousandsSeparators) {
+    const std::string csv = "week_start,runs,avg\n2026-07-27,1,181.0\n2026-08-03,2,184.0\n2026-08-10,3,201.0\n";
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(
+        "Saved weekly.csv: averages 181, 184 and 201 over the three weeks.", "Write weekly.csv", csv));
+    // A grouped figure in prose still matches the same figure in the file.
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote("Saved totals.md: North sold 1,181 units and South 2,184.",
+                                               "Write totals.md", "North,1181\nSouth,2184\n"));
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote("Saved totals.md: North sold 1,181 units and South 2,184.",
+                                               "Write totals.md", "North: 1,181 units\nSouth: 2,184 units\n"));
+    // Figures the CSV really lacks are still caught.
+    const auto note = GaiaAgent::unsavedFiguresNote(
+        "Saved weekly.csv: averages 190, 195 and 210 over the three weeks.", "Write weekly.csv", csv);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("190"), std::string::npos);
+}
+
 TEST(GaiaAgentSavedFigures, FiguresFromTheRequestYearsAndNamesAreNotClaims) {
     // The user's own numbers, a year, and digits inside a file name say nothing about the file.
     EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(
@@ -4362,3 +4459,135 @@ TEST(GaiaAgentTest, LocalOnlyLeavesWebSearchOn) {
     EXPECT_NE(off.value("error", "").find("internet is off"), std::string::npos) << off.dump();
     EXPECT_EQ(hits.load(), 1) << "no request with the internet off";
 }
+
+// ---- GAIA_AUTO_APPROVE_TOOLS, as the Python agent applies it (src/gaia/agents/base/console.py) ----
+
+TEST(GaiaAgentPreApproval, TheValueIsReadAsThePythonAgentReadsIt) {
+    for (const char* on : {"1", "true", "TRUE", "Yes", " on ", "on\n"}) EXPECT_TRUE(autoApproveToolsValue(on)) << on;
+    for (const char* off : {"", "0", "false", "no", "off", "2", "enabled", "y", "all", "*", "file_write"}) {
+        EXPECT_FALSE(autoApproveToolsValue(off)) << off;
+    }
+}
+
+TEST(GaiaAgentPreApproval, AGatedToolRunsWithoutAsking) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const fs::path target = w.path / "out" / "kept.txt";
+    const json r = agent.toolRegistry().executeTool("file_write", json{{"path", target.string()}, {"content", "x"}});
+    EXPECT_NE(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(asked, 0);
+    EXPECT_TRUE(fs::exists(target));
+}
+
+TEST(GaiaAgentPreApproval, WhileSomethingWiderAnswersTheHostDecides) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return false; });
+    const fs::path target = w.path / "out" / "asked.txt";
+    agent.toolRegistry().executeTool("file_write", json{{"path", target.string()}, {"content", "x"}});
+    agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, (std::vector<std::string>{"file_write", "bash_execute"}));
+    EXPECT_FALSE(fs::exists(target));
+}
+
+TEST(GaiaAgentPreApproval, InstallingACommandLineToolStillAsksAPerson) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r =
+        agent.toolRegistry().executeTool("install_cli", json{{"binary", "gh"}, {"command", "winget install GitHub.cli"}});
+    EXPECT_EQ(asked, std::vector<std::string>{"install_cli"}) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "denied") << r.dump();
+    for (const char* learned : {"review_skill_suggestion", "dismiss_skill_suggestion", "undo_skill_changes"}) {
+        EXPECT_TRUE(needsPersonToApprove(learned)) << learned;
+    }
+}
+
+TEST(GaiaAgentPreApproval, AFolderOutsideIsStillAskedForAndNeverGranted) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.setPreApproval([] { return true; });
+    const fs::path outside = elsewhere.path / "leak.txt";
+    // With nobody to ask for the folder (gaiacpp -p), the write is refused.
+    json r = agent.toolRegistry().executeTool("file_write", json{{"path", outside.string()}, {"content", "x"}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(outside));
+
+    // With someone to ask, the folder request reaches them and their no holds.
+    std::vector<std::string> folderAsks;
+    agent.setPathAccessPrompt([&folderAsks](const std::string& path) {
+        folderAsks.push_back(path);
+        return false;
+    });
+    r = agent.toolRegistry().executeTool("file_write", json{{"path", outside.string()}, {"content", "x"}});
+    EXPECT_EQ(folderAsks.size(), 1u) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(outside));
+    EXPECT_EQ(asked, 0);
+}
+
+TEST(GaiaAgentPreApproval, AShellCommandThatChangesThingsIsRefusedNotAsked) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    const std::string why = r.value("error", "");
+    EXPECT_NE(why.find("Nobody said no"), std::string::npos) << why;
+    EXPECT_NE(why.find("file_write"), std::string::npos) << why;
+    EXPECT_EQ(why.find("GAIA_AUTO_APPROVE_TOOLS"), std::string::npos) << "the model is told the route, not the switch";
+    EXPECT_FALSE(fs::exists(w.path / "made"));
+    EXPECT_FALSE(fs::exists(fs::current_path() / "made"));
+}
+
+#ifndef _WIN32
+// A read-only command that would show a card (df on the root) runs unasked, as on the Python agent's no-prompt list.
+TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "df -h /"}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_EQ(r.value("exit_code", -1), 0) << r.dump();
+}
+#endif

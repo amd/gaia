@@ -1196,6 +1196,15 @@ def transport_security_settings(host: str):
     )
 
 
+def loopback_app(mcp, host: str):
+    """The streamable-HTTP app for a loopback bind, with the listener guard armed."""
+    return _keep_listening(
+        mcp.streamable_http_app(
+            transport_security=transport_security_settings(host), host=host
+        )
+    )
+
+
 def remote_app(mcp, host: str, token: str):
     """The streamable-HTTP app for an opted-in remote bind, token-guarded.
 

@@ -466,6 +466,27 @@ TEST(InternetRefusalTest, RefusesWhatGoesOnline) {
     EXPECT_EQ(internetRefusal(write, {{"path", "README.md"}, {"content", "see https://example.com"}}), "");
 }
 
+// Every install reaches a package index, as the Python agent refuses it (#9838).
+TEST(InternetRefusalTest, InstallCliIsRefusedWhateverItsCommand) {
+    ToolInfo install;
+    install.name = "install_cli";
+    const std::string why =
+        internetRefusal(install, {{"binary", "gh"}, {"command", "winget install --id GitHub.cli -e --source winget"}});
+    EXPECT_NE(why.find("internet is off"), std::string::npos) << why;
+    EXPECT_NE(why.find("gh"), std::string::npos) << why;
+    // The command only shows the user what will run, so a local-looking one changes nothing.
+    EXPECT_NE(internetRefusal(install, {{"binary", "gh"}, {"command", "ls"}}), "");
+    EXPECT_NE(internetRefusal(install, json::object()), "");
+    EXPECT_NE(internetRefusal(install, json::array()), "");
+    EXPECT_NE(internetRefusal(install, {{"binary", 7}}), "");
+    const std::string longName(500, 'x');
+    EXPECT_LT(internetRefusal(install, {{"binary", longName}}).size(), 300u);
+
+    ToolInfo check;
+    check.name = "check_cli_setup";
+    EXPECT_EQ(internetRefusal(check, {{"binary", "gh"}}), "");
+}
+
 TEST(InternetRefusalTest, PackageManagersAndBuildToolsGoOnlineHoweverTheyAreNamed) {
     ToolInfo sh;
     sh.name = "bash_execute";

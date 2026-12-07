@@ -10,9 +10,20 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Changed
 
+- **Windows sidecar shutdown runs System32's `taskkill`.** The tree kill used
+  to launch `taskkill` by bare name, which Windows looks up in the working
+  folder first. It now runs `%SystemRoot%\System32\taskkill.exe` and says so
+  when that can't be found.
 - **SKILL.md names Qwen4-35B-A3B as the large default.** `gaia init` now picks
   `Qwen4-35B-A3B-GGUF`, replacing Qwen3.6-35B-A3B, on a 64 GB+ Strix Halo or a
   48 GB GPU (Lemonade 2026.50.3+).
+
+### Fixed
+
+- **`GET /v1/gaia/init` no longer calls a running Lemonade "not reachable".**
+  A server that answers its model list with an error, such as a 401 from a
+  mismatched `LEMONADE_API_KEY`, is reported as running, with the HTTP status
+  and what to fix in `hint`.
 
 ## [0.3.9]
 ### Added
@@ -64,6 +75,12 @@ Built for GAIA 0.27.2; superseded by 0.3.10 before the core release.
 
 ### Fixed
 
+- **Transcribing a long recording no longer fails after the transcript is
+  done.** The binary separated voices in its own process, which froze the
+  agent for the whole step (minutes, on an hour-long video), so the stream
+  went silent past the relay's idle timeout and the turn was cancelled. Voice
+  separation now runs in a relaunch of the binary, as it already did from
+  source, and Stop still ends it at once.
 - **A "no" to a call outside the chat's folder no longer ends the task.** A
   chat working in a folder now keeps its helper scripts and downloads in
   `.gaia-scratch` inside it (ignored by git, removed when the chat closes)

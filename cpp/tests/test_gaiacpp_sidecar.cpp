@@ -314,6 +314,7 @@ protected:
                 {"GAIA_API_KEY", std::nullopt},
                 {"GAIA_MODEL_ID", std::string("mock-model")},
                 {"GAIA_CONFIRM_TIMEOUT_MS", std::nullopt},
+                {"GAIA_AUTO_APPROVE_TOOLS", std::nullopt},
                 // Memory, skills and the default folder all live under a throwaway home.
                 {"GAIA_HOME", home},
                 {"HOME", home},
@@ -720,6 +721,52 @@ TEST_F(GaiacppSidecar, ReasoningProgressUsesSingularWordForOneWord) {
         }
     }
     EXPECT_TRUE(found) << "no 1-word reasoning status was reported: " << t.describe();
+}
+
+// Some servers leave the thinking in the reply text; a long think still shows as progress (#9988).
+namespace {
+std::vector<json> reasoningStatuses(const std::vector<json>& events) {
+    std::vector<json> found;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "status" && e.value("phase", "") == "reasoning") found.push_back(e);
+    }
+    return found;
+}
+
+std::string contentPieces(const std::vector<std::string>& pieces) {
+    std::string stream;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const json finish = i + 1 == pieces.size() ? json("stop") : json(nullptr);
+        stream += "data: " +
+                  json{{"choices", json::array({{{"index", 0}, {"delta", {{"content", pieces[i]}}}, {"finish_reason", finish}}})}}
+                      .dump() +
+                  "\n\n";
+    }
+    return stream + "data: [DONE]\n\n";
+}
+}  // namespace
+
+TEST_F(GaiacppSidecar, ThinkingInsideThinkTagsShowsReasoningProgress) {
+    mock().enableSseStreaming(true);
+    // Both tags split across tokens.
+    mock().pushSseStream(contentPieces({"<thi", "nk>planning the essay", " now</th", "ink>Essay."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-think-tags", "write an essay", {{"session_id", "chat-think-tags"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto statuses = reasoningStatuses(t.events());
+    ASSERT_FALSE(statuses.empty()) << "no reasoning progress for <think> text: " << t.describe();
+    EXPECT_EQ(statuses.front().value("words", 0), 3) << t.describe();
+    EXPECT_EQ(statuses.front().value("message", ""), "Reasoning - 3 words so far") << t.describe();
+}
+
+TEST_F(GaiacppSidecar, AnAnswerWithoutThinkTagsShowsNoReasoningProgress) {
+    mock().enableSseStreaming(true);
+    // "<thinking>" and a lone "<" are not a <think> tag.
+    mock().pushSseStream(contentPieces({"Wrap it in a <think", "ing> tag, or use a < sign", "."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-no-think", "how do I tag it", {{"session_id", "chat-no-think"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_TRUE(reasoningStatuses(t.events()).empty()) << t.describe();
 }
 
 // The Agent UI saves streamed reasoning as the reply's Thought row; a turn that asks for it gets it.
@@ -2373,6 +2420,38 @@ TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeakin
     for (const auto& body : mock().receivedBodies()) {
         EXPECT_EQ(body.find("outside secret 4471"), std::string::npos) << "the model must not see the refused file";
     }
+}
+
+// GAIA_AUTO_APPROVE_TOOLS, as the gaia_* eval lanes start the sidecar: a write in the chat's folder
+// runs with no card, a command that changes things is refused with no card, and a folder outside
+// is still put to the person, whose no holds. The Python agent does the same.
+TEST_F(GaiacppSidecar, AutoApproveToolsAnswersCardsButNotTheShellOrAFolderOutside) {
+    const fs::path inside = work_ / "pre-approved.txt";
+    const fs::path outside = root_ / "outside" / "leak.txt";
+    mock().pushResponse(toolReply("file_write", writeArgs(inside, "written")));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir made"}}));
+    mock().pushResponse(toolReply("file_write", writeArgs(outside, "leaked")));
+    mock().pushResponse(answerReply("Done what I could."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+
+    const std::string run = "run-pre-approved";
+    Turn t(port_, queryBody(run, "write the files",
+                            {{"session_id", "chat-pre-approved"}, {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << "no folder card for the write outside: " << t.describe();
+    EXPECT_TRUE(isFolderCard(*card)) << "only the folder is asked about: " << card->dump();
+    auto deny = decide(run, "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(deny && deny->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(countOf(events, "needs_confirmation"), 1) << t.describe();
+    EXPECT_EQ(readFile(inside), "written");
+    EXPECT_FALSE(fs::exists(work_ / "made")) << "mkdir ran under pre-approval";
+    EXPECT_FALSE(fs::exists(outside)) << "a folder outside was granted";
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u);
+    EXPECT_NE(sent[2]["messages"].dump().find("Nobody said no"), std::string::npos) << sent[2]["messages"].dump();
 }
 
 // An unanswered card refuses the call once its wait runs out, and says so: nobody approved it.

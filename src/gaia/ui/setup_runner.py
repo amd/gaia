@@ -825,8 +825,9 @@ def _failure_text(model_id: str, kind: Optional[str]) -> str:
         )
     if kind == "network":
         return (
-            f"The connection dropped while downloading {model_id}. Press Retry "
-            "to continue from where it stopped."
+            f"GAIA couldn’t reach the download server for {model_id}. Check your "
+            "internet connection or proxy, then press Retry. Anything already "
+            "downloaded is kept."
         )
     if kind == "path_too_long":
         return (

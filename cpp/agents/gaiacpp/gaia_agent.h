@@ -82,6 +82,17 @@ public:
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
 
+    /// GAIA_AUTO_APPROVE_TOOLS, as the Python agent applies it: while `active` returns true, a
+    /// gated call runs without the confirm callback, except installs and learned-skill changes
+    /// (needsPersonToApprove) and folder requests, which go to the host as before. The shell
+    /// runs only read-only commands it can check; any other command is refused, not asked.
+    /// `active` returns false while something wider answers this agent's approvals (full
+    /// access, --dangerously-skip-permissions). Unset = off.
+    void setPreApproval(std::function<bool()> active);
+
+    /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check.
+    bool preApprovableShellCommand(const std::string& command) const;
+
     /// Files the user took off this chat; the prompt names them so the model leaves them alone.
     void setRemovedDocuments(std::vector<std::string> paths);
 
@@ -147,6 +158,19 @@ public:
 
     /// Image files (PNG, JPEG, GIF, WebP, BMP) among `paths`, by extension.
     static std::vector<std::string> imageFiles(const std::vector<std::string>& paths);
+
+    /// Connects the MCP servers the user set up in GAIA (`serversPath`, its mcp_servers.json) that
+    /// are on for the flagship in the activations ledger at `activationsPath`, as the Python
+    /// flagship does. A server that can't start doesn't stop the agent: the user is told at the
+    /// next turn, and the model every turn.
+    /// @return That notice, or "" when every server that should be connected is.
+    std::string connectUserMcpServers(const std::string& serversPath, const std::string& activationsPath);
+
+    /// The same, from `<GAIA home>/mcp_servers.json` and GAIA's activations ledger.
+    std::string connectUserMcpServers();
+
+    /// True once either file connectUserMcpServers() read has changed since it read them.
+    bool mcpSettingsChanged() const;
 
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
@@ -375,6 +399,11 @@ private:
     std::unique_ptr<LemonadeClient> visionClient_;
     std::string turnVisionModel_;        // see setVisionReader
     std::string turnVisionUnavailable_;
+    // Why MCP servers the user set up have no tools, and the copy the user was last shown.
+    std::string mcpNotice_;
+    std::string mcpNoticeShown_;
+    std::vector<std::string> mcpSettingsPaths_;
+    std::string mcpSettingsAtConnect_;
     // analyze_image off for the rest of the run, and why: the model can't take images, or every
     // try so far failed. Later calls answer at once instead of spending another request.
     // All of it is for one vision model: another model (a /model switch, --vision-model) starts over.
@@ -389,6 +418,8 @@ private:
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool()> goalRunCheck_;
+    std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
+    bool preApprovalActive() const { return preApproved_ && preApproved_(); }
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
     std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.

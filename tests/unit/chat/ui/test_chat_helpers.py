@@ -1348,6 +1348,19 @@ class TestSessionTitleRequest:
         sent = self._sent_kwargs(LARGE_DEFAULT_MODEL_NAME)
         assert sent["chat_template_kwargs"] == {"enable_thinking": False}
 
+    def test_fireworks_deepseek_titles_with_the_thinking_switch_off(self):
+        sent = self._sent_kwargs("fireworks.deepseek-v4p1-flash")
+        assert sent["chat_template_kwargs"] == {"enable_thinking": False}
+        assert sent["reasoning_effort"] is None
+
+    def test_an_added_providers_deepseek_titles_without_the_switch(self):
+        """Venice rejects the unknown chat_template_kwargs field with HTTP 400."""
+        model = "venice.e2ee-deepseek-v4-1-flash-1017-abliterated"
+        with patch("gaia.llm.cloud_providers.is_added", lambda p: p == "venice"):
+            sent = self._sent_kwargs(model)
+        assert "chat_template_kwargs" not in sent
+        assert sent["reasoning_effort"] is None
+
     def test_the_title_is_asked_for_in_the_users_language(self):
         """An Arabic question got an English sidebar title."""
         from gaia.ui import _chat_helpers as ch
