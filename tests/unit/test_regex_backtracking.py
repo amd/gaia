@@ -189,8 +189,17 @@ def test_markdown_link_strip_matches_before_without_nested_brackets():
         ("![alt](p.png)", "alt"),
         ("[Foo](https://en.wikipedia.org/wiki/Foo_(bar))", "Foo)"),
         ("[a [b](u)", "[a b"),
+        ("[report[1].pdf](u)", "report[1].pdf"),
+        ("[[a]](u)", "[a]"),
     ],
-    ids=["link", "image", "paren-in-target", "innermost"],
+    ids=[
+        "link",
+        "image",
+        "paren-in-target",
+        "innermost",
+        "bracketed-label",
+        "nested-label",
+    ],
 )
 def test_markdown_link_strip_results(text, expected):
     assert strip_markdown_links(text) == expected
@@ -297,27 +306,17 @@ def test_upload_link_keeps_a_bracketed_file_name():
 
 @pytest.mark.parametrize(
     "unit",
-    ["[", "[a", "[]("],
-    ids=["open-brackets", "unclosed-links", "empty-links"],
+    ["[a](b", "[a](", "[]("],
+    ids=["unclosed-target", "no-target", "empty-links"],
 )
-def test_turn_summary_upload_link_scales_linearly(unit):
-    from gaia.ui.turn_summary import _UPLOAD_LINK
+def test_turn_summary_upload_scan_scales_linearly(unit):
+    from gaia.ui.turn_summary import upload_display_names
 
     _assert_scales_linearly(
-        lambda text: _UPLOAD_LINK.sub(" ", text),
+        upload_display_names,
         lambda n: unit * (n // len(unit)),
         20000,
     )
-
-
-def test_turn_summary_upload_link_keeps_a_bracketed_file_name():
-    from gaia.ui.turn_summary import _UPLOAD_LINK
-
-    match = _UPLOAD_LINK.search(
-        "read [report[1].pdf](/api/files/uploads/report%5B1%5D.pdf) now"
-    )
-    assert match is not None
-    assert match.group("label") == "report[1].pdf"
 
 
 @pytest.mark.parametrize(

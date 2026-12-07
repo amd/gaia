@@ -44,6 +44,7 @@ describe('speakableText', () => {
 
     it('reads link labels and drops images', () => {
         expect(speakableText('Read [docs](https://x.test/a) and ![chart](p.png)')).toBe('Read docs and');
+        expect(speakableText('[report[1].pdf](u)')).toBe('report[1].pdf');
     });
 
     it('reads a bracket-heavy reply in linear time', () => {

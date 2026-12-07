@@ -19,6 +19,7 @@ describe('plainAnswerText', () => {
         expect(plainAnswerText('See [docs](https://x.test/a) or ![](p.png).')).toBe('See docs (https://x.test/a) or .');
         expect(plainAnswerText('[same](same) and [empty]()')).toBe('same and empty');
         expect(plainAnswerText('[IPv6](http://[::1]/)')).toBe('IPv6 (http://[::1]/)');
+        expect(plainAnswerText('[report[1].pdf](u)')).toBe('report[1].pdf (u)');
     });
 
     it('leaves malformed links alone and resolves a nested one to its inner link', () => {

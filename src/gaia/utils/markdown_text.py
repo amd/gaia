@@ -4,35 +4,56 @@
 
 The obvious pattern, ``!?\\[([^\\]]*)\\]\\([^)]*\\)``, rescans the rest of the
 message from every ``[`` when there is no closing delimiter, so a bracket-heavy
-message takes seconds. This scan keeps the label bounded: it ends at the first
-``]`` and may not contain another ``[``. A failed delimiter search is
-remembered, so every character is visited once.
+message takes seconds. This scan matches each opening bracket to its closing
+bracket once, then looks for the ``(target)`` that follows. A failed ``)``
+search is remembered, so every character is visited once.
 """
 
 from __future__ import annotations
 
+from typing import Callable, List, Optional
 
-def strip_markdown_links(text: str, *, target_allows_whitespace: bool = True) -> str:
+
+def _match_brackets(text: str) -> List[int]:
+    """For each ``[``, the index of its matching ``]``, or -1."""
+    matches = [-1] * len(text)
+    stack: List[int] = []
+    for index, char in enumerate(text):
+        if char == "[":
+            stack.append(index)
+        elif char == "]" and stack:
+            matches[stack.pop()] = index
+    return matches
+
+
+def strip_markdown_links(
+    text: str,
+    *,
+    target_allows_whitespace: bool = True,
+    on_link: Optional[Callable[[str, str], None]] = None,
+) -> str:
     """Replace ``[label](target)`` and ``![alt](target)`` with their label.
 
-    A label containing ``[`` is not a link, so a nested shape like
-    ``[a [b](u)`` resolves to its inner ``[b](u)``. That is the one deliberate
-    difference from the old unbounded pattern, which treated the whole thing as
-    one link. A target may still contain ``[``, as an IPv6 URL does. Pass
+    Brackets balance, so ``[report[1].pdf](u)`` keeps its whole label and an
+    unclosed outer bracket like ``[a [b](u)`` resolves to its inner ``[b](u)``.
+    A target may still contain ``[``, as an IPv6 URL does. Pass
     ``target_allows_whitespace=False`` for callers that only accept a
     single-token target, such as chat search.
+
+    *on_link*, when given, is called with each link's label and target as the
+    link is found, so a caller that needs the target does not have to scan the
+    message again with a pattern that can backtrack.
     """
     if "[" not in text:
         return text
 
+    matches = _match_brackets(text)
     out = []
     i = 0
     length = len(text)
-    close_bracket = -1
     close_paren = -1
     next_space = -1
     space_scanned_to = -1
-    no_bracket = False
     no_paren = False
 
     while i < length:
@@ -41,16 +62,9 @@ def strip_markdown_links(text: str, *, target_allows_whitespace: bool = True) ->
             i += 1
             continue
 
-        if close_bracket < i + 1 and not no_bracket:
-            close_bracket = text.find("]", i + 1)
-            if close_bracket < 0:
-                no_bracket = True
-        if no_bracket or close_bracket < i + 1:
-            out.append(text[i:])
-            break
-
+        close_bracket = matches[i]
         if (
-            text.find("[", i + 1, close_bracket) >= 0
+            close_bracket < 0
             or close_bracket + 1 >= length
             or text[close_bracket + 1] != "("
         ):
@@ -87,6 +101,8 @@ def strip_markdown_links(text: str, *, target_allows_whitespace: bool = True) ->
                 continue
         if out and out[-1] == "!":
             out.pop()
+        if on_link is not None:
+            on_link(label, text[target_start:close_paren])
         out.append(label)
         i = close_paren + 1
 

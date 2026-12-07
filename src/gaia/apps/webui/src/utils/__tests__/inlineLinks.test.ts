@@ -28,6 +28,11 @@ describe('stripInlineLinks', () => {
         expect(stripInlineLinks('[a [b](u)')).toBe('[a b (u)');
     });
 
+    it('keeps a label whose brackets balance', () => {
+        expect(stripInlineLinks('[report[1].pdf](u)', { link: 'label' })).toBe('report[1].pdf');
+        expect(stripInlineLinks('[[a]](u)', { link: 'label' })).toBe('[a]');
+    });
+
     it('scans bracket-heavy text in linear time', () => {
         const brackets = '['.repeat(100_000);
         const started = performance.now();

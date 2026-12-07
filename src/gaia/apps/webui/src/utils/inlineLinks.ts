@@ -16,20 +16,29 @@ export interface InlineLinkOptions {
  * Strip inline links and images in one linear pass.
  *
  * The old patterns rescanned the rest of the prose from every `[`, so a
- * bracket-heavy answer could take seconds or minutes. A label ends at the
- * first `]` and may not contain another `[`, and a failed delimiter search is
- * remembered, so every character is visited once.
+ * bracket-heavy answer could take seconds or minutes. This scan matches each
+ * `[` to its `]` once, then looks for the `(target)` that follows, and
+ * remembers a failed `)` search. Brackets balance, so `[report[1].pdf](u)`
+ * keeps its whole label and `[a [b](u)` resolves to its inner link.
  */
 export function stripInlineLinks(prose: string, options: InlineLinkOptions = {}): string {
     const imageMode = options.image ?? 'label';
     const linkMode = options.link ?? 'label-and-target';
     const allowEmptyLink = options.allowEmptyLink ?? false;
 
-    let out: string[] = [];
+    const matches = new Int32Array(prose.length).fill(-1);
+    const stack: number[] = [];
+    for (let k = 0; k < prose.length; k++) {
+        if (prose[k] === '[') {
+            stack.push(k);
+        } else if (prose[k] === ']' && stack.length) {
+            matches[stack.pop()!] = k;
+        }
+    }
+
+    const out: string[] = [];
     let i = 0;
-    let closeBracket = -1;
     let closeParen = -1;
-    let noBracket = false;
     let noParen = false;
 
     while (i < prose.length) {
@@ -38,16 +47,8 @@ export function stripInlineLinks(prose: string, options: InlineLinkOptions = {})
             i++;
             continue;
         }
-        if (closeBracket < i + 1 && !noBracket) {
-            closeBracket = prose.indexOf(']', i + 1);
-            if (closeBracket < 0) noBracket = true;
-        }
-        if (noBracket || closeBracket < i + 1) {
-            out.push(prose.slice(i));
-            break;
-        }
-        const nextOpen = prose.indexOf('[', i + 1);
-        if ((nextOpen !== -1 && nextOpen < closeBracket) || prose[closeBracket + 1] !== '(') {
+        const closeBracket = matches[i];
+        if (closeBracket < 0 || prose[closeBracket + 1] !== '(') {
             out.push('[');
             i++;
             continue;

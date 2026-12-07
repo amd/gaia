@@ -23,6 +23,7 @@ from gaia.agents.tools.browser_tools import PRIMARY_SOURCE_MARKER
 from gaia.llm.inference_location import InferenceLocation
 from gaia.logger import get_logger
 from gaia.upload_names import display_file_name
+from gaia.utils.markdown_text import strip_markdown_links
 
 logger = get_logger(__name__)
 
@@ -571,14 +572,6 @@ def _cost(
     return {"kind": "estimate", "usd": round(usd, 6)}
 
 
-#: One Markdown link whose label may hold one level of brackets, so a file
-#: named ``report[1].pdf`` still matches, but a bare ``[`` cannot start a scan
-#: to the end of the message.
-_UPLOAD_LINK = re.compile(
-    r"\[(?P<label>(?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]\((?P<target>[^)\s]+)\)"
-)
-
-
 def upload_display_names(message: str) -> Dict[str, str]:
     """Upload copy file name -> the name the user attached it as (#5183).
 
@@ -589,11 +582,16 @@ def upload_display_names(message: str) -> Dict[str, str]:
 
     root = os.path.normcase(str(uploads_dir().resolve())) + os.sep
     names: Dict[str, str] = {}
-    for match in _UPLOAD_LINK.finditer(message):
-        target = match.group("target")
+
+    def remember(label: str, target: str) -> None:
+        # The old pattern required a non-empty, single-line label.
+        if not label or "\n" in label:
+            return
         base = re.split(r"[\\/]", target)[-1]
         # A Windows link may use either slash and any letter case.
         local = os.path.normcase(os.path.normpath(target)).startswith(root)
         if local or target.startswith("/api/files/uploads/"):
-            names[base] = match.group("label").strip()
+            names[base] = label.strip()
+
+    strip_markdown_links(message, target_allows_whitespace=False, on_link=remember)
     return names

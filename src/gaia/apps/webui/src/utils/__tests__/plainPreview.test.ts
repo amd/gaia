@@ -24,6 +24,7 @@ describe('plainPreview', () => {
     it('keeps link labels, including empty ones, and drops image marks', () => {
         expect(plainPreview('See [docs](https://x.test/a) and [empty]().')).toBe('See docs and empty.');
         expect(plainPreview('![chart](p.png) ready')).toBe('chart ready');
+        expect(plainPreview('[report[1].pdf](u)')).toBe('report[1].pdf');
     });
 
     it('previews a bracket-heavy answer in linear time', () => {
