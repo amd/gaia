@@ -1841,6 +1841,27 @@ _CREDENTIAL_NOT_STORED = (
     "it. The user's message is still in this chat, as it was sent."
 )
 
+#: Two letters in a row, or any letter outside ASCII: words a later search can match.
+_NAMES_WHAT_IT_IS = re.compile(r"[A-Za-z]{2}|[^\W\d_\x00-\x7f]")
+
+
+def _bare_value_refusal(fact: str) -> Optional[dict]:
+    """The refusal for a fact with no words ("192.168.1.1"), else None.
+
+    A later chat finds a memory by its words, so a bare value is never found
+    and couldn't be read if it were.
+    """
+    if not fact.strip() or _NAMES_WHAT_IT_IS.search(fact):
+        return None
+    return {
+        "status": "error",
+        "message": (
+            f'Not stored: "{fact}" has no words saying what it is, so a later '
+            "chat could neither find nor use it. Call again with the user's full "
+            'statement, e.g. "The office printer is at 10.0.0.7".'
+        ),
+    }
+
 
 class MemoryMixin(ProceduralMemoryMixin):
     """
@@ -6756,6 +6777,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                     + " Use a password manager instead.",
                 }
 
+            if (bare := _bare_value_refusal(fact)) is not None:
+                return bare
+
             if category not in UNSOURCED_CATEGORIES and mixin._unrequested_material(
                 fact
             ):
@@ -7066,6 +7090,8 @@ class MemoryMixin(ProceduralMemoryMixin):
                         "status": "skipped",
                         "message": _CREDENTIAL_NOT_STORED,
                     }
+                if (bare := _bare_value_refusal(content)) is not None:
+                    return bare
                 # Untruncated: the store checks it for markup, then truncates.
                 kwargs["content"] = content
             if category:
