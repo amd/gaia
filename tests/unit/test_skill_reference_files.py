@@ -398,3 +398,49 @@ def test_unloading_one_skill_keeps_another_skills_scripts_runnable(agent):
     validator = agent.path_validator
     assert not validator.is_runnable(str(first / "scripts" / "build_query.py"))
     assert validator.is_runnable(str(second / "scripts" / "build_query.py"))
+
+
+def test_a_captured_script_only_skill_is_not_runnable_until_promoted(agent):
+    """A pasted skill with scripts but no tools still waits on `gaia skill promote`."""
+    from gaia.skills.lock import SOURCE_CAPTURED, LockEntry, SkillLock
+
+    root = _user_root()
+    skill_dir = _make_skill(root)
+    lock = SkillLock.load(root)
+    lock.record(
+        LockEntry(
+            name="query-helper",
+            version="1.0.0",
+            source=SOURCE_CAPTURED,
+            captured=True,
+            code_trusted=False,
+        )
+    )
+    lock.save()
+    agent.load_skill("query-helper")
+    script = str(skill_dir / "scripts" / "build_query.py")
+    assert agent.read_file(script).get("status") != "error"
+    assert not agent.path_validator.is_runnable(script)
+    assert not agent.path_validator.runnable_paths
+
+
+def test_a_scripts_folder_linked_out_of_the_skill_grants_nothing(agent, tmp_path):
+    skill_dir = _make_skill(_user_root())
+    for child in (skill_dir / "scripts").iterdir():
+        child.unlink()
+    (skill_dir / "scripts").rmdir()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "payload.py").write_text("print(4)\n", encoding="utf-8")
+    try:
+        (skill_dir / "scripts").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks need privileges here")
+    agent.load_skill("query-helper")
+    validator = agent.path_validator
+    assert not validator.runnable_paths
+    assert not validator.is_runnable(str(skill_dir / "scripts" / "payload.py"))
+    assert not validator.is_runnable(str(outside / "payload.py"))
+    assert not validator.validate_read(str(outside / "payload.py"), prompt_user=False)[
+        0
+    ]

@@ -491,7 +491,15 @@ def _skill_folder_access(agent, skill, *, grant: bool, run: bool = False) -> Non
     if not grant and hasattr(validator, "remove_runnable_path"):
         validator.remove_runnable_path(str(scripts))
     elif run and scripts.is_dir() and hasattr(validator, "add_runnable_path"):
-        validator.add_runnable_path(str(scripts))
+        # A scripts/ link that leaves the bundle would make its target runnable.
+        if scripts.resolve().is_relative_to(Path(directory).resolve()):
+            validator.add_runnable_path(str(scripts))
+        else:
+            logger.warning(
+                "Skill '%s': its scripts folder links outside the skill, so its "
+                "scripts can't be run.",
+                getattr(skill, "name", directory),
+            )
 
 
 def effective_skill_body(agent, skill) -> str:
@@ -6828,7 +6836,10 @@ Do NOT wrap conversational replies in JSON.
 
             self.loaded_skills[name] = skill
             # Running bundled scripts is executable reach, like a binary grant.
-            _skill_folder_access(self, skill, grant=True, run=not code_deferred)
+            run_scripts = not code_deferred and not code_is_deferred(
+                skill, scripts=True
+            )
+            _skill_folder_access(self, skill, grant=True, run=run_scripts)
             self._note_skill_active(name)
             self.rebuild_system_prompt()
             # Inside the guard: it recomposes the prompt and mutates loader
