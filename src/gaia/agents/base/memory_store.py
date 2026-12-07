@@ -2634,6 +2634,18 @@ class MemoryStore:
             for c, _ in self._forgotten_rows(said_before)
         )
 
+    def mentions_sensitive(self, text: str) -> bool:
+        """Whether *text*, such as a past turn, repeats a current sensitive memory."""
+        stems = content_stems(text)
+        if not stems:
+            return False
+        with self._locked():
+            rows = self._conn.execute(
+                "SELECT content FROM knowledge WHERE sensitive = 1 "
+                "AND superseded_by IS NULL"
+            ).fetchall()
+        return any(_mentions(stems, content_stems(r[0])) for r in rows)
+
     def is_current(
         self, content: str, category: str, context: Optional[str] = None
     ) -> bool:

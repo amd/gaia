@@ -486,6 +486,14 @@ def _normalised(text: str) -> str:
     )
 
 
+#: Words in the user's own message that ask for items marked sensitive: by
+#: that name, or to forget one, which needs it listed.
+_SENSITIVE_ASK = re.compile(
+    r"\b(?:sensitive|private|secrets?|confidential|passwords?|passphrases?|"
+    r"credentials?|pins?|forget|erase|delete|remove)\b",
+    re.IGNORECASE,
+)
+
 _FORGET_SENTENCE = re.compile(r"[^.!?\n]+[.!?]*")
 _FORGET_VERB = re.compile(r"\b(?:forget|erase|delete|remove)\b", re.IGNORECASE)
 #: "Could you forget X?" asks for it; "Did you forget X?" doesn't.
@@ -3841,6 +3849,37 @@ class MemoryMixin(ProceduralMemoryMixin):
     # Deferred Post-Init (requires self.chat / AgentSDK)
     # ==================================================================
 
+    def _user_asked_for_sensitive(self) -> bool:
+        """Whether the user's own message this turn asks for sensitive items.
+
+        Only the user's words count, so text read from a file or page can't
+        unlock them.
+        """
+        text = getattr(self, "_memory_turn_query", None) or ""
+        return bool(_SENSITIVE_ASK.search(text))
+
+    def _memory_upkeep_held_for_cloud(self) -> bool:
+        """True when upkeep must wait because the chat model runs in the cloud.
+
+        Upkeep reads older chats and stored memories into the model; the cloud
+        notice covers only the conversation at hand, so it stays pending until
+        a turn runs on a local model.
+        """
+        locate = getattr(self, "_inference_location", None)
+        if not callable(locate):
+            return False
+        location = locate()
+        if not location.remote:
+            return False
+        if not getattr(self, "_memory_upkeep_cloud_logged", False):
+            self._memory_upkeep_cloud_logged = True
+            logger.info(
+                "[MemoryMixin] memory upkeep held: chat runs on %s, a cloud "
+                "provider; it runs on the next turn with a local model",
+                location.display,
+            )
+        return True
+
     def _run_memory_post_init(self) -> None:
         """Run LLM-dependent startup steps deferred from init_memory().
 
@@ -4904,7 +4943,12 @@ class MemoryMixin(ProceduralMemoryMixin):
         # memory-off agent keeps it pending for its first memory-on turn.
         stopped = cancel is not None and cancel.is_set()
         pending = getattr(self, "_memory_post_init_pending", False)
-        if not incognito and pending and not stopped:
+        if (
+            not incognito
+            and pending
+            and not stopped
+            and not self._memory_upkeep_held_for_cloud()
+        ):
             if progress:
                 progress("Tidying memory")
             self._memory_post_init_pending = False
@@ -4946,10 +4990,13 @@ class MemoryMixin(ProceduralMemoryMixin):
             self._turn_erase_count = store.erase_count() if store else None
 
             # Run deferred LLM startup tasks on first real query (after self.chat
-            # exists). Not in a private or memory-off turn: upkeep sends existing
-            # memories to this turn's model, so it waits for a memory-on turn.
-            if not memory_writes_refused(self) and getattr(
-                self, "_memory_post_init_pending", False
+            # exists). Not in a private or memory-off turn, nor on a cloud model:
+            # upkeep sends older chats and memories to this turn's model, so it
+            # waits for a memory-on turn on a local model.
+            if (
+                not memory_writes_refused(self)
+                and getattr(self, "_memory_post_init_pending", False)
+                and not self._memory_upkeep_held_for_cloud()
             ):
                 self._memory_post_init_pending = False
                 with turn_metrics.pre_turn_span(self, "memory_post_init"):
@@ -6882,6 +6929,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             time_to = _normalize_time_to(time_to)
             _recall_t0 = time.perf_counter()
             withheld = 0
+            show_sensitive = mixin._user_asked_for_sensitive()
             unfiltered = not any(
                 [query, category, domain, context, entity, time_from, time_to]
             )
@@ -6903,7 +6951,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                     category=category or None,
                     context=context or None,
                     entity=entity or None,
-                    include_sensitive=True,  # LLM can access sensitive via explicit recall
+                    include_sensitive=show_sensitive,
                     top_k=limit,
                     time_from=time_from or None,
                     time_to=time_to or None,
@@ -6992,13 +7040,10 @@ class MemoryMixin(ProceduralMemoryMixin):
                 results = filtered[offset : offset + limit]
             else:
                 # ``context=""`` is an equality filter matching nothing.
-                # A filterless browse is the probe a greeting makes, and on a
-                # cloud session what it returns leaves the machine — so it
-                # alone holds back sensitive rows; any filter brings them back.
                 _db_t0 = time.perf_counter()
                 page = mixin._memory_store.get_all_knowledge(
                     context=context or None,
-                    sensitive=False if unfiltered else None,
+                    sensitive=None if show_sensitive else False,
                     # Matches Memory > About you, which the user can see and forget.
                     about_user=unfiltered,
                     limit=limit,
@@ -7009,11 +7054,11 @@ class MemoryMixin(ProceduralMemoryMixin):
                     (time.perf_counter() - _db_t0) * 1000,
                 )
                 results = page.get("items", [])
-                if unfiltered:
+                if not show_sensitive:
                     withheld = mixin._memory_store.get_all_knowledge(
                         context=context or None,
                         sensitive=True,
-                        about_user=True,
+                        about_user=unfiltered,
                         limit=1,
                     ).get("total", 0)
 
@@ -7027,18 +7072,23 @@ class MemoryMixin(ProceduralMemoryMixin):
                 domain,
             )
 
-            # Items the user explicitly MARKED sensitive stay accessible here
-            # (per spec) — but a credential nobody ever classified is not that
-            # case, and was coming back verbatim. Mask by shape as well as by
-            # flag, or "what do you remember about me?" recites a passphrase,
-            # and on a remote backend sends it off the machine.
+            # Items marked sensitive reach the model only when the user's own
+            # message asks for them, so injected text can't read them out.
+            page_full = len(results) == limit
+            if not show_sensitive:
+                kept = [r for r in results if not r.get("sensitive")]
+                withheld += len(results) - len(kept)
+                results = kept
+
+            # A credential nobody ever classified is not marked sensitive, and
+            # was coming back verbatim. Mask by shape as well as by flag.
             results = self._redact_credentials(results)
 
             found = {
                 "status": "found" if results else "empty",
                 "count": len(results),
                 "offset": offset,
-                "has_more": len(results) == limit,  # hint: call again with offset+limit
+                "has_more": page_full,  # hint: call again with offset+limit
                 "results": results,
             }
             if withheld:
@@ -7046,8 +7096,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                 found["sensitive_withheld"] = withheld
                 found["note"] = (
                     f"{withheld} sensitive entr{'y' if withheld == 1 else 'ies'} "
-                    "not listed. Recall with any filter (for example a category "
-                    "or a time range) to see them, e.g. to forget them."
+                    "not listed. They are listed only when the user's own "
+                    "message asks for sensitive or private memories, or to "
+                    "forget something."
                 )
             if not results:
                 found["message"] = (
@@ -7414,6 +7465,15 @@ class MemoryMixin(ProceduralMemoryMixin):
             ]
             hidden = len(results) - len(kept)
             results = kept
+            sensitive_hidden = 0
+            if not mixin._user_asked_for_sensitive():
+                kept = [
+                    r
+                    for r in results
+                    if not store.mentions_sensitive(r.get("content", ""))
+                ]
+                sensitive_hidden = len(results) - len(kept)
+                results = kept
             if results:
                 found = {
                     "status": "found",
@@ -7422,7 +7482,21 @@ class MemoryMixin(ProceduralMemoryMixin):
                 }
                 if hidden:
                     found["forgotten_hidden"] = hidden
+                if sensitive_hidden:
+                    found["sensitive_withheld"] = sensitive_hidden
                 return found
+            if sensitive_hidden:
+                return {
+                    "status": "empty",
+                    "count": 0,
+                    "results": [],
+                    "sensitive_withheld": sensitive_hidden,
+                    "message": (
+                        f"{sensitive_hidden} matching turn(s) mention a memory "
+                        "marked sensitive. They are shown only when the user's "
+                        "own message asks for sensitive or private memories."
+                    ),
+                }
             if hidden:
                 return {
                     "status": "empty",
