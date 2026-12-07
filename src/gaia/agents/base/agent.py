@@ -1258,6 +1258,13 @@ _REPEATED_CALL_ANSWER_PROMPT = (
     "results above show: what you completed, what you could not confirm, and "
     "what the user should do next."
 )
+# Sent once when a turn gives up on unreadable tool calls after its tools
+# already returned results, so a follow-up isn't answered with "rephrase".
+_PARSE_GIVE_UP_ANSWER_PROMPT = (
+    "Your last replies could not be read as tool calls, so stop calling tools "
+    "and answer now in plain text from what the results above show: what they "
+    "say about the user's request, and what you could not find or confirm."
+)
 _FAILED_CALL_ANSWER_PROMPT = (
     "`{tool}` failed {count} times in a row, so stop calling tools and answer "
     "now from what the results above show: what you completed, what that "
@@ -14524,6 +14531,7 @@ Do NOT wrap conversational replies in JSON.
         steps_taken: int,
         step_results: List[Any],
         messages: List[Dict[str, Any]],
+        conversation: List[Dict[str, Any]],
         parse_failures: int,
         markup_retries: int,
     ) -> Tuple[Optional[str], int]:
@@ -14584,9 +14592,16 @@ Do NOT wrap conversational replies in JSON.
                     "Try asking for the next step in a fresh message."
                 ), markup_retries
             return (
-                "I had trouble formatting my tool call. Could you "
-                "rephrase or break the request into smaller pieces?"
-            ), markup_retries
+                self._parse_give_up_answer(
+                    "I had trouble formatting my tool call. Could you "
+                    "rephrase or break the request into smaller pieces?",
+                    messages,
+                    conversation,
+                    step_results,
+                    steps_taken,
+                ),
+                markup_retries,
+            )
         assistant_msg = "[I tried to call a tool but it could not be parsed.]"
         user_msg = self._tool_call_retry_prompt(parse_exc)
         if _last_image_path:
@@ -15963,6 +15978,7 @@ Do NOT wrap conversational replies in JSON.
                     steps_taken=steps_taken,
                     step_results=step_results,
                     messages=messages,
+                    conversation=conversation,
                     parse_failures=parse_failures,
                     markup_retries=markup_retries,
                 )
@@ -16136,9 +16152,13 @@ Do NOT wrap conversational replies in JSON.
                     error_count += 1
                     parse_failures += 1
                     if parse_failures >= 3:
-                        final_answer = (
+                        final_answer = self._parse_give_up_answer(
                             "I had trouble formatting my plan. Could you "
-                            "rephrase or break the request into smaller pieces?"
+                            "rephrase or break the request into smaller pieces?",
+                            messages,
+                            conversation,
+                            step_results,
+                            steps_taken,
                         )
                         break
                     messages.append(
@@ -16228,7 +16248,13 @@ Do NOT wrap conversational replies in JSON.
                     )
                     plan_corrections += 1
                     if plan_corrections > _MAX_PLAN_CORRECTIONS:
-                        final_answer = _PLAN_FORMAT_FAILURE_ANSWER
+                        final_answer = self._parse_give_up_answer(
+                            _PLAN_FORMAT_FAILURE_ANSWER,
+                            messages,
+                            conversation,
+                            step_results,
+                            steps_taken,
+                        )
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
@@ -16271,7 +16297,13 @@ Do NOT wrap conversational replies in JSON.
                     logger.error(f"Invalid plan steps found: {invalid_steps}")
                     plan_corrections += 1
                     if plan_corrections > _MAX_PLAN_CORRECTIONS:
-                        final_answer = _PLAN_FORMAT_FAILURE_ANSWER
+                        final_answer = self._parse_give_up_answer(
+                            _PLAN_FORMAT_FAILURE_ANSWER,
+                            messages,
+                            conversation,
+                            step_results,
+                            steps_taken,
+                        )
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
@@ -18672,6 +18704,39 @@ Do NOT wrap conversational replies in JSON.
                 steps_taken,
             )
         return answer, steps_taken
+
+    def _parse_give_up_answer(
+        self,
+        canned: str,
+        messages: List[Dict[str, Any]],
+        conversation: List[Dict[str, Any]],
+        step_results: List[Any],
+        steps_taken: int,
+    ) -> str:
+        """The reply for a turn that gave up on unreadable tool calls.
+
+        With a tool result already in hand the model answers from it, so a
+        document follow-up whose passages were found isn't thrown away for
+        "please rephrase". With none, or when that answer fails, *canned*
+        says what went wrong.
+        """
+        if all(
+            r is None or tool_result_failed(r, FAILED_STATUSES) for r in step_results
+        ):
+            return canned
+        self.execution_state = self.STATE_COMPLETION
+        try:
+            answer = self._closing_answer(
+                messages,
+                conversation,
+                self._with_unwritten_note(_PARSE_GIVE_UP_ANSWER_PROMPT),
+                steps_taken + 1,
+            )
+        except Exception as e:  # noqa: BLE001 - the reason goes in the answer
+            logger.warning("Could not answer after unreadable tool calls: %s", e)
+            note = self._closing_failure_note(e, "An answer from what I found")
+            return f"{canned}\n\n{note}"
+        return canned if answer is None else answer
 
     def _closing_failure_note(self, exc: BaseException, subject: str) -> str:
         """Why *subject* couldn't be written, in words the user can act on.
