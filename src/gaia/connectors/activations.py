@@ -147,6 +147,12 @@ def _load_activations_raw() -> Dict[str, object]:
             "`gaia connectors activations activate ...`.",
             path,
         ) from e
+    except UnicodeDecodeError as e:
+        raise ActivationsLedgerCorrupt(
+            f"Activations ledger at {path} is not valid UTF-8 ({e.reason}). "
+            f"Delete it with `rm {path}` to reset every per-agent activation.",
+            path,
+        ) from e
     except OSError as e:
         raise ConnectorsError(
             f"Could not read activations ledger at {path}: {e}. Check "
