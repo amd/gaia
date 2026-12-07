@@ -107,8 +107,8 @@ def test_the_context_meter_shows_the_providers_window():
     )
     usage = turn_insights.measure_context(agent, [], CLOUD)
     assert usage["model_window"] == WINDOW
-    # GAIA's own admission budget for a cloud turn is unchanged.
-    assert usage["window"] == GPU_CTX_SIZE
+    # History is fitted to the provider's window, up to GAIA's ceiling.
+    assert usage["window"] == history.CLOUD_MAX_CTX
 
 
 def test_gateway_models_carry_the_providers_window():
@@ -120,7 +120,7 @@ def test_gateway_models_carry_the_providers_window():
 
 
 def test_a_cloud_turn_is_never_budgeted_from_lemonades_4096():
-    """History, reply reserve and tool-result truncation ignore the catalog."""
+    """History reads the provider's window, never the 4096 in context_length."""
     record_cloud_models({"data": [USED]})
     backend = MagicMock(spec=LemonadeClient)
     backend.cloud_model_provider.return_value = "fireworks"
@@ -134,7 +134,29 @@ def test_a_cloud_turn_is_never_budgeted_from_lemonades_4096():
             config=SimpleNamespace(max_tokens=8192),
         ),
     )
-    assert history.context_window(agent) == GPU_CTX_SIZE
+    assert history.context_window(agent) == history.CLOUD_MAX_CTX
     assert history.history_budget(agent, "hi") > 4096 * 4
     assert Agent._truncation_budget(agent) == truncation_budget(None)
     assert Agent._truncation_budget(agent) != budget_for_ctx(4096)
+
+
+def test_a_cloud_window_smaller_than_the_ceiling_is_used_as_listed():
+    record_cloud_models({"data": [{**USED, "max_context_window": 32768}]})
+    assert history.cloud_context_window(CLOUD) == 32768
+
+
+def test_a_cloud_model_the_catalogue_lists_no_window_for_gets_the_default():
+    """Lemonade lists some provider models with only context_length 4096."""
+    venice = {
+        "id": "venice.e2ee-deepseek-v4-1-flash-1017-abliterated",
+        "recipe": "cloud",
+        "cloud_provider": "venice",
+        "labels": ["cloud", "chat"],
+        "context_length": 4096,
+    }
+    record_cloud_models({"data": [venice]})
+    assert history.cloud_context_window(venice["id"]) == history.CLOUD_DEFAULT_CTX
+    assert (
+        history.relayed_history_budget(venice["id"], "hi", cloud=True)
+        > GPU_CTX_SIZE // 2
+    ), "more history than the old fixed 64K window allowed"

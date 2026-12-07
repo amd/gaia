@@ -903,7 +903,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     }, [customize, running, stepTo, viewing, where]);
 
     // Chat already runs in the cloud: carry on there rather than recommend a local download.
-    const inUseCloud = useModelStore((s) => (s.active?.remote && s.active.provider !== 'local' ? s.active.provider : null));
+    // Setup's key step knows only the built-in providers; an added one is managed in Settings.
+    const inUseCloud = useModelStore((s) => {
+        const p = s.active?.remote ? s.active.provider : null;
+        return p === 'fireworks' ? 'fireworks' : p === 'amd' ? 'amd' : null;
+    });
     const inUseModel = useModelStore((s) => (s.active?.remote ? s.active.model : null));
 
     const toCloud = useCallback((provider: 'fireworks' | 'amd') => {
@@ -1106,7 +1110,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
 
     const runFailed = run?.state === 'failed' || run?.state === 'cancelled';
     // A step that went wrong opens "Having trouble?" by itself.
-    const stepFailed = (run?.state === 'failed') || !!startError || !!planError || !!hardwareError || !!lostContact || !!actionError;
+    const stepFailed = (run?.state === 'failed') || (run?.models ?? []).some((m) => m.state === 'failed') || !!startError || !!planError || !!hardwareError || !!lostContact || !!actionError;
     // A first run has no earlier chat to pick up, so "Check in" waits for one.
     const readyTasks = again ? firstTasks : firstTasks.filter((c) => c.skill !== 'check-in');
     const onDisk = (m: SetupModelProgress) => m.state === 'ready' || m.state === 'skipped' || m.state === 'verifying' || m.state === 'unchecked';
@@ -1201,7 +1205,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             hardware.ram_gb != null ? `${hardware.ram_gb} GB the OS can use` : null,
         ].filter(Boolean).join(', ');
         const disk = hardware.disk_free_gb != null ? `${Math.round(hardware.disk_free_gb)} GB free on disk` : null;
-        checkNotes.push(`This PC: ${[hardware.gpu_name, hardware.npu_detected ? 'NPU' : null].filter(Boolean).join(', ') || 'no GPU reported'}`
+        // The GPU and NPU come from the model server; without one they weren't read.
+        const devices = !hardware.lemonade_running
+            ? `GPU and NPU not read (${hardware.lemonade_error ?? 'no model server answered'})`
+            : [hardware.gpu_name, hardware.npu_detected ? 'NPU' : null].filter(Boolean).join(', ') || 'no GPU reported';
+        checkNotes.push(`This PC: ${devices}`
             + [memory, disk].filter(Boolean).map((part) => `; ${part}`).join(''));
     } else if (hardwareError) {
         checkNotes.push(`Couldn't read this PC: ${hardwareError}`);
@@ -1781,7 +1789,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 names={names}
                                 catalog={catalog}
                                 onRetry={retryRun}
-                                onChooseAnother={cloud ? undefined : customize}
+                                // Your setup, not Customize: only Your setup also offers the cloud model.
+                                onChooseAnother={cloud ? undefined : backToPlan}
                                 onCancel={() => void cancel()}
                                 // GAIA never deletes a model on the user's own server.
                                 onDownloadAgain={plan?.lemonade.mode === 'external' ? undefined : (id) => void retryModel(id, 'verify')}

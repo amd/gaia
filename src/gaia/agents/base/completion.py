@@ -408,6 +408,10 @@ def _payload(value: Any) -> dict:
 #: underscore, a call, a scope or an assignment.
 _CODE_NAME = re.compile(r"^_|[()=<>]|::")
 
+#: A date or a fraction written with slashes (10/15, 1/2, 10/15/2026), which
+#: reads as a path only because of the slash.
+_DATE_OR_FRACTION = re.compile(r"\d{1,4}(?:/\d{1,4}){1,2}")
+
 
 def _path_token(match: re.Match) -> str | None:
     value = next(g for g in match.groups() if g is not None).strip()
@@ -418,6 +422,8 @@ def _path_token(match: re.Match) -> str | None:
     if "<" in value or ">" in value:
         return None  # a placeholder such as `<folder>/<name>`, not a real path
     quoted = any(match.group(i) is not None for i in (1, 2, 3))
+    if not quoted and _DATE_OR_FRACTION.fullmatch(value):
+        return None
     suffix = value.rsplit(".", 1)[-1].lower()
     # Dotted initials (U.S, e.g) are abbreviations, not file names.
     abbreviation = all(len(part) == 1 for part in value.split("."))
@@ -828,6 +834,8 @@ class CompletionEvidence:
         self.bulk_read = False
         # (started ns, ended ns, succeeded, ledger sequence) per executor run.
         self.exec_windows: list[tuple[int, int, bool, int]] = []
+        # Folders a script or shell command ran in: where its bare outputs land.
+        self.exec_folders: list[str] = []
         # (ledger sequence, what the run named) for runs that printed something.
         self.summaries: list[tuple[int, str]] = []
         self._exec_started = 0
@@ -1023,6 +1031,11 @@ class CompletionEvidence:
             target, url_name = _download_target(args)
             if target and "\x00" not in target:
                 self.failed_downloads[self.key(target)] = url_name
+        ran_in = _payload(result).get("cwd") if tool in _EXEC_TOOLS else None
+        if isinstance(ran_in, str) and ran_in and "\x00" not in ran_in:
+            folder = self.key(ran_in)
+            if folder not in self.exec_folders:
+                self.exec_folders.append(folder)
         if tool in _EXEC_TOOLS:
             self.exec_windows.append(
                 (self._exec_started, time.time_ns(), successful, self.sequence)
@@ -1222,6 +1235,9 @@ class CompletionEvidence:
         # A script or shell command that produced the file counts as its write.
         for path in paths:
             self._find_executor_writes(self.request_key(path))
+        self._find_bare_outputs(
+            {path for path in paths if path and ntpath.basename(path) == path}
+        )
         written = {key for key, item in self.files.items() if item.written}
         written_names = {os.path.normcase(ntpath.basename(key)) for key in written}
         pending = []
@@ -1413,6 +1429,7 @@ class CompletionEvidence:
                     if item.written
                 ]
                 + self.named_folders
+                + self.exec_folders
             )
         )
         for path in bare:

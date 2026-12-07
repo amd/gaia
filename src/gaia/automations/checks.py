@@ -16,7 +16,6 @@ depends on the folder it starts in.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
@@ -75,8 +74,39 @@ def check_argv(command: str) -> List[str]:
     return argv
 
 
+def program_on_path(name: str, search_path: Optional[str] = None) -> Optional[str]:
+    """Where PATH alone finds program *name*: never the current folder.
+
+    ``shutil.which`` looks in the current folder first on Windows, so a
+    planted ``gh.exe`` there would run instead. Relative PATH entries, and
+    one that is the current folder, are skipped for the same reason.
+    *search_path* defaults to this process's PATH.
+    """
+    if os.sep in name or (os.altsep and os.altsep in name) or ":" in name:
+        return None
+    path = os.environ.get("PATH", "") if search_path is None else search_path
+    here = os.path.normcase(os.path.realpath(os.getcwd()))
+    if os.name == "nt":
+        listed = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")
+        suffixes = [ext.lower() for ext in listed if ext]
+        if os.path.splitext(name)[1].lower() in suffixes:
+            suffixes = ["", *suffixes]
+    else:
+        suffixes = [""]
+    for entry in path.split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        if os.path.normcase(os.path.realpath(entry)) == here:
+            continue
+        for suffix in suffixes:
+            candidate = os.path.join(entry, name + suffix)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+    return None
+
+
 def _program(name: str, env: Optional[Dict[str, str]]) -> Optional[str]:
-    program = shutil.which(name, path=(env or {}).get("PATH"))
+    program = program_on_path(name, (env or {}).get("PATH"))
     # A .cmd or .bat launcher runs through cmd.exe, which re-reads its arguments.
     if program and os.name == "nt" and not program.lower().endswith(".exe"):
         return None

@@ -8,6 +8,7 @@ import { AgentRecovery } from './AgentRecovery';
 import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
 import { FolderChip } from './FolderChip';
+import { InternetChip } from './InternetChip';
 import { RunModeChip } from './RunModeChip';
 import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
@@ -204,7 +205,6 @@ function SetupFailed({ error }: { error: string }) {
 export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false }: NewChatProps) {
     const t = useT();
     const researchMode = useResearchMode(null);
-    const localOnly = useChatStore((s) => s.localOnly);
     const starting = useChatStore((s) => isStarting(s.systemStatus));
     const download = useChatStore((s) => s.systemStatus?.download_progress ?? null);
     // Moot once chats run in the cloud or a local model has loaded after all.
@@ -416,7 +416,7 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                         autoFocus
                         inputRef={inputRef}
                         placeholder={researchMode ? t('composer.researchPlaceholder') : undefined}
-                        leftControls={<><PermissionModeChip sessionId={null} /><PrivateChip disabled={sending} /><ResearchChip sessionId={null} disabled={sending} localOnly={localOnly} compact /></>}
+                        leftControls={<><PermissionModeChip sessionId={null} /><PrivateChip disabled={sending} /><InternetChip disabled={sending} /><ResearchChip sessionId={null} disabled={sending} compact /></>}
                         rightControls={<RunModeChip />}
                     />
                 </div>

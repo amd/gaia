@@ -51,6 +51,7 @@ from gaia.agents.install_hints import (
     gaia_extra_requirements,
     resolve_pip_frontend,
 )
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.frozen import is_frozen
 from gaia.installer import model_choice
 from gaia.installer._stdin import stdin_is_tty
@@ -352,6 +353,8 @@ class ChatModelChoice:
     #: The smaller default this PC would get now, when an install that already
     #: had Gemma downloaded keeps it instead.
     kept_over: Optional[str] = None
+    #: The retired large default this pick replaces as ``default_model``.
+    replaces: Optional[str] = None
 
     @property
     def forced_by_free_memory(self) -> bool:
@@ -404,6 +407,9 @@ def resolve_init_chat_model(
         and (runs_on_npu(configured) or not on_npu)
     )
     if is_local:
+        upgrade = _retired_default_upgrade(client, configured)
+        if upgrade is not None:
+            return upgrade
         if enforce_fit:
             _refuse_if_it_does_not_fit(client, configured)
         return ChatModelChoice(model_id=configured, user_set=True, skipped=[])
@@ -438,6 +444,37 @@ def resolve_init_chat_model(
         skipped=skipped,
         capacity=capacity,
         capacity_pick=capacity_pick,
+    )
+
+
+def _retired_default_upgrade(client, configured: str) -> Optional[ChatModelChoice]:
+    """Qwen4 for a PC whose saved ``default_model`` is the retired Qwen3.6, where
+    the ladder picks Qwen4 now; else None, which keeps Qwen3.6.
+
+    GAIA records nothing about who set ``default_model``, and `gaia init` saved
+    Qwen3.6 there on every PC it picked it for, so it reads as the hardware's
+    pick. A PC Qwen4 does not fit keeps Qwen3.6, which already runs there. Once
+    Qwen4 is downloaded the move has happened, so a Qwen3.6 picked after it stays.
+    """
+    from gaia.llm.lemonade_client import (
+        LARGE_DEFAULT_MODEL_NAME,
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        recommend_default_chat_model,
+    )
+
+    if not model_choice.ids_match(configured, RETIRED_LARGE_DEFAULT_MODEL_NAME):
+        return None
+    if client.check_model_available(LARGE_DEFAULT_MODEL_NAME):
+        return None
+    model_id, skipped, capacity = recommend_default_chat_model(client)
+    if model_id != LARGE_DEFAULT_MODEL_NAME:
+        return None
+    return ChatModelChoice(
+        model_id=model_id,
+        user_set=False,
+        skipped=skipped,
+        capacity=capacity,
+        replaces=configured,
     )
 
 
@@ -845,7 +882,10 @@ def check_setup_status(
     except LemonadeClientError as e:
         return SetupStatus(
             ready=False,
-            reasons=[f"Lemonade Server at {base_url} is not reachable: {e}"],
+            reasons=[
+                f"Lemonade Server at {redact_url_userinfo(base_url)} "
+                f"is not reachable: {e}"
+            ],
             stage="server",
         )
     if configured:
@@ -859,7 +899,10 @@ def check_setup_status(
     except LemonadeClientError as e:
         return SetupStatus(
             ready=False,
-            reasons=[f"Could not read the model list from {base_url}: {e}"],
+            reasons=[
+                "Could not read the model list from "
+                f"{redact_url_userinfo(base_url)}: {e}"
+            ],
             stage="server",
             model_list_unread=isinstance(e, ModelListShapeError),
         )
@@ -2217,6 +2260,10 @@ class InitCommand:
 
         return external_mode_active()
 
+    def _on_users_server(self) -> bool:
+        """A Lemonade the user runs, where GAIA installs and changes nothing."""
+        return self._uses_saved_server() or bool(self._lemonade_base_url)
+
     def _ensure_lemonade_ready(self) -> bool:
         """Get a Lemonade Server answering: the configured one, or GAIA's own.
 
@@ -2456,6 +2503,13 @@ class InitCommand:
         if not (isinstance(npu, dict) and npu.get("available")):
             return
         self._print(f"   NPU detected: {npu.get('name', 'AMD NPU')}")
+        if self._on_users_server():
+            self._print(
+                "   Your Lemonade Server is yours to set up, so GAIA does not install "
+                "its NPU backend. To use the NPU models, install the 'flm:npu' "
+                "backend in Lemonade."
+            )
+            return
         if not self._install_backend("flm:npu", "flm"):
             self._print_warning(
                 "The NPU models will not be offered until Lemonade's NPU backend "
@@ -2547,7 +2601,7 @@ class InitCommand:
         from gaia.llm.lemonade_client import LemonadeClient
         from gaia.llm.model_server_info import available_llamacpp_backends
 
-        if self.skip_models or self._uses_saved_server() or self._lemonade_base_url:
+        if self.skip_models or self._on_users_server():
             return True
         client = LemonadeClient(verbose=self.verbose)
         # Vulkan is the GPU backend GAIA has tested: fetch it, and make it GAIA's choice.
@@ -2630,7 +2684,8 @@ class InitCommand:
 
     def _record_chat_choice(self, config) -> None:
         """Save a hardware-picked chat model as ``default_model`` so every agent
-        resolves to it. Never overwrites a model the user chose, except under
+        resolves to it. Never overwrites a model the user chose, except the
+        retired large default (:func:`_retired_default_upgrade`) and under
         ``--profile npu``: asking for the NPU is the choice, so its model
         replaces a local ``default_model`` and ``last_model``, the one the Agent
         UI and TUI start on. A Claude or cloud model is left as it is.
@@ -2668,6 +2723,14 @@ class InitCommand:
             if replaceable(config.last_model):
                 config.last_model = choice.model_id
                 config.last_provider = "local"
+            return
+        if choice.replaces and model_choice.ids_match(
+            config.default_model, choice.replaces
+        ):
+            config.default_model = choice.model_id
+            # Chat would otherwise reopen on the retired model it was left on.
+            if model_choice.ids_match(config.last_model, choice.replaces):
+                config.last_model = choice.model_id
             return
         if choice.user_set or config.default_model:
             return
@@ -3499,7 +3562,14 @@ class InitCommand:
                     # The local model set up above, even when default_model is cloud.
                     model=self._chat_model(client),
                 )
-                if success:
+                loaded_ctx = LemonadeManager.get_context_size()
+                if success and loaded_ctx and loaded_ctx < min_ctx:
+                    # ensure_ready accepts a model capped by its trained context.
+                    self._print_success(
+                        f"Context size: {loaded_ctx} tokens, the most this "
+                        f"model supports ({min_ctx} was asked for)"
+                    )
+                elif success:
                     self._print_success(f"Context size verified: {min_ctx} tokens")
                 else:
                     self._print_error(
@@ -3864,7 +3934,8 @@ class InitCommand:
             )
         return (
             f"No chat agent is installed: the '{self.profile}' profile sets up "
-            "models only. Install the GAIA agent with: gaia init"
+            "models only. Install the GAIA agent with: gaia init "
+            "(no --profile)"
         )
 
     def _ensure_hub_agent_installed(self) -> None:

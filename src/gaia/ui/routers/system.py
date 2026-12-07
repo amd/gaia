@@ -620,6 +620,9 @@ def _loaded_chat_entry(
 # Most the Lemonade probes in /api/system/status may take together.
 _STATUS_PROBE_BUDGET_S = 20.0
 
+# Addresses a model server answered at since this backend started.
+_answered_urls: set = set()
+
 # The daemon start of GAIA's own stopped server that a status poll asked for.
 _own_server_restart: Optional[threading.Thread] = None
 _own_server_restart_failed_at: Optional[float] = None
@@ -695,7 +698,12 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     # renders the same answer. Never fatal: a banner losing its hint is far
     # better than the status endpoint failing.
     try:
-        from gaia.llm.lemonade_launcher import describe_start_hint, gaia_runs_lemonade
+        from gaia.llm.lemonade_launcher import (
+            NOT_INSTALLED_START_HINT,
+            chosen_server_start_hint,
+            describe_start_hint,
+            gaia_runs_lemonade,
+        )
 
         # GAIA starts its own server by itself; the app has nothing to tell
         # the user to run, so its own "it starts on its own" line shows.
@@ -705,6 +713,14 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             hint = describe_start_hint(_MIN_CONTEXT_SIZE)
             status.start_instruction = hint.instruction
             status.start_command = hint.command
+            status_url = resolve_lemonade_base_url()
+            # A server that answered here before is installed, just stopped.
+            if (
+                hint.instruction == NOT_INSTALLED_START_HINT
+                and status_url in _answered_urls
+            ):
+                status.start_instruction = chosen_server_start_hint(status_url)
+                status.start_command = None
     except Exception as exc:  # noqa: BLE001
         logger.warning("system status: could not resolve the start hint: %s", exc)
 
@@ -748,6 +764,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             health_resp = await client.get(f"{base_url}/health", headers=_auth)
             if health_resp.status_code == 200:
                 status.lemonade_running = True
+                _answered_urls.add(base_url)
                 health_data = health_resp.json()
                 status.lemonade_version = health_data.get("version")
                 loaded_models = [
@@ -1229,12 +1246,42 @@ def _flagship_agent_setting() -> tuple[str, bool]:
     return fetch.saved_flagship(), fetch.native_flagship() is not None
 
 
-def _set_flagship_agent(choice: str) -> None:
+def _busy_chats(db: ChatDatabase) -> List[Dict[str, Any]]:
+    """The chats with a turn in flight, each with its title and whether it waits on the user."""
+    chats = []
+    for sid in run_manager.active_sessions():
+        run = run_manager.get(sid)
+        handler = run.handler if run is not None else None
+        session = db.get_session(sid) or {}
+        chats.append(
+            {
+                "id": sid,
+                "title": session.get("title") or "",
+                "waiting": bool(handler is not None and handler.waiting_on()),
+            }
+        )
+    return chats
+
+
+def _chat_busy_message(chats: List[Dict[str, Any]]) -> str:
+    """Words the refusal to switch agents while *chats* are in flight."""
+    names = ", ".join(f"\u201c{c['title'] or 'New Chat'}\u201d" for c in chats)
+    if all(c["waiting"] for c in chats):
+        return (
+            f"GAIA is waiting for your answer in {names}, and switching agents now "
+            "would cut that off. Answer or stop it, then switch."
+        )
+    return (
+        "GAIA is answering in a chat, and switching agents now would cut "
+        f"that answer off. Let it finish or stop it, then switch. In flight: {names}."
+    )
+
+
+def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
     """Save the agent choice and stop the running agent so the next message starts the new one."""
     from gaia.config import GaiaConfig
     from gaia.daemon.sidecars import fetch
     from gaia.daemon.sidecars.errors import SidecarError
-    from gaia.ui.run_manager import run_manager
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.sidecar import daemon_client
 
@@ -1272,15 +1319,14 @@ def _set_flagship_agent(choice: str) -> None:
                 ),
             },
         )
-    if run_manager.active_sessions():
+    chats = _busy_chats(db)
+    if chats:
         raise HTTPException(
             status_code=409,
             detail={
                 "status": "agent_switch_chat_busy",
-                "message": (
-                    "GAIA is answering in a chat, and switching agents now would cut "
-                    "that answer off. Let it finish or stop it, then switch."
-                ),
+                "message": _chat_busy_message(chats),
+                "chats": chats,
             },
         )
     GaiaConfig.save_key("flagship_agent", choice)
@@ -1483,6 +1529,35 @@ def _resolve_dynamic_tools_setting() -> tuple[bool, bool]:
     return GaiaConfig.load().dynamic_tools, False
 
 
+def _history_compaction_fields() -> Dict[str, bool]:
+    """The summarize-older-turns switch as the Settings pane shows it.
+
+    ``GAIA_HISTORY_COMPACTION`` decides when set (the switch is then locked);
+    otherwise the saved setting. Light mode never summarizes, so the pane says so.
+    """
+    from gaia import harness_modes
+    from gaia.agents.base.history_compaction import (
+        CONFIG_KEY,
+        UNSUMMARIZED_MODE,
+        compaction_env_override,
+    )
+    from gaia.config import GaiaConfig
+
+    try:
+        override = compaction_env_override()
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    return {
+        "history_compaction": (
+            override
+            if override is not None
+            else bool(getattr(GaiaConfig.load(), CONFIG_KEY))
+        ),
+        "history_compaction_locked": override is not None,
+        "history_compaction_light": harness_modes.current().mode == UNSUMMARIZED_MODE,
+    }
+
+
 @router.get("/api/settings", response_model=SettingsResponse)
 async def get_settings(db: ChatDatabase = Depends(get_db)):
     """Get current user settings with model status."""
@@ -1509,6 +1584,7 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_history_compaction_fields(),
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
         **_developer_mode_fields(db, flagship_agent),
@@ -1549,6 +1625,7 @@ def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
         return None
     db.set_setting("custom_model", None)
     local = providers._active_view(db)
+    server_down = False
     try:
         if local["model"]:
             providers.select_model(
@@ -1558,10 +1635,13 @@ def _pick_local_under_local_only(db: ChatDatabase) -> Optional[Dict[str, Any]]:
         reason = local["config_error"]
     except HTTPException as e:
         reason = e.detail
+        # 503 is the providers router's "model server not answering".
+        server_down = e.status_code == 503
     return {
         "code": "saved_models_not_checked",
         "severity": "warning",
         "reason": f"the local model could not be picked: {reason}",
+        "cause": "model_server_down" if server_down else None,
     }
 
 
@@ -1663,6 +1743,17 @@ async def update_settings(
         logger.info("Dynamic tools setting persisted: %s", request.dynamic_tools)
 
     if (
+        "history_compaction" in request.model_fields_set
+        and request.history_compaction is not None
+    ):
+        # Saved even while GAIA_HISTORY_COMPACTION decides, so it applies once unset.
+        from gaia.agents.base.history_compaction import CONFIG_KEY
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_key(CONFIG_KEY, request.history_compaction)
+        logger.info("Chat summaries setting saved: %s", request.history_compaction)
+
+    if (
         "developer_mode" in request.model_fields_set
         and request.developer_mode is not None
     ):
@@ -1698,7 +1789,7 @@ async def update_settings(
     ):
         # Changes the program this PC runs, so only someone at this PC may ask.
         security.require_local_pc(http_request)
-        await run_in_threadpool(_set_flagship_agent, request.flagship_agent)
+        await run_in_threadpool(_set_flagship_agent, request.flagship_agent, db)
 
     policy_warnings: List[str] = []
     policy_notices: List[Dict[str, Any]] = []
@@ -1737,6 +1828,7 @@ async def update_settings(
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_history_compaction_fields(),
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
         **_developer_mode_fields(db, flagship_agent),
@@ -1759,6 +1851,7 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     ``custom_model`` is the user's chat model override, if any.
     """
     from gaia.config import GaiaConfig
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_client import (
         LemonadeClient,
         LemonadeClientError,
@@ -1773,11 +1866,12 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     try:
         health = client.health_check(timeout=5)
     except LemonadeClientError as exc:
-        logger.info("model server: %s did not answer: %s", base_url, exc)
+        shown = redact_url_userinfo(base_url)
+        logger.info("model server: %s did not answer: %s", shown, exc)
         return ModelServerInfo(
             reachable=False,
-            error=f"Lemonade is not answering at {base_url}.",
-            base_url=base_url,
+            error=f"Lemonade is not answering at {shown}.",
+            base_url=shown,
             owner=owner,
             preferred_backend=preferred,
         )
@@ -1973,6 +2067,34 @@ def _running_index_ids(request: Request) -> List[str]:
     if monitor is not None:
         ids.extend(d for d in monitor.reindexing_docs if d not in ids)
     return ids
+
+
+class WindowVisibility(BaseModel):
+    """Whether the desktop app's window is out of sight."""
+
+    hidden: bool
+
+
+@router.post(
+    "/api/system/window-visibility",
+    response_model=WindowVisibility,
+    dependencies=[
+        Depends(security.require_ui_header),
+        Depends(security.require_local_pc),
+    ],
+)
+def window_visibility(body: WindowVisibility) -> WindowVisibility:
+    """The desktop app's window went to the tray or was minimised, or came back.
+
+    GAIA's daemon unloads the models of an app that has sat hidden and unused
+    (``hidden_idle_unload_minutes``); the next message loads them again. Only
+    the desktop app calls this: a browser tab never reports, so it always
+    counts as showing.
+    """
+    from gaia.llm.lemonade_service import set_window_hidden
+
+    set_window_hidden(body.hidden)
+    return body
 
 
 @router.get("/api/system/work-in-progress", response_model=WorkInProgress)

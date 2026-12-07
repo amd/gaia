@@ -972,8 +972,19 @@ def _enable_backend_fault_log(log):
     )
 
 
+_WORKING_DIR_HELP = (
+    "Folder a new Agent UI chat works in (sets GAIA_WORKING_DIR; default: the "
+    "folder GAIA is started in). Each chat can still pick its own."
+)
+
+
 def _launch_agent_ui(
-    port=AGENT_UI_PORT, base_url=None, log=None, debug=False, webui_dist=None
+    port=AGENT_UI_PORT,
+    base_url=None,
+    log=None,
+    debug=False,
+    webui_dist=None,
+    working_dir=None,
 ):
     """Launch the Agent UI server (FastAPI + uvicorn).
 
@@ -994,11 +1005,16 @@ def _launch_agent_ui(
             start_model_server_owner,
         )
 
+        if working_dir:
+            os.environ["GAIA_WORKING_DIR"] = working_dir
         # Forward --base-url to the UI server via environment variable
         if base_url:
             os.environ["LEMONADE_BASE_URL"] = base_url
-            log.info(f"Using remote Lemonade server: {base_url}")
-            print(f"Remote Lemonade server: {base_url}")
+            from gaia.credential_shapes import redact_url_userinfo
+
+            shown_url = redact_url_userinfo(base_url)
+            log.info(f"Using remote Lemonade server: {shown_url}")
+            print(f"Remote Lemonade server: {shown_url}")
 
         # Advertise 127.0.0.1 to match the bind host below — on Windows
         # "localhost" can resolve to IPv6 ::1 and fail against this IPv4 listener.
@@ -1150,6 +1166,26 @@ def _hide_subcommands(subparsers, names) -> None:
 HIDDEN_TOP_LEVEL_COMMANDS = ("hub", "agent-program")
 HIDDEN_AGENT_COMMANDS = ("init", "version", "pack", "publish", "login")
 
+# Commands whose packages the installed GAIA doesn't carry: hidden there, and
+# refused in one line instead of failing on an import it can never satisfy.
+SOURCE_ONLY_COMMANDS = ("youtube", "perf-vis")
+
+
+def _source_only_message(argv, parser=None) -> Optional[str]:
+    """Why this installed GAIA can't run the command, or ``None``."""
+    from gaia.frozen import is_frozen
+
+    if not is_frozen():
+        return None
+    tokens = _command_tokens(argv, parser or build_parser())
+    if not tokens or tokens[0] not in SOURCE_ONLY_COMMANDS:
+        return None
+    return (
+        f"`gaia {tokens[0]}` isn't part of this GAIA install. It runs from a "
+        "source install of GAIA: https://amd-gaia.ai/docs/reference/dev"
+    )
+
+
 # Removed commands: old scripts get the replacement instead of "invalid choice".
 RETIRED_TOP_LEVEL_COMMANDS = {
     "email": (
@@ -1261,6 +1297,7 @@ def build_parser():
         default=None,
         help="Path to pre-built Agent UI frontend dist directory (used with --ui)",
     )
+    parser.add_argument("--working-dir", default=None, help=_WORKING_DIR_HELP)
     parser.add_argument(
         "--cli",
         action="store_true",
@@ -1623,6 +1660,7 @@ def build_parser():
         default=None,
         help="Path to pre-built Agent UI frontend dist directory (used with --ui)",
     )
+    chat_parser.add_argument("--working-dir", default=None, help=_WORKING_DIR_HELP)
     talk_parser = subparsers.add_parser(
         "talk",
         help="Start voice conversation with Gaia",
@@ -3621,6 +3659,33 @@ afterwards (or `swebench <run_dir>` does, later).
     # Memory status command
     _ = memory_subparsers.add_parser("status", help="Show memory statistics")
 
+    # Memory forget command
+    memory_forget_parser = memory_subparsers.add_parser(
+        "forget",
+        help="Permanently erase learned skill deltas and procedures",
+    )
+    memory_forget_parser.add_argument(
+        "--learned",
+        action="store_true",
+        help="Hard-delete learned records, embeddings, and vector index entries",
+    )
+    memory_forget_parser.add_argument(
+        "--agent",
+        default=None,
+        help="Limit erasure to learned skill deltas for this agent scope",
+    )
+    memory_forget_parser.add_argument(
+        "--skill",
+        default=None,
+        help="Limit erasure to learned records for this skill or procedure name",
+    )
+    memory_forget_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Skip confirmation prompt for unscoped erasure",
+    )
+
     # Memory bootstrap command
     memory_bootstrap_parser = memory_subparsers.add_parser(
         "bootstrap",
@@ -4121,7 +4186,12 @@ afterwards (or `swebench <run_dir>` does, later).
     )
 
     _register_uninstall_subparser(subparsers, parent_parser)
-    _hide_subcommands(subparsers, HIDDEN_TOP_LEVEL_COMMANDS)
+    from gaia.frozen import is_frozen
+
+    _hide_subcommands(
+        subparsers,
+        HIDDEN_TOP_LEVEL_COMMANDS + (SOURCE_ONLY_COMMANDS if is_frozen() else ()),
+    )
     return parser
 
 
@@ -5033,6 +5103,9 @@ def main():
     retired = _retired_command_message(sys.argv[1:], parser)
     if retired:
         parser.exit(2, f"gaia: error: {retired}\n")
+    source_only = _source_only_message(sys.argv[1:], parser)
+    if source_only:
+        parser.exit(1, f"gaia: {source_only}\n")
 
     args = parser.parse_args()
     apply_login_path()  # after parsing, so --version and -h skip the shell
@@ -5126,6 +5199,7 @@ def main():
                 log=log,
                 debug=getattr(args, "debug", False),
                 webui_dist=getattr(args, "ui_dist", None),
+                working_dir=getattr(args, "working_dir", None),
             )
             return
 
@@ -5141,6 +5215,7 @@ def main():
             log=log,
             debug=getattr(args, "debug", False),
             webui_dist=getattr(args, "ui_dist", None),
+            working_dir=getattr(args, "working_dir", None),
         )
         return
 
@@ -5219,6 +5294,7 @@ def main():
             log=log,
             debug=getattr(args, "debug", False),
             webui_dist=getattr(args, "ui_dist", None),
+            working_dir=getattr(args, "working_dir", None),
         )
         return
 
@@ -5326,8 +5402,10 @@ def main():
                 if getattr(args, "force", False):
                     # Identity-checked above; taskkill /T also reaps adapter children.
                     if os.name == "nt":
+                        from gaia.utils.process_tree import taskkill_exe
+
                         result = subprocess.run(
-                            ["taskkill", "/F", "/T", "/PID", str(pid)],
+                            [taskkill_exe(), "/F", "/T", "/PID", str(pid)],
                             capture_output=True,
                             text=True,
                             check=False,
@@ -6902,6 +6980,11 @@ def handle_config_command(args):
         )
         sys.exit(1)
 
+    # Before the load: this is how an unreadable saved value gets fixed.
+    if action == "set" and args.key in ("harness_mode", "harness_parts"):
+        _set_features(args.key, args.value, path, config_file)
+        return
+
     try:
         cfg = GaiaConfig.load(path)
     except GaiaConfigError as e:
@@ -6967,6 +7050,42 @@ def handle_config_command(args):
         print(f"✅ Set {args.key} = {cfg.get(args.key)}")
         print(f"   Saved to {config_file}")
         return
+
+
+def _set_features(key, value, path, config_file) -> None:
+    """``gaia config set harness_mode|harness_parts``, even over an unreadable saved value."""
+    from gaia import harness_modes
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    other = "harness_parts" if key == "harness_mode" else "harness_mode"
+    check = {
+        "harness_mode": harness_modes.validate_mode,
+        "harness_parts": harness_modes.validate_parts,
+    }
+    dropped = []
+    try:
+        fresh = GaiaConfig()
+        fresh.set(key, value)
+        stored = getattr(fresh, key)
+
+        def mutate(doc: dict) -> None:
+            doc[key] = stored
+            if other in doc:
+                try:
+                    check[other](doc[other])
+                except ValueError:
+                    dropped.append(doc.pop(other))
+
+        GaiaConfig.edit_doc(mutate, path)
+    except GaiaConfigError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+    print(
+        f"✅ Set {key} = {stored if stored not in (None, {}) else 'automatic' if key == 'harness_mode' else stored}"
+    )
+    if dropped:
+        print(f"   Removed {other}, which could not be read: {dropped[0]!r}")
+    print(f"   Saved to {config_file}")
 
 
 def _set_run_mode(value, config_file) -> None:
@@ -7700,7 +7819,7 @@ def handle_memory_command(args):
     """
     if not hasattr(args, "memory_action") or args.memory_action is None:
         print("❌ Error: No memory action specified")
-        print("Available actions: status, bootstrap")
+        print("Available actions: status, bootstrap, forget")
         print("Run 'gaia memory --help' for more information")
         return
 
@@ -7708,6 +7827,60 @@ def handle_memory_command(args):
         _handle_memory_status()
     elif args.memory_action == "bootstrap":
         _handle_memory_bootstrap(args)
+    elif args.memory_action == "forget":
+        _handle_memory_forget(args)
+
+
+def _handle_memory_forget(args):
+    """Permanently delete learned records, embeddings, and vector index state."""
+    from gaia.agents.base.memory_store import MemoryScrubError, MemoryStore
+
+    if not getattr(args, "learned", False):
+        print(
+            "❌ Error: Specify --learned to erase learned skill deltas and procedures"
+        )
+        print("Usage: gaia memory forget --learned [--agent AGENT] [--skill SKILL]")
+        sys.exit(1)
+
+    try:
+        store = MemoryStore()
+    except Exception as e:
+        print(f"❌ Error opening memory database: {e}")
+        sys.exit(1)
+
+    agent = getattr(args, "agent", None)
+    skill = getattr(args, "skill", None)
+
+    try:
+        if not agent and not skill:
+            pending = store.count_learned()
+            print(
+                f"About to permanently erase {pending['skill_deltas']} learned "
+                f"skill delta(s) and {pending['procedures']} learned procedure(s)."
+            )
+            if not getattr(args, "yes", False):
+                try:
+                    answer = input("Proceed? [y/N]: ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    answer = ""
+                if answer not in ("y", "yes"):
+                    print("Aborted; no learned records were deleted.")
+                    sys.exit(1)
+
+        counts = store.forget_learned(
+            agent=agent,
+            skill=skill,
+        )
+    except MemoryScrubError as e:
+        print(f"❌ {e}")
+        sys.exit(1)
+    finally:
+        store.close()
+
+    print(
+        f"Deleted {counts['skill_deltas']} learned skill delta(s) and "
+        f"{counts['procedures']} learned procedure(s) along with their embeddings."
+    )
 
 
 def _handle_memory_status():
@@ -9901,8 +10074,20 @@ def _handle_hub_list(args):
 
 
 def _handle_hub_install(args):
-    inst = _hub_daemon()
+    from gaia.skills.human_only import (
+        AGENT_INSTALL_MESSAGE,
+        SkillHumanOnlyError,
+        require_user_terminal,
+    )
+
     agent_id = args.agent_id
+    # The daemon installs in its own, unmarked process: check the caller here.
+    try:
+        require_user_terminal("gaia hub install", AGENT_INSTALL_MESSAGE)
+    except SkillHumanOnlyError as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        sys.exit(1)
+    inst = _hub_daemon()
     r = _hub_request(
         inst,
         "POST",
@@ -10116,7 +10301,12 @@ def handle_lemonade_choice_command(args):
     action = args.lemonade_action
     try:
         if action == "status":
+            from gaia.credential_shapes import redact_url_userinfo
+
             info = choice.describe()
+            for field in ("base_url", "saved_base_url", "env_url_ignored"):
+                if isinstance(info.get(field), str):
+                    info[field] = redact_url_userinfo(info[field])
             if getattr(args, "json", False):
                 print(json.dumps(info))
                 return
@@ -10566,8 +10756,10 @@ def handle_mcp_stop(_args):
         try:
             print(f"🔄 Stopping MCP bridge process (PID: {pid})")
             if sys.platform.startswith("win"):
+                from gaia.utils.process_tree import taskkill_exe
+
                 subprocess.run(
-                    ["taskkill", "/F", "/PID", str(pid)], check=True, timeout=30
+                    [taskkill_exe(), "/F", "/PID", str(pid)], check=True, timeout=30
                 )
                 print(f"✅ Stopped MCP bridge (PID: {pid})")
             else:

@@ -20,13 +20,13 @@ import threading
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from starlette.requests import ClientDisconnect
 
 from gaia.audio.media import MEDIA_EXTENSIONS, prune_older_than
 from gaia.env import child_env
-from gaia.security import read_block
+from gaia.security import AllowedPathsEnvError, read_block
 from gaia.upload_names import (
     place_copy,
     reserve_copy_path,
@@ -37,6 +37,8 @@ from gaia.utils.text_decoding import file_encoding
 from gaia.utils.user_folders import documents_dir
 
 from .. import generated_media, session_environment
+from ..database import ChatDatabase
+from ..dependencies import get_db
 from ..models import (
     BrowseResponse,
     FileEntry,
@@ -481,7 +483,9 @@ async def browse_files(path: Optional[str] = None):
 
 
 @router.post("/api/files/open")
-async def open_file_or_folder(request: OpenFileRequest):
+async def open_file_or_folder(
+    request: OpenFileRequest, db: ChatDatabase = Depends(get_db)
+):
     """Open a file or its containing folder in the system file explorer.
 
     Args:
@@ -490,6 +494,8 @@ async def open_file_or_folder(request: OpenFileRequest):
                        (default: true for files, ignored for folders).
         request.launch: If true, open the file itself in its default app.
                        Refused for anything but documents, data and images.
+        request.session_id: The chat asking; paths inside the folders it was
+                       granted open even when they sit outside the home folder.
     """
     import subprocess
 
@@ -515,10 +521,11 @@ async def open_file_or_folder(request: OpenFileRequest):
     try:
         resolved.relative_to(home)
     except ValueError:
-        raise HTTPException(
-            status_code=403,
-            detail="Access restricted to files under user home directory",
-        )
+        if not await _within_chat_scope(db, request.session_id, resolved):
+            raise HTTPException(
+                status_code=403,
+                detail="Access restricted to files under user home directory",
+            )
 
     # Check symlink after home restriction
     try:
@@ -555,7 +562,9 @@ async def open_file_or_folder(request: OpenFileRequest):
                 subprocess.Popen(["open", "-R", str(resolved)])
             else:
                 target = resolved if resolved.is_dir() else resolved.parent
-                subprocess.Popen(["open", str(target)])
+                # `open` launches a bundle (an .app is a folder), so show it instead.
+                flag = ["-R"] if _may_be_macos_bundle(target) else []
+                subprocess.Popen(["open", *flag, str(target)])
         else:
             target = resolved if resolved.is_dir() else resolved.parent
             subprocess.Popen(["xdg-open", str(target)], env=child_env())
@@ -567,6 +576,70 @@ async def open_file_or_folder(request: OpenFileRequest):
             status_code=500,
             detail="Failed to open file or folder. Check server logs for details.",
         )
+
+
+#: Bundle extensions macOS runs or loads code from when one is opened.
+_MACOS_CODE_BUNDLES = frozenset(
+    {
+        ".app",
+        ".action",
+        ".appex",
+        ".bundle",
+        ".component",
+        ".framework",
+        ".kext",
+        ".mdimporter",
+        ".osax",
+        ".plugin",
+        ".prefpane",
+        ".qlgenerator",
+        ".saver",
+        ".scptd",
+        ".service",
+        ".vst",
+        ".vst3",
+        ".wdgt",
+        ".workflow",
+        ".xpc",
+    }
+)
+
+
+def _may_be_macos_bundle(folder: Path) -> bool:
+    """Whether ``open`` could launch *folder* rather than show it in Finder.
+
+    A bundle is known by its extension or by the ``Contents`` / ``Info.plist``
+    every app carries; any one of them is enough to only reveal it.
+    """
+    if folder.suffix.lower() in _MACOS_CODE_BUNDLES:
+        return True
+    return (folder / "Contents").exists() or (folder / "Info.plist").exists()
+
+
+async def _within_chat_scope(
+    db: ChatDatabase, session_id: Optional[str], resolved: Path
+) -> bool:
+    """Whether *resolved* sits inside a folder or file this chat was granted.
+
+    ``resolved`` has already followed symlinks, so a link out of a granted
+    folder lands outside it and is refused.
+    """
+    if not session_id:
+        return False
+    session = db.get_session(session_id)
+    if session is None:
+        return False
+    try:
+        scope = await asyncio.to_thread(session_environment.describe, db, session)
+    except AllowedPathsEnvError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    try:
+        return any(
+            session_environment.within(str(resolved), entry["path"])
+            for entry in scope["folders"]
+        )
+    except (OSError, ValueError):
+        return False
 
 
 def _launch_file(resolved: Path) -> dict:

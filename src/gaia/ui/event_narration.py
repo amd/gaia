@@ -182,6 +182,7 @@ _NARRATION_OVERRIDES = {
     "fetch_page": "Reading web page",
     "fetch_webpage": "Reading web page",
     "get_system_info": "Checking this PC",
+    "open_url": "Opening link",
     "get_file_preview": "Previewing file",
     "transcribe_media": "Transcribing recording",
     "refine_transcript": "Preparing transcript",
@@ -225,8 +226,13 @@ _NARRATION_OVERRIDES = {
     "take_screenshot": "Taking a screenshot",
     "text_to_speech": "Reading aloud",
     "unload_skill": "Putting away skill",
+    "check_cli_setup": "Checking tool setup",
+    "install_cli": "Installing tool",
     "search_tools": "Looking up tools",
     "wait_for_condition": "Waiting for condition",
+    "read_terminal": "Watching the terminal",
+    "send_terminal_input": "Typing in the terminal",
+    "stop_terminal_command": "Stopping the command",
 }
 
 #: Substrings marking a tool that shells out. The narration for these MUST
@@ -252,8 +258,9 @@ MEMORY_WRITE_TOOLS = frozenset({"remember", "update_memory", "forget"})
 #: Placeholder substituted for private memory text in activity cards and summaries.
 PRIVATE_MEMORY_PLACEHOLDER = "[private]"
 
-_UUID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+#: A memory id: the Python agent's UUID, or gaiacpp's "m" plus hex digits.
+_MEMORY_ID_RE = re.compile(
+    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|m[0-9a-f]{8,})$",
     re.IGNORECASE,
 )
 
@@ -450,7 +457,11 @@ def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str
         detail = None
     else:
         detail = _salient_arg(args)
-        if detail and name in ("forget", "update_memory") and _UUID_RE.match(detail):
+        if (
+            detail
+            and name in ("forget", "update_memory")
+            and _MEMORY_ID_RE.match(detail)
+        ):
             detail = None
         if detail and name in _FILE_NAME_TOOLS and "://" not in detail:
             detail = PureWindowsPath(detail).name or detail

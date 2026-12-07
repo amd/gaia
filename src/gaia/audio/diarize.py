@@ -103,7 +103,7 @@ def ensure_ready(progress: Optional[Callable[[str], None]] = None) -> None:
     _say = progress or (lambda _m: None)
     _ensure_package(_say)
     if getattr(sys, "frozen", False):
-        # Frozen builds diarize in-process anyway; fail before the model download.
+        # The engine is bundled, so a broken one fails before the model download.
         load_engine()
     _ensure_models(_say)
 
@@ -215,15 +215,12 @@ def diarize_in_child(
 
     sherpa-onnx holds the GIL for its whole run: in the Agent UI server that
     froze every request, keepalives included, for minutes on a long recording.
+    A frozen binary is its own interpreter: its entry runs ``-m gaia.*``.
 
     Raises:
         DiarizationError: the child failed; its message says why.
         ToolCancelled: the agent stopped waiting.
     """
-    if getattr(sys, "frozen", False):
-        # A frozen binary has no interpreter to start a child with.
-        return diarize(wav_path, num_speakers, cluster_threshold)
-
     with tempfile.TemporaryDirectory(prefix="gaia-diarize-") as scratch:
         spans_file = Path(scratch) / "spans.json"
         errors_file = Path(scratch) / "errors.txt"
@@ -244,16 +241,20 @@ def diarize_in_child(
                 env=_child_env_with_this_gaia(),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            cancel = current_cancel_event()
-            while True:
-                try:
-                    child.wait(timeout=0.25)
-                    break
-                except subprocess.TimeoutExpired:
-                    if cancel is not None and cancel.is_set():
-                        child.kill()
-                        child.wait()
-                        raise ToolCancelled() from None
+            try:
+                cancel = current_cancel_event()
+                while True:
+                    try:
+                        child.wait(timeout=0.25)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if cancel is not None and cancel.is_set():
+                            raise ToolCancelled() from None
+            finally:
+                # Any way out of the wait (Stop, Ctrl-C, an error) ends the child.
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
         if child.returncode != 0:
             said = errors_file.read_text(encoding="utf-8", errors="replace").strip()
             raise DiarizationError(
@@ -275,6 +276,9 @@ def diarize_in_child(
 
 def _child_env_with_this_gaia() -> dict:
     """The child must import this copy of GAIA, not another install."""
+    if getattr(sys, "frozen", False):
+        # The binary's -m runner puts PYTHONPATH ahead of its own bundle.
+        return child_env(relaunch_self=True, extra={"PYTHONPATH": ""})
     here = str(Path(__file__).resolve().parents[2])
     inherited = os.environ.get("PYTHONPATH")
     return child_env(
@@ -407,7 +411,13 @@ def _download(url: str, destination: Path) -> None:
     partial = destination.with_suffix(destination.suffix + ".part")
     try:
         with requests.get(url, stream=True, timeout=120) as response:
-            response.raise_for_status()
+            # raise_for_status() lets odd codes like GitHub's 618 through.
+            if not 200 <= response.status_code < 300:
+                raise DiarizationError(
+                    f"Could not download {url}: the server answered HTTP "
+                    f"{response.status_code}. Try again; diarization needs "
+                    f"one-time access to github.com. See {DOCS_URL}"
+                )
             with partial.open("wb") as handle:
                 for chunk in response.iter_content(chunk_size=1 << 20):
                     handle.write(chunk)

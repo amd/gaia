@@ -825,8 +825,9 @@ def _failure_text(model_id: str, kind: Optional[str]) -> str:
         )
     if kind == "network":
         return (
-            f"The connection dropped while downloading {model_id}. Press Retry "
-            "to continue from where it stopped."
+            f"GAIA couldn’t reach the download server for {model_id}. Check your "
+            "internet connection or proxy, then press Retry. Anything already "
+            "downloaded is kept."
         )
     if kind == "path_too_long":
         return (
@@ -1924,6 +1925,15 @@ class SetupRunner:
                 run.state, run.text = "ready", "GAIA is ready"
                 mark_initialized()
             run.note(run.error if problem else run.text)
+        if not problem:
+            # Setup's own test loaded every model; keep only what the features use.
+            from gaia.config import GaiaConfigError
+            from gaia.ui.routers import harness as features
+
+            try:
+                features.settle(free_models=True)
+            except (GaiaConfigError, ValueError) as e:
+                run.note(f"Settings › Features could not be applied: {e}")
 
     def _test_agent(self, run: SetupRun) -> Optional[str]:
         """One real turn through the agent, on the model chat will open on:

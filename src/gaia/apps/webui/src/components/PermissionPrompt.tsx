@@ -24,6 +24,7 @@ import {
 import { cmdReading, decodedPowerShell } from './shownText';
 import { pluralKey, type MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
+import { automationArgsPhrase } from '../utils/automationSchedule';
 import { MarkedText, markLtr } from './MarkedText';
 import { ChangePreview, fileChange } from './PermissionChangePreview';
 import { isForwardedNote, riskNoteText } from './riskNote';
@@ -69,19 +70,53 @@ function nameLikeArg(key: string): boolean {
     return NAME_LIKE_ARG.test(snake);
 }
 
+/** Nesting past this depth is printed without further indent, so the text stays as long as the payload. */
+const ARGS_INDENT_DEPTH = 64;
+
 /**
- * Argument values as the main field shows them: each name-like string, alone or in a
- * list, marked with that field's rule, so the expanded view reads like the card above it.
- * The rest — code, prose, the approved-exact text — stay as written for the prose pass.
+ * The arguments as `JSON.stringify(args, null, 2)` prints them, with each name-like string,
+ * alone or in a list, marked with the main field's rule, so the expanded view reads like the
+ * card above it. The rest — code, prose, the approved-exact text — stay as written for the
+ * prose pass. Built with a stack, not recursion: no nesting depth can overflow it.
  */
-function shownArgs(args: Record<string, unknown>): Record<string, unknown> {
-    const shown = (key: string, value: unknown): unknown => {
-        if (typeof value === 'string') return nameLikeArg(key) ? shownField(key, value).shown : value;
-        if (Array.isArray(value)) return value.map((item) => shown(key, item));
-        if (value && typeof value === 'object') return shownArgs(value as Record<string, unknown>);
-        return value;
-    };
-    return Object.fromEntries(Object.entries(args).map(([key, value]) => [key, shown(key, value)]));
+function argsText(args: Record<string, unknown>): string {
+    type Step = { text: string } | { key: string; value: unknown; indent: string; depth: number };
+    const out: string[] = [];
+    const steps: Step[] = [{ key: '', value: args, indent: '', depth: 0 }];
+    while (steps.length) {
+        const step = steps.pop()!;
+        if ('text' in step) {
+            out.push(step.text);
+            continue;
+        }
+        const { key, value, indent, depth } = step;
+        if (typeof value === 'string') {
+            out.push(JSON.stringify(nameLikeArg(key) ? shownField(key, value).shown : value));
+            continue;
+        }
+        if (value === null || typeof value !== 'object') {
+            out.push(JSON.stringify(value) ?? 'null');
+            continue;
+        }
+        const list = Array.isArray(value);
+        // A list's items keep its key's rule; an object's values take their own keys'.
+        const items: Array<[string, unknown]> = list
+            ? (value as unknown[]).map((item) => [key, item])
+            : Object.entries(value).filter(([, v]) => v !== undefined && typeof v !== 'function');
+        if (!items.length) {
+            out.push(list ? '[]' : '{}');
+            continue;
+        }
+        const inner = depth < ARGS_INDENT_DEPTH ? `${indent}  ` : indent;
+        const next: Step[] = [{ text: list ? '[' : '{' }];
+        items.forEach(([k, v], i) => {
+            next.push({ text: `${i ? ',' : ''}\n${inner}${list ? '' : `${JSON.stringify(k)}: `}` });
+            next.push({ key: k, value: v, indent: inner, depth: depth + 1 });
+        });
+        next.push({ text: `\n${indent}${list ? ']' : '}'}` });
+        for (let i = next.length - 1; i >= 0; i--) steps.push(next[i]);
+    }
+    return out.join('');
 }
 
 /** Automation write tools whose cadence, days, and action must stay visible instead of collapsing to `args.name`. */
@@ -110,9 +145,15 @@ function AutomationFacts({ tool, args }: { tool: string; args: Record<string, un
     } else {
         pushText('permission.automation.name', str('name'));
     }
-    pushText('permission.automation.every', str('every'), 'ltr');
-    pushText('permission.automation.when', str('at'));
-    pushText('permission.automation.days', str('days'));
+    // One phrase for the schedule; any part it can't read stays as sent, so the card never says less.
+    const schedule = automationArgsPhrase({ every: str('every'), at: str('at'), days: str('days') }, t);
+    if (schedule) {
+        rows.push([t('permission.automation.when'), <bdi>{schedule}</bdi>]);
+    } else {
+        pushText('permission.automation.every', str('every'), 'ltr');
+        pushText('permission.automation.when', str('at'));
+        pushText('permission.automation.days', str('days'));
+    }
     pushText('permission.automation.quiet', str('quiet'), 'ltr');
     if (args.alert === true) {
         rows.push([t('permission.automation.mode'), t('permission.automation.alertOnly')]);
@@ -374,7 +415,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const markedNotice = { ...notification, alwaysScope: markedScope };
     const scopeText = alwaysScopeText(markedNotice, t)
         ?? visibleStrict(notification.alwaysLabel ?? scope ?? '');
-    const alwaysButtonScope = alwaysCommandScopeRef(markedScope, (cmd) => markLtr(shortCommand(cmd)))
+    // The button is one line, so a shell command's line breaks read as "↵" there; the card above shows them whole.
+    const buttonScope = notification.alwaysScope && /^bash_execute:(?:exact|cmd):/.test(notification.alwaysScope)
+        ? visibleStrict(notification.alwaysScope.replace(/\r?\n/g, ' ↵ '))
+        : markedScope;
+    const alwaysButtonScope = alwaysCommandScopeRef(buttonScope, (cmd) => markLtr(shortCommand(cmd)))
         ?? alwaysScopeRef(markedNotice, shortPath)
         ?? shortScope(scopeText);
     const alwaysHintScope = alwaysCommandScopeRef(markedScope, markLtr)
@@ -390,9 +435,13 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const detail = field.text;
     // A call GAIA's own checks don't cover is approved on its exact text, once:
     // show that text unwrapped, the folder it runs in, and its risk note.
-    const forwarded = typeof args._risk_note === 'string' && isForwardedNote(args._risk_note);
-    const riskNote = typeof args._risk_note === 'string'
-        ? riskNoteText(args._risk_note, t, (s) => markLtr(visibleStrict(s))) : '';
+    // Hidden characters are marked in the agent's text, before the translation adds its own bidi isolates;
+    // a forwarding note marks them in its two addresses, which the card keeps left to right.
+    const rawNote = typeof args._risk_note === 'string' ? args._risk_note : '';
+    const forwarded = isForwardedNote(rawNote);
+    const riskNote = !rawNote ? ''
+        : forwarded ? riskNoteText(rawNote, t, (s) => markLtr(visibleStrict(s)))
+        : riskNoteText(visibleText(rawNote, true), t);
     // A web read runs in no folder, so its card names none.
     const folder = riskNote && notification.tool !== 'fetch_page' && typeof args.working_directory === 'string'
         ? args.working_directory : '';
@@ -490,7 +539,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}
                     {riskNote && (
                         <p className="perm-card-risk" role="note">
-                            <bdi>{forwarded ? <MarkedText text={riskNote} /> : visibleText(riskNote, true)}</bdi>
+                            <bdi>{forwarded ? <MarkedText text={riskNote} /> : riskNote}</bdi>
                         </p>
                     )}
                     {code && <CodeBlock code={visibleText(code, true)} />}
@@ -542,7 +591,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <ChevronRight size={13} className={showArgs ? 'is-open' : ''} aria-hidden="true" />
                         {t(fileChange(args) ? 'prompt.technicalDetails' : 'prompt.details')}
                     </button>
-                    {showArgs && <pre dir="ltr" className="perm-card-pre">{visibleText(JSON.stringify(shownArgs(detailArgs), null, 2), true)}</pre>}
+                    {showArgs && <pre dir="ltr" className="perm-card-pre">{visibleText(argsText(detailArgs), true)}</pre>}
                 </div>
             )}
             {suggestAlways && !expired && (

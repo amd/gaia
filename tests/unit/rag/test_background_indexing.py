@@ -497,7 +497,6 @@ def test_a_background_failure_is_reported_until_indexed_again(
 
 @pytest.fixture
 def sdk(tmp_path):
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         rag = RAGSDK(
             RAGConfig(cache_dir=str(tmp_path / "cache"), allowed_paths=[str(tmp_path)])

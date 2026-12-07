@@ -749,7 +749,7 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 	// local model never uses it, so check the picked one instead. No window check:
 	// the sidecar's ctx describes the default, not the pick.
 	if cfg.Model != "" && gaiaLemonade.IsCloudID(body.Model.ID) {
-		row := checkLocalModelDownloaded(ctx, cfg.Model, model)
+		row := checkLocalModelDownloaded(ctx, body.Lemonade.BaseURL, cfg.Model, model)
 		setRow(rep, row)
 		return row.State, false
 	}
@@ -776,14 +776,15 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 
 	model.State = StateOK
 	model.Line = body.Model.ID
+	target := ctxTarget(realHostProbe())
 	switch {
 	case body.Model.CtxSize == nil || *body.Model.CtxSize <= 0:
 		// Not loaded right now, so there is no window to judge. `/init` reports
 		// only what the server says it loaded — never a config echo — so silence
 		// here is "not known yet", not "fine".
 		model.Line += " · downloaded, not loaded yet"
-	case *body.Model.CtxSize < profileCtxTarget():
-		markCtxShortfall(&model, *body.Model.CtxSize)
+	case *body.Model.CtxSize < target:
+		markCtxShortfall(&model, *body.Model.CtxSize, target)
 	default:
 		model.Line += fmt.Sprintf(" · %s context", humanCtx(*body.Model.CtxSize))
 	}
@@ -791,8 +792,8 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 	return model.State, false
 }
 
-// markCtxShortfall reports a model loaded into a smaller context window than this
-// machine's profile pins.
+// markCtxShortfall reports a model loaded into a smaller context window than
+// target, the one this machine's profile and the saved features ask for.
 //
 // This is a green row over a broken state: the row was green, the server was
 // healthy, short turns worked — and a document-sized request came back
@@ -819,8 +820,7 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 // short-loaded model comes back context_length_exceeded, which the user
 // feels. See internal/ui/status and RootModel's listener for what Halt does
 // with this once it leaves the row.
-func markCtxShortfall(model *Row, loaded int) {
-	target := profileCtxTarget()
+func markCtxShortfall(model *Row, loaded, target int) {
 	model.State = StateUnknown
 	model.Disposition = status.DispositionHalt
 	model.Line = fmt.Sprintf("%s · %s of %s context",

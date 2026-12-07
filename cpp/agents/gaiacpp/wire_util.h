@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <random>
 #include <string>
@@ -25,6 +26,15 @@ inline std::string randomHex(size_t n) {
     std::string s;
     for (size_t i = 0; i < n; ++i) s.push_back(hex[rng() & 0xF]);
     return s;
+}
+
+/// An approval wait in words: "10 minutes", "1 second", "200 ms".
+inline std::string waitWords(std::chrono::milliseconds wait) {
+    const long long ms = wait.count();
+    auto unit = [](long long n, const char* word) { return std::to_string(n) + " " + word + (n == 1 ? "" : "s"); };
+    if (ms > 0 && ms % 60000 == 0) return unit(ms / 60000, "minute");
+    if (ms > 0 && ms % 1000 == 0) return unit(ms / 1000, "second");
+    return std::to_string(ms) + " ms";
 }
 
 }  // namespace gaia::wire

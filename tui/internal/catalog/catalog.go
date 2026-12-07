@@ -222,6 +222,9 @@ type Lookup struct {
 	// file is sitting there — see presenceOnly. A caller must report "found",
 	// never "ready".
 	PresenceOnly bool
+	// OnPATH is true when Path came from a PATH search rather than GAIA's
+	// install root or the repo build.
+	OnPATH bool
 }
 
 // Found reports whether there is something to exec.
@@ -258,6 +261,7 @@ func Find(nameOrPath, agentID string) Lookup {
 		if p, err := exec.LookPath(candidate); err == nil {
 			// LookPath honours PATHEXT, so anything it returns is runnable.
 			l.Path = p
+			l.OnPATH = true
 			return l
 		}
 	}

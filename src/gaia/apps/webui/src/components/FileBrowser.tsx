@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { ensureModel } from '../stores/modelNeededStore';
+import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import {
     X, Search, Folder, FileText, Home, Download, Monitor, ChevronRight,
@@ -169,7 +169,7 @@ async function indexAndAttachFiles(
                     succeededFiles.push(filepath);
                 }
             } else {
-                if (!(await ensureModel('embedding'))) break;
+                if (!(await ensureSearchModel())) break;
                 const doc = await api.uploadDocumentByPath(filepath);
                 if (doc?.indexing_status === 'failed') {
                     // Neither attached nor held for the next chat: GAIA can't search it.

@@ -13,12 +13,15 @@ import { ModelSettings } from '../ModelSettings';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
+import * as thinkingApi from '../../../services/thinkingApi';
 import { mockSetupApis } from '../../../test/setupApiMocks';
 import type { ActiveModel, ContextChoice, ProviderInfo, ProviderModel } from '../../../types';
 
 vi.mock('../../../services/api');
+vi.mock('../../../services/thinkingApi');
 
 const mockedApi = vi.mocked(api);
+const mockedThinking = vi.mocked(thinkingApi);
 
 const QWEN = 'Qwen3.6-35B-A3B-GGUF';
 const ACTIVE: ActiveModel = {
@@ -64,6 +67,7 @@ beforeEach(() => {
     mockedApi.listProviderModels.mockResolvedValue({
         provider: 'local', models: MODELS, memory_gb: 112, memory_source: 'AMD iGPU', capacity_error: null,
     });
+    mockedThinking.getThinkingChoice.mockResolvedValue({ model: 'm', display_name: 'm', chosen: null, options: [] });
     mockedApi.getContextChoice.mockResolvedValue(CTX);
     mockedApi.setContextChoice.mockImplementation(async (_m, ctx) => ({
         ...CTX, chosen: ctx, reload: { started: true, reason: null },
@@ -242,6 +246,51 @@ describe('ModelSettings local models', () => {
         await renderLocal();
         fireEvent.change(await screen.findByLabelText('Context size'), { target: { value: 'auto' } });
         expect(await screen.findByText(/is already loaded at the automatic size, so nothing reloads/)).toBeInTheDocument();
+    });
+
+    it('offers no thinking level for a model that takes none', async () => {
+        await renderLocal();
+        await screen.findByLabelText('Context size');
+        expect(screen.queryByLabelText('Thinking level')).not.toBeInTheDocument();
+    });
+
+    it('offers the thinking levels the model takes and saves the one chosen', async () => {
+        const THINK = { model: QWEN, display_name: 'Qwen', chosen: null, options: ['low', 'xhigh'] };
+        mockedThinking.getThinkingChoice.mockResolvedValue(THINK);
+        mockedThinking.setThinkingChoice.mockImplementation(async (_m, level) => ({ ...THINK, chosen: level }));
+        await renderLocal();
+        const select = await screen.findByLabelText('Thinking level') as HTMLSelectElement;
+        expect(Array.from(select.options).map((o) => o.text)).toEqual(['Automatic', 'Low', 'Extra high']);
+        fireEvent.change(select, { target: { value: 'xhigh' } });
+        await waitFor(() => expect(mockedThinking.setThinkingChoice).toHaveBeenCalledWith(QWEN, 'xhigh'));
+        expect(await screen.findByText('Saved. It applies from your next message.')).toBeInTheDocument();
+        expect(select.value).toBe('xhigh');
+    });
+
+    it('Automatic clears the saved thinking level', async () => {
+        mockedThinking.getThinkingChoice.mockResolvedValue({ model: QWEN, display_name: 'Qwen', chosen: 'low', options: ['low', 'xhigh'] });
+        mockedThinking.setThinkingChoice.mockResolvedValue({ model: QWEN, display_name: 'Qwen', chosen: null, options: ['low', 'xhigh'] });
+        await renderLocal();
+        fireEvent.change(await screen.findByLabelText('Thinking level'), { target: { value: 'auto' } });
+        await waitFor(() => expect(mockedThinking.setThinkingChoice).toHaveBeenCalledWith(QWEN, null));
+    });
+
+    it('offers a reset when the model no longer takes the saved level', async () => {
+        mockedThinking.getThinkingChoice.mockResolvedValue({ model: QWEN, display_name: 'Qwen', chosen: null, stale: 'medium', options: [] });
+        mockedThinking.setThinkingChoice.mockResolvedValue({ model: QWEN, display_name: 'Qwen', chosen: null, stale: null, options: [] });
+        await renderLocal();
+        expect(await screen.findByText(/no longer takes the thinking level saved for it \(medium\)/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Reset to Automatic' }));
+        await waitFor(() => expect(mockedThinking.setThinkingChoice).toHaveBeenCalledWith(QWEN, null));
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Reset to Automatic' })).not.toBeInTheDocument());
+    });
+
+    it('shows why a thinking level could not be saved', async () => {
+        mockedThinking.getThinkingChoice.mockResolvedValue({ model: QWEN, display_name: 'Qwen', chosen: null, options: ['low'] });
+        mockedThinking.setThinkingChoice.mockRejectedValue(new Error("'low' is not a thinking level Qwen takes."));
+        await renderLocal();
+        fireEvent.change(await screen.findByLabelText('Thinking level'), { target: { value: 'low' } });
+        expect(await screen.findByText("'low' is not a thinking level Qwen takes.")).toBeInTheDocument();
     });
 
     it('Automatic clears the saved size', async () => {

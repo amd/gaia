@@ -309,7 +309,8 @@ export interface InferenceStats {
     steps?: number | null;
     /** The model that wrote the answer; absent on answers saved before it was recorded. */
     model?: string | null;
-    /** Set when the answer came from Retry with…: how long its model took, loading included. */
+    /** How long the answer took, from the turn's opening message less `waiting_seconds`; absent on
+     *  answers saved before it was recorded. From Retry with…: how long its model took, loading included. */
     seconds?: number | null;
     /** True only for an answer kept from Retry with…. */
     retried?: boolean | null;
@@ -412,6 +413,9 @@ export interface TurnPerformance {
     /** Why a value is unknown, keyed by field. */
     unknown?: Partial<Record<'first_token_seconds' | 'prefill_tokens_per_second' | 'generation_tokens_per_second' | 'tokens' | 'tokens_cached' | 'time', string>>;
 }
+
+/** A turn's performance as saved on its answer, before the API adds the message's id and time. */
+export type TurnPerformanceRecord = Omit<TurnPerformance, 'message_id' | 'created_at'>;
 
 export interface ChatPerformance {
     /** The newest answer's id; the last turn is unknown when `turns` has no record of it. */
@@ -619,6 +623,12 @@ export interface Settings {
     dynamic_tools: boolean;
     /** True when GAIA_DYNAMIC_TOOLS locks the value — the toggle reflects the effective value and disables. */
     dynamic_tools_locked: boolean;
+    /** Summarize a long chat's older turns instead of dropping them: GAIA_HISTORY_COMPACTION when set, else config.json. */
+    history_compaction: boolean;
+    /** True when GAIA_HISTORY_COMPACTION sets it, so the switch cannot change it. */
+    history_compaction_locked: boolean;
+    /** True in Light mode, which always drops older turns whatever the switch says. */
+    history_compaction_light: boolean;
     /** Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else config.json. */
     developer_mode: boolean;
     /** True when GAIA_DEVELOPER_MODE sets it. */
@@ -932,6 +942,8 @@ export interface AgentStep {
     refused?: boolean;
     /** GAIA turned this call down itself without asking, so it never ran (for type='tool'). */
     autoDeclined?: boolean;
+    /** A memory save was refused (private chat, memory off): nothing stored, and not a failure (for type='tool'). */
+    skipped?: boolean;
     /** Whether this step is currently running. */
     active?: boolean;
     /** Plan steps (for type='plan'). */
@@ -979,13 +991,16 @@ export interface McpOutput {
 
 // ── AI providers (GET /api/providers) ─────────────────────────────────────
 
-export type ProviderId = 'local' | 'fireworks' | 'amd';
+/** Built-in providers, or the id of one the user added (`custom` in its info). */
+export type ProviderId = 'local' | 'fireworks' | 'amd' | (string & {});
 
 export interface ProviderInfo {
     id: ProviderId;
     name: string;
     remote: boolean;
     privacy_notice: string;
+    /** A provider the user added, rather than one built in; it can be removed. */
+    custom?: boolean;
     registered?: boolean;
     /** Where Lemonade's key comes from; null when none is configured. */
     key_source?: 'environment' | 'lemonade' | 'stored' | null;
@@ -1091,6 +1106,8 @@ export interface RunModesView {
     active: RunModeId;
     modes: RunMode[];
 }
+
+export type { HarnessModeId, HarnessPartId, HarnessParts, HarnessAutoReason, HarnessView, HarnessUpdate } from './harness';
 
 export interface ProvidersResponse {
     providers: ProviderInfo[];
@@ -1213,6 +1230,16 @@ export interface ContextChoice {
     reload?: { started: boolean; reason: 'busy' | 'warm_up' | 'already_loaded' | 'restarting' | 'not_gaias_server' | null } | null;
 }
 
+/** GET/PUT /api/providers/local/thinking — the levels a local model takes; none means no choice. */
+export interface ThinkingChoice {
+    model: string;
+    display_name: string;
+    chosen: string | null;
+    /** A saved level the model no longer takes; chat refuses it until it is reset. */
+    stale?: string | null;
+    options: string[];
+}
+
 /** GET /api/providers/local/status — the sidebar pill's popover. */
 export interface LocalModelStatus {
     state: 'loaded' | 'warming' | 'idle' | 'stopped';
@@ -1256,6 +1283,65 @@ export interface CloudPriceList {
     note: string | null;
 }
 
+/** Answers and their token counts; `uncounted` answers didn't report every count. */
+export interface UsageTokens {
+    answers: number;
+    tokens_in: number;
+    tokens_cached: number;
+    /** Read by answers whose server didn't say how much it reused. */
+    tokens_reuse_unknown: number;
+    tokens_out: number;
+    uncounted: number;
+}
+
+/** Average seconds per answer; null when no answer was timed. */
+export interface UsageTimeSplit {
+    answers: number;
+    loading: number | null;
+    model: number | null;
+    tools: number | null;
+    other: number | null;
+}
+
+export interface UsageModel extends UsageTokens {
+    model: string | null;
+    local: boolean;
+    place: string | null;
+    tokens_per_second: number | null;
+    first_token_seconds: number | null;
+    /** A cloud model's cost at list price; null for a model on this PC. */
+    usd: number | null;
+    unpriced: number;
+    time: UsageTimeSplit;
+}
+
+/** A local model's median writing speed per day, compared within one prompt size. */
+export interface UsageSpeedSeries {
+    model: string;
+    prompt_band: 'short' | 'medium' | 'long';
+    days: Array<{ date: string; tokens_per_second: number; answers: number; slower: boolean }>;
+}
+
+/** A cloud model's list price per million tokens. */
+export interface RateCard {
+    model: string;
+    input: number;
+    cached: number;
+    output: number;
+}
+
+/** GET /api/usage: the last `days` days of answers on this PC and in the cloud. */
+export interface UsageReport {
+    days: number;
+    since: string;
+    by_day: Array<{ date: string; local: UsageTokens; cloud: UsageTokens }>;
+    totals: { local: UsageTokens; cloud: UsageTokens & { usd: number; unpriced: number } };
+    models: UsageModel[];
+    speed_by_day: UsageSpeedSeries[];
+    rate_cards: RateCard[];
+    price_source: string;
+}
+
 /** GET /api/spending: this month's cloud chats at list price, and the limit. */
 export interface SpendingReport {
     month: string;
@@ -1285,6 +1371,14 @@ export interface ChatSpending {
     };
     today: { usd: number; answers: number; unpriced_answers: number; chats: number; since: string };
     price_source: string;
+}
+
+export interface AddProviderBody {
+    name: string;
+    base_url: string;
+    api_key: string;
+    auth_header_name?: string;
+    auth_header_prefix?: string;
 }
 
 export interface ConnectProviderBody {
@@ -1322,59 +1416,7 @@ export interface SkillInfo {
     source?: SkillSource | null;
 }
 
-// ── Resource usage (GET /api/system/resources) ────────────────────────────
-
-/** One CPU, memory, GPU, NPU or network reading; histories are oldest first, one per interval. */
-export interface CpuUsage {
-    percent: number;
-    ghz: number | null;
-    history: number[];
-}
-
-export interface MemoryUsage {
-    used_bytes: number;
-    total_bytes: number;
-    percent: number;
-    history: number[];
-}
-
-export interface DeviceUsage {
-    id: string;
-    name: string;
-    kind: 'gpu' | 'npu';
-    percent: number;
-    memory_used_bytes: number | null;
-    history: number[];
-}
-
-export interface NetworkUsage {
-    id: string;
-    /** The connection's name, such as "Ethernet 3". */
-    name: string;
-    /** The adapter's hardware name. */
-    description: string;
-    kind: 'ethernet' | 'wifi' | 'network';
-    send_bps: number;
-    recv_bps: number;
-    send_history: number[];
-    recv_history: number[];
-}
-
-export interface ResourceUsage {
-    interval_ms: number;
-    /** False until the first sample is in. */
-    ready: boolean;
-    cpu?: CpuUsage | null;
-    memory?: MemoryUsage | null;
-    devices?: DeviceUsage[];
-    networks?: NetworkUsage[];
-    /** Why GPUs and NPUs can't be read, when CPU and memory still can. */
-    devices_error?: string | null;
-    /** Why network adapters can't be read, when CPU and memory still can. */
-    networks_error?: string | null;
-    /** Why NPUs can't be read, where they're read apart from GPUs (Linux). */
-    npus_error?: string | null;
-}
+export * from './resources';
 
 /** A library the Skills panel offers as a one-click add. */
 export interface FeaturedLibrary {

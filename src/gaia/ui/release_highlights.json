@@ -1,0 +1,17 @@
+{
+  "version": "0.28.0",
+  "url": "https://amd-gaia.ai/docs/releases/v0.28.0",
+  "new": [
+    "Qwen4-35B-A3B is the large default model",
+    "Thinking follows each model",
+    "Long chats keep their early turns",
+    "Models keep the context window sized for your PC",
+    "Faster replies on Fast and light"
+  ],
+  "fixed": [
+    "Quitting GAIA stops its background service",
+    "A \"no\" to one step no longer ends a folder-scoped task",
+    "Fewer needless approval cards"
+  ],
+  "more": 13
+}

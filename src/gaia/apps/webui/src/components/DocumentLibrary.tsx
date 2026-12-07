@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { ensureModel } from '../stores/modelNeededStore';
+import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, Loader, Clock, Link2, RefreshCcw, Undo2 } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
@@ -192,9 +192,24 @@ function DocName({ name }: { name: string }) {
 
 export function DocumentLibrary() {
     const t = useT();
-    const { documents, setDocuments, setShowDocLibrary, openFileBrowserFromLibrary,
+    const { documents, setDocuments, setShowDocLibrary, openFileBrowserFromLibrary, openSettings,
             currentSessionId, sessions, updateSessionInList,
             draftDocumentIds, addDraftDocuments, removeDraftDocument } = useChatStore();
+    // Document search off under Settings › Features: the server refuses adds, so don't offer them.
+    const [docsOff, setDocsOff] = useState(false);
+    useEffect(() => {
+        let live = true;
+        void (async () => {
+            try {
+                const view = await api.getHarness();
+                if (live) setDocsOff(view.parts.document_search === false);
+            } catch (err) {
+                // The server still refuses an add with features_documents_off, which the toast explains.
+                log.doc.warn('Could not read Features for the document library', err);
+            }
+        })();
+        return () => { live = false; };
+    }, []);
     const currentSession = sessions.find(s => s.id === currentSessionId) ?? null;
     // A chat searches only its own attachments, so the user picks where new documents go.
     const [target, setTarget] = useState<'chat' | 'next'>(currentSessionId ? 'chat' : 'next');
@@ -425,7 +440,7 @@ export function DocumentLibrary() {
         uploader: () => Promise<Document>,
         onFolder?: () => Promise<boolean>,
     ): Promise<boolean> => {
-        if (!(await ensureModel('embedding'))) return false;
+        if (!(await ensureSearchModel())) return false;
         const ext = filename.includes('.') ? '.' + filename.split('.').pop()?.toLowerCase() : '';
         const unsupportedMessage = ext && !isExtensionSupported(ext)
             ? (getUnsupportedCategory(ext)?.message ?? `The file type "${ext}" is not supported for indexing.`)
@@ -514,8 +529,8 @@ export function DocumentLibrary() {
         } catch (err) {
             log.doc.error(`Failed to index folder "${folder}"`, err);
             const errMsg = err instanceof Error ? err.message : 'Folder indexing failed';
-            const { httpStatus } = (err ?? {}) as { httpStatus?: number };
-            setUploadError({ filename: folderName, error: errMsg, status: httpStatus });
+            const { httpStatus, reason } = (err ?? {}) as { httpStatus?: number; reason?: string | null };
+            setUploadError({ filename: folderName, error: errMsg, status: httpStatus, kind: reason });
             return false;
         } finally {
             setUploadStatus('');
@@ -546,12 +561,13 @@ export function DocumentLibrary() {
     const handleDrop = useCallback(async (e: React.DragEvent) => {
         e.preventDefault();
         setIsDragOver(false);
+        if (docsOff) return;
         const files = Array.from(e.dataTransfer.files);
         log.doc.info(`Dropped ${files.length} file(s) into Document Library`);
         for (const file of files) {
             await uploadFileBlob(file);
         }
-    }, [uploadFileBlob]);
+    }, [uploadFileBlob, docsOff]);
 
     const handlePickedFiles = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = Array.from(e.target.files ?? []);
@@ -756,7 +772,7 @@ export function DocumentLibrary() {
                                 onClick={(e) => { e.stopPropagation(); handleReindex(doc.id); }}
                                 title={hint ? t('docs.retryTitleFix') : t('docs.retryTitle')}
                                 aria-label={t('docs.retryAria', { name: visibleName(doc.filename) })}
-                                disabled={reindexingIds.has(doc.id)}
+                                disabled={reindexingIds.has(doc.id) || docsOff}
                             >
                                 <RefreshCcw size={hint ? 12 : 14} />
                                 {reindexingIds.has(doc.id) ? t('docs.retrying') : t('docs.retry')}
@@ -838,6 +854,18 @@ export function DocumentLibrary() {
                 </div>
 
                 <div className="modal-body">
+                    {docsOff && (
+                        <div className="doc-features-off" role="status">
+                            <p>{t('docs.offInFeatures')}</p>
+                            <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={() => { setShowDocLibrary(false); openSettings('features'); }}
+                            >
+                                {t('docs.openFeatures')}
+                            </button>
+                        </div>
+                    )}
                     <div className="doc-target">
                         {currentSessionId ? (
                             <label className="doc-target-choice">
@@ -858,16 +886,17 @@ export function DocumentLibrary() {
 
                     {/* Drop zone */}
                     <div
-                        className={`drop-zone ${isDragOver ? 'drag-over' : ''} ${isUploading ? 'uploading' : ''} ${documents.length > 0 ? 'drop-zone-compact' : ''}`}
-                        onDragOver={(e) => { e.preventDefault(); setIsDragOver(true); }}
+                        className={`drop-zone ${isDragOver ? 'drag-over' : ''} ${isUploading ? 'uploading' : ''} ${documents.length > 0 ? 'drop-zone-compact' : ''} ${docsOff ? 'is-off' : ''}`}
+                        onDragOver={(e) => { e.preventDefault(); if (!docsOff) setIsDragOver(true); }}
                         onDragLeave={() => setIsDragOver(false)}
                         onDrop={handleDrop}
                         role="button"
-                        tabIndex={isUploading ? -1 : 0}
+                        tabIndex={isUploading || docsOff ? -1 : 0}
+                        aria-disabled={docsOff || undefined}
                         aria-label={t('docs.drop')}
-                        onClick={() => { if (!isUploading) fileInputRef.current?.click(); }}
+                        onClick={() => { if (!isUploading && !docsOff) fileInputRef.current?.click(); }}
                         onKeyDown={(e) => {
-                            if (!isUploading && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                            if (!isUploading && !docsOff && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                                 e.preventDefault();
                                 fileInputRef.current?.click();
                             }
@@ -900,13 +929,15 @@ export function DocumentLibrary() {
                             placeholder={examplePath()}
                             aria-label={t('docs.pathAria')}
                             dir="auto"
+                            disabled={docsOff}
                         />
-                        <button type="submit" className="btn-secondary" disabled={!folderPath.trim() || isUploading}>
+                        <button type="submit" className="btn-secondary" disabled={!folderPath.trim() || isUploading || docsOff}>
                             {t('docs.index')}
                         </button>
                         <button
                             type="button"
                             className="btn-secondary"
+                            disabled={docsOff}
                             onClick={openFileBrowserFromLibrary}
                             title={t('docs.browseTitle')}
                         >
@@ -1047,6 +1078,7 @@ export function DocumentLibrary() {
                                         : draftDocumentIds.includes(doc.id)) && (
                                         <button
                                             className="doc-attach"
+                                            disabled={docsOff}
                                             onClick={() => handleAttachDoc(doc.id)}
                                             title={targetSessionId ? t('docs.useIn', { chat: targetChatName }) : t('docs.useNext')}
                                             aria-label={targetSessionId

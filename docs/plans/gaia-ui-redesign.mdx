@@ -120,7 +120,9 @@ Use dark-first charcoal surfaces and readable typography for long-form results.
 Web affordances add selection, clickable citations/files, rich inline results,
 attachment chips, and accessible inline choices. Codex contributes spacing and
 restraint. Its developer workflows and bubble-heavy chat conventions are not the
-product model. This scope does not introduce a terminal emulator or shell console.
+product model. This scope does not introduce a terminal emulator or shell console;
+the desktop app's hidden-until-needed terminal panel is scoped separately in
+[Terminal in the Desktop App](/plans/desktop-terminal).
 
 ```text
 ┌──────────────────┬────────────────────────────────────────────┐
@@ -175,7 +177,9 @@ legacy chat; never silently rewrite or reroute an existing conversation.
   A reply resumes that run; it does not create another conversation.
 - **Use the result:** show readable answers, citations, and existing result cards
   inline. Open/download an attachment when selected. No new preview workspace,
-  split panes, terminal panel, or review surface in v1.
+  split panes, terminal panel, or review surface in v1. (The desktop app later
+  gained a terminal panel that stays hidden until a command needs it; see
+  [Terminal in the Desktop App](/plans/desktop-terminal).)
 - **Recover:** say what failed and what to do next. Retain the conversation and draft.
   Unknown/malformed results display an explicit diagnostic. Never automatically
   retry an action that may already have completed.

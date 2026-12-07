@@ -122,6 +122,11 @@ bool ToolRegistry::removeTool(const std::string& name) {
     return tools_.erase(name) > 0;
 }
 
+std::string ToolRegistry::offNotice(const std::string& name) const {
+    const auto it = offNotices_.find(name);
+    return it == offNotices_.end() || tools_.count(name) ? std::string() : it->second;
+}
+
 const std::map<std::string, ToolInfo>& ToolRegistry::allTools() const {
     return tools_;
 }
@@ -238,6 +243,10 @@ json ToolRegistry::buildOpenAiToolSchemas() const {
 }
 
 json ToolRegistry::executeTool(const std::string& name, const json& args) {
+    // Before the name is resolved, so a switched-off tool never runs as a near-named one.
+    if (const std::string off = offNotice(name); !off.empty()) {
+        return json{{"status", "error"}, {"error", off}, {"executed", false}};
+    }
     const ToolInfo* tool = findTool(name);
     if (!tool) {
         std::string resolved = resolveName(name);
@@ -301,7 +310,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             if (auto refused = declinedRefusal(resolvedName, effectiveArgs)) return *refused;
 
-            ToolConfirmResult decision = confirmCallback_(resolvedName, effectiveArgs);
+            const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
+            ToolConfirmResult decision =
+                preApproved ? ToolConfirmResult::ALLOW_ONCE : confirmCallback_(resolvedName, effectiveArgs);
             if (decision == ToolConfirmResult::ALWAYS_ALLOW || decision == ToolConfirmResult::ALLOW_ONCE) {
                 noteApproved(resolvedName, effectiveArgs);
             }

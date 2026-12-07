@@ -61,6 +61,7 @@ from ..utils import (
     safe_open_document,
     unsupported_type_message,
 )
+from .harness import refuse_documents_when_off
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +201,11 @@ async def list_documents(db: ChatDatabase = Depends(get_db)):
     )
 
 
-@router.post("/api/documents/upload-path", response_model=DocumentResponse)
+@router.post(
+    "/api/documents/upload-path",
+    response_model=DocumentResponse,
+    dependencies=[Depends(refuse_documents_when_off)],
+)
 async def upload_by_path(
     request: DocumentUploadRequest,
     db: ChatDatabase = Depends(get_db),
@@ -389,7 +394,11 @@ async def upload_by_path(
     # the number of distinct file paths ever uploaded.
 
 
-@router.post("/api/documents/upload", response_model=DocumentResponse)
+@router.post(
+    "/api/documents/upload",
+    response_model=DocumentResponse,
+    dependencies=[Depends(refuse_documents_when_off)],
+)
 async def upload_document_blob(
     file: UploadFile = File(...),
     db: ChatDatabase = Depends(get_db),
@@ -674,7 +683,11 @@ async def cancel_indexing(
     return {"cancelled": True, "id": doc_id}
 
 
-@router.post("/api/documents/{doc_id}/reindex", response_model=DocumentResponse)
+@router.post(
+    "/api/documents/{doc_id}/reindex",
+    response_model=DocumentResponse,
+    dependencies=[Depends(refuse_documents_when_off)],
+)
 async def reindex_document(
     doc_id: str,
     db: ChatDatabase = Depends(get_db),
@@ -848,7 +861,11 @@ def _record_failed_document(
     )
 
 
-@router.post("/api/documents/index-folder", response_model=IndexFolderResponse)
+@router.post(
+    "/api/documents/index-folder",
+    response_model=IndexFolderResponse,
+    dependencies=[Depends(refuse_documents_when_off)],
+)
 async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(get_db)):
     """Index all supported documents in a folder.
 

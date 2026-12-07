@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -48,7 +49,9 @@ GAIA_API std::string shellCommandScope(const std::string& command, bool posixShe
 /// with quotes removed, the way `posixShell` (bash) or cmd.exe would. False
 /// when the line holds anything that could run or write something else: & or
 /// a redirection, an expansion, a backslash bash would consume, an unbalanced
-/// quote, or a quoted program name.
+/// quote, or a quoted program name. Under cmd.exe ; does not split segments:
+/// words end at it, at , and =, and at cmd's other blanks; a control or
+/// non-ASCII character, or a cd folder holding , ; or =, is false there.
 GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
                                 std::vector<std::vector<std::string>>& segments);
 
@@ -64,7 +67,7 @@ GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell
 struct ToolInfo;
 
 /// Why `tool` must not run while the internet is off for a chat, or "" when
-/// the call stays on this PC: web_fetch to another host, any MCP tool, a shell
+/// the call stays on this PC: web_fetch to another host, any MCP tool, install_cli, a shell
 /// command that goes online, or a fetch of a remote URL.
 /// `shellEnv` and `shellCwd` are what the shell session holds (exported variables, its folder),
 /// so a program named by `$TOOL` or a script named by a relative path is found.
@@ -95,6 +98,14 @@ GAIA_API std::string webFetchRefusal(const ToolInfo& tool, const json& args,
 /// .gaia under the home folder (USERPROFILE on Windows, HOME elsewhere).
 /// Empty when neither is set. Every per-user default path starts here.
 GAIA_API std::string gaiaHome();
+
+/// The folders GAIA_ALLOWED_PATHS narrows every agent's file scope to, as
+/// absolute UTF-8 paths with links followed; nullopt when it is unset. Entries
+/// are separated by ';' on Windows and ':' elsewhere. The setting only narrows:
+/// a Workspace keeps the part of each root that lies inside one of these.
+/// Throws std::invalid_argument when it is set but empty, or an entry is empty,
+/// relative or missing.
+GAIA_API std::optional<std::vector<std::string>> envAllowedPaths();
 
 /// Prompt on stderr / read stdin to confirm one tool call.
 /// When allowAlways is false, the "Always allow" option is omitted and never returned.

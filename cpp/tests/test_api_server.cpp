@@ -11,12 +11,15 @@
 #include <gaia/secrets.h>
 #include <gaia/session.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <memory>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -213,15 +216,15 @@ TEST(ApiServerTest, ApiKeyRequiredAcceptedAndRejected) {
     EXPECT_EQ(none->status, 401);
     EXPECT_EQ(json::parse(none->body)["error"]["code"], "invalid_api_key");
 
-    auto wrong = cli.Get("/v1/models", {{"Authorization", "Bearer s3cres"}});
+    auto wrong = cli.Get("/v1/models", httplib::Headers{{"Authorization", "Bearer s3cres"}});
     ASSERT_TRUE(wrong);
     EXPECT_EQ(wrong->status, 401);
 
-    auto prefix = cli.Get("/v1/models", {{"Authorization", "Bearer s3cret-and-more"}});
+    auto prefix = cli.Get("/v1/models", httplib::Headers{{"Authorization", "Bearer s3cret-and-more"}});
     ASSERT_TRUE(prefix);
     EXPECT_EQ(prefix->status, 401);
 
-    auto ok = cli.Get("/v1/models", {{"Authorization", "Bearer s3cret"}});
+    auto ok = cli.Get("/v1/models", httplib::Headers{{"Authorization", "Bearer s3cret"}});
     ASSERT_TRUE(ok);
     EXPECT_EQ(ok->status, 200);
 
@@ -286,7 +289,7 @@ TEST(ApiServerTest, AllowedOriginGetsCors) {
     ASSERT_TRUE(pre);
     EXPECT_EQ(pre->status, 204);
     EXPECT_EQ(pre->get_header_value("Access-Control-Allow-Origin"), "http://localhost:5173");
-    auto get = cli.Get("/v1/models", {{"Origin", "http://localhost:5173"}});
+    auto get = cli.Get("/v1/models", httplib::Headers{{"Origin", "http://localhost:5173"}});
     ASSERT_TRUE(get);
     EXPECT_EQ(get->status, 200);
     EXPECT_EQ(get->get_header_value("Access-Control-Allow-Origin"), "http://localhost:5173");
@@ -294,7 +297,7 @@ TEST(ApiServerTest, AllowedOriginGetsCors) {
 
 TEST(ApiServerTest, ForeignHostHeaderRejected) {
     Harness h;
-    auto res = h.client().Get("/v1/models", {{"Host", "attacker.example:8200"}});
+    auto res = h.client().Get("/v1/models", httplib::Headers{{"Host", "attacker.example:8200"}});
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 403);
     EXPECT_EQ(json::parse(res->body)["error"]["code"], "host_not_allowed");
@@ -517,6 +520,40 @@ TEST(ApiServerTest, ImagePartBecomesImageContent) {
     EXPECT_NE(h.mock.receivedBodies().front().find("data:image/png;base64,"), std::string::npos);
 }
 
+TEST(ApiServerTest, AnImageIsRefusedWithTheNoticeWhenImagesAreOff) {
+    ServerOptions o;
+    o.imagesOffNotice = "Image reading is turned off. Turn it on under Features.";
+    Harness h(o);
+    const std::string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAAA=";
+    json messages = json::array({{{"role", "user"},
+                                  {"content", json::array({
+                                      {{"type", "text"}, {"text", "describe"}},
+                                      {{"type", "image_url"},
+                                       {"image_url", {{"url", "data:image/png;base64," + png}}}},
+                                  })}}});
+    auto res = h.client().Post("/v1/chat/completions", chatBody(messages), "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 400) << res->body;
+    EXPECT_EQ(json::parse(res->body)["error"]["message"], "Image reading is turned off. Turn it on under Features.");
+    EXPECT_EQ(h.mock.requestCount(), 0) << "the image never reaches the model";
+
+    // Text alone still runs.
+    auto text = h.client().Post("/v1/chat/completions", chatBody(userOnly("hi")), "application/json");
+    ASSERT_TRUE(text);
+    EXPECT_EQ(text->status, 200) << text->body;
+}
+
+TEST(ApiServerTest, ToolRouteAnswersASwitchedOffToolWithItsNotice) {
+    ServerOptions o;
+    o.exposeToolRoutes = true;
+    Harness h(o);
+    h.agent->toolRegistry().setOffNotice("look", "Looking is turned off. Turn it on under Features.");
+    auto res = h.client().Post("/v1/tools/look", "{}", "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 403) << res->body;
+    EXPECT_EQ(json::parse(res->body)["error"]["message"], "Looking is turned off. Turn it on under Features.");
+}
+
 TEST(ApiServerTest, BadRequestsFailLoudly) {
     Harness h;
     auto cli = h.client();
@@ -722,10 +759,10 @@ TEST(ApiServerTest, SessionListNamesTheProblemOfAnUnreadableSessionFile) {
 
 TEST(ApiServerTest, HostThatOnlyStartsWith127IsRejected) {
     Harness h;
-    auto res = h.client().Get("/v1/models", {{"Host", "127.attacker.example:8200"}});
+    auto res = h.client().Get("/v1/models", httplib::Headers{{"Host", "127.attacker.example:8200"}});
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 403) << "DNS-rebinding names must not pass as loopback";
-    auto ok = h.client().Get("/v1/models", {{"Host", "127.0.0.1:8200"}});
+    auto ok = h.client().Get("/v1/models", httplib::Headers{{"Host", "127.0.0.1:8200"}});
     ASSERT_TRUE(ok);
     EXPECT_EQ(ok->status, 200);
 }
@@ -762,4 +799,573 @@ TEST(ApiServerTest, InvalidUtf8ToolOutputDoesNotAbortTheRun) {
     auto chunks = parseSse(res->body, done);
     EXPECT_TRUE(done);
     EXPECT_EQ(checkChunks(chunks), "done");
+}
+
+// ---- Request limits ----
+
+namespace {
+
+// A body of `total` bytes sent with Transfer-Encoding: chunked, so it declares no length.
+httplib::Result postChunked(httplib::Client& cli, const std::string& path, size_t total,
+                            const httplib::Headers& headers = {}) {
+    const std::string piece(64 * 1024, ' ');
+    return cli.Post(
+        path, headers,
+        [&piece, total](size_t offset, httplib::DataSink& sink) {
+            if (offset >= total) {
+                sink.done();
+                return true;
+            }
+            const size_t n = std::min(piece.size(), total - offset);
+            return sink.write(piece.data(), n);
+        },
+        "application/json");
+}
+
+bool serverBusy(const Harness& h) {
+    auto r = h.client().Get("/health");
+    return !r || json::parse(r->body).value("busy", true);
+}
+
+const std::string kEchoThenAnswer =
+    R"({"choices":[{"message":{"content":"{\"thought\":\"t\",\"goal\":\"g\",\"tool\":\"echo\",\"tool_args\":{\"message\":\"m\"}}"}}]})";
+
+} // namespace
+
+TEST(ApiServerTest, ABodySentInChunksPastTheSizeLimitIsNotReadWhole) {
+    ServerOptions opts;
+    opts.apiKey = "the-clients-key";
+    opts.maxRequestBytes = 64 * 1024;
+    Harness h(opts);
+    auto cli = h.client();
+    const auto r = postChunked(cli, "/v1/chat/completions", 16 * opts.maxRequestBytes);
+    // Refused for its size, or the connection dropped; never the 401 a request read whole gets.
+    if (r) EXPECT_EQ(r->status, 413) << r->body.substr(0, 300);
+    EXPECT_FALSE(serverBusy(h));
+}
+
+TEST(ApiServerTest, ABodyThatDeclaresALengthPastTheSizeLimitIsRefused) {
+    ServerOptions opts;
+    opts.apiKey = "the-clients-key";
+    opts.maxRequestBytes = 64 * 1024;
+    Harness h(opts);
+    const auto r =
+        h.client().Post("/v1/chat/completions", std::string(16 * opts.maxRequestBytes, ' '), "application/json");
+    if (r) EXPECT_EQ(r->status, 413) << r->body.substr(0, 300);
+    EXPECT_FALSE(serverBusy(h));
+}
+
+TEST(ApiServerTest, ARequestWithMegabytesOfHeadersIsNotReadWhole) {
+    ServerOptions opts;
+    opts.apiKey = "the-clients-key";
+    Harness h(opts);
+    httplib::Headers headers;
+    // 4 MB of header lines, each under the per-line limit.
+    for (int i = 0; i < 1000; ++i) headers.emplace("X-Pad-" + std::to_string(i), std::string(4000, 'a'));
+    const auto r = h.client().Get("/v1/models", headers);
+    if (r) {
+        EXPECT_TRUE(r->status == 431 || r->status == 400 || r->status == 413)
+            << "the server kept 4 MB of headers and answered " << r->status;
+    }
+}
+
+TEST(ApiServerTest, ARequestWithAFewHeadersIsServed) {
+    Harness h;
+    httplib::Headers headers;
+    for (int i = 0; i < 20; ++i) headers.emplace("X-Pad-" + std::to_string(i), std::string(100, 'a'));
+    const auto r = h.client().Get("/v1/models", headers);
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r->status, 200);
+}
+
+TEST(ApiServerTest, StalledConnectionsWithoutTheKeyDoNotHoldUpOtherCallers) {
+    using Clock = std::chrono::steady_clock;
+    ServerOptions opts;
+    opts.apiKey = "the-clients-key";
+    Harness h(opts);
+    // Several times the server's resting workers, and under the most it grows to.
+    const unsigned stalled = 96;
+    std::vector<std::thread> senders;
+    std::atomic<bool> release{false};
+    for (unsigned i = 0; i < stalled; ++i) {
+        // A request whose body never arrives.
+        senders.emplace_back([&h, &release] {
+            httplib::Client c("127.0.0.1", h.server->port());
+            c.set_write_timeout(30);
+            c.Post(
+                "/v1/chat/completions", 1024,
+                [&release](size_t, size_t, httplib::DataSink&) {
+                    while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    return false;
+                },
+                "application/json");
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const auto start = Clock::now();
+    const auto r = h.client().Get("/v1/models", httplib::Headers{{"Authorization", "Bearer the-clients-key"}});
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+    release = true;
+    for (auto& t : senders) t.join();
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r->status, 200);
+    EXPECT_LT(took, 2500) << "the key's holder waited " << took << " ms behind " << stalled
+                          << " connections that sent no key and no body";
+}
+
+TEST(ApiServerTest, ANonStreamingTurnStopsWhenItsClientLeaves) {
+    Harness h;
+    // The model takes 1.5 s, then asks for a tool; the client gives up after 300 ms.
+    h.mock.pushDelayedResponse(kEchoThenAnswer, 200, 1500);
+    h.mock.pushResponse(kAnswerWithUsage);
+    {
+        httplib::Client cli("127.0.0.1", h.server->port());
+        cli.set_read_timeout(0, 300 * 1000);
+        const auto r = cli.Post("/v1/chat/completions", chatBody(userOnly("hi")), "application/json");
+        ASSERT_FALSE(r) << "the client was meant to give up before the answer";
+    }
+    ASSERT_TRUE(waitFor([&] { return !serverBusy(h); }, 15000));
+    EXPECT_EQ(h.agent->echoCalls.load(), 0) << "a tool ran for a client that had left";
+}
+
+TEST(ApiServerTest, ANonStreamingTurnRunsItsToolForAClientThatStays) {
+    Harness h;
+    h.mock.pushResponse(kEchoThenAnswer);
+    h.mock.pushResponse(kAnswerWithUsage);
+    const auto r = h.client().Post("/v1/chat/completions", chatBody(userOnly("hi")), "application/json");
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r->status, 200) << r->body.substr(0, 300);
+    EXPECT_EQ(h.agent->echoCalls.load(), 1);
+}
+
+// ---- Request limits: boundaries, slow senders, malformed input ----
+
+namespace {
+
+using RawClock = std::chrono::steady_clock;
+
+struct RawReply {
+    std::string data;
+    bool closed = false;  // the server closed the connection
+    long long ms = 0;
+};
+
+/// A bare TCP connection to the server, for requests an HTTP client would not send.
+class RawConn {
+public:
+    explicit RawConn(int port) {
+        sock_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(static_cast<unsigned short>(port));
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (sock_ == INVALID_SOCKET || ::connect(sock_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+            throw std::runtime_error("could not connect to the server under test");
+        }
+    }
+    ~RawConn() {
+#ifdef _WIN32
+        ::closesocket(sock_);
+#else
+        ::close(sock_);
+#endif
+    }
+    RawConn(const RawConn&) = delete;
+    RawConn& operator=(const RawConn&) = delete;
+
+    /// False once the server no longer takes bytes.
+    bool send(const std::string& bytes) {
+#ifdef MSG_NOSIGNAL
+        const int flags = MSG_NOSIGNAL;
+#else
+        const int flags = 0;
+#endif
+        size_t sent = 0;
+        while (sent < bytes.size()) {
+            const auto n = ::send(sock_, bytes.data() + sent, static_cast<int>(bytes.size() - sent), flags);
+            if (n <= 0) return false;
+            sent += static_cast<size_t>(n);
+        }
+        return true;
+    }
+
+    /// Tell the server no more bytes are coming, while still reading its answer.
+    void finishSending() {
+#ifdef _WIN32
+        ::shutdown(sock_, SD_SEND);
+#else
+        ::shutdown(sock_, SHUT_WR);
+#endif
+    }
+
+    /// Read until the server closes the connection or `waitMs` passes.
+    RawReply readUntilClosed(int waitMs) {
+        RawReply reply;
+        const auto start = RawClock::now();
+        const auto elapsed = [&] {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(RawClock::now() - start).count();
+        };
+        char buf[4096];
+        while (elapsed() < waitMs) {
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(sock_, &readable);
+            timeval tv{0, 50 * 1000};
+            if (::select(static_cast<int>(sock_) + 1, &readable, nullptr, nullptr, &tv) <= 0) continue;
+            const auto n = ::recv(sock_, buf, sizeof(buf), 0);
+            if (n <= 0) {
+                reply.closed = true;
+                break;
+            }
+            reply.data.append(buf, static_cast<size_t>(n));
+        }
+        reply.ms = elapsed();
+        return reply;
+    }
+
+private:
+    socket_t sock_ = INVALID_SOCKET;
+};
+
+/// One request sent whole, and everything the server answered before closing.
+RawReply rawExchange(int port, const std::string& request, int waitMs = 10000) {
+    RawConn conn(port);
+    conn.send(request);
+    conn.finishSending();
+    return conn.readUntilClosed(waitMs);
+}
+
+/// The status of the final response; 0 when the server sent none.
+int rawStatus(const RawReply& reply) {
+    size_t at = 0;
+    for (;;) {
+        if (reply.data.compare(at, 9, "HTTP/1.1 ") != 0 || reply.data.size() < at + 12) return 0;
+        const int status = std::atoi(reply.data.substr(at + 9, 3).c_str());
+        if (status != 100) return status;
+        // "100 Continue" answers an Expect header; the response proper follows it.
+        at = reply.data.find("\r\n\r\n", at);
+        if (at == std::string::npos) return 0;
+        at += 4;
+    }
+}
+
+/// `body` sent with Transfer-Encoding: chunked.
+httplib::Result postInChunks(httplib::Client& cli, const std::string& path, const std::string& body,
+                             const httplib::Headers& headers) {
+    return cli.Post(
+        path, headers,
+        [&body](size_t offset, httplib::DataSink& sink) {
+            if (offset >= body.size()) {
+                sink.done();
+                return true;
+            }
+            return sink.write(body.data() + offset, std::min<size_t>(1000, body.size() - offset));
+        },
+        "application/json");
+}
+
+/// A valid chat request padded with trailing spaces to exactly `size` bytes.
+std::string chatBodyOfSize(size_t size) {
+    std::string body = chatBody(userOnly("hi"));
+    if (body.size() > size) throw std::logic_error("the size asked for is below the smallest chat request");
+    body.append(size - body.size(), ' ');
+    return body;
+}
+
+const httplib::Headers kWithKey = {{"Authorization", "Bearer the-clients-key"}};
+
+ServerOptions keyedOptions(size_t maxRequestBytes = 32u * 1024u * 1024u) {
+    ServerOptions opts;
+    opts.apiKey = "the-clients-key";
+    opts.maxRequestBytes = maxRequestBytes;
+    return opts;
+}
+
+} // namespace
+
+TEST(ApiServerTest, ABodyAtTheSizeLimitIsServedAndOnePastItIsRefusedHoweverItIsSent) {
+    const size_t limit = 4096;
+    for (const bool chunked : {false, true}) {
+        SCOPED_TRACE(chunked ? "chunked" : "with a declared length");
+        Harness h(keyedOptions(limit));
+        const auto post = [&](size_t size) {
+            auto cli = h.client();
+            const std::string body = chatBodyOfSize(size);
+            return chunked ? postInChunks(cli, "/v1/chat/completions", body, kWithKey)
+                           : cli.Post("/v1/chat/completions", kWithKey, body, "application/json");
+        };
+
+        h.mock.pushResponse(kAnswerWithUsage);
+        const auto atLimit = post(limit);
+        ASSERT_TRUE(atLimit);
+        EXPECT_EQ(atLimit->status, 200) << atLimit->body.substr(0, 300);
+        EXPECT_EQ(h.mock.requestCount(), 1);
+
+        for (const size_t size : {limit + 1, limit + 1000, 64 * limit}) {
+            const auto over = post(size);
+            if (!over) continue;  // the server may hang up on a body it stopped reading
+            EXPECT_EQ(over->status, 413) << size << " bytes: " << over->body.substr(0, 300);
+            const json err = json::parse(over->body, nullptr, false);
+            ASSERT_TRUE(err.is_object()) << over->body.substr(0, 300);
+            EXPECT_EQ(err["error"]["code"], "request_too_large");
+        }
+        EXPECT_EQ(h.mock.requestCount(), 1) << "a body past the limit reached the agent";
+        EXPECT_FALSE(serverBusy(h));
+    }
+}
+
+TEST(ApiServerTest, AToolRouteAppliesTheSizeLimitToAChunkedBody) {
+    ServerOptions opts = keyedOptions(4096);
+    opts.exposeToolRoutes = true;
+    Harness h(opts);
+    auto cli = h.client();
+    const std::string fitting = R"({"message":"m"})";
+    const auto ok = postInChunks(cli, "/v1/tools/echo", fitting, kWithKey);
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(ok->status, 200) << ok->body;
+    EXPECT_EQ(h.agent->echoCalls.load(), 1);
+
+    auto second = h.client();
+    const auto over = postInChunks(second, "/v1/tools/echo", fitting + std::string(8192, ' '), kWithKey);
+    if (over) EXPECT_EQ(over->status, 413) << over->body.substr(0, 300);
+    EXPECT_EQ(h.agent->echoCalls.load(), 1) << "a tool ran on a body past the limit";
+}
+
+TEST(ApiServerTest, ARequestMayCarryAHundredHeaderLinesAndNoMore) {
+    Harness h;
+    const auto requestWith = [](int headerLines) {
+        std::string req = "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+        for (int i = 1; i < headerLines; ++i) req += "X-Pad-" + std::to_string(i) + ": a\r\n";
+        return req + "\r\n";
+    };
+    EXPECT_EQ(rawStatus(rawExchange(h.server->port(), requestWith(100))), 200);
+    EXPECT_EQ(rawStatus(rawExchange(h.server->port(), requestWith(101))), 400);
+    EXPECT_EQ(rawStatus(rawExchange(h.server->port(), requestWith(5000))), 400);
+}
+
+TEST(ApiServerTest, AHeaderLineMayBeEightKibibytesAndNoLonger) {
+    Harness h;
+    // `lineBytes` counts the whole line, its CRLF included.
+    const auto requestWith = [](size_t lineBytes) {
+        const std::string name = "X-Pad: ";
+        return "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n" + name +
+               std::string(lineBytes - name.size() - 2, 'a') + "\r\n\r\n";
+    };
+    EXPECT_EQ(rawStatus(rawExchange(h.server->port(), requestWith(8192))), 200);
+    EXPECT_EQ(rawStatus(rawExchange(h.server->port(), requestWith(8193))), 400);
+    const auto huge = rawExchange(h.server->port(), requestWith(4u * 1024 * 1024));
+    EXPECT_NE(rawStatus(huge), 200) << "a 4 MB header line was served";
+    EXPECT_TRUE(huge.closed);
+}
+
+TEST(ApiServerTest, ARequestHeadSentAByteAtATimeIsDroppedAfterTheReadTimeout) {
+    Harness h(keyedOptions());
+    RawConn conn(h.server->port());
+    const std::string head = "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Slow: " + std::string(200, 'a');
+    std::atomic<bool> stop{false};
+    std::thread sender([&] {
+        for (size_t i = 0; i < head.size() && !stop.load(); ++i) {
+            if (!conn.send(head.substr(i, 1))) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        }
+    });
+    // Every byte arrives well inside the timeout; the head as a whole does not.
+    const auto reply = conn.readUntilClosed(15000);
+    stop = true;
+    sender.join();
+    EXPECT_TRUE(reply.closed) << "the server was still reading the head after " << reply.ms << " ms";
+    EXPECT_LT(reply.ms, 9000);
+    EXPECT_NE(rawStatus(reply), 200);
+}
+
+TEST(ApiServerTest, ABodySentSlowlyWithoutTheKeyIsRefusedAndDropped) {
+    Harness h(keyedOptions());
+    const std::vector<std::string> heads = {
+        "POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 1000000\r\n",
+        "POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n",
+        "DELETE /sessions/abc HTTP/1.1\r\nContent-Length: 1000000\r\n",
+        "GET /v1/models HTTP/1.1\r\nContent-Length: 1000000\r\n",
+    };
+    std::vector<RawReply> replies(heads.size());
+    std::vector<std::thread> callers;
+    for (size_t i = 0; i < heads.size(); ++i) {
+        callers.emplace_back([&, i] {
+            RawConn conn(h.server->port());
+            conn.send(heads[i] + "Host: 127.0.0.1\r\nContent-Type: application/json\r\n\r\n");
+            const bool chunked = heads[i].find("chunked") != std::string::npos;
+            std::atomic<bool> stop{false};
+            // A byte of body every 200 ms: each read succeeds, the body never ends.
+            std::thread sender([&] {
+                while (!stop.load() && conn.send(chunked ? "1\r\n \r\n" : " ")) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                }
+            });
+            replies[i] = conn.readUntilClosed(15000);
+            stop = true;
+            sender.join();
+        });
+    }
+    for (auto& t : callers) t.join();
+    for (size_t i = 0; i < heads.size(); ++i) {
+        SCOPED_TRACE(heads[i]);
+        EXPECT_TRUE(replies[i].closed) << "the server was still reading the body after " << replies[i].ms << " ms";
+        EXPECT_LT(replies[i].ms, 9000);
+        EXPECT_EQ(rawStatus(replies[i]), 401) << replies[i].data.substr(0, 200);
+    }
+    EXPECT_EQ(h.mock.requestCount(), 0);
+}
+
+TEST(ApiServerTest, ALargeRefusedBodyStillGetsItsStatus) {
+    Harness h(keyedOptions());
+    const std::string big = chatBody(userOnly(std::string(2u * 1024 * 1024, 'x')));
+    for (int i = 0; i < 20; ++i) {
+        auto cli = h.client();
+        const auto declared = cli.Post("/v1/chat/completions", big, "application/json");
+        ASSERT_TRUE(declared) << "connection lost on attempt " << i;
+        EXPECT_EQ(declared->status, 401);
+        auto chunkedCli = h.client();
+        const auto chunked = postInChunks(chunkedCli, "/v1/chat/completions", big, {});
+        ASSERT_TRUE(chunked) << "connection lost on chunked attempt " << i;
+        EXPECT_EQ(chunked->status, 401);
+    }
+    EXPECT_EQ(h.mock.requestCount(), 0);
+}
+
+TEST(ApiServerTest, MalformedAndOversizedRequestsNeverGetPastTheGate) {
+    const size_t limit = 2048;
+    ServerOptions opts = keyedOptions(limit);
+    opts.exposeToolRoutes = true;
+    Harness h(opts);
+    std::mt19937 rng(20261203);
+    const auto pick = [&rng](size_t n) { return static_cast<size_t>(rng() % n); };
+    const std::vector<std::string> methods = {"POST", "POST", "POST", "DELETE", "GET", "PUT", "PATCH", "OPTIONS", "BOGUS"};
+    const std::vector<std::string> paths = {"/v1/chat/completions", "/v1/tools/echo", "/sessions/abc", "/v1/models",
+                                            "/v1/tools", "/sessions", "/v1/nope"};
+    const std::vector<std::string> chunkSizes = {"0", "1", "a", "400", "FFFF", "7FFFFFFF", "FFFFFFFFFFFFFFFF",
+                                                 "FFFFFFFFFFFFFFFFFF", "-1", "+5", "zz", "", " 5", "5;ext=" + std::string(300, 'e'),
+                                                 "0x10", "1e3"};
+    const std::vector<std::string> lengths = {"0", "1", "17", "2048", "2049", "99999999999", "18446744073709551616",
+                                              "-1", "+3", "abc", "", "1, 1", "0x10"};
+
+    for (int i = 0; i < 1500; ++i) {
+        std::string req = methods[pick(methods.size())] + " " + paths[pick(paths.size())] + " HTTP/1.1\r\n";
+        if (pick(20) != 0) req += "Host: 127.0.0.1\r\n";
+        if (pick(2) == 0) req += "Content-Type: application/json\r\n";
+        if (pick(8) == 0) req += "Authorization: Bearer the-clients-kex\r\n";
+        if (pick(8) == 0) req += "Authorization: Basic dGhlLWNsaWVudHMta2V5\r\n";
+        if (pick(8) == 0) req += "Expect: 100-continue\r\n";
+        if (pick(8) == 0) req += "Origin: http://elsewhere.example\r\n";
+        for (size_t n = pick(4) == 0 ? pick(150) : 0; n > 0; --n) req += "X-" + std::to_string(n) + ": v\r\n";
+        const size_t framing = pick(4);
+        if (framing == 0 || framing == 3) req += "Content-Length: " + lengths[pick(lengths.size())] + "\r\n";
+        if (framing == 1 || framing == 3) req += "Transfer-Encoding: chunked\r\n";
+        if (framing == 2) req += "Transfer-Encoding: " + std::string(pick(2) == 0 ? "gzip, chunked" : "identity") + "\r\n";
+        req += "\r\n";
+        if (framing == 1 || framing == 3) {
+            for (size_t n = pick(6); n > 0; --n) {
+                req += chunkSizes[pick(chunkSizes.size())] + (pick(10) == 0 ? "\n" : "\r\n");
+                req += std::string(pick(3 * limit), 'x') + (pick(10) == 0 ? "" : "\r\n");
+            }
+            if (pick(3) != 0) req += "0\r\n\r\n";
+        } else {
+            std::string body(pick(3 * limit), ' ');
+            for (auto& c : body) {
+                if (pick(50) == 0) c = static_cast<char>(rng() & 0xff);
+            }
+            req += body;
+        }
+
+        const auto reply = rawExchange(h.server->port(), req, 4000);
+        const int status = rawStatus(reply);
+        // No request here carries the key, so none is served: refused, or the connection closed.
+        EXPECT_TRUE(status == 0 || (status >= 400 && status < 500) || status == 501)
+            << "request " << i << " got " << status << ":\n" << req.substr(0, 400);
+        EXPECT_TRUE(reply.closed) << "request " << i << " left its connection open:\n" << req.substr(0, 400);
+        if (i % 50 == 49) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    EXPECT_EQ(h.mock.requestCount(), 0);
+    EXPECT_EQ(h.agent->echoCalls.load(), 0);
+    EXPECT_FALSE(serverBusy(h));
+    h.mock.pushResponse(kAnswerWithUsage);
+    const auto after = h.client().Post("/v1/chat/completions", kWithKey, chatBody(userOnly("hi")), "application/json");
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after->status, 200) << after->body.substr(0, 300);
+}
+
+TEST(ApiServerTest, MoreStalledConnectionsThanWorkersAreDroppedAndTheServerRecovers) {
+    Harness h(keyedOptions());
+    std::vector<std::unique_ptr<RawConn>> stalled;
+    for (int i = 0; i < 160; ++i) {
+        stalled.push_back(std::make_unique<RawConn>(h.server->port()));
+        stalled.back()->send("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                             "Content-Type: application/json\r\nContent-Length: 4096\r\n\r\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    // Every worker is taken, so this caller waits, but only until the stalled ones time out.
+    const auto start = RawClock::now();
+    const auto r = h.client().Get("/v1/models", kWithKey);
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(RawClock::now() - start).count();
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r->status, 200);
+    EXPECT_LT(took, 12000);
+    for (auto& conn : stalled) {
+        const auto reply = conn->readUntilClosed(15000);
+        EXPECT_TRUE(reply.closed);
+        EXPECT_EQ(rawStatus(reply), 401);
+    }
+    EXPECT_EQ(h.mock.requestCount(), 0);
+}
+
+TEST(ApiServerTest, TurnsWhoseClientsLeaveFreeTheServerEveryTime) {
+    Harness h;
+    for (int i = 0; i < 12; ++i) {
+        std::promise<void> release;
+        h.mock.holdNextResponse(release.get_future().share(), kEchoThenAnswer);
+        {
+            RawConn cli(h.server->port());
+            const std::string body = chatBody(userOnly("hi"));
+            const std::string request =
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+                "\r\n\r\n" + body;
+            ASSERT_TRUE(cli.send(request));
+            ASSERT_TRUE(waitFor([&] { return h.mock.requestCount() >= i + 1; }, 5000))
+                << "turn " << i << " never reached the model";
+        }
+        ASSERT_TRUE(waitFor([&] { return h.agent->isCancelled(); }, 5000))
+            << "turn " << i << " did not observe the disconnected client";
+        release.set_value();
+        ASSERT_TRUE(waitFor([&] { return !serverBusy(h); }, 15000)) << "turn " << i << " never ended";
+    }
+    EXPECT_EQ(h.agent->echoCalls.load(), 0) << "a tool ran for a client that had left";
+
+    // A stop asked for on behalf of one client does not carry over to the next.
+    ASSERT_EQ(h.mock.requestCount(), 12) << "a turn that was stopped asked the model again";
+    h.mock.pushResponse(kEchoThenAnswer);
+    h.mock.pushResponse(kAnswerWithUsage);
+    const auto r = h.client().Post("/v1/chat/completions", chatBody(userOnly("hi")), "application/json");
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r->status, 200) << r->body.substr(0, 300);
+    EXPECT_EQ(h.agent->echoCalls.load(), 1);
+}
+
+TEST(ApiServerTest, ARequestSizeLimitOfZeroIsRefusedAtStart) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "mock-model";
+    cfg.silentMode = true;
+    ServedAgent agent(cfg);
+    ServerOptions opts;
+    opts.port = 0;
+    opts.maxRequestBytes = 0;
+    ApiServer server(agent, opts);
+    try {
+        server.run();
+        FAIL() << "run() served with no request size limit";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("maxRequestBytes"), std::string::npos) << e.what();
+    }
 }

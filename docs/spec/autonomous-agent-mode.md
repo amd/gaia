@@ -516,7 +516,7 @@ Does this goal's description semantically match any stored permission grant?
 ```
 If yes → auto-approve. If no → show approval banner.
 
-The permission check uses the existing FAISS vector search — no separate
+The permission check uses the existing memory vector search — no separate
 rules engine is needed.
 
 ### 6.7 Observation cycle (autonomous mode only)

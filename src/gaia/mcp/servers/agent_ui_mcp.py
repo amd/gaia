@@ -31,9 +31,9 @@ from gaia.mcp.servers.agent_ui_control import (
     REMOTE_TOKEN_ENV,
     RemoteBindError,
     TurnRegistry,
+    loopback_app,
     remote_app,
     remote_token,
-    transport_security_settings,
 )
 from gaia.ports import AGENT_UI_PORT
 from gaia.ui.api_token import UITokenError, auth_headers
@@ -672,8 +672,9 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
         steps, tool_calls and agent_elapsed_s come from the agent's answer
         event; tokens_in, tokens_out, tokens_per_second and
-        time_to_first_token_s from the done event (the final model call --
-        the numbers the UI footer shows); turn_output_tokens and
+        time_to_first_token_s from the done event (the numbers the UI footer
+        shows; time_to_first_token_s is the turn's first model call);
+        turn_output_tokens and
         turn_input_tokens sum the whole turn. wall_s is measured here. A
         value nobody reported is null, never a made-up zero.
         """
@@ -1227,18 +1228,14 @@ def run_http(
     trusts any ``http://localhost:*`` origin -- is too loose, and a
     non-loopback bind is served only with a bearer token.
     """
-    if token:
-        import uvicorn
+    import uvicorn
 
+    if token:
         uvicorn.run(remote_app(mcp, host, token), host=host, port=port)
         return
     remote_token(host, False, None)  # loopback only without a token
-    mcp.run(
-        transport="streamable-http",
-        host=host,
-        port=port,
-        transport_security=transport_security_settings(host),
-    )
+    # Not mcp.run(): its own uvicorn can't arm the listener guard.
+    uvicorn.run(loopback_app(mcp, host), host=host, port=port)
 
 
 def main():

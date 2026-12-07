@@ -1,12 +1,15 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 //
-// Web tools: search the web and fetch a page as readable text. Mirrors
-// Python's BrowserToolsMixin (search_web and fetch_page).
+// Web tools: search the web, fetch a page as readable text, and open a link in
+// the browser. Mirrors Python's BrowserToolsMixin (search_web and fetch_page)
+// and the flagship's open_url.
 
 #pragma once
 
+#include <chrono>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -62,7 +65,11 @@ public:
     /// web_fetch: GET an http(s) URL and return its text (HTML reduced to text).
     /// Redirects are followed by hand (at most 5), and every hop that resolves
     /// to a loopback, private, link-local or metadata address is refused unless
-    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1. Bodies past 8 MB are cut. A long page is
+    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1. A host named in GAIA_WEB_ALLOWED_HOSTS
+    /// (comma-separated, matched exactly) may reach loopback only, as on the
+    /// Python agent; its other addresses are still screened. Bodies past 8 MB
+    /// are cut. The whole fetch, redirects included, gets kTimeLimitSec, and
+    /// Stop (a CommandCancelScope on the calling thread) ends it at once. A long page is
     /// returned a part at a time: `offset` reads on, `find` returns the passages
     /// around a word, and a cut part names the offset of the next one.
     /// Policy: a plain read runs without a card, as the Python agent's fetch_page.
@@ -77,9 +84,19 @@ public:
 
     /// web_search: query DuckDuckGo (html endpoint, falling back to lite on
     /// rate-limit/bot-check responses) and return structured results
-    /// ({title, url, snippet}). Policy: ALLOW (matches Full-featured search_web;
+    /// ({title, url, snippet}). Both endpoints share one kTimeLimitSec. Policy: ALLOW (matches Full-featured search_web;
     /// still refused when internet-off or --no-web is active).
     static ToolInfo webSearch();
+
+    /// Starts the default browser on a URL; false when none could be started.
+    using UrlOpener = std::function<bool(const std::string& url)>;
+
+    /// open_url: open a public http(s) URL in the default web browser, the
+    /// Python agent's tool of the same name. The address gets web_fetch's
+    /// screen (GAIA_WEB_FETCH_ALLOW_PRIVATE=1 lifts it, GAIA_WEB_ALLOWED_HOSTS
+    /// lets a named host reach loopback). Policy: ALLOW, as on
+    /// the Python agent. `opener` replaces the browser launch (tests).
+    static ToolInfo openUrl(UrlOpener opener = nullptr);
 
     /// HTML to readable text: drops script/style/head, turns block tags into
     /// line breaks, decodes common entities, collapses blank runs.
@@ -95,9 +112,35 @@ public:
     /// True when a 200 response from DuckDuckGo is actually an anti-bot challenge page.
     static bool isDuckDuckGoChallenge(const std::string& html);
 
+    /// Longest one web_fetch or web_search may take, redirects and fallbacks included.
+    static constexpr int kTimeLimitSec = 30;
+
+    /// Tests: replace kTimeLimitSec; zero restores it.
+    static void setTimeLimitForTests(std::chrono::milliseconds limit);
+
+    /// The address screen web_fetch, web_search and open_url apply to a host.
+    struct HostCheck {
+        bool resolved = false;  ///< false: the name could not be looked up, or is a malformed number
+        std::string blocked;    ///< the loopback, private, link-local or metadata address found, or ""
+        std::string address;    ///< the address to connect to
+    };
+
+    /// A host written as an address (IPv6, or IPv4 in decimal, octal, hex or
+    /// short form) is read without the system resolver. An IPv6 address that
+    /// carries an IPv4 one (mapped, compatible, NAT64, 6to4, Teredo) is judged
+    /// by the IPv4 address inside it. A name lookup stops waiting as soon as
+    /// `giveUp` returns true (checked every 50 ms) and then returns unresolved.
+    /// With `allowLoopback`, 127.0.0.0/8 and ::1 pass; every other local address is still blocked.
+    static HostCheck checkHost(const std::string& host, const std::function<bool()>& giveUp = {},
+                               bool allowLoopback = false);
+
+    /// Tests: called with each host name handed to the system resolver.
+    static void setLookupObserverForTests(std::function<void(const std::string& host)> observer);
+
 private:
     static json doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache);
     static json doWebSearch(const json& args);
+    static json doOpenUrl(const json& args, const UrlOpener& opener);
 };
 
 } // namespace gaia

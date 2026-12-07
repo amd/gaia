@@ -11,7 +11,7 @@ This is the page to start from if you want to **use** GAIA. GAIA runs AI agents 
 ## What you'll need
 
 - A computer running **Windows 10/11**, **macOS 14+** (Apple Silicon), or **Linux** with glibc 2.38 or newer (Ubuntu 24.04+, Fedora 39 to 44, or a current Arch). Ubuntu 22.04, Debian 12 and RHEL 9 are too old for GAIA's AI engine
-- About **1 GB** of free disk space for the app. A model that runs on this PC needs more: about 2.5 GB on a PC with 16 GB of RAM or less, about 6 GB for Gemma 4 E4B, or about 30 GB on PCs that get Qwen3.6. A cloud model (Fireworks AI or the AMD LLM Gateway) downloads under 1 GB
+- About **1 GB** of free disk space for the app. A model that runs on this PC needs more: about 2.5 GB on a PC with 16 GB of RAM or less, about 6 GB for Gemma 4 E4B, or about 44 GB on PCs that get Qwen4. A cloud model (Fireworks AI or the AMD LLM Gateway) downloads under 1 GB
 - **8 GB** of RAM or more to run a model on this PC. GAIA keeps at least 10 GB for your other apps where it can, so a PC with 16 GB or less gets Qwen3.5 2B, which needs about 4 GB; 24 GB and up gets Gemma 4 E4B (see [Choosing models](/reference/cli#choosing-models) and [Not enough free memory](/reference/troubleshooting#not-enough-free-memory))
 - An **internet connection** for setup, which downloads GAIA's model server, the GAIA agent, and the model you pick
 
@@ -143,8 +143,8 @@ The app then opens on its setup screen, which asks where chat should run:
   large downloads. The pick follows the memory that is **free right now**, not
   just the memory the PC has, and it leaves room for your other apps:
   Qwen3.5-2B-GGUF (~2 GB) on a PC with 16 GB of RAM or less; Gemma-4-E4B-it-GGUF
-  (~6 GB) on most larger PCs; or Qwen3.6-35B-A3B-GGUF (~23 GB, about 30 GB in all)
-  where the GPU holds it and enough memory is free. The screen says how much
+  (~6 GB) on most larger PCs; or Qwen4-35B-A3B-GGUF (~37 GB, about 44 GB in all) on a
+  64 GB+ Strix Halo or a 48 GB GPU, where enough memory is free. The screen says how much
   memory the pick leaves for other apps. When a larger model is passed over, the screen says
   why, for example how much memory it needs and how much is free. You can pick
   another model that fits. If the download won't fit the disk, the screen says
@@ -338,7 +338,7 @@ To turn update checks off entirely, set `GAIA_DISABLE_UPDATE=1` before launching
 
 GAIA follows the platform convention: removing the app leaves your user data (chats, documents, downloaded models) behind by default. To remove the data too, run the `gaia uninstall` CLI from a terminal — it has tiered flags so you can decide exactly what to keep.
 
-The Windows uninstaller and `apt remove` also stop GAIA's background service (the GAIA daemon) and the agents it runs. macOS and AppImage have no uninstall step, so the daemon watches for it instead: within a few seconds of the app going to the Trash or the `.AppImage` being deleted, it shuts down and stops its agents. A daemon you started from a terminal is not tied to the app and keeps running; stop it with `gaia daemon stop`.
+The Windows uninstaller and `apt remove` also stop GAIA's background service (the GAIA daemon) and the agents it runs. macOS and AppImage have no uninstall step, so the daemon watches for it instead: within a few seconds of the app going to the Trash or the `.AppImage` being deleted, it shuts down and stops its agents. A daemon you started from a terminal is not tied to the app's install and keeps running; stop it with `gaia daemon stop`. Any daemon also stops 30 seconds after the last GAIA app it served closes, unless a `gaia` command, a scheduled job, an active automation or the Discord bridge still uses it ([details](/reference/cli#daemon-command)).
 
 ### Windows
 
@@ -414,7 +414,7 @@ Setting `GAIA_HOME` moves Document Library uploads and chat file attachments to 
 
 ## Privacy
 
-GAIA runs on your machine by default. With a local model, your conversations stay on this PC. If you pick a cloud model (Fireworks AI, the AMD LLM Gateway or Claude), the conversation is sent to that provider. With any model, the web search and page-fetch tools send their queries and URLs to the sites they reach. To refuse every cloud model, and GAIA's web search (including search connectors) and `gaia knowledge` web calls, run `gaia config set network_policy local_ai_only`; see [Local only](/reference/cli#local-only). Page fetch and file download still use the network. There is no telemetry, no crash reporting, no usage analytics. See the [FAQ](/reference/faq) for more.
+GAIA runs on your machine by default. With a local model, your conversations stay on this PC. If you pick a cloud model (Fireworks AI, the AMD LLM Gateway or Claude), the conversation is sent to that provider. With any model, the web search and page-fetch tools send their queries and URLs to the sites they reach. To refuse every cloud model, run `gaia config set network_policy local_ai_only` — see [Local only](/reference/cli#local-only); it does not turn off the web tools. There is no telemetry, no crash reporting, no usage analytics. See the [FAQ](/reference/faq) for more.
 
 ## For developers
 

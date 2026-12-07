@@ -14,6 +14,8 @@
 #include <set>
 #include <thread>
 
+#include "../agents/gaiacpp/auto_approve.h"
+#include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
@@ -65,6 +67,85 @@ AgentConfig cfgFor(const bench::MockLlmServer& mock) {
 
 }  // namespace
 
+namespace {
+
+struct WarningCapture : SilentConsole {
+    std::vector<std::string> warnings;
+    void printWarning(const std::string& m) override { warnings.push_back(m); }
+};
+
+void writeText(const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+}
+
+}  // namespace
+
+// The servers the user set up in GAIA reach the flagship by Python's rules, and one that can't
+// start is named to the user once and to the model every turn.
+TEST(GaiaAgentTest, ConnectsTheUsersMcpServersByThePythonFlagshipsRules) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path servers = w.path / "mcp_servers.json";
+    const fs::path ledger = w.path / "activations.json";
+    const std::string bogus = R"({"command": "gaia-no-such-mcp-server-binary"})";
+    writeText(servers, R"({"mcpServers": {)"
+                       R"("added": )" + bogus + "," +
+                       R"("added-off": )" + bogus + "," +
+                       R"("mcp-memory": )" + bogus + "," +
+                       R"("mcp-git": )" + bogus + "," +
+                       R"("switched-off": {"command": "gaia-no-such-mcp-server-binary", "disabled": true}}})");
+    writeText(ledger, R"({"version": 1, "activations": {)"
+                      R"("added-off": {"installed:gaia": false}, "mcp-git": {"installed:gaia": true}}})");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto capture = std::make_unique<WarningCapture>();
+    WarningCapture* seen = capture.get();
+    agent.setOutputHandler(std::move(capture));
+
+    const std::string notice = agent.connectUserMcpServers(servers.u8string(), ledger.u8string());
+
+    // Tried: a server the user added, and a catalog connector turned on for the flagship.
+    EXPECT_NE(notice.find("added ("), std::string::npos) << notice;
+    EXPECT_NE(notice.find("mcp-git ("), std::string::npos) << notice;
+    EXPECT_NE(notice.find("Check mcp-git in Settings > Connectors"), std::string::npos) << notice;
+    EXPECT_NE(notice.find("added is set up in " + servers.u8string()), std::string::npos) << notice;
+    // Never tried: turned off in the ledger, a catalog connector never turned on, and a disabled entry.
+    EXPECT_EQ(notice.find("added-off"), std::string::npos) << notice;
+    EXPECT_EQ(notice.find("mcp-memory"), std::string::npos) << notice;
+    EXPECT_EQ(notice.find("switched-off"), std::string::npos) << notice;
+
+    mock.pushResponse(answer("ok"));
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("hi");
+    agent.processQuery("again");
+    ASSERT_EQ(seen->warnings.size(), 1u) << "shown once, not every turn";
+    EXPECT_EQ(seen->warnings[0], notice);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_NE(bodies.back().find("MCP servers the user set up that have no tools this session"), std::string::npos);
+    EXPECT_FALSE(agent.mcpSettingsChanged());
+    writeText(ledger, R"({"version": 1, "activations": {"added": {"installed:gaia": false}}})");
+    EXPECT_TRUE(agent.mcpSettingsChanged());
+}
+
+TEST(GaiaAgentTest, NoMcpServerFileMeansNoNotice) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    EXPECT_EQ(agent.connectUserMcpServers((w.path / "none.json").u8string(), (w.path / "a.json").u8string()), "");
+}
+
+TEST(GaiaAgentTest, ABrokenServerFileIsReportedNotFatal) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path servers = w.path / "mcp_servers.json";
+    writeText(servers, "{not json");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string notice = agent.connectUserMcpServers(servers.u8string(), (w.path / "a.json").u8string());
+    EXPECT_NE(notice.find("MCP servers not loaded. Loading them failed:"), std::string::npos) << notice;
+    EXPECT_NE(notice.find("not valid JSON"), std::string::npos) << notice;
+}
+
 TEST(GaiaAgentTest, ClaimedFilesAreFound) {
     auto f = GaiaAgent::claimedFiles(
         "Done. I saved the table to `totals.md` and wrote out/summary.csv. "
@@ -74,6 +155,79 @@ TEST(GaiaAgentTest, ClaimedFilesAreFound) {
     EXPECT_EQ(f[1], "out/summary.csv");
     EXPECT_EQ(f[2], "C:\\Users\\Me\\deck.pptx");
     EXPECT_TRUE(GaiaAgent::claimedFiles("The report covers 2025.").empty());
+}
+
+TEST(GaiaAgentTest, ThePromptSaysWhereTheSessionIsProcessed) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string local = agent.systemPrompt();
+    EXPECT_NE(local.find("running locally on the user's PC"), std::string::npos);
+    EXPECT_NE(local.find("Lemonade on this machine, model `Gemma-4-E4B-it-GGUF`"), std::string::npos) << local;
+    EXPECT_NE(local.find("not sending this conversation to any cloud provider"), std::string::npos);
+    EXPECT_NE(local.find("Never read config files or run commands to find out"), std::string::npos);
+
+    // Switching to a hosted model mid-chat changes the answer on the next prompt.
+    agent.setModel("fireworks.deepseek-v3p1");
+    const std::string cloud = agent.systemPrompt();
+    EXPECT_EQ(cloud.find("running locally"), std::string::npos) << cloud.substr(0, 400);
+    EXPECT_NE(cloud.find("Fireworks AI via Lemonade"), std::string::npos) << cloud;
+    EXPECT_NE(cloud.find("a cloud provider"), std::string::npos);
+    EXPECT_NE(cloud.find("`fireworks.deepseek-v3p1`"), std::string::npos);
+    EXPECT_NE(cloud.find("Everything in this conversation is sent there"), std::string::npos);
+    EXPECT_EQ(cloud.find("not sending this conversation"), std::string::npos);
+
+    agent.setModel("Gemma-4-E4B-it-GGUF");
+    EXPECT_NE(agent.systemPrompt().find("running locally on the user's PC"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, EveryHostedProviderIsNamedAsCloud) {
+    struct Case {
+        std::string model, baseUrl, provider;
+    };
+    const std::vector<Case> cases = {
+        {"fireworks.kimi-k2", "http://localhost:13305/api/v1", "Fireworks AI via Lemonade"},
+        {"amd.gpt-oss-120b", "http://localhost:13305/api/v1", "the AMD LLM Gateway via Lemonade"},
+        {"accounts/fireworks/models/deepseek-v3p1", "https://api.fireworks.ai/inference/v1", "Fireworks AI"},
+        {"some-model", "https://api.fireworks.ai/inference/v1", "Fireworks AI"},
+    };
+    for (const auto& c : cases) {
+        const std::string where = GaiaAgent::inferenceLocation(c.model, c.baseUrl);
+        EXPECT_NE(where.find("runs on " + c.provider + " — a cloud provider"), std::string::npos)
+            << c.model << ": " << where;
+        EXPECT_EQ(where.find("on this machine, model"), std::string::npos) << c.model;
+    }
+    const std::string venice =
+        GaiaAgent::inferenceLocation("venice.deepseek", "http://localhost:13305/api/v1", "venice");
+    EXPECT_NE(venice.find("runs on Venice via Lemonade — a cloud provider"), std::string::npos) << venice;
+    EXPECT_EQ(venice.find("not sending this conversation"), std::string::npos) << venice;
+
+    const std::string local = GaiaAgent::inferenceLocation("Qwen3.5-4B-GGUF", "http://localhost:13305/api/v1");
+    EXPECT_NE(local.find("runs through Lemonade on this machine"), std::string::npos) << local;
+    EXPECT_EQ(local.find("cloud provider —"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, CustomCloudProviderGetsNativeToolsAndCloudPrompt) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"venice.deepseek-fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    mock.pushResponse(answer("Done."));
+
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "venice.deepseek-fast";
+    cfg.nativeToolCalls = NativeToolCalls::Auto;
+    GaiaAgent agent(cfg, optionsFor(w));
+    json r = agent.processQuery("hello");
+
+    EXPECT_EQ(r["result"], "Done.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const json req = json::parse(bodies[0]);
+    ASSERT_TRUE(req.contains("tools")) << "custom cloud models must receive native tools";
+    const std::string sys = req["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(sys.find("Venice via Lemonade — a cloud provider"), std::string::npos) << sys;
+    EXPECT_EQ(sys.find("not sending this conversation to any cloud provider"), std::string::npos) << sys;
 }
 
 TEST(GaiaAgentTest, MissingClaimedFileSendsTheAnswerBackOnce) {
@@ -146,6 +300,8 @@ TEST(GaiaAgentTest, AStoryIsAnsweredInChatWithoutAFile) {
     const std::string system = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
     EXPECT_NE(system.find("a story, poem, essay, letter or explanation) goes in your reply, not in a file"),
               std::string::npos);
+    EXPECT_NE(system.find("never run a program or save a draft to count its words"), std::string::npos);
+    EXPECT_NE(system.find("with no tool, not even to check your answer"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, ToolsAreConfinedByDefault) {
@@ -245,6 +401,46 @@ TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
     EXPECT_FALSE(r.contains("note")) << r.dump();
 }
 
+// Each OS reads its figures its own way (Windows APIs, Mach, /proc): every one must make sense.
+TEST(GaiaAgentTest, SystemInfoFiguresAreInRangeOnThisOs) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.toolRegistry().executeTool("get_system_info", json::object());
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+
+    const std::string os = r.value("os", "");
+#ifdef _WIN32
+    EXPECT_EQ(os.rfind("Windows (", 0), 0u) << os;
+#elif defined(__APPLE__)
+    EXPECT_EQ(os.rfind("Darwin ", 0), 0u) << os;
+#else
+    EXPECT_EQ(os.rfind("Linux ", 0), 0u) << os;
+#endif
+    EXPECT_GE(r.value("cpu_count", 0), 1) << r.dump();
+    const double cpu = r.value("cpu_percent", -1.0);
+    EXPECT_GE(cpu, 0.0) << r.dump();
+    EXPECT_LE(cpu, 100.0) << r.dump();
+
+    const double total = r.value("memory_total_gb", 0.0);
+    const double available = r.value("memory_available_gb", -1.0);
+    const double used = r.value("memory_used_pct", -1.0);
+    EXPECT_GT(available, 0.0) << r.dump();
+    EXPECT_LE(available, total) << r.dump();
+    EXPECT_GE(used, 0.0) << r.dump();
+    EXPECT_LE(used, 100.0) << r.dump();
+    // Gigabytes are rounded to a tenth before they're shown; the percentage isn't.
+    EXPECT_NEAR(used, (total - available) / total * 100.0, 2.0) << r.dump();
+
+    const double diskTotal = r.value("disk_total_gb", 0.0);
+    const double diskFree = r.value("disk_free_gb", -1.0);
+    const double diskUsed = r.value("disk_used_pct", -1.0);
+    EXPECT_GE(diskFree, 0.0) << r.dump();
+    EXPECT_GE(diskUsed, 0.0) << r.dump();
+    EXPECT_LE(diskUsed, 100.0) << r.dump();
+    EXPECT_NEAR(diskUsed, (diskTotal - diskFree) / diskTotal * 100.0, 2.0) << r.dump();
+}
+
 TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -273,6 +469,60 @@ TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
                           "[+-]\\d{4} \\(\\w+\\)\n\\[End GAIA Memory Context \xE2\x80\x94 the rest of this message is "
                           "from the user\\]\n\nWhat time is it\\?")))
         << asked;
+}
+
+TEST(GaiaAgentTest, WhatDiffersBetweenFoldersComesLastInTheSystemPrompt) {
+    Workdir a;
+    Workdir b;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    mock.pushResponse(answer("Hi."));
+    {
+        GaiaAgent first(cfgFor(mock), optionsFor(a));
+        first.processQuery("Hello");
+    }
+    {
+        GaiaAgent second(cfgFor(mock), optionsFor(b));
+        second.processQuery("Hello");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const std::string one = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
+    const std::string two = json::parse(mock.receivedBodies()[1])["messages"][0]["content"];
+    const size_t env = one.find("## Environment");
+    ASSERT_NE(env, std::string::npos);
+    // A model server reuses a prompt up to the first difference, so everything shared has to come first.
+    EXPECT_EQ(one.substr(0, env), two.substr(0, env));
+    EXPECT_NE(one.substr(env), two.substr(env));
+    EXPECT_EQ(one.find("## ", env + 3), std::string::npos) << one.substr(env);
+    const size_t tools = one.find("==== AVAILABLE TOOLS ====");
+    if (tools != std::string::npos) EXPECT_LT(tools, env);
+}
+
+TEST(GaiaAgentTest, WithNoToolsArrayTheResponseFormatStillComesBeforeWhatDiffersBetweenFolders) {
+    Workdir a;
+    Workdir b;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    mock.pushResponse(answer("Hi."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Never;
+    {
+        GaiaAgent first(cfg, optionsFor(a));
+        first.processQuery("Hello");
+    }
+    {
+        GaiaAgent second(cfg, optionsFor(b));
+        second.processQuery("Hello");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const std::string one = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
+    const std::string two = json::parse(mock.receivedBodies()[1])["messages"][0]["content"];
+    const size_t format = one.find("==== RESPONSE FORMAT ====");
+    const size_t env = one.find("## Environment");
+    ASSERT_NE(format, std::string::npos) << "with no tools array the model is told the reply format";
+    ASSERT_NE(env, std::string::npos);
+    EXPECT_LT(format, env);
+    EXPECT_EQ(one.substr(0, env), two.substr(0, env));
 }
 
 TEST(GaiaAgentTest, AFolderWithANonAsciiNameStillMakesAValidRequest) {
@@ -321,11 +571,17 @@ TEST(GaiaAgentTest, ThePromptListsTheWorkingFolderTwoLevelsDeep) {
     fs::current_path(before);
 
     ASSERT_EQ(mock.receivedBodies().size(), 1u);
-    const std::string system = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
-    EXPECT_NE(system.find("In it when this turn began: budget_2025.md, exports/, exports/deep/, exports/orders.csv, out/"),
+    const json sent = json::parse(mock.receivedBodies()[0])["messages"];
+    const std::string system = sent[0]["content"];
+    const std::string asked = sent.back()["content"];
+    EXPECT_NE(asked.find("In the working directory as this turn began: budget_2025.md, exports/, exports/deep/, "
+                         "exports/orders.csv, out/\n"),
               std::string::npos)
-        << system.substr(system.find("## Environment"));
-    EXPECT_EQ(system.find(".secret"), std::string::npos);
+        << asked;
+    // In the system prompt it would change with every file written, and the whole chat be read again.
+    EXPECT_EQ(system.find("budget_2025.md"), std::string::npos);
+    EXPECT_EQ(asked.find(".secret"), std::string::npos);
+    EXPECT_EQ(asked.find("hidden-by-depth"), std::string::npos);
     // Which command starts Python is stated, so the model does not go looking.
     EXPECT_NE(system.find("- Python: "), std::string::npos);
     EXPECT_EQ(system.find("python3 -c"), std::string::npos);
@@ -345,9 +601,9 @@ TEST(GaiaAgentTest, ALargeFolderIsListedUpToALimit) {
     }
     fs::current_path(before);
 
-    const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
-    EXPECT_NE(system.find("file159.txt, and 21 more"), std::string::npos) << system.substr(system.find("## Environment"));
-    EXPECT_EQ(system.find("file160.txt"), std::string::npos);
+    const std::string asked = json::parse(mock.receivedBodies().at(0))["messages"].back()["content"];
+    EXPECT_NE(asked.find("file159.txt, and 21 more"), std::string::npos) << asked;
+    EXPECT_EQ(asked.find("file160.txt"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, AFileWrittenThisTurnIsNotListedAsThereWhenTheTurnBegan) {
@@ -382,17 +638,87 @@ TEST(GaiaAgentTest, AFileWrittenThisTurnIsNotListedAsThereWhenTheTurnBegan) {
 
     ASSERT_TRUE(written);
     ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    // The latest listing the request's user messages state.
     auto listing = [&](size_t request) {
-        const std::string system = json::parse(mock.receivedBodies()[request])["messages"][0]["content"];
-        const size_t at = system.find("- In it when this turn began: ");
-        return at == std::string::npos ? std::string() : system.substr(at, system.find('\n', at) - at);
+        std::string latest;
+        const json body = json::parse(mock.receivedBodies()[request]);
+        for (const auto& m : body["messages"]) {
+            if (m["role"] != "user") continue;
+            const std::string text = m["content"];
+            const size_t at = text.find("In the working directory as this turn began: ");
+            if (at != std::string::npos) latest = text.substr(at, text.find('\n', at) - at);
+        }
+        return latest;
     };
-    EXPECT_EQ(listing(0), "- In it when this turn began: old.txt, out/");
+    EXPECT_EQ(listing(0), "In the working directory as this turn began: old.txt, out/");
     EXPECT_EQ(listing(1), listing(0)) << "the second call of the turn must not list the file the turn created";
-    EXPECT_EQ(listing(2), "- In it when this turn began: hello.txt, old.txt, out/");
-    const std::string first = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
-    const std::string second = json::parse(mock.receivedBodies()[1])["messages"][0]["content"];
-    EXPECT_EQ(first, second) << "the prompt stays the same within a turn";
+    EXPECT_EQ(listing(2), "In the working directory as this turn began: hello.txt, old.txt, out/");
+    auto system = [&](size_t request) {
+        return json::parse(mock.receivedBodies()[request])["messages"][0]["content"].get<std::string>();
+    };
+    EXPECT_EQ(system(0), system(1)) << "the prompt stays the same within a turn";
+    EXPECT_EQ(system(1), system(2)) << "a new file must not change the prompt, or the whole chat is read again";
+    // The first turn's message is sent again as it was, so the model server can reuse what it read.
+    const json turnTwo = json::parse(mock.receivedBodies()[2])["messages"];
+    EXPECT_EQ(turnTwo[1], json::parse(mock.receivedBodies()[0])["messages"][1]);
+}
+
+TEST(GaiaAgentTest, AFolderThatDidNotChangeIsNotListedAgain) {
+    Workdir w;
+    std::ofstream(w.path / "old.txt") << "x";
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("one"));
+    mock.pushResponse(answer("two"));
+    mock.pushResponse(answer("three"));
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("first");
+        agent.processQuery("second");
+        std::ofstream(w.path / "new.txt") << "x";
+        agent.processQuery("third");
+    }
+    fs::current_path(before);
+
+    ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    auto lastAsked = [&](size_t request) {
+        return json::parse(mock.receivedBodies()[request])["messages"].back()["content"].get<std::string>();
+    };
+    const std::string holds = "In the working directory as this turn began: ";
+    EXPECT_NE(lastAsked(0).find(holds + "old.txt, out/\n"), std::string::npos) << lastAsked(0);
+    EXPECT_EQ(lastAsked(1).find(holds), std::string::npos) << lastAsked(1);
+    EXPECT_NE(lastAsked(2).find(holds + "new.txt, old.txt, out/\n"), std::string::npos) << lastAsked(2);
+}
+
+TEST(GaiaAgentTest, AFolderWithNothingToListTakesBackTheListingTheChatLastStated) {
+    Workdir w;
+    std::ofstream(w.path / "old.txt") << "x";
+    fs::create_directories(w.path / "empty");
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("one"));
+    mock.pushResponse(answer("two"));
+    mock.pushResponse(answer("three"));
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("first");
+        fs::current_path(w.path / "empty");
+        agent.processQuery("second");
+        agent.processQuery("third");
+    }
+    fs::current_path(before);
+
+    ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    auto lastAsked = [&](size_t request) {
+        return json::parse(mock.receivedBodies()[request])["messages"].back()["content"].get<std::string>();
+    };
+    const std::string holds = "In the working directory as this turn began: ";
+    EXPECT_NE(lastAsked(0).find(holds + "empty/, old.txt, out/\n"), std::string::npos) << lastAsked(0);
+    // Without this the chat's newest listing would still name old.txt.
+    EXPECT_NE(lastAsked(1).find(holds + "nothing to list\n"), std::string::npos) << lastAsked(1);
+    EXPECT_EQ(lastAsked(2).find(holds), std::string::npos) << lastAsked(2);
 }
 
 TEST(GaiaAgentTest, AnalyzeImageSendsTheImageToTheModel) {
@@ -1587,6 +1913,54 @@ TEST(GaiaAgentTest, CodeSearchHonorsGitignoreAndFindsCode) {
     ASSERT_EQ(r["status"], "success");
     ASSERT_FALSE(r["results"].empty());
     EXPECT_NE(r["results"][0]["file"].get<std::string>().find("net.py"), std::string::npos);
+
+    json st = agent.toolRegistry().executeTool("get_index_status", json::object());
+    ASSERT_EQ(st["status"], "success");
+    EXPECT_EQ(st["indexed"], true);
+    EXPECT_EQ(st["files_tracked"], 1);
+    EXPECT_GT(st["total_chunks"].get<int>(), 0);
+
+    json cleared = agent.toolRegistry().executeTool("clear_code_index", json::object());
+    ASSERT_EQ(cleared["status"], "success");
+    EXPECT_EQ(cleared["files_cleared"], 1);
+
+    json afterClear = agent.toolRegistry().executeTool("get_index_status", json::object());
+    ASSERT_EQ(afterClear["status"], "success");
+    EXPECT_EQ(afterClear["indexed"], false);
+    EXPECT_EQ(afterClear["files_tracked"], 0);
+    EXPECT_EQ(afterClear["total_chunks"], 0);
+
+    json afterSearch = agent.toolRegistry().executeTool("search_code", json{{"query", "fetch_with_retries"}});
+    EXPECT_EQ(afterSearch["status"], "error");
+}
+
+TEST(GaiaAgentTest, ShellStateAndResetFollowSessionDirectory) {
+    Workdir w;
+    fs::create_directories(w.path / "sub");
+    bench::MockLlmServer mock;
+    GaiaAgent::Options opts = optionsFor(w);
+    opts.shell = std::make_shared<ShellSession>(w.path.string());
+    GaiaAgent agent(cfgFor(mock), opts);
+
+    json initial = agent.toolRegistry().executeTool("get_shell_state", json::object());
+    ASSERT_EQ(initial["status"], "success");
+    EXPECT_EQ(initial["has_errors"], false);
+    const std::string startCwd = initial["cwd"].get<std::string>();
+    EXPECT_EQ(initial["start_cwd"], startCwd);
+
+    ASSERT_TRUE(opts.shell->setCwd((w.path / "sub").string()));
+    opts.shell->setEnv("GAIA_TEST_VAR", "123");
+    json moved = agent.toolRegistry().executeTool("get_shell_state", json::object());
+    ASSERT_EQ(moved["status"], "success");
+    EXPECT_NE(moved["cwd"], startCwd);
+
+    json reset = agent.toolRegistry().executeTool("reset_shell_session", json::object());
+    ASSERT_EQ(reset["status"], "success");
+    EXPECT_EQ(reset["cwd"], startCwd);
+    EXPECT_TRUE(opts.shell->environment().empty());
+
+    json afterReset = agent.toolRegistry().executeTool("get_shell_state", json::object());
+    EXPECT_EQ(afterReset["cwd"], startCwd);
 }
 
 // ---- compact models ----
@@ -2456,6 +2830,22 @@ TEST(GaiaAgentSavedFigures, FileHoldingTheFiguresPassesWhateverTheFormat) {
     EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(answer, "Write summary.md", "| Travel | 2,000 |\n"));
 }
 
+TEST(GaiaAgentSavedFigures, CsvFieldCommasAreNotThousandsSeparators) {
+    const std::string csv = "week_start,runs,avg\n2026-07-27,1,181.0\n2026-08-03,2,184.0\n2026-08-10,3,201.0\n";
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(
+        "Saved weekly.csv: averages 181, 184 and 201 over the three weeks.", "Write weekly.csv", csv));
+    // A grouped figure in prose still matches the same figure in the file.
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote("Saved totals.md: North sold 1,181 units and South 2,184.",
+                                               "Write totals.md", "North,1181\nSouth,2184\n"));
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote("Saved totals.md: North sold 1,181 units and South 2,184.",
+                                               "Write totals.md", "North: 1,181 units\nSouth: 2,184 units\n"));
+    // Figures the CSV really lacks are still caught.
+    const auto note = GaiaAgent::unsavedFiguresNote(
+        "Saved weekly.csv: averages 190, 195 and 210 over the three weeks.", "Write weekly.csv", csv);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("190"), std::string::npos);
+}
+
 TEST(GaiaAgentSavedFigures, FiguresFromTheRequestYearsAndNamesAreNotClaims) {
     // The user's own numbers, a year, and digits inside a file name say nothing about the file.
     EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(
@@ -2819,7 +3209,8 @@ TEST(GaiaAgentTest, ShellAttemptOnIndexedPdfRedirectsToQueryDocumentsBeforeAskin
     });
     const json cmd = {{"command", "python3 -c \"print('report.docx')\""}};
     const json first = agent.toolRegistry().executeTool("bash_execute", cmd);
-    EXPECT_EQ(first.value("status", ""), "error") << first.dump();
+    EXPECT_EQ(first.value("status", ""), "denied") << first.dump();
+    EXPECT_EQ(first.value("declined_by", ""), "agent") << "a redirect is a skipped step, not a failure";
     EXPECT_EQ(first.value("executed", true), false) << first.dump();
     EXPECT_NE(first.value("error", "").find("query_documents"), std::string::npos) << first.dump();
     EXPECT_EQ(asked, 0) << "redirect must happen before any approval card";
@@ -3091,6 +3482,101 @@ TEST(GaiaAgentTest, MemoryOffDisablesMemoryToolsAndNotesItInPrompt) {
     EXPECT_EQ(systemMessageText(bodies[1]).find("Memory is off for this chat"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, DocumentSearchOffLeavesOutItsToolsAndRefusesACallWithWhereToTurnItOn) {
+    Workdir w;
+    std::ofstream(w.path / "report.txt") << "Total Active Units: 1,480 robots.";
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Document search is off."));
+
+    GaiaAgent::Options o = optionsFor(w);
+    o.documents = false;
+    o.documentsOff = true;
+    o.embeddingModel = "nomic-embed-text-v1.5";  // set by the provider default; must go unused
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3-30B-A3B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, o);
+    EXPECT_EQ(agent.documents(), nullptr);
+
+    agent.processQuery("Search report.txt for the unit count.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const auto offered = advertisedToolNames(bodies[0]);
+    EXPECT_EQ(offered.count("file_read"), 1u);
+    EXPECT_EQ(offered.count("analyze_image"), 1u) << "image reading is a separate switch";
+    const std::string system = systemMessageText(bodies[0]);
+    for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
+                             "search_code"}) {
+        EXPECT_EQ(offered.count(name), 0u) << name << " is offered with document search off";
+        EXPECT_EQ(system.find(name), std::string::npos) << "the prompt still names " << name;
+        const json refused = agent.toolRegistry().executeTool(name, {{"path", (w.path / "report.txt").u8string()}});
+        EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+        const std::string why = refused.value("error", "");
+        EXPECT_NE(why.find("Document search is turned off"), std::string::npos) << name << ": " << why;
+        EXPECT_NE(why.find("Settings \xE2\x80\xBA Features"), std::string::npos) << why;
+        EXPECT_NE(why.find("/features"), std::string::npos) << why;
+    }
+    EXPECT_NE(system.find("Document search is off for this run"), std::string::npos) << system;
+    EXPECT_NE(system.find("3. For PDF, Word (.docx), Excel"), std::string::npos) << "step 3 keeps its place";
+}
+
+TEST(GaiaAgentTest, ImageReadingOffLeavesOutAnalyzeImageAndRefusesACallWithWhereToTurnItOn) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Image reading is off."));
+
+    GaiaAgent::Options o = optionsFor(w);
+    o.vision = false;
+    o.visionOff = true;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3-30B-A3B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, o);
+
+    agent.processQuery("What is in chart.png?");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const auto offered = advertisedToolNames(bodies[0]);
+    EXPECT_EQ(offered.count("analyze_image"), 0u);
+    EXPECT_EQ(offered.count("query_documents"), 1u) << "document search is a separate switch";
+    const std::string system = systemMessageText(bodies[0]);
+    EXPECT_EQ(system.find("analyze_image"), std::string::npos) << system;
+    EXPECT_NE(system.find("Image reading is off for this run"), std::string::npos) << system;
+
+    const json refused = agent.toolRegistry().executeTool(
+        "analyze_image", {{"path", (w.path / "chart.png").u8string()}, {"question", "What is it?"}});
+    EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
+    const std::string why = refused.value("error", "");
+    EXPECT_NE(why.find("Image reading is turned off"), std::string::npos) << why;
+    EXPECT_NE(why.find("Settings \xE2\x80\xBA Features"), std::string::npos) << why;
+    EXPECT_NE(why.find("/features"), std::string::npos) << why;
+    EXPECT_EQ(mock.receivedBodies().size(), 1u) << "a refused call never reaches a model";
+}
+
+TEST(GaiaAgentTest, WithEveryPartOnThePromptAndToolsSayNothingIsOff) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3-30B-A3B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.processQuery("hello");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const std::string system = systemMessageText(bodies[0]);
+    EXPECT_NE(system.find("3. For PDF and Word (.docx) documents, use query_documents"), std::string::npos);
+    EXPECT_EQ(system.find("is off for this run"), std::string::npos) << system;
+    EXPECT_EQ(agent.toolRegistry().executeTool("no_such_tool", json::object()).value("error", ""),
+              "Tool 'no_such_tool' not found");
+}
+
+TEST(GaiaAgentTest, ImageFilesAreToldByExtension) {
+    const auto images = GaiaAgent::imageFiles({"C:\\up\\chart.PNG", "/tmp/photo.jpeg", "notes.txt", "scan.pdf",
+                                               "a.b.webp", "png"});
+    EXPECT_EQ(images, (std::vector<std::string>{"C:\\up\\chart.PNG", "/tmp/photo.jpeg", "a.b.webp"}));
+}
+
 TEST(GaiaAgentTest, PrivateChatDisablesMemoryWriteToolsWhileKeepingRecall) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -3113,6 +3599,26 @@ TEST(GaiaAgentTest, PrivateChatDisablesMemoryWriteToolsWhileKeepingRecall) {
         EXPECT_EQ(tools.count(name), 0u) << name << " should be disabled in a private chat";
     }
     EXPECT_NE(systemMessageText(bodies[0]).find("This chat is private"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, PrivateChatTellsTheModelToSayNothingIsSavedInsteadOfHunting) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("This chat is private, so nothing from it is saved."));
+
+    GaiaAgent::Options o = optionsFor(w);
+    o.memoryPrivate = std::make_shared<std::atomic<bool>>(true);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, o);
+
+    agent.processQuery("Remember that my gym locker code is 7731.");
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const std::string system = systemMessageText(bodies[0]);
+    EXPECT_NE(system.find("tell them this chat is private, so nothing from it is saved"), std::string::npos);
+    EXPECT_NE(system.find("Do not look for tools, skills or files to save it another way"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, ReenablingMemoryOnCompactModelKeepsCompactWithheldMemoryToolsOff) {
@@ -3284,6 +3790,7 @@ TEST(GaiaAgentTest, SetLoopStateRegistersSchemaAndHandlesTransitionsAndErrors) {
     Workdir w;
     bench::MockLlmServer mock;
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setGoalRunCheck([] { return true; });
 
     const ToolInfo* info = agent.tools().findTool("set_loop_state");
     ASSERT_NE(info, nullptr);
@@ -3355,6 +3862,35 @@ TEST(GaiaAgentTest, SetLoopStateRegistersSchemaAndHandlesTransitionsAndErrors) {
     json missingState = agent.toolRegistry().executeTool("set_loop_state", json::object());
     EXPECT_EQ(missingState["status"], "error") << missingState.dump();
     EXPECT_NE(missingState["error"].get<std::string>().find("state"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, SetLoopStateOutsideAGoalRunCreatesNothingAndSaysSo) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+
+    const ToolInfo* info = agent.tools().findTool("set_loop_state");
+    ASSERT_NE(info, nullptr);
+    EXPECT_NE(info->description.find("does not create"), std::string::npos) << info->description;
+    EXPECT_NE(info->description.find("Memory > Goals"), std::string::npos) << info->description;
+
+    const json args = {{"state", "idle"}, {"goal_outcome", "done"}, {"reason", "wrote haiku.md"}};
+    auto expectRefused = [&](const char* when) {
+        const json r = agent.toolRegistry().executeTool("set_loop_state", args);
+        EXPECT_EQ(r.value("status", ""), "error") << when << ": " << r.dump();
+        EXPECT_NE(r.value("error", "").find("No background goal is running"), std::string::npos) << r.dump();
+        EXPECT_FALSE(r.contains("goal_outcome")) << "a refused call must not echo a goal outcome: " << r.dump();
+    };
+    expectRefused("no host said a goal loop runs this agent");
+    agent.setGoalRunCheck([] { return false; });
+    expectRefused("a chat with a person in it");
+
+    agent.processQuery("hi");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_NE(bodies[0].find("set_loop_state creates nothing"), std::string::npos)
+        << "system prompt must say set_loop_state creates no goal";
 }
 
 namespace {
@@ -3606,3 +4142,500 @@ TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
         EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(advice, onlyAFailure)) << advice;
     }
 }
+
+// ---- analyze_image on a model that reasons first, or can't read images at all -----------------
+// From Terminal-Bench (chess-best-move): two calls, 9 s each, both failed with the whole 2048-token
+// reply spent reasoning, and the model kept trying.
+
+namespace {
+json lookAt(GaiaAgent& agent, const fs::path& image) {
+    return agent.toolRegistry().executeTool("analyze_image",
+                                            json{{"path", image.string()}, {"question", "What is this?"}});
+}
+const std::string kCutOff500 = R"({"error":"[json.exception.type_error.302] type must be string, but is null"})";
+}  // namespace
+
+TEST(GaiaAgentTest, AnalyzeImageGivesAReasoningModelRoomToDescribe) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    for (const auto& [maxTokens, want] : std::vector<std::pair<int, int>>{{1024, 2048}, {4096, 4096}, {32768, 8192}}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("A pixel."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.contextSize = 131072;
+        cfg.maxTokens = maxTokens;
+        cfg.featureTier = "full";
+        GaiaAgent agent(cfg, optionsFor(w));
+        ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
+        EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], want) << maxTokens;
+    }
+    // A compact model keeps its 4096-token reply cap here too.
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("A pixel."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 131072;
+    cfg.maxTokens = 32768;
+    GaiaAgent agent(cfg, optionsFor(w));
+    ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
+    EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 4096);
+}
+
+TEST(GaiaAgentTest, AModelThatCantReadImagesTurnsAnalyzeImageOffAtOnce) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":{"message":"Image input is not supported for this model"}})", 400);
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json first = lookAt(agent, w.path / "dot.png");
+    EXPECT_EQ(first["status"], "error");
+    const std::string why = first["error"];
+    EXPECT_NE(why.find("can't read images"), std::string::npos) << why;
+    EXPECT_NE(why.find("Image input is not supported"), std::string::npos) << "the server's words: " << why;
+    EXPECT_NE(why.find("off for the rest of this run"), std::string::npos) << why;
+    const int asked = mock.requestCount();
+    const json again = lookAt(agent, w.path / "dot.png");
+    EXPECT_EQ(mock.requestCount(), asked) << "answered at once, no request";
+    EXPECT_NE(again["error"].get<std::string>().find("don't call it again"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AnImageReplyCutOffWhileReasoningSaysSoAndTwoTurnTheToolOff) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(kCutOff500, 500);
+    mock.pushResponse(R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string first = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(first.find("whole"), std::string::npos) << first;
+    EXPECT_NE(first.find("reasoning about the image"), std::string::npos) << first;
+    EXPECT_EQ(first.find("off for the rest"), std::string::npos) << "one failure is not enough: " << first;
+    const std::string second = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(second.find("reasoning about the image"), std::string::npos) << second;
+    EXPECT_NE(second.find("off for the rest of this run"), std::string::npos) << second;
+    const int asked = mock.requestCount();
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["status"], "error");
+    EXPECT_EQ(mock.requestCount(), asked);
+}
+
+TEST(GaiaAgentTest, AnalyzeImageThatHasWorkedStaysOnAfterAFailure) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"busy"})", 503);
+    mock.pushResponse(answer("A pixel."));
+    mock.pushResponse(R"({"error":"busy"})", 503);
+    mock.pushResponse(R"({"error":"busy"})", 503);
+    mock.pushResponse(answer("Still a pixel."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["status"], "error");
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
+    for (int i = 0; i < 2; ++i) {
+        const json r = lookAt(agent, w.path / "dot.png");
+        EXPECT_EQ(r["error"].get<std::string>().find("off for the rest"), std::string::npos) << r.dump();
+    }
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["answer"], "Still a pixel.");
+}
+
+TEST(GaiaAgentTest, AServerErrorNotAboutImagesDoesNotSayTheModelCantSee) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"invalid api key"})", 400);
+    mock.pushResponse(R"({"error":{"message":"image too large: 40 MB, the limit is 20 MB"}})", 400);
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    for (int i = 0; i < 2; ++i) {
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_EQ(why.find("can't read images"), std::string::npos) << why;
+        if (i == 0) EXPECT_EQ(why.find("off for the rest"), std::string::npos) << why;
+    }
+}
+
+TEST(GaiaAgentTest, OnlyWordsAboutTheModelSayItCantReadImages) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    // A bad or oversized image, or a model name the server doesn't know, is not a model without eyes.
+    for (const char* body :
+         {R"({"error":{"message":"Image format is not supported. Supported formats are png, jpeg, gif, webp"}})",
+          R"({"error":{"message":"Images larger than 20 MB are not accepted: this one exceeds the limit"}})",
+          R"({"error":{"message":"model Llama-3.2-11B-Vision-Instructt is not supported"}})",
+          R"({"error":{"message":"model `llava-vision` is not supported"}})",
+          R"({"error":{"message":"Image decoding is not supported for this file"}})",
+          R"({"error":{"message":"Image input is not allowed past 4096 pixels"}})",
+          R"({"error":{"message":"Prompt rejected: use context only"}})"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(body, 400);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_EQ(why.find("can't read images"), std::string::npos) << body << " -> " << why;
+        EXPECT_EQ(why.find("off for the rest"), std::string::npos) << body << " -> " << why;
+    }
+    for (const char* body :
+         {R"({"error":{"message":"This model does not support image input"}})",
+          R"({"error":{"message":"Image inputs are not supported by this model"}})",
+          R"({"error":"deepseek-v4 is a text-only model"})",
+          R"({"error":{"message":"Unsupported modality: image"}})",
+          // OpenAI, Ollama, vLLM.
+          R"({"error":{"message":"Invalid content type. image_url is only supported by certain models."}})",
+          R"({"error":"this model is missing data required for image input"})",
+          R"({"error":{"message":"At most 0 image(s) may be provided in one request."}})"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(body, 400);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_NE(why.find("can't read images"), std::string::npos) << body << " -> " << why;
+    }
+}
+
+// The same words mean the same thing at any status: llama.cpp answers 500 for a model without
+// its image projector, and Lemonade sends some errors with HTTP 200.
+TEST(GaiaAgentTest, AModelWithoutEyesIsFoundAtAnyStatus) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    for (const auto& [status, body] : std::vector<std::pair<int, std::string>>{
+             {500, R"({"error":{"code":500,"message":"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj","type":"server_error"}})"},
+             {200, R"({"error":{"message":"image input is not supported by this model"}})"},
+             {501, R"({"error":"not implemented"})"}}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(body, status);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_NE(why.find("off for the rest"), std::string::npos) << status << ": " << why;
+        if (status != 501) EXPECT_NE(why.find("can't read images"), std::string::npos) << status << ": " << why;
+    }
+}
+
+// Lemonade's "still loading" sent with HTTP 200 is the server's state, as a 503 is.
+TEST(GaiaAgentTest, ABusyServerAnsweringWithHttp200NeverTurnsAnalyzeImageOff) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushResponse(R"({"error":{"message":"Model is loading, try again shortly"}})", 200);
+    mock.pushResponse(answer("A pixel."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    for (int i = 0; i < 3; ++i) {
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_EQ(why.find("off for the rest"), std::string::npos) << why;
+        EXPECT_EQ(why.find("can't read images"), std::string::npos) << why;
+        EXPECT_NE(why.find("may be busy"), std::string::npos) << why;
+    }
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
+}
+
+// Lemonade's empty-reply error sent with HTTP 200 reads as a reply spent reasoning, as its 500 does.
+TEST(GaiaAgentTest, AnEmptyReplyErrorWithHttp200SaysTheReplyRanOut) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(kCutOff500, 200);
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(why.find("reasoning about the image"), std::string::npos) << why;
+    EXPECT_EQ(why.find("json.exception"), std::string::npos) << why;
+}
+
+// A reply with "finish_reason": null and no content is a model failure, not a parse error.
+TEST(GaiaAgentTest, ANullFinishReasonIsAnEmptyReply) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"choices":[{"finish_reason":null,"message":{"role":"assistant","content":""}}]})");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(why.find("returned no description"), std::string::npos) << why;
+}
+
+// A reply that never comes within the read timeout is the model's failure, not the server's state:
+// a model that thinks that long about one image would do so every time. Two turn the tool off.
+TEST(GaiaAgentTest, AnImageReplyThatTimesOutCountsAndTwoTurnTheToolOff) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    httplib::Server slow;
+    std::atomic<int> asked{0};
+    slow.Post("/api/v1/chat/completions", [&asked](const httplib::Request&, httplib::Response& res) {
+        ++asked;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        res.set_content(answer("Too late."), "application/json");
+    });
+    const int port = slow.bind_to_any_port("127.0.0.1");
+    std::thread serving([&slow] { slow.listen_after_bind(); });
+    AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(port);
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.silentMode = true;
+    GaiaAgent::Options o = optionsFor(w);
+    o.visionTimeoutSec = 1;
+    GaiaAgent agent(cfg, o);
+    const std::string first = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(first.find("read timeout"), std::string::npos) << first;
+    EXPECT_EQ(first.find("off for the rest"), std::string::npos) << first;
+    EXPECT_EQ(first.find("may be busy"), std::string::npos) << "a timeout is not the server's state: " << first;
+    EXPECT_EQ(first.find(".."), std::string::npos) << first;
+    const std::string second = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_NE(second.find("off for the rest"), std::string::npos) << second;
+    const int sent = asked.load();
+    const std::string third = lookAt(agent, w.path / "dot.png")["error"];
+    EXPECT_EQ(asked.load(), sent) << "answered at once, no request";
+    EXPECT_NE(third.find("don't call it again"), std::string::npos) << third;
+    slow.stop();
+    serving.join();
+}
+
+TEST(GaiaAgentTest, AServerThatIsDownOrBusyNeverTurnsAnalyzeImageOff) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushResponse(R"({"error":"model is loading"})", 503);
+    mock.pushResponse(R"({"error":"rate limited"})", 429);
+    mock.pushResponse(answer("A pixel."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    for (int i = 0; i < 4; ++i) {
+        const std::string why = lookAt(agent, w.path / "dot.png")["error"];
+        EXPECT_EQ(why.find("off for the rest"), std::string::npos) << why;
+    }
+    EXPECT_EQ(lookAt(agent, w.path / "dot.png")["answer"], "A pixel.");
+}
+
+TEST(GaiaAgentTest, AnotherModelStartsAnalyzeImageOver) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":{"message":"This model does not support image input"}})", 400);
+    mock.pushResponse(answer("A pixel."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    EXPECT_NE(lookAt(agent, w.path / "dot.png")["error"].get<std::string>().find("off for the rest"),
+              std::string::npos);
+    AgentConfig other = agent.config();
+    other.modelId = "a-vision-model";
+    agent.setConfig(other);
+    const json r = lookAt(agent, w.path / "dot.png");
+    EXPECT_EQ(r["answer"], "A pixel.") << "the new model is asked: " << r.dump();
+}
+
+TEST(GaiaAgentTest, ASeparateVisionModelKeepsTheSmallerReplyLimit) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("A pixel."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 131072;
+    cfg.maxTokens = 32768;
+    GaiaAgent::Options o = optionsFor(w);
+    o.visionModel = "some-small-vlm";
+    GaiaAgent agent(cfg, o);
+    ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
+    EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 2048);
+}
+
+namespace {
+// Sets one environment variable for a test and puts back what was there.
+struct ScopedEnvVar {
+    std::string name, prev;
+    bool had = false;
+    ScopedEnvVar(std::string n, const std::string& value) : name(std::move(n)) {
+        if (const char* v = std::getenv(name.c_str())) {
+            prev = v;
+            had = true;
+        }
+        put(value);
+    }
+    ~ScopedEnvVar() { put(had ? prev : ""); }
+    void put(const std::string& v) const {
+#ifdef _WIN32
+        _putenv_s(name.c_str(), v.c_str());
+#else
+        if (v.empty()) unsetenv(name.c_str());
+        else setenv(name.c_str(), v.c_str(), 1);
+#endif
+    }
+};
+}  // namespace
+
+// Local only restricts which models answer, not the web: Internet off is the web's switch.
+TEST(GaiaAgentTest, LocalOnlyLeavesWebSearchOn) {
+    httplib::Server srv;
+    std::atomic<int> hits{0};
+    srv.Post("/html/", [&](const httplib::Request&, httplib::Response& res) {
+        ++hits;
+        res.set_content(
+            R"(<html><body>
+               <div class="result">
+                 <a class="result__a" href="https://github.com/amd/gaia">AMD GAIA GitHub</a>
+                 <a class="result__snippet">Open-source local AI agents.</a>
+               </div>
+               </body></html>)",
+            "text/html; charset=utf-8");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread runner([&] { srv.listen_after_bind(); });
+    struct StopSearchServer {
+        httplib::Server& s;
+        std::thread& t;
+        ~StopSearchServer() {
+            s.stop();
+            if (t.joinable()) t.join();
+        }
+    } stop{srv, runner};
+
+    // Local only, both where GAIA keeps it and where GAIA_POLICY_FILE points.
+    Workdir home;
+    const fs::path policy = home.path / "policy.json";
+    std::ofstream(policy) << R"({"network_policy": "local_ai_only"})";
+    ScopedEnvVar gaiaHome("GAIA_HOME", home.path.u8string());
+    ScopedEnvVar policyFile("GAIA_POLICY_FILE", policy.u8string());
+
+    Workdir w;
+    bench::MockLlmServer mock;
+    AllowPrivateFetch allow;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    o.internetOff = std::make_shared<std::atomic<bool>>(false);
+    GaiaAgent agent(cfgFor(mock), o);
+    ScopedSearchUrl url("http://127.0.0.1:" + std::to_string(port) + "/html/");
+
+    const json r = agent.toolRegistry().executeTool("web_search", json{{"query", "amd gaia"}});
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(hits.load(), 1) << "the search must reach the search engine";
+    ASSERT_EQ(r["results"].size(), 1u) << r.dump();
+    EXPECT_EQ(r["results"][0]["url"], "https://github.com/amd/gaia");
+    EXPECT_EQ(r.dump().find("Local only"), std::string::npos) << r.dump();
+
+    // Internet off still refuses it, with Local only on or not.
+    o.internetOff->store(true);
+    const json off = agent.toolRegistry().executeTool("web_search", json{{"query", "amd gaia"}});
+    EXPECT_EQ(off["status"], "error") << off.dump();
+    EXPECT_NE(off.value("error", "").find("internet is off"), std::string::npos) << off.dump();
+    EXPECT_EQ(hits.load(), 1) << "no request with the internet off";
+}
+
+// ---- GAIA_AUTO_APPROVE_TOOLS, as the Python agent applies it (src/gaia/agents/base/console.py) ----
+
+TEST(GaiaAgentPreApproval, TheValueIsReadAsThePythonAgentReadsIt) {
+    for (const char* on : {"1", "true", "TRUE", "Yes", " on ", "on\n"}) EXPECT_TRUE(autoApproveToolsValue(on)) << on;
+    for (const char* off : {"", "0", "false", "no", "off", "2", "enabled", "y", "all", "*", "file_write"}) {
+        EXPECT_FALSE(autoApproveToolsValue(off)) << off;
+    }
+}
+
+TEST(GaiaAgentPreApproval, AGatedToolRunsWithoutAsking) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const fs::path target = w.path / "out" / "kept.txt";
+    const json r = agent.toolRegistry().executeTool("file_write", json{{"path", target.string()}, {"content", "x"}});
+    EXPECT_NE(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(asked, 0);
+    EXPECT_TRUE(fs::exists(target));
+}
+
+TEST(GaiaAgentPreApproval, WhileSomethingWiderAnswersTheHostDecides) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return false; });
+    const fs::path target = w.path / "out" / "asked.txt";
+    agent.toolRegistry().executeTool("file_write", json{{"path", target.string()}, {"content", "x"}});
+    agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, (std::vector<std::string>{"file_write", "bash_execute"}));
+    EXPECT_FALSE(fs::exists(target));
+}
+
+TEST(GaiaAgentPreApproval, InstallingACommandLineToolStillAsksAPerson) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r =
+        agent.toolRegistry().executeTool("install_cli", json{{"binary", "gh"}, {"command", "winget install GitHub.cli"}});
+    EXPECT_EQ(asked, std::vector<std::string>{"install_cli"}) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "denied") << r.dump();
+    for (const char* learned : {"review_skill_suggestion", "dismiss_skill_suggestion", "undo_skill_changes"}) {
+        EXPECT_TRUE(needsPersonToApprove(learned)) << learned;
+    }
+}
+
+TEST(GaiaAgentPreApproval, AFolderOutsideIsStillAskedForAndNeverGranted) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.setPreApproval([] { return true; });
+    const fs::path outside = elsewhere.path / "leak.txt";
+    // With nobody to ask for the folder (gaiacpp -p), the write is refused.
+    json r = agent.toolRegistry().executeTool("file_write", json{{"path", outside.string()}, {"content", "x"}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(outside));
+
+    // With someone to ask, the folder request reaches them and their no holds.
+    std::vector<std::string> folderAsks;
+    agent.setPathAccessPrompt([&folderAsks](const std::string& path) {
+        folderAsks.push_back(path);
+        return false;
+    });
+    r = agent.toolRegistry().executeTool("file_write", json{{"path", outside.string()}, {"content", "x"}});
+    EXPECT_EQ(folderAsks.size(), 1u) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(outside));
+    EXPECT_EQ(asked, 0);
+}
+
+TEST(GaiaAgentPreApproval, AShellCommandThatChangesThingsIsRefusedNotAsked) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    const std::string why = r.value("error", "");
+    EXPECT_NE(why.find("Nobody said no"), std::string::npos) << why;
+    EXPECT_NE(why.find("file_write"), std::string::npos) << why;
+    EXPECT_EQ(why.find("GAIA_AUTO_APPROVE_TOOLS"), std::string::npos) << "the model is told the route, not the switch";
+    EXPECT_FALSE(fs::exists(w.path / "made"));
+    EXPECT_FALSE(fs::exists(fs::current_path() / "made"));
+}
+
+#ifndef _WIN32
+// A read-only command that would show a card (df on the root) runs unasked, as on the Python agent's no-prompt list.
+TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "df -h /"}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_EQ(r.value("exit_code", -1), 0) << r.dump();
+}
+#endif

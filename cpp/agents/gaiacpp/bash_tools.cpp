@@ -39,6 +39,8 @@ void BashTools::registerAll(ToolRegistry& registry) {
     registry.registerTool(bashExecute());
     registry.registerTool(envInspect());
     registry.registerTool(systemInfo());
+    registry.registerTool(getShellState());
+    registry.registerTool(resetShellSession());
 }
 
 // ---------------------------------------------------------------------------
@@ -252,6 +254,48 @@ ToolInfo BashTools::envInspect() {
     return info;
 }
 
+ToolInfo BashTools::getShellState(std::shared_ptr<ShellSession> session) {
+    ToolInfo info;
+    info.name = "get_shell_state";
+    info.description =
+        "Read the shell session's state: its current working directory and starting directory. "
+        "Runs no command and reports no environment variables. Shell commands share one session, "
+        "so a 'cd' from an earlier command stays in effect.";
+    info.parameters = {};
+    info.callback = [session](const json& /*args*/) -> json {
+        ShellSession& s = session ? *session : defaultSession();
+        return {
+            {"status", "success"},
+            {"cwd", s.cwd()},
+            {"start_cwd", s.startCwd()},
+            {"has_errors", false},
+        };
+    };
+    info.policy = ToolPolicy::ALLOW;
+    return info;
+}
+
+ToolInfo BashTools::resetShellSession(std::shared_ptr<ShellSession> session) {
+    ToolInfo info;
+    info.name = "reset_shell_session";
+    info.description =
+        "Return the shell session to the directory it started in and clear exported session variables. "
+        "Use this when the session is in the wrong directory or as a clean slate for a new task.";
+    info.parameters = {};
+    info.callback = [session](const json& /*args*/) -> json {
+        ShellSession& s = session ? *session : defaultSession();
+        s.reset();
+        return {
+            {"status", "success"},
+            {"message", "Shell session reset."},
+            {"cwd", s.cwd()},
+            {"has_errors", false},
+        };
+    };
+    info.policy = ToolPolicy::ALLOW;
+    return info;
+}
+
 json BashTools::doEnvInspect(const json& /*args*/) {
     json result;
 
@@ -409,8 +453,12 @@ std::optional<MemoryFigures> memoryFigures() {
         return std::nullopt;
     }
     // As psutil counts it: free pages (less the speculative ones) plus inactive pages.
-    const double pages = static_cast<double>(vm.free_count) - vm.speculative_count + vm.inactive_count;
-    return MemoryFigures{static_cast<double>(total), pages * static_cast<double>(vm_kernel_page_size)};
+    const double freePages = std::max(0.0, static_cast<double>(vm.free_count) -
+                                               static_cast<double>(vm.speculative_count));
+    const double availableBytes = std::min(static_cast<double>(total),
+                                           (freePages + static_cast<double>(vm.inactive_count)) *
+                                               static_cast<double>(vm_kernel_page_size));
+    return MemoryFigures{static_cast<double>(total), availableBytes};
 #else
     std::ifstream info("/proc/meminfo");
     double totalKb = -1, availableKb = -1;
@@ -462,8 +510,12 @@ json BashTools::doSystemInfo(const json& /*args*/) {
 
     result["cpu_count"] = std::thread::hardware_concurrency();
     const std::optional<CpuTicks> before = cpuTicks();
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    const std::optional<CpuTicks> after = cpuTicks();
+    std::optional<CpuTicks> after;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        after = cpuTicks();
+        if (!before || !after || after->total > before->total) break;
+    }
     if (before && after && after->total > before->total) {
         result["cpu_percent"] =
             tenths(100.0 * static_cast<double>(after->busy - before->busy) / static_cast<double>(after->total - before->total));

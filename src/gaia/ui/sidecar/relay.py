@@ -108,6 +108,23 @@ _CONNECTION_SHAPED_RE = re.compile(
 )
 
 
+#: A model server nobody is listening for: both harnesses' wording for it.
+_REFUSED_RE = re.compile(
+    r"connection\s+refused|could not connect|failed to establish a new connection"
+    r"|newconnectionerror",
+    re.IGNORECASE,
+)
+#: The failed call was to the model server, not a tool's own fetch.
+_MODEL_SERVER_RE = re.compile(
+    r"model server|\bLLM\b|lemonade|/api/v1/(?:health|chat|completions|models|load)\b",
+    re.IGNORECASE,
+)
+
+#: What the chat says when the model server refused the connection; the
+#: address and socket error go to the log, and the app's banner offers Start.
+SERVER_DOWN_MESSAGE = "The model server isn't answering, so GAIA couldn't reply."
+
+
 def _loop_state_directive(args: Dict[str, Any]) -> Dict[str, Any]:
     """A relayed set_loop_state call as the agent loop reads it, checked as the tool checks it."""
     state = str(args.get("state") or "")
@@ -138,13 +155,14 @@ _ALREADY_ADVISED_RE = re.compile(
 
 
 def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> str:
-    """Append (never substitute) an actionable hint to connection-shaped
-    error text — boundary translation, not a fallback: the original detail
-    is preserved verbatim at the front. Text that already names its next
-    step is left alone, so the user never reads two versions of it.
+    """Append an actionable hint to connection-shaped error text — boundary
+    translation, not a fallback: the original detail stays verbatim at the
+    front. Text that already names its next step is left alone, so the user
+    never reads two versions of it.
 
-    GAIA's own server failing to start is the exception: its reason quotes raw
-    server log lines, so the chat gets the outage wording and the log the rest.
+    Two outages are reworded instead, with the raw text in the log: GAIA's
+    own server failing to start (its reason quotes server log lines), and a
+    model server that refused the connection (an address and socket error).
     """
     from gaia.llm.providers.lemonade import LemonadeEngineStartError
 
@@ -155,6 +173,20 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
             detail,
         )
         return ENGINE_START_FAILED_MESSAGE
+    if (
+        profile.lemonade_hint
+        and not _ALREADY_ADVISED_RE.search(detail)
+        and _REFUSED_RE.search(detail)
+        and _MODEL_SERVER_RE.search(detail)
+    ):
+        from gaia.llm.lemonade_launcher import server_down_advice
+
+        logger.warning(
+            "%s relay: the model server refused the connection: %s",
+            profile.agent_id,
+            detail,
+        )
+        return f"{SERVER_DOWN_MESSAGE} {server_down_advice()}"
     if (
         profile.lemonade_hint
         and not _ALREADY_ADVISED_RE.search(detail)
@@ -397,6 +429,18 @@ def _dispatch_one(
             "type": "status",
             "message": str(event.get("message", "")),
         }
+        skipped = event.get("auto_approved")
+        if isinstance(skipped, dict):
+            # Full access ran a gated tool: word it as the in-process agent does.
+            raw_args = skipped.get("args")
+            tool, args = as_flagship_call(
+                str(skipped.get("action", "")),
+                raw_args if isinstance(raw_args, dict) else {},
+            )
+            status["message"] = (
+                "Full access is on, so GAIA didn't ask first. "
+                f"{derive_narration(tool, args if isinstance(args, dict) else {})}"
+            )
         if event.get("level") == "warning":
             status["status"] = "warning"
         # The phase is what makes it the live line ("Reading your request").
@@ -553,6 +597,12 @@ def _dispatch_one(
                 "sensitive": bool(event.get("sensitive", False)),
                 "timeout_seconds": event.get("timeout_seconds"),
             }
+        )
+
+    elif etype == "speed":
+        # Live writing speed from a sidecar on contract 2.33, for the strip's Speed tile.
+        handler._emit(
+            {"type": "speed", "tokens": event.get("tokens"), "ms": event.get("ms")}
         )
 
     elif etype == "context_usage":
@@ -792,7 +842,12 @@ def relay_query(
     changes_turn_id: Optional[str] = None,
     surface: Optional[str] = None,
     turns: Optional[List[List[Dict[str, Any]]]] = None,
+    turns_complete: bool = False,
     reasoning: bool = False,
+    vision_model: Optional[str] = None,
+    vision_unavailable: Optional[str] = None,
+    reasoning_effort: Optional[str] = None,
+    ctx_size: Optional[int] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
@@ -828,6 +883,14 @@ def relay_query(
     they replace *context*.
     *reasoning* — ask the sidecar to stream the model's reasoning, for a
     sidecar the caller has established takes it (``profiles.reasoning_supported``).
+    *vision_model* — the model that reads pictures this turn, and
+    *vision_unavailable* — why none can, for a sidecar that lists
+    ``capabilities.vision_model`` (gaiacpp). At most one is set.
+    *reasoning_effort* — how hard the model thinks this turn, for a sidecar
+    that lists ``capabilities.reasoning_effort`` (gaiacpp).
+
+    *ctx_size* — the context window the turn's model is loaded with, for a
+    sidecar that lists ``capabilities.ctx_size`` (gaiacpp).
 
     *documents* — absolute paths of the chat's attached files, for a sidecar
     the caller has established takes them (``profiles.documents_supported``).
@@ -924,8 +987,18 @@ def relay_query(
     if turns is not None:
         body["turns"] = turns
         body["context"] = []
+        if turns_complete:
+            body["turns_complete"] = True
     if reasoning:
         body["reasoning"] = True
+    if vision_model is not None:
+        body["vision_model"] = vision_model
+    if vision_unavailable is not None:
+        body["vision_unavailable"] = vision_unavailable
+    if reasoning_effort is not None:
+        body["reasoning_effort"] = reasoning_effort
+    if ctx_size is not None:
+        body["ctx_size"] = ctx_size
 
     syncs_mode = full_access is not None and bool(session_id)
     enable_after_start = False
