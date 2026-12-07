@@ -391,16 +391,22 @@ Rules a client must respect:
 Read this before you design a workflow around it. This section is about the HTTP
 surface — the agent's other transport can collect an approval; see SPEC §5.5.
 
-Thirteen of the agent's 107 tools mutate the machine and need explicit approval
-before they run. (Gemma 4 E4B, on the GPU or the NPU, gets fewer: it is not
+Nineteen of the agent's 107 tools mutate the machine or reach private data, and
+need explicit approval before they run. (Gemma 4 E4B, on the GPU or the NPU, gets fewer: it is not
 offered the scratchpad, email, send-email, calendar, image-generation or skill-hub
-tools, so `install_skill` and `remove_skill` never reach it.) Ten sit in the base `TOOLS_REQUIRING_CONFIRMATION` set —
+tools, so `install_skill` and `remove_skill` never reach it.) Sixteen sit in the base `TOOLS_REQUIRING_CONFIRMATION` set —
 **`write_file`**, **`edit_file`**, **`run_shell_command`**,
 **`wait_for_condition`**, which re-runs a shell command until it succeeds,
 **`execute_python_file`**, **`run_python`**, **`notify_desktop`**, which spawns
 a PowerShell child on Windows to draw the notification, **`install_cli`** /
 **`sign_in_cli`**, which install software and sign a CLI in to the user's
-account, and **`forget_everything`**, which erases all memory except learned skills — and the flagship adds three of its own
+account, **`forget_everything`**, which erases all memory except learned skills,
+**`take_screenshot`**, **`read_clipboard`** and **`list_windows`**, which read
+what is on screen, on the clipboard or in open window titles,
+**`write_clipboard`**, which replaces what the user pastes next, **`open_url`**,
+which opens the page in the user's own signed-in browser, and
+**`search_documentation`**, which runs the Context7 npm package and sends the
+query to context7.com — and the flagship adds three of its own
 (`CONFIRMATION_REQUIRED_TOOLS`): **`install_skill`**, **`capture_skill`**, and
 **`remove_skill`**, because installing or capturing a skill writes third-party
 content under `~/.gaia/skills` and removing one deletes it.
