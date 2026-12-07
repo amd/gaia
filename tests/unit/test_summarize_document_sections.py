@@ -18,7 +18,12 @@ from types import SimpleNamespace
 import pytest
 
 from gaia.agents.base.tools import _TOOL_REGISTRY
-from gaia.agents.tools.rag_tools import SUMMARY_MAX_TOKENS, RAGToolsMixin
+from gaia.agents.tools.rag_tools import (
+    SUMMARY_MAX_SECTIONS,
+    SUMMARY_MAX_TOKENS,
+    SUMMARY_TIME_BUDGET_S,
+    RAGToolsMixin,
+)
 from gaia.llm.lemonade_client import LARGE_DEFAULT_MODEL_NAME
 from gaia.tool_cancellation import set_tool_cancel_event
 
@@ -259,11 +264,144 @@ def test_text_with_no_page_markers_is_still_summarized_in_sections(summarize):
     assert sent.count("spoken") >= 5000, "every word still reaches the model"
 
 
-def test_a_section_cut_off_fails_the_summary_instead_of_vanishing(summarize):
+def test_a_section_cut_off_returns_what_was_done_and_names_the_gap(summarize):
+    """One failed section used to discard every finished one (#8166)."""
     chat = _Chat(finish_reasons=["stop", "length"])
+    tool = summarize(chat, pages=6)
+
+    result = tool(file_path=DOC, summary_type="brief", max_words_per_section=120)
+
+    assert result["status"] == "partial"
+    assert "cut off" in result["error"]
+    assert result["sections_processed"] == 1
+    assert result["pages_covered"] == ["1-2"]
+    assert result["pages_missing"] and result["pages_missing"][0].startswith("2")
+    assert "leaves out" in result["instruction"]
+    assert len(chat.calls) == 2, "no synthesis or later section after the failure"
+
+
+def test_a_first_section_cut_off_is_still_an_error(summarize):
+    chat = _Chat(finish_reasons=["length"])
     tool = summarize(chat, pages=6)
 
     result = tool(file_path=DOC, summary_type="brief", max_words_per_section=120)
 
     assert result["status"] == "error"
     assert "cut off" in result["error"]
+
+
+def test_a_stop_mid_section_is_not_reported_as_a_partial_summary(summarize):
+    from gaia.tool_cancellation import ToolCancelled
+
+    sent = []
+
+    def stop_on_second():
+        sent.append(1)
+        if len(sent) == 2:
+            raise ToolCancelled()
+
+    tool = summarize(_Chat(on_send=stop_on_second), pages=6)
+
+    result = tool(file_path=DOC, summary_type="brief", max_words_per_section=120)
+
+    assert result["status"] == "error"
+
+
+# A page of 50 words with a 60-word cap: every page after the first opens a section.
+_ONE_PAGE_PER_SECTION = 60
+
+
+@pytest.mark.parametrize("pages", [SUMMARY_MAX_SECTIONS])
+def test_a_document_at_the_section_cap_is_summarized(summarize, pages):
+    chat = _Chat()
+    tool = summarize(chat, pages=pages)
+
+    result = tool(
+        file_path=DOC,
+        summary_type="brief",
+        max_words_per_section=_ONE_PAGE_PER_SECTION,
+    )
+
+    assert result["status"] == "success", result
+    assert result["sections_processed"] == SUMMARY_MAX_SECTIONS
+
+
+@pytest.mark.parametrize("pages", [SUMMARY_MAX_SECTIONS + 1, 1666])
+def test_a_document_past_the_section_cap_is_refused_before_any_model_call(
+    summarize, pages
+):
+    """A 1,666-page PDF planned 44 sections and timed out after an hour (#8218)."""
+    chat = _Chat()
+    tool = summarize(chat, pages=pages)
+
+    result = tool(
+        file_path=DOC,
+        summary_type="brief",
+        max_words_per_section=_ONE_PAGE_PER_SECTION,
+    )
+
+    assert result["status"] == "error"
+    assert chat.calls == []
+    assert "query_documents" in result["hint"]
+    assert result["sections_total"] == pages
+
+
+class _Clock:
+    """Stands in for ``time`` in rag_tools: each model call takes *per_call* s."""
+
+    def __init__(self, per_call):
+        self.now = 0.0
+        self.per_call = per_call
+
+    def monotonic(self):
+        return self.now
+
+    def tick(self):
+        self.now += self.per_call
+
+    def __getattr__(self, name):
+        import time
+
+        return getattr(time, name)
+
+
+def test_a_summary_that_would_outrun_its_time_stops_with_what_it_has(
+    summarize, monkeypatch
+):
+    import gaia.agents.tools.rag_tools as rag_tools
+
+    clock = _Clock(per_call=SUMMARY_TIME_BUDGET_S / 3 + 1)
+    monkeypatch.setattr(rag_tools, "time", clock)
+    chat = _Chat(on_send=clock.tick)
+    tool = summarize(chat, pages=10)
+
+    result = tool(
+        file_path=DOC,
+        summary_type="brief",
+        max_words_per_section=_ONE_PAGE_PER_SECTION,
+    )
+
+    assert result["status"] == "partial"
+    assert "out of time" in result["error"]
+    # Two sections fit; a third would cross the budget, so it never starts.
+    assert result["sections_processed"] == 2
+    assert result["sections_total"] == 10
+    assert len(chat.calls) == 2
+    assert result["pages_missing"][-1] == "9-10"
+
+
+def test_a_fast_summary_never_hits_the_time_budget(summarize, monkeypatch):
+    import gaia.agents.tools.rag_tools as rag_tools
+
+    clock = _Clock(per_call=1.0)
+    monkeypatch.setattr(rag_tools, "time", clock)
+    chat = _Chat(on_send=clock.tick)
+    tool = summarize(chat, pages=10)
+
+    result = tool(
+        file_path=DOC,
+        summary_type="brief",
+        max_words_per_section=_ONE_PAGE_PER_SECTION,
+    )
+
+    assert result["status"] == "success"
