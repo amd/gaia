@@ -4,6 +4,7 @@
 #include "gaia/memory_store.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -497,6 +498,31 @@ void MemoryStore::importOldStore(const std::string& path) {
     }
 }
 
+namespace {
+
+// A later chat finds a fact by its words; a bare value ("192.168.1.1") has none.
+bool namesWhatItIs(const std::string& fact) {
+    int letters = 0;
+    for (const unsigned char c : fact) {
+        if (c >= 0x80) return true;  // any non-ASCII script
+        letters = std::isalpha(c) ? letters + 1 : 0;
+        if (letters >= 2) return true;
+    }
+    return false;
+}
+
+// The model's remember/update_memory only: the Memory page stores what the user typed.
+std::optional<json> bareValueRefusal(const std::string& fact) {
+    if (fact.find_first_not_of(" \t\r\n") == std::string::npos || namesWhatItIs(fact)) return std::nullopt;
+    return json{{"status", "error"},
+                {"error", "Not stored: \"" + fact +
+                              "\" has no words saying what it is, so a later chat could neither find nor use "
+                              "it. Call again with the user's full statement, e.g. \"The office printer is at "
+                              "10.0.0.7\"."}};
+}
+
+}  // namespace
+
 std::string MemoryStore::remember(const std::string& rawContent, const std::string& category,
                                   const std::string& domain, const std::string& entity,
                                   bool sensitive, const std::string& rawDueAt) {
@@ -899,6 +925,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     };
     remember.policy = ToolPolicy::ALLOW;
     remember.callback = [this](const json& a) -> json {
+        if (auto refused = bareValueRefusal(a.value("fact", ""))) return *refused;
         try {
             const std::string id =
                 this->remember(a.value("fact", ""), a.value("category", "fact"), a.value("domain", ""),
@@ -943,6 +970,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
                          {"fact", ToolParamType::STRING, true, "The corrected statement."}};
     update.policy = ToolPolicy::ALLOW;
     update.callback = [this](const json& a) -> json {
+        if (auto refused = bareValueRefusal(a.value("fact", ""))) return *refused;
         try {
             if (!this->update(a.value("id", ""), a.value("fact", ""))) {
                 return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
