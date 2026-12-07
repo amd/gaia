@@ -16,7 +16,8 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from gaia.agents.base import file_snapshots
-from gaia.config import GaiaConfigError
+from gaia.agents.base.history_compaction import forget_chat
+from gaia.config import GaiaConfigError, gaia_agents_dir
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
@@ -191,13 +192,13 @@ def _reject_unknown_agent_type(agent_type: str | None) -> None:
     load_error = registry.get_load_error(agent_type)
     reason = f" It failed to load: {load_error}." if load_error else ""
     # The app lists only registered agents, so an unknown non-gaia id comes
-    # from an API caller, who can install it from the Agent Hub on the host.
+    # from an API caller; GAIA publishes no other agent, so it must be custom.
     install = (
         f" To install the GAIA agent: {AGENT_UI_SETUP_HINT}"
         if agent_type == "gaia"
         else (
-            " Or install it from the Agent Hub on the GAIA host with "
-            f"`gaia hub install {agent_type} --trust`, then try again."
+            f" A custom agent loads from {gaia_agents_dir()} on the GAIA host "
+            "when GAIA starts; add it there, restart GAIA, then try again."
         )
     )
     raise HTTPException(
@@ -532,6 +533,11 @@ async def delete_session(
             await asyncio.to_thread(
                 _end_sidecar_session, session_id, session.get("agent_type")
             )
+    try:
+        await asyncio.to_thread(forget_chat, f"session:{session_id}")
+    except OSError as e:
+        # The chat is gone; its summary file expires with the retention limit.
+        logger.error("Could not delete the chat summary of %s: %s", session_id, e)
     try:
         await asyncio.to_thread(file_snapshots.delete_session, session_id)
     except OSError as e:

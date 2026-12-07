@@ -115,7 +115,7 @@ stays put while you type; send, and it drops to the bottom of the window and the
 dots clear away so the chat starts on a clean page. With reduced motion turned on in your
 system settings, the dots hold still.
 
-- **"Loading Qwen3.6-35B-A3B on your GPU… 12s"** under the message box means
+- **"Loading Qwen4-35B-A3B on your GPU… 12s"** under the message box means
   the model is loading and reading GAIA's instructions ahead of your first
   message, so that message gets a quick answer. You can type and send
   meanwhile; a message sent early waits for it to finish rather than starting
@@ -125,7 +125,7 @@ Around the message box:
 
 - **+** attaches files, or drag them in.
 - The shield picks the [permission mode](/guides/agent-ui/control#permissions): **Ask** or **Full access**.
-- The model chip shows which model answers and where it runs. Click it to [choose another](/guides/agent-ui/control#choose-a-model).
+- The run-mode chip says where chat runs, **Local** or **Cloud**; hover it for the model. Click it to [switch](/guides/agent-ui/control#choose-where-gaia-runs).
 - The sidebar on the left holds **Memory**, **Scheduled tasks**, **Connectors**, **Documents**, **Skills** and [your chats](/guides/agent-ui/documents#your-chats).
 
 ## Setup in detail
@@ -165,9 +165,9 @@ new size, GAIA changes nothing. **Agent** picks the program that runs GAIA,
 each shown with its download size: **Full-featured** (`gaiapy`, recommended and
 the default) has every tool and feature and is the most tested, but uses more
 memory and starts more slowly; **Fast and light** (`gaiacpp`, beta) starts in a
-fraction of a second and uses a few megabytes of memory, but is less tested.
+fraction of a second and typically uses under 30 MB of memory, but is less tested.
 **Compare the two** under the choice lists what changes on Fast and light: its
-memory is separate from Full-featured's, file changes can't be undone from the
+file changes can't be undone from the
 chat, document search matches words and not meaning, it can't create images,
 transcribe audio or turn a document into speech, and the context meter doesn't
 show how full the conversation is. Your pick is saved when you press **Continue**, before
@@ -184,7 +184,7 @@ a chat model updates the jobs that depend on it:
 | Job | What you choose |
 |---|---|
 | Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. A model too big for this PC isn't listed, unless it is already your chat model |
-| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. Off when chat runs on the NPU: the NPU model doesn't read images, so setup says so and downloads nothing for it, and a chat with an image says the image won't be read |
+| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read |
 | Documents and memory | The embedding model |
 | Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |
 
@@ -219,7 +219,9 @@ embedding, each extra does its job, and GAIA answers one real message,
 on the cloud model when you chose one.
 Setup says it's ready only when the required tests pass. A failed test
 shows the error with **Test again**, **Choose another model** and, for a
-broken model, an option to download it again. A model that failed for
+broken model, an option to download it again. **Choose another model**
+goes back to **Your setup**, where you can switch to a cloud model or
+**Customize** the local ones. A model that failed for
 any other reason, such as too little free memory or an empty answer,
 keeps its file: its **Retry** tests it again without downloading it. A
 test that doesn't finish in time stops with an error instead of hanging. Running `gaia init`

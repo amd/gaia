@@ -3,6 +3,8 @@
 
 #include "stdio_server.h"
 
+#include "learning.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -17,12 +19,14 @@
 #include <vector>
 
 #include <gaia/console.h>
+#include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
 
+#include "cli_setup.h"
 #include "gaia_agent.h"
 #include "wire_util.h"
 
@@ -41,16 +45,9 @@ const std::string kClearQuery("\0gaia:clear_conversation\0", 25);
 const std::string kMemoryDumpQuery("\0gaia:memory_dump\0", 18);
 const std::string kWarmUpQuery("\0gaia:warm_up\0", 14);
 const char* const kLlmFailure = "Unable to complete task due to LLM error: ";
-// The TUI answers within its own 10 minutes; this only fires when nobody can.
-constexpr auto kOrphanedConfirmTimeout = std::chrono::minutes(15);
 constexpr int kStatusProbeSeconds = 3;
 constexpr auto kTokenBatch = std::chrono::milliseconds(30);
 constexpr size_t kMaxEventData = 20000;
-
-std::string lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
 
 std::string clip(const std::string& s, size_t n) {
     if (s.size() <= n) return s;
@@ -71,13 +68,19 @@ std::string narrate(const std::string& tool, const json& args) {
     if (tool == "file_edit") return "Editing " + argOf(args, "path");
     if (tool == "file_search") return "Searching files";
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
+    if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
+    if (tool == "get_shell_state") return "Checking the shell session";
+    if (tool == "reset_shell_session") return "Resetting the shell session";
     if (tool == "web_fetch") return "Reading " + argOf(args, "url");
+    if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";
     if (tool == "recall") return "Checking memory";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
     if (tool == "query_documents") return "Searching the documents";
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
+    if (tool == "get_index_status") return "Checking code index status";
+    if (tool == "clear_code_index") return "Clearing code index";
     if (tool == "delegate_task") {
         const size_t n = args.is_object() && args.contains("tasks") && args["tasks"].is_array() ? args["tasks"].size() : 0;
         return n > 0 ? "Handing " + std::to_string(n) + (n == 1 ? " task" : " tasks") + " to helpers"
@@ -128,6 +131,10 @@ std::string outcomeOf(const std::string& tool, const json& r) {
     if (tool == "web_fetch" && number("total_chars")) {
         return "Read " + counted(r["total_chars"].get<long long>(), "character", "characters") + " from the page";
     }
+    if (tool == "web_search" && r.contains("results") && r["results"].is_array()) {
+        const auto n = static_cast<long long>(r["results"].size());
+        return n == 0 ? "No results found" : "Found " + counted(n, "result", "results");
+    }
     return "";
 }
 
@@ -175,171 +182,6 @@ std::string clipCounted(const std::string& s, size_t n) {
     return s.substr(0, cut) + "… [+" + counted(hidden, "more character", "more characters") + " not shown]";
 }
 
-struct CodeRange {
-    char32_t low, high;
-};
-
-// The sets src/gaia/agents/base/person_approval.py shows as a code;
-// tests/unit/test_gaiacpp_hidden_text_parity.py keeps them equal.
-// Every control, format, line/paragraph separator and default-ignorable
-// character except tab, newline, ZWNJ, ZWJ, LRM and RLM, and the variation selectors.
-constexpr CodeRange kHidden[] = {
-    {0x0000, 0x0008}, {0x000B, 0x001F}, {0x007F, 0x009F}, {0x00AD, 0x00AD},
-    {0x034F, 0x034F}, {0x0600, 0x0605}, {0x061C, 0x061C}, {0x06DD, 0x06DD},
-    {0x070F, 0x070F}, {0x0890, 0x0891}, {0x08E2, 0x08E2}, {0x115F, 0x1160},
-    {0x17B4, 0x17B5}, {0x180B, 0x180F}, {0x200B, 0x200B}, {0x2028, 0x202E},
-    {0x2060, 0x206F}, {0x2800, 0x2800}, {0x3164, 0x3164}, {0xFEFF, 0xFEFF},
-    {0xFFA0, 0xFFA0}, {0xFFF0, 0xFFFB}, {0x110BD, 0x110BD}, {0x110CD, 0x110CD},
-    {0x13430, 0x1343F}, {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A}, {0xE0000, 0xE00FF},
-    {0xE01F0, 0xE0FFF},
-};
-// Extended_Pictographic: an emoji that FE0E/FE0F may follow.
-constexpr CodeRange kPictographic[] = {
-    {0x00A9, 0x00A9}, {0x00AE, 0x00AE}, {0x203C, 0x203C}, {0x2049, 0x2049},
-    {0x2122, 0x2122}, {0x2139, 0x2139}, {0x2194, 0x2199}, {0x21A9, 0x21AA},
-    {0x231A, 0x231B}, {0x2328, 0x2328}, {0x23CF, 0x23CF}, {0x23E9, 0x23F3},
-    {0x23F8, 0x23FA}, {0x24C2, 0x24C2}, {0x25AA, 0x25AB}, {0x25B6, 0x25B6},
-    {0x25C0, 0x25C0}, {0x25FB, 0x25FE}, {0x2600, 0x2604}, {0x260E, 0x260E},
-    {0x2611, 0x2611}, {0x2614, 0x2615}, {0x2618, 0x2618}, {0x261D, 0x261D},
-    {0x2620, 0x2620}, {0x2622, 0x2623}, {0x2626, 0x2626}, {0x262A, 0x262A},
-    {0x262E, 0x262F}, {0x2638, 0x263A}, {0x2640, 0x2640}, {0x2642, 0x2642},
-    {0x2648, 0x2653}, {0x265F, 0x2660}, {0x2663, 0x2663}, {0x2665, 0x2666},
-    {0x2668, 0x2668}, {0x267B, 0x267B}, {0x267E, 0x267F}, {0x2692, 0x2697},
-    {0x2699, 0x2699}, {0x269B, 0x269C}, {0x26A0, 0x26A1}, {0x26A7, 0x26A7},
-    {0x26AA, 0x26AB}, {0x26B0, 0x26B1}, {0x26BD, 0x26BE}, {0x26C4, 0x26C5},
-    {0x26C8, 0x26C8}, {0x26CE, 0x26CF}, {0x26D1, 0x26D1}, {0x26D3, 0x26D4},
-    {0x26E9, 0x26EA}, {0x26F0, 0x26F5}, {0x26F7, 0x26FA}, {0x26FD, 0x26FD},
-    {0x2702, 0x2702}, {0x2705, 0x2705}, {0x2708, 0x270D}, {0x270F, 0x270F},
-    {0x2712, 0x2712}, {0x2714, 0x2714}, {0x2716, 0x2716}, {0x271D, 0x271D},
-    {0x2721, 0x2721}, {0x2728, 0x2728}, {0x2733, 0x2734}, {0x2744, 0x2744},
-    {0x2747, 0x2747}, {0x274C, 0x274C}, {0x274E, 0x274E}, {0x2753, 0x2755},
-    {0x2757, 0x2757}, {0x2763, 0x2764}, {0x2795, 0x2797}, {0x27A1, 0x27A1},
-    {0x27B0, 0x27B0}, {0x27BF, 0x27BF}, {0x2934, 0x2935}, {0x2B05, 0x2B07},
-    {0x2B1B, 0x2B1C}, {0x2B50, 0x2B50}, {0x2B55, 0x2B55}, {0x3030, 0x3030},
-    {0x303D, 0x303D}, {0x3297, 0x3297}, {0x3299, 0x3299}, {0x1F004, 0x1F004},
-    {0x1F02C, 0x1F02F}, {0x1F094, 0x1F09F}, {0x1F0AF, 0x1F0B0}, {0x1F0C0, 0x1F0C0},
-    {0x1F0CF, 0x1F0D0}, {0x1F0F6, 0x1F0FF}, {0x1F170, 0x1F171}, {0x1F17E, 0x1F17F},
-    {0x1F18E, 0x1F18E}, {0x1F191, 0x1F19A}, {0x1F1AE, 0x1F1E5}, {0x1F201, 0x1F20F},
-    {0x1F21A, 0x1F21A}, {0x1F22F, 0x1F22F}, {0x1F232, 0x1F23A}, {0x1F23C, 0x1F23F},
-    {0x1F249, 0x1F25F}, {0x1F266, 0x1F321}, {0x1F324, 0x1F393}, {0x1F396, 0x1F397},
-    {0x1F399, 0x1F39B}, {0x1F39E, 0x1F3F0}, {0x1F3F3, 0x1F3F5}, {0x1F3F7, 0x1F3FA},
-    {0x1F400, 0x1F4FD}, {0x1F4FF, 0x1F53D}, {0x1F549, 0x1F54E}, {0x1F550, 0x1F567},
-    {0x1F56F, 0x1F570}, {0x1F573, 0x1F57A}, {0x1F587, 0x1F587}, {0x1F58A, 0x1F58D},
-    {0x1F590, 0x1F590}, {0x1F595, 0x1F596}, {0x1F5A4, 0x1F5A5}, {0x1F5A8, 0x1F5A8},
-    {0x1F5B1, 0x1F5B2}, {0x1F5BC, 0x1F5BC}, {0x1F5C2, 0x1F5C4}, {0x1F5D1, 0x1F5D3},
-    {0x1F5DC, 0x1F5DE}, {0x1F5E1, 0x1F5E1}, {0x1F5E3, 0x1F5E3}, {0x1F5E8, 0x1F5E8},
-    {0x1F5EF, 0x1F5EF}, {0x1F5F3, 0x1F5F3}, {0x1F5FA, 0x1F64F}, {0x1F680, 0x1F6C5},
-    {0x1F6CB, 0x1F6D2}, {0x1F6D5, 0x1F6E5}, {0x1F6E9, 0x1F6E9}, {0x1F6EB, 0x1F6F0},
-    {0x1F6F3, 0x1F6FF}, {0x1F7DA, 0x1F7FF}, {0x1F80C, 0x1F80F}, {0x1F848, 0x1F84F},
-    {0x1F85A, 0x1F85F}, {0x1F888, 0x1F88F}, {0x1F8AE, 0x1F8AF}, {0x1F8BC, 0x1F8BF},
-    {0x1F8C2, 0x1F8CF}, {0x1F8D9, 0x1F8FF}, {0x1F90C, 0x1F93A}, {0x1F93C, 0x1F945},
-    {0x1F947, 0x1F9FF}, {0x1FA58, 0x1FA5F}, {0x1FA6E, 0x1FAFF}, {0x1FC00, 0x1FFFD},
-};
-// Kept in prose, but coded in a name (Shown::Name): there they only make one name read as another.
-// Tab and line feed, then ZWNJ, ZWJ, LRM and RLM.
-constexpr CodeRange kKeptInProse[] = {
-    {0x0009, 0x000A}, {0x200C, 0x200F},
-};
-constexpr CodeRange kVariationSelectors[] = {
-    {0xFE00, 0xFE0F}, {0xE0100, 0xE01EF},
-};
-// FE0F followed by U+20E3 makes a keycap of one of these.
-constexpr char kKeycapBases[] = "0123456789#*";
-// CJK ideographs, which an ideographic variation selector (E0100-E01EF) may follow.
-constexpr CodeRange kIdeographs[] = {
-    {0x3400, 0x4DBF}, {0x4E00, 0x9FFF}, {0xF900, 0xFAFF}, {0x20000, 0x2A6DF},
-    {0x2A700, 0x2B73F}, {0x2B740, 0x2B81F}, {0x2B820, 0x2CEAF}, {0x2CEB0, 0x2EBEF},
-    {0x2EBF0, 0x2EE5F}, {0x2F800, 0x2FA1F}, {0x30000, 0x3134F}, {0x31350, 0x323AF},
-};
-
-template <size_t N>
-bool among(const CodeRange (&ranges)[N], char32_t cp) {
-    for (const auto& r : ranges) {
-        if (cp >= r.low && cp <= r.high) return true;
-    }
-    return false;
-}
-
-// One code point decoded from s at i, with its byte length; length 0 when s[i] starts no valid UTF-8.
-std::pair<char32_t, size_t> decodeAt(const std::string& s, size_t i) {
-    const auto c = static_cast<unsigned char>(s[i]);
-    if (c < 0x80) return {c, 1};
-    const size_t len = c >= 0xF5 ? 0 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC2 ? 2 : 0;
-    if (len == 0 || i + len > s.size()) return {0, 0};
-    char32_t cp = c & (0x7F >> len);
-    for (size_t k = 1; k < len; ++k) {
-        const auto b = static_cast<unsigned char>(s[i + k]);
-        if ((b & 0xC0) != 0x80) return {0, 0};
-        cp = (cp << 6) | (b & 0x3F);
-    }
-    const char32_t least = len == 2 ? 0x80 : len == 3 ? 0x800 : 0x10000;
-    if (cp < least || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return {0, 0};
-    return {cp, len};
-}
-
-// Whether the variation selector at cps[at] does what Unicode defines, so it stays as written.
-bool selectorFits(const std::vector<char32_t>& cps, size_t at) {
-    if (at == 0) return false;
-    const char32_t cp = cps[at], previous = cps[at - 1];
-    if (cp == 0xFE0E || cp == 0xFE0F) {
-        if (among(kPictographic, previous)) return true;
-        const bool keycapBase = previous != 0 && previous < 0x80 &&
-                                std::strchr(kKeycapBases, static_cast<char>(previous)) != nullptr;
-        return cp == 0xFE0F && keycapBase && at + 1 < cps.size() && cps[at + 1] == 0x20E3;
-    }
-    if (cp >= 0xE0100 && cp <= 0xE01EF) return among(kIdeographs, previous);
-    return false;
-}
-
-// How visible() writes a field. Prose keeps its line breaks; Line codes them.
-// Name (a path, URL, id, program or "always allow" label) codes every character
-// kept in prose and every variation selector too, CR included, as Python's
-// visible_strict does; Command does the same to a command's words but keeps
-// its tabs and line breaks.
-enum class Shown { Prose, Line, Name, Command };
-
-// Characters that hide or reorder text written as [U+XXXX], as the Python agent's
-// approval cards show them, so the card reads as the call. Bytes that aren't
-// UTF-8 pass through unchanged.
-std::string visible(const std::string& raw, Shown how = Shown::Prose) {
-    const bool strict = how == Shown::Name || how == Shown::Command;
-    std::string s;
-    s.reserve(raw.size());
-    for (size_t i = 0; i < raw.size(); ++i) {
-        if (how != Shown::Name && raw[i] == '\r' && i + 1 < raw.size() && raw[i + 1] == '\n') continue;
-        s += raw[i];
-    }
-    std::vector<char32_t> cps;
-    std::vector<size_t> starts, lengths;
-    for (size_t i = 0; i < s.size();) {
-        const auto [cp, len] = decodeAt(s, i);
-        cps.push_back(len ? cp : 0xFFFD);
-        starts.push_back(i);
-        lengths.push_back(len ? len : 1);
-        i += len ? len : 1;
-    }
-    std::string out;
-    out.reserve(s.size());
-    for (size_t k = 0; k < cps.size(); ++k) {
-        const char32_t cp = cps[k];
-        const bool decoded = !(cp == 0xFFFD && lengths[k] == 1);
-        const bool selector = among(kVariationSelectors, cp);
-        const bool layout = cp == '\t' || cp == '\n';
-        const bool code =
-            decoded && ((cp == '\n' && how == Shown::Line) || among(kHidden, cp) ||
-                        (strict && among(kKeptInProse, cp) && !(how == Shown::Command && layout)) ||
-                        (selector && (strict || !selectorFits(cps, k))));
-        if (code) {
-            char buf[16];
-            std::snprintf(buf, sizeof buf, "[U+%04X]", static_cast<unsigned>(cp));
-            out += buf;
-        } else {
-            out.append(s, starts[k], lengths[k]);
-        }
-    }
-    return out;
-}
-
 // Up to 12 lines of text a call would write, indented, with the rest counted.
 std::string shownBlock(const std::string& text) {
     constexpr size_t kLines = 12;
@@ -378,7 +220,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
     }
-    if (tool == "bash_execute") return visible(argOf(args, "command"), Shown::Command);
+    if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
     if (tool == "file_write") {
         return one("path") + "\n\nWhat will be saved:\n" + shownBlock(argOf(args, "content"));
     }
@@ -387,7 +229,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
                shownBlock(argOf(args, "new_string"));
     }
     if (tool == "web_fetch") return one("url");
-    if (tool == "forget") return "Memory " + one("id");
+    if (tool == "web_search") return one("query");
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
@@ -413,17 +255,23 @@ std::string promptSummary(const std::string& tool, const json& args) {
 
 // Same as sidecar.cpp's toolRisk and grantLabel; this label's text goes through visible().
 std::string toolRisk(const std::string& tool) {
-    if (tool == "bash_execute") return "execute";
-    if (tool == "web_fetch" || tool == "take_screenshot") return "read";
+    if (isShellTool(tool)) return "execute";
+    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
 
 std::string grantLabel(const std::string& key) {
-    const std::string shell = "bash_execute:";
-    if (key.rfind(shell, 0) == 0) {
+    for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
+        const std::string shell = tool;
+        if (key.rfind(shell, 0) != 0) continue;
         const std::string scope = key.substr(shell.size());
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
+    }
+    const std::string family = std::string(FileIOTools::kFileChangeFamily) + ":";
+    if (key.rfind(family, 0) == 0 && key.size() >= family.size() + 2) {
+        const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);
+        return "changes to files in " + visible(fs::u8path(folder).make_preferred().u8string(), Shown::Name);
     }
     return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
 }
@@ -457,25 +305,6 @@ std::vector<std::string> splitList(const std::string& s, char sep) {
     return out;
 }
 
-#ifdef _WIN32
-constexpr char kPathListSep = ';';
-#else
-constexpr char kPathListSep = ':';
-#endif
-
-// Path as a comparable key: the filesystem's own spelling, case-folded on Windows.
-std::string pathKey(const fs::path& p) {
-    std::error_code ec;
-    fs::path real = fs::weakly_canonical(p, ec);
-    if (ec) real = p.lexically_normal();
-    std::string key = real.generic_u8string();
-    while (key.size() > 1 && key.back() == '/' && key[key.size() - 2] != ':') key.pop_back();
-#ifdef _WIN32
-    key = lower(key);
-#endif
-    return key;
-}
-
 bool isHidden(const std::string& part) { return part.size() > 1 && part[0] == '.' && part != ".."; }
 
 // A home folder or a drive root holds everything the user owns.
@@ -486,33 +315,6 @@ bool tooBroad(const fs::path& root) {
     if (!real.has_relative_path()) return true;
     const std::string home = getEnvVar("USERPROFILE", getEnvVar("HOME"));
     return !home.empty() && pathKey(real) == pathKey(fs::u8path(home));
-}
-
-// Writing here can change what runs with no approval.
-bool landsWhereCodeRuns(const fs::path& resolved) {
-    for (const auto& part : resolved) {
-        if (lower(part.u8string()) == ".git") return true;
-    }
-    const std::string parent = pathKey(resolved.parent_path());
-    const std::vector<std::string> pathDirs = splitList(getEnvVar("PATH"), kPathListSep);
-    for (const auto& dir : pathDirs) {
-        if (pathKey(fs::u8path(dir)) == parent) return true;
-    }
-#ifdef _WIN32
-    // cmd.exe runs a git.bat in the current folder before the real git.
-    const std::string ext = lower(resolved.extension().u8string());
-    const std::vector<std::string> exts = splitList(lower(getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD")), ';');
-    if (!ext.empty() && std::find(exts.begin(), exts.end(), ext) != exts.end()) {
-        const std::string stem = resolved.stem().u8string();
-        for (const auto& dir : pathDirs) {
-            for (const auto& e : exts) {
-                std::error_code ec;
-                if (fs::exists(fs::u8path(dir) / fs::u8path(stem + e), ec)) return true;
-            }
-        }
-    }
-#endif
-    return false;
 }
 
 // Agent activity -> canonical events. Tool args and results arrive through
@@ -645,10 +447,14 @@ std::string cloudProviderOf(const std::string& modelId) {
     return provider == "fireworks" || provider == "amd" ? provider : "";
 }
 
-void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode) {
+void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud) {
     cfg.modelId = modelId;
     // Cloud models behind Lemonade speak native tool calls.
-    cfg.nativeToolCalls = modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : launchMode;
+    if (modelId.rfind("fireworks.", 0) == 0 || (cloud && launchMode != NativeToolCalls::Never)) {
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+    } else {
+        cfg.nativeToolCalls = launchMode;
+    }
     // A prompt-JSON model streams its tool calls as text, which is not an answer.
     cfg.streaming = cfg.useNativeToolCalls();
 }
@@ -705,6 +511,10 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       fullAccess_(options_.fullAccess),
       acceptEdits_(options_.acceptEdits) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
+    if (options_.confirmTimeout.count() <= 0) {
+        throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
+                                    std::to_string(options_.confirmTimeout.count()));
+    }
     // The terminal UI starts this program itself, so its user has no --max-tokens to pass.
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
@@ -774,7 +584,8 @@ void StdioServer::watchHost() {
 json StdioServer::statusEvent() {
     const AgentConfig cfg = agent_.config();
     const std::string provider = cloudProviderOf(cfg.modelId);
-    const std::string base = LemonadeClient(LemonadeClientConfig{cfg.baseUrl}).baseUrl();
+    const LemonadeClient lc(LemonadeClientConfig{cfg.baseUrl});
+    const std::string base = lc.displayUrl();
     json event = {{"type", "status"},
                   {"message", ""},
                   {"model_id", cfg.modelId},
@@ -791,7 +602,7 @@ json StdioServer::statusEvent() {
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
-        hc.baseUrl = base;
+        hc.baseUrl = lc.baseUrl();
         hc.timeoutSec = kStatusProbeSeconds;
         hc.connectTimeoutSec = kStatusProbeSeconds;
         if (!cfg.apiKey.empty()) hc.defaultHeaders["Authorization"] = "Bearer " + cfg.apiKey;
@@ -799,6 +610,13 @@ json StdioServer::statusEvent() {
         const bool lemonade = base.size() >= 7 && base.compare(base.size() - 7, 7, "/api/v1") == 0;
         const json health = json::parse(http.get(lemonade ? "/health" : "/models").body, nullptr, false);
         event["lemonade_reachable"] = true;
+        if (provider.empty()) {
+            const std::string resolved = agent_.resolveCloudProvider(cfg);
+            if (!resolved.empty()) {
+                event["model_backend"] = resolved;
+                event["model_remote"] = true;
+            }
+        }
         if (health.is_object() && health.contains("version") && health["version"].is_string()) {
             event["lemonade_version"] = health["version"];
         }
@@ -954,15 +772,15 @@ bool StdioServer::askForPath(const std::string& path) {
 ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args) {
     const bool pathAccess = tool == kPathAccessPrompt;
     // "Always" is only offered where the grant is narrower than the tool: a
-    // write to one file must not approve every later write.
+    // write's grant covers the one folder it lands in, never every later write.
     const ToolInfo* info = agent_.tools().findTool(tool);
-    const bool shell = tool == "bash_execute";
-    // A line of several commands gets no "always": a label for it reads as covering less than it does.
-    // One program's grant (`cmd:`) is the exception: `cd folder && one command`, where cd never asks.
+    const bool shell = isShellTool(tool);
+    // A line of several commands gets "always" only as the programs it names (`cmd:mkdir, cp`):
+    // the line as written would read as covering less than it does. `chained` is a line kept exact.
     const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
     const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                          judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-    const std::string key = info && info->grantScope && !chained ? tool + ":" + scope : "";
+    const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
     // Read off the lock: it looks at the files the command names.
     const std::string unchecked = shell ? agent_.shellApprovalNote(argOf(args, "command")) : "";
     const bool edit = tool == "file_write" || tool == "file_edit";
@@ -973,8 +791,11 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
         log() << "[gaiacpp] " << line << std::endl;
     };
     std::unique_lock<std::mutex> lock(mutex_);
-    // Full access here turns tool prompts off; it never opens another folder unasked.
-    if (fullAccess_ && !pathAccess) return ToolConfirmResult::ALLOW_ONCE;
+    // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
+    // can't check could reach one, so its card still shows.
+    if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    }
     if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
     if (cancelled_ || inputClosed_ || hostGone_) {
         note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
@@ -982,8 +803,10 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     }
     const std::string confirmId = randomHex(16);
     // The terminal UI shows the summary as the card's body, so the warning goes under the command.
-    const std::string summary =
-        promptSummary(tool, args) + (unchecked.empty() ? "" : "\n\n" + visible(unchecked, Shown::Line));
+    const std::string undelivered = agent_.automationDeliveryWarning(tool);
+    const std::string summary = promptSummary(tool, args) +
+                                (unchecked.empty() ? "" : "\n\n" + visible(unchecked, Shown::Line)) +
+                                (undelivered.empty() ? "" : "\n\n" + undelivered);
     json event = {{"type", "needs_confirmation"},
                   {"run_id", runId_},
                   {"action", tool},
@@ -998,7 +821,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     agent_.releaseNpu();
     write(event);
     lock.lock();
-    const bool answered = decisionCv_.wait_for(lock, kOrphanedConfirmTimeout, [this] {
+    const bool answered = decisionCv_.wait_for(lock, options_.confirmTimeout, [this] {
         return !decision_.empty() || cancelled_ || inputClosed_ || hostGone_;
     });
     const std::string decision = decision_;
@@ -1012,7 +835,7 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     }
     if (decision.empty()) {
         note("denied " + tool + ": " +
-             (!answered ? "no answer to the approval request in 15 minutes"
+             (!answered ? "no answer to the approval request in " + wire::waitWords(options_.confirmTimeout)
                         : cancelled_ ? "the turn was cancelled" : "the host left before answering"));
     } else if (decision == "timeout") {
         note("denied " + tool + ": the host's approval prompt timed out");
@@ -1057,7 +880,8 @@ json StdioServer::runModelCommand(const std::string& arg) {
     try {
         models = switchableModels();
     } catch (const std::exception& e) {
-        listError = "The model server at " + current.baseUrl + " did not list its models (" + e.what() + ").";
+        listError = "The model server at " + redactUrlCredentials(current.baseUrl) + " did not list its models (" +
+                    e.what() + ").";
     }
     if (arg.empty()) {
         std::string text;
@@ -1092,11 +916,13 @@ json StdioServer::runModelCommand(const std::string& arg) {
                                (names.empty() ? std::string("(none downloaded)") : names) + "."}};
     }
     AgentConfig cfg = current;
-    applyStdioModel(cfg, target, options_.nativeTools);
+    cfg.modelId = target;
+    const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
+                                                                  : agent_.resolveCloudProvider(cfg);
+    applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
     agent_.setConfig(cfg);
     agent_.rebuildSystemPrompt();
     write(statusEvent());
-    const std::string provider = cloudProviderOf(target);
     return {{"type", "final"},
             {"answer", "Switched to **" + target + "** " +
                            (provider.empty() ? "(runs on this PC)." : "(cloud: chat is sent to " + provider + ").")}};
@@ -1104,7 +930,9 @@ json StdioServer::runModelCommand(const std::string& arg) {
 
 json StdioServer::warmUp() {
     const AgentConfig cfg = agent_.config();
-    if (!cloudProviderOf(cfg.modelId).empty()) return {{"type", "final"}, {"answer", "warm_up_skipped"}};
+    const std::string provider = !cloudProviderOf(cfg.modelId).empty() ? cloudProviderOf(cfg.modelId)
+                                                                       : agent_.resolveCloudProvider(cfg);
+    if (!provider.empty()) return {{"type", "final"}, {"answer", "warm_up_skipped"}};
     try {
         write({{"type", "status"}, {"message", "Getting " + cfg.modelId + " ready"}});
         agent_.lemonade().ensureModelLoaded();
@@ -1131,7 +959,7 @@ json StdioServer::memoryDump() {
     int sensitive = 0;
     std::set<std::string> entities;
     for (const auto& e : entries) {
-        const std::string ctx = e.domain.empty() ? "global" : e.domain;
+        const std::string& ctx = e.context;
         json item = {{"id", e.id}, {"category", e.category}, {"content", e.content}, {"context", ctx},
                      {"sensitive", e.sensitive}, {"created_at", e.createdAt}, {"updated_at", e.updatedAt}};
         if (!e.entity.empty()) {
@@ -1157,14 +985,15 @@ json StdioServer::runTurn(const std::string& query) {
         std::lock_guard<std::mutex> lock(mutex_);
         runId_ = "run-" + std::to_string(++turnCounter_);
     }
+    const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
     const json result = agent_.processQuery(query);
     const std::string answer = result.value("result", "");
     const std::string status = result.value("status", "success");
     if (status == "cancelled") return {{"type", "final"}, {"answer", ""}};
     if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
         return {{"type", "error"},
-                {"detail", "The model server at " + agent_.config().baseUrl + " did not answer: " +
-                               answer.substr(std::string(kLlmFailure).size())}};
+                {"detail", "The model server at " + redactUrlCredentials(agent_.config().baseUrl) +
+                               " did not answer: " + answer.substr(std::string(kLlmFailure).size())}};
     }
     json terminal = {{"type", "final"}, {"answer", answer}};
     json usage = json::object();
@@ -1241,7 +1070,15 @@ int StdioServer::run() {
             std::lock_guard<std::mutex> lock(logMutex_);
             log() << "[gaiacpp] full access ENABLED at launch: approval prompts are off" << std::endl;
         }
-        write(statusEvent());
+        const json status = statusEvent();
+        if (status.value("model_remote", false)) {
+            AgentConfig cfg = agent_.config();
+            if (cfg.nativeToolCalls == NativeToolCalls::Auto) {
+                applyStdioModel(cfg, cfg.modelId, options_.nativeTools, /*cloud=*/true);
+                agent_.setConfig(cfg);
+            }
+        }
+        write(status);
         reader_ = std::thread([this] { pumpStdin(); });
         for (;;) {
             Item item;

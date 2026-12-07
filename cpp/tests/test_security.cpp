@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/security.h>
@@ -221,11 +222,9 @@ TEST(ShellCommandScopeTest, ACdIntoAFolderAndMergedOutputKeepTheCommandsOwnGrant
     EXPECT_EQ(shellCommandScope("gcc -c a.c"), "cmd:gcc");
     EXPECT_EQ(shellCommandScope("clang++ -std=c++17 -O2 main.cpp -o app 2>&1"), "cmd:clang++");
 
-    // Anything more than that one shape is still approved only as written.
+    // A part that can't be granted on its own makes the whole line exact.
     for (const char* line : {
-             "cd /work/repo && make clean && make tests",
              "cd /work/repo && gcc -c a.c && ./a.out",
-             "cd /work/repo && git log | head -20",
              "cd /work/repo; rm -rf build",
              "cd /work/repo && ./cJSON_test 2>&1",
              "cd /work/repo && python3 -m pytest tests",
@@ -256,6 +255,81 @@ TEST(ShellCommandScopeTest, ACdIntoAFolderAndMergedOutputKeepTheCommandsOwnGrant
         << "an exact grant is for the line as the user saw it";
 }
 
+// A line of several commands is granted as every program in it, as Full-featured does.
+TEST(ShellCommandScopeTest, AChainIsGrantedAsEveryProgramInIt) {
+    EXPECT_EQ(shellCommandScope("mkdir archive && cp notes.txt archive/notes-backup.txt"), "cmd:mkdir, cp");
+    EXPECT_EQ(shellCommandScope("mkdir a; cp x a/ && mkdir b"), "cmd:mkdir, cp") << "each program once, in order";
+    EXPECT_EQ(shellCommandScope("ls nope || mkdir b"), "cmd:ls, mkdir");
+    EXPECT_EQ(shellCommandScope("cd /work/repo && make clean && make tests"), "cmd:make clean, make tests");
+    // cd and a read filter don't change what the line does.
+    EXPECT_EQ(shellCommandScope("cd /work/repo && git log | head -20"), "cmd:git log");
+    EXPECT_EQ(shellCommandScope("pytest -q 2>&1 | tail -5"), "cmd:pytest");
+    EXPECT_EQ(shellCommandScope("cat a.txt | head"), "cmd:cat") << "a line that only reads is its first program";
+    EXPECT_NE(shellCommandScope("mkdir a && cp x a"), shellCommandScope("mkdir a")) << "one program's grant is not the pair's";
+
+    for (const char* line : {"mkdir a && rm -rf b", "mkdir a; rmdir a", "cd /work/repo && rm x", "touch x && git clean -fd",
+                             "git add . && git push --force", "mkdir a && ./run.sh", "mkdir a & cp x a", "mkdir a |& cat",
+                             "mkdir a ;; cp x a", "mkdir a &&", "|| mkdir a", "echo 'a && b' | cp x y",
+                             "mkdir a && cp x ../out", "mkdir a && cp x a > log", "mkdir a\ncp x a", "cat a | sh"}) {
+        EXPECT_EQ(shellCommandScope(line), std::string("exact:") + line) << line;
+    }
+}
+
+// A second line is a second command, whatever else the line holds; Full-featured offers no "always".
+TEST(ShellCommandScopeTest, ALineBreakIsApprovedOnlyAsWritten) {
+    for (const char* line : {"ls 2>&1\nrm -rf x", "ls 2>&1\r\nmkdir y", "ls 2>&1\rmkdir y", "mkdir a 2>&1\ncp x a",
+                             "ls\nmkdir y", "ls\rmkdir y"}) {
+        EXPECT_EQ(shellCommandScope(line), std::string("exact:") + line) << line;
+    }
+}
+
+// cd and a read filter leave the label only where that part would run without a card on its own.
+TEST(ShellCommandScopeTest, AFilterThatWouldAskStaysInTheLabel) {
+    // A key-file read asks on its own, so the line names the program.
+    EXPECT_EQ(shellCommandScope("mkdir a && cat .env"), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("git log | grep -f id_rsa"), "cmd:git log, grep");
+    EXPECT_NE(shellCommandScope("mkdir a && cat .env"), shellCommandScope("mkdir a && cat notes.txt"))
+        << "a grant for the plain read does not cover the key-file read";
+    // A network share asks on its own too.
+    EXPECT_EQ(shellCommandScope("mkdir a && cat //host/share/x"), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("cd //host/share && make tests"), "cmd:cd, make tests");
+
+    // cmd.exe trusts only its built-ins: cmd runs a head.bat in the current folder before the real head.
+    EXPECT_EQ(shellCommandScope("git log | head -20", false), "cmd:git log, head");
+    EXPECT_EQ(shellCommandScope("mkdir a && cat x", false), "cmd:mkdir, cat");
+    EXPECT_EQ(shellCommandScope("make tests | grep FAIL", false), "cmd:make tests, grep");
+    EXPECT_EQ(shellCommandScope("cd work && make tests", false), "cmd:make tests") << "cd is a cmd built-in";
+    EXPECT_EQ(shellCommandScope("mkdir a && echo done", false), "cmd:mkdir") << "echo is a cmd built-in";
+    // The same lines under bash leave the filter out.
+    EXPECT_EQ(shellCommandScope("git log | head -20", true), "cmd:git log");
+    EXPECT_EQ(shellCommandScope("make tests | grep FAIL", true), "cmd:make tests");
+}
+
+TEST(ShellCommandScopeTest, AKeyFileReadIsNotCoveredByTheLinesGrant) {
+    const std::string dir = (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia-grant-filter-test")).string();
+    std::filesystem::remove_all(dir);
+    ToolRegistry reg;
+    reg.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(dir));
+    ToolInfo sh;
+    sh.name = "sh";
+    sh.policy = ToolPolicy::CONFIRM;
+    sh.parameters = {{"command", ToolParamType::STRING, true, ""}};
+    sh.callback = [](const json&) { return json{{"status", "success"}}; };
+    sh.grantScope = [](const json& a) { return shellCommandScope(a.value("command", "")); };
+    reg.registerTool(sh);
+
+    int asked = 0;
+    reg.setConfirmCallback([&asked](const std::string&, const json&) {
+        return ++asked == 1 ? ToolConfirmResult::ALWAYS_ALLOW : ToolConfirmResult::DENY;
+    });
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | tail -5"}})["status"], "success");
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | grep FAIL"}})["status"], "success");
+    EXPECT_EQ(asked, 1) << "a read filter that would run unasked rides on the grant";
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "make tests | cat .env"}})["status"], "denied");
+    EXPECT_EQ(asked, 2) << "a key-file read asks on its own, so the make grant does not cover it";
+    std::filesystem::remove_all(dir);
+}
+
 TEST(ShellCommandScopeTest, AlwaysAllowCoversOnlyThatCommand) {
     const std::string dir = (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia-grant-scope-test")).string();
     std::filesystem::remove_all(dir);
@@ -280,6 +354,8 @@ TEST(ShellCommandScopeTest, AlwaysAllowCoversOnlyThatCommand) {
     EXPECT_EQ(asked, 1) << "the same program is approved";
     EXPECT_EQ(reg.executeTool("sh", json{{"command", "rm -rf build"}})["status"], "denied");
     EXPECT_EQ(asked, 2) << "a different program is asked about again";
+    EXPECT_EQ(reg.executeTool("sh", json{{"command", "pytest -q 2>&1\nmkdir out"}})["status"], "denied");
+    EXPECT_EQ(asked, 3) << "a second line is asked about, not covered by the first line's grant";
     std::filesystem::remove_all(dir);
 }
 
@@ -314,6 +390,21 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
     }
 }
 
+TEST(ReadOnlyShellCommandTest, FindAsksWhenBashWouldExpandAGlob) {
+    // A file named -delete or -exec in the folder becomes a find action once
+    // bash expands the glob, so an unquoted glob in a find line always asks.
+    for (const char* no : {"find *", "find * -name x", "find . *", "find ./* -type f", "find . -name *.md",
+                           "find ?elete", "find [-]delete", "find . -name x | find *", "ls | find *",
+                           "find \"a\"* -name x", "find 'a'?", "find . -name '*.md' *"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, true)) << no;
+    }
+    // Quoted globs reach find as patterns; other readers have no action flag a name could turn on.
+    for (const char* ok : {"find . -name '*.md'", "find . -name \"*.py\" -type f", "find . -path '[a]?'",
+                           "ls *.md", "cat *.txt", "grep -n foo *.py", "wc -l src/*"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok, true)) << ok;
+    }
+}
+
 TEST(ReadOnlyShellCommandTest, CmdExeTrustsOnlyBuiltins) {
     // cmd.exe runs find.bat from the current folder before the real find.
     for (const char* ok : {"dir", "DIR", "dir /s /b C:\\x", "dir /s /b C:\\Users\\x\\*.md", "type notes.txt",
@@ -331,11 +422,19 @@ TEST(ReadOnlyShellCommandTest, CmdExeTrustsOnlyBuiltins) {
 TEST(InternetRefusalTest, RefusesWhatGoesOnline) {
     ToolInfo web;
     web.name = "web_fetch";
-    EXPECT_NE(internetRefusal(web, {{"url", "https://example.com"}}), "");
+    const std::string fetchWhy = internetRefusal(web, {{"url", "https://example.com"}});
+    EXPECT_NE(fetchWhy, "");
+    EXPECT_EQ(fetchWhy.find("web_fetch"), std::string::npos) << fetchWhy;
     EXPECT_EQ(internetRefusal(web, {{"url", "http://localhost:8000/x"}}), "");
     EXPECT_EQ(internetRefusal(web, {{"url", "http://127.0.0.1:8000/x"}}), "");
     EXPECT_NE(internetRefusal(web, {{"url", "http://127.0.0.1.evil.com/"}}), "");
     EXPECT_NE(internetRefusal(web, {{"url", "http://localhost@evil.com/"}}), "");
+
+    ToolInfo search;
+    search.name = "web_search";
+    const std::string searchWhy = internetRefusal(search, {{"query", "boiling point of water"}});
+    EXPECT_NE(searchWhy, "");
+    EXPECT_EQ(searchWhy.find("web_search"), std::string::npos) << searchWhy;
 
     ToolInfo mcp;
     mcp.name = "search";
@@ -944,6 +1043,117 @@ TEST(ReadOnlyShellCommandTest, NeedsConfirmSkipsTheQuestion) {
 }
 
 // GAIA_HOME moves every per-user file, not only some of them.
+TEST(GaiaHomeTest, TrimsAndExpandsVariablesForApprovalsAndSessions) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard root("GAIA_CPP_9763_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9763-security-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    root.set(dir.string());
+    home.set("  ${GAIA_CPP_9763_SECURITY_HOME}  ");
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+    {
+        AllowedToolsStore store;
+        store.addAlwaysAllowed("some_tool");
+        EXPECT_TRUE(fs::exists(dir / "security" / "allowed_tools.json"));
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(dir / "sessions") && !fs::is_empty(dir / "sessions"));
+    }
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, ExpandsTildeForApprovalsAndSessions) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard homeVar("HOME");
+    testsupport::EnvGuard profileVar("USERPROFILE");
+    const fs::path fakeHome = fs::temp_directory_path() / "gaia-9763-fake-home";
+    std::error_code ec;
+    fs::remove_all(fakeHome, ec);
+    fs::create_directories(fakeHome, ec);
+    homeVar.set(fakeHome.string());
+    profileVar.set(fakeHome.string());
+    home.set("  ~/gaia-9763-security-home  ");
+    const fs::path expected = fakeHome / "gaia-9763-security-home";
+    EXPECT_EQ(fs::path(gaiaHome()), expected);
+    {
+        AllowedToolsStore store;
+        store.addAlwaysAllowed("some_tool");
+        EXPECT_TRUE(fs::exists(expected / "security" / "allowed_tools.json"));
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(expected / "sessions") && !fs::is_empty(expected / "sessions"));
+    }
+    fs::remove_all(fakeHome, ec);
+}
+
+#ifdef _WIN32
+TEST(GaiaHomeTest, HomeDirReadsANonAnsiUserProfile) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard profile("USERPROFILE");
+    gaia.clear();
+    config.clear();
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-perfil-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(profilePath, ec);
+    fs::create_directories(profilePath, ec);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    EXPECT_NE(gaiaHome().find("\xD0\x96"), std::string::npos) << gaiaHome();
+    EXPECT_EQ(fs::u8path(gaiaHome()), profilePath / ".gaia");
+    fs::remove_all(profilePath, ec);
+}
+
+TEST(GaiaHomeTest, GaiaHomeReadsANonAnsiOverride) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    const fs::path dir = fs::temp_directory_path() / fs::u8path("gaia-9924-home-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    testsupport::setEnvWide(L"GAIA_HOME", dir.u8string());
+    EXPECT_EQ(fs::u8path(gaiaHome()), dir);
+    EXPECT_EQ(fs::u8path(MemoryStore::defaultPath()), dir / "memory.db");
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, SessionsStoreWritesUnderANonAsciiProfile) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard profile("USERPROFILE");
+    gaia.clear();
+    config.clear();
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-sessions-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(profilePath, ec);
+    fs::create_directories(profilePath, ec);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    const fs::path expected = profilePath / ".gaia" / "sessions";
+    {
+        SessionStore chats;
+        chats.save("first", {});
+        EXPECT_TRUE(fs::exists(expected / "first.json"));
+        EXPECT_TRUE(chats.exists("first"));
+        EXPECT_TRUE(chats.load("first").empty());
+        const auto listed = chats.list();
+        ASSERT_EQ(listed.size(), 1u);
+        EXPECT_EQ(listed.front().id, "first");
+    }
+    fs::remove_all(profilePath, ec);
+}
+
+TEST(GaiaHomeTest, EnvGuardRestoresANonAsciiValue) {
+    testsupport::EnvGuard outer("USERPROFILE");
+    const fs::path original = fs::temp_directory_path() / fs::u8path("gaia-9924-guard-\xD0\x96");
+    testsupport::setEnvWide(L"USERPROFILE", original.u8string());
+    {
+        testsupport::EnvGuard inner("USERPROFILE");
+        inner.clear();
+        EXPECT_TRUE(testsupport::homeDir().empty());
+    }
+    EXPECT_EQ(testsupport::homeDir(), original.u8string());
+}
+#endif
+
 TEST(GaiaHomeTest, ApprovalsSessionsAndMemoryAllFollowGaiaHome) {
     const std::filesystem::path home =
         std::filesystem::temp_directory_path() /
@@ -982,6 +1192,55 @@ TEST(GaiaHomeTest, ApprovalsSessionsAndMemoryAllFollowGaiaHome) {
     std::error_code ec;
     std::filesystem::remove_all(home, ec);
 }
+
+TEST(GaiaHomeTest, GaiaConfigDirIsTheSecondChoice) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard root("GAIA_CPP_9921_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9921-security-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    root.set(dir.string());
+    config.set("  ${GAIA_CPP_9921_SECURITY_HOME}  ");
+
+    home.clear();
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+    home.set("  \t ");
+    EXPECT_EQ(fs::path(gaiaHome()), dir) << "a blank GAIA_HOME falls through";
+    home.set((dir / "home").string());
+    EXPECT_EQ(fs::path(gaiaHome()), dir / "home") << "GAIA_HOME wins when set";
+
+    fs::remove_all(dir, ec);
+}
+
+TEST(GaiaHomeTest, BlankOverridesFallBackToHomeDotGaia) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    const std::string userHome = testsupport::homeDir();
+    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    home.set(" \t ");
+    config.set("\n");
+
+    EXPECT_EQ(fs::path(gaiaHome()), fs::path(userHome) / ".gaia");
+}
+
+#ifdef _WIN32
+TEST(GaiaHomeTest, ExpandsPercentVariablesInGaiaConfigDir) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard root("GAIA_CPP_9921_SECURITY_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9921-percent-home";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    home.clear();
+    root.set(dir.string());
+    config.set("  %GAIA_CPP_9921_SECURITY_HOME%  ");
+
+    EXPECT_EQ(fs::path(gaiaHome()), dir);
+
+    fs::remove_all(dir, ec);
+}
+#endif
 
 TEST(ShellCommandScopeTest, AFlagThatRunsOrWritesIsApprovedOnlyAsWritten) {
     for (const char* line : {"rg --pre ./run.sh needle", "rg --pre=./run.sh needle", "sort -o /etc/hosts in.txt",
@@ -1080,4 +1339,159 @@ TEST(ReadOnlyShellCommandTest, CmdExeEndsAnArgumentAtACommaToo) {
     EXPECT_FALSE(isReadOnlyShellCommand("dir ..,", false));
     EXPECT_FALSE(isReadOnlyShellCommand("dir ..;sub", false));
     EXPECT_TRUE(isReadOnlyShellCommand("dir sub", false));
+}
+
+// cmd.exe finds \x on the current drive's root and D:x in drive D's own current folder, so
+// neither is a plain read of the working folder; the folder check decides where they lead.
+TEST(ReadOnlyShellCommandTest, CmdExeDriveRootAndDriveRelativePathsAreNotPlainReads) {
+    for (const char* no : {"dir \\", "dir /b \\", "cd \\", "type \\Users\\x\\notes.txt", "type \"\\Users\\x\\notes.txt\"",
+                           "type /Users/x/notes.txt", "type \"/Users/x/notes.txt\"", "dir D:", "type D:notes.txt",
+                           "type d:notes.txt", "type D:sub\\notes.txt", "dir C:..", "type notes.txt,\\x\\notes.txt",
+                           "type notes.txt;D:notes.txt", "dir sub=\\x", "type %HOMEDRIVE%%HOMEPATH%\\notes.txt",
+                           "type \\\\?\\C:\\x\\notes.txt", "type \\\\server\\share\\notes.txt"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, false)) << no;
+    }
+    for (const char* ok : {"type file.txt", "dir sub", "type sub\\a.txt", "dir /s /b", "dir /a:d sub",
+                           "type C:\\x\\notes.txt", "echo a \\ b", "echo D:x"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok, false)) << ok;
+    }
+    // bash has no drive letters: its checks are unchanged.
+    EXPECT_TRUE(isReadOnlyShellCommand("ls /usr/share", true));
+}
+
+// cmd.exe's cd and chdir take the rest of their command as one folder, and D:"\x" is the word D:\x.
+TEST(ReadOnlyShellCommandTest, CmdExeWordsFollowCmdQuotingAndCd) {
+    using Words = std::vector<std::string>;
+    std::vector<std::vector<std::string>> s;
+    ASSERT_TRUE(splitShellCommand("cd /d C:\\Some Folder && type x.txt", false, s));
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0], (Words{"cd", "/d", "C:\\Some Folder"}));
+    EXPECT_EQ(s[1], (Words{"type", "x.txt"}));
+    ASSERT_TRUE(splitShellCommand("CHDIR sub dir ", false, s));
+    EXPECT_EQ(s[0], (Words{"CHDIR", "sub dir"}));
+    ASSERT_TRUE(splitShellCommand("cd \"sub dir\" && type a.txt", false, s));
+    EXPECT_EQ(s[0], (Words{"cd", "sub dir"}));
+    ASSERT_TRUE(splitShellCommand("type D:\"\\dir\\x.txt\" \"C:\\Some Folder\\y.txt\"", false, s));
+    EXPECT_EQ(s[0], (Words{"type", "D:\\dir\\x.txt", "C:\\Some Folder\\y.txt"}));
+    // Other programs and bash still split at every space.
+    ASSERT_TRUE(splitShellCommand("dir sub dir", false, s));
+    EXPECT_EQ(s[0], (Words{"dir", "sub", "dir"}));
+    ASSERT_TRUE(splitShellCommand("cd a b", true, s));
+    EXPECT_EQ(s[0], (Words{"cd", "a", "b"}));
+    EXPECT_TRUE(isReadOnlyShellCommand("cd sub dir && type a.txt", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("cd sub dir\\..\\.. && type a.txt", false));
+}
+
+// cmd.exe ends a word at , ; = as well as a space, and cd drops those before its folder. Control and
+// non-ASCII blanks are never proven a plain read, since cmd may split there too.
+TEST(ReadOnlyShellCommandTest, CmdExeSplitsWordsAtEverySeparatorCmdUses) {
+    using Words = std::vector<std::string>;
+    std::vector<std::vector<std::string>> s;
+    for (const char* line : {"type a.txt,C:\\x\\note.txt", "type a.txt;C:\\x\\note.txt", "type a.txt=C:\\x\\note.txt",
+                             "type a.txt , C:\\x\\note.txt"}) {
+        ASSERT_TRUE(splitShellCommand(line, false, s)) << line;
+        ASSERT_EQ(s.size(), 1u) << line;
+        EXPECT_EQ(s[0], (Words{"type", "a.txt", "C:\\x\\note.txt"})) << line;
+    }
+    ASSERT_TRUE(splitShellCommand("cd ,C:\\x && type note.txt", false, s));
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0], (Words{"cd", "C:\\x"}));
+    ASSERT_TRUE(splitShellCommand("cd ;=, sub && type a.txt", false, s));
+    EXPECT_EQ(s[0], (Words{"cd", "sub"}));
+    ASSERT_TRUE(splitShellCommand("cd /d,sub", false, s));
+    EXPECT_EQ(s[0], (Words{"cd", "/d", "sub"}));
+    EXPECT_FALSE(isReadOnlyShellCommand("cd ,.. && type x\\note.txt", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("cd ..\t && type x\\note.txt", false));
+    const std::vector<std::string> unproven = {
+        "type a.txt\vC:\\x\\note.txt",  "type a.txt\fC:\\x\\note.txt",
+        "type a.txt\xC2\xA0" "C:\\x\\note.txt", "type a.txt\xFF" "C:\\x\\note.txt",
+        "cd ..\v && type x\\note.txt",  "cd ..\f && type x\\note.txt",
+        "cd ..\xC2\xA0 && type x\\note.txt", "cd ..\xE3\x80\x80 && type x\\note.txt",
+        "cd sub,x && type a.txt",       "cd \"a;b\" && type a.txt"};
+    for (size_t i = 0; i < unproven.size(); ++i) {
+        EXPECT_FALSE(splitShellCommand(unproven[i], false, s)) << "case " << i;
+        EXPECT_FALSE(isReadOnlyShellCommand(unproven[i], false)) << "case " << i;
+    }
+    // Controls: two names in the folder joined by a comma, and a cd into a subfolder, stay plain reads.
+    ASSERT_TRUE(splitShellCommand("type a.txt,b.txt", false, s));
+    EXPECT_EQ(s[0], (Words{"type", "a.txt", "b.txt"}));
+    EXPECT_TRUE(isReadOnlyShellCommand("type a.txt,b.txt", false));
+    EXPECT_TRUE(isReadOnlyShellCommand("cd sub && type a.txt", false));
+    // bash keeps , and = in a word, splits at ; and leaves other bytes to its own checks.
+    ASSERT_TRUE(splitShellCommand("cat a,b=c", true, s));
+    EXPECT_EQ(s[0], (Words{"cat", "a,b=c"}));
+    ASSERT_TRUE(splitShellCommand("ls a;ls b", true, s));
+    EXPECT_EQ(s.size(), 2u);
+    EXPECT_TRUE(splitShellCommand("cat caf\xC3\xA9.txt", true, s));
+}
+
+// ---- --no-web: comments ----------------------------------------------------------------------
+// From a Terminal-Bench run (configure-git-webserver): a setup script was refused because its
+// comment named a remote address. A comment is now skipped, as a POSIX shell skips it.
+
+namespace {
+std::string noWebWhy(const std::string& command, const std::string& cwd = "") {
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    return webFetchRefusal(sh, {{"command", command}}, {}, cwd);
+}
+}  // namespace
+
+TEST(WebFetchRefusalTest, ACommentIsNotACommand) {
+    const std::string setup =
+        "set -e\n# 2. bare repo at /git/server  (matches: git clone user@server:/git/server)\n"
+        "mkdir -p /git\ngit init --bare --initial-branch=master /git/server\n";
+    EXPECT_EQ(noWebWhy(setup), "");
+    EXPECT_EQ(noWebWhy("ls  # then: curl https://example.com"), "");
+    EXPECT_EQ(noWebWhy("cd /srv;# git clone git@github.com:org/repo"), "");
+    // A comment ends at its line; # inside a word, or after a carriage return (bash reads that as
+    // part of the word), is no comment; and cmd.exe has none, so one holding its operators, or
+    // a # after a parenthesis, is read.
+    for (const char* online : {"# note\ncurl https://example.com", "echo a#b; curl https://example.com",
+                               "curl https://example.com # fetch it", "echo '# x'; git clone https://example.com/r",
+                               "x=1 #\ngit clone git@github.com:org/repo", "true\r# ; curl https://example.com",
+                               "# x & curl https://example.com", "# a | wget https://example.com/f",
+                               "cmd /c 'if 1==2 (#) else (git clone https://example.com/r)'",
+                               "cmd /c \"if 1==2 (#) else (curl https://example.com)\"",
+                               "cmd /c 'if 1==2 (echo #) else (git clone https://example.com/r)'",
+                               "cmd /c 'if 1==2 (echo #) else (python -c \"import urllib.request as u;"
+                               "u.urlopen(\\\"http://e.com\\\")\")'",
+                               "cmd //c \"python -c \\\"import urllib.request as u;u.urlopen('http://e.com')\\\"\"",
+                               "cmd //c 'if 1==2 (echo #) else (python -c \"import urllib.request as u;"
+                               "u.urlopen(\\\"http://e.com\\\")\")'"}) {
+        EXPECT_NE(noWebWhy(online), "") << online;
+    }
+}
+
+// Every push stays refused: where a push lands depends on git settings, hooks and remotes the
+// command line doesn't show (an adversarial review found nine ways a path-named push could still
+// leave the PC), so --no-web doesn't try to tell.
+TEST(WebFetchRefusalTest, APushStaysRefusedEvenToAPath) {
+    for (const char* push : {"git push origin master", "git push /srv/repo.git main", "git push file:///srv/repo main",
+                             "git push ../bare.git HEAD"}) {
+        EXPECT_NE(noWebWhy(push), "") << push;
+    }
+}
+
+// A folder named beside a remote address doesn't make the command local.
+TEST(WebFetchRefusalTest, APathBesideARemoteAddressIsStillOnline) {
+    for (const char* online :
+         {"git clone https://github.com/o/r ./here", "git clone git@github.com:o/r /tmp/x",
+          "git fetch https://github.com/o/r ../c", "git pull https://github.com/o/r file:///srv/x",
+          "git push https://github.com/o/r file:///srv/x", "git push origin file:///srv/x",
+          "git send-email --to a@b.c file:///x", "git pull -s . origin main", "git pull -X . origin main",
+          "git ls-remote https://github.com/o/r ./x", "git clone --reference ./x https://github.com/o/r w",
+          "git fetch --upload-pack ./x origin", "git pull -o ./x origin", "git clone --recurse-submodules /srv/a w",
+          "git fetch $R ./x", "git clone file:///srv/a w", "git fetch file:///srv/a",
+          "git clone -b $B https://github.com/o/r", "git clone --depth 1 https://github.com/o/r ./w",
+          "git fetch -b main ./x https://github.com/o/r"}) {
+        EXPECT_NE(noWebWhy(online), "") << online;
+    }
+    for (const char* local : {"git clone /srv/a w", "git clone ./a b", "git fetch /srv/repo main",
+                              "git pull --ff-only ../other main", "git clone --bare -q /srv/a w.git",
+                              "git clone -s -n /srv/a w", "git fetch -q --prune ../x", "git pull --rebase ./o main",
+                              "git ls-remote --heads /srv/a", "git clone -b main --depth 1 /srv/a w",
+                              "git clone --branch=main --origin up /srv/a w"}) {
+        EXPECT_EQ(noWebWhy(local), "") << local;
+    }
 }

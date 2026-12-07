@@ -492,7 +492,17 @@ std::vector<ShellToken> shellTokens(const std::string& line) {
             }
             continue;
         }
-        if (c == '\'' || c == '"') {
+        // A comment, as a POSIX shell reads one: a # that starts a word (after a blank, a separator or
+        // the start; not after a carriage return, which bash reads as part of a word) to the end of the
+        // line, which still ends the command. cmd.exe has no comments, so one holding cmd's operators
+        // (# x & curl ...), or a # after a parenthesis, is read as words; text given to cmd /c is read
+        // with no comments at all (if 1==2 (echo #) else (python -c ...)).
+        const char before = i == 0 ? '\n' : line[i - 1];
+        const bool startsComment = c == '#' && !inWord && std::strchr(" \t\n;&|", before) != nullptr;
+        const size_t eol = startsComment ? (std::min)(line.find('\n', i), line.size()) : 0;
+        if (startsComment && line.substr(i, eol - i).find_first_of("&|<>^%\r") == std::string::npos) {
+            i = eol - 1;
+        } else if (c == '\'' || c == '"') {
             quote = c;
             inWord = true;
         } else if (c == '^') {
@@ -1014,14 +1024,17 @@ bool inlineCodeGoesOnline(const std::string& line, CodeScan& scan, int depth, bo
             i = j - 1;
             continue;
         }
-        // cmd /c "..." and /k run the string after them as a command line of their own.
+        // cmd /c "..." and /k run the string after them as a command line of their own (//c is how
+        // Git Bash passes /c). cmd.exe has no comments, so its # is read as any other character.
         if (name == "cmd") {
             for (size_t j = i + 1; isWordToken(tokens, j) && tokens[j].text.size() > 1 && tokens[j].text[0] == '/';
                  ++j) {
                 const std::string flag = lowerAscii(tokens[j].text);
-                if (flag != "/c" && flag != "/k") continue;
-                if (isWordToken(tokens, j + 1) && commandLineGoesOnline(tokens[j + 1].text, scan, depth + 1, piped)) {
-                    return true;
+                if (flag != "/c" && flag != "/k" && flag != "//c" && flag != "//k") continue;
+                if (isWordToken(tokens, j + 1)) {
+                    std::string text = tokens[j + 1].text;
+                    std::replace(text.begin(), text.end(), '#', '_');
+                    if (commandLineGoesOnline(text, scan, depth + 1, piped)) return true;
                 }
                 break;
             }
@@ -1391,7 +1404,19 @@ bool offlineLineGoesOnline(const std::string& asked) {
 
 std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::map<std::string, std::string>& shellEnv,
                             const std::string& shellCwd) {
-    if (tool.name != "bash_execute" || !args.is_object() || !args.contains("command") ||
+    if (tool.name == "web_search") {
+        return "Web access is off for this run, so GAIA didn't run web_search. "
+               "Answer from what is on this PC, or say what you could not check.";
+    }
+    if (tool.name == "web_fetch") {
+        const std::string url = args.value("url", "");
+        if (!urlIsLocal(url)) {
+            return "Web access is off for this run, so GAIA didn't run web_fetch. "
+                   "Answer from what is on this PC, or say what you could not read.";
+        }
+        return "";
+    }
+    if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
         !args["command"].is_string()) {
         return "";
     }
@@ -1420,12 +1445,17 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
     const std::string& name = tool.name;
     const std::string why = "The internet is off for this chat, so GAIA didn't run ";
     if (tool.mcpServer) return why + "the " + *tool.mcpServer + " connector. Turn the internet on to use it.";
+    if (name == "web_search") {
+        return "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
+    }
     if (name == "web_fetch") {
         const std::string url = args.value("url", "");
-        if (!urlIsLocal(url)) return why + "web_fetch. Turn the internet on to read web pages.";
+        if (!urlIsLocal(url)) {
+            return "The internet is off for this chat, so GAIA didn't open that web page. Turn the internet on to read web pages.";
+        }
         return "";
     }
-    if (name == "bash_execute") {
+    if (isShellTool(name)) {
         const std::string asked = args.value("command", "");
         const std::string unchecked = tooLongToCheck(asked);
         if (!unchecked.empty()) return why + unchecked;

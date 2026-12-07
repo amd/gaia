@@ -356,7 +356,7 @@
           },
           "no_skills": {
             "default": false,
-            "description": "Run this one-shot with no skills: none suggested, found, loaded or learned (contract >= 2.32), as `gaia -p --no-skills`. Needs a request with no session_id.",
+            "description": "Run this one-shot with no skills: none suggested, found, loaded or learned, and tell the model skills are off (contract >= 2.32), as `gaia -p --no-skills`. Needs a request with no session_id.",
             "title": "No Skills",
             "type": "boolean"
           },
@@ -462,6 +462,12 @@
             "description": "Earlier turns as the model saw them, oldest first (contract >= 2.25): each is that turn's `final.model_messages`, tool calls and results included, or a user/assistant text pair for a turn that recorded none. Replaces `context` when sent, and `[]` means no earlier turns and clears a retained session's history; the agent keeps the newest whole turns that fit its context window. Sent, even as `[]`, it makes `final` carry `model_messages`.",
             "title": "Turns"
           },
+          "turns_complete": {
+            "default": false,
+            "description": "`turns` is the whole chat, its first turn first, not a window of it (contract >= 2.34). With chat summaries on (the default, never in Light mode), the agent then summarizes older turns that no longer fit instead of dropping them, and keeps that summary for later turns. Needs `turns` and `session_id`, else 422.",
+            "title": "Turns Complete",
+            "type": "boolean"
+          },
           "working_directory": {
             "anyOf": [
               {
@@ -513,7 +519,7 @@
                 "type": "null"
               }
             ],
-            "description": "The answer: an option's 'value' (or its 'label'), or free text when the question set allow_free_text. The spec §5.1 name, shared with the email agent, the Agent UI and the TUI.",
+            "description": "The answer: an option's 'value' (or its 'label'), or free text when the question set allow_free_text. The spec §5.1 name, shared with the Agent UI and the TUI.",
             "title": "Value"
           }
         },
@@ -720,7 +726,7 @@
   "info": {
     "description": "REST surface for the GAIA flagship agent sidecar (/v1/gaia/*). Cross-implementation contract for embedders and typed clients.",
     "title": "GAIA Agent API",
-    "version": "2.32"
+    "version": "2.34"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -829,7 +835,7 @@
                 }
               }
             },
-            "description": "Server-Sent Events stream (text/event-stream). Each `data:` line is one canonical event discriminated on `type`: status {message, level?, phase?, queue?, retracts_answer?} | token {delta} | reasoning {delta, retracts_answer?} | tool_call {tool, args} | tool_result {tool, data, render?} | context_usage {window, used, ...} | needs_confirmation {run_id, action, summary, confirm_id?, always_scope?, risk?, tool_label?, args?, args_truncated?, prompt_context?} | needs_input {run_id, request_id, question, options, allow_free_text, sensitive, respond_url, timeout_seconds?} | final {answer, usage?, failed?, failure?, performance?, context?, context_error?, model_messages?, route?, time_limit_reached?, withheld_tools?} | error {detail, status}. A needs_confirmation's `args` are exactly the arguments the model sent for the gated call, each value capped at 64,000 characters (`args_truncated: true` when one was cut); what the agent adds to its prompt is in `prompt_context` {working_directory?, risk_note?, file_path?, script?}, never in `args`. The stream ends with exactly one `final` or `error`. `:`-prefixed heartbeat comments carry no payload."
+            "description": "Server-Sent Events stream (text/event-stream). Each `data:` line is one canonical event discriminated on `type`: status {message, level?, phase?, queue?, retracts_answer?} | token {delta} | reasoning {delta, retracts_answer?} | tool_call {tool, args} | tool_result {tool, data, render?} | context_usage {window, used, ...} | speed {tokens, ms} | needs_confirmation {run_id, action, summary, confirm_id?, always_scope?, risk?, tool_label?, args?, args_truncated?, prompt_context?} | needs_input {run_id, request_id, question, options, allow_free_text, sensitive, respond_url, timeout_seconds?} | final {answer, usage?, failed?, failure?, performance?, context?, context_error?, model_messages?, route?, time_limit_reached?, withheld_tools?, skipped_tools?} | error {detail, status}. A needs_confirmation's `args` are exactly the arguments the model sent for the gated call, each value capped at 64,000 characters (`args_truncated: true` when one was cut); what the agent adds to its prompt is in `prompt_context` {working_directory?, risk_note?, file_path?, script?}, never in `args`. The stream ends with exactly one `final` or `error`. `:`-prefixed heartbeat comments carry no payload."
           },
           "422": {
             "content": {

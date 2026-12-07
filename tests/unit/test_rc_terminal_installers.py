@@ -225,6 +225,7 @@ def test_the_final_release_job_steps(publish):
         "Attach and checksum the gaia core",
         "Download the gaiacpp bundle",
         "Attach and checksum gaiacpp",
+        "Pack gaiacpp as an MCP bundle",
         "Download the combined Windows setup",
         "Check the combined Windows setup is this release's",
         "Download Desktop Installer (Windows NSIS)",
@@ -360,6 +361,10 @@ def _workspace(
     (ws / "dist").mkdir()
     for n in present:
         (ws / "dist" / n).write_bytes(f"bytes of {n}".encode())
+    scripts = ws / "installer" / "scripts"
+    scripts.mkdir(parents=True)
+    for f in ("install.sh", "install.ps1"):
+        shutil.copy(REPO_ROOT / "installer" / "scripts" / f, scripts / f)
 
     stub = tmp_path / "bin"
     stub.mkdir()
@@ -418,14 +423,19 @@ def test_the_attach_uploads_exactly_the_four_packages_and_their_sums(tmp_path, p
     args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
     assert args[:3] == ["release", "upload", "v0.25.1-rc4"]
     uploaded = [a for a in args if a.startswith("dist/")]
-    assert uploaded == [f"dist/{n}" for n in packages] + [
-        "dist/gaia-installers-SHA256SUMS.txt"
-    ]
+    assert sorted(uploaded) == sorted(
+        [
+            "dist/install.sh",
+            "dist/install.ps1",
+            *[f"dist/{n}" for n in packages],
+            "dist/gaia-installers-SHA256SUMS.txt",
+        ]
+    )
     assert "--clobber" in args and args[args.index("--repo") + 1] == "amd/gaia"
 
     # The final's file covers the Windows setup too, so this one does.
     sums = _summed(ws / "dist" / "gaia-installers-SHA256SUMS.txt")
-    assert sums == sorted(packages + [setup])
+    assert sums == sorted([*packages, setup, "install.sh", "install.ps1"])
 
 
 def test_the_sums_skip_a_windows_setup_that_did_not_build(tmp_path, publish):
@@ -435,7 +445,7 @@ def test_the_sums_skip_a_windows_setup_that_did_not_build(tmp_path, publish):
     done = _run_attach(bash, ws, env, publish, windows_ok="")
     assert done.returncode == 0, done.stdout + done.stderr
     sums = _summed(ws / "dist" / "gaia-installers-SHA256SUMS.txt")
-    assert sums == sorted(packages)
+    assert sums == sorted(["install.sh", "install.ps1", *packages])
 
 
 @pytest.mark.parametrize("drop", range(4))
@@ -494,10 +504,12 @@ def test_a_final_attaches_its_packages_and_the_setup_sums(tmp_path, publish):
     args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
     assert args[:3] == ["release", "upload", "v0.25.1"]
     uploaded = sorted(a for a in args if a.startswith("dist/") and "SHA256" not in a)
-    assert uploaded == sorted(f"dist/{n}" for n in packages)
+    assert uploaded == sorted(
+        f"dist/{n}" for n in [*packages, "install.sh", "install.ps1"]
+    )
     assert "dist/gaia-installers-SHA256SUMS.txt" in args
     sums = _summed(ws / "dist" / "gaia-installers-SHA256SUMS.txt")
-    assert sums == sorted(packages + [setup])
+    assert sums == sorted([*packages, setup, "install.sh", "install.ps1"])
 
 
 def test_a_final_with_no_intel_agent_ships_without_the_intel_pkg(tmp_path, publish):
@@ -519,7 +531,9 @@ def test_a_final_with_no_intel_agent_ships_without_the_intel_pkg(tmp_path, publi
     assert done.returncode == 0, done.stdout + done.stderr
     args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
     uploaded = sorted(a for a in args if a.startswith("dist/") and "SHA256" not in a)
-    assert uploaded == sorted(f"dist/{n}" for n in packages)
+    assert uploaded == sorted(
+        f"dist/{n}" for n in [*packages, "install.sh", "install.ps1"]
+    )
 
 
 @pytest.mark.parametrize("drop", range(4))

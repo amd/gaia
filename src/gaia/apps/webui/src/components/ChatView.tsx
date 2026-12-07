@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
 import { Activity, Edit3, Download, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
@@ -11,6 +11,7 @@ import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
 import { TOOL_CALL_JSON_SAFETY_RE, carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, stripStreamingEnvelope } from '../utils/chatStream';
 import { useChatStore } from '../stores/chatStore';
+import { replyMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
 import { useModelStore } from '../stores/modelStore';
 import { useReadAloudStore } from '../stores/readAloudStore';
@@ -18,6 +19,7 @@ import { readsAloudWhenDone } from '../utils/autoReadAloud';
 import { useReadAloudSettings } from '../hooks/useReadAloudSettings';
 import { RecordingProgress } from './RecordingProgress';
 import { ensureModel, modelKnownReady } from '../stores/modelNeededStore';
+import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
 import { policyAlertNotification, showPermissionRequest, toolResultUpdates } from '../utils/toolEvents';
 import * as api from '../services/api';
@@ -37,7 +39,7 @@ import type { Message, StreamEvent, AgentStep, RenderCardData, ContextUsage, Sys
 import './ChatView.css';
 import { AgentChip } from './AgentChip';
 import { Composer } from './Composer';
-import { ModelChip } from './ModelChip';
+import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
@@ -52,11 +54,12 @@ import type { QueuedMessage } from '../utils/messageQueue';
 import { SessionPanel, SessionPanelToggle } from './session-panel/SessionPanel';
 import { PrivateChatButton } from './PrivateChatButton';
 import { SessionDocsBar } from './SessionDocsBar';
-import { ResourceMonitor } from './ResourceMonitor';
+import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
 import { OfflineNotice } from './session-panel/OfflineNotice';
 import { ExportErrorBar } from './ExportErrorBar';
 import { useSessionPanelStore } from '../stores/sessionPanelStore';
 import { useResourceMonitorStore } from '../stores/resourceMonitorStore';
+import { useLiveSpeedStore } from '../stores/liveSpeedStore';
 import { useAttachments } from '../hooks/useAttachments';
 import { useAnswerComparison } from '../hooks/useAnswerComparison';
 import { useContextUsage } from '../hooks/useContextUsage';
@@ -75,12 +78,18 @@ import { scrollBehavior } from '../utils/motion';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { useChatDraft } from '../hooks/useSavedDraft';
 import { followSlideEvent, settleSlideDraft, SLIDE_PREVIEW_ENABLED } from '../stores/slideDraftStore';
-import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
+import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn } from '../stores/artifactStore';
+import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
+import { chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
+import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
+import { useTerminalStore } from '../stores/terminalStore';
+
+const TerminalPanel = lazy(() => import('./terminal/TerminalPanel'));
 
 /** Events that only come after the agent got past a permission prompt. */
-const RESOLVES_PROMPTS = new Set(['tool_start', 'tool_end', 'tool_result']);
+const RESOLVES_PROMPTS = new Set(['tool_start', 'tool_end', 'tool_result', 'permission_resolved']);
 const RECONNECTING_PREFIX = 'Connection lost. Reconnecting';
 /** Same as ANSWER_CHECK_PHASE in sse_handler.py: a check's reply replaces the draft answer. */
 const ANSWER_CHECK_PHASE = 'answer_check';
@@ -147,6 +156,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const hasOpenPrompt = useNotificationStore((s) => selectSessionPermissionPrompt(sessionId)(s) !== null);
 
     const session = sessions.find((s) => s.id === sessionId);
+    const sessionKnown = session !== undefined;
     const [input, setInput] = useChatDraft(sessionId, session?.private);
     const inputNowRef = useRef(input);
     inputNowRef.current = input;
@@ -180,6 +190,20 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const messagesEndRef = useRef<HTMLDivElement>(null);
     const messagesScrollRef = useRef<HTMLDivElement>(null);
     const inputRef = useRef<HTMLTextAreaElement>(null);
+
+    useTerminalShortcut();
+    const terminalShown = useTerminalStore((s) => s.available && s.open && s.tabs.length > 0);
+    const terminalOutbox = useTerminalStore((s) => s.outbox);
+    // A command's result sent from the terminal becomes an attachment on the next message.
+    useEffect(() => {
+        if (!terminalOutbox) return;
+        useTerminalStore.getState().takeOutbox();
+        attach.addFiles([terminalOutbox.file]);
+        setInput((current) => current.trim()
+            ? current
+            : getT()(terminalOutbox.failed ? 'terminal.prompt.failed' : 'terminal.prompt.ok'));
+        inputRef.current?.focus();
+    }, [terminalOutbox, attach.addFiles, setInput]);
     // Custom-caret tracking removed (was a 10×18 red glowing block that
     // blinked once per second — too distracting for an always-visible
     // text input). Native browser caret is plenty.
@@ -209,7 +233,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
         (fn: (items: QueuedMessage[]) => QueuedMessage[]) => useChatStore.getState().updateQueue(sessionId, fn),
         [sessionId],
     );
-    const userStoppedRef = useRef(false);
+    const stoppedHereRef = useRef<string | null>(null);
+    const queueReturningToDraft = useChatStore((s) => s.queuesReturningToDraft.includes(sessionId));
     /** The running reply said up front that it can't take a message mid-turn. */
     const [followupsUnavailable, setFollowupsUnavailable] = useState(false);
     /** This view saw its chat's last turn end, so the queue need not wait for a poll to say so. */
@@ -370,8 +395,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // Focus input
     useEffect(() => { inputRef.current?.focus(); }, [sessionId]);
 
-    useEffect(() => { userStoppedRef.current = false; }, [sessionId]);
-
     const { contextUsage, refreshContext, showContextUsage } = useContextUsage(sessionId, isStale);
     const { comparison, comparing, comparingRef, handleRetryWith, handleKeepAnswer, handleCloseComparison, closeForNewTurn } =
         useAnswerComparison({ sessionId, isStreaming, isStale, setMessages, refreshContext });
@@ -410,6 +433,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             dismissPolicyToast();
             streamBufferRef.current = '';
             // Clear this view's live turn now, before the next view's effects re-attach theirs.
+            leaveDocumentTurn(sessionId);
             useChatStore.getState().resetStreaming();
         };
     }, [sessionId]);
@@ -436,6 +460,24 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // The close button unmounts with the strip; keep keyboard focus nearby.
         resourcesToggleRef.current?.focus();
     }, [setShowResources]);
+    // The first answer from a local model opens the strip once, with what that answer used.
+    const openResourcesForLocalAnswer = useResourceMonitorStore((s) => s.openForLocalAnswer);
+    const lastAnswer = useMemo(() => lastAnswerPlace(messages), [messages]);
+    const seenAnswer = useRef<{ session: string; id: number | null } | null>(null);
+    useEffect(() => {
+        const id = lastAnswer?.id ?? null;
+        // The answers a chat opens with are history, not a new answer.
+        if (!historyLoaded) return;
+        if (seenAnswer.current?.session !== sessionId) {
+            seenAnswer.current = { session: sessionId, id };
+            return;
+        }
+        if (id === seenAnswer.current.id) return;
+        seenAnswer.current.id = id;
+        if (lastAnswer?.local) {
+            openResourcesForLocalAnswer(['speed', 'first', 'reading', ...lastAnswer.devices]);
+        }
+    }, [lastAnswer, sessionId, historyLoaded, openResourcesForLocalAnswer]);
     useEffect(() => {
         if (!resourcesClosedNote) return undefined;
         if (showResources) { setResourcesClosedNote(false); return undefined; }
@@ -457,7 +499,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const handleStop = useCallback(() => {
         if (stopRequestedRef.current) return;
         stopRequestedRef.current = true;
-        userStoppedRef.current = true;
+        stoppedHereRef.current = sessionId;
+        if (!useChatStore.getState().setQueueReturningToDraft(sessionId, true)) {
+            setActionError(t('queue.stopNotSaved'));
+        }
         setStopping(true);
         useNotificationStore.getState().dismissSessionPrompts(sessionId);
         useChatStore.getState().closeSessionQuestions(sessionId);
@@ -480,7 +525,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             );
             closeStoppedTurnLocallyRef.current?.();
         }, STOP_GRACE_MS);
-    }, [sessionId]);
+    }, [sessionId, t]);
 
     // Escape stops the reply. Ctrl+K is App's.
     useEffect(() => {
@@ -622,6 +667,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         if (!reconnect) reconnectsRef.current = 0;
 
         // Start streaming
+        beginDocumentTurn(sessionId);
         setStreaming(true);
         clearStreamContent();
         clearAgentSteps();
@@ -785,6 +831,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             onAgentEvent: (event) => {
                 // The client's own "waiting to start" notice is not the server taking the message.
                 if (!(event.type === 'status' && event.phase === 'waiting')) accepted();
+                followDocumentEvent(sessionId, event, reattach);
                 // A draft event is only the preview's; nothing else draws it.
                 if (SLIDE_PREVIEW_ENABLED ? followSlideEvent(sessionId, event) : event.type === 'draft') return;
                 // The queue is this chat's, so it stays current even after the view moved on.
@@ -818,6 +865,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     showContextUsage(event as unknown as ContextUsage);
                     return;
                 }
+                if (event.type === 'speed') {
+                    if (event.tokens != null && event.ms != null) useLiveSpeedStore.getState().take(sessionId, event.tokens, event.ms);
+                    return;
+                }
                 // The agent emits nothing while it blocks on the user, so the next event ends the wait.
                 const waitsOnUser = event.type === 'permission_request' || event.type === 'needs_input';
                 if (useChatStore.getState().awaitingUser !== waitsOnUser) {
@@ -828,6 +879,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 // The run moved past any prompt still open, so a replayed one is already resolved.
                 if (RESOLVES_PROMPTS.has(event.type)) {
                     useNotificationStore.getState().dismissSessionPrompts(sessionId);
+                }
+                if (event.type === 'permission_resolved') {
+                    return;
                 }
                 if (event.type === 'permission_request') {
                     showPermissionRequest(event, sessionId);
@@ -1014,6 +1068,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             onDone: (event) => {
                 accepted();
                 settleSlideDraft(sessionId);
+                settleDocumentTurn(sessionId);
                 useNotificationStore.getState().dismissSessionPrompts(sessionId);
                 useChatStore.getState().closeSessionQuestions(sessionId);
                 if (doneHandled) return;
@@ -1076,6 +1131,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     };
                     if (historyNotice) historyNotices.set(assistantMsg.id, historyNotice);
                     settledIdsRef.current.add(assistantMsg.id);
+                    if (!event.failed) useChatStore.getState().setGaiaMood(replyMood(cleanToolCallContent(content)));
                     addMessage(assistantMsg);
                     const readAloud = useReadAloudStore.getState();
                     if (readAloud.settings?.auto && readAloud.settings.available !== false && readsAloudWhenDone(assistantMsg)) {
@@ -1140,6 +1196,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 const interrupted = isStreamInterrupted(err);
                 // An interrupted stream may be picked up again; any other error ends the turn.
                 if (!interrupted) settleSlideDraft(sessionId);
+                if (!interrupted) settleDocumentTurn(sessionId);
                 // A queued message the server never took goes back in line, or shows as failed with a retry.
                 // So does a direct send a busy chat refused.
                 const requeued = queuedSettled && !reattach && !interrupted && !!optimisticUser
@@ -1452,22 +1509,39 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // Between turns: send the next queued message, or after a Stop hand them all back to the composer.
     const busy = isStreaming || comparing;
     useEffect(() => {
-        if (busy) return;
-        if (userStoppedRef.current) {
-            userStoppedRef.current = false;
-            const texts = queue.map((m) => m.text);
-            if (texts.length) {
-                setQueue(() => []);
-                setInput((prev) => [prev.trim(), ...texts].filter(Boolean).join('\n\n'));
+        if (busy || isStale()) return;
+        if (queueReturningToDraft) {
+            // A session opened before its metadata arrives might be private.
+            if (!sessionKnown) return;
+            const ended = observedEndRef.current || idleHere;
+            if (!ended && stoppedHereRef.current !== sessionId) return;
+            if (queue.some((m) => m.state === 'sending' || m.state === 'starting')) return;
+            if (messageQueue.needsOutcome(queue)) {
+                // A cancelled stream may not have reported what it read before the stop.
+                if (ended) void dispatchNext(sessionId, sendQueued, () => false);
+                return;
             }
+            const texts = queue.filter((m) => m.state === 'queued').map((m) => m.text);
+            if (texts.length) {
+                const draft = [inputNowRef.current.trim(), ...texts].filter(Boolean).join('\n\n');
+                // Preserve the queue until the replacement draft is saved.
+                if (!session?.private && !writeSavedDraft(chatDraftKey(sessionId), draft)) {
+                    setActionError(t('queue.restoreDraftFailed'));
+                    return;
+                }
+                setInput(draft);
+                setQueue((items) => items.filter((m) => m.state !== 'queued'));
+            }
+            stoppedHereRef.current = null;
+            useChatStore.getState().setQueueReturningToDraft(sessionId, false);
             return;
         }
         // The opening message goes first.
         if (queue.length === 0 || queueHold || modelSwitching || isLoadingMessages || pendingPrompt || openingRef.current || retiredAgent || initializing) return;
         // Only once this chat's turn is over: seen ending here, or reported idle by a poll since.
-        if (isStale() || (!observedEndRef.current && !idleHere)) return;
+        if (!observedEndRef.current && !idleHere) return;
         void dispatchNext(sessionId, sendQueued, () => mountedRef.current && !isStale() && !useChatStore.getState().isStreaming && !comparingRef.current);
-    }, [busy, queue, queueHold, modelSwitching, idleHere, isLoadingMessages, pendingPrompt, retiredAgent, initializing, sessionId, sendQueued, isStale]);
+    }, [busy, queue, queueReturningToDraft, queueHold, modelSwitching, idleHere, isLoadingMessages, pendingPrompt, retiredAgent, initializing, sessionId, sendQueued, isStale, setQueue, setInput, sessionKnown, session?.private, t]);
 
     // The meter shows what the next message will carry, so re-measure after each reply.
     const wasBusyRef = useRef(false);
@@ -1630,7 +1704,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         const documents = dropped.filter((file) => !isAttachment(file));
         if (documents.length === 0) return;
 
-        if (!(await ensureModel('embedding'))) return;
+        if (!(await ensureSearchModel())) return;
         setActionError(null);
         const failures = await addDroppedFiles(sessionId, documents);
         if (failures.length > 0) {
@@ -1726,11 +1800,13 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     <button className="btn-icon-sm" onClick={exportChat} title={t('chat.exportTitle')} aria-label={t('chat.exportLabel')}>
                         <Download size={15} />
                     </button>
+                    <DocumentPaneToggle messages={messages} />
+                    <TerminalToggle />
                     <SessionPanelToggle messages={messages} busy={isStreaming} />
                 </div>
             </header>
 
-            {showResources && <ResourceMonitor onClose={closeResources} />}
+            {showResources && <ResourceMonitor onClose={closeResources} sessionId={sessionId} busy={isStreaming} />}
             {!showResources && resourcesClosedNote && (
                 <div className="resource-strip resource-hidden-note" role="status">
                     <span>{t('resources.hiddenNote')}</span>
@@ -1829,6 +1905,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 </div>
             </div>
 
+            {terminalShown && (
+                <Suspense fallback={null}>
+                    <TerminalPanel />
+                </Suspense>
+            )}
+
             <SessionPanel
                 sessionId={sessionId}
                 messages={messages}
@@ -1896,7 +1978,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         items={queue}
                         onRemove={(id) => setQueue((q) => messageQueue.remove(q, id))}
                         onRetry={(id) => setQueue((q) => messageQueue.promote(q, id, 'failed', 'queued'))}
-                        onSteer={isStreaming && !stopping && !followupsUnavailable ? handleSteer : undefined}
+                        onSteer={isStreaming && !queueReturningToDraft && !stopping && !followupsUnavailable ? handleSteer : undefined}
                         replying={isStreaming}
                         busyRetry={!!queueHold}
                     />
@@ -1933,7 +2015,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 <SpendMeter sessionId={sessionId} busy={busy} />
                                 <SessionFolderChip sessionId={sessionId} onOpen={() => revealPanelSection('environment')} />
                                 <AgentChip />
-                                <ModelChip />
+                                <RunModeChip />
                             </>
                         )}
                     />

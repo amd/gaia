@@ -482,6 +482,27 @@ def test_a_relayed_agent_that_cannot_start_refuses_the_folder_and_says_why(
     assert _chat_count(client) == 0
 
 
+def test_a_relayed_agent_that_cannot_start_says_what_it_printed(
+    client, folder, relayed_gaia, monkeypatch
+):
+    """#9581: the folder check passes the agent's own last line through, as chat does."""
+    from gaia.daemon.sidecars.errors import SidecarSpawnError
+    from gaia.ui.sidecar import daemon_client
+
+    def fail(_agent_id):
+        raise SidecarSpawnError(
+            "gaia sidecar exited early (code 1) before becoming healthy. "
+            "Last log output:\nfatal: bad model\n"
+        )
+
+    monkeypatch.setattr(daemon_client, "acquire_handle", fail)
+    refused = client.post(
+        "/api/sessions", json={"agent_type": "gaia", "folders": [str(folder)]}
+    )
+    assert refused.status_code == 400
+    assert 'The agent said: "fatal: bad model".' in refused.json()["detail"]
+
+
 def test_an_unprofiled_sidecar_cannot_start_with_a_folder(
     client, folder, relayed_gaia, monkeypatch
 ):

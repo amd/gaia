@@ -16,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,7 +39,9 @@ public:
     /// Roots and every path checked against them are UTF-8
     /// (fs::path::u8string()), on Windows too; a string in the ANSI code page
     /// is not accepted. A relative path resolves against the process's working
-    /// directory, which is where the tools open it.
+    /// directory, which is where the tools open it. Under GAIA_ALLOWED_PATHS only
+    /// the part of each root inside it is kept (see envAllowedPaths(), which this
+    /// throws from when the setting is malformed).
     explicit Workspace(std::vector<std::string> roots);
 
     /// What a check found. `refusal` is "" when the call may run. `askPath` is the
@@ -52,6 +55,7 @@ public:
     std::vector<std::string> roots() const;
 
     /// Let the tools use one more folder or file from now on. Safe while tools run.
+    /// Under GAIA_ALLOWED_PATHS only the part of it inside the setting is added.
     void addRoot(const std::string& path);
 
     /// Replace the refusal's closing advice, for a host with no --allow-dir.
@@ -102,13 +106,23 @@ public:
     /// the clipboard, the registry, raw disks and memory.
     static bool isGitBashDevicePath(const std::string& path);
 
+    /// True when `program` given `args` prints only sizes: any df, or a du that
+    /// summarizes (-s) with no option that reads a file or lists each entry.
+    static bool reportsOnlySizes(const std::string& program, const std::vector<std::string>& args);
+
     /// True when a read-only command, split by splitShellCommand(), reads
     /// nothing outside the roots and the system folders: every argument is
     /// resolved against `cwd` (the shell's folder; "" = the primary root),
     /// following `..`, `~` and links. From a folder outside the roots only
-    /// granted files may be read; nothing there is listed or matched.
+    /// granted files may be read; nothing there is listed or matched. Also
+    /// false when a program that prints file contents would reach a credential
+    /// file (isCredentialFileName()) through a wildcard, a recursive search or
+    /// another spelling of its name, or when that can't be told within a
+    /// bounded walk. On Windows with `posixShell` (Git Bash), also false for a
+    /// path Git Bash serves itself: isGitBashDevicePath(), and /etc, /tmp and
+    /// the like.
     bool readsStayInside(const std::vector<std::vector<std::string>>& segments,
-                         const std::string& cwd) const;
+                         const std::string& cwd, bool posixShell = true) const;
 
     /// `folder` (spelled as the shell reports it) resolved, when it lies outside
     /// the roots but holds a file root: where an attached file sits. Else "".
@@ -128,6 +142,10 @@ public:
 
 private:
     std::string refusal(const std::string& path) const;
+    /// The part of `root` (spelled) inside GAIA_ALLOWED_PATHS: itself, the entries it holds, or nothing.
+    std::vector<std::string> withinCeiling(const std::string& root) const;
+
+    std::optional<std::vector<std::string>> ceiling_;  // GAIA_ALLOWED_PATHS, spelled; set once
 
     mutable std::mutex mu_;  // guards roots_ and remedy_
     std::vector<std::string> roots_;

@@ -41,7 +41,6 @@ pytest.importorskip("gaiapy")
 # as encrypted" failure that only fired when this test ran first.
 _stubbed_modules: list[str] = []
 for _mod in (
-    "faiss",
     "numpy",
     "sentence_transformers",
     "pdfplumber",
@@ -59,7 +58,7 @@ for _mod in (
 
 _loaded_before_import = set(sys.modules)
 
-# Import once: ``gaiapy.chat_agent`` resolves its faiss/numpy/etc.
+# Import once: ``gaiapy.chat_agent`` resolves its numpy/pypdf/etc.
 # references at this point, so the cached module keeps working even after
 # we remove the stubs from ``sys.modules`` below.
 from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
@@ -88,8 +87,9 @@ if _stubbed_modules:
 _BUDGET_CHARS = {
     # profile + indexed-doc count -> max chars
     # Windows environment block + #5977's SLIDES/DECKS rule + #6434's
-    # LOCKED FILES rule + #8803's ruled-out-step rule (Windows: 13,233).
-    ("full", 0): 13_250,
+    # LOCKED FILES rule + #8803's ruled-out-step rule + the app_help rule
+    # (Windows: 13,338).
+    ("full", 0): 13_350,
     ("full", 1): 14_000,
     ("full", 5): 14_500,
     # Large-N budget — pins the scaling property so a regression that

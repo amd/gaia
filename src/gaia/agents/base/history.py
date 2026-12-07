@@ -550,6 +550,28 @@ def _is_cloud(agent: Any) -> bool:
 #: Reply room reserved when the answering agent's own setting is not known.
 DEFAULT_REPLY_TOKENS = 8192
 
+#: Window a cloud turn is admitted with when Lemonade's catalogue lists none.
+CLOUD_DEFAULT_CTX = 131_072
+
+#: The largest cloud window history is fitted to: every turn resends its
+#: history, so a larger window would make each message cost more for little gain.
+CLOUD_MAX_CTX = 262_144
+
+
+def cloud_context_window(model: Optional[str]) -> int:
+    """The window a turn on cloud *model* is admitted with.
+
+    The provider's own window from Lemonade's catalogue, up to
+    :data:`CLOUD_MAX_CTX`; :data:`CLOUD_DEFAULT_CTX` when the catalogue lists
+    none (Lemonade leaves ``max_context_window`` out for some provider models).
+    """
+    from gaia.llm.lemonade_client import cloud_model_info
+
+    listed = (cloud_model_info(model) or {}).get("ctx_size")
+    if isinstance(listed, int) and not isinstance(listed, bool) and listed > 0:
+        return min(listed, CLOUD_MAX_CTX)
+    return CLOUD_DEFAULT_CTX
+
 
 def model_context_window(
     model: Optional[str],
@@ -559,15 +581,14 @@ def model_context_window(
     cloud: bool = False,
 ) -> int:
     """The context window, in tokens, a turn on *model* is admitted with."""
-    from gaia.llm.lemonade_client import GPU_CTX_SIZE, resolve_ctx_size
+    from gaia.llm.lemonade_client import resolve_ctx_size
 
     if claude:
         from gaia.llm.providers.claude import CLAUDE_CTX_SIZE
 
         return CLAUDE_CTX_SIZE
     if cloud:
-        # Remote admission policy, not a claim about the provider's context ceiling.
-        return GPU_CTX_SIZE
+        return cloud_context_window(model)
     return resolve_ctx_size(model=model, device=device)
 
 
@@ -606,8 +627,7 @@ def context_window(agent: Any) -> int:
 
 
 def _reply_reserve(agent: Any) -> int:
-    # A cloud model's 64K is an input budget: the reply is written into the
-    # provider's own, far larger window, so it takes nothing from history here.
+    # History takes at most half a cloud window, so the reply needs no reserve here.
     if _is_cloud(agent) and not getattr(agent, "_use_claude", False):
         return 0
     # The cap actually sent per reply, which grows with a large local window.
@@ -674,7 +694,12 @@ def fit_pushed_history(
     """
     if not messages:
         return []
-    return select_history(pushed_turns(messages), history_budget(agent, query), on_cut)
+    from gaia.agents.base.history_compaction import pin_turns
+
+    turns = pin_turns(
+        agent, pushed_turns(messages), history_budget(agent, query), on_cut
+    )
+    return [message for turn in turns for message in turn]
 
 
 def fit_history_to_turn(
@@ -692,7 +717,28 @@ def fit_history_to_turn(
     budget = history_budget(agent, query)
     if sum(_turn_cost(turn) for turn in turns) <= budget:
         return messages
-    return select_history(turns, budget)
+    from gaia.agents.base.history_compaction import pin_turns
+
+    return [m for turn in pin_turns(agent, turns, budget) for m in turn]
+
+
+def fit_agent_turns(
+    agent: Any,
+    turns: list[list[dict[str, Any]]],
+    budget: int,
+    on_cut: Optional[Callable[[Any], None]] = None,
+    reporter: Optional[CutReporter] = None,
+    cancel: Optional[threading.Event] = None,
+) -> list[list[dict[str, Any]]]:
+    """``fit_turns`` over a chat's whole transcript, summarizing when that is on.
+
+    Only a caller holding every turn, first turn first, may use this; a
+    re-fit of a view already chosen uses ``pin_turns``. *cancel* is this
+    turn's Stop, which ends a summary the turn is waiting for.
+    """
+    from gaia.agents.base.history_compaction import compact_turns
+
+    return compact_turns(agent, turns, budget, on_cut, reporter, cancel)
 
 
 def pushed_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -982,6 +1028,10 @@ class SessionHistory(list):
         from pathlib import Path
 
         super().__init__()
+        #: Names this transcript's conversation for its stored chat summaries.
+        self.scope: Optional[str] = (
+            f"transcript:{Path(path).resolve()}" if path is not None else None
+        )
         if path is not None:
             path = Path(path)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1077,13 +1127,19 @@ class SessionHistory(list):
     ) -> None:
         """Rebuild the bounded view for the currently selected model."""
         turns = self.turns(agent)
+        agent._history_scope = self.scope
         # Only a reporting rebuild moves the baseline; the others tell nobody.
-        self[:] = select_history(
-            turns,
-            history_budget(agent, query),
-            on_cut,
-            self._cuts if on_cut is not None else None,
-        )
+        self[:] = [
+            message
+            for turn in fit_agent_turns(
+                agent,
+                turns,
+                history_budget(agent, query),
+                on_cut,
+                self._cuts if on_cut is not None else None,
+            )
+            for message in turn
+        ]
 
     @_locked
     def turns(self, agent: Any) -> list[list[dict]]:
@@ -1110,6 +1166,10 @@ class SessionHistory(list):
     def clear(self) -> None:
         with self._db:
             self._db.execute("DELETE FROM turns")
+        if self.scope is not None:
+            from gaia.agents.base.history_compaction import forget_chat
+
+            forget_chat(self.scope)
         super().clear()
         self._cuts = CutReporter()
         self._pending = None

@@ -86,6 +86,13 @@ public:
         QueuedResponse qr; qr.body = body; qr.status = status; responseQueue_.push_back(std::move(qr));
     }
 
+    /// Overload 3: answer after `delayMs`, as a server does that worked on the reply first.
+    void pushDelayedResponse(const std::string& body, int status, int delayMs) {
+        std::lock_guard<std::mutex> lk(mu_);
+        QueuedResponse qr; qr.body = body; qr.status = status; qr.delayMs = delayMs;
+        responseQueue_.push_back(std::move(qr));
+    }
+
     void pushResponses(const std::string& body, int n) {
         std::lock_guard<std::mutex> lk(mu_);
         for (int i = 0; i < n; ++i) {
@@ -96,11 +103,11 @@ public:
     /// Hold the next /chat/completions response until `release` is ready.
     /// Used to deterministically test concurrent entry: the first call
     /// blocks inside the handler while the second thread attempts entry.
-    /// The handler consumes this hold once and returns the default answer.
-    void holdNextResponse(std::shared_future<void> release) {
+    /// The handler consumes this hold once and returns the queued response.
+    void holdNextResponse(std::shared_future<void> release, const std::string& body = kDefaultAnswer) {
         std::lock_guard<std::mutex> lk(mu_);
         QueuedResponse qr;
-        qr.body = kDefaultAnswer;
+        qr.body = body;
         qr.status = 200;
         qr.releaseHold = std::move(release);
         responseQueue_.push_back(std::move(qr));
@@ -142,6 +149,12 @@ public:
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
 
+    /// Body a refused POST /api/v1/load answers with.
+    void setLoadError(const std::string& body) {
+        std::lock_guard<std::mutex> lk(mu_);
+        loadError_ = body;
+    }
+
     /// All captured request bodies posted to /api/v1/chat/completions, in order.
     std::vector<std::string> receivedBodies() const {
         std::lock_guard<std::mutex> lk(mu_);
@@ -154,16 +167,27 @@ public:
         return receivedAuth_;
     }
 
+    /// Authorization header of each /health request ("" when absent).
+    std::vector<std::string> receivedHealthAuthorization() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return receivedHealthAuth_;
+    }
+
 private:
     struct QueuedResponse {
         std::string body;
         int status = 200;
+        int delayMs = 0;  // how long the handler waits before answering
         std::shared_future<void> releaseHold; // when valid(), handler waits
     };
 
     void registerHandlers() {
-        server_->Get("/api/v1/health", [this](const httplib::Request&, httplib::Response& res) {
+        server_->Get("/api/v1/health", [this](const httplib::Request& req, httplib::Response& res) {
             std::lock_guard<std::mutex> lk(mu_);
+            // The mock's own readiness probe isn't a client request.
+            if (!req.has_header("X-Gaia-Mock-Ready")) {
+                receivedHealthAuth_.push_back(req.get_header_value("Authorization"));
+            }
             const std::string& fixed = reportModelLoaded_ ? kHealthOk : kHealthNoModel;
             res.set_content(health_.empty() ? fixed : health_, "application/json");
         });
@@ -171,7 +195,8 @@ private:
         server_->Post("/api/v1/load", [this](const httplib::Request&, httplib::Response& res) {
             ++loadCount_;
             res.status = loadStatus_.load();
-            res.set_content(res.status == 200 ? kLoadOk : R"({"error":"load refused"})", "application/json");
+            std::lock_guard<std::mutex> lk(mu_);
+            res.set_content(res.status == 200 ? kLoadOk : loadError_, "application/json");
         });
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
@@ -223,6 +248,9 @@ private:
                           }
                           if (qr.releaseHold.valid()) {
                               qr.releaseHold.wait();
+                          }
+                          if (qr.delayMs > 0) {
+                              std::this_thread::sleep_for(std::chrono::milliseconds(qr.delayMs));
                           }
                           res.status = qr.status;
                           res.set_content(qr.body, "application/json");
@@ -336,7 +364,7 @@ private:
         cli.set_read_timeout(1);
 
         for (int attempt = 0; attempt < 50; ++attempt) {
-            auto res = cli.Get("/api/v1/health");
+            auto res = cli.Get("/api/v1/health", httplib::Headers{{"X-Gaia-Mock-Ready", "1"}});
             if (res && res->status == 200) {
                 return;
             }
@@ -352,11 +380,13 @@ private:
     std::atomic<int> loadStatus_{200};
     std::string modelsList_ = kModelsList;
     std::string health_;
+    std::string loadError_ = R"({"error":"load refused"})";
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;
     std::vector<std::string> receivedBodies_;
     std::vector<std::string> receivedAuth_;
+    std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
     std::atomic<int> loadCount_{0};
     std::atomic<bool> sseStreaming_{false};

@@ -72,6 +72,7 @@ import json
 import math
 import os
 import re
+import socket
 import socketserver
 import struct
 import sys
@@ -105,10 +106,10 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "labels": ["chat", "tool-calling", "vision", "llamacpp"],
         "checkpoint": "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M",
     },
-    "Qwen3.6-35B-A3B-GGUF": {
-        "size": 21.7,
+    "Qwen4-35B-A3B-GGUF": {
+        "size": 37.1,
         "labels": ["chat", "vision", "tool-calling"],
-        "checkpoint": "unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "checkpoint": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
     },
     "Qwen3.5-4B-GGUF": {
         "size": 3.58,
@@ -508,6 +509,25 @@ class LoopbackServer(ThreadingHTTPServer):
         host, port = self.server_address[:2]
         self.server_name = str(host)
         self.server_port = port
+
+
+class LoopbackServerV6(LoopbackServer):
+    address_family = socket.AF_INET6
+
+
+def _also_on_ipv6(port: int) -> Optional[LoopbackServer]:
+    """Answer on ::1 too, as lemond does: Windows tries ``localhost`` there first
+    and waits ~2 s per request before falling back to 127.0.0.1."""
+    if not socket.has_ipv6:
+        return None
+    try:
+        server = LoopbackServerV6(("::1", port), Handler)
+    except OSError as e:
+        # No IPv6 loopback on this host, so ``localhost`` never resolves to it.
+        print(f"fake Lemonade: not on [::1]:{port} ({e})", flush=True)
+        return None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1012,6 +1032,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     server = LoopbackServer((args.host, args.port), Handler)
     port = server.server_address[1]
+    if args.host == "127.0.0.1":
+        _also_on_ipv6(port)
     if args.port_file:
         Path(args.port_file).write_text(str(port), encoding="utf-8")
     print(

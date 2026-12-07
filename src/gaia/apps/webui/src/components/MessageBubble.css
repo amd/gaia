@@ -218,6 +218,10 @@
 .msg-user .md-content {
     color: var(--text-primary);
 }
+/* Typed spaces stay, so pasted code keeps its indentation. */
+.md-indent {
+    white-space: pre;
+}
 
 /* ── Error message styling ────────────────────────────────────── */
 .msg-error {
@@ -691,6 +695,14 @@
 }
 .code-copy:hover { background: var(--bg-code-raised); color: var(--text-code); }
 
+/* "Run in terminal" sits beside Copy on a command, in the desktop app. */
+.code-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.code-copy.code-run { color: var(--code-accent); }
+
 /* Copy feedback */
 .code-copy.copied {
     color: var(--code-success);
@@ -771,8 +783,13 @@
     }
 }
 
-/* Thinking indicator — inline next to GAIA name in header */
+/* The live line: GAIA's eyes in the same 16px slot as a step's icon, so the
+   text lines up with the rows above and never moves. */
 .thinking-indicator {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 7px;
     font-family: var(--font-sans);
     font-size: 12px;
     color: var(--text-muted);
@@ -781,6 +798,7 @@
 
 .thinking-indicator-hint {
     display: block;
+    flex-basis: 100%;
     margin-top: 4px;
     font-family: var(--font-sans);
     font-size: 12px;

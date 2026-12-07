@@ -31,7 +31,7 @@ LOADED, DOWNLOADED, NOT_DOWNLOADED = "loaded", "downloaded", "not_downloaded"
 
 
 def friendly_name(model_id: str) -> str:
-    """ "Qwen3.6 35B A3B" for ``Qwen3.6-35B-A3B-GGUF``; MODELS' name when it has one."""
+    """ "Qwen4 35B A3B" for ``Qwen4-35B-A3B-GGUF``; MODELS' name when it has one."""
     from gaia.llm.lemonade_client import find_model_requirement
 
     req = find_model_requirement(model_id)

@@ -14,6 +14,7 @@ import (
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/ui"
+	"github.com/amd/gaia/tui/internal/ui/developer"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/update"
 )
@@ -247,6 +248,14 @@ var rootCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		shown := developer.Launch{
+			Diagnostics: dev, ControlAPI: ctrl != nil,
+			DeveloperMode: preflight.ReadDeveloperMode().Enabled,
+		}
+		if trace != nil {
+			shown.TracePath = trace.Path()
+		}
+		developer.SetLaunch(shown)
 		defer closeTrace(trace)
 		// The saved preference is the default; an explicit --full-access
 		// overrides it in either direction, which is what makes

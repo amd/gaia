@@ -43,8 +43,10 @@ export const NO_BACKENDS = { reachable: true, available_backends: [], preferred_
 
 /** Settings as a fresh install reads them: the Python agent, the native one installed too. */
 export const SETTINGS: Settings = {
-    custom_model: null, model_status: null, context_size: null, dynamic_tools: false, dynamic_tools_locked: false,
+    custom_model: null, model_status: null, dynamic_tools: false, dynamic_tools_locked: false,
+    history_compaction: true, history_compaction_locked: false, history_compaction_light: false,
     agent_mode: 'goal_driven', network_policy: 'cloud_allowed', flagship_agent: 'gaiapy', gaiacpp_available: true,
+    developer_mode: false, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash', developer_settings_error: '', feature_tier: '', feature_tier_locked: false, developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash', developer_coder_models: ['fireworks.deepseek-v4p1-flash'], developer_coder_claude_code_installed: true,
 };
 
 export const NO_AGENT_DOWNLOAD: AgentDownload = { state: 'idle', bytes_done: 0, bytes_total: null, error: null };

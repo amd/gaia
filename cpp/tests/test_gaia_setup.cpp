@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -27,6 +28,8 @@
 #endif
 
 #include "../agents/gaiacpp/gaia_setup.h"
+#include "gaia/keyring.h"
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 
 using namespace gaia;
@@ -200,12 +203,87 @@ TEST_F(GaiaSetup, ConfigDirOverridesHomeForConfigOnly) {
     EXPECT_EQ(gaiaLemonadeDir(), home_ / "lemonade");
 }
 
-TEST_F(GaiaSetup, ModelIsDefaultModelThenLastModelThenGemma) {
+TEST_F(GaiaSetup, EnvValuesExpandVariablesLikePython) {
+    const fs::path other = home_ / "expanded-home";
+    fs::create_directories(other);
+    env_.set("GAIA_CPP_9763_SETUP_HOME", other.string());
+    env_.set("GAIA_HOME", "  ${GAIA_CPP_9763_SETUP_HOME}  ");
+    EXPECT_EQ(gaiaLemonadeDir(), other / "lemonade");
+    EXPECT_EQ(gaiaConfigFile(), other / "config.json");
+    env_.set("GAIA_CONFIG_FILE", "  ${GAIA_CPP_9763_SETUP_HOME}/config.json  ");
+    EXPECT_EQ(gaiaConfigFile(), other / "config.json");
+}
+
+TEST_F(GaiaSetup, EnvValuesExpandTildeLikePython) {
+    const std::string userHome = testsupport::homeDir();
+    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    env_.set("GAIA_HOME", "  ~/gaia-9763-setup-home  ");
+    EXPECT_EQ(gaiaLemonadeDir(), fs::path(userHome) / "gaia-9763-setup-home" / "lemonade");
+}
+
+#ifdef _WIN32
+TEST_F(GaiaSetup, SiblingPathsReadANonAnsiProfileAndOverrides) {
+    const fs::path profilePath = home_ / fs::u8path("perfil-\xD0\x96");
+    std::error_code ec;
+    fs::create_directories(profilePath, ec);
+    testsupport::EnvGuard profile("USERPROFILE");
+    testsupport::EnvGuard lemonade("GAIA_HOME");
+    testsupport::EnvGuard configDir("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard configFile("GAIA_CONFIG_FILE");
+    lemonade.clear();
+    configDir.clear();
+    configFile.clear();
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    EXPECT_EQ(gaiaLemonadeDir(), profilePath / ".gaia" / "lemonade");
+    EXPECT_EQ(gaiaConfigFile(), profilePath / ".gaia" / "config.json");
+
+    const fs::path gaiaHomePath = home_ / fs::u8path("gaia-home-\xD0\x96");
+    testsupport::setEnvWide(L"GAIA_HOME", gaiaHomePath.u8string());
+    EXPECT_EQ(gaiaLemonadeDir(), gaiaHomePath / "lemonade");
+    EXPECT_EQ(gaiaConfigFile(), gaiaHomePath / "config.json");
+
+    const fs::path configDirPath = home_ / fs::u8path("config-\xD0\x96");
+    testsupport::setEnvWide(L"GAIA_CONFIG_DIR", configDirPath.u8string());
+    EXPECT_EQ(gaiaConfigFile(), configDirPath / "config.json");
+    EXPECT_EQ(gaiaLemonadeDir(), gaiaHomePath / "lemonade");
+
+    const fs::path configFilePath = home_ / fs::u8path("file-\xD0\x96.json");
+    testsupport::setEnvWide(L"GAIA_CONFIG_FILE", configFilePath.u8string());
+    EXPECT_EQ(gaiaConfigFile(), configFilePath);
+}
+#endif
+
+// gaia -p, the TUI and the Agent UI read last_model first (resolve_chat_model).
+TEST_F(GaiaSetup, ModelIsLastModelThenDefaultModelThenGemma) {
     EXPECT_EQ(resolveGaiaModel(), kGaiaFallbackModel) << "no config.json";
-    writeConfig({{"last_model", "Qwen3.5-2B-GGUF"}});
-    EXPECT_EQ(resolveGaiaModel(), "Qwen3.5-2B-GGUF");
-    writeConfig({{"default_model", "Qwen3.6-35B-A3B-GGUF"}, {"last_model", "Qwen3.5-2B-GGUF"}});
+    writeConfig({{"default_model", "Qwen3.6-35B-A3B-GGUF"}});
     EXPECT_EQ(resolveGaiaModel(), "Qwen3.6-35B-A3B-GGUF");
+    writeConfig({{"default_model", "Qwen3.6-35B-A3B-GGUF"}, {"last_model", "Qwen3.5-2B-GGUF"}});
+    EXPECT_EQ(resolveGaiaModel(), "Qwen3.5-2B-GGUF") << "the model picked in the app wins over gaia init's";
+    EXPECT_EQ(resolveGaiaModel(ModelOrder::SavedDefaultFirst), "Qwen3.6-35B-A3B-GGUF") << "an app's child";
+    writeConfig({{"last_model", "Qwen3.5-2B-GGUF"}});
+    EXPECT_EQ(resolveGaiaModel(ModelOrder::SavedDefaultFirst), "Qwen3.5-2B-GGUF") << "no default: the last pick";
+    writeConfig({{"default_model", "Qwen3.6-35B-A3B-GGUF"}, {"last_model", "fireworks.glm-5p3-flash"}});
+    EXPECT_EQ(resolveGaiaModel(), "fireworks.glm-5p3-flash");
+}
+
+TEST_F(GaiaSetup, FireworksIdsMapToFireworksOwn) {
+    EXPECT_EQ(fireworksModelId("fireworks.deepseek-v4p1-flash"), "accounts/fireworks/models/deepseek-v4p1-flash");
+    EXPECT_EQ(fireworksModelId("fireworks.accounts/fireworks/models/glm-5p3-flash"),
+              "accounts/fireworks/models/glm-5p3-flash");
+    EXPECT_EQ(fireworksModelId("accounts/fireworks/models/glm-5p3-flash"), "accounts/fireworks/models/glm-5p3-flash");
+    for (const char* other : {"Gemma-4-E4B-it-GGUF", "amd.DeepSeek-V4.1-Flash", "fireworks.", "fireworks.a/b",
+                              "accounts/fireworks/models/", "claude-opus-5-5", ""}) {
+        EXPECT_EQ(fireworksModelId(other), "") << other;
+    }
+}
+
+TEST_F(GaiaSetup, FireworksWithNoModelNeverAsksForALocalOne) {
+    EXPECT_EQ(resolveFireworksModel(), kFireworksDefaultModel) << "no config.json: not Gemma";
+    writeConfig({{"default_model", "Qwen3.5-2B-GGUF"}, {"last_model", "Gemma-4-E4B-it-GGUF"}});
+    EXPECT_EQ(resolveFireworksModel(), kFireworksDefaultModel) << "a local pick isn't served by Fireworks";
+    writeConfig({{"default_model", "Qwen3.5-2B-GGUF"}, {"last_model", "fireworks.glm-5p3-flash"}});
+    EXPECT_EQ(resolveFireworksModel(), "accounts/fireworks/models/glm-5p3-flash") << "GAIA's Fireworks pick";
 }
 
 TEST_F(GaiaSetup, HybridRunsOnItsCheapModel) {
@@ -218,6 +296,8 @@ TEST_F(GaiaSetup, HybridRunsOnItsCheapModel) {
 TEST_F(GaiaSetup, ClaudeDefaultIsNotALemonadeModel) {
     writeConfig({{"default_model", "claude-opus-5-5"}, {"last_model", "Qwen3.5-4B-GGUF"}});
     EXPECT_EQ(resolveGaiaModel(), "Qwen3.5-4B-GGUF");
+    writeConfig({{"default_model", "Qwen3.5-4B-GGUF"}, {"last_model", "claude-opus-5-5"}});
+    EXPECT_EQ(resolveGaiaModel(), "Qwen3.5-4B-GGUF");
     writeConfig({{"default_model", "claude-opus-5-5"}});
     EXPECT_EQ(resolveGaiaModel(), kGaiaFallbackModel);
 }
@@ -227,6 +307,98 @@ TEST_F(GaiaSetup, BrokenConfigFailsLoudly) {
     EXPECT_THROW(resolveGaiaModel(), std::runtime_error);
     writeConfig({{"default_model", 7}});
     EXPECT_THROW(resolveGaiaModel(), std::runtime_error);
+}
+
+// ---- the Fireworks key saved in GAIA ----------------------------------------
+
+// gaia.connectors.vault's own encoder made this envelope: master key 00 01 .. 1f,
+// entries {"secret:fireworks_api_key": "fw-test-key-123", "secret:other": "x"}.
+constexpr const char* kVaultMasterKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+constexpr const char* kVaultHex =
+    "474149415631010707070707070707070707077448c3321b7dbe91b5bf29fba22291f8d339f949ee9ef37c89d42c917781536b"
+    "4e1b9a1bf862ceb064898c89a764ad0bd02dca64e4933229b1ca92870ecae6847fca845aecba08fb6ea3153dcba166f8fe092f56"
+    "b3b90dd8228badedf2286098f51a18";
+
+class SavedKey : public GaiaSetup {
+protected:
+    void SetUp() override {
+        GaiaSetup::SetUp();
+        env_.set("GAIA_VAULT_FILE", (home_ / "vault.enc").string());
+        setKeyringBackendForTesting([this](const std::string& service, const std::string& user) {
+            EXPECT_EQ(service, "gaia.connections");
+            const auto it = store_.find(user);
+            return it == store_.end() ? std::nullopt : std::optional<std::string>(it->second);
+        });
+    }
+    void TearDown() override {
+        setKeyringBackendForTesting({});
+        GaiaSetup::TearDown();
+    }
+    void writeVaultAt(const fs::path& path, const std::string& hex) {
+        std::string bytes;
+        for (size_t i = 0; i + 1 < hex.size(); i += 2) bytes += static_cast<char>(std::stoi(hex.substr(i, 2), nullptr, 16));
+        std::ofstream(path, std::ios::binary) << bytes;
+    }
+    void writeVault(std::string hex) { writeVaultAt(home_ / "vault.enc", hex); }
+    std::map<std::string, std::string> store_;
+};
+
+TEST_F(SavedKey, ReadsTheKeyFromGaiasVault) {
+    store_["vault-master-key"] = kVaultMasterKey;
+    writeVault(kVaultHex);
+    EXPECT_EQ(savedFireworksKey(), "fw-test-key-123");
+}
+
+#ifdef _WIN32
+TEST_F(SavedKey, ReadsTheVaultFromANonAnsiUserProfile) {
+    env_.set("GAIA_VAULT_FILE", std::nullopt);
+    testsupport::EnvGuard profile("USERPROFILE");
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-vault-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(profilePath, ec);
+    fs::create_directories(profilePath / ".gaia" / "connectors", ec);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    store_["vault-master-key"] = kVaultMasterKey;
+    writeVaultAt(profilePath / ".gaia" / "connectors" / "vault.enc", kVaultHex);
+    EXPECT_EQ(savedFireworksKey(), "fw-test-key-123");
+    fs::remove_all(profilePath, ec);
+}
+#endif
+
+TEST_F(SavedKey, AKeySavedBeforeTheVaultIsStillRead) {
+    store_["secret:fireworks_api_key"] = "fw-legacy\n";
+    EXPECT_EQ(savedFireworksKey(), "fw-legacy") << "no vault file yet";
+    store_["vault-master-key"] = kVaultMasterKey;
+    writeVault(kVaultHex);
+    EXPECT_EQ(savedFireworksKey(), "fw-test-key-123") << "the vault wins, as GAIA reads it";
+}
+
+TEST_F(SavedKey, NoSavedKeyIsEmpty) {
+    EXPECT_EQ(savedFireworksKey(), "");
+}
+
+TEST_F(SavedKey, AVaultThatWontOpenFailsLoudly) {
+    writeVault(kVaultHex);
+    EXPECT_THROW(savedFireworksKey(), std::runtime_error) << "master key missing";
+    store_["vault-master-key"] = std::string(64, 'f');
+    try {
+        savedFireworksKey();
+        FAIL() << "a wrong master key must not read as no key";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("FIREWORKS_API_KEY"), std::string::npos) << e.what();
+    }
+    store_["vault-master-key"] = kVaultMasterKey;
+    std::string tampered = kVaultHex;
+    tampered[60] = tampered[60] == '0' ? '1' : '0';
+    writeVault(tampered);
+    EXPECT_THROW(savedFireworksKey(), std::runtime_error) << "tampered ciphertext";
+    writeVault("4741494156");
+    EXPECT_THROW(savedFireworksKey(), std::runtime_error) << "cut short";
+}
+
+TEST_F(SavedKey, AKeySavedInPiecesIsNamedNotMisread) {
+    store_["secret:fireworks_api_key"] = "gaia-chunked-v2:2:abcd";
+    EXPECT_THROW(savedFireworksKey(), std::runtime_error);
 }
 
 // ---- the download check, against a mock Lemonade --------------------------
@@ -498,3 +670,40 @@ TEST_F(ModelCheck, NothingFoundNeverSaysToStartAServerOnTheStandardPort) {
 }
 
 }  // namespace
+
+TEST(GaiaSetupDisplay, AnUnreachableServerIsNamedWithoutItsSignInPart) {
+    int closedPort = 0;
+    {
+        bench::MockLlmServer gone;  // bound, then closed: nothing listens there now
+        closedPort = gone.port();
+    }
+    LemonadeClient client(LemonadeClientConfig{"http://user:pw-example@127.0.0.1:" + std::to_string(closedPort)});
+    for (const ServerSource source :
+         {ServerSource::GaiaRunning, ServerSource::GaiaStopped, ServerSource::LemonadeEnv, ServerSource::Flag}) {
+        for (const Surface surface : {Surface::Terminal, Surface::App}) {
+            std::ostringstream log;
+            std::streambuf* const saved = std::cerr.rdbuf(log.rdbuf());
+            const std::string reason = serverDownReason(client, ServerOrigin{source, "--base-url"}, surface);
+            std::cerr.rdbuf(saved);
+            // The app's banner for GAIA's own server leaves the address to the log.
+            EXPECT_NE((reason + log.str()).find(std::to_string(closedPort)), std::string::npos)
+                << "names where it looked";
+            EXPECT_EQ(reason.find("pw-example"), std::string::npos) << "the reason shows the sign-in part";
+            EXPECT_EQ(log.str().find("pw-example"), std::string::npos) << "the log shows the sign-in part";
+        }
+    }
+}
+
+TEST(GaiaSetupDisplay, AModelCheckNamesTheServerWithoutItsSignInPart) {
+    bench::MockLlmServer mock;
+    LemonadeClient client(LemonadeClientConfig{"http://user:pw-example@127.0.0.1:" + std::to_string(mock.port())});
+    try {
+        checkServerAndModel(client, "no-such-model", ServerOrigin{ServerSource::Flag, "--base-url"}, false,
+                            DownloadPrompt{});
+        FAIL() << "expected an unknown-model error";
+    } catch (const std::runtime_error& e) {
+        const std::string what = e.what();
+        EXPECT_NE(what.find("127.0.0.1"), std::string::npos) << "names the server";
+        EXPECT_EQ(what.find("pw-example"), std::string::npos) << "the error shows the sign-in part";
+    }
+}
