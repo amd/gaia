@@ -15,6 +15,7 @@ import asyncio
 import json
 import threading
 import time
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -474,6 +475,9 @@ def test_gaiacpp_enables_followups_like_python_flagship(monkeypatch):
         def init(self):
             return 200, {}
 
+        def capabilities(self):
+            return {}
+
     class _Handle:
         api_version = "2.27"
 
@@ -531,6 +535,9 @@ def test_dispatch_sidecar_query_returns_unread_followup_on_tracked_sidecar(monke
         def init(self):
             return 200, {}
 
+        def capabilities(self):
+            return {}
+
         def followup(self, _run_id, text):
             return {"delivered": True, "tracks_taken": True, "text": text}
 
@@ -582,3 +589,52 @@ def test_dispatch_sidecar_query_returns_unread_followup_on_tracked_sidecar(monke
         "taken": ["read me"],
         "returned": ["never read"],
     }
+
+
+def test_a_turn_steered_mid_reply_is_timed_from_its_opening_message(
+    monkeypatch, live_gaia_sidecar, chat
+):
+    """Fast and light takes a follow-up only when its loop reads it (#9582).
+
+    The follow-up is saved as a user row partway through the turn, so a reply
+    timed from the last user row before it covers only the tail of the turn.
+    """
+    from gaiapy.server import API_VERSION
+
+    _point_ui_at(monkeypatch, live_gaia_sidecar, API_VERSION)
+    # Fast and light reports when its agent reads the follow-up, not on receipt.
+    monkeypatch.setattr(
+        SidecarProxy,
+        "followup",
+        lambda self, run_id, text: {
+            "run_id": run_id,
+            "delivered": True,
+            "tracks_taken": True,
+        },
+    )
+
+    def _steered_run(handler, _proxy, **kw):
+        time.sleep(0.4)  # the shell tool runs
+        assert followups.deliver(chat.session_id, "also the average")
+        time.sleep(0.4)
+        kw["on_followup_taken"]("also the average")
+        time.sleep(0.2)
+        handler._emit({"type": "answer", "content": "Average 1 ms"})
+
+    monkeypatch.setattr("gaia.ui.sidecar.relay.relay_query", _steered_run)
+    events = chat.send("ping it")
+
+    opening, added, reply = chat.db.get_messages(chat.session_id)
+    assert (opening["content"], added["content"]) == ("ping it", "also the average")
+    assert reply["role"] == "assistant"
+
+    def at(row):
+        return datetime.fromisoformat(row["created_at"]).timestamp()
+
+    seconds = (reply["inference_stats"] or {}).get("seconds")
+    assert seconds is not None, "the reply saved no answer time"
+    # seconds is rounded to a tenth, so allow that much below the follow-up gap.
+    assert seconds >= at(added) - at(opening) + 0.1
+    assert seconds == pytest.approx(at(reply) - at(opening), abs=0.3)
+    (done,) = [e for e in events if e["type"] == "done"]
+    assert done["stats"]["seconds"] == seconds

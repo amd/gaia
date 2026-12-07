@@ -24,7 +24,7 @@ def _bare():
 def test_missing_extra_logs_the_exceptions_own_hint_once(caplog):
     agent = _bare()
     exc = ImportError(
-        "Missing required RAG dependencies: faiss-cpu\n\nGAIA[rag] isn't bundled"
+        "Missing required RAG dependencies: pypdf (or PyPDF2)\n\nGAIA[rag] isn't bundled"
     )
     with caplog.at_level(logging.WARNING):
         agent._record_rag_failure(exc, missing=True)
@@ -38,7 +38,7 @@ def test_missing_extra_logs_the_exceptions_own_hint_once(caplog):
 
 def _real_missing_extra_warning(caplog, monkeypatch, *, frozen, editable_root):
     """Warning text when the real RAGSDK dependency check fails on this build."""
-    monkeypatch.setattr(rag_sdk, "faiss", None)
+    monkeypatch.setattr(rag_sdk, "PdfReader", None)
     monkeypatch.setattr(install_hints, "_frozen", lambda: frozen)
     monkeypatch.setattr(install_hints, "editable_gaia_root", lambda: editable_root)
     agent = _bare()

@@ -1512,6 +1512,35 @@ def _resolve_dynamic_tools_setting() -> tuple[bool, bool]:
     return GaiaConfig.load().dynamic_tools, False
 
 
+def _history_compaction_fields() -> Dict[str, bool]:
+    """The summarize-older-turns switch as the Settings pane shows it.
+
+    ``GAIA_HISTORY_COMPACTION`` decides when set (the switch is then locked);
+    otherwise the saved setting. Light mode never summarizes, so the pane says so.
+    """
+    from gaia import harness_modes
+    from gaia.agents.base.history_compaction import (
+        CONFIG_KEY,
+        UNSUMMARIZED_MODE,
+        compaction_env_override,
+    )
+    from gaia.config import GaiaConfig
+
+    try:
+        override = compaction_env_override()
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    return {
+        "history_compaction": (
+            override
+            if override is not None
+            else bool(getattr(GaiaConfig.load(), CONFIG_KEY))
+        ),
+        "history_compaction_locked": override is not None,
+        "history_compaction_light": harness_modes.current().mode == UNSUMMARIZED_MODE,
+    }
+
+
 @router.get("/api/settings", response_model=SettingsResponse)
 async def get_settings(db: ChatDatabase = Depends(get_db)):
     """Get current user settings with model status."""
@@ -1538,6 +1567,7 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_history_compaction_fields(),
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
         **_developer_mode_fields(db, flagship_agent),
@@ -1696,6 +1726,17 @@ async def update_settings(
         logger.info("Dynamic tools setting persisted: %s", request.dynamic_tools)
 
     if (
+        "history_compaction" in request.model_fields_set
+        and request.history_compaction is not None
+    ):
+        # Saved even while GAIA_HISTORY_COMPACTION decides, so it applies once unset.
+        from gaia.agents.base.history_compaction import CONFIG_KEY
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_key(CONFIG_KEY, request.history_compaction)
+        logger.info("Chat summaries setting saved: %s", request.history_compaction)
+
+    if (
         "developer_mode" in request.model_fields_set
         and request.developer_mode is not None
     ):
@@ -1770,6 +1811,7 @@ async def update_settings(
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_history_compaction_fields(),
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
         **_developer_mode_fields(db, flagship_agent),
@@ -1792,6 +1834,7 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     ``custom_model`` is the user's chat model override, if any.
     """
     from gaia.config import GaiaConfig
+    from gaia.credential_shapes import redact_url_userinfo
     from gaia.llm.lemonade_client import (
         LemonadeClient,
         LemonadeClientError,
@@ -1806,11 +1849,12 @@ def _read_model_server(custom_model: Optional[str]) -> ModelServerInfo:
     try:
         health = client.health_check(timeout=5)
     except LemonadeClientError as exc:
-        logger.info("model server: %s did not answer: %s", base_url, exc)
+        shown = redact_url_userinfo(base_url)
+        logger.info("model server: %s did not answer: %s", shown, exc)
         return ModelServerInfo(
             reachable=False,
-            error=f"Lemonade is not answering at {base_url}.",
-            base_url=base_url,
+            error=f"Lemonade is not answering at {shown}.",
+            base_url=shown,
             owner=owner,
             preferred_backend=preferred,
         )
@@ -2006,6 +2050,34 @@ def _running_index_ids(request: Request) -> List[str]:
     if monitor is not None:
         ids.extend(d for d in monitor.reindexing_docs if d not in ids)
     return ids
+
+
+class WindowVisibility(BaseModel):
+    """Whether the desktop app's window is out of sight."""
+
+    hidden: bool
+
+
+@router.post(
+    "/api/system/window-visibility",
+    response_model=WindowVisibility,
+    dependencies=[
+        Depends(security.require_ui_header),
+        Depends(security.require_local_pc),
+    ],
+)
+def window_visibility(body: WindowVisibility) -> WindowVisibility:
+    """The desktop app's window went to the tray or was minimised, or came back.
+
+    GAIA's daemon unloads the models of an app that has sat hidden and unused
+    (``hidden_idle_unload_minutes``); the next message loads them again. Only
+    the desktop app calls this: a browser tab never reports, so it always
+    counts as showing.
+    """
+    from gaia.llm.lemonade_service import set_window_hidden
+
+    set_window_hidden(body.hidden)
+    return body
 
 
 @router.get("/api/system/work-in-progress", response_model=WorkInProgress)

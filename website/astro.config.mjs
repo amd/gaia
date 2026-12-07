@@ -2,14 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { defineConfig } from 'astro/config';
-import tailwind from '@astrojs/tailwind';
 
 export default defineConfig({
-  // applyBaseStyles:false — src/design/global.css owns the @tailwind directives
-  // so the g-* component primitives land in the `components` layer and inline
-  // utilities still override them.
-  integrations: [tailwind({ applyBaseStyles: false })],
   site: 'https://amd-gaia.ai',
+  // Astro 7's 'jsx' default drops the line breaks between words in our prose.
+  compressHTML: true,
   vite: {
     server: {
       allowedHosts: [

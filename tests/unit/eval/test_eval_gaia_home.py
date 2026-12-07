@@ -229,3 +229,28 @@ def test_a_pinned_home_still_passes_the_isolation_check(tmp_path):
     assert _pin(tmp_path, env, "--model", "Gemma-4-E4B-it-GGUF").returncode == 0
 
     assert _check(tmp_path, env).returncode == 0
+
+
+def test_pin_harness_sets_flagship_agent_in_isolated_home(tmp_path):
+    import json
+
+    env = _env(tmp_path)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "pin-harness",
+            "--home",
+            str(tmp_path),
+            "--harness",
+            "gaiacpp",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert saved["flagship_agent"] == "gaiacpp"
+    assert _check(tmp_path, env).returncode == 0

@@ -154,6 +154,16 @@ class Installed:
                 return "gaiacpp" if program.startswith("gaiacpp") else "gaiapy"
         return None
 
+    def kill_model_program(self) -> List[int]:
+        """Kill the program GAIA's server runs the model in, as a crash would."""
+        pid, _, _ = self.scenario.server()
+        killed = []
+        for child in psutil.Process(pid).children(recursive=True):
+            if "llama-server" in child.name():
+                child.kill()
+                killed.append(child.pid)
+        return killed
+
     def stop(self) -> None:
         if self.backend is not None and self.backend.poll() is None:
             self.backend.terminate()

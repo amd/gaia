@@ -46,7 +46,7 @@ however you arrive at the terminal UI, it behaves identically.
   with `ldd --version`. Speaker labelling in transcripts also needs the system
   ALSA library (`libasound2`, `libasound2t64` on Ubuntu 24.04+, or `alsa-lib`);
   without it the agent still runs and the error names the package.
-- The `gaia` Python CLI **0.27.1 or newer** on `PATH` for the daemon the terminal
+- The `gaia` Python CLI **0.28.0 or newer** on `PATH` for the daemon the terminal
   UI starts. An earlier core cannot run this agent, so the UI comes up with
   nothing behind it. Install it with
   `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows:
@@ -262,7 +262,8 @@ and `full_access`, on a request with no `session_id`. They apply to that run
 only and are a `422` beside a `session_id`, so no chat inherits them; the two
 permission fields need a caller token. `final` says when the time limit stopped
 the turn (`time_limit_reached`) and which tools were withheld
-(`withheld_tools`). The native `gaiacpp` takes them too, though it reports an
+(`withheld_tools`). A `surface: "cli"` run that had a gated step denied but
+still reached an answer lists the denied tools in `final.skipped_tools`. The native `gaiacpp` takes them too, though it reports an
 older contract: it lists them on `/version` as
 `capabilities.one_shot_fields`. See [`SPEC.md` §5.1](./SPEC.md#51-endpoints).
 
@@ -326,7 +327,11 @@ each model call's token counts, when the binary sends it. See
 so the agent sees the tool calls it made and what they returned.
 Text-only `context` loses them, and the agent can't explain its own last turn.
 An empty `turns` list clears a retained session's history. Older binaries
-reject `turns` with `422`.
+reject `turns` with `422`. To have older turns summarized instead of dropped
+once the chat outgrows the model's window, send every turn with
+`turns_complete: true` and a `session_id` (contract ≥ 2.34). Summaries are
+on by default, off in Light mode, and follow `history_compaction` in
+`~/.gaia/config.json`; `GAIA_HISTORY_COMPACTION=on|off` overrides both.
 
 An answer ends with one line such as `I haven't confirmed this works — the
 tests didn't pass.` when a check failed or was blocked, or a change went

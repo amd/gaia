@@ -74,7 +74,9 @@ Then call `office-docs/verify_workbook(file_path=path)`.
   formulas, or say in your answer that they were computed in Python.
 - `computed_values` holds the recalculated results when LibreOffice is
   installed, totals and aggregates first. Report numbers from it.
-- `next` appears when nothing was recalculated (LibreOffice is not installed).
+- `next` appears when nothing was recalculated (LibreOffice is not installed,
+  or the workbook reads data from another file or the web; `recalc_skipped`
+  says which).
   There are no `computed_values` then: compute the same figures with pandas in
   `run_python`, report those, and say the workbook's formulas were not
   recalculated.

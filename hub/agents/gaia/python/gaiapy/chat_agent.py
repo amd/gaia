@@ -179,6 +179,7 @@ from gaia.rag.sdk import RAGSDK, RAGConfig
 from gaia.sd.mixin import SDToolsMixin
 from gaia.security import (
     PathValidator,
+    acquire_folder_scratch_dir,
     acquire_scratch_dir,
     ensure_scratch_dir,
     narrow_allowed_paths,
@@ -681,11 +682,11 @@ def _start_failure(program: str, run_dir: Path, exc: OSError) -> Dict[str, Any]:
 
 #: Without it the model told Agent UI users it has no scheduler.
 _AGENT_UI_SCHEDULE_LINE = (
-    "\nRecurring tasks: the Agent UI runs a prompt on a schedule from "
+    "Recurring tasks: the Agent UI runs a prompt on a schedule from "
     '**Scheduled tasks** in the sidebar (schedules like "every 6h", "daily at '
     '9am", "every monday at 3pm"). For a recurring request, point the user '
     "there and help them word a valid schedule and prompt; never say scheduling "
-    "is unavailable.\n"
+    "is unavailable. This replaces any **UNSUPPORTED:** entry for scheduling."
 )
 
 
@@ -940,9 +941,11 @@ class ChatAgent(
     # Dynamic MCP loader — registry exposes this for the Settings "Active for" panel.
     CONSUMES_MCP_SERVERS: ClassVar[bool] = True
 
-    # This session's folders and scratch directory differ per session.
+    # Folders and scratch directory differ per session, scheduling per front
+    # end; the start-up warm-up knows neither.
     VOLATILE_PROMPT_FRAGMENTS: ClassVar[frozenset] = Agent.VOLATILE_PROMPT_FRAGMENTS | {
-        "get_session_folders_system_prompt"
+        "get_scheduling_system_prompt",
+        "get_session_folders_system_prompt",
     }
 
     # Tool-list bookkeeping for the session; reset by ``_on_task_start`` when the
@@ -1218,9 +1221,7 @@ class ChatAgent(
             # Held, not owned: every chat on this project in a long-lived
             # sidecar gets the same path, so cleanup deletes it only when the
             # last of them lets go.
-            self._scratch_held = acquire_scratch_dir(
-                getattr(config, "project_root", None) or os.getcwd()
-            )
+            self._scratch_held = self._acquire_scratch(config)
             self.path_validator.set_scratch_dir(str(self._scratch_held))
             self.scratch_dir = self.path_validator.scratch_dir
             # A prompt cached during init predates the scratch line.
@@ -2457,7 +2458,8 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         # Only advertise web and media tools the profile registers.
         # List only what this session lacks; a contradicting line wins on Gemma.
         lacking = ["cloud storage", "file conversion", "live collaboration"]
-        if not (self._offers_scheduling() or self._offers_calendar()):
+        # Never by front end: all of them share this prompt's cached read.
+        if not self._offers_calendar():
             lacking.insert(0, "scheduling")
         # The core email tools only read; sending comes with the send-email skill.
         reads_email = bool(FEATURE_TOOLS["email"] & set(self._tools_registry))
@@ -2514,10 +2516,18 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             "data_file_rules": data_file_rules,
             "load_tools_menu": load_tools_menu,
         }
-        prompt = base_prompt + "".join(blocks[key] for key in spec.prompt_blocks)
-        if self._offers_scheduling():
-            prompt += _AGENT_UI_SCHEDULE_LINE
-        return prompt
+        return base_prompt + "".join(blocks[key] for key in spec.prompt_blocks)
+
+    def get_scheduling_system_prompt(self) -> str:
+        """What this front end offers for recurring tasks, in ``session_context``.
+
+        Out of the system prompt, so every front end shares the prefix the
+        start-up warm-up caches.
+        """
+        spec = get_profile_spec(getattr(self.config, "prompt_profile", "full"))
+        if spec.early_return:
+            return ""
+        return _AGENT_UI_SCHEDULE_LINE if self._offers_scheduling() else ""
 
     def get_session_folders_system_prompt(self) -> str:
         """This session's folders and scratch directory, in ``session_context``."""
@@ -2673,6 +2683,44 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             True if path is allowed, False otherwise
         """
         return self.path_validator.validate_read(path, prompt_user=False)[0]
+
+    def _acquire_scratch(self, config: Any) -> Path:
+        """Take this agent's scratch directory: in the chat's folder when it has one.
+
+        A scratch folder under the system temp dir is outside a folder-scoped
+        chat, so every follow-up on a file written there asked again, and a
+        "no" ended the task. A chat working in a folder it may already write to
+        gets ``.gaia-scratch`` inside it instead; anything else keeps the
+        per-project folder under temp.
+        """
+        folder = self._chat_folder_for_scratch(config)
+        if folder is not None:
+            try:
+                return acquire_folder_scratch_dir(folder)
+            except OSError as exc:
+                logger.warning(
+                    "No scratch folder in %s (%s); using the temp folder", folder, exc
+                )
+        return acquire_scratch_dir(getattr(config, "project_root", None) or os.getcwd())
+
+    def _chat_folder_for_scratch(self, config: Any) -> Optional[str]:
+        """The chat's working folder when scratch may live in it, else None.
+
+        Only a folder this chat is already allowed to use, and never GAIA's own
+        home (its document library lives there).
+        """
+        folder = getattr(config, "working_directory", None)
+        if not folder:
+            return None
+        path = Path(folder).expanduser().resolve()
+        if not path.is_dir():
+            return None
+        home = gaia_home().resolve()
+        if path == home or home in path.parents:
+            return None
+        if not self.path_validator.is_path_allowed(str(path), prompt_user=False):
+            return None
+        return str(path)
 
     def _live_scratch_dir(self) -> Path:
         """This agent's scratch directory, re-created if it was deleted.

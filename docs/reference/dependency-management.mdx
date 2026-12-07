@@ -88,6 +88,7 @@ To track a new `package.json` root (e.g., a new app under `src/gaia/apps/`):
 - `labels`: tags added to PRs for filtering. The repo's `dependencies` and `electron` labels exist in [`.github/labeler.yml`](https://github.com/amd/gaia/blob/main/.github/labeler.yml).
 - `open-pull-requests-limit`: max concurrent open PRs. Use `5`. Setting `0` soft-disables the entry and is rejected by `util/check_dependabot.py`.
 - `groups`: required for npm entries. Combines related updates into a single grouped PR per cycle.
+- `cooldown.default-days`: set to `7` on every entry. A release must be a week old before Dependabot opens an update for it, so a broken or compromised version is usually yanked first. Security updates skip the wait.
 
 See the [official Dependabot docs](https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file) for the full schema.
 

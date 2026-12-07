@@ -43,6 +43,8 @@ const SCROLL_MIN = -5000;
 const SCROLL_MAX = 5000;
 const MAX_ARGV = 64;
 const MAX_READY_MS = 120000;
+const TERMINAL_READ_MAX_MS = 5000;
+const MAX_TERMINAL_INPUT = 2001;
 
 const STATUS = {
   bad_request: 400,
@@ -187,6 +189,46 @@ function devServerSpec(value) {
   };
 }
 
+/** One of GAIA's approved commands, as the agent built it (terminal-manager.cjs runs it). */
+function terminalSpec(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw bad('"spec" must be an object.');
+  // Absolute paths are checked by the terminal service, which knows the platform's rules.
+  const file = str(value, "file", { max: 4096 });
+  const cwd = str(value, "cwd", { max: 4096 });
+  const args = value.args;
+  const argsOk =
+    (typeof args === "string" && args.length <= 32768) ||
+    (Array.isArray(args) && args.length <= 256 && args.every((a) => typeof a === "string" && a.length <= 32768));
+  if (!argsOk) throw bad('"args" must be one command line, or a list of at most 256 arguments.');
+  const env = value.env;
+  if (!env || typeof env !== "object" || Array.isArray(env) || Object.keys(env).length > 64) {
+    throw bad('"env" must be an object of at most 64 names.');
+  }
+  for (const [name, val] of Object.entries(env)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name) || typeof val !== "string" || val.length > 32768) {
+      throw bad(`"env" entry ${JSON.stringify(name).slice(0, 60)} is not a name with a text value.`);
+    }
+  }
+  const pathPrepend = value.pathPrepend;
+  if (!Array.isArray(pathPrepend) || pathPrepend.length > 32 || !pathPrepend.every((p) => typeof p === "string" && p.length <= 4096)) {
+    throw bad('"pathPrepend" must be a list of at most 32 folders.');
+  }
+  const timeoutSeconds = value.timeoutSeconds;
+  if (typeof timeoutSeconds !== "number" || !Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds > 86400) {
+    throw bad('"timeoutSeconds" must be a number of seconds up to a day.');
+  }
+  return {
+    file,
+    args,
+    env,
+    pathPrepend,
+    pathAbsoluteOnly: bool(value, "pathAbsoluteOnly"),
+    cwd,
+    display: str(value, "display", { max: 4000 }),
+    timeoutSeconds,
+  };
+}
+
 /** One parser per op. A test asserts this table and the handler table have the same keys. */
 const PARSERS = {
   hello: () => ({}),
@@ -284,6 +326,16 @@ const PARSERS = {
     size: viewportSize(b),
     colorScheme: b.colorScheme === null ? null : oneOf(b, "colorScheme", ["light", "dark"]),
   }),
+  terminal: (b) => {
+    const sessionId = session(b);
+    const op = oneOf(b, "op", ["status", "run", "read", "input", "stop", "reveal"]);
+    if (op === "status" || op === "reveal") return { sessionId, op };
+    if (op === "run") return { sessionId, op, spec: terminalSpec(b.spec) };
+    const runId = str(b, "runId", { max: 40 });
+    if (op === "read") return { sessionId, op, runId, waitMs: int(b, "waitMs", 0, TERMINAL_READ_MAX_MS) };
+    if (op === "input") return { sessionId, op, runId, data: str(b, "data", { max: MAX_TERMINAL_INPUT }) };
+    return { sessionId, op, runId };
+  },
 };
 
 /**
@@ -316,7 +368,7 @@ function devServerOrigins(port) {
   return ["localhost", "127.0.0.1", "[::1]"].map((host) => `http://${host}:${port}`);
 }
 
-function createHandlers({ getHost, devServers, appVersion }) {
+function createHandlers({ getHost, devServers, appVersion, getTerminals = () => null }) {
   // The chat's own running dev servers need no approval; any other page, localhost included, does.
   const scope = (req) => [
     ...req.allowedOrigins,
@@ -370,8 +422,37 @@ function createHandlers({ getHost, devServers, appVersion }) {
       if (req.op === "logs") return devServers.logs(req.key, { errorsOnly: req.errorsOnly, pattern: req.pattern, limit: req.limit }, req.sessionId);
       return devServers.ensure(req.key, req.spec, req.sessionId, req.searchPath);
     },
+    // GAIA's own commands, shown in the panel's GAIA tab. A chat starts one only
+    // while it is the chat open in the window; it can follow it after that.
+    terminal: async (req) => {
+      const terminals = getTerminals();
+      if (!terminals) throw new BridgeError("terminal_off", "This GAIA desktop has no terminal.");
+      try {
+        if (req.op === "status") {
+          const h = getHost();
+          const attached = Boolean(h) && h.attachSession(req.sessionId).status === "attached";
+          return { ...terminals.status(req.sessionId), attached };
+        }
+        if (req.op === "run") {
+          host(req.sessionId);
+          return terminals.run(req.sessionId, req.spec);
+        }
+        if (req.op === "read") return await terminals.read(req.sessionId, req.runId, req.waitMs);
+        if (req.op === "input") return await terminals.input(req.sessionId, req.runId, req.data);
+        if (req.op === "reveal") return terminals.reveal(req.sessionId);
+        return await terminals.stop(req.sessionId, req.runId);
+      } catch (err) {
+        if (!(err instanceof BridgeError) && err && typeof err.code === "string" && TERMINAL_CODES.has(err.code)) {
+          throw new BridgeError(err.code, err.message);
+        }
+        throw err;
+      }
+    },
   };
 }
+
+/** The codes terminal-manager.cjs raises, passed on as they are. */
+const TERMINAL_CODES = new Set(["bad_request", "internal", "no_such_run", "secret_prompt", "terminal_busy", "terminal_off"]);
 
 // ── Server ──────────────────────────────────────────────────────────────
 

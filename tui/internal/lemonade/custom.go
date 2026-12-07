@@ -18,7 +18,7 @@ const customFloorCtx = 32768
 
 // customModel is one entry of config.json's `custom_models`, which
 // gaia.llm.custom_models writes after a pasted Hugging Face link passes its
-// checks. The TUI only reads it; adding and removing go through `gaia model`.
+// checks. Adding goes through `gaia model add`; RemoveCustomModel removes.
 type customModel struct {
 	ID            string  `json:"id"`
 	DisplayName   string  `json:"display_name"`

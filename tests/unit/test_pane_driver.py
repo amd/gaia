@@ -521,7 +521,12 @@ for (const type of ["password", "PassWord", "text"]) {{ el = make(type); out.pus
 console.log(JSON.stringify(out));
 """
     result = subprocess.run(
-        [node, "-e", harness], capture_output=True, text=True, timeout=30, check=True
+        [node, "-e", harness],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
     )
     password, mixed_case, text = json.loads(result.stdout)
     assert password == mixed_case == "Sign-in secret"

@@ -25,7 +25,7 @@ Before using Agent Memory, make sure you have the following in place:
   uv pip install -e ".[dev,rag]"
   ```
 
-- **Extras required:** `[dev,rag]` — `[rag]` provides the FAISS index used for memory recall; `[dev]` adds the developer toolchain
+- **Extras required:** `[dev,rag]` — `[rag]` adds document indexing (memory recall needs only the core install); `[dev]` adds the developer toolchain
 
 - **Model server:** nothing to start — `gaia daemon` resolves and supervises it. If Lemonade isn't installed yet, run `gaia init`
 
@@ -235,7 +235,9 @@ Searching past conversations doesn't bring a forgotten memory back: a turn said 
 
 Erases everything GAIA remembered about you and your chats: every fact, preference and reminder, sensitive ones included, and the stored past conversations and tool history. GAIA asks you to approve it first, because it can't be undone. Other open chats stop using the erased memories from their next message.
 
-Two things are kept. Skills GAIA learned for doing tasks ([procedural memory](#procedural-memory-skills) and the adjustments it made to installed skills) stay; `gaia skill deltas <skill> --reset` undoes what it learned about a skill, and [deleting the memory file](#deleting-all-memory) removes all of it. Chats listed in the sidebar, the current one included, stay until you delete them there. **Delete all memories** on the Memory page erases the same things.
+Two things are kept. Skills GAIA learned for doing tasks ([procedural memory](#procedural-memory-skills) and the adjustments it made to installed skills) stay; `gaia skill deltas <skill> --reset` undoes what it learned about a skill by archiving rows (leaving the content on disk for lineage), whereas `gaia memory forget --learned [--agent AGENT] [--skill SKILL] [--yes]` hard-deletes those learned rows and embeddings, scrubs `memory.db`, and purges the vector index. An agent already running in the daemon or Agent UI keeps its in-memory procedures index until it restarts. [Deleting the memory file](#deleting-all-memory) removes all of it. Chats listed in the sidebar, the current one included, stay until you delete them there. **Delete all memories** on the Memory page erases the same things.
+
+> **Open gap — encryption at rest:** Learned records (`skill_deltas`, `procedures`) and `memory.db` itself are not encrypted at rest today; they rely on OS file permissions.
 
 ```
 You: "Forget everything you know about me"
@@ -324,7 +326,7 @@ Different areas of your life produce different knowledge. Without scoping, the a
 | `personal` | Personal assistant mode | Appointments, health goals, personal contacts |
 | Custom (e.g., `project-x`) | User-defined per project | Project-specific facts, skills, errors |
 
-In a default session the active context is `global`, and the session context at the start of the first user message includes memories from every context. An agent that sets a specific context sees that context plus `global`, and new memories are stored under the active context:
+In a default session the active context is `global`, and the session context at the start of the first user message includes memories from every context except another workspace's. A fact, note, skill or error GAIA picks up from a conversation on its own (not one you asked it to remember) is filed under the project the chat works in, so it shows up only in chats on that project (outside a project it stays `global`); one about you, a preference or a reminder stays `global`. What a file holds is never kept: files change, so GAIA reads them again. An agent that sets a specific context sees that context plus `global`, and new memories are stored under the active context:
 
 ```python
 agent.set_memory_context("personal")   # or init_memory(context="personal")
@@ -358,7 +360,7 @@ Agent: "Saved -- I've marked Sarah's email as private and linked it to her profi
 <Warning>
   Sensitive data is still stored in plaintext in `~/.gaia/memory.db`. The `sensitive` flag controls **visibility**, not encryption. Do not store passwords or tokens in agent memory -- use your OS keyring for credentials.
 
-  GAIA refuses to remember anything shaped like a credential: API keys, passwords, PINs and passcodes, card security codes, card numbers and SSNs. The same shapes are replaced with `[secret removed]` before a turn is saved to the conversation log, so past-conversation search can't read them back. Detection is by shape, so a secret with no recognizable form can still slip through. If the agent then tells you it saved the secret anyway, GAIA sends the answer back once, and if it still says so, adds a line saying nothing was saved. The same happens when you ask it to remember something and it never saves it.
+  GAIA refuses to remember anything shaped like a credential: API keys, passwords, PINs and passcodes, card security codes, card numbers and SSNs. The same shapes are replaced with `[secret removed]` before a turn is saved to the conversation log, so past-conversation search can't read them back. Detection is by shape, so a secret with no recognizable form can still slip through. If the agent then tells you it saved the secret anyway, GAIA sends the answer back once, and if it still says so, adds a line saying nothing was saved. When you ask it to remember something and it never saves it, GAIA asks the model once more with `remember` as its only tool; the line is added only if nothing is saved even then.
 
   To keep one detail out, say so in the same message: "my phone is 555-1234, leave it out" or "… don't save that". GAIA refuses to save that detail, both when the agent tries and in the background memory pass, and the reply says it was left out. The rest of the message is still saved. A decline run straight on after a word ("my name is Sam leave it out") is left to the model, so add a comma before it.
 </Warning>
@@ -431,15 +433,9 @@ The Agent UI has a **Memory** page for seeing and correcting what GAIA knows abo
 gaia chat --ui
 ```
 
-The page shows the memory of the agent chosen under **Settings › Agent & model**. Full-featured (`gaiapy`) and Fast and light (`gaiacpp`, beta) each keep their own, so what one remembered the other doesn't see. A line under the tabs says whose memory you are looking at and links to that setting; with gaiapy it appears once gaiacpp has a memory too. Change the agent and the page reloads with the other memory.
+Full-featured (`gaiapy`) and Fast and light (`gaiacpp`, beta) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Agent & model**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
 
-gaiacpp keeps the text of each memory and little else. While it is the agent:
-
-- **About you** still lets you add, edit, forget, undo a forget, and show a sensitive item.
-- Reminders can't be added and no due date is shown, because gaiacpp doesn't keep due dates.
-- Items don't say where they came from, because gaiacpp doesn't record it.
-- **Goals**, **Profile setup** and **Advanced** each show one line saying they work on Full-featured's memory. **Advanced** keeps the switch that turns memory on or off.
-- If gaiacpp can't be reached, the page shows that error. It never shows the Python agent's memory in its place.
+**Goals** run on Full-featured. While Fast and light is the agent, the **Goals** tab says so; the rest of the page works as usual.
 
 ### About you
 

@@ -65,6 +65,7 @@ gaia --cli      # Launch interactive CLI chat instead
 | `--ui` | Launch the Agent UI (browser-based chat interface) — this is the default |
 | `--ui-port <port>` | Port for the Agent UI server (default: 4200) |
 | `--ui-dist <path>` | Serve an alternative prebuilt Agent UI bundle (e.g., a PR preview) instead of the one shipped in the installed package |
+| `--working-dir <path>` | The folder a new Agent UI chat works in when it has no folder of its own (sets `GAIA_WORKING_DIR`; default: the folder GAIA starts in). A missing folder, a filesystem root, the home folder or a protected folder stops startup. A chat can still pick its own folder |
 | `--cli` | Launch interactive CLI chat |
 | `-p`, `--print [prompt]` | Run the GAIA agent once on the prompt, print the answer and exit — see [One-shot headless run](#one-shot-headless-run-gaia-p) |
 | `--base-url <url>` | Use a remote Lemonade server (e.g. `https://host:13305/api/v1`). Also accepted by `-p` and by the subcommands that talk to Lemonade: `chat`, `prompt`, `talk`, `llm`, `api`, `stats`, and `mcp start`. |
@@ -195,6 +196,7 @@ subcommand instead.
 | `attempts` | Only with `--attempts` above 1: each attempt's `is_error`, `status`, `error` (why it failed), `duration_s`, steps, tool calls and tokens. The top-level counts include them |
 | `conversation` | Only with `--verbose`: the turn's messages and tool calls |
 | `withheld_tools` | Only with `--disallowed-tools`, `--no-web` or `--no-skills`: the tools this turn withheld |
+| `skipped_tools` | Only when one or more gated tools were denied and a later tool still answered: the denied tool names in the order first denied |
 | `route` | Only with `--model hybrid`: the model the turn ran on and why — `model`, `kind`, `difficulty`, `stakes`, `reason`, `classified` (false when the classifier gave no valid label), `seconds`, `sticky`, `policy` (the `hybrid_policy` in effect), `classifier_format` (`json_object` or `plain`), `fix` (what to change when the classifier failed), `degraded` and `notice` (true, with a message, once the classifier has failed 3 turns in a row) |
 
 **Exit codes.** `0` when the turn succeeded; `1` when it did not (any status other
@@ -390,6 +392,10 @@ $env:GAIA_ALLOWED_PATHS = "C:\evals\task-17"; gaia-cli
   under the GAIA background service, so the variable must be set when
   `gaia daemon start` runs; restart the daemon to change it. The Agent UI
   server reads it when it starts.
+- **The Fast and light agent (`gaiacpp`) refuses full access while it is set.**
+  Its full access has no folder scope to narrow, so `gaiacpp --full-access`
+  stops with a usage error and a one-shot run asking for `full_access` is
+  refused. An entry outside its normal scope is dropped without a warning.
 
 An empty value, an empty entry, a relative path (`~/x` included) or a folder that
 does not exist stops the agent at startup with an error naming the bad entry;
@@ -516,7 +522,7 @@ Skipping a model is allowed, and setup says what stops working:
 
 | Model | Without it |
 |-------|------------|
-| `Gemma-4-E4B-it-GGUF` | GAIA can't read images or screenshots, unless another tested image-reading model such as `Qwen3.6-35B-A3B-GGUF` is downloaded, which then reads them. On PCs where it is also the chat model, there is no local chat model either |
+| `Gemma-4-E4B-it-GGUF` | GAIA can't read images or screenshots, unless another tested image-reading model such as `Qwen4-35B-A3B-GGUF` is downloaded, which then reads them. On PCs where it is also the chat model, there is no local chat model either |
 | `user.embeddinggemma-300m-GGUF` | GAIA can't search your documents or remember things |
 | The chat model | GAIA has no local chat model; pick another with `--use-model`, or a cloud provider |
 
@@ -585,15 +591,18 @@ profile. The default `gaia` profile is a superset, so a bare `gaia init` covers 
 
 <Note>
 For the `gaia`, `chat`, `rag` and `all` profiles the chat model follows the
-hardware. Where Lemonade reports a GPU with enough memory for it — about 27 GB for
-models, its 23.3 GB of weights and vision projector plus the context cache at its
-smallest, 64K window, so a 64 GB+ Strix Halo or a 32 GB GPU, but not a 24 GB card or a
-CPU-only PC — `gaia init` also sets up `Qwen3.6-35B-A3B-GGUF` (a 23 GB Lemonade
-built-in MoE, run with thinking on) as the chat model,
-prints why, and records it as `default_model`. It must also fit the memory free when
+hardware. Where Lemonade reports a GPU with enough memory for it — about 42 GB for
+models, its 37.1 GB of weights and vision projector plus the context cache at its
+smallest, 64K window, so a 64 GB+ Strix Halo or a 48 GB GPU, but not a 32 GB card or a
+CPU-only PC — `gaia init` also sets up `Qwen4-35B-A3B-GGUF` (a 37 GB Lemonade
+built-in MoE, run with thinking on; it needs Lemonade 2026.50.3 or later) as the chat
+model, prints why, and records it as `default_model`. A PC that `gaia init` set up on
+the previous large default, `Qwen3.6-35B-A3B-GGUF`, moves to Qwen4 on its next run where
+Qwen4 fits, and keeps Qwen3.6 where it does not. It must also fit the memory free when
 setup runs, so a PC busy with other apps keeps Gemma and says why: close them and
 re-run `gaia init`. Open apps and a full disk never push a PC below Gemma. If setup's verify step fails, no default model is recorded. It loads with the largest window the
-memory holds, up to 262,144 tokens: 256K on a Strix Halo, about 88K on a 32 GB GPU
+memory holds, up to its native 1,048,576 tokens: 1M on a 128 GB Strix Halo, about 72K on a 64 GB
+one or a 48 GB GPU
 (see [Context length follows memory](/guides/ai-providers#context-length-follows-memory)). Gemma is
 still downloaded, since vision and document-image extraction load it by name. Smaller
 PCs get one of the tiers in the table below. A `default_model` you set yourself always
@@ -613,14 +622,14 @@ discrete GPU is judged on its own memory.
 
 | This PC | Default chat model | Memory it needs |
 |---|---|---|
-| A GPU with about 27 GB for models to spare: a 64 GB+ Strix Halo or a 32 GB GPU | `Qwen3.6-35B-A3B-GGUF` | ~27 GB |
+| A GPU with about 42 GB for models to spare: a 64 GB+ Strix Halo or a 48 GB GPU | `Qwen4-35B-A3B-GGUF` | ~42 GB |
 | 24–32 GB of RAM, or a 10–24 GB GPU | `Gemma-4-E4B-it-GGUF` | ~8.5 GB |
 | An 8 GB GPU | `Qwen3.5-4B-GGUF` | ~7 GB |
 | 16 GB of RAM or less (laptops, Macs, CPU-only PCs) | `Qwen3.5-2B-GGUF` | ~4 GB |
 
 Each needs its weights, vision projector and a 64K context cache. A model's context
 window also grows only into memory other apps can spare. The Qwen3.5 models run with
-thinking off and read images themselves, so on those PCs `gaia init` downloads them
+thinking off (the 2B thinks on the first reply of each turn) and read images themselves, so on those PCs `gaia init` downloads them
 alone, without Gemma. Any model can still be chosen on a PC it fits, with
 `gaia config set default_model <id>` or in the model pickers; the pickers mark a model
 that would leave other apps little memory, and setup asks before using one. A model on
@@ -647,7 +656,7 @@ own PC, speed, tool calling and (with `--tasks core`) agent quality, run
 with vision, ~24 GB for models), is supported and never
 auto-selected. It fits a 32 GB GPU or a 64 GB+ Strix Halo, not a 24 GB card. It is a
 dense 30B, so on a Strix Halo it reads prompts and writes text more slowly than
-Qwen3.6's 3B-active MoE.
+a 3B-active MoE such as Qwen4.
 Choose it with `gaia config set default_model Muse-Glimmer-30B-GGUF`, then run
 `gaia init` to download it, or pick it in the terminal UI's model picker or the Agent
 UI's Settings. Details: [Muse Glimmer 30B](/guides/ai-providers#muse-glimmer-30b).
@@ -720,7 +729,8 @@ never touches a Lemonade app you installed yourself.
     `LEMONADE_BASE_URL` for one session (e.g., `http://192.168.1.100:13305/api/v1`).
     `gaia init` then installs and starts nothing: it checks that server and
     downloads models through its API, without unloading your other models or
-    saving its load options there.
+    saving its load options there. It installs no backends there either: on a PC
+    with an NPU, install Lemonade's `flm:npu` backend yourself to use the NPU models.
 
     On a first run with nothing chosen yet, `gaia init` offers a new-enough
     Lemonade it finds on this PC's default ports. `--yes` never accepts that offer
@@ -974,7 +984,7 @@ gaia agent status [<id>] [--json]
 
 <CodeGroup>
 ```bash Set a model preference
-gaia agent configure chat --model Qwen3.6-35B-A3B-GGUF
+gaia agent configure chat --model Qwen4-35B-A3B-GGUF
 ```
 
 ```bash Check health and status
@@ -1182,6 +1192,7 @@ on stderr.
 | `--ui` | flag | false | Launch the Chat Web UI (browser-based interface on port 4200) |
 | `--ui-port` | integer | 4200 | Port for the Agent UI server (used with `--ui`) |
 | `--ui-dist` | path | - | Serve an alternative prebuilt Agent UI bundle (e.g., a PR preview) instead of the one shipped in the package |
+| `--working-dir` | path | - | The folder a new Agent UI chat works in (sets `GAIA_WORKING_DIR`; used with `--ui`) |
 
 **Exit codes:** `--query` exits `0` when the agent answered, `1` when the query or the agent failed, and `130` when interrupted with Ctrl+C — so `gaia chat --query "..." && next-step` only runs next-step on success.
 
@@ -1215,7 +1226,7 @@ gaia chat --watch ./docs
 
 ```bash Custom Settings
 gaia chat \
-  --model Qwen3.6-35B-A3B-GGUF \
+  --model Qwen4-35B-A3B-GGUF \
   --stream \
   --show-stats
 ```
@@ -1618,7 +1629,7 @@ gaia mcp test-client <server-name>
 **Arguments:**
 - `<server-name>` - Name of the server to test
 
-`test-client` takes no `--config`; it reads `~/.gaia/mcp_servers.json`, overlaid by `./mcp_servers.json` if present.
+`test-client` takes no `--config`; it reads `~/.gaia/mcp_servers.json`, overlaid by `./mcp_servers.json` when that folder is trusted (`gaia project trust add`).
 
 **Example:**
 ```bash
@@ -1963,26 +1974,34 @@ model per turn — see [Hybrid model](/guides/llm-gateway#hybrid-model).
 
 ## Configuration
 
-GAIA keeps a small persistent config at `~/.gaia/config.json` (override the
-location with the `GAIA_CONFIG_DIR` / `GAIA_CONFIG_FILE` environment variables).
-Use it to set a **default model** once instead of passing `--model` on every
+GAIA keeps a small persistent config at `~/.gaia/config.json`. Use
+`GAIA_CONFIG_FILE` to move only that file. `GAIA_CONFIG_DIR` changes its
+directory and, when `GAIA_HOME` is unset, also relocates GAIA's state home,
+including skills, MCP server registrations, saved approvals and sessions.
+Agent memory and the Agent UI's chat history do not follow `GAIA_CONFIG_DIR`;
+they stay under `~/.gaia` unless `GAIA_HOME` is set. `GAIA_MEMORY_DB` can
+separately override the memory database file.
+Set `GAIA_HOME` to relocate the state home explicitly.
+Use the config file to set a **default model** once instead of passing `--model` on every
 command.
 
 ```bash
 gaia config show                                  # print current config + file path
 gaia config get default_model                     # read one value
-gaia config set default_model Qwen3.6-35B-A3B-GGUF # persist a default model
+gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 ```
 
 | Key | Default | Purpose |
 |-----|---------|---------|
-| `default_model` | _(unset)_ | Default model ID for `gaia chat` / `gaia llm` / `gaia prompt`, `gaia schedule` runs (when no `last_model` is set), `gaia telegram` sessions, the MCP bridge's `/chat` and `/llm`, new Agent UI sessions, and every agent started without a model (including the TUI's flagship). `gaia init` sets it to `Qwen3.6-35B-A3B-GGUF` on a PC with the memory for it and never overwrites a value you set. `user.Qwen3.8-Flash-Next-GGUF` is available on a 128 GB Strix Halo; choose it here, `gaia init` never does |
+| `default_model` | _(unset)_ | Default model ID for `gaia chat` / `gaia llm` / `gaia prompt`, `gaia schedule` runs (when no `last_model` is set), `gaia telegram` sessions, the MCP bridge's `/chat` and `/llm`, new Agent UI sessions, and every agent started without a model (including the TUI's flagship). `gaia init` sets it to `Qwen4-35B-A3B-GGUF` on a PC with the memory for it and Lemonade 2026.50.3 or later, else to the largest smaller model that fits. It keeps a value you set, with one exception: a saved `Qwen3.6-35B-A3B-GGUF` moves to Qwen4 once, where Qwen4 is the pick and not yet downloaded (see [Init Command](#init-command)). `Qwen3.6-35B-A3B-GGUF` stays an option you can choose here, as does `user.Qwen3.8-Flash-Next-GGUF` on a 128 GB Strix Halo; `gaia init` never picks either for a new setup |
 | `embedding_device` | (unset) | Where every chat embeds documents and memory: `gpu`, or unset for the GPU (`auto` unsets it). The NPU isn't accepted: its embedder's search isn't reliable yet. Set in the Agent UI under **Settings → Memory**. Changing it re-embeds stored memory |
 | `default_device` | `gpu` | Default inference device (`cpu` / `gpu` / `npu`) for commands that load without naming a model. A model always runs on the device it was built for |
 | `context_sizes` | _(empty)_ | Context window per local model, set in the Agent UI under **Settings → Agent & model** (`gaia config set` refuses it). A model not listed gets GAIA's automatic size; `GAIA_CTX_SIZE` overrides it |
+| `thinking_levels` | _(empty)_ | How hard a local model thinks before it answers, per model, set in the Agent UI under **Settings → Agent & model** (`gaia config set` refuses it). Offered only for models that take a level; a model not listed thinks as it does by default |
 | `custom_models` | _(empty)_ | Local models you added from a Hugging Face link, managed with [`gaia model`](#model-command), the Agent UI or the TUI (`gaia config set` refuses it) |
 | `developer_mode` | `false` | Let GAIA work on its own source: the flagship loads its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks, on `gaiapy`. Also the **Developer mode** switch in the Agent UI and `/developer` in the terminal UI. `GAIA_DEVELOPER_MODE` (`1` or `0`) overrides it |
 | `dynamic_tools` | `true` | Start each flagship session on its most-used tools in short form and move to every tool at most once, which cuts the first reply and keeps the prompt cache warm. Applies to new sessions. `GAIA_DYNAMIC_TOOLS` overrides it |
+| `history_compaction` | `true` | Summarize a chat's oldest turns once it outgrows the model's context window, instead of dropping them from the model's view. Never applies in Light mode (`harness_mode`). Also **Summarize long chats** under Settings › Memory in the Agent UI. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it |
 | `profile` | `chat` | Last `gaia init` profile |
 | `vision_model` | _(unset)_ | Model that reads scans and images, when you chose one in setup. Unset uses the chat model if it reads images, otherwise Gemma 4 E4B; when that one isn't downloaded, a tested image-reading model that is |
 | `skipped_models` | _(empty)_ | Models you chose not to download; `gaia init` and first-run setup leave them out. Comma-separated with `gaia config set`; also set by `gaia init --skip-model` and the setup screens. See [Choosing models](#choosing-models) |
@@ -1996,12 +2015,14 @@ gaia config set default_model Qwen3.6-35B-A3B-GGUF # persist a default model
 | `flagship_agent` | unset | Which program is the GAIA agent in the Agent UI and the terminal UI: `gaiapy` (Full-featured, the Python agent: every tool and feature, the most tested) or `gaiacpp` (Fast and light, the native C++ agent: fewer features so far, beta). Unset, both run Full-featured, even when `gaiacpp` is installed. Both apps have the same switch: Settings > Agent & model in the Agent UI, `/agent` in the terminal UI |
 | `harness_mode` | unset | Which parts of the agent run: `light` (chat, files, code and the web), `balanced` (adds memory, document search and skills) or `full` (everything). Unset is Automatic: by installed RAM (16 GB or less Light, up to 32 GB Balanced, more Full), Light for Qwen3.5 2B on a PC with up to 32 GB, and never below Balanced when chat runs on a cloud model. `gaia config set harness_mode auto` (or `default`, or empty) goes back to Automatic. Shared by both apps: Settings › Features in the Agent UI, `/features` in the terminal UI. See [Features](/guides/features) |
 | `harness_parts` | `{}` | Parts switched away from the mode in use, as JSON: `gaia config set harness_parts '{"memory": true}'`. Parts: `memory`, `document_search`, `image_reading`, `web`, `skills`, `media`, `helpers`, `full_model_server` |
-| `features_notice_seen` | `false` | Set once GAIA has told the user that it picked less than Full for this PC, so the notice is not shown again. Either app sets it |
+| `features_notice_seen` | `false` | Suppresses the one-time notice after Automatic drops from a previous Full launch to Light or Balanced. Set when either app acknowledges the notice or changes Features, and on a first launch already below Full (which has no notice) |
+| `harness_last_mode` | unset | Effective Features mode recorded once per server launch. A previous `full` launch lets a later automatic drop to Light or Balanced trigger the notice when `features_notice_seen` is false |
 | `cloud_reasoning_effort` | `off` | `off` sends cloud models no `reasoning_effort`, leaving each in its provider's default mode. `low`, `medium` or `high` probes each cloud model once and sends that effort to the ones that reason, at the cost of more tokens and slower replies. See [Reasoning](/guides/llm-gateway#reasoning) |
 | `run_mode` | _(unset)_ | Where chat last ran: `local` or `cloud`. `gaia config set run_mode cloud` (or `local`) switches by writing that mode's chat model to `last_model` (already in that mode, it keeps the model in use and changes nothing); an Agent UI that is open picks it up on its next start. Cloud is refused while Local only is on and, for a Fireworks AI model, without a key; it does not check that the model can run, so whatever starts it next reports that. The running model decides the mode, so picking a cloud model anywhere reads as `cloud` — see [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) |
 | `run_profiles` | `{}` | The chat model each run mode uses when it differs from that mode's default, for example `{"cloud": {"chat": "fireworks.glm-5p3-flash"}}`. Set from the Agent UI under Settings › Run mode; `gaia config set` refuses it |
 | `last_provider`, `last_model` | _(unset)_ | The model last chosen in `gaia-cli` or the Agent UI, restored on its next launch and used by `gaia schedule` runs (on `hybrid`, each run's prompt is routed like a chat turn and runs on the cheap or strong model it picks) — see [Your model is remembered](/guides/ai-providers#your-model-is-remembered). `gaia config set last_model ""` forgets it |
 | `lemonade_idle_timeout_minutes` | `15` | Stop GAIA's own Lemonade Server once no GAIA process has held it, and it has served no request, for this many minutes; `0` keeps it running until `gaia daemon stop` — see [GAIA's Lemonade Server](#gaias-lemonade-server) |
+| `hidden_idle_unload_minutes` | `15` | Unload every model from GAIA's own Lemonade Server once the desktop app has sat in the tray or minimised, with no request served, for this many minutes. The next message loads the model again. A window that is on screen, GAIA in a browser tab, `gaia-cli` and a running `gaia` command each keep the models. `0` keeps them loaded for as long as an app is open |
 | `lemonade_mode` | _(unset)_ | `gaia` runs GAIA's own Lemonade Server; `external` uses yours at `lemonade_base_url` and never starts one. Unset means not chosen yet, which runs GAIA's own. Setting `external` checks the server first; either change tells a running daemon. See [Use a Lemonade you already run](#use-a-lemonade-you-already-run) |
 | `lemonade_base_url` | _(unset)_ | Your Lemonade Server's address, for `lemonade_mode external` |
 | `lemonade_api_key_stored` | `false` | Set by `gaia lemonade connect` when your server's API key is in the OS credential store. The key is never written to this file |
@@ -2133,7 +2154,7 @@ them, and the status bar shows the one that is on:
 |---|---|
 | `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
 | `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, and on Windows a file that shadows a program. Never the home folder or a drive root |
-| `full access` | Nothing. Deletes run only here: in the other modes a delete GAIA would ask about is refused, with no prompt |
+| `full access` | Nothing, except that with the Fast and light agent (`gaiacpp`) a shell command GAIA can't check (a script, an interpreter) still asks, because its tools stay in the folder. Deletes run only here: in the other modes a delete GAIA would ask about is refused, with no prompt |
 
 Ways to turn full access on — each is deliberate:
 
@@ -2201,22 +2222,25 @@ keeping work and personal defaults separate. Two equivalent ways:
 
 ```bash
 # 1. The --config flag (on `gaia config`, `gaia chat`, `gaia llm`, `gaia prompt`)
-gaia config set default_model Qwen3.6-35B-A3B-GGUF --config ./project.gaia.json
+gaia config set default_model Qwen4-35B-A3B-GGUF --config ./project.gaia.json
 gaia llm "hello" --config ./project.gaia.json          # uses that file's default_model
 
-# 2. The GAIA_CONFIG_FILE env var (or GAIA_CONFIG_DIR for just the directory)
-GAIA_CONFIG_FILE=./project.gaia.json gaia config set default_model Qwen3.6-35B-A3B-GGUF
+# 2. The GAIA_CONFIG_FILE env var (moves only the config file)
+GAIA_CONFIG_FILE=./project.gaia.json gaia config set default_model Qwen4-35B-A3B-GGUF
 GAIA_CONFIG_FILE=./project.gaia.json gaia llm "hello"
 ```
 
 When both are given, `--config` wins over `GAIA_CONFIG_FILE`, which wins over the
-default `~/.gaia/config.json`.
+default config path. Without either file override, the config directory is
+`GAIA_CONFIG_DIR` if set, otherwise `GAIA_HOME` if set, otherwise `~/.gaia`. If both
+directory variables are set, `GAIA_CONFIG_DIR` selects the config directory
+while `GAIA_HOME` selects the state home.
 
 ---
 
 ## Project Trust
 
-Manage whether GAIA is allowed to read project guidance (`CLAUDE.md`, `AGENTS.md` and `.claude/skills`) into the model's prompt. Answers are saved in `~/.gaia/project_trust.json`.
+Manage whether GAIA is allowed to read project guidance (`CLAUDE.md`, `AGENTS.md` and `.claude/skills`) into the model's prompt, and to start the MCP servers in the folder's own `mcp_servers.json`. Answers are saved in `~/.gaia/project_trust.json`.
 
 ```bash
 gaia project trust <subcommand> [OPTIONS]
@@ -2332,8 +2356,8 @@ gaia download --agent chat
 ```
 📥 Downloading 3 model(s) for 'chat'...
 
-📥 Qwen3.6-35B-A3B-GGUF
-   ⏳ [1/31] Qwen3.6-35B-A3B-Q4_K_M.gguf: 3.5 GB/17.7 GB (20%)
+📥 Qwen4-35B-A3B-GGUF
+   ⏳ [1/3] Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf: 3.5 GB/24.7 GB (14%)
    ...
    ✅ Download complete
 
@@ -2413,7 +2437,7 @@ case a free one is picked and remembered, and the key changes with it. `start` w
 so the secret never lands in terminal scrollback, shell history or a CI log:
 
 ```
-✅ Embedded Lemonade 2026.48.3 running on http://localhost:62232/api/v1
+✅ Embedded Lemonade 2026.50.3 running on http://localhost:62232/api/v1
    pid 26080   logs: ~/.gaia/lemonade/lemond.log
 
    The instance is private. Load its URL and API key with:
@@ -2880,7 +2904,7 @@ gaia perf-vis ./logs/run1.log ./logs/run2.log --show
   Persistent second brain — remembers facts, preferences, and workflows across sessions
 </Card>
 
-Manage agent memory: run day-zero onboarding and view memory statistics.
+Manage agent memory: run day-zero onboarding, view memory statistics, and erase what GAIA learned about skills.
 
 ### Commands
 
@@ -2949,6 +2973,25 @@ Manage agent memory: run day-zero onboarding and view memory statistics.
     gaia memory bootstrap --reset-system
     gaia memory bootstrap --infer
     ```
+  </Tab>
+
+  <Tab title="forget">
+    Permanently erase the skill corrections and procedures GAIA learned, with their search vectors. The rows are deleted and `memory.db` is scrubbed so the text can't be read back; this can't be undone. `gaia skill deltas <skill> --revert` or `--reset` only archive.
+
+    ```bash
+    gaia memory forget --learned [OPTIONS]
+    ```
+
+    **Options:**
+
+    | Option | Description |
+    |--------|-------------|
+    | `--learned` | Required. Erase learned skill corrections and procedures |
+    | `--agent AGENT` | Only that agent's skill corrections; procedures are kept |
+    | `--skill SKILL` | Only corrections to that skill, and procedures with that name |
+    | `--yes`, `-y` | Skip the confirmation an unscoped erase asks for |
+
+    With neither `--agent` nor `--skill`, it shows how much will be erased and asks first. An agent already running in the daemon or Agent UI keeps its in-memory procedure index until it restarts.
   </Tab>
 </Tabs>
 
@@ -3058,7 +3101,7 @@ Skills are discovered from these roots, highest precedence first:
 
     A learned change applies as soon as the agent makes it, and the agent says so when it does — naming the skill, the section, the reason, and the `--revert` command with the id already filled in. Only a correction that came from you can be recorded: the moment any tool has returned anything in that turn — a fetched page, an email, a command's output — the write is refused and the agent has to tell you the correction instead.
 
-    Nothing is ever deleted. `--revert` and `--reset` archive, and `--archived` lists what they retired; reverting applies from the agent's next launch, not mid-session.
+    Nothing is ever deleted by `--revert` or `--reset`. Learning retirement (supersede, revert, consolidate, decay, and `gaia skill deltas <name> --reset`) archives rows (`--archived` lists what they retired) and keeps content on disk for lineage; reverting applies from the agent's next launch, not mid-session. For user-initiated erasure that genuinely deletes learned rows, embeddings, and vector index entries from disk, run `gaia memory forget --learned [--agent AGENT] [--skill SKILL] [--yes]` (an unscoped run prompts for confirmation unless `--yes` is passed). Note as an open gap that learned data (`skill_deltas`) and `memory.db` are not encrypted at rest today.
 
     To run with no learned changes at all, set `GAIA_NO_LEARNED_SKILLS=1`. That covers every agent in every process, including the ones behind the daemon and the Agent UI; `gaia chat --no-learned-skills` is the same switch for a single chat session. Either way the composed prompt is byte-identical to a build with no overlay.
   </Tab>
@@ -3862,8 +3905,8 @@ process that supervises agent **sidecars** (spawn, health, tree-kill; the flagsh
 `gaia` agent runs as one) and that later Agent UI v2 phases (`/host/v1/*` custody, the
 model-slot broker, the scheduler clock) mount into. The Agent UI backend is a
 daemon *client*: it asks the daemon to ensure a sidecar and talks to the
-sidecar directly, so **closing the UI leaves the sidecar running** — stopping
-is a daemon command.
+sidecar directly. Once the last GAIA app has closed and nothing else uses it,
+the daemon stops itself, its sidecars and GAIA's Lemonade Server (below).
 
 The daemon also serves a streaming **data plane**: `ANY /v1/<agent>/*` (e.g.
 `POST /v1/gaia/query`) is reverse-proxied to that agent's running sidecar,
@@ -3889,10 +3932,10 @@ server's memory when GAIA is not in use:
   or `npx @amd-gaia/agent-ui`) and `gaia-cli` register with the daemon while
   they run. When the last one exits, no `gaia` command is still using the
   server, and no turn is still running in a sidecar agent, the daemon stops
-  its idle sidecar agents and unloads all of its models. The server stays up,
-  so the next launch only reloads the model, and the next message starts the
-  agent again. An app that is killed rather than closed is noticed within
-  about five seconds.
+  its idle sidecar agents and unloads all of its models. 30 seconds later, if
+  nothing else uses it, the daemon itself exits and stops the server (see
+  below), so the next launch starts both again. An app that is killed rather
+  than closed is noticed within about five seconds.
 - **Every GAIA process holds a lease while it uses the server.** Each client
   of the server registers on its own: apps, `gaia` commands, and a process
   under another `GAIA_HOME` whose `LEMONADE_BASE_URL` names this server (it
@@ -4025,16 +4068,27 @@ gaia daemon stop-agent gaia               # stop one sidecar, daemon stays up
 | `stop-agent <id>` | — | Tree-kill one agent's sidecar; the daemon keeps running. Attach-only: no daemon running → clear error, exit 1. A sidecar surviving the kill is a loud failure, never silent. |
 
 A daemon also shuts down on its own, logging why, within a few seconds of its
-home folder or `instance.json` being deleted, since no GAIA command can reach it
-after that. A daemon the desktop app started does the same once the app is
+home folder or `instance.json` being deleted, or of `instance.json` naming
+another daemon, since no GAIA command can reach it after that. A second daemon
+started for a home that already has a live one exits at once, so a home never
+runs two. A daemon the desktop app started also shuts down once the app is
 deleted: the app passes its own path in `GAIA_APP_PATH` (on Linux, the
 `.AppImage` file), so moving it to the Trash or deleting the image stops the
-daemon and its agents. A daemon for any home other than `~/.gaia` (a scratch `GAIA_HOME`,
-say) also shuts down after 120 minutes with no client connected, no sidecar busy
-and no scheduled job pending, and the next GAIA command starts a fresh one. Set
+daemon and its agents.
+
+A daemon that has served a GAIA app (the desktop app, `npx @amd-gaia/agent-ui`
+or `gaia-cli`) shuts down, with its agents and GAIA's Lemonade Server, 30
+seconds after the last app has closed or been killed, unless something else
+still uses it: a `gaia` command, a turn in a sidecar agent, a scheduled job, an
+active automation, or the Discord bridge. The next app or command starts a
+fresh one. A daemon only `gaia` commands have used is not affected.
+
+A daemon for any home other than `~/.gaia` (a scratch `GAIA_HOME`, say) also
+shuts down after 120 minutes with no client connected, no sidecar busy and no
+scheduled job pending, and the next GAIA command starts a fresh one. Set
 `GAIA_DAEMON_IDLE_EXIT_MINUTES` to change that limit, or `0` to keep it running.
-The daemon for `~/.gaia` never idles out. `gaia kill --daemons` finds and stops
-any that are still left.
+The daemon for `~/.gaia` never idles out on this timer. `gaia kill --daemons`
+finds and stops any daemons that are still left.
 
 After an update replaces GAIA, the daemon still running the previous release is
 restarted, with its agents, by the next GAIA command or app launch that starts
@@ -4061,7 +4115,7 @@ contract; every route needs `Authorization: Bearer <token>` from
 | `POST /daemon/v1/lemonade/ensure` | Start GAIA's embedded Lemonade Server if stopped and return where it listens (409 if not managed, 503 on a start failure). Host API ≥ 1.2 |
 | `POST /daemon/v1/lemonade/start` | Start or attach the local model server — GAIA's embedded one when `gaia init` installed it and `LEMONADE_BASE_URL` is unset, otherwise the system install; returns 503 with actionable detail on refusal. Host API ≥ 1.3 |
 | `GET /daemon/v1/lemonade/status` | Whether this daemon supervises a server, its PID, and its log path. Host API ≥ 1.3 |
-| `POST /daemon/v1/lemonade/clients` | Register a front end using GAIA's Lemonade: `{"kind": "app"\|"cli", "pids": [...], "name": "..."}` → `{"client_id", "clients"}`. Lives as long as every pid. 400 for a pid that is not running. Host API ≥ 1.4 |
+| `POST /daemon/v1/lemonade/clients` | Register a front end using GAIA's Lemonade: `{"kind": "app"\|"cli", "pids": [...], "name": "..."}` → `{"client_id", "clients"}`. Lives as long as every pid. 400 for a pid that is not running. An app adds `"hidden": true` while its window is in the tray or minimised and `false` when it is back; a client that leaves it out counts as in use. Host API ≥ 1.4 |
 | `DELETE /daemon/v1/lemonade/clients/{id}` | Release it; the last app to leave unloads every model (`{"clients", "unloaded"}`). 404 if already released. Host API ≥ 1.4 |
 | `GET /daemon/v1/lemonade/clients` | Connected clients and how long the server has been idle. Host API ≥ 1.4 |
 | `POST /daemon/v1/lemonade/reconfigure` | Apply a changed `lemonade_mode`: stop GAIA's own server when switching to yours, start it when switching back. Clients restart an older daemon instead. Host API ≥ 1.5 |

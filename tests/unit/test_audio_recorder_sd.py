@@ -16,7 +16,7 @@ import pytest
 
 
 def test_voice_modules_never_load_a_local_model_runtime():
-    """Speech runs in Lemonade; torch's libomp also breaks faiss recall on macOS."""
+    """Speech runs in Lemonade, so the voice modules never import torch."""
     src = Path(__file__).resolve().parents[2] / "src"
     probe = (
         "import sys, gaia.audio.whisper_asr, gaia.audio.kokoro_tts, "

@@ -42,7 +42,7 @@
     },
     {
       "title": "Code Index",
-      "purpose": "Semantic code search over repository files using FAISS and Lemonade embeddings: backend in src/gaia/code_index/, agent integration via CodeIndexToolsMixin (src/gaia/agents/tools/code_index_tools.py, KNOWN_TOOLS name code_index), and an MCP server started with gaia mcp code-index",
+      "purpose": "Semantic code search over repository files using exact numpy vector search and Lemonade embeddings: backend in src/gaia/code_index/, agent integration via CodeIndexToolsMixin (src/gaia/agents/tools/code_index_tools.py, KNOWN_TOOLS name code_index), and an MCP server started with gaia mcp code-index",
       "parent": "Core Capabilities"
     },
     {

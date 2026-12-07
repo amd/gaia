@@ -51,6 +51,10 @@ const (
 	// FeaturesNoticeSeenKey is the config.json key set once the user has been
 	// told GAIA picked a mode below full; the Agent UI shares it.
 	FeaturesNoticeSeenKey = "features_notice_seen"
+	// HarnessLastModeKey is the config.json key holding the mode the last
+	// launch ran, automatic or chosen; absent until the first launch. The
+	// Agent UI shares it, and a drop from a saved full is what the notice tells.
+	HarnessLastModeKey = "harness_last_mode"
 	// cloudRunMode is config.json's run_mode while chat runs in the cloud.
 	cloudRunMode = "cloud"
 )

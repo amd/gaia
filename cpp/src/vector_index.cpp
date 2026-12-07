@@ -410,7 +410,7 @@ void VectorIndex::load(const std::string& path) {
     if (std::memcmp(buf.data(), kMagic, 7) != 0 || buf[7] != '\0') {
         throw std::runtime_error("VectorIndex::load: '" + path +
                                  "' is not a GAIA .vec file (bad magic bytes). Note that C++ "
-                                 "cannot read Python's FAISS index.faiss files.");
+                                 "cannot read Python's index.npy files.");
     }
 
     const uint32_t version = getU32(buf, 8);
