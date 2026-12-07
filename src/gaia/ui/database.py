@@ -1650,6 +1650,22 @@ class ChatDatabase:
                 self._record_usage(message_id, session_id, inference_stats)
         return cursor.rowcount > 0
 
+    def get_conversation_messages(
+        self, session_id: str, message_id: int, and_below: bool = False
+    ) -> List[Dict[str, Any]]:
+        """``role``, ``content`` and ``created_at`` of the user and assistant
+        messages a delete would remove: *message_id*, and with *and_below*
+        every later one too."""
+        op = ">=" if and_below else "="
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT role, content, created_at FROM messages "
+                f"WHERE session_id = ? AND id {op} ? "
+                "AND role IN ('user', 'assistant') ORDER BY id",
+                (session_id, message_id),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def delete_message(self, session_id: str, message_id: int) -> bool:
         """Delete a single message by ID.
 

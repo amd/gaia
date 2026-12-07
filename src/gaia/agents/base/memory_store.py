@@ -5449,6 +5449,58 @@ class MemoryStore:
         )
         return {"conversations": conv_deleted, "tool_history": tool_deleted}
 
+    def delete_turns(
+        self, session_id: str, turns: List[Tuple[str, List[str], datetime]]
+    ) -> int:
+        """Delete the stored turns matching messages deleted from a chat.
+
+        Each of *turns* is ``(role, texts, said_at)``: a turn matches when its
+        content starts with one of *texts* (cut to the stored length). Of the
+        matches, the one stored closest to *said_at* goes, so a message said
+        twice in a chat takes only its own turn with it. Returns how many
+        turns were deleted.
+        """
+        with self._locked():
+            rows = self._conn.execute(
+                "SELECT id, role, content, timestamp FROM conversations "
+                "WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
+            doomed: List[int] = []
+            for role, texts, said_at in turns:
+                probes = [t[:MAX_TURN_LENGTH] for t in texts if t and t.strip()]
+                matches = [
+                    r
+                    for r in rows
+                    if r[0] not in doomed
+                    and r[1] == role
+                    and any(r[2].startswith(p) for p in probes)
+                ]
+                if matches:
+                    best = min(
+                        matches,
+                        key=lambda r: abs(
+                            (_as_datetime(r[3]) - said_at).total_seconds()
+                        ),
+                    )
+                    doomed.append(best[0])
+            if not doomed:
+                return 0
+            try:
+                self._conn.executemany(
+                    "DELETE FROM conversations WHERE id = ?", [(i,) for i in doomed]
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        logger.info(
+            "[MemoryStore] deleted %d conversation turn(s) of session %s",
+            len(doomed),
+            session_id,
+        )
+        return len(doomed)
+
     def seed_bulk(self, items: List[Dict]) -> List[str]:
         """Bulk-insert knowledge rows, bypassing dedup.
 
