@@ -801,10 +801,29 @@ void WebPageCache::clear() {
     bytes_ = 0;
 }
 
-void WebTools::registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache) {
+void WebTools::registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache,
+                           std::function<std::string()> userText) {
     registry.registerTool(webFetch(std::move(cache)));
     registry.registerTool(webSearch());
-    registry.registerTool(openUrl());
+    registry.registerTool(openUrl(nullptr, std::move(userText)));
+}
+
+bool WebTools::urlTypedIn(const std::string& text, const std::string& url) {
+    if (url.empty()) return false;
+    const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+    const std::string opens = "([<\"'`";
+    const std::string closes = ")]>\"'`";
+    const std::string trailing = ".,;:!?";
+    for (size_t at = text.find(url); at != std::string::npos; at = text.find(url, at + 1)) {
+        const bool startsClean = at == 0 || space(text[at - 1]) || opens.find(text[at - 1]) != std::string::npos;
+        const size_t end = at + url.size();
+        // Sentence punctuation may follow a link, as long as nothing else of a URL comes after it.
+        size_t next = end;
+        while (next < text.size() && trailing.find(text[next]) != std::string::npos) ++next;
+        const bool endsClean = next == text.size() || space(text[next]) || closes.find(text[next]) != std::string::npos;
+        if (startsClean && endsClean) return true;
+    }
+    return false;
 }
 
 namespace {
@@ -828,7 +847,7 @@ bool openInBrowser(const std::string& url) {
 
 }  // namespace
 
-ToolInfo WebTools::openUrl(UrlOpener opener) {
+ToolInfo WebTools::openUrl(UrlOpener opener, std::function<std::string()> userText) {
     ToolInfo info;
     info.name = "open_url";
     info.description =
@@ -837,8 +856,14 @@ ToolInfo WebTools::openUrl(UrlOpener opener) {
     info.parameters = {{"url", ToolParamType::STRING, true, "Public http:// or https:// URL to open"}};
     if (!opener) opener = openInBrowser;
     info.callback = [opener](const json& args) { return doOpenUrl(args, opener); };
-    // The page loads in the user's own browser, signed in to their sites, so the user sees the link first.
+    // The page loads in the user's own browser, signed in to their sites, so the user sees the link first,
+    // unless they typed it themselves this turn.
     info.policy = ToolPolicy::CONFIRM;
+    if (userText) {
+        info.needsConfirm = [userText](const json& args) {
+            return !urlTypedIn(userText(), trimAscii(args.value("url", "")));
+        };
+    }
     return info;
 }
 

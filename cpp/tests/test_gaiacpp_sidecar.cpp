@@ -5140,3 +5140,26 @@ TEST_F(GaiacppSidecar, ARequestWithTheTokenStillHasItsBodyRead) {
     EXPECT_TRUE(detail.is_object() && detail["detail"].is_string()) << wrong->body;
     EXPECT_EQ(mock().requestCount(), 1);
 }
+
+// Full access means no card: deleting a memory and opening a link run unasked. A loopback link gets
+// past the approval and is then refused by the address screen, so no browser opens here.
+TEST_F(GaiacppSidecar, FullAccessForgetsAndOpensLinksWithoutACard) {
+    mock().pushResponse(toolReply("forget", {{"id", "mem-0001"}}));
+    mock().pushResponse(toolReply("open_url", {{"url", "http://127.0.0.1:9/"}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-full-memory", "tidy up", {{"full_access", true}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << t.describe();
+    const int forgot = indexOf(events, "tool_result");
+    ASSERT_GE(forgot, 0) << t.describe();
+    EXPECT_NE(events[forgot].dump().find("No memory with id"), std::string::npos)
+        << "forget didn't run: " << t.describe();
+    const int opened = indexOf(events, "tool_result", static_cast<size_t>(forgot) + 1);
+    ASSERT_GE(opened, 0) << t.describe();
+    EXPECT_NE(events[opened].dump().find("local or private address"), std::string::npos)
+        << "open_url didn't run: " << t.describe();
+}

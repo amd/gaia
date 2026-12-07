@@ -52,9 +52,10 @@ bool gitCommandLine(std::string& git, std::string& close, std::string& failure) 
 bool repoSettingsNameAProgram() {
     std::string git, close, failure;
     if (!gitCommandLine(git, close, failure)) return false;  // the tool reports the missing git itself
-    // Reading settings starts no program: fsmonitor is off and includes are not followed.
+    // Reading settings starts no program (fsmonitor is off). An included file's settings are listed under
+    // the scope of the file that includes it, so a repository's includes are judged like its own settings.
     const auto listed = gaia::ProcessRunner::run(
-        git + " -c core.fsmonitor=false config --list --show-scope --no-includes -z" + close, 30000, "", {},
+        git + " -c core.fsmonitor=false config --list --show-scope --includes -z" + close, 30000, "", {},
         kMaxConfigBytes + 1);
     if (listed.timedOut || listed.exitCode != 0 || listed.stdout_output.size() > kMaxConfigBytes) return true;
     // -z: "scope\0key\nvalue\0", or "scope\0key\0" for a key with no value.
@@ -174,13 +175,12 @@ gaia::ToolParameter makeParam(const std::string& name, gaia::ToolParamType type,
 namespace gaia {
 
 bool gitConfigRunsProgram(const std::string& rawKey, bool hasValue, const std::string& value) {
-    // Repository settings under which git can start a program the repository names. An include pulls in
-    // settings nobody has read, so it counts as one.
+    // Repository settings under which git can start a program the repository names.
     static const std::regex kProgramKey(
         R"(^(?:core\.(?:fsmonitor|pager|editor|sshcommand|askpass|gitproxy|alternaterefscommand))"
         R"(|pager\..*|log\.showsignature|sequence\.editor|interactive\.difffilter)"
         R"(|diff\.external|diff\..*\.(?:textconv|command)|merge\..*\.driver)"
-        R"(|filter\..*|include\..*|includeif\..*)"
+        R"(|filter\..*\.(?:clean|smudge|process))"
         R"(|gpg\.(?:.*\.)?(?:program|defaultkeycommand))"
         R"(|credential\.(?:.*\.)?helper|protocol\.(?:.*\.)?allow)"
         R"(|remote\..*\.(?:uploadpack|receivepack|vcs))"
@@ -192,7 +192,6 @@ bool gitConfigRunsProgram(const std::string& rawKey, bool hasValue, const std::s
     std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
     if (std::regex_match(key, kShellValueKey)) return hasValue && !value.empty() && value[0] == '!';
     if (!std::regex_match(key, kProgramKey)) return false;
-    if (key.rfind("include.", 0) == 0 || key.rfind("includeif.", 0) == 0) return true;
     // A key with no value is git's shorthand for true.
     if (!hasValue) return true;
     std::string lowered = value;

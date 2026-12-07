@@ -327,7 +327,7 @@ TEST(GitToolsTest, EverySettingThatStartsAProgramIsCaught) {
          {"core.fsmonitor", "core.pager", "core.editor", "core.sshCommand", "core.askPass", "core.gitProxy",
           "core.alternateRefsCommand", "pager.log", "pager.diff", "sequence.editor", "interactive.diffFilter",
           "diff.external", "diff.pdf.textconv", "diff.pdf.command", "merge.ours.driver", "filter.lfs.clean",
-          "filter.x.smudge", "filter.x.process", "filter.x.required", "gpg.program", "gpg.ssh.program",
+          "filter.x.smudge", "filter.x.process", "gpg.program", "gpg.ssh.program",
           "gpg.x509.program", "gpg.ssh.defaultKeyCommand", "credential.helper", "credential.https://h.helper",
           "protocol.ext.allow", "remote.origin.uploadpack", "remote.origin.receivepack", "remote.origin.vcs",
           "difftool.x.cmd", "difftool.x.path", "mergetool.x.cmd", "browser.x.cmd", "browser.x.path", "man.x.cmd",
@@ -340,10 +340,6 @@ TEST(GitToolsTest, EverySettingThatStartsAProgramIsCaught) {
     EXPECT_TRUE(gitConfigRunsProgram("CORE.FSMONITOR", true, "evil"));
     EXPECT_TRUE(gitConfigRunsProgram("log.showSignature", true, "true"));
     EXPECT_TRUE(gitConfigRunsProgram("log.showsignature", false, ""));
-    // An include pulls in settings nobody has read, whatever its value.
-    for (const char* key : {"include.path", "includeIf.gitdir:/work/.path", "includeif.onbranch:main.path"}) {
-        EXPECT_TRUE(gitConfigRunsProgram(key, true, "false")) << key;
-    }
     EXPECT_TRUE(gitConfigRunsProgram("alias.st", true, "!sh -c evil"));
     EXPECT_TRUE(gitConfigRunsProgram("submodule.lib.update", true, "!evil"));
 }
@@ -358,7 +354,8 @@ TEST(GitToolsTest, SettingsThatStartNothingAreNotCaught) {
     for (const char* key : {"user.name", "user.email", "core.autocrlf", "core.bare", "core.filemode",
                             "core.repositoryformatversion", "remote.origin.url", "remote.origin.fetch",
                             "branch.main.remote", "branch.main.merge", "http.https://github.com/.extraheader",
-                            "rerere.enabled", "extensions.worktreeconfig", "diff.renames", "log.decorate"}) {
+                            "rerere.enabled", "extensions.worktreeconfig", "diff.renames", "log.decorate",
+                            "filter.lfs.required", "include.path", "includeIf.gitdir:/work/.path"}) {
         EXPECT_FALSE(gitConfigRunsProgram(key, true, "some-value")) << key;
     }
 }
@@ -497,8 +494,59 @@ TEST(GitToolsTest, AnOrdinaryRepositoryIsReadWithoutAsking) {
     EXPECT_NE(diff.value("diff", "").find("hello again"), std::string::npos) << diff.dump();
     const json log = reg.executeTool("git_log", {{"count", 1}, {"path", "dash-name.txt"}});
     EXPECT_EQ(log.value("commits", 0), 1) << log.dump();
-    const json show = reg.executeTool("git_show", {{"ref", "HEAD~0"}});
+    const json show = reg.executeTool("git_show", {{"ref", "HEAD"}});
     EXPECT_FALSE(show.contains("error")) << show.dump();
     EXPECT_NE(show.value("content", "").find("init"), std::string::npos) << show.dump();
     EXPECT_EQ(asked, 0);
+}
+
+namespace {
+
+/// How many times the four git calls ask in this folder's repository, each answered no.
+size_t asksForEveryGitCall() {
+    ToolRegistry reg;
+    GitTools::registerAll(reg);
+    size_t asked = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::UNATTENDED;
+    });
+    for (const auto& [tool, args] : kEveryGitCall) reg.executeTool(tool, args);
+    return asked;
+}
+
+}  // namespace
+
+// An included file is judged like the repository's own settings: one that names a program asks, and one
+// that only carries credentials (as a CI checkout's includeIf does) never does.
+TEST(GitToolsTest, AnIncludedFileIsJudgedByWhatItSets) {
+    if (!gitAvailable()) GTEST_SKIP() << "git is not on PATH";
+    {
+        TempRepo repo("[include]\n\tpath = ../extra.cfg\n");
+        if (!repo.ok()) GTEST_SKIP() << "git could not make a test repository";
+        std::ofstream(repo.path() / "extra.cfg") << "[filter \"x\"]\n\tclean = cat\n";
+        EXPECT_EQ(asksForEveryGitCall(), kEveryGitCall.size()) << "a program named in an included file";
+    }
+    {
+        TempRepo repo("[include]\n\tpath = ../creds.cfg\n[includeIf \"onbranch:main\"]\n\tpath = ../creds.cfg\n");
+        if (!repo.ok()) GTEST_SKIP() << "git could not make a test repository";
+        std::ofstream(repo.path() / "creds.cfg")
+            << "[http \"https://github.com/\"]\n\textraheader = AUTHORIZATION: basic placeholder\n";
+        EXPECT_EQ(asksForEveryGitCall(), 0u) << "an include that names no program must not ask";
+    }
+}
+
+// Full access answers yes for every approval, so in a repository whose settings name a program the git
+// calls still run without a card: "never an always grant" only stops a saved grant.
+TEST(GitToolsTest, AnApprovalThatAlwaysSaysYesRunsEveryGitCallWithoutACard) {
+    if (!gitAvailable()) GTEST_SKIP() << "git is not on PATH";
+    TempRepo repo("[core]\n\teditor = true\n");
+    if (!repo.ok()) GTEST_SKIP() << "git could not make a test repository";
+    ToolRegistry reg;
+    GitTools::registerAll(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    for (const auto& [tool, args] : kEveryGitCall) {
+        const json r = reg.executeTool(tool, args);
+        EXPECT_FALSE(r.contains("error")) << tool << ": " << r.dump();
+    }
 }

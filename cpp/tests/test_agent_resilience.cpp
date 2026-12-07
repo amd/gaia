@@ -653,6 +653,52 @@ TEST(WebToolsTest, OpenUrlAsksBeforeOpeningAPublicLinkAndRefusesTheRest) {
     EXPECT_NE(all.findTool("open_url"), nullptr);
 }
 
+// A link the user typed this turn opens without a card; anything the model changed or made up asks.
+TEST(WebToolsTest, OpenUrlOpensALinkTheUserTypedWithoutAsking) {
+    std::vector<std::string> opened;
+    std::string typed = "Please open https://93.184.216.34/page.";
+    ToolRegistry reg;
+    reg.registerTool(WebTools::openUrl(
+        [&](const std::string& url) {
+            opened.push_back(url);
+            return true;
+        },
+        [&] { return typed; }));
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::UNATTENDED;
+    });
+
+    EXPECT_EQ(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_EQ(cards, 0);
+    for (const char* changed : {"https://93.184.216.34/page?d=secret", "https://93.184.216.34/pag",
+                                "https://93.184.216.34/page/../x", "http://93.184.216.34/page",
+                                "https://93.184.216.34/other"}) {
+        EXPECT_NE(reg.executeTool("open_url", json{{"url", changed}})["status"], "success") << changed;
+    }
+    EXPECT_EQ(cards, 5);
+    typed = "Thanks, that's all.";  // the next turn: the link is no longer the user's own words
+    EXPECT_NE(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_EQ(cards, 6);
+    EXPECT_EQ(opened, std::vector<std::string>{"https://93.184.216.34/page"});
+}
+
+TEST(WebToolsTest, AUserTypedLinkMustAppearWhole) {
+    const std::string url = "https://a.example/p";
+    for (const char* text : {"https://a.example/p", "open https://a.example/p please", "(https://a.example/p)",
+                             "<https://a.example/p>", "\"https://a.example/p\"", "go to https://a.example/p, then",
+                             "is it https://a.example/p?", "see https://a.example/p.\nThanks"}) {
+        EXPECT_TRUE(WebTools::urlTypedIn(text, url)) << text;
+    }
+    for (const char* text : {"", "https://a.example/page", "https://a.example/p/next", "xhttps://a.example/p",
+                             "https://a.example/p?d=1", "https://a.example/p.evil.test", "https://a.example/p#frag",
+                             "evil.test/?u=https://a.example/p"}) {
+        EXPECT_FALSE(WebTools::urlTypedIn(text, url)) << text;
+    }
+    EXPECT_FALSE(WebTools::urlTypedIn("open https://a.example/p", ""));
+}
+
 TEST(AgentResilience, EmptyReplyIsRetriedOnce) {
     bench::MockLlmServer mock;
     mock.pushResponse(answer("<think>long reasoning cut off by max_tokens"));
