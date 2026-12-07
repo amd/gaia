@@ -5,11 +5,13 @@ import { handleApi } from "./api";
 import { authenticate, AuthError, type AuthEnv } from "./auth";
 import { collectAll, SOURCES, unknownSources, type CollectEnv } from "./collector";
 import { renderEvalsPage } from "./evalspage";
+import { deleteFeedback, getFeedback, handleIntake, handleSelfDelete, listFeedback, parseEdit, pruneDeletionLog, removeOldTranscripts, updateFeedback, type IntakeEnv } from "./feedback";
+import { renderFeedbackPage } from "./feedbackpage";
 import { renderGrowthPage } from "./growthpage";
 import { renderCiPage, renderDevelopersPage, renderUsersPage } from "./page";
 import { coreTeam, formatPeople, parseCoreTeam, saveCoreTeam } from "./settings";
 
-type Env = CollectEnv & AuthEnv & { MAINTAINER_LOGINS?: string };
+type Env = CollectEnv & AuthEnv & IntakeEnv & { MAINTAINER_LOGINS?: string };
 
 const PAGES: Record<string, (env: Env) => string | Promise<string>> = {
   "/": renderUsersPage,
@@ -17,6 +19,7 @@ const PAGES: Record<string, (env: Env) => string | Promise<string>> = {
   "/developers": async (env) => renderDevelopersPage(await coreTeam(env.DB, env.MAINTAINER_LOGINS), env.GITHUB_REPO),
   "/ci": renderCiPage,
   "/evals": renderEvalsPage,
+  "/feedback": (env) => renderFeedbackPage(env.GITHUB_REPO),
 };
 
 /** A deliberate call from this site (a script, or the page's own fetch), never a cross-site form riding a signed-in browser. */
@@ -37,6 +40,8 @@ function deliberate(req: Request, url: URL, action: string): boolean {
 
 /** Largest core-team save accepted; a real team is a few hundred bytes. */
 const MAX_TEAM_BYTES = 8192;
+/** Largest triage edit accepted; a note is at most 4000 characters. */
+const MAX_EDIT_BYTES = 32768;
 
 const text = (body: string, status: number, type = "text/plain"): Response =>
   new Response(body, {
@@ -47,6 +52,9 @@ const text = (body: string, status: number, type = "text/plain"): Response =>
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+    // The public routes: feedback from the GAIA apps, and an install deleting its own. Everything else needs Access.
+    if (url.pathname === "/api/feedback") return handleIntake(req, env);
+    if (url.pathname === "/api/feedback/delete") return handleSelfDelete(req, env);
     if (url.pathname !== "/admin" && !url.pathname.startsWith("/admin/")) return text("Not found", 404);
     let who: string;
     try {
@@ -109,11 +117,52 @@ export default {
       return text("ok", 200);
     }
 
+    if (path === "/api/feedback" && req.method === "GET") {
+      try {
+        return text(JSON.stringify(await listFeedback(env.DB, url)), 200, "application/json");
+      } catch (e) {
+        if (e instanceof RangeError) return text(JSON.stringify({ error: e.message }), 400, "application/json");
+        throw e;
+      }
+    }
+    const item = /^\/api\/feedback\/(\d{1,12})(\/delete)?$/.exec(path);
+    if (item) {
+      const id = Number(item[1]);
+      if (req.method === "GET" && !item[2]) {
+        const row = await getFeedback(env.DB, id);
+        return row ? text(JSON.stringify(row), 200, "application/json") : text(JSON.stringify({ error: `No feedback #${id}.` }), 404, "application/json");
+      }
+      if (req.method === "POST" && item[2]) {
+        if (!deliberate(req, url, "feedback-delete")) return text("Refused: send the header 'x-admin-action: feedback-delete' from the same site.", 403);
+        if (!who.includes("@")) return text("Refused: sign in as a person to delete feedback; a service token cannot.", 403);
+        if (!(await deleteFeedback(env.DB, id))) return text(`No feedback #${id}.`, 404);
+        console.log(JSON.stringify({ event: "feedback-deleted", id, by: who }));
+        return text(JSON.stringify({ deleted: id }), 200, "application/json");
+      }
+      if (req.method === "POST") {
+        if (!deliberate(req, url, "feedback")) return text("Refused: send the header 'x-admin-action: feedback' from the same site.", 403);
+        if (Number(req.headers.get("content-length") ?? 0) > MAX_EDIT_BYTES) return text(`Refused: an edit is at most ${MAX_EDIT_BYTES} bytes.`, 413);
+        const body = await req.text();
+        if (new TextEncoder().encode(body).length > MAX_EDIT_BYTES) return text(`Refused: an edit is at most ${MAX_EDIT_BYTES} bytes.`, 413);
+        let edit;
+        try {
+          edit = parseEdit(JSON.parse(body), env.GITHUB_REPO);
+        } catch (e) {
+          return text(e instanceof SyntaxError ? 'Send JSON, e.g. {"status": "triaged"}.' : (e as Error).message, 400);
+        }
+        if (!(await updateFeedback(env.DB, id, edit, who))) return text(`No feedback #${id}.`, 404);
+        return text(JSON.stringify(await getFeedback(env.DB, id)), 200, "application/json");
+      }
+    }
+
     if (req.method === "GET" && path.startsWith("/api/")) return handleApi(env.DB, path, url);
     return text("Not found", 404);
   },
 
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
+    const removed = await removeOldTranscripts(env.DB);
+    if (removed) console.log(JSON.stringify({ event: "feedback-transcripts-removed", count: removed }));
+    await pruneDeletionLog(env.DB);
     await collectAll(env, { runDays: 3 });
   },
 };

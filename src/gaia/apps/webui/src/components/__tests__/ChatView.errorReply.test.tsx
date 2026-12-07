@@ -11,6 +11,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
+import { useFeedbackStore } from '../../stores/feedbackStore';
 import type { Message, Session } from '../../types';
 import * as api from '../../services/api';
 
@@ -270,11 +271,23 @@ describe('Try again on a failed turn', () => {
         expect(last()?.failed).toBe(false);
         // The failed-turn button; the answer's own retry icon shares its name.
         expect(document.querySelector('.msg-try-again')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Report this' })).toBeNull();
         // Still an error, not an answer with an answer time, and GAIA is flagged as stuck (#9015).
         expect(last()?.stalled).toBe(true);
         expect(screen.getByText('Something went wrong')).toBeInTheDocument();
         expect(document.body).not.toHaveTextContent(/Answered in/);
         expect(useChatStore.getState().backendStalled).toBe(true);
+    });
+
+    it('offers Report this on a failed turn, opening feedback as a bug with nothing attached or prefilled', async () => {
+        await sendAndFail(new Error('Lemonade returned 500'));
+        act(() => useFeedbackStore.setState({ open: false, error: null }));
+        fireEvent.click(screen.getByRole('button', { name: 'Report this' }));
+        const fb = useFeedbackStore.getState();
+        expect(fb).toMatchObject({ open: true, prompted: false });
+        expect(fb.draft).toMatchObject({ kind: 'bug', includeLogs: false, includeSystem: false, includeChat: false });
+        expect(fb.draft.message).toBe('');
+        expect(fb.error).toBeTruthy();
     });
 
     it('sends once when Try again is clicked twice', async () => {

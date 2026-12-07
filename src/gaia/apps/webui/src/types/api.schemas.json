@@ -2054,6 +2054,261 @@
     "title": "FeaturesUpdate",
     "type": "object"
   },
+  "FeedbackIdentityChange": {
+    "description": "New ID or Delete ID: optionally delete the reports sent under the old ID first.",
+    "properties": {
+      "delete_reports": {
+        "default": false,
+        "title": "Delete Reports",
+        "type": "boolean"
+      }
+    },
+    "title": "FeedbackIdentityChange",
+    "type": "object"
+  },
+  "FeedbackIdentityStatus": {
+    "description": "This install's random feedback ID, which groups its reports for the team.",
+    "properties": {
+      "deleted": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Deleted"
+      },
+      "id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Id"
+      }
+    },
+    "title": "FeedbackIdentityStatus",
+    "type": "object"
+  },
+  "FeedbackPreview": {
+    "description": "Exactly what would be sent, so the user can check it first.",
+    "properties": {
+      "destination": {
+        "title": "Destination",
+        "type": "string"
+      },
+      "payload": {
+        "additionalProperties": true,
+        "title": "Payload",
+        "type": "object"
+      },
+      "token": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Token"
+      }
+    },
+    "required": [
+      "destination",
+      "payload"
+    ],
+    "title": "FeedbackPreview",
+    "type": "object"
+  },
+  "FeedbackPromptStatus": {
+    "description": "Whether the Agent UI should ask for feedback now: once per version, after real use of it.",
+    "properties": {
+      "asked": {
+        "title": "Asked",
+        "type": "boolean"
+      },
+      "days": {
+        "title": "Days",
+        "type": "integer"
+      },
+      "due": {
+        "title": "Due",
+        "type": "boolean"
+      },
+      "messages": {
+        "title": "Messages",
+        "type": "integer"
+      },
+      "min_days": {
+        "title": "Min Days",
+        "type": "integer"
+      },
+      "min_messages": {
+        "title": "Min Messages",
+        "type": "integer"
+      },
+      "since": {
+        "title": "Since",
+        "type": "string"
+      },
+      "version": {
+        "title": "Version",
+        "type": "string"
+      }
+    },
+    "required": [
+      "due",
+      "asked",
+      "version",
+      "since",
+      "messages",
+      "days",
+      "min_messages",
+      "min_days"
+    ],
+    "title": "FeedbackPromptStatus",
+    "type": "object"
+  },
+  "FeedbackRequest": {
+    "description": "What the Send feedback dialog sends; the backend adds system details.",
+    "properties": {
+      "email": {
+        "anyOf": [
+          {
+            "maxLength": 254,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Email"
+      },
+      "error": {
+        "anyOf": [
+          {
+            "maxLength": 4000,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error"
+      },
+      "include_logs": {
+        "default": false,
+        "title": "Include Logs",
+        "type": "boolean"
+      },
+      "include_system": {
+        "default": false,
+        "title": "Include System",
+        "type": "boolean"
+      },
+      "include_transcript": {
+        "default": false,
+        "title": "Include Transcript",
+        "type": "boolean"
+      },
+      "kind": {
+        "anyOf": [
+          {
+            "enum": [
+              "bug",
+              "idea",
+              "comment"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Kind"
+      },
+      "locale": {
+        "anyOf": [
+          {
+            "maxLength": 35,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Locale"
+      },
+      "message": {
+        "maxLength": 20000,
+        "title": "Message",
+        "type": "string"
+      },
+      "preview_token": {
+        "anyOf": [
+          {
+            "maxLength": 64,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Preview Token"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "maxLength": 100,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Session Id"
+      },
+      "surface": {
+        "default": "browser",
+        "enum": [
+          "desktop",
+          "browser",
+          "mobile"
+        ],
+        "title": "Surface",
+        "type": "string"
+      }
+    },
+    "required": [
+      "message"
+    ],
+    "title": "FeedbackRequest",
+    "type": "object"
+  },
+  "FeedbackSent": {
+    "properties": {
+      "duplicate": {
+        "default": false,
+        "title": "Duplicate",
+        "type": "boolean"
+      },
+      "id": {
+        "title": "Id",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "FeedbackSent",
+    "type": "object"
+  },
   "FileEntry": {
     "description": "A single file or folder entry in a directory listing.",
     "properties": {

@@ -3,7 +3,8 @@
 
 import { RadioGroup } from './RadioGroup';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { Check, ChevronLeft, ChevronRight, Cloud, Eye, EyeOff, Info, Loader2 } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Cloud, Eye, EyeOff, Info, Loader2, MessageSquareText } from 'lucide-react';
+import { useFeedbackStore } from '../stores/feedbackStore';
 import * as api from '../services/api';
 import { displayModelName, shortModelName, useModelStore } from '../stores/modelStore';
 import { lemonadeKeyRejected } from '../utils/lemonade';
@@ -1362,6 +1363,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             </button>
                         )}
                         <LanguagePicker />
+                        <button type="button" className="setup-arrow" onClick={() => useFeedbackStore.getState().show()} aria-label={t('feedback.open')} title={t('feedback.open')} aria-haspopup="dialog">
+                            <MessageSquareText size={15} aria-hidden="true" />
+                        </button>
                     </nav>
                 )}
                 {resumeOffer && phase !== 'download' && (

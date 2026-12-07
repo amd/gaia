@@ -52,6 +52,11 @@
 .sb-resize:focus-visible::after,
 .sb-resize.is-dragging::after { opacity: 0.6; }
 
+.sb-top-actions {
+    display: inline-flex;
+    margin-inline-start: auto;
+}
+
 .sb.is-collapsed .sb-top {
     flex-direction: column;
     gap: 10px;

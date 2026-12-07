@@ -342,7 +342,7 @@ function load(jobs,render){var g=++GEN,got={},errs=[];
   return Promise.all(jobs.map(function(j){return api(j[1]).then(function(r){got[j[0]]=r;}).catch(function(e){got[j[0]]=null;errs.push('<div class="banner">Could not load '+esc(j[0])+': '+esc(e.message)+'</div>');});}))
     .then(function(){if(g!==GEN)return;Object.keys(got).forEach(function(k){D[k]=got[k];});Z={};el('errors').innerHTML=errs.join('');render();});}
 function syncShell(){document.querySelectorAll('[data-range]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.range===S.range));});
-  document.querySelectorAll('[data-gran]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.gran===S.gran));});el('labels').setAttribute('aria-pressed',String(S.labels));}
+  document.querySelectorAll('[data-gran]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.gran===S.gran));});var lb=el('labels');if(lb)lb.setAttribute('aria-pressed',String(S.labels));}
 function drawStatus(){var o=D.status;if(!o||!o.log.length){el('status').innerHTML='No data collected yet.';el('fresh').textContent='';return;}
   var latest={};o.log.forEach(function(l){if(!latest[l.source])latest[l.source]=l;});var srcs=Object.keys(latest),bad=srcs.filter(function(k){return !latest[k].ok;}),behind=srcs.filter(function(k){return latest[k].ok&&/left for the next collection/.test(latest[k].detail);}),last=o.log[0];
   var core=['issues','commits','runs','releases'].map(function(k){return latest[k]&&latest[k].ok?latest[k].finished_at:null;}).filter(Boolean).sort(),asOf=core.length?core[0]:last.finished_at;
@@ -353,7 +353,7 @@ var rz;window.addEventListener('resize',function(){clearTimeout(rz);rz=setTimeou
 function boot(jobs,render){
   document.querySelectorAll('[data-range]').forEach(function(b){b.addEventListener('click',function(){S.range=b.dataset.range;syncShell();load(jobs(),render);});});
   document.querySelectorAll('[data-gran]').forEach(function(b){b.addEventListener('click',function(){S.gran=b.dataset.gran;Z={};render();});});
-  el('labels').addEventListener('click',function(){S.labels=!S.labels;render();});
+  var lb=el('labels');if(lb)lb.addEventListener('click',function(){S.labels=!S.labels;render();});
   el('theme').addEventListener('click',function(){var t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;try{localStorage.setItem('gaia-admin-theme',t);}catch(e){}});
   load(jobs(),render);}
 `;
@@ -768,13 +768,14 @@ export const card = (id: string, title: string, desc: string, controls = ""): st
 export const seg = (attr: string, opts: [string, string][], label: string): string =>
   `<div class="seg" role="group" aria-label="${label}">${opts.map(([v, l]) => `<button type="button" data-${attr}="${v}">${l}</button>`).join("")}</div>`;
 
-export type PageId = "users" | "growth" | "developers" | "ci" | "evals";
+export type PageId = "users" | "growth" | "developers" | "ci" | "evals" | "feedback";
 const TABS: [PageId, string, string][] = [
   ["users", "Users", "/admin"],
   ["growth", "Growth", "/admin/growth"],
   ["developers", "Developers", "/admin/developers"],
   ["ci", "CI", "/admin/ci"],
   ["evals", "Evals", "/admin/evals"],
+  ["feedback", "Feedback", "/admin/feedback"],
 ];
 
 export function shell(active: PageId, title: string, lede: string, body: string, js: string): string {
@@ -791,9 +792,9 @@ export function shell(active: PageId, title: string, lede: string, body: string,
 <button type="button" class="icon" id="theme" aria-label="Toggle light and dark theme" title="Toggle theme">&#9680;</button></div>
 <div class="row row2">
 <div class="ctl"><span>Range</span>${seg("range", ranges, "Time range")}${infoBtn("range", "the time range")}</div>
-${active === "evals" || active === "growth" ? "" : `<div class="ctl"><span>Group by</span>${seg("gran", [["auto", "Auto"], ["day", "Day"], ["week", "Week"], ["month", "Month"]], "Group by")}</div>`}
+${active === "evals" || active === "growth" || active === "feedback" ? "" : `<div class="ctl"><span>Group by</span>${seg("gran", [["auto", "Auto"], ["day", "Day"], ["week", "Week"], ["month", "Month"]], "Group by")}</div>`}
 <span class="spacer"></span>
-<button type="button" class="toggle" id="labels" aria-pressed="false" title="Show values on the charts; otherwise hover to see them">Value labels</button>
+${active === "feedback" ? "" : `<button type="button" class="toggle" id="labels" aria-pressed="false" title="Show values on the charts; otherwise hover to see them">Value labels</button>`}
 </div></div>
 <main><h1>${title}</h1><p class="lede">${lede}</p><div id="errors"></div><div id="attn"></div>${body}
 <footer id="status">Loading&hellip;</footer>
