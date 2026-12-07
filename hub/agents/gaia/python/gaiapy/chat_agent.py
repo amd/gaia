@@ -327,6 +327,12 @@ def _python_path_refused(agent: Any, path: str, full_access: bool) -> bool:
     return not validator.is_path_allowed(path)
 
 
+def _skill_script(agent: Any, path: str) -> bool:
+    """Whether *path* is a bundled script of a skill loaded in this session."""
+    runnable = getattr(agent.path_validator, "is_runnable", None)
+    return bool(callable(runnable) and runnable(path))
+
+
 def _server_refusal(
     agent: Any, source: str, folder: Optional[str]
 ) -> Optional[Dict[str, Any]]:
@@ -3148,7 +3154,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 if refused is not None:
                     return refused
                 full_access = self._full_access_on()
-                if _python_path_refused(self, file_path, full_access):
+                if _python_path_refused(
+                    self, file_path, full_access
+                ) and not _skill_script(self, file_path):
                     return {
                         "status": "error",
                         "error": f"Access denied: {file_path}."
