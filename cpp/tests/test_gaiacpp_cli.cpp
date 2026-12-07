@@ -1557,3 +1557,14 @@ TEST_F(GaiacppCli, AModelServerAddressSignInPartIsSentAsBasicAuthorization) {
     EXPECT_EQ(r.stdout_output.find("pw-example"), std::string::npos) << "stdout shows the sign-in part";
     EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
 }
+
+#ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+TEST_F(GaiacppCli, SkillsListIncludesBundledStarterSkillsOnCleanHome) {
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto r = gaia::ProcessRunner::run(bin + " skills list", 60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stdout_output.find("research-report  (agent-bundled)"), std::string::npos) << r.stdout_output;
+    EXPECT_EQ(r.stderr_output.find("unreadable:"), std::string::npos) << r.stderr_output;
+}
+#endif

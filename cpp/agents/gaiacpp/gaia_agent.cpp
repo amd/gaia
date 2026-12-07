@@ -30,6 +30,7 @@
 #include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
+#include "embedded_skills.h"
 #include "learning.h"
 #include "tool_search.h"
 #include "wait_condition.h"
@@ -43,7 +44,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
     if (options_.skills) {
-        skills_ = std::make_unique<SkillLibrary>();
+        skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
         setSkillLoader(skills_.get());
     }
     if (options_.memory) {

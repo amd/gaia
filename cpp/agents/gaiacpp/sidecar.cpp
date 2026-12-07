@@ -40,6 +40,7 @@
 #include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
+#include "embedded_skills.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "stdio_server.h"
@@ -1498,7 +1499,7 @@ private:
 
     void skillsList(httplib::Response& res) {
         try {
-            SkillLibrary lib;
+            SkillLibrary lib(gaiacppSkillRoots());
             json skills = json::array();
             for (const auto& [name, s] : lib.skills()) {
                 skills.push_back({{"name", s.name}, {"description", s.description},
@@ -1812,7 +1813,8 @@ private:
                 if (s->temporary) {
                     // A launch flag withholds as much as the run's own.
                     if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
-                    if ((s->noSkills || opts_.noSkills) && !SkillLibrary().skills().empty()) {
+                    if ((s->noSkills || opts_.noSkills) &&
+                        (hasEmbeddedSkills() || !SkillLibrary().skills().empty())) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }
                     if (opts_.noMemory) withheld.insert(withheld.end(), {"forget", "recall", "remember", "update_memory"});

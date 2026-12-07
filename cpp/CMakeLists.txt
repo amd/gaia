@@ -443,7 +443,26 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
+        agents/gaiacpp/embedded_skills.cpp
     )
+    # The starter skills ride inside the binary, so every install has them.
+    option(GAIACPP_EMBED_SKILLS "Carry the starter skills (hub/skills) inside gaiacpp" ON)
+    if(GAIACPP_EMBED_SKILLS)
+        set(GAIACPP_SKILLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../hub/skills" CACHE PATH
+            "The starter skills gaiacpp carries")
+        set(_embedded_skills "${CMAKE_CURRENT_BINARY_DIR}/embedded_skills_data.cpp")
+        file(GLOB_RECURSE _starter_skill_files CONFIGURE_DEPENDS "${GAIACPP_SKILLS_DIR}/*")
+        add_custom_command(
+            OUTPUT "${_embedded_skills}"
+            COMMAND ${CMAKE_COMMAND} "-DSKILLS_DIR=${GAIACPP_SKILLS_DIR}" "-DOUT=${_embedded_skills}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
+            DEPENDS ${_starter_skill_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
+            COMMENT "Embedding the starter skills"
+            VERBATIM)
+        target_sources(gaiacpp PRIVATE "${_embedded_skills}")
+        target_include_directories(gaiacpp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agents/gaiacpp")
+        target_compile_definitions(gaiacpp PRIVATE GAIACPP_EMBED_SKILLS)
+    endif()
     # The environment-path helper is shared with gaia_core but stays internal.
     target_include_directories(gaiacpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
@@ -538,10 +557,12 @@ if(GAIA_BUILD_TESTS)
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp
         tests/test_skill_signing.cpp
+        tests/test_embedded_skills.cpp
         tests/test_media_tools.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
+        agents/gaiacpp/embedded_skills.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
@@ -622,6 +643,9 @@ if(GAIA_BUILD_TESTS)
         target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
         target_compile_definitions(tests_mock PRIVATE GAIACPP_BIN="$<TARGET_FILE:gaiacpp>")
+        if(GAIACPP_EMBED_SKILLS)
+            target_compile_definitions(tests_mock PRIVATE GAIACPP_BIN_HAS_EMBEDDED_SKILLS=1)
+        endif()
         add_dependencies(tests_mock gaiacpp)
     endif()
 
