@@ -20,6 +20,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <winreg.h>
 #else
 #include <sys/utsname.h>
 #endif
@@ -486,25 +487,92 @@ std::string osName() {
 #endif
 }
 
+std::string cpuModel() {
+#ifdef _WIN32
+    char name[512]{};
+    DWORD size = sizeof name;
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString",
+                     RRF_RT_REG_SZ, nullptr, name, &size) == ERROR_SUCCESS) {
+        return name;
+    }
+#elif defined(__APPLE__)
+    char name[512]{};
+    size_t size = sizeof name;
+    if (sysctlbyname("machdep.cpu.brand_string", name, &size, nullptr, 0) == 0) return name;
+#else
+    std::ifstream info("/proc/cpuinfo");
+    for (std::string line; std::getline(info, line);) {
+        const size_t colon = line.find(':');
+        if (colon == std::string::npos || line.substr(0, line.find_last_not_of(" \t", colon - 1) + 1) != "model name") {
+            continue;
+        }
+        const size_t first = line.find_first_not_of(" \t", colon + 1);
+        if (first != std::string::npos) return line.substr(first);
+    }
+#endif
+    return {};
+}
+
+void addNamedDevices(json& result, const json& devices) {
+    if (!devices.is_object()) return;
+    for (const char* key : {"amd_igpu", "amd_dgpu", "amd_gpu", "nvidia_gpu", "metal", "amd_npu"}) {
+        if (!devices.contains(key)) continue;
+        const auto add = [&](const json& device) {
+            if (!device.is_object() || !device.value("available", false)) return;
+            const auto name = device.value("name", std::string{});
+            if (name.empty()) return;
+            const std::string type = std::string(key) == "amd_npu" ? "npu" : "gpu";
+            json& names = result[type + "_devices"];
+            if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+        };
+        const json& entries = devices[key];
+        if (entries.is_array()) {
+            for (const auto& entry : entries) add(entry);
+        } else {
+            add(entries);
+        }
+    }
+}
+
 }  // namespace
 
-ToolInfo BashTools::systemInfo() {
+ToolInfo BashTools::systemInfo(std::function<json()> hardwareInfo) {
     ToolInfo info;
     info.name = "get_system_info";
     info.description =
-        "Get information about the current system (OS, CPU, memory, disk). Answers \"how much free disk "
+        "Get information about the current system (OS, CPU model, GPU/NPU, memory, disk). Answers \"how much free disk "
         "space / memory do I have?\" directly; no shell command is needed.";
     info.parameters = {};
-    info.callback = doSystemInfo;
+    info.callback = [hardwareInfo = std::move(hardwareInfo)](const json& args) { return doSystemInfo(args, hardwareInfo); };
     info.policy = ToolPolicy::ALLOW;
     return info;
 }
 
-json BashTools::doSystemInfo(const json& /*args*/) {
+json BashTools::doSystemInfo(const json& /*args*/, const std::function<json()>& hardwareInfo) {
     json result = {{"status", "success"}, {"os", osName()}};
     std::vector<std::string> missing;
 
     result["cpu_count"] = std::thread::hardware_concurrency();
+    const std::string processor = cpuModel();
+    if (!processor.empty()) result["cpu_model"] = processor;
+    else missing.push_back("CPU model");
+    // A missing model server must not be interpreted as evidence that this PC has no GPU or NPU.
+    result["gpu_devices"] = json::array();
+    result["npu_devices"] = json::array();
+    if (hardwareInfo) {
+        try {
+            const json hardware = hardwareInfo();
+            if (hardware.contains("devices") && hardware["devices"].is_object()) {
+                addNamedDevices(result, hardware["devices"]);
+            } else {
+                missing.push_back("GPU/NPU devices (model server provided no device list)");
+            }
+        } catch (const std::exception&) {
+            missing.push_back("GPU/NPU devices (model server unavailable)");
+        }
+    } else {
+        missing.push_back("GPU/NPU devices (model server not configured)");
+    }
     const std::optional<CpuTicks> before = cpuTicks();
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const std::optional<CpuTicks> after = cpuTicks();
