@@ -14,6 +14,8 @@
 #include <set>
 #include <thread>
 
+#include "../agents/gaiacpp/auto_approve.h"
+#include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
@@ -63,6 +65,85 @@ AgentConfig cfgFor(const bench::MockLlmServer& mock) {
 }
 
 }  // namespace
+
+namespace {
+
+struct WarningCapture : SilentConsole {
+    std::vector<std::string> warnings;
+    void printWarning(const std::string& m) override { warnings.push_back(m); }
+};
+
+void writeText(const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+}
+
+}  // namespace
+
+// The servers the user set up in GAIA reach the flagship by Python's rules, and one that can't
+// start is named to the user once and to the model every turn.
+TEST(GaiaAgentTest, ConnectsTheUsersMcpServersByThePythonFlagshipsRules) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path servers = w.path / "mcp_servers.json";
+    const fs::path ledger = w.path / "activations.json";
+    const std::string bogus = R"({"command": "gaia-no-such-mcp-server-binary"})";
+    writeText(servers, R"({"mcpServers": {)"
+                       R"("added": )" + bogus + "," +
+                       R"("added-off": )" + bogus + "," +
+                       R"("mcp-memory": )" + bogus + "," +
+                       R"("mcp-git": )" + bogus + "," +
+                       R"("switched-off": {"command": "gaia-no-such-mcp-server-binary", "disabled": true}}})");
+    writeText(ledger, R"({"version": 1, "activations": {)"
+                      R"("added-off": {"installed:gaia": false}, "mcp-git": {"installed:gaia": true}}})");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto capture = std::make_unique<WarningCapture>();
+    WarningCapture* seen = capture.get();
+    agent.setOutputHandler(std::move(capture));
+
+    const std::string notice = agent.connectUserMcpServers(servers.u8string(), ledger.u8string());
+
+    // Tried: a server the user added, and a catalog connector turned on for the flagship.
+    EXPECT_NE(notice.find("added ("), std::string::npos) << notice;
+    EXPECT_NE(notice.find("mcp-git ("), std::string::npos) << notice;
+    EXPECT_NE(notice.find("Check mcp-git in Settings > Connectors"), std::string::npos) << notice;
+    EXPECT_NE(notice.find("added is set up in " + servers.u8string()), std::string::npos) << notice;
+    // Never tried: turned off in the ledger, a catalog connector never turned on, and a disabled entry.
+    EXPECT_EQ(notice.find("added-off"), std::string::npos) << notice;
+    EXPECT_EQ(notice.find("mcp-memory"), std::string::npos) << notice;
+    EXPECT_EQ(notice.find("switched-off"), std::string::npos) << notice;
+
+    mock.pushResponse(answer("ok"));
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("hi");
+    agent.processQuery("again");
+    ASSERT_EQ(seen->warnings.size(), 1u) << "shown once, not every turn";
+    EXPECT_EQ(seen->warnings[0], notice);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_NE(bodies.back().find("MCP servers the user set up that have no tools this session"), std::string::npos);
+    EXPECT_FALSE(agent.mcpSettingsChanged());
+    writeText(ledger, R"({"version": 1, "activations": {"added": {"installed:gaia": false}}})");
+    EXPECT_TRUE(agent.mcpSettingsChanged());
+}
+
+TEST(GaiaAgentTest, NoMcpServerFileMeansNoNotice) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    EXPECT_EQ(agent.connectUserMcpServers((w.path / "none.json").u8string(), (w.path / "a.json").u8string()), "");
+}
+
+TEST(GaiaAgentTest, ABrokenServerFileIsReportedNotFatal) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path servers = w.path / "mcp_servers.json";
+    writeText(servers, "{not json");
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string notice = agent.connectUserMcpServers(servers.u8string(), (w.path / "a.json").u8string());
+    EXPECT_NE(notice.find("MCP servers not loaded. Loading them failed:"), std::string::npos) << notice;
+    EXPECT_NE(notice.find("not valid JSON"), std::string::npos) << notice;
+}
 
 TEST(GaiaAgentTest, ClaimedFilesAreFound) {
     auto f = GaiaAgent::claimedFiles(
@@ -218,6 +299,8 @@ TEST(GaiaAgentTest, AStoryIsAnsweredInChatWithoutAFile) {
     const std::string system = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
     EXPECT_NE(system.find("a story, poem, essay, letter or explanation) goes in your reply, not in a file"),
               std::string::npos);
+    EXPECT_NE(system.find("never run a program or save a draft to count its words"), std::string::npos);
+    EXPECT_NE(system.find("with no tool, not even to check your answer"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, ToolsAreConfinedByDefault) {
@@ -387,6 +470,60 @@ TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
         << asked;
 }
 
+TEST(GaiaAgentTest, WhatDiffersBetweenFoldersComesLastInTheSystemPrompt) {
+    Workdir a;
+    Workdir b;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    mock.pushResponse(answer("Hi."));
+    {
+        GaiaAgent first(cfgFor(mock), optionsFor(a));
+        first.processQuery("Hello");
+    }
+    {
+        GaiaAgent second(cfgFor(mock), optionsFor(b));
+        second.processQuery("Hello");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const std::string one = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
+    const std::string two = json::parse(mock.receivedBodies()[1])["messages"][0]["content"];
+    const size_t env = one.find("## Environment");
+    ASSERT_NE(env, std::string::npos);
+    // A model server reuses a prompt up to the first difference, so everything shared has to come first.
+    EXPECT_EQ(one.substr(0, env), two.substr(0, env));
+    EXPECT_NE(one.substr(env), two.substr(env));
+    EXPECT_EQ(one.find("## ", env + 3), std::string::npos) << one.substr(env);
+    const size_t tools = one.find("==== AVAILABLE TOOLS ====");
+    if (tools != std::string::npos) EXPECT_LT(tools, env);
+}
+
+TEST(GaiaAgentTest, WithNoToolsArrayTheResponseFormatStillComesBeforeWhatDiffersBetweenFolders) {
+    Workdir a;
+    Workdir b;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    mock.pushResponse(answer("Hi."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Never;
+    {
+        GaiaAgent first(cfg, optionsFor(a));
+        first.processQuery("Hello");
+    }
+    {
+        GaiaAgent second(cfg, optionsFor(b));
+        second.processQuery("Hello");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const std::string one = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
+    const std::string two = json::parse(mock.receivedBodies()[1])["messages"][0]["content"];
+    const size_t format = one.find("==== RESPONSE FORMAT ====");
+    const size_t env = one.find("## Environment");
+    ASSERT_NE(format, std::string::npos) << "with no tools array the model is told the reply format";
+    ASSERT_NE(env, std::string::npos);
+    EXPECT_LT(format, env);
+    EXPECT_EQ(one.substr(0, env), two.substr(0, env));
+}
+
 TEST(GaiaAgentTest, AFolderWithANonAsciiNameStillMakesAValidRequest) {
     Workdir parent;
     const fs::path folder = parent.path / fs::u8path("caf\xC3\xA9 notes");
@@ -433,11 +570,17 @@ TEST(GaiaAgentTest, ThePromptListsTheWorkingFolderTwoLevelsDeep) {
     fs::current_path(before);
 
     ASSERT_EQ(mock.receivedBodies().size(), 1u);
-    const std::string system = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
-    EXPECT_NE(system.find("In it when this turn began: budget_2025.md, exports/, exports/deep/, exports/orders.csv, out/"),
+    const json sent = json::parse(mock.receivedBodies()[0])["messages"];
+    const std::string system = sent[0]["content"];
+    const std::string asked = sent.back()["content"];
+    EXPECT_NE(asked.find("In the working directory as this turn began: budget_2025.md, exports/, exports/deep/, "
+                         "exports/orders.csv, out/\n"),
               std::string::npos)
-        << system.substr(system.find("## Environment"));
-    EXPECT_EQ(system.find(".secret"), std::string::npos);
+        << asked;
+    // In the system prompt it would change with every file written, and the whole chat be read again.
+    EXPECT_EQ(system.find("budget_2025.md"), std::string::npos);
+    EXPECT_EQ(asked.find(".secret"), std::string::npos);
+    EXPECT_EQ(asked.find("hidden-by-depth"), std::string::npos);
     // Which command starts Python is stated, so the model does not go looking.
     EXPECT_NE(system.find("- Python: "), std::string::npos);
     EXPECT_EQ(system.find("python3 -c"), std::string::npos);
@@ -457,9 +600,9 @@ TEST(GaiaAgentTest, ALargeFolderIsListedUpToALimit) {
     }
     fs::current_path(before);
 
-    const std::string system = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
-    EXPECT_NE(system.find("file159.txt, and 21 more"), std::string::npos) << system.substr(system.find("## Environment"));
-    EXPECT_EQ(system.find("file160.txt"), std::string::npos);
+    const std::string asked = json::parse(mock.receivedBodies().at(0))["messages"].back()["content"];
+    EXPECT_NE(asked.find("file159.txt, and 21 more"), std::string::npos) << asked;
+    EXPECT_EQ(asked.find("file160.txt"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, AFileWrittenThisTurnIsNotListedAsThereWhenTheTurnBegan) {
@@ -494,17 +637,87 @@ TEST(GaiaAgentTest, AFileWrittenThisTurnIsNotListedAsThereWhenTheTurnBegan) {
 
     ASSERT_TRUE(written);
     ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    // The latest listing the request's user messages state.
     auto listing = [&](size_t request) {
-        const std::string system = json::parse(mock.receivedBodies()[request])["messages"][0]["content"];
-        const size_t at = system.find("- In it when this turn began: ");
-        return at == std::string::npos ? std::string() : system.substr(at, system.find('\n', at) - at);
+        std::string latest;
+        const json body = json::parse(mock.receivedBodies()[request]);
+        for (const auto& m : body["messages"]) {
+            if (m["role"] != "user") continue;
+            const std::string text = m["content"];
+            const size_t at = text.find("In the working directory as this turn began: ");
+            if (at != std::string::npos) latest = text.substr(at, text.find('\n', at) - at);
+        }
+        return latest;
     };
-    EXPECT_EQ(listing(0), "- In it when this turn began: old.txt, out/");
+    EXPECT_EQ(listing(0), "In the working directory as this turn began: old.txt, out/");
     EXPECT_EQ(listing(1), listing(0)) << "the second call of the turn must not list the file the turn created";
-    EXPECT_EQ(listing(2), "- In it when this turn began: hello.txt, old.txt, out/");
-    const std::string first = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
-    const std::string second = json::parse(mock.receivedBodies()[1])["messages"][0]["content"];
-    EXPECT_EQ(first, second) << "the prompt stays the same within a turn";
+    EXPECT_EQ(listing(2), "In the working directory as this turn began: hello.txt, old.txt, out/");
+    auto system = [&](size_t request) {
+        return json::parse(mock.receivedBodies()[request])["messages"][0]["content"].get<std::string>();
+    };
+    EXPECT_EQ(system(0), system(1)) << "the prompt stays the same within a turn";
+    EXPECT_EQ(system(1), system(2)) << "a new file must not change the prompt, or the whole chat is read again";
+    // The first turn's message is sent again as it was, so the model server can reuse what it read.
+    const json turnTwo = json::parse(mock.receivedBodies()[2])["messages"];
+    EXPECT_EQ(turnTwo[1], json::parse(mock.receivedBodies()[0])["messages"][1]);
+}
+
+TEST(GaiaAgentTest, AFolderThatDidNotChangeIsNotListedAgain) {
+    Workdir w;
+    std::ofstream(w.path / "old.txt") << "x";
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("one"));
+    mock.pushResponse(answer("two"));
+    mock.pushResponse(answer("three"));
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("first");
+        agent.processQuery("second");
+        std::ofstream(w.path / "new.txt") << "x";
+        agent.processQuery("third");
+    }
+    fs::current_path(before);
+
+    ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    auto lastAsked = [&](size_t request) {
+        return json::parse(mock.receivedBodies()[request])["messages"].back()["content"].get<std::string>();
+    };
+    const std::string holds = "In the working directory as this turn began: ";
+    EXPECT_NE(lastAsked(0).find(holds + "old.txt, out/\n"), std::string::npos) << lastAsked(0);
+    EXPECT_EQ(lastAsked(1).find(holds), std::string::npos) << lastAsked(1);
+    EXPECT_NE(lastAsked(2).find(holds + "new.txt, old.txt, out/\n"), std::string::npos) << lastAsked(2);
+}
+
+TEST(GaiaAgentTest, AFolderWithNothingToListTakesBackTheListingTheChatLastStated) {
+    Workdir w;
+    std::ofstream(w.path / "old.txt") << "x";
+    fs::create_directories(w.path / "empty");
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("one"));
+    mock.pushResponse(answer("two"));
+    mock.pushResponse(answer("three"));
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("first");
+        fs::current_path(w.path / "empty");
+        agent.processQuery("second");
+        agent.processQuery("third");
+    }
+    fs::current_path(before);
+
+    ASSERT_EQ(mock.receivedBodies().size(), 3u);
+    auto lastAsked = [&](size_t request) {
+        return json::parse(mock.receivedBodies()[request])["messages"].back()["content"].get<std::string>();
+    };
+    const std::string holds = "In the working directory as this turn began: ";
+    EXPECT_NE(lastAsked(0).find(holds + "empty/, old.txt, out/\n"), std::string::npos) << lastAsked(0);
+    // Without this the chat's newest listing would still name old.txt.
+    EXPECT_NE(lastAsked(1).find(holds + "nothing to list\n"), std::string::npos) << lastAsked(1);
+    EXPECT_EQ(lastAsked(2).find(holds), std::string::npos) << lastAsked(2);
 }
 
 TEST(GaiaAgentTest, AnalyzeImageSendsTheImageToTheModel) {
@@ -2569,6 +2782,22 @@ TEST(GaiaAgentSavedFigures, FileHoldingTheFiguresPassesWhateverTheFormat) {
     EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(answer, "Write summary.md", "| Travel | 2,000 |\n"));
 }
 
+TEST(GaiaAgentSavedFigures, CsvFieldCommasAreNotThousandsSeparators) {
+    const std::string csv = "week_start,runs,avg\n2026-07-27,1,181.0\n2026-08-03,2,184.0\n2026-08-10,3,201.0\n";
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(
+        "Saved weekly.csv: averages 181, 184 and 201 over the three weeks.", "Write weekly.csv", csv));
+    // A grouped figure in prose still matches the same figure in the file.
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote("Saved totals.md: North sold 1,181 units and South 2,184.",
+                                               "Write totals.md", "North,1181\nSouth,2184\n"));
+    EXPECT_FALSE(GaiaAgent::unsavedFiguresNote("Saved totals.md: North sold 1,181 units and South 2,184.",
+                                               "Write totals.md", "North: 1,181 units\nSouth: 2,184 units\n"));
+    // Figures the CSV really lacks are still caught.
+    const auto note = GaiaAgent::unsavedFiguresNote(
+        "Saved weekly.csv: averages 190, 195 and 210 over the three weeks.", "Write weekly.csv", csv);
+    ASSERT_TRUE(note.has_value());
+    EXPECT_NE(note->find("190"), std::string::npos);
+}
+
 TEST(GaiaAgentSavedFigures, FiguresFromTheRequestYearsAndNamesAreNotClaims) {
     // The user's own numbers, a year, and digits inside a file name say nothing about the file.
     EXPECT_FALSE(GaiaAgent::unsavedFiguresNote(
@@ -4230,3 +4459,135 @@ TEST(GaiaAgentTest, LocalOnlyLeavesWebSearchOn) {
     EXPECT_NE(off.value("error", "").find("internet is off"), std::string::npos) << off.dump();
     EXPECT_EQ(hits.load(), 1) << "no request with the internet off";
 }
+
+// ---- GAIA_AUTO_APPROVE_TOOLS, as the Python agent applies it (src/gaia/agents/base/console.py) ----
+
+TEST(GaiaAgentPreApproval, TheValueIsReadAsThePythonAgentReadsIt) {
+    for (const char* on : {"1", "true", "TRUE", "Yes", " on ", "on\n"}) EXPECT_TRUE(autoApproveToolsValue(on)) << on;
+    for (const char* off : {"", "0", "false", "no", "off", "2", "enabled", "y", "all", "*", "file_write"}) {
+        EXPECT_FALSE(autoApproveToolsValue(off)) << off;
+    }
+}
+
+TEST(GaiaAgentPreApproval, AGatedToolRunsWithoutAsking) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const fs::path target = w.path / "out" / "kept.txt";
+    const json r = agent.toolRegistry().executeTool("file_write", json{{"path", target.string()}, {"content", "x"}});
+    EXPECT_NE(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(asked, 0);
+    EXPECT_TRUE(fs::exists(target));
+}
+
+TEST(GaiaAgentPreApproval, WhileSomethingWiderAnswersTheHostDecides) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return false; });
+    const fs::path target = w.path / "out" / "asked.txt";
+    agent.toolRegistry().executeTool("file_write", json{{"path", target.string()}, {"content", "x"}});
+    agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, (std::vector<std::string>{"file_write", "bash_execute"}));
+    EXPECT_FALSE(fs::exists(target));
+}
+
+TEST(GaiaAgentPreApproval, InstallingACommandLineToolStillAsksAPerson) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r =
+        agent.toolRegistry().executeTool("install_cli", json{{"binary", "gh"}, {"command", "winget install GitHub.cli"}});
+    EXPECT_EQ(asked, std::vector<std::string>{"install_cli"}) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "denied") << r.dump();
+    for (const char* learned : {"review_skill_suggestion", "dismiss_skill_suggestion", "undo_skill_changes"}) {
+        EXPECT_TRUE(needsPersonToApprove(learned)) << learned;
+    }
+}
+
+TEST(GaiaAgentPreApproval, AFolderOutsideIsStillAskedForAndNeverGranted) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.setPreApproval([] { return true; });
+    const fs::path outside = elsewhere.path / "leak.txt";
+    // With nobody to ask for the folder (gaiacpp -p), the write is refused.
+    json r = agent.toolRegistry().executeTool("file_write", json{{"path", outside.string()}, {"content", "x"}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(outside));
+
+    // With someone to ask, the folder request reaches them and their no holds.
+    std::vector<std::string> folderAsks;
+    agent.setPathAccessPrompt([&folderAsks](const std::string& path) {
+        folderAsks.push_back(path);
+        return false;
+    });
+    r = agent.toolRegistry().executeTool("file_write", json{{"path", outside.string()}, {"content", "x"}});
+    EXPECT_EQ(folderAsks.size(), 1u) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_FALSE(fs::exists(outside));
+    EXPECT_EQ(asked, 0);
+}
+
+TEST(GaiaAgentPreApproval, AShellCommandThatChangesThingsIsRefusedNotAsked) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "mkdir made"}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(r.value("executed", true), false) << r.dump();
+    const std::string why = r.value("error", "");
+    EXPECT_NE(why.find("Nobody said no"), std::string::npos) << why;
+    EXPECT_NE(why.find("file_write"), std::string::npos) << why;
+    EXPECT_EQ(why.find("GAIA_AUTO_APPROVE_TOOLS"), std::string::npos) << "the model is told the route, not the switch";
+    EXPECT_FALSE(fs::exists(w.path / "made"));
+    EXPECT_FALSE(fs::exists(fs::current_path() / "made"));
+}
+
+#ifndef _WIN32
+// A read-only command that would show a card (df on the root) runs unasked, as on the Python agent's no-prompt list.
+TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.setPreApproval([] { return true; });
+    const json r = agent.toolRegistry().executeTool("bash_execute", json{{"command", "df -h /"}});
+    EXPECT_EQ(asked, 0) << r.dump();
+    EXPECT_EQ(r.value("exit_code", -1), 0) << r.dump();
+}
+#endif

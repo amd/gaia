@@ -817,9 +817,10 @@ TEST(DelegateTask, TheAgentIsToldHowMuchThereIsToReadAndHelpersHowLongTheirAnswe
         if (isHelper(b)) {
             EXPECT_FALSE(has(system, "How much there is to read")) << "a helper's prompt stays short";
             if (has(b["messages"].dump(), "Keep your whole answer under 2000 characters")) helperSawBudget = true;
-        } else if (has(system, "How much there is to read: about 80,000 tokens of text in 8 files") &&
-                   has(system, "Your context window holds")) {
+        } else if (has(b["messages"].dump(), "How much there is to read: about 80,000 tokens of text in 8 files") &&
+                   has(b["messages"].dump(), "Your context window holds")) {
             parentSawSize = true;
+            EXPECT_FALSE(has(system, "How much there is to read")) << "it goes with the turn, not in the prompt";
         }
     }
     EXPECT_TRUE(parentSawSize);
@@ -831,7 +832,7 @@ TEST(DelegateTask, TheAgentIsToldHowMuchThereIsToReadAndHelpersHowLongTheirAnswe
     fs::current_path(w.path);
     plain.processQuery("hello");
     fs::current_path(before);
-    EXPECT_FALSE(has(server.bodies().back()["messages"][0]["content"].get<std::string>(), "How much there is to read"))
+    EXPECT_FALSE(has(server.bodies().back()["messages"].dump(), "How much there is to read"))
         << "an agent with no helpers is not told";
 }
 

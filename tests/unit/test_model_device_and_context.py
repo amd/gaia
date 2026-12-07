@@ -357,7 +357,8 @@ def test_a_running_model_is_never_hidden_by_the_estimate():
     "model_id,name",
     [
         (DEFAULT_MODEL_NAME, "Gemma 4 E4B"),
-        (LARGE_DEFAULT_MODEL_NAME, "Qwen3.6 35B A3B"),
+        (LARGE_DEFAULT_MODEL_NAME, "Qwen4 35B A3B"),
+        ("Qwen3.6-35B-A3B-GGUF", "Qwen3.6 35B A3B"),
         ("gemma4-it-e2b-FLM", "Gemma 4 E2B"),
         ("Qwen3-30B-A3B-Instruct-2507-GGUF", "Qwen3 30B A3B 2507"),
         ("user.Phi-4-mini-instruct-GGUF", "Phi 4 mini"),
@@ -392,7 +393,7 @@ def test_measured_speed_is_the_median_of_recent_turns():
 
 def test_context_options_stop_at_what_fits():
     big = context_range(LARGE_DEFAULT_MODEL_NAME, _cap(128))
-    assert big["options"] == [65536, 131072, 262144]
+    assert big["options"] == [65536, 131072, 262144, 524288, 1048576]
     assert big["options"][-1] == big["max_fit"] == big["automatic"]
     mid = context_range(LARGE_DEFAULT_MODEL_NAME, _cap(32, "AMD GPU"))
     assert mid["options"][-1] == mid["max_fit"] < 262144
@@ -559,7 +560,7 @@ def test_chosen_size_reaches_lemonades_load_request(halo_lemonade):
 @responses.activate
 def test_load_refuses_a_saved_size_this_pc_cannot_hold(halo_lemonade):
     config_mod.GAIA_CONFIG_FILE.write_text(
-        json.dumps({"context_sizes": {LARGE_DEFAULT_MODEL_NAME: 1048576}}),
+        json.dumps({"context_sizes": {LARGE_DEFAULT_MODEL_NAME: 4194304}}),
         encoding="utf-8",
     )
     with pytest.raises(LemonadeClientError, match="does not fit this PC"):

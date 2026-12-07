@@ -1055,6 +1055,37 @@ def test_run_http_cannot_be_called_around_the_check(monkeypatch):
     run.assert_not_called()
 
 
+def test_run_http_serves_loopback_through_the_guarded_app(monkeypatch):
+    """mcp.run() starts its own uvicorn, which can't arm the listener guard."""
+    from unittest.mock import patch
+
+    from gaia.mcp.servers.agent_ui_mcp import run_http
+
+    mcp = _server(monkeypatch)
+    served = {}
+    monkeypatch.setattr("uvicorn.run", lambda app, **kw: served.update(app=app, **kw))
+    with patch.object(mcp, "run") as run:
+        run_http(mcp, "127.0.0.1", 9998)
+    run.assert_not_called()
+    assert served["host"] == "127.0.0.1" and served["port"] == 9998
+    assert served["app"].router.lifespan_context.__name__ == "lifespan"
+
+
+def test_the_guarded_loopback_app_still_refuses_a_web_page(monkeypatch):
+    from starlette.testclient import TestClient
+
+    from gaia.mcp.servers.agent_ui_control import loopback_app
+
+    app = loopback_app(_server(monkeypatch), "127.0.0.1")
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        response = client.post(
+            "/mcp",
+            headers={"Origin": "http://localhost:3000"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        )
+    assert response.status_code == 403
+
+
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.5", "::", "myhost.lan"])
 def test_loopback_transport_settings_refuse_a_network_host(host):
     from gaia.mcp.servers.agent_ui_control import (

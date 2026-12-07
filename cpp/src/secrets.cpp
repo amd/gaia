@@ -3,10 +3,13 @@
 
 #include "gaia/secrets.h"
 
+#include "windows_name.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <regex>
 #include <set>
 #include <vector>
@@ -734,8 +737,23 @@ std::string redactFileText(const std::string& text) {
 bool holdsCredentials(const std::string& text) { return !text.empty() && redactFileText(text) != text; }
 
 bool isCredentialFileName(const std::string& name) {
+#ifdef _WIN32
+    const std::string lowered = lowerCopy(detail::windowsOpenedName(name));
+#else
     const std::string lowered = lowerCopy(name);
+#endif
     return credentialFileNames().count(lowered) > 0 || credentialFileExtensions().count(extensionOf(lowered)) > 0;
+}
+
+std::string credentialFileReason(const std::string& path) {
+    namespace fs = std::filesystem;
+    const fs::path given = fs::u8path(path);
+    std::error_code ec;
+    const fs::path real = fs::weakly_canonical(given, ec);
+    const std::string name = (ec ? given : real).filename().u8string();
+    if (!isCredentialFileName(name)) return "";
+    return "'" + name + "' holds credentials, keys or secrets, so the agent may not read or change it. "
+           "Open it yourself if you need its contents.";
 }
 
 std::string maskCredentialFileLines(const std::string& text) {

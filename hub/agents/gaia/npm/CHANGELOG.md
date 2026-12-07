@@ -6,6 +6,39 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
+
+### Changed
+
+- **Windows sidecar shutdown runs System32's `taskkill`.** The tree kill used
+  to launch `taskkill` by bare name, which Windows looks up in the working
+  folder first. It now runs `%SystemRoot%\System32\taskkill.exe` and says so
+  when that can't be found.
+- **SKILL.md names Qwen4-35B-A3B as the large default.** `gaia init` now picks
+  `Qwen4-35B-A3B-GGUF`, replacing Qwen3.6-35B-A3B, on a 64 GB+ Strix Halo or a
+  48 GB GPU (Lemonade 2026.50.3+).
+
+### Fixed
+
+- **`GET /v1/gaia/init` no longer calls a running Lemonade "not reachable".**
+  A server that answers its model list with an error, such as a 401 from a
+  mismatched `LEMONADE_API_KEY`, is reported as running, with the HTTP status
+  and what to fix in `hint`.
+
+## [0.3.9]
+### Added
+
+- **Older turns are summarized instead of dropped (contract 2.34).** A long
+  chat used to lose its oldest turns once it outgrew the model's window. A
+  `/query` that sends every turn with `turns_complete: true` and a `session_id`
+  now gets them folded into one summary: the user's questions quoted word for
+  word, plus the model's notes on what happened. The summary stays
+  byte-identical until the next fold, so cached turns stay fast, and a fold the
+  agent sees coming runs after a turn instead of before the next one. On by
+  default and never in Light mode; `history_compaction` in
+  `~/.gaia/config.json` (Settings › Memory in the Agent UI) turns it off, and
+  `GAIA_HISTORY_COMPACTION=on|off` overrides both.
+
 ## [0.3.10]
 
 Released with GAIA 0.27.2, and requires the `gaia` Python CLI 0.27.2+ on `PATH`.
@@ -42,6 +75,18 @@ Built for GAIA 0.27.2; superseded by 0.3.10 before the core release.
 
 ### Fixed
 
+- **Transcribing a long recording no longer fails after the transcript is
+  done.** The binary separated voices in its own process, which froze the
+  agent for the whole step (minutes, on an hour-long video), so the stream
+  went silent past the relay's idle timeout and the turn was cancelled. Voice
+  separation now runs in a relaunch of the binary, as it already did from
+  source, and Stop still ends it at once.
+- **A "no" to a call outside the chat's folder no longer ends the task.** A
+  chat working in a folder now keeps its helper scripts and downloads in
+  `.gaia-scratch` inside it (ignored by git, removed when the chat closes)
+  instead of the system temp folder, so using them asks nothing about a path
+  outside the chat. When you decline a call that reached outside the folder,
+  the agent is told to do that step inside it rather than stop.
 - **The published contract names `final.skipped_tools` and the `speed`
   event.** `final.skipped_tools`, which lists the gated tools denied on a
   `surface: "cli"` run that still reached an answer, is now documented in

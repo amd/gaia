@@ -322,6 +322,9 @@ class GaiaConfig:
             model gets its full window where memory allows. Never takes a
             local model below its smallest window; a size chosen for one model
             in ``context_sizes`` and ``GAIA_CTX_SIZE`` win over it.
+        thinking_levels: How hard a local model thinks before it answers, as
+            the user chose per model in the Agent UI (model id -> level). A
+            model not listed thinks as it does by default.
         undo_retention_days: Keep the copies that let a turn's file changes be
             undone for this many days.
         undo_max_mb: Keep at most this many megabytes of those copies; the
@@ -352,6 +355,12 @@ class GaiaConfig:
             form, and move to every tool at most once, so the first reply reads
             less and the prompt cache survives. Applies to new sessions.
             ``GAIA_DYNAMIC_TOOLS`` overrides it.
+        history_compaction: Summarize a chat's older turns into one note once
+            they outgrow the model's context window, instead of dropping them
+            from its view. Never applies in Light mode (``harness_mode``),
+            which keeps dropping them. ``GAIA_HISTORY_COMPACTION`` (``on`` or
+            ``off``) overrides both. See
+            :mod:`gaia.agents.base.history_compaction`.
         developer_mode: Let GAIA work on its own source: the flagship loads
             its engineering skill and tools. Runs only on a DeepSeek model
             served by Fireworks; see :mod:`gaia.developer_mode`.
@@ -409,6 +418,7 @@ class GaiaConfig:
     cloud_reasoning_effort: str = "off"
     context_sizes: Dict[str, int] = field(default_factory=dict)
     max_context_tokens: int = 0
+    thinking_levels: Dict[str, str] = field(default_factory=dict)
     undo_retention_days: int = 7
     undo_max_mb: int = 500
     skipped_models: List[str] = field(default_factory=list)
@@ -420,6 +430,7 @@ class GaiaConfig:
     read_aloud_speed: int = 100
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
+    history_compaction: bool = True
     developer_mode: bool = False
     developer_coder: str = "gaia"
     developer_coder_model: Optional[str] = None
@@ -769,6 +780,18 @@ class GaiaConfig:
                 "hand, or delete the key to go back to automatic sizes."
             )
 
+    @staticmethod
+    def _check_thinking_levels(value: Any, config_file: Path) -> None:
+        if not isinstance(value, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and v.strip()
+            for k, v in value.items()
+        ):
+            raise GaiaConfigError(
+                f"GAIA config at {config_file}: 'thinking_levels' must map model ids "
+                f'to a level such as "low" or "high", but it is {value!r}. Fix it '
+                "by hand, or delete the key to go back to each model's default."
+            )
+
     @classmethod
     def field_names(cls) -> List[str]:
         """Return the configurable field names (drives the CLI ``config`` cmd)."""
@@ -879,6 +902,8 @@ class GaiaConfig:
             )
         if "context_sizes" in data:
             cls._check_context_sizes(data["context_sizes"], config_file)
+        if "thinking_levels" in data:
+            cls._check_thinking_levels(data["thinking_levels"], config_file)
         if "skipped_models" in data:
             skipped = data["skipped_models"]
             if not isinstance(skipped, list) or not all(
@@ -1168,6 +1193,11 @@ class GaiaConfig:
         if key == "context_sizes":
             raise GaiaConfigError(
                 "context_sizes is set per model: choose a context size in the "
+                "Agent UI under Settings › Agent & model, or edit config.json by hand."
+            )
+        if key == "thinking_levels":
+            raise GaiaConfigError(
+                "thinking_levels is set per model: choose a thinking level in the "
                 "Agent UI under Settings › Agent & model, or edit config.json by hand."
             )
         setattr(self, key, self._coerce(key, value))

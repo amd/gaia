@@ -4,6 +4,7 @@
 #include "gaia/file_tools.h"
 
 #include "sha256.h"
+#include "windows_name.h"
 
 #include <algorithm>
 #include <array>
@@ -133,8 +134,8 @@ std::string notAFileReason(const std::string& path) {
                             (path[1] == '\\' || path[1] == '/') && path[2] == '.' &&
                             (path[3] == '\\' || path[3] == '/');
     // Windows ignores an extension, a stream name and trailing spaces on a device name.
-    std::string stem = path.substr(path.find_last_of("/\\") + 1);
-    stem = stem.substr(0, stem.find_first_of(".:"));
+    std::string stem = detail::windowsOpenedName(path);
+    stem = stem.substr(0, stem.find('.'));
     while (!stem.empty() && stem.back() == ' ') stem.pop_back();
     std::transform(stem.begin(), stem.end(), stem.begin(),
                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
@@ -153,18 +154,6 @@ std::string notAFileReason(const std::string& path) {
         return path + " is a folder, not a file. Use file_search with this path to list what is in it.";
     }
     return path + " is not a regular file (a device, pipe or socket) and was not opened.";
-}
-
-/// "" when the agent may open `path`; else why a credential file stays closed.
-/// Judged by the real file's name, so a link called notes.txt to .env is refused too.
-std::string credentialFileReason(const std::string& path) {
-    const fs::path given = fs::u8path(path);
-    std::error_code ec;
-    const fs::path real = fs::weakly_canonical(given, ec);
-    const std::string name = (ec ? given : real).filename().u8string();
-    if (!isCredentialFileName(name)) return "";
-    return "'" + name + "' holds credentials, keys or secrets, so the agent may not read or change it. "
-           "Open it yourself if you need its contents.";
 }
 
 size_t countOf(const std::string& text, const std::string& what) {

@@ -65,6 +65,7 @@ MAC_M4 = {
     "model_storage": {"free_bytes": 19.6e9},
 }
 CPU_ONLY = {"Physical Memory": "32 GB", "devices": {"amd_gpu": []}}
+CPU_ONLY_64 = {"Physical Memory": "64 GB", "devices": {"amd_gpu": []}}
 DGPU = {
     "Physical Memory": "64 GB",
     "devices": {"amd_gpu": [{"available": True, "integrated": False, "vram_gb": 24.0}]},
@@ -72,7 +73,7 @@ DGPU = {
 
 QWEN = lc.find_model_requirement(lc.LARGE_DEFAULT_MODEL_NAME)
 FLASH = lc.find_model_requirement(lc.FLASH_OPTION_MODEL_NAME)
-# Qwen3.6's KV cache at its 64K floor, the least it ever loads with.
+# Qwen4's KV cache at its 64K floor, the least it ever loads with.
 QWEN_KV = model_fit.kv_cache_gb(QWEN.kv_bytes_per_token, QWEN.min_ctx_size)
 # Flash Next's KV cache at the 64K window it always loads with.
 FLASH_KV = model_fit.kv_cache_gb(FLASH.kv_bytes_per_token, FLASH.min_ctx_size)
@@ -109,7 +110,7 @@ class TestFit:
         ).fits
 
     def test_qwen_also_fits_a_64gb_strix_halo(self):
-        # ~27 GB against a ~55.9 GB pool; Flash's 82.86 GB needs the 128 GB class.
+        # ~42 GB against a ~55.9 GB pool; Flash's 82.86 GB needs the 128 GB class.
         assert check_fit(
             QWEN.size_gb, capacity_from_system_info(STRIX_HALO_64), QWEN_KV
         ).fits
@@ -124,27 +125,34 @@ class TestFit:
         verdict = check_fit(QWEN.size_gb, capacity_from_system_info(MAC_M4), QWEN_KV)
         assert not verdict.fits and "memory" in verdict.reason
 
-    def test_qwen_fits_a_32gb_cpu_box_by_memory_alone(self):
+    def test_qwen_fits_a_64gb_cpu_box_by_memory_alone(self):
         # It fits; the GPU-only product rule (TestDefaultFollowsTheGpu) is
         # what keeps a CPU-only PC on Gemma.
-        cap = capacity_from_system_info(CPU_ONLY)
+        cap = capacity_from_system_info(CPU_ONLY_64)
         assert check_fit(QWEN.size_gb, cap, QWEN_KV).fits
 
-    def test_qwen_kv_cache_is_its_full_attention_layers_at_64k(self):
-        # Only 10 of 40 layers are full attention; the 30 Gated DeltaNet layers
-        # keep a fixed-size state the shared margin covers.
-        per_token = 10 * 2 * 256 * 2 * 2  # layers x KV heads x dims x K+V x f16
+    def test_qwen_does_not_fit_a_32gb_cpu_box(self):
+        verdict = check_fit(QWEN.size_gb, capacity_from_system_info(CPU_ONLY), QWEN_KV)
+        assert not verdict.fits and "~42 GB" in verdict.reason
+
+    def test_qwen_kv_cache_is_its_sparse_attention_layers_at_64k(self):
+        # Only 10 of 40 layers are sparse attention; the 30 Gated DeltaNet layers
+        # keep a fixed-size state the shared margin covers. Each sparse layer also
+        # caches one 128-dim indexer key, raw and pooled.
+        kv = 2 * 256 * 2 * 2  # KV heads x dims x K+V x f16
+        indexer = 128 * 2 * 2  # dims x raw+pooled x f16
+        per_token = 10 * (kv + indexer)
         assert QWEN_KV == pytest.approx(per_token * lc.GPU_CTX_SIZE / 1e9, abs=0.05)
 
-    def test_qwen_needs_about_27gb(self):
+    def test_qwen_needs_about_42gb(self):
         need = model_fit.required_memory_gb(QWEN.size_gb, QWEN_KV)
-        assert need == pytest.approx(26.8, abs=0.05)
+        assert need == pytest.approx(41.6, abs=0.05)
 
     def test_qwen_charges_its_kv_cache(self):
-        # A 26 GB pool holds the weights and margin (~25.5 GB) but not the cache.
+        # A 40.5 GB pool holds the weights and margin (~40 GB) but not the cache.
         assert QWEN_KV > 0
         cap = MachineCapacity(
-            memory_gb=26.0, memory_source="AMD GPU", disk_free_gb=None
+            memory_gb=40.5, memory_source="AMD GPU", disk_free_gb=None
         )
         assert check_fit(QWEN.size_gb, cap).fits  # weights alone would pass
         verdict = check_fit(QWEN.size_gb, cap, QWEN_KV)
@@ -220,7 +228,7 @@ class TestDefaultPick:
                 return info
 
             def health_check(self):
-                return {"version": "2026.39.1"}
+                return {"version": "2026.50.3"}
 
         model_id, _, _ = lc.recommend_default_chat_model(FakeClient())
         assert model_id == expected
@@ -251,7 +259,7 @@ def _fake_lemonade(info):
             return info
 
         def health_check(self):
-            return {"version": "2026.44.1"}
+            return {"version": "2026.50.3"}
 
     return FakeClient()
 
@@ -416,7 +424,7 @@ class TestAppHeadroom:
         assert model_fit.with_app_headroom(cap) == cap
 
     def test_a_window_grows_only_into_what_apps_can_spare(self):
-        """Qwen3.6 on a 64 GB Windows Strix Halo: 48 GB once 16 GB is kept."""
+        """Qwen4 on a 64 GB Windows Strix Halo: 48 GB once 16 GB is kept."""
         info = {**STRIX_HALO_64, "OS Version": "Windows 11 Pro"}
         cap = capacity_from_system_info(info)
         roomy = model_fit.with_app_headroom(cap)
@@ -426,7 +434,7 @@ class TestAppHeadroom:
             QWEN.kv_bytes_per_token, window
         )
         assert need <= roomy.memory_gb
-        assert window == QWEN.max_ctx_size
+        assert window == 73728 < QWEN.max_ctx_size
 
     def test_a_report_without_an_os_is_not_counted_twice(self):
         """Only Linux leaves the carve-out out of Physical Memory."""
@@ -482,6 +490,11 @@ DGPU_32 = {
     "devices": {"amd_gpu": [{"available": True, "integrated": False, "vram_gb": 32.0}]},
     "model_storage": {"free_bytes": 900e9},
 }
+DGPU_48 = {
+    "Physical Memory": "64 GB",
+    "devices": {"amd_gpu": [{"available": True, "integrated": False, "vram_gb": 48.0}]},
+    "model_storage": {"free_bytes": 900e9},
+}
 
 
 def _recommend(system_info):
@@ -490,7 +503,7 @@ def _recommend(system_info):
 
     client = MagicMock()
     client.get_system_info.return_value = system_info
-    client.health_check.return_value = {"status": "ok", "version": "2026.40.0"}
+    client.health_check.return_value = {"status": "ok", "version": "2026.50.3"}
     model_id, skipped, _ = lc.recommend_default_chat_model(client)
     return model_id, dict(skipped)
 
@@ -610,19 +623,21 @@ class TestMuseGlimmer:
 
 
 class TestDefaultFollowsTheGpu:
-    """Qwen3.6 35B is the default on any PC whose GPU holds it; Gemma elsewhere."""
+    """Qwen4 35B is the default on any PC whose GPU holds it; Gemma elsewhere."""
 
-    @pytest.mark.parametrize("info", [STRIX_HALO_128, STRIX_HALO_64, DGPU_32])
+    @pytest.mark.parametrize("info", [STRIX_HALO_128, STRIX_HALO_64, DGPU_48])
     def test_a_gpu_that_holds_it_gets_qwen(self, info):
         assert _recommend(info)[0] == lc.LARGE_DEFAULT_MODEL_NAME
 
-    def test_a_24gb_gpu_is_too_small(self):
-        model_id, skipped = _recommend(DGPU)
+    @pytest.mark.parametrize("info", [DGPU_32, DGPU])
+    def test_a_32gb_or_smaller_gpu_is_too_small(self, info):
+        model_id, skipped = _recommend(info)
         assert model_id == lc.DEFAULT_MODEL_NAME
         assert "memory" in skipped[lc.LARGE_DEFAULT_MODEL_NAME]
 
-    def test_a_cpu_only_pc_defaults_to_gemma_even_with_the_ram(self):
-        model_id, skipped = _recommend(CPU_ONLY)
+    @pytest.mark.parametrize("info", [CPU_ONLY, CPU_ONLY_64])
+    def test_a_cpu_only_pc_defaults_to_gemma_even_with_the_ram(self, info):
+        model_id, skipped = _recommend(info)
         assert model_id == lc.DEFAULT_MODEL_NAME
         reason = skipped[lc.LARGE_DEFAULT_MODEL_NAME]
         assert "GPU" in reason and "gaia config set default_model" in reason
@@ -711,6 +726,17 @@ class TestTuiDrift:
     def test_the_default_leads_the_local_list(self, doc):
         local = [m["id"] for m in doc["models"] if m["provider"] == "local"]
         assert local[0] == lc.LARGE_DEFAULT_MODEL_NAME
+
+    def test_builtin_defaults_carry_no_registration(self, doc):
+        """The TUI pulls a built-in by name; a checkpoint or recipe there 400s (#1655)."""
+        by_id = {m["id"]: m for m in doc["models"] if m["provider"] == "local"}
+        entry = by_id[lc.LARGE_DEFAULT_MODEL_NAME]
+        for field in ("register_as", "checkpoint", "recipe", "mmproj"):
+            assert field not in entry, field
+
+    def test_the_previous_default_is_an_option_not_the_first_pick(self, doc):
+        local = [m["id"] for m in doc["models"] if m["provider"] == "local"]
+        assert lc.RETIRED_LARGE_DEFAULT_MODEL_NAME in local[1:]
 
     def test_the_multimodal_alternative_is_recommended_and_known(self, doc):
         """Switchable to by name, and sized so the fit check can judge it."""
@@ -807,7 +833,7 @@ class TestRealLemonadeReports:
         monkeypatch.delenv("GAIA_CTX_SIZE", raising=False)
 
         url = "http://windows-strix-halo.test:13305/api/v1"
-        assert lc.resolve_ctx_size(lc.LARGE_DEFAULT_MODEL_NAME, base_url=url) == 262144
+        assert lc.resolve_ctx_size(lc.LARGE_DEFAULT_MODEL_NAME, base_url=url) == 1048576
 
     def test_windows_igpu_with_no_recorded_memory_still_fails_loudly(self, monkeypatch):
         monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 0.0)
@@ -1000,7 +1026,7 @@ class TestRealLemonadeReports:
                 return info
 
             def health_check(self):
-                return {"version": "2026.39.1"}
+                return {"version": "2026.50.3"}
 
         model_id, skipped, capacity = lc.recommend_default_chat_model(FakeClient())
         assert model_id == lc.DEFAULT_MODEL_NAME and capacity is None
@@ -1032,31 +1058,31 @@ def test_a_ladder_model_without_a_size_is_never_guessed_in(monkeypatch):
             return STRIX_HALO_128
 
         def health_check(self):
-            return {"version": "2026.39.1"}
+            return {"version": "2026.50.3"}
 
     model_id, skipped, _ = lc.recommend_default_chat_model(FakeClient())
     assert model_id == lc.DEFAULT_MODEL_NAME
-    assert "size" in skipped[0][1]
+    assert skipped[0][0] == lc.LARGE_DEFAULT_MODEL_NAME and "size" in skipped[0][1]
 
 
 class TestQwenWindowFollowsMemory:
-    """Qwen3.6 loads with the largest window this PC's memory holds, to 256K."""
+    """Qwen4 loads with the largest window this PC's memory holds, to 256K."""
 
     @pytest.mark.parametrize(
         "info,window",
         [
-            # 96 GB carve-out + 15.8 GB GTT: the native 262144.
-            (STRIX_HALO_128, 262144),
-            # 48 GB carve-out + 7.9 GB GTT: still the native maximum.
-            (STRIX_HALO_64, 262144),
-            # 32 GB card: 28.8 GB usable - 25.5 GB weights - 1.35 GB embedder
-            # leaves ~97K of KV.
+            # 96 GB carve-out + 15.8 GB GTT: the full 1M window.
+            (STRIX_HALO_128, 1048576),
+            # 48 GB once 16 GB is kept for apps: 43.2 GB usable - 40 GB weights
+            # - 1.35 GB embedder leaves ~74K of KV.
+            (STRIX_HALO_64, 73728),
+            # 48 GB card: the same arithmetic on its own memory.
             (
-                {"devices": {"amd_dgpu": [{"available": True, "vram_gb": 32.0}]}},
-                90112,
+                {"devices": {"amd_dgpu": [{"available": True, "vram_gb": 48.0}]}},
+                73728,
             ),
-            # 24 GB card: Qwen3.6 is not the default here; forced, it gets 64K.
-            (DGPU, lc.GPU_CTX_SIZE),
+            # 32 GB card: Qwen4 is not the default here; forced, it gets 64K.
+            (DGPU_32, lc.GPU_CTX_SIZE),
         ],
     )
     def test_window_per_machine(self, info, window):
@@ -1064,8 +1090,8 @@ class TestQwenWindowFollowsMemory:
         assert lc.context_for_capacity(QWEN, cap) == window
 
     def test_native_maximum_is_registered_next_to_the_floor(self):
-        assert (QWEN.min_ctx_size, QWEN.max_ctx_size) == (lc.GPU_CTX_SIZE, 262144)
-        assert QWEN.kv_bytes_per_token == 10 * 2 * 256 * 2 * 2
+        assert (QWEN.min_ctx_size, QWEN.max_ctx_size) == (lc.GPU_CTX_SIZE, 1048576)
+        assert QWEN.kv_bytes_per_token == 10 * (2 * 256 * 2 * 2 + 128 * 2 * 2)
 
     def test_gemma_grows_to_its_native_window(self):
         gemma = lc.find_model_requirement(lc.DEFAULT_MODEL_NAME)
@@ -1078,7 +1104,7 @@ class TestQwenWindowFollowsMemory:
         assert lc.context_for_capacity(gemma, cap) == lc.GPU_CTX_SIZE
 
     def test_default_pick_charges_the_window_the_load_requests(self, monkeypatch):
-        """A 32 GB card still qualifies at the ~152K window it will load."""
+        """A 48 GB card qualifies at the ~72K window it will load."""
         charged = []
         real = model_fit.check_fit
 
@@ -1088,7 +1114,7 @@ class TestQwenWindowFollowsMemory:
 
         monkeypatch.setattr(model_fit, "check_fit", spy)
         info = {
-            "devices": {"amd_dgpu": [{"available": True, "vram_gb": 32.0}]},
+            "devices": {"amd_dgpu": [{"available": True, "vram_gb": 48.0}]},
             "model_storage": {"free_bytes": 900e9},
         }
 
@@ -1097,12 +1123,12 @@ class TestQwenWindowFollowsMemory:
                 return info
 
             def health_check(self):
-                return {"version": "2026.40.0"}
+                return {"version": "2026.50.3"}
 
         model_id, _, cap = lc.recommend_default_chat_model(FakeClient())
         assert model_id == lc.LARGE_DEFAULT_MODEL_NAME
         window = lc.context_for_capacity(QWEN, cap)
-        assert window == 90112
+        assert window == 73728
         assert charged[0] == pytest.approx(
             model_fit.kv_cache_gb(QWEN.kv_bytes_per_token, window)
         )

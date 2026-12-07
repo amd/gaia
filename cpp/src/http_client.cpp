@@ -302,7 +302,9 @@ struct HttpClient::Impl {
             cli = std::make_unique<httplib::ClientImpl>(t.host, t.port);
         }
         cli->set_keep_alive(true);
-        if (!config.hostAddresses.empty()) cli->set_hostname_addr_map(config.hostAddresses);
+        // Responses are capped by HttpClientConfig::maxResponseBytes, not by httplib's default.
+        cli->set_payload_max_length(0);
+        if (!config.hostAddresses.empty()) cli->set_direct_hostname_addr_map(config.hostAddresses);
         return cli;
     }
 
@@ -678,7 +680,7 @@ HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
     std::string ignoredType;
     const httplib::Headers hdrs = mergeHeaders(headers, t, &ignoredType);
     logRequest("POST", t);
-    httplib::MultipartFormDataItems items;
+    httplib::UploadFormDataItems items;
     for (const auto& p : parts) items.push_back({p.name, p.content, p.filename, p.contentType});
 
     Lease lease(*this, t);

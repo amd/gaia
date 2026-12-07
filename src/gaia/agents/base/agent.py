@@ -470,12 +470,13 @@ def _skill_prompt_body(agent, skill) -> str:
     return f"{body}\n\nOn this machine: {notes}"
 
 
-def _skill_folder_access(agent, skill, *, grant: bool) -> None:
+def _skill_folder_access(agent, skill, *, grant: bool, run: bool = False) -> None:
     """Make *skill*'s own folder readable (or not) through *agent*'s file tools.
 
     Skill bodies point at bundled files by relative path; without this a skill
     under ``~/.gaia/skills`` is outside a host-scoped allowlist and the read is
     refused with no way to approve it. Read-only: writes there stay refused.
+    With *run*, its ``scripts/`` folder may also be run; only a trusted skill's.
     """
     validator = getattr(agent, "path_validator", None) or getattr(
         agent, "_path_validator", None
@@ -486,6 +487,19 @@ def _skill_folder_access(agent, skill, *, grant: bool) -> None:
     method = "add_read_only_path" if grant else "remove_read_only_path"
     if hasattr(validator, method):
         getattr(validator, method)(str(directory))
+    scripts = Path(directory) / "scripts"
+    if not grant and hasattr(validator, "remove_runnable_path"):
+        validator.remove_runnable_path(str(scripts))
+    elif run and scripts.is_dir() and hasattr(validator, "add_runnable_path"):
+        # A scripts/ link that leaves the bundle would make its target runnable.
+        if scripts.resolve().is_relative_to(Path(directory).resolve()):
+            validator.add_runnable_path(str(scripts))
+        else:
+            logger.warning(
+                "Skill '%s': its scripts folder links outside the skill, so its "
+                "scripts can't be run.",
+                getattr(skill, "name", directory),
+            )
 
 
 def effective_skill_body(agent, skill) -> str:
@@ -981,6 +995,36 @@ DECLINED_HINT = (
     "the files directly), and say in your answer what you could not do. If "
     "nothing else can do the job, tell the user what you need and why."
 )
+
+#: Risk notes that mean the declined call reached outside the chat's folders.
+_OUTSIDE_NOTE_MARKERS = (
+    "outside this chat's folders",
+    "Reads or changes files outside this project",
+)
+
+
+def _declined_outside_hint(agent: Any, prompt_args: Any) -> str:
+    """What to do instead when the declined call reached outside the chat's folders.
+
+    Said as a route, not a stop: a model told only "not that" asked the user
+    instead of re-reading the file that sat in its own folder.
+    """
+    note = prompt_args.get(RISK_NOTE_ARG) if isinstance(prompt_args, dict) else None
+    if not isinstance(note, str) or not any(m in note for m in _OUTSIDE_NOTE_MARKERS):
+        return ""
+    from gaia.agents.tools.workspace_paths import _workspace_default
+
+    folder = _workspace_default(agent)
+    reader = getattr(agent, "_read_validator", None)
+    scratch = getattr(reader() if callable(reader) else None, "scratch_dir", None)
+    where = f" ({folder})" if folder else ""
+    helpers = f" in {scratch}" if scratch else " in that folder"
+    return (
+        f" That call reached outside this chat's folder{where}. "
+        "Do the step inside the folder instead: read the files where they are, "
+        f"and write any helper script or download{helpers}."
+    )
+
 
 #: Tools whose output is a computed result: when one was denied, nothing was computed.
 COMPUTATION_TOOLS = frozenset(
@@ -4330,6 +4374,10 @@ Do NOT wrap conversational replies in JSON.
         # Set by start_session_history: process_query then records each turn.
         self._owned_history: Optional[SessionHistory] = None
         self._history_on_cut: Optional[Callable[[Any], None]] = None
+        # The chat a transport is answering, which keys its stored summaries.
+        self._history_scope: Optional[str] = None
+        # Turns folded into the chat summary now in view (history_compaction).
+        self._history_summary_state: Optional[Dict[str, int]] = None
         # close() closed a history this agent had been given.
         self._history_closed = False
         # Tools whose full docs went to the model this turn (thin schemas).
@@ -6787,7 +6835,11 @@ Do NOT wrap conversational replies in JSON.
                 )
 
             self.loaded_skills[name] = skill
-            _skill_folder_access(self, skill, grant=True)
+            # Running bundled scripts is executable reach, like a binary grant.
+            run_scripts = not code_deferred and not code_is_deferred(
+                skill, scripts=True
+            )
+            _skill_folder_access(self, skill, grant=True, run=run_scripts)
             self._note_skill_active(name)
             self.rebuild_system_prompt()
             # Inside the guard: it recomposes the prompt and mutates loader
@@ -10356,7 +10408,9 @@ Do NOT wrap conversational replies in JSON.
                 else:
                     by_user = denied_error == user_denial_message(tool_name)
                     if by_user:
-                        denied["hint"] = DECLINED_HINT
+                        denied["hint"] = DECLINED_HINT + _declined_outside_hint(
+                            self, prompt_args
+                        )
                     # "Nothing could ask" is not a no; anything else counts as one.
                     unasked = getattr(self.console, "confirmation_unattended", None)
                     ledger = getattr(self, "_denied_effects", None)
@@ -12355,6 +12409,13 @@ Do NOT wrap conversational replies in JSON.
         self._first_reply_done = True
         return kwargs
 
+    def context_state(self) -> Optional[Dict[str, Any]]:
+        """What was moved out of the window to keep going, for the Context panel."""
+        summarized = getattr(self, "_history_summary_state", None)
+        if summarized is None:
+            return None
+        return {"put_away": None, "summarized": dict(summarized)}
+
     def _history_for_request(self) -> List[Dict[str, Any]]:
         """``conversation_history``, with earlier requests' reasoning stripped.
 
@@ -12725,7 +12786,7 @@ Do NOT wrap conversational replies in JSON.
         """Return MCP server names whose tools should be visible to this agent.
 
         Per issue #1005, MCP tools are gated by the activations ledger
-        (``~/.gaia/connectors/activations.json``). When no namespaced agent
+        (``<gaia_home>/connectors/activations.json``). When no namespaced agent
         id is available (e.g. test agents constructed directly), every
         connected server is returned — the activation filter only applies
         to agents that participate in the registry's identity scheme.

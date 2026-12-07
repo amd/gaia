@@ -2369,6 +2369,65 @@ def set_context_cap(body: ContextCapRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=503, detail=str(e)) from e
 
 
+_CLOUD_THINKING_DETAIL = (
+    "Cloud models think at their provider's level; there is nothing to choose."
+)
+
+
+def _thinking_view(model_id: str) -> Dict[str, Any]:
+    from gaia.config import GaiaConfigError
+    from gaia.llm.thinking_choice import stored_thinking_level, thinking_levels
+
+    if _is_cloud(model_id):
+        raise HTTPException(status_code=422, detail=_CLOUD_THINKING_DETAIL)
+    try:
+        stored = stored_thinking_level(model_id)
+    except GaiaConfigError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    options = list(thinking_levels(model_id))
+    return {
+        "model": model_id,
+        "display_name": display_name(model_id),
+        "chosen": stored if stored in options else None,
+        # A saved level the model no longer takes: chat refuses it until it is reset.
+        "stale": stored if stored is not None and stored not in options else None,
+        "options": options,
+    }
+
+
+@router.get("/api/providers/local/thinking")
+def get_thinking(model: str) -> Dict[str, Any]:
+    """The thinking levels *model* may be set to, and the one in force."""
+    return _thinking_view(model.strip())
+
+
+class ThinkingRequest(BaseModel):
+    """``level`` None returns the model to its own default."""
+
+    model: str
+    level: Optional[str] = None
+
+
+@router.put("/api/providers/local/thinking")
+def set_thinking(body: ThinkingRequest) -> Dict[str, Any]:
+    """Remember a thinking level for a model; it applies from the next message."""
+    from gaia.config import GaiaConfigError
+    from gaia.llm.thinking_choice import ThinkingChoiceError, save_thinking_level
+
+    model_id = body.model.strip()
+    if not model_id:
+        raise HTTPException(status_code=422, detail="No model given.")
+    if _is_cloud(model_id):
+        raise HTTPException(status_code=422, detail=_CLOUD_THINKING_DETAIL)
+    try:
+        save_thinking_level(model_id, body.level)
+    except ThinkingChoiceError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except GaiaConfigError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    return _thinking_view(model_id)
+
+
 #: Models whose chosen context size waits for the model to stop being busy.
 _pending_context_reload: set = set()
 

@@ -67,6 +67,12 @@ model below its smallest window: the card says so when your cap is below it, and
 model keeps that smallest window. A **Context size** you pick for one model wins over
 the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
 
+Some models can think more or less before they answer. For those the card also
+has **Thinking level**: a lower level answers sooner, a higher one takes longer
+and can help on hard problems, and **Automatic** is the model's own level. The
+choice is kept for that model and applies from your next message, in the
+terminal UI too. Only levels GAIA has tested on that model are listed.
+
 ### Switching models
 
 The run-mode chip in the composer lists the same models under **Local** and

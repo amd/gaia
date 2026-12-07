@@ -2261,3 +2261,85 @@ def test_a_cited_file_stays_claimed_beside_an_unwritten_save(tmp_path):
 def test_a_save_into_a_file_the_request_never_named_is_still_a_claim(tmp_path):
     ledger = _ran(tmp_path, _TRIAGE, "report.json")
     assert "notes.md" in " ".join(gaps(ledger, "I saved a copy in notes.md."))
+
+
+def _shell_writes(ledger, folder, name, report_cwd=True):
+    ledger.snapshot("run_shell_command", {"command": f"echo hi > {name}"})
+    (folder / name).write_text("hi\n", encoding="utf-8")
+    result = {"status": "success", "return_code": 0}
+    if report_cwd:
+        result["cwd"] = str(folder)
+    ledger.record("run_shell_command", {"command": f"echo hi > {name}"}, result, True)
+
+
+def test_a_bare_output_a_shell_wrote_in_its_own_folder_counts(tmp_path):
+    """The shell had cd'd into the task folder, not the root (#9852)."""
+    task = tmp_path / "task"
+    task.mkdir()
+    ledger = CompletionEvidence("Write setup_summary.md with the steps.", str(tmp_path))
+    _shell_writes(ledger, task, "setup_summary.md")
+    assert ledger.unwritten_outputs() == []
+
+
+def test_a_shell_folder_outside_the_root_counts_when_the_validator_allows_it(
+    tmp_path,
+):
+    root, task = tmp_path / "root", tmp_path / "task"
+    root.mkdir()
+    task.mkdir()
+    validator = MagicMock()
+    validator.validate_read.return_value = (True, "")
+    ledger = CompletionEvidence(
+        "Write setup_summary.md with the steps.", str(root), validator=validator
+    )
+    _shell_writes(ledger, task, "setup_summary.md")
+    assert ledger.unwritten_outputs() == []
+
+
+def test_a_shell_folder_the_validator_refuses_is_not_looked_in(tmp_path):
+    root, task = tmp_path / "root", tmp_path / "task"
+    root.mkdir()
+    task.mkdir()
+    validator = MagicMock()
+    validator.validate_read.return_value = (False, "outside")
+    ledger = CompletionEvidence(
+        "Write setup_summary.md with the steps.", str(root), validator=validator
+    )
+    _shell_writes(ledger, task, "setup_summary.md")
+    assert ledger.unwritten_outputs() == ["setup_summary.md"]
+
+
+def test_a_shell_folder_without_the_file_still_leaves_it_unwritten(tmp_path):
+    task = tmp_path / "task"
+    task.mkdir()
+    ledger = CompletionEvidence("Write setup_summary.md with the steps.", str(tmp_path))
+    _shell_writes(ledger, task, "other.md")
+    assert ledger.unwritten_outputs() == ["setup_summary.md"]
+
+
+def test_an_old_file_in_the_shell_folder_is_not_this_turns_write(tmp_path):
+    task = tmp_path / "task"
+    task.mkdir()
+    (task / "setup_summary.md").write_text("old\n", encoding="utf-8")
+    old = time.time() - 3600
+    os.utime(task / "setup_summary.md", (old, old))
+    ledger = CompletionEvidence("Write setup_summary.md with the steps.", str(tmp_path))
+    _shell_writes(ledger, task, "other.md")
+    assert ledger.unwritten_outputs() == ["setup_summary.md"]
+
+
+@pytest.mark.parametrize("cwd", ["", "bad\x00path", 42, None])
+def test_a_malformed_shell_folder_is_ignored(tmp_path, cwd):
+    ledger = CompletionEvidence("Write setup_summary.md.", str(tmp_path))
+    ledger.snapshot("run_shell_command", {"command": "true"})
+    ledger.record("run_shell_command", {"command": "true"}, {"cwd": cwd}, True)
+    assert ledger.exec_folders == []
+
+
+def test_without_the_shells_folder_the_write_is_not_found(tmp_path):
+    """The control: the folder the shell reported is what finds the file."""
+    task = tmp_path / "task"
+    task.mkdir()
+    ledger = CompletionEvidence("Write setup_summary.md with the steps.", str(tmp_path))
+    _shell_writes(ledger, task, "setup_summary.md", report_cwd=False)
+    assert ledger.unwritten_outputs() == ["setup_summary.md"]

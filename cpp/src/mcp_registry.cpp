@@ -3,8 +3,9 @@
 
 #include "gaia/mcp_registry.h"
 #include "gaia/keyring.h"
+#include "path_utils.h"
 
-#include <cstdlib>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -106,24 +107,23 @@ json normalizeHttpEntry(const std::string& id, const json& entry, const std::str
 // ---------------------------------------------------------------------------
 
 std::string MCPRegistry::configDir() {
-    const char* configured = std::getenv("GAIA_CONFIG_DIR");  // NOLINT(concurrency-mt-unsafe)
-    if (configured && *configured) return configured;
+    // Python's mcp_servers_path() lives under gaia_home(): GAIA_HOME, then
+    // GAIA_CONFIG_DIR, then ~/.gaia. The shared resolver trims whitespace and
+    // expands ~, $VAR / ${VAR} and %VAR% the same way everywhere else does.
+    const std::string home = paths::gaiaHome();
+    if (!home.empty()) return home;
 #ifdef _WIN32
-    const char* profile = std::getenv("USERPROFILE");  // NOLINT(concurrency-mt-unsafe)
-    std::string home = profile ? profile : "C:\\Users\\Default";
-    return home + "\\.gaia";
+    return "C:\\Users\\Default\\.gaia";
 #else
-    const char* home = std::getenv("HOME");  // NOLINT(concurrency-mt-unsafe)
-    std::string h = home ? home : "/tmp";
-    return h + "/.gaia";
+    return "/tmp/.gaia";
 #endif
 }
 
 std::vector<std::string> MCPRegistry::defaultSearchPaths() {
-    fs::path dir(configDir());
+    fs::path dir(fs::u8path(configDir()));
     // Lowest precedence first: `mcp_servers.json` is the file `gaia connectors`
     // maintains and the Python runtime reads, so it wins over `mcp.json`.
-    return {(dir / "mcp.json").string(), (dir / "mcp_servers.json").string()};
+    return {(dir / "mcp.json").u8string(), (dir / "mcp_servers.json").u8string()};
 }
 
 MCPRegistry::MCPRegistry() : MCPRegistry(defaultSearchPaths()) {}
@@ -149,7 +149,7 @@ std::string MCPRegistry::writeTargetPath() const {
 /// means we could not tell — which is not the same as "not configured".
 bool MCPRegistry::pathExists(const std::string& path) {
     std::error_code ec;
-    bool present = fs::exists(path, ec);
+    bool present = fs::exists(fs::u8path(path), ec);
     if (ec) {
         throw MCPRegistryError(
             "Could not check for an MCP server config at " + path + ": " + ec.message() +
@@ -193,7 +193,7 @@ void MCPRegistry::ensureLoadedLocked() const {
     for (const auto& path : searchPaths_) {
         if (!pathExists(path)) continue;
 
-        std::ifstream in(path);
+        std::ifstream in(fs::u8path(path));
         if (!in) {
             throw MCPRegistryError(
                 "MCP server config at " + path + " exists but could not be opened. "
@@ -431,6 +431,102 @@ std::vector<std::string> MCPRegistry::listServers() const {
     ids.reserve(servers_.size());
     for (const auto& kv : servers_) ids.push_back(kv.first);  // std::map: already sorted
     return ids;
+}
+
+// ---------------------------------------------------------------------------
+// Per-agent activations (src/gaia/connectors/activations.py)
+// ---------------------------------------------------------------------------
+
+const std::vector<std::string>& connectorCatalogIds() {
+    // tests/unit/test_cpp_connector_catalog_mirror.py keeps this list equal to REGISTRY.
+    static const std::vector<std::string> kCatalogIds = {
+        "google",
+        "mcp-brave-search",
+        "mcp-discord",
+        "mcp-git",
+        "mcp-github",
+        "mcp-memory",
+        "mcp-notion",
+        "mcp-slack",
+        "mcp-tavily",
+        "microsoft",
+        "microsoft_work",
+    };
+    return kCatalogIds;
+}
+
+std::string mcpActivationsPath() {
+    const std::string home = paths::gaiaHome();
+    if (home.empty()) {
+        throw MCPRegistryError(
+            "Can't find the activations ledger for MCP servers: neither GAIA_HOME nor the home "
+            "folder (USERPROFILE on Windows, HOME elsewhere) is set. Set one and start GAIA again.");
+    }
+    return (fs::u8path(home) / "connectors" / "activations.json").u8string();
+}
+
+json loadMcpActivations(const std::string& path) {
+    const std::string reset = " Delete the file to reset every per-agent activation, then turn "
+                              "connectors on again in Settings > Connectors.";
+    std::error_code ec;
+    const bool present = fs::exists(fs::u8path(path), ec);
+    if (ec) {
+        throw MCPRegistryError("Could not check for the activations ledger at " + path + ": " +
+                               ec.message() + ". Fix the permissions on that path.");
+    }
+    if (!present) return json::object();
+    std::ifstream in(fs::u8path(path));
+    if (!in) {
+        throw MCPRegistryError("The activations ledger at " + path +
+                               " exists but could not be opened. Check the file's permissions.");
+    }
+    json data;
+    try {
+        data = json::parse(in);
+    } catch (const json::parse_error& e) {
+        throw MCPRegistryError("The activations ledger at " + path + " is not valid JSON: " +
+                               e.what() + "." + reset);
+    }
+    if (!data.is_object()) {
+        throw MCPRegistryError("The activations ledger at " + path +
+                               " must be a JSON object, got " + typeName(data) + "." + reset);
+    }
+    if (!data.contains("activations")) return json::object();
+    if (!data["activations"].is_object()) {
+        throw MCPRegistryError("The activations ledger at " + path +
+                               ": \"activations\" must be an object, got " +
+                               typeName(data["activations"]) + "." + reset);
+    }
+    return data["activations"];
+}
+
+namespace {
+
+// Python's bool() of a JSON value, as load_activations() applies it.
+bool truthy(const json& v) {
+    if (v.is_boolean()) return v.get<bool>();
+    if (v.is_number_integer()) return v.get<long long>() != 0;
+    if (v.is_number_unsigned()) return v.get<unsigned long long>() != 0;
+    if (v.is_number_float()) return v.get<double>() != 0.0;
+    if (v.is_string() || v.is_array() || v.is_object()) return !v.empty();
+    return false;
+}
+
+} // anonymous namespace
+
+bool isMcpServerActive(const std::string& serverId, const std::string& agentId,
+                       const json& activations) {
+    // A hand-edited sub-entry that isn't an object counts as no entry, as in Python.
+    if (activations.is_object()) {
+        const auto it = activations.find(serverId);
+        if (it != activations.end() && it->is_object()) {
+            const auto entry = it->find(agentId);
+            if (entry != it->end()) return truthy(*entry);
+        }
+    }
+    if (agentId != kFlagshipAgentId) return false;
+    const auto& catalog = connectorCatalogIds();
+    return std::find(catalog.begin(), catalog.end(), serverId) == catalog.end();
 }
 
 } // namespace gaia

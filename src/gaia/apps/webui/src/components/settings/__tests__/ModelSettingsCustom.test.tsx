@@ -12,12 +12,15 @@ import { ModelSettings } from '../ModelSettings';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
+import * as thinkingApi from '../../../services/thinkingApi';
 import { mockSetupApis } from '../../../test/setupApiMocks';
 import type { ActiveModel, CustomModelReport, ProviderInfo, ProviderModel } from '../../../types';
 
 vi.mock('../../../services/api');
+vi.mock('../../../services/thinkingApi');
 
 const mockedApi = vi.mocked(api);
+const mockedThinking = vi.mocked(thinkingApi);
 
 const GEMMA = 'Gemma-4-E4B-it-GGUF';
 const ADDED = 'user.Qwen3-4B-Instruct-2507-Q4_K_M-GGUF';
@@ -84,6 +87,7 @@ beforeEach(() => {
         provider: 'local', models, memory_gb: 112, memory_source: 'AMD iGPU', capacity_error: null,
     }));
     mockedApi.getContextCap.mockResolvedValue({ max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null });
+    mockedThinking.getThinkingChoice.mockResolvedValue({ model: 'm', display_name: 'm', chosen: null, options: [] });
     mockedApi.getContextChoice.mockRejectedValue(new Error('not needed'));
     mockedApi.getActiveModel.mockResolvedValue(ACTIVE);
 });

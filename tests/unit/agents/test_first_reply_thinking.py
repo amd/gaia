@@ -41,7 +41,7 @@ def test_the_2b_thinks_on_the_first_reply_only():
 
 
 @pytest.mark.parametrize(
-    "model", [SMALL_DEFAULT_MODEL_NAME, "Gemma-4-E4B-it-GGUF", "Qwen3.6-35B-A3B-GGUF"]
+    "model", [SMALL_DEFAULT_MODEL_NAME, "Gemma-4-E4B-it-GGUF", "Qwen4-35B-A3B-GGUF"]
 )
 def test_other_models_are_unchanged(model):
     agent = _agent(model)

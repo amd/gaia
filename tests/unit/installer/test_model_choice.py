@@ -19,7 +19,7 @@ from gaia.llm.lemonade_client import (
 )
 from gaia.llm.model_fit import MachineCapacity
 
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 FLM = "gemma4-it-e2b-FLM"
 
 
@@ -206,6 +206,11 @@ def test_a_remote_server_that_does_not_say_is_unknown():
         ("Insufficient disk space in Lemonade's model cache", "disk_full"),
         ("Connection reset by peer", "network"),
         ("Read timed out", "network"),
+        # curl's own failures from Lemonade's pull: no server reached at all.
+        ("Download failed for x: CURL error: Unsupported protocol", "network"),
+        ("CURL error: Could not resolve host: huggingface.co", "network"),
+        ("SSL certificate problem: unable to get local issuer certificate", "network"),
+        ("HTTP 503 Service Unavailable", "network"),
         ("checkpoint not found on Hugging Face", "lemonade"),
         (
             "Failed to create directory 'C:\\Users\\you\\.cache\\huggingface\\hub\\models--x': "
@@ -282,6 +287,26 @@ def test_keep_trying_never_retries_a_full_disk():
     assert not mc.pull_model(
         client, QWEN, lambda e: None, keep_trying_s=120, sleep=pytest.fail
     )
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "SSL certificate problem: unable to get local issuer certificate",
+        "CURL error: Unsupported protocol",
+        "Proxy error: 407 authentication required",
+    ],
+)
+def test_keep_trying_never_waits_on_an_error_time_cannot_clear(message):
+    client = _FlakyClient([message])
+    assert not mc.pull_model(
+        client, QWEN, lambda e: None, keep_trying_s=120, sleep=pytest.fail
+    )
+    assert len(client.calls) == 1
+
+
+def test_a_model_name_containing_proxy_text_is_not_a_network_error():
+    assert mc.error_kind("checkpoint reverse-proxyless/model not found") == "lemonade"
 
 
 class _SilentRaiser:
