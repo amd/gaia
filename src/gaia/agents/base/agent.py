@@ -40,6 +40,7 @@ from typing import (
     List,
     Literal,
     MutableMapping,
+    NamedTuple,
     Optional,
     Sequence,
     Set,
@@ -51,6 +52,7 @@ from gaia.agents.base import prefix_log, turn_metrics
 from gaia.agents.base.call_risk import (
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
+    RERUN_QUESTION_ARG,
     RISK_NOTE_ARG,
     SCRIPT_ARG,
     SHELL_TOOLS,
@@ -141,7 +143,7 @@ from gaia.agents.base.model_features import (
     platform_withheld_tools,
     withheld_tools,
 )
-from gaia.agents.base.person_approval import visible_strict
+from gaia.agents.base.person_approval import a_person_can_answer, visible_strict
 from gaia.agents.base.planted_instructions import (
     acted_after,
     flag_tool_result,
@@ -981,6 +983,20 @@ DECLINED_HINT = (
     "the files directly), and say in your answer what you could not do. If "
     "nothing else can do the job, tell the user what you need and why."
 )
+
+
+class _Rerun(NamedTuple):
+    """A call that repeats an effect the user declined, put to them once more.
+
+    ``question`` is what the permission card says. ``declined`` and ``repeats``
+    are the two short facts the model is given if the card is refused, so it
+    does not reach the same effect a third way.
+    """
+
+    question: str
+    declined: str
+    repeats: str
+
 
 #: Risk notes that mean the declined call reached outside the chat's folders.
 _OUTSIDE_NOTE_MARKERS = (
@@ -3853,6 +3869,12 @@ class Agent(metaclass=_AgentMeta):
 
     # Seconds spent waiting on a human confirmation, excluded from tool time.
     _confirmation_wait_s: float = 0.0
+
+    # The re-run question for the call being approved (#9855): set by
+    # _check_denied_effects and taken by _execute_tool on that same call. A class
+    # default, so a test double that borrows those methods without ``__init__``
+    # still finds it; the reader is defensive for one that is no subclass.
+    _pending_rerun: Optional["_Rerun"] = None
 
     # Which mixin contributed each system-prompt fragment.
     _mixin_prompt_origins: "Optional[Dict[str, Any]]" = None
@@ -9359,25 +9381,23 @@ Do NOT wrap conversational replies in JSON.
             and not validator.is_write_blocked(path)[0]
         )
 
-    #: The answers the denied-effect question offers.
-    ALLOW_DENIED_EFFECT = "Allow once"
-    KEEP_DENIED_EFFECT = "Don't run it"
-
     def _check_denied_effects(
         self, tool_name: str, tool_args: Optional[Dict[str, Any]]
-    ) -> Tuple[Optional[Dict[str, Any]], bool]:
+    ) -> Optional[Dict[str, Any]]:
         """Stop a call that reaches an effect the user declined this turn.
 
-        Returns ``(refusal, allowed)``. ``allowed`` means the user was just
-        shown this exact call and said yes, which already is their answer to
-        it, so the confirmation prompt is not shown a second time.
+        Returns the tool result that ends the call, or None where the call goes
+        on. A call that repeats a declined effect another way is never waved
+        through: where a person can answer, the re-run question is left for
+        the normal approval path (see :meth:`_rerun_question`), which raises
+        it once on the call's own card; where nobody can, it is refused below.
         """
         # Only the user's own no outlasts turning full access on.
         conflict = self._denied_effects.conflict(
             tool_name, tool_args, by_user_only=Agent._full_access_on(self)
         )
         if conflict is None:
-            return None, False
+            return None
         denial, effect = conflict
         command = render_call(tool_name, tool_args)
         if denial.refused:
@@ -9389,50 +9409,54 @@ Do NOT wrap conversational replies in JSON.
                 effect.describe(),
                 denial.rendered,
             )
-            return (
-                {
-                    **NOT_EXECUTED,
-                    "status": "denied",
-                    # GAIA's own rule, so no surface calls it the user's no.
-                    "denied_by": "policy",
-                    "blocked_effect": effect.describe(),
-                    "declined_call": denial.rendered,
-                    "error": (
-                        f"Not run: this {effect.describe()}, and `{denial.rendered}` "
-                        "was refused earlier in this request. No approval can lift "
-                        "that refusal, so do not reach it with another tool, "
-                        "command, or script. Tell the user it was not done and "
-                        "that they can do it themselves."
-                    ),
-                },
-                False,
+            return {
+                **NOT_EXECUTED,
+                "status": "denied",
+                # GAIA's own rule, so no surface calls it the user's no.
+                "denied_by": "policy",
+                "blocked_effect": effect.describe(),
+                "declined_call": denial.rendered,
+                "error": (
+                    f"Not run: this {effect.describe()}, and `{denial.rendered}` "
+                    "was refused earlier in this request. No approval can lift "
+                    "that refusal, so do not reach it with another tool, "
+                    "command, or script. Tell the user it was not done and "
+                    "that they can do it themselves."
+                ),
+            }
+        question = self._rerun_question(denial, effect, tool_name, tool_args)
+        if question is not None:
+            # Put to the person on the call's own card, which the normal
+            # approval path raises with the call's risk and risk note. Not
+            # pre-allowed: that path must ask, and a grant must not answer.
+            self._pending_rerun = _Rerun(
+                question=question,
+                declined=denial.rendered,
+                repeats=effect.describe(),
             )
-        answer = self._ask_to_lift_denial(denial, effect, command)
-        if answer is True:
-            # Once: the denial stands for any other route this turn.
-            logger.info("User allowed %s after declining %s", command, denial.rendered)
-            return None, True
+            logger.info(
+                "Asking about %s (%s): it %s, which %s earlier as %s",
+                tool_name,
+                command,
+                effect.describe(),
+                denial.who(),
+                denial.rendered,
+            )
+            return None
+        self._pending_rerun = None
 
-        if answer is None and not denial.by_user:
+        if not denial.by_user:
             asked = (
                 "This is a limit on what may run here, not a decision anyone "
                 "made. Do not route around it; if the work needs it, say which "
                 f"command (`{command}`) and why in your answer."
             )
-        elif answer is None:
+        else:
             asked = (
                 "Carry on by a different means if there is one. If the task "
                 "cannot be finished without this, ask the user: name the exact "
                 f"command you need (`{command}`) and why you need it."
             )
-        elif answer is False:
-            Agent._note_declined_call(self, tool_name, tool_args)
-            asked = (
-                "The user was asked about this exact call and said no again. "
-                "Tell them what is blocked and what you can do without it."
-            )
-        else:
-            asked = f"The user was asked about this exact call and replied: {answer!r}."
         logger.info(
             "Refused %s (%s): it %s, which %s earlier as %s",
             tool_name,
@@ -9441,25 +9465,22 @@ Do NOT wrap conversational replies in JSON.
             denial.who(),
             denial.rendered,
         )
-        return (
-            {
-                **NOT_EXECUTED,
-                "status": "denied",
-                # A limit nobody chose is not shown as the user's no.
-                **({} if denial.by_user else {"denied_by": "policy"}),
-                "blocked_effect": effect.describe(),
-                "declined_call": denial.rendered,
-                "error": (
-                    f"Not run: this {effect.describe()}, which {denial.who()} "
-                    f"earlier in this request (`{denial.rendered}` — "
-                    f"{denial.reason}). That no is to this one action, whichever "
-                    "tool carries it, so do not reach it with another tool, "
-                    "command, or script; steps that do something else are still "
-                    f"open. {asked}"
-                ),
-            },
-            False,
-        )
+        return {
+            **NOT_EXECUTED,
+            "status": "denied",
+            # A limit nobody chose is not shown as the user's no.
+            **({} if denial.by_user else {"denied_by": "policy"}),
+            "blocked_effect": effect.describe(),
+            "declined_call": denial.rendered,
+            "error": (
+                f"Not run: this {effect.describe()}, which {denial.who()} "
+                f"earlier in this request (`{denial.rendered}` — "
+                f"{denial.reason}). That no is to this one action, whichever "
+                "tool carries it, so do not reach it with another tool, "
+                "command, or script; steps that do something else are still "
+                f"open. {asked}"
+            ),
+        }
 
     def _note_declined_call(self, tool_name: str, tool_args: Any) -> None:
         """Keep this exact call off the approval card for the rest of the chat."""
@@ -9502,21 +9523,26 @@ Do NOT wrap conversational replies in JSON.
             ),
         }
 
-    def _ask_to_lift_denial(
-        self, denial: Denial, effect: Effect, command: str
-    ) -> Union[bool, str, None]:
-        """Put the rerouted call to the user; None when nobody can answer.
+    def _rerun_question(
+        self, denial: Denial, effect: Effect, tool_name: str, tool_args: Any
+    ) -> Optional[str]:
+        """What the permission card says about a call that repeats a declined
+        effect another way; None where nobody can answer it (#9855).
 
-        True is "allow once", False is "no", a string is whatever else they
-        typed. Consoles without a question channel (plain terminals, headless
-        hosts) get None, and the model is told to ask in its reply instead.
+        A re-run request is a decision about running a command, so it is put
+        on the permission card, where Allow once and Deny are the only answers
+        and nothing typed can be read as a yes. It goes on the call's own
+        card, with that call's risk and risk note: shown ahead of them, a card
+        would call an uninspectable line a read.
+
+        The card is shown only where a person can answer it even while tools
+        are pre-approved, because the user's own no outlasts Full access. That
+        is ``a_person_can_answer``; everywhere else (plain terminals, headless
+        hosts) this returns None and the model is told to ask in its reply.
         """
         console = getattr(self, "console", None)
-        asker = getattr(console, "request_user_input_blocking", None)
-        if (
-            not callable(asker)
-            or getattr(console, "background_mode", False)
-            or not getattr(console, "answers_questions", True)
+        if not a_person_can_answer(console) or not getattr(
+            console, "answers_questions", True
         ):
             return None
         # The user's own words, not the memory context the loop prepends.
@@ -9532,33 +9558,12 @@ Do NOT wrap conversational replies in JSON.
             if denial.by_user
             else f"`{rendered}` was refused"
         )
-        question = (
+        return (
             f"{earlier} earlier in this request. My next "
             f"step{purpose} {_shown_lines(effect.describe())} another way:"
-            f"\n\n{_shown_lines(command)}\n\n"
+            f"\n\n{_shown_lines(render_call(tool_name, tool_args))}\n\n"
             "I stopped instead of running it. Allow it once?"
         )
-        timeout = getattr(console, "confirm_timeout_seconds", None) or 300
-        raw = asker(
-            message=question,
-            choices=[self.ALLOW_DENIED_EFFECT, self.KEEP_DENIED_EFFECT],
-            default_if_no_response=None,
-            timeout_seconds=int(timeout),
-            continue_if_no_response=True,
-        )
-        answer = raw.strip() if isinstance(raw, str) else ""
-        if not answer or answer == "__NO_RESPONSE__":
-            return None
-        lowered = answer.lower().strip(" .!")
-        if lowered == self.KEEP_DENIED_EFFECT.lower() or re.match(
-            r"^(?:no|n|nope|don'?t|do not|stop|cancel)\b", lowered
-        ):
-            return False
-        if lowered == self.ALLOW_DENIED_EFFECT.lower() or re.match(
-            r"^(?:allow|yes|y|yep|yeah|ok|okay|sure|go ahead|do it|run it)\b", lowered
-        ):
-            return True
-        return answer
 
     def _call_is_pre_authorized(
         self, tool_name: str, tool_args: Optional[Dict[str, Any]]
@@ -10146,6 +10151,7 @@ Do NOT wrap conversational replies in JSON.
                 RISK_NOTE_ARG,
                 SCRATCH_ARG,
                 NEEDS_PERSON_ARG,
+                RERUN_QUESTION_ARG,
                 EXACT_TEXT_ARG,
                 RESOLVED_PATH_ARG,
                 SCRIPT_ARG,
@@ -10226,13 +10232,17 @@ Do NOT wrap conversational replies in JSON.
 
         # A "no" covers the effect, not the tool: another route to it is asked
         # about, never taken silently.
-        asked_and_allowed = False
+        rerun = None
         if getattr(self, "_denied_effects", None):
-            rerouted, asked_and_allowed = self._check_denied_effects(
-                tool_name, tool_args
-            )
+            rerouted = self._check_denied_effects(tool_name, tool_args)
             if rerouted is not None:
                 return rerouted
+            # Taken here, at once, and carried as a local: no way out of the rest
+            # of this call can leave it for the next one to show. Read like the
+            # ledger beside it — a test double may borrow this method without
+            # ``__init__`` having run.
+            rerun = getattr(self, "_pending_rerun", None)
+            self._pending_rerun = None
 
         # Guardrail: require explicit user confirmation for high-risk tools.
         # Consoles that cannot reach a human deny rather than answer for them:
@@ -10294,17 +10304,46 @@ Do NOT wrap conversational replies in JSON.
                     "also lets GAIA use that file for the rest of the chat."
                 ),
             }
+        # A call that repeats a declined effect another way is asked about on
+        # this, its own prompt (#9855): the card says what was declined, and
+        # carries this call's risk and risk note with it. NEEDS_PERSON_ARG with
+        # it, so neither a standing grant nor Full access answers for the one
+        # who just said no.
+        #: The declined call and what this repeats, when this card is refused.
+        rerun_of = (rerun.declined, rerun.repeats) if rerun is not None else None
+        if rerun is not None:
+            # The question has nowhere to go but the prompt's arguments. With
+            # none — and a tool not asked about on its own — nothing would say
+            # what this repeats, so it is not run.
+            if not isinstance(prompt_args, dict):
+                return {
+                    **NOT_EXECUTED,
+                    "status": "denied",
+                    "denied_by": "policy",
+                    "blocked_effect": rerun.repeats,
+                    "declined_call": rerun.declined,
+                    "error": (
+                        f"Not run: this {rerun.repeats}, and `{rerun.declined}` "
+                        "was declined earlier in this request. It cannot be "
+                        "asked about here, so do not reach it with another "
+                        "tool, command, or script. Tell the user it was not "
+                        "done and that they can do it themselves."
+                    ),
+                }
+            prompt_args = {
+                **prompt_args,
+                RERUN_QUESTION_ARG: rerun.question,
+                NEEDS_PERSON_ARG: True,
+            }
         # A one-time call is approved on its own prompt, which carries its
-        # risk note — never through the reroute question above. So is a call
-        # only a person may approve, or one approved on its exact text.
+        # risk note. So is a call only a person may approve, one approved on
+        # its exact text, and a re-run of a declined call.
         one_time = isinstance(prompt_args, dict) and bool(
             prompt_args.get(RISK_NOTE_ARG)
             or prompt_args.get(NEEDS_PERSON_ARG)
             or prompt_args.get(EXACT_TEXT_ARG)
         )
-        if (not asked_and_allowed or one_time) and self._tool_requires_confirmation(
-            tool_name, tool_args
-        ):
+        if one_time or self._tool_requires_confirmation(tool_name, tool_args):
             # Handed-over text asks for no command or file change; a person
             # asked to approve one would only be pressing Deny. Under full
             # access nobody is asked, so the call runs.
@@ -10381,6 +10420,10 @@ Do NOT wrap conversational replies in JSON.
                         forget(tool_args)
                 denied_error = self._confirmation_denied_error(tool_name)
                 denied = {"status": "denied", "error": denied_error}
+                if rerun_of:
+                    # Stopped on its card, so nothing ran — as on every other
+                    # call refused before running.
+                    denied.update(NOT_EXECUTED)
                 if self.console.confirmation_timed_out(tool_name) is True:
                     # Nobody said no, so this is not a refusal to route around.
                     denied["timed_out"] = True
@@ -10393,6 +10436,23 @@ Do NOT wrap conversational replies in JSON.
                         denied["hint"] = DECLINED_HINT + _declined_outside_hint(
                             self, prompt_args
                         )
+                        if rerun_of:
+                            # The model asked to run, another way, what the
+                            # user had already declined, and the user said no
+                            # to this too. Name both, or the next route to the
+                            # same effect is tried.
+                            declined, repeats = rerun_of
+                            denied["declined_reroute"] = True
+                            # ``repeats`` is a third-person phrase ("runs `x`",
+                            # "changes y"), as the card and the refusal name it.
+                            denied["error"] = (
+                                f"{denied_error} This call {repeats} another "
+                                f"way, which the user had already declined "
+                                f"(`{declined}`), and they said no to this "
+                                "too. Do not reach it with another tool, "
+                                "command, or script; tell the user what is "
+                                "blocked and what you can do without it."
+                            )
                     # "Nothing could ask" is not a no; anything else counts as one.
                     unasked = getattr(self.console, "confirmation_unattended", None)
                     ledger = getattr(self, "_denied_effects", None)
