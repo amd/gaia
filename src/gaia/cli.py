@@ -5374,8 +5374,10 @@ def main():
                 if getattr(args, "force", False):
                     # Identity-checked above; taskkill /T also reaps adapter children.
                     if os.name == "nt":
+                        from gaia.utils.process_tree import taskkill_exe
+
                         result = subprocess.run(
-                            ["taskkill", "/F", "/T", "/PID", str(pid)],
+                            [taskkill_exe(), "/F", "/T", "/PID", str(pid)],
                             capture_output=True,
                             text=True,
                             check=False,
@@ -10726,8 +10728,10 @@ def handle_mcp_stop(_args):
         try:
             print(f"🔄 Stopping MCP bridge process (PID: {pid})")
             if sys.platform.startswith("win"):
+                from gaia.utils.process_tree import taskkill_exe
+
                 subprocess.run(
-                    ["taskkill", "/F", "/PID", str(pid)], check=True, timeout=30
+                    [taskkill_exe(), "/F", "/PID", str(pid)], check=True, timeout=30
                 )
                 print(f"✅ Stopped MCP bridge (PID: {pid})")
             else:
