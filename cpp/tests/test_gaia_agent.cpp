@@ -4362,3 +4362,28 @@ TEST(GaiaAgentTest, LocalOnlyLeavesWebSearchOn) {
     EXPECT_NE(off.value("error", "").find("internet is off"), std::string::npos) << off.dump();
     EXPECT_EQ(hits.load(), 1) << "no request with the internet off";
 }
+
+// A command's description titles its step for the user; it never changes what runs.
+TEST(GaiaAgentTest, ACommandsDescriptionIsOptionalAndOnlyATitle) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    const ToolInfo* bash = agent.toolRegistry().findTool("bash_execute");
+    ASSERT_NE(bash, nullptr);
+    const auto param = std::find_if(bash->parameters.begin(), bash->parameters.end(),
+                                    [](const ToolParameter& p) { return p.name == "description"; });
+    ASSERT_NE(param, bash->parameters.end());
+    EXPECT_FALSE(param->required);
+    EXPECT_EQ(bash->displayOnlyArgs, std::vector<std::string>{"description"});
+    EXPECT_NE(agent.toolRegistry().formatForPrompt().find("description?: string"), std::string::npos);
+
+    const json plain = agent.toolRegistry().executeTool("bash_execute", json{{"command", "echo hi"}});
+    const json titled = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", "echo hi"}, {"description", "Saying hi"}});
+    EXPECT_EQ(plain.value("stdout", "?"), titled.value("stdout", "!")) << titled.dump();
+    EXPECT_EQ(titled.value("exit_code", -1), 0) << titled.dump();
+}

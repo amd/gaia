@@ -155,6 +155,7 @@ public:
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
+    std::string toolCallRule() const override;
     std::string getSystemPromptTail() const override { return systemContext(); }
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.

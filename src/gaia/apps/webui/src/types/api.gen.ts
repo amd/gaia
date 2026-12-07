@@ -292,6 +292,7 @@ export interface AgentListResponse {
  */
 export interface AgentStepResponse {
   active?: boolean;
+  autoApproved?: ("full_access" | "accept_edits") | null;
   autoDeclined?: boolean | null;
   commandOutput?: CommandOutputResponse | null;
   currentStep?: number | null;
@@ -308,6 +309,7 @@ export interface AgentStepResponse {
   mcpServer?: string | null;
   mcpServerLabel?: string | null;
   mcpTool?: string | null;
+  modelTitle?: boolean | null;
   narration?: string | null;
   needsModel?: string | null;
   planNarrations?: string[] | null;
@@ -320,6 +322,7 @@ export interface AgentStepResponse {
   result?: string | null;
   ruleIds?: string[] | null;
   skipped?: boolean | null;
+  stageStatuses?: ("pending" | "in_progress" | "completed")[] | null;
   success?: boolean | null;
   timedOut?: boolean | null;
   timestamp?: number;

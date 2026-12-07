@@ -226,7 +226,7 @@ describe('long step output', () => {
     it('shows a truncation envelope as plain text with real line breaks and a note', () => {
         const { container } = renderStep(envelope);
 
-        const content = container.querySelector('.step-detail-result .detail-result-content')!;
+        const content = container.querySelector('.flow-io-out .detail-result-content')!;
         expect(content.textContent).not.toContain('"truncated"');
         expect(content.textContent).not.toContain('\\n');
         expect(content.textContent!.startsWith('C:\\Windows\\System32\\drivers\\d0.sys\nC:\\Windows')).toBe(true);

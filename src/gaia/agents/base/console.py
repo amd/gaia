@@ -567,6 +567,9 @@ class OutputHandler(ABC):
     def report_speed(self, tokens: int, ms: int) -> None:
         """How fast the model is writing: *tokens* after its first, *ms* since it. Optional."""
 
+    def report_tool_output(self, lines: List[str]) -> None:
+        """The last few lines the running tool's command printed, masked. Optional."""
+
     def restart_answer(self, message: str) -> None:
         """The reply streamed so far was cut off and the step starts over.
 

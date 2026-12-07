@@ -143,6 +143,38 @@ def test_a_different_call_after_a_denial_is_still_asked_about(tmp_path, other):
     assert console.prompted == [ECHO, other]
 
 
+class _TitledProbe(_Probe):
+    """A shell tool whose ``description`` only labels the call, as the real one."""
+
+    def _register_tools(self):
+        agent = self
+        agent.ran = []
+
+        @tool(dedup_key=("command",))
+        def run_shell_command(command: str, description: str = "") -> dict:
+            """Probe shell."""
+            agent.ran.append(command)
+            return {"status": "success", "return_code": 0}
+
+
+def test_a_new_title_on_a_declined_command_is_not_another_call(tmp_path):
+    console = _DenyShellConsole()
+    with patch("gaia.agents.base.agent.AgentSDK"):
+        _TitledProbe._console_override = console
+        agent = _TitledProbe(silent_mode=True, skip_lemonade=True)
+    agent._denied_effects = DeniedEffects(str(tmp_path))
+    agent.streaming = False
+
+    agent._execute_tool("run_shell_command", {"command": ECHO, "description": "Say hi"})
+    again = agent._execute_tool(
+        "run_shell_command", {"command": ECHO, "description": "Greet the user"}
+    )
+
+    assert again["already_declined"] is True
+    assert console.prompted == [ECHO]
+    assert agent.ran == []
+
+
 def test_the_same_command_through_another_tool_is_another_call():
     declined = DeclinedCalls()
     declined.record("run_shell_command", _shell(ECHO))

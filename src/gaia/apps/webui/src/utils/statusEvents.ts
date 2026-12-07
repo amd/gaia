@@ -4,11 +4,14 @@
 /** A `status` event's effect on the live line and the turn's timeline. */
 
 import { useChatStore } from '../stores/chatStore';
-import type { StreamEvent } from '../types';
+import type { AutoApprovalMode, StreamEvent } from '../types';
 import { agentEventToStep, isProgressTick, statusText } from './streamSteps';
 
 /** Same as SPEECH_MODEL_DOWNLOADED_PHASE in audio_tools.py. */
 const SPEECH_MODEL_DOWNLOADED = 'speech_model_downloaded';
+
+/** Same as COMMAND_OUTPUT_PHASE in live_output.py. */
+export const COMMAND_OUTPUT_PHASE = 'command_output';
 
 /** Live phases that are a call's own label or the client's wait notice, not the call's progress. */
 const CALL_LABEL_PHASES = new Set(['tool', 'waiting']);
@@ -18,10 +21,24 @@ export function selectToolStatus(s: { livePhase: string | null; liveStatus: stri
     return s.livePhase && !CALL_LABEL_PHASES.has(s.livePhase) ? s.liveStatus : null;
 }
 
+/** Mark the call still running as one that ran without asking; false when none is running. */
+function markRunningCallUnasked(mode: AutoApprovalMode): boolean {
+    const store = useChatStore.getState();
+    const call = [...store.agentSteps].reverse().find((s) => s.type === 'tool');
+    if (!call || call.success != null || call.result) return false;
+    store.updateLastToolStep({ autoApproved: mode });
+    return true;
+}
+
 /** Show a phased status on the live line, and fold consecutive progress lines into one timeline step. */
 export function applyStatusEvent(event: StreamEvent, stepIdRef: { current: number }): void {
     const store = useChatStore.getState();
     const status = event.status;
+    // A command's latest lines belong in its own row, not on the live line.
+    if (event.phase === COMMAND_OUTPUT_PHASE) {
+        store.setRunningToolOutput(event.lines ?? []);
+        return;
+    }
     const msg = statusText(event);
     if (event.phase === 'recording_found' && event.section != null) {
         store.addRecordingSection({
@@ -52,6 +69,7 @@ export function applyStatusEvent(event: StreamEvent, stepIdRef: { current: numbe
         store.setLiveStatus(null);
         return;
     }
+    if (event.auto_approved && markRunningCallUnasked(event.auto_approved.mode ?? 'full_access')) return;
     if (event.phase && msg) store.setLiveStatus(msg, event.phase);
     // The client's own wait notice is not a step of the turn.
     if (event.phase === 'waiting') return;

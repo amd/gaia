@@ -8,6 +8,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
+### Added
+
+- **A running command shows what it prints.** While a shell command runs, a
+  `status` with phase `command_output` carries its last few lines in `lines`,
+  masked like its result, so a client can show them on the call's row.
+
 ### Changed
 
 - **SKILL.md names Qwen4-35B-A3B as the large default.** `gaia init` now picks

@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo } from 'react';
 import {
     ChevronRight,
     Wrench,
@@ -26,6 +26,7 @@ import {
     Brain,
     MessageCircleQuestionMark,
     Circle,
+    CircleDot,
     Sparkles,
     Link,
     AudioLines,
@@ -40,19 +41,19 @@ import {
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, safeUrlTransform } from '../utils/markdown';
-import type { AgentStep, CommandOutput, RetrievalChunk } from '../types';
+import type { AgentStep, CommandOutput, RetrievalChunk, StageStatus } from '../types';
 import * as api from '../services/api';
 import { CodeBlock } from './PermissionPrompt';
 import { log } from '../utils/logger';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { StepResult } from './LongContent';
-import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
+import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
-import { localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
+import { localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
 import { ensureModel } from '../stores/modelNeededStore';
 import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
-import { eyesPhase, type EyesGlyph } from '../utils/gaiaEyes';
+import { eyesPhase, type EyesGlyph, type EyesPhase } from '../utils/gaiaEyes';
 import { visibleName, markStrayDirection } from './CalendarApproval';
 
 // ── Tool metadata: friendly names, icons, colors ──────────────────────────
@@ -294,6 +295,11 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             return t.bare('live.toolAction', { action: toolFallbackLabel(step, t), detail: compactDetail(detail) });
         }
     }
+    // GAIA's own plain title for a command, in the chosen language; a model's own title stays as written.
+    if (bare === 'run_shell_command' && step.narration && !step.modelTitle) {
+        const titled = localizeCommandTitle(t, step.narration);
+        if (titled) return titled;
+    }
     const saved = finishedMemoryRow(step, bare, t);
     if (saved) return saved;
     return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
@@ -447,6 +453,7 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
             if (lastPlan && samePlan(lastPlan.planSteps, step.planSteps)) {
                 if (step.currentStep != null) lastPlan.currentStep = step.currentStep;
                 if (step.planNarrations) lastPlan.planNarrations = step.planNarrations;
+                if (step.stageStatuses) lastPlan.stageStatuses = step.stageStatuses;
                 planSpan.get(lastPlan.id)!.anchor = rawIdx;
                 return;
             }
@@ -464,7 +471,7 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
             const prevTool = j >= 0 ? result[j] : undefined;
             if (prevTool && prevTool.type === 'tool' && !prevTool.active && sameCall(prevTool, step)
                 && (step.active || prevTool.success === step.success)) {
-                result[j] = { ...step, id: prevTool.id, count: (prevTool.count ?? 1) + 1 };
+                result[j] = { ...step, id: prevTool.id, count: (prevTool.count ?? 1) + 1, autoApproved: step.autoApproved ?? prevTool.autoApproved };
                 return;
             }
             result.push({ ...step });
@@ -503,9 +510,77 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
         const callsSince = steps.slice(span.anchor + 1, span.end).filter((s) => s.type === 'tool');
         // A plan the agent replaced is no longer running, whatever the turn is doing.
         const running = isActive && row === lastPlan;
-        row.planStatuses = planStatuses(row.planSteps.length, row.currentStep, callsSince, running);
+        row.planStatuses = row.stageStatuses
+            ? stageItemStatuses(row.stageStatuses, running, !running && cutShort(callsSince))
+            : planStatuses(row.planSteps.length, row.currentStep, callsSince, running);
     }
     return result;
+}
+
+/** A call with no outcome once the turn ended was cut short (Stop, timeout). */
+function cutShort(calls: AgentStep[]): boolean {
+    const last = calls[calls.length - 1];
+    return !!last && !last.active && last.success == null && !last.result;
+}
+
+/**
+ * The model's stage list as the checklist shows it. A finished turn did every stage,
+ * even one the model never ticked off, unless it failed or stopped short: then a
+ * failed stage shows failed, the stage it stopped on shows stopped, and the rest stay pending.
+ */
+export function stageItemStatuses(
+    statuses: StageStatus[],
+    running: boolean,
+    stoppedShort: boolean,
+    failedIndices?: boolean[],
+): PlanItemStatus[] {
+    const inProgress = statuses.indexOf('in_progress');
+    const firstPending = statuses.findIndex((s) => s !== 'completed');
+    const activeIndex = inProgress >= 0 ? inProgress : firstPending;
+    const anyFailed = !running && Boolean(failedIndices?.some(Boolean));
+    return statuses.map((s, i) => {
+        if (!running && failedIndices?.[i]) return 'failed';
+        if (s === 'completed') return 'done';
+        if (running) return s === 'in_progress' ? 'running' : 'pending';
+        if (anyFailed) return 'pending';
+        if (!stoppedShort) return 'done';
+        return i === activeIndex ? 'stopped' : 'pending';
+    });
+}
+
+const isStageList = (s: AgentStep) => s.type === 'plan' && !!s.stageStatuses?.length && !!s.planSteps?.length;
+
+/** The model's stages (its latest list), each with the steps taken while it was the one in progress. */
+export interface StageView {
+    texts: string[];
+    statuses: PlanItemStatus[];
+    segments: AgentStep[][];
+    /** Whether each stage's segment contains a turn-ending error or policy alert. */
+    failed: boolean[];
+    /** The stage the latest steps fall under: the one in progress, else the first not done. */
+    current: number;
+}
+
+export function stagesOf(steps: AgentStep[], running: boolean, stoppedShort: boolean): StageView | null {
+    const latest = [...steps].reverse().find(isStageList);
+    if (!latest) return null;
+    const texts = latest.planNarrations?.length === latest.planSteps!.length ? latest.planNarrations! : latest.planSteps!;
+    const segments: AgentStep[][] = texts.map(() => []);
+    let current = 0;
+    for (const step of steps) {
+        if (!isStageList(step)) {
+            segments[current].push(step);
+            continue;
+        }
+        // A list sent again after a replan may be longer or shorter: steps land on the nearest stage.
+        const marks = step.stageStatuses!;
+        const at = marks.indexOf('in_progress');
+        const next = at >= 0 ? at : marks.findIndex((m) => m !== 'completed');
+        current = Math.min(next >= 0 ? next : texts.length - 1, texts.length - 1);
+    }
+    const failed = segments.map((segment) => consolidateSteps(segment, false).some(isTurnError));
+    const cut = stoppedShort || failed.some(Boolean) || (!running && cutShort(steps.filter((s) => s.type === 'tool')));
+    return { texts, statuses: stageItemStatuses(latest.stageStatuses!, running, cut, failed), segments, failed, current };
 }
 
 /** `8` -> "8s", `125` -> "2m 05s". */
@@ -560,9 +635,22 @@ function skillName(row: ActivityRow): string | undefined {
 /** Most kinds of step named in a folded run before "and N more". */
 const SUMMARY_KINDS = 3;
 
-/** The one line a folded run of steps shows: what it did, in order. */
+/** The one line a folded turn shows: what it did, in order, then how many calls failed. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
-    const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number }[] = [];
+    // Written once per language, so a bracketed locale brackets the whole line, not each piece.
+    return t.compose((sayIn) => summaryIn(rows, sayIn));
+}
+
+/** "Ran 3 commands" where a step has a counted phrase, else "Checked this PC 2 times". */
+function countedPhrase(label: MessageRef, n: number, sayIn: Say): string {
+    const done = /^tool\.(.+)\.done$/.exec(label.ref)?.[1];
+    const counted = done && `tool.${done}.count.other`;
+    if (counted && isMessageKey(counted)) return sayIn(counted, { n });
+    return sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n });
+}
+
+function summaryIn(rows: ActivityRow[], sayIn: Say): string {
+    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number }[] = [];
     for (const row of rows) {
         let label: MessageRef;
         let failedLabel: MessageRef | undefined;
@@ -572,57 +660,76 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         else if (row.type === 'tool' && row.declined) label = ref('activity.youDeclined');
         else if (row.type === 'tool' && row.refused) label = ref('activity.gaiaRefused');
         else if (row.type === 'tool') {
-            const meta = getToolMeta(row.tool, row);
             const skill = skillName(row);
-            label = skill ? ref('activity.usedSkill', { name: skill }) : meta.label;
+            const meta = getToolMeta(row.tool, row);
+            // Git's read tools (log, status, diff…) are one kind of looking: "Checked git", not "Used git log, used git status".
+            const gitLook = !skill && /^git_/.test((row.tool ?? '').slice((row.tool ?? '').lastIndexOf('/') + 1));
+            label = skill ? ref('activity.usedSkill', { name: skill }) : gitLook ? ref('activity.checkedGit') : meta.label;
             failedLabel = skill ? ref('activity.skillFailed', { name: skill }) : ref('tool.failed', { label: meta.activeLabel });
         }
         else if (row.type === 'policy_alert') label = ref('activity.blocked');
         else if (row.type === 'error') label = ref('activity.hitError');
         else if (row.type === 'plan') label = ref('activity.madePlan');
         else continue;
+        // "Checked git" is said once however many looks it took.
+        const n = label.ref === 'activity.checkedGit' ? 0 : row.count ?? 1;
+        const failures = row.type === 'tool' && row.success === false && !declinedCall(row) && !row.timedOut ? n : 0;
         const id = `${label.ref}:${JSON.stringify(label.params ?? {})}`;
-        const failed = row.type === 'tool' && row.success === false;
         const seen = kinds.find((k) => k.id === id);
-        const n = row.count ?? 1;
         if (seen) {
             seen.count += n;
-            seen.allFailed &&= failed;
-            seen.failures += failed ? n : 0;
+            seen.failures += failures;
         }
-        else kinds.push({ label, failedLabel, allFailed: failed, failures: failed ? n : 0, id, count: n });
+        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures });
     }
-    // Written once per language, so a bracketed locale brackets the whole line, not each piece.
-    return t.compose((sayIn) => {
-        if (kinds.length === 0) return sayIn('activity.thoughtThrough');
-        const parts = kinds.slice(0, SUMMARY_KINDS).map((k, i) => {
-            // "Saved to memory" over calls that all failed would claim they worked.
-            const shown = k.allFailed && k.failedLabel ? k.failedLabel : k.label;
-            const label = sayIn(shown.ref, shown.params);
-            const text = i === 0 ? label : label.charAt(0).toLowerCase() + label.slice(1);
-            const counted = k.count > 1 ? `${text} ×${k.count}` : text;
-            // "Ran command ×3" over one that failed would hide the failure.
-            const some = k.failedLabel && !k.allFailed && k.failures > 0;
-            return some ? sayIn('activity.someFailed', { text: counted, n: k.failures }) : counted;
-        });
-        const list = parts.join(sayIn('activity.summarySep'));
-        const rest = kinds.length - parts.length;
-        return rest > 0 ? sayIn('activity.summaryMore', { list, n: rest }) : list;
+    // "Saved 1 thing to memory, 1 failed" would claim it saved; a kind that only failed says so in its own words.
+    const allFailed = (k: (typeof kinds)[number]) => !!k.failedLabel && k.failures === k.count;
+    const failed = kinds.reduce((n, k) => n + (allFailed(k) ? 0 : k.failures), 0);
+    const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+    if (kinds.length === 0) return sayIn('activity.thoughtThrough');
+    const parts = kinds.slice(0, SUMMARY_KINDS).map((k, i) => {
+        const text = countedPhrase(allFailed(k) ? k.failedLabel! : k.label, k.count, sayIn);
+        return i === 0 ? text : lower(text);
     });
+    const list = parts.join(sayIn('activity.summarySep'));
+    const rest = kinds.length - parts.length;
+    const said = rest > 0 ? sayIn('activity.summaryMore', { list, n: rest }) : list;
+    // "Ran 3 commands" alone would hide that one of them failed.
+    return failed > 0 ? `${said}${sayIn('activity.summarySep')}${sayIn('activity.summaryFailed.other', { n: failed })}` : said;
 }
 
-/** A failed call the agent recovered from stays folded; a turn-level error never hides behind a click. */
-/** The rows a finished timeline group shows, as the component draws them. */
+/** The rows a finished stretch of steps shows, as the component draws them. */
 function doneRows(rows: ActivityRow[]): ActivityRow[] {
     return foldThoughts(rows.filter((r) => shownWhenDone(r) || isWarning(r) || isKept(r)));
 }
 
+/** Every row a finished turn draws, notes left out. */
+function allDoneRows(timeline: TimelineItem[]): ActivityRow[] {
+    return timeline.flatMap((item) => (item.kind === 'steps' ? doneRows(item.rows) : []));
+}
+
+/**
+ * Whether a finished turn folds behind its one summary line. A turn that hit an
+ * error, or was stopped or cut off (`keepOpen`), stays open so the user sees what
+ * happened; a turn of one line has nothing to fold.
+ */
+export function foldsWhenDone(timeline: TimelineItem[], keepOpen = false): boolean {
+    if (keepOpen) return false;
+    const rows = allDoneRows(timeline);
+    if (rows.some(isTurnError)) return false;
+    return rows.length + timeline.filter((item) => item.kind === 'note').length >= 2;
+}
+
+function declinedCall(r: ActivityRow): boolean {
+    return r.type === 'tool' && !!(r.declined || r.refused || r.autoDeclined || r.skipped);
+}
+
 /**
  * Where a turn's final icon shows: on the row of the thought that led to the
- * answer, or, once the turn is done and that thought is folded away, on its
- * group's summary line. Nowhere when the turn ended on something else.
+ * answer, or, once the turn is done and folded, on its summary line. Nowhere
+ * when the turn ended on something else.
  */
-export function finalGlyphSpot(rows: ActivityRow[], timeline: TimelineItem[], running: boolean): { rowId?: number; summary?: boolean } {
+export function finalGlyphSpot(rows: ActivityRow[], timeline: TimelineItem[], running: boolean, keepOpen = false): { rowId?: number; summary?: boolean } {
     const last = [...rows].reverse().find((r) => r.type === 'thinking' || r.type === 'tool');
     if (!last || last.type !== 'thinking') return {};
     if (running) return { rowId: last.id };
@@ -631,15 +738,16 @@ export function finalGlyphSpot(rows: ActivityRow[], timeline: TimelineItem[], ru
     const visible = doneRows(item.rows);
     const end = visible[visible.length - 1];
     if (!end || end.type !== 'thinking') return {};
-    if (visible.length === 1) return { rowId: end.id };
-    const quiet = !visible.some(isTurnError) && !visible.some((r) => r.type === 'tool' && (r.declined || r.refused || r.autoDeclined || r.skipped));
-    return quiet ? { summary: true } : {};
+    const all = allDoneRows(timeline);
+    if (all.some(isTurnError)) return {};
+    if (!foldsWhenDone(timeline, keepOpen)) return { rowId: end.id };
+    return all.some(declinedCall) ? {} : { summary: true };
 }
 
 /** Whether a finished turn's timeline shows its final icon, so no line of its own is needed. */
-export function timelineShowsFinalGlyph(steps: AgentStep[], answer = ''): boolean {
+export function timelineShowsFinalGlyph(steps: AgentStep[], answer = '', keepOpen = false): boolean {
     const rows = consolidateSteps(steps, false);
-    const spot = finalGlyphSpot(rows, toTimeline(rows, answer), false);
+    const spot = finalGlyphSpot(rows, toTimeline(rows, answer), false, keepOpen);
     return spot.rowId !== undefined || !!spot.summary;
 }
 
@@ -696,6 +804,8 @@ export function thoughtDurations(steps: AgentStep[]): Map<number, number> {
 
 interface AgentActivityProps {
     steps: AgentStep[];
+    /** What the eyes show while the model works between steps: reading, searching, waiting on the user. */
+    livePhase?: EyesPhase;
     /** Whether a step is running right now. */
     isActive: boolean;
     /** Whether the turn is still in flight, between steps included. */
@@ -704,6 +814,8 @@ interface AgentActivityProps {
     awaitingUser?: boolean;
     /** What the model is doing between steps; drawn at the end of the timeline while no row is live. */
     liveLine?: React.ReactNode;
+    /** The model is still working on this turn, so between steps the line names what it is doing. */
+    modelWorking?: boolean;
     /** This turn may show GAIA's mood (streaming, or the chat's latest answer): its last step plays it. */
     moodHost?: boolean;
     /** What GAIA's eyes settle on for this reply, shown where the thought that led to it is. */
@@ -712,6 +824,10 @@ interface AgentActivityProps {
     toolStatus?: string | null;
     /** The turn's answer, so a note it repeats is not shown twice. */
     answer?: string;
+    /** How long the turn took; its folded line ends with it ("· 2m 10s"). */
+    workedMs?: number;
+    /** The turn was stopped, cut off or failed, so it stays open for the user to see what happened. */
+    keepOpen?: boolean;
 }
 
 const needsVision = (step: AgentStep) => step.type === 'tool' && step.needsModel === 'vision' && !step.active;
@@ -729,10 +845,141 @@ function VisionOffer() {
     );
 }
 
-/** The turn as a timeline: the agent's notes in full, the steps between them folded once done. */
-export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer }: AgentActivityProps) {
+/** A turn's steps: under the model's stages when it listed them, else as one run. */
+export function AgentActivity(props: AgentActivityProps) {
+    const { steps, isActive, running = isActive, keepOpen = false } = props;
+    const stages = useMemo(() => stagesOf(steps, running, keepOpen), [steps, running, keepOpen]);
+    // While the turn runs, its live line keeps one place under the stages, so the eyes never move or remount.
+    const liveSteps = !stages ? steps : running ? stages.segments[stages.current] : null;
+    return (
+        <>
+            {stages && <StageList key="stages" {...props} running={running} stages={stages} />}
+            {liveSteps && (
+                <StepsActivity
+                    key="steps"
+                    {...props}
+                    steps={liveSteps}
+                    startedAt={stages ? steps[0]?.timestamp : undefined}
+                />
+            )}
+        </>
+    );
+}
+
+/** What a stage has to show once opened: its notes and the steps it took. */
+function stageHasRows(segment: AgentStep[], answer?: string): boolean {
+    return toTimeline(consolidateSteps(segment, false), answer).some((item) => item.kind === 'note' || doneRows(item.rows).length > 0);
+}
+
+/**
+ * The stages as a checklist. Each finished stage opens to the steps taken for it;
+ * the one under way has its steps on the live line below. A finished turn folds to one line.
+ */
+function StageList({ steps, stages, running, moodHost = false, finalGlyph = 'brain', answer, workedMs, keepOpen = false }: AgentActivityProps & { running: boolean; stages: StageView }) {
     const t = useT();
-    const [openGroups, setOpenGroups] = useState<Map<number, boolean>>(new Map());
+    const [open, setOpen] = useState(false);
+    const [toggled, setToggled] = useState<Set<number>>(() => new Set());
+    const listId = useId();
+    const rows = useMemo(() => consolidateSteps(steps.filter((s) => !isStageList(s)), running), [steps, running]);
+    const shown = useMemo(() => stages.segments.map((segment) => stageHasRows(segment, answer)), [stages, answer]);
+    const failed = stages.failed;
+    // A turn stopped short stays open, like a run of steps does.
+    const folds = !running && !keepOpen;
+    const endStage = stages.current;
+    // A turn stopped short opens where it stopped, and a stage that failed shows why.
+    const startsOpen = (i: number) => failed[i] || (!running && keepOpen && i === endStage);
+    const isOpen = (i: number) => toggled.has(i) !== startsOpen(i);
+    const toggle = (i: number) => setToggled((prev) => {
+        const next = new Set(prev);
+        if (next.has(i)) next.delete(i);
+        else next.add(i);
+        return next;
+    });
+    return (
+        <MoodHostContext.Provider value={moodHost}>
+        <div className={`agent-activity ${running ? 'active' : 'done'} staged ${folds && !open ? 'folded' : 'open'}`}>
+            {folds && (
+                <TurnSummary
+                    rows={rows}
+                    open={open}
+                    controls={listId}
+                    workedMs={workedMs}
+                    glyph={!open && finalGlyph !== 'brain' ? finalGlyph : undefined}
+                    hostsMood={!open && moodHost}
+                    onToggle={() => setOpen((o) => !o)}
+                />
+            )}
+            {(!folds || open) && (
+                <ol className="flow-stages" id={listId} aria-label={t('activity.plan')}>
+                    {stages.texts.map((text, i) => {
+                        const status = stages.statuses[i];
+                        // The stage under way shows its steps on the live line instead.
+                        const opens = shown[i] && !(running && i === endStage);
+                        const stageOpen = opens && isOpen(i);
+                        const stepsId = `${listId}-${i}`;
+                        const head = (
+                            <>
+                                {/* Keyed by status, so a stage being ticked off plays its change. */}
+                                <span key={status} role="img" className="flow-stage-icon" aria-label={t.bare(PLAN_STATUS_LABEL[status])}>
+                                    <StageIcon status={status} />
+                                </span>
+                                <span className="flow-stage-text" dir="auto">{text}</span>
+                                {opens && <ChevronRight size={12} className={`flow-tool-chevron ${stageOpen ? 'expanded' : ''}`} />}
+                            </>
+                        );
+                        return (
+                            <li key={i} className={`flow-stage ${status}`}>
+                                {opens ? (
+                                    <button type="button" className="flow-stage-head" aria-expanded={stageOpen} aria-controls={stepsId} onClick={() => toggle(i)}>
+                                        {head}
+                                    </button>
+                                ) : (
+                                    <div className="flow-stage-head">{head}</div>
+                                )}
+                                {stageOpen && (
+                                    <div className="flow-stage-steps" id={stepsId}>
+                                        <StepsActivity
+                                            steps={stages.segments[i]}
+                                            isActive={false}
+                                            running={false}
+                                            flat
+                                            keepOpen={keepOpen}
+                                            answer={answer}
+                                            moodHost={moodHost && !running && i === endStage}
+                                            finalGlyph={!running && i === endStage ? finalGlyph : 'brain'}
+                                        />
+                                    </div>
+                                )}
+                            </li>
+                        );
+                    })}
+                </ol>
+            )}
+        </div>
+        </MoodHostContext.Provider>
+    );
+}
+
+/** A stage's mark: ticked, under way, stopped short or not started. */
+function StageIcon({ status }: { status: PlanItemStatus }) {
+    if (status === 'done') return <CheckCircle2 size={14} className="plan-icon-done" />;
+    if (status === 'running') return <CircleDot size={14} className="stage-icon-running" />;
+    if (status === 'failed') return <AlertCircle size={14} className="plan-icon-failed" />;
+    if (status === 'stopped') return <AlertCircle size={14} className="plan-icon-stopped" />;
+    return <Circle size={14} className="plan-icon-pending" />;
+}
+
+function StepsActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking = isActive, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false, livePhase = 'think', flat = false, startedAt }: AgentActivityProps & {
+    /** A stage the user opened: its steps show at once, with no line to fold behind. */
+    flat?: boolean;
+    /** When the turn began, for the live line's clock; else it counts from the run's first step. */
+    startedAt?: number;
+}) {
+    const t = useT();
+    // Each run of steps between the model's own words sits behind its own line; saved chats reopen folded.
+    const [openGroups, setOpenGroups] = useState<Set<number>>(new Set());
+    const [earlierOpen, setEarlierOpen] = useState(false);
+    const cardIdBase = useId();
     const [expandedTools, setExpandedTools] = useState<Set<number>>(new Set());
     const [toolNameFilter, setToolNameFilter] = useState('');
     const [statusFilter, setStatusFilter] = useState<'all' | 'success' | 'error'>('all');
@@ -745,6 +992,11 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
     // While the turn runs, the latest plan stays in view as a live checklist.
     const livePlan = running ? [...displaySteps].reverse().find((s) => s.type === 'plan' && s.planSteps?.length) : undefined;
     const liveRow = running && displaySteps.some((s) => s.active && s.type !== 'status');
+    // A pause between two steps is usually a blink; the line only says so once it lasts.
+    const pausing = running && modelWorking && !liveRow && !!liveLine;
+    const pauseHeld = useHeld(pausing, PAUSE_SHOWN_MS);
+    // Until the turn ends the eyes keep going, through the model's words too: they can't yet tell a note from the answer.
+    const eyesOn = running && !liveRow;
     // The turn's last step plays GAIA's mood for the reply before it settles.
     const hostId = moodHost
         ? [...displaySteps].reverse().find((s) => s.type === 'thinking' || s.type === 'tool')?.id
@@ -773,7 +1025,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
         return true;
     };
 
-    const renderRow = (step: ActivityRow) => {
+    const renderRow = (step: ActivityRow, autoNote?: ActivityRow) => {
         if (step.type === 'thinking') {
             return <FlowThought key={step.id} step={step} live={running && !!step.active} durationMs={durations.get(step.id)} now={now} host={step.id === hostId} settled={step.id === spot.rowId ? finalGlyph : 'brain'} />;
         }
@@ -788,6 +1040,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                     awaitingUser={running && awaitingUser}
                     status={step.id === statusRowId ? toolStatus : null}
                     host={step.id === hostId}
+                    autoNote={autoNote}
                     onToggle={() => toggleTool(step.id)}
                 />
             );
@@ -802,82 +1055,144 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
         return null;
     };
 
-    if (displaySteps.length === 0) {
+    // A call GAIA ran without asking carries its note inside, so the card keeps one row per step.
+    const cardRows = (rows: ActivityRow[]) => {
+        const notes = new Map<number, ActivityRow>();
+        rows.forEach((row, i) => {
+            if (!isAutoApprovalNotice(row)) return;
+            const call = [rows[i - 1], rows[i + 1]].find((r) => r?.type === 'tool' && !notes.has(r.id));
+            if (call) notes.set(call.id, row);
+        });
+        const carried = new Set([...notes.values()]);
+        return rows.filter((row) => !carried.has(row)).map((row) => renderRow(row, notes.get(row.id)));
+    };
+
+    // With no step yet, a turn that is only writing its answer keeps the plain line, where GAIA's mood plays out.
+    if (displaySteps.length === 0 && !pausing) {
         return liveLine ? <div className="agent-activity active"><div className="flow-live-line">{liveLine}</div></div> : null;
     }
 
-    const lastIndex = timeline.length - 1;
     const visibleRows = (rows: ActivityRow[]) =>
         foldThoughts(rows.filter((r) => (shownWhenDone(r) || isWarning(r) || isKept(r)) && !isPlanShownLive(r, livePlan)));
-    const spot = finalGlyphSpot(displaySteps, timeline, running);
-    // Calls in the runs that are open; folded runs and lone rows have nothing to sift.
-    const openCalls = timeline.reduce((n, item, i) => {
-        if (item.kind !== 'steps') return n;
-        const live = running && i === lastIndex;
-        const visible = visibleRows(item.rows);
-        if (visible.length < 2 && !live) return n;
-        const open = openGroups.get(item.id) ?? (live || visible.some(isTurnError));
-        return open ? n + visible.filter((r) => r.type === 'tool').length : n;
-    }, 0);
+    const spot = finalGlyphSpot(displaySteps, timeline, running, keepOpen || flat);
+    const lastItem = timeline[timeline.length - 1];
+    const stepGroups = timeline.flatMap((item) => (item.kind === 'steps' ? [item] : []));
+    const toggleGroup = (id: number) => setOpenGroups((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+    });
+    // The model's words split the turn into runs of steps, as a person would tell it.
+    const groups = stepGroups.map((item) => {
+        const rows = visibleRows(item.rows);
+        // Only the run still growing is live; the ones before it are done.
+        const live = running && item === lastItem;
+        // A run that failed, or a turn stopped short, has no line to fold behind: its steps stay in view.
+        const folds = !flat && !live && !keepOpen && !rows.some(isTurnError) && rows.length >= 2;
+        const cardOpen = !(live || folds) || openGroups.has(item.id);
+        return { item, rows, live, folds, cardOpen };
+    });
+    // Earlier words and their steps fold behind one line so a long turn stays short:
+    // all of it once the turn is done, and while it runs, all but the newest words and what follows them.
+    const lastNote = timeline.map((item) => item.kind).lastIndexOf('note');
+    const foldEnd = lastNote < 0 || keepOpen ? 0 : running ? lastNote : timeline.length;
+    const earlier = timeline.slice(0, foldEnd);
+    const earlierRows = groups.filter((g) => earlier.includes(g.item)).flatMap((g) => g.rows);
+    // A failed turn keeps its steps in view; a lone run before the first words folds on its own line.
+    const foldsEarlier = !flat && earlier.some((item) => item.kind === 'note') && earlierRows.length > 0 && !earlierRows.some(isTurnError);
+    const hidden = (g: (typeof groups)[number]) => foldsEarlier && !earlierOpen && earlier.includes(g.item);
+    // Calls the user can see right now; a folded run has nothing to sift.
+    const openCalls = groups.filter((g) => g.cardOpen && !hidden(g)).flatMap((g) => g.rows).filter((r) => r.type === 'tool').length;
+    // Between steps the line says what the model is doing, so there is never a second live line.
+    const between = pausing && pauseHeld ? liveLine : undefined;
+    const anyOpen = groups.some((g) => g.cardOpen && !hidden(g));
+
+    const renderGroup = ({ item, rows, live, folds, cardOpen }: (typeof groups)[number]) => {
+        const cardId = `${cardIdBase}-${item.id}`;
+        const open = openGroups.has(item.id);
+        const hosts = !open && hostId !== undefined && rows.some((r) => r.id === hostId || r.thought?.id === hostId);
+        return (
+            // The live run keeps one key as the turn moves on, so its line, and its eyes, never remount.
+            <div key={live ? 'live-group' : `group-${item.id}`} className="flow-group">
+                {live && (
+                    <LiveRow
+                        rows={rows}
+                        now={now}
+                        awaitingUser={awaitingUser}
+                        status={toolStatus}
+                        open={open}
+                        controls={cardId}
+                        host={hosts}
+                        between={between}
+                        pausing={eyesOn}
+                        pausePhase={livePhase}
+                        startedAt={startedAt}
+                        onToggle={() => toggleGroup(item.id)}
+                    />
+                )}
+                {folds && (
+                    <TurnSummary
+                        rows={rows}
+                        open={open}
+                        controls={cardId}
+                        workedMs={stepGroups.length === 1 && !foldsEarlier ? workedMs : undefined}
+                        glyph={item === stepGroups[stepGroups.length - 1] && spot.summary && finalGlyph !== 'brain' ? finalGlyph : undefined}
+                        hostsMood={hosts}
+                        onToggle={() => toggleGroup(item.id)}
+                    />
+                )}
+                {/* One finished step needs no box around it: it reads as a quiet line between the words. */}
+                {/* The live line above already wears the eyes, so the steps in its card keep still. */}
+                {cardOpen && (
+                    <EyesOnLine.Provider value={live}>
+                        <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId}>{cardRows(rows.filter(keep))}</div>
+                    </EyesOnLine.Provider>
+                )}
+                {/* An error or warning never hides behind the line; the note on a call GAIA ran without asking goes with the call. */}
+                {!cardOpen && rows.filter((r) => isTurnError(r) || (isWarning(r) && !isAutoApprovalNotice(r))).map((r) => renderRow(r))}
+                {/* Nor does the download an image step asked for. */}
+                {!cardOpen && rows.some(needsVision) && <VisionOffer />}
+            </div>
+        );
+    };
+
+    const renderItem = (item: TimelineItem) => {
+        if (item.kind === 'note') return <FlowNote key={`note-${item.row.id}`} text={item.row.detail ?? ''} />;
+        const group = groups.find((g) => g.item === item);
+        // A finished run with nothing to show draws nothing, not an empty box.
+        return group && (group.live || group.rows.length > 0) ? renderGroup(group) : null;
+    };
 
     return (
         <MoodHostContext.Provider value={hostId !== undefined}>
-        <div className={`agent-activity ${running ? 'active' : 'done'}`}>
-            <div className="agent-timeline">
-                {timeline.map((item, i) => {
-                    if (item.kind === 'note') {
-                        return <FlowNote key={item.row.id} text={item.row.detail ?? ''} />;
-                    }
-                    const live = running && i === lastIndex;
-                    const visible = visibleRows(item.rows);
-                    if (visible.length === 0) return null;
-                    const failed = visible.some(isTurnError);
-                    // A lone row is already one line; folding it would only add a click.
-                    if (visible.length === 1 && !live) {
-                        return keep(visible[0])
-                            ? <div key={item.id} className="flow-steps single">{renderRow(visible[0])}</div>
-                            : null;
-                    }
-                    const open = openGroups.get(item.id) ?? (live || failed);
-                    const shown = visible.filter(keep);
-                    // The step playing GAIA's mood is folded away: its group's icon plays it instead.
-                    const hostsMood = !open && hostId !== undefined && visible.some((r) => r.id === hostId);
-                    const done = i === lastIndex && spot.summary && finalGlyph !== 'brain'
-                        ? finalGlyph
-                        : <CheckCircle2 size={13} className="flow-steps-done" />;
-                    return (
-                        <div key={item.id} className={`flow-steps ${open ? 'open' : 'folded'} ${live ? 'live' : ''}`}>
-                            {!live && (
-                                <button
-                                    className="flow-steps-summary"
-                                    onClick={() => setOpenGroups((prev) => new Map(prev).set(item.id, !open))}
-                                    aria-expanded={open}
-                                >
-                                    {failed
-                                        ? <AlertCircle size={13} className="agent-icon-error" />
-                                        : allCallsFailed(visible)
-                                            ? <AlertCircle size={13} className="flow-tool-icon is-error" />
-                                        : visible.some((r) => r.type === 'tool' && (r.declined || r.refused || r.autoDeclined || r.skipped))
-                                            ? <Ban size={13} className="flow-steps-done" />
-                                            : hostsMood || typeof done === 'string'
-                                                ? <StepGlyph live={false} phase="think" settled={done} host={hostsMood} />
-                                                : done}
-                                    <span className="flow-steps-text">{stepsSummary(visible, t)}</span>
-                                    <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
-                                </button>
-                            )}
-                            {open && <div className="flow-steps-rows">{shown.map(renderRow)}</div>}
-                            {/* A warning never hides behind the fold. */}
-                            {!open && visible.filter(isWarning).map(renderRow)}
-                            {/* Nor does the download an image step asked for. */}
-                            {!open && !live && visible.some(needsVision) && <VisionOffer />}
-                        </div>
-                    );
-                })}
-            </div>
+        <div className={`agent-activity ${running ? 'active' : 'done'} ${anyOpen ? 'open' : 'folded'}`}>
+            {foldsEarlier && (
+                <TurnSummary
+                    rows={earlierRows}
+                    open={earlierOpen}
+                    controls={`${cardIdBase}-earlier`}
+                    workedMs={running ? undefined : workedMs}
+                    glyph={!running && !earlierOpen && spot.summary && finalGlyph !== 'brain' ? finalGlyph : undefined}
+                    hostsMood={!earlierOpen && hostId !== undefined && earlierRows.some((r) => r.id === hostId || r.thought?.id === hostId)}
+                    onToggle={() => setEarlierOpen((o) => !o)}
+                />
+            )}
+            {foldsEarlier && earlierOpen && <div className="flow-earlier" id={`${cardIdBase}-earlier`}>{earlier.map(renderItem)}</div>}
+            {/* An error or warning never hides behind the line. */}
+            {foldsEarlier && !earlierOpen && earlierRows.filter((r) => isWarning(r) && !isAutoApprovalNotice(r)).map((r) => renderRow(r))}
+            {foldsEarlier && !earlierOpen && earlierRows.some(needsVision) && <VisionOffer />}
+            {[
+                ...(foldsEarlier ? timeline.slice(foldEnd) : timeline).map(renderItem),
+                // Before the first step, or after the model's words, the line the next run will grow from.
+                running && modelWorking && liveLine && lastItem?.kind !== 'steps' && (
+                    <div key="live-group" className="flow-group">
+                        <LiveRow rows={[]} now={now} awaitingUser={awaitingUser} status={toolStatus} open={false} controls="" host={false} between={liveLine} pausing pausePhase={livePhase} startedAt={startedAt} onToggle={() => {}} />
+                    </div>
+                ),
+            ]}
 
             {livePlan && <PlanChecklist step={livePlan} />}
-            {running && !liveRow && liveLine && <div className="flow-live-line">{liveLine}</div>}
 
             {/* Filter: after the steps, and only once there are enough open calls to sift */}
             {!running && openCalls >= FILTER_MIN_TOOL_ROWS && (
@@ -904,6 +1219,140 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
             )}
         </div>
         </MoodHostContext.Provider>
+    );
+}
+
+/** The note GAIA adds after a call it ran without asking; it belongs to that call. */
+function isAutoApprovalNotice(row: ActivityRow): boolean {
+    return row.type === 'status' && row.success === false
+        && /^(?:Full access|Accept edits) is on, so GAIA didn't ask first\./.test(row.label);
+}
+
+/** The one line a finished turn folds to: what it did, then, quieter, how long it took. */
+function TurnSummary({ rows, open, controls, workedMs, glyph, hostsMood, onToggle }: {
+    rows: ActivityRow[];
+    open: boolean;
+    controls: string;
+    workedMs?: number;
+    /** GAIA's settled icon for the reply, when it lands on this line. */
+    glyph?: EyesGlyph;
+    /** The step playing GAIA's mood is folded away, so this line plays it. */
+    hostsMood: boolean;
+    onToggle: () => void;
+}) {
+    const t = useT();
+    return (
+        <button type="button" className="flow-steps-summary" onClick={onToggle} aria-expanded={open} aria-controls={controls}>
+            {/* Only GAIA's mood or its reaction to the reply shows here; a quiet reply leaves the line bare. */}
+            {(glyph || hostsMood) && <StepGlyph live={false} phase="think" settled={glyph ?? null} host={hostsMood} />}
+            <span className="flow-steps-text">{stepsSummary(rows, t)}</span>
+            {workedMs != null && workedMs >= 1000 && (
+                <span className="flow-steps-time">· <bdi dir="ltr">{formatElapsed(workedMs / 1000)}</bdi></span>
+            )}
+            <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
+        </button>
+    );
+}
+
+/** While the turn runs, one line: what it is doing now and for how long, opening to the steps so far. */
+function LiveRow({ rows, now, awaitingUser, status, open, controls, host, between, pausing = false, pausePhase = 'think', startedAt, onToggle }: {
+    rows: ActivityRow[];
+    now: number;
+    awaitingUser: boolean;
+    status: string | null;
+    open: boolean;
+    controls: string;
+    host: boolean;
+    /** What the model is doing while no step runs; it takes the line's place. */
+    between?: React.ReactNode;
+    /** No step runs but the model is still at work, so the eyes keep going. */
+    pausing?: boolean;
+    pausePhase?: EyesPhase;
+    startedAt?: number;
+    onToggle: () => void;
+}) {
+    const t = useT();
+    const steps = rows.filter((r) => r.type === 'tool' || r.type === 'thinking');
+    const current = [...steps].reverse().find((r) => r.active) ?? steps[steps.length - 1];
+    const waiting = !!current?.active && current.type === 'tool' && awaitingUser;
+    let title: string;
+    if (!current) title = t('activity.thinking');
+    // The line's clock already counts, so the title never carries a second time.
+    else if (current.type === 'thinking') title = t('activity.thinking');
+    else if (waiting) title = t('activity.waiting');
+    else if (current.active && status) title = localizeLiveStatus(t, status);
+    else title = toolRowText(current, t);
+    const from = startedAt ?? rows[0]?.timestamp;
+    // A call held for the user's answer hasn't started, so the turn's clock waits too.
+    const ms = from != null && !waiting ? now - from : 0;
+    const Icon = current?.type === 'tool' ? getToolMeta(current.tool, current).icon : undefined;
+    return (
+        <div className="flow-live">
+            <button
+                type="button"
+                className="flow-live-row"
+                onClick={onToggle}
+                aria-expanded={rows.length > 0 ? open : undefined}
+                aria-controls={rows.length > 0 ? controls : undefined}
+                title={!between && current?.type === 'tool' && title !== toolRowText(current, t) ? toolRowText(current, t) : undefined}
+            >
+                {/* One set of eyes for the whole run: they never leave the line between steps, so nothing blinks. */}
+                {/* The eyes stay on this line for the whole turn, the card open or shut. */}
+                <StepGlyph
+                    live
+                    phase={pausing ? pausePhase : waiting ? 'wait' : current?.type === 'tool' ? eyesPhase(toolRowText(current), false) : 'think'}
+                    host={host}
+                    settled={Icon ? <Icon size={13} className="flow-tool-icon" /> : 'brain'}
+                />
+                {/* Keyed by what runs, so the words fade over when the turn moves on. */}
+                <span key={between ? 'between' : current?.id ?? 'start'} className="flow-live-title" dir="auto">
+                    {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : <RowLine text={title} />}
+                </span>
+                {ms >= 1000 && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed(ms / 1000)}</bdi>}
+                {rows.length > 0 && <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />}
+            </button>
+            {/* While the card is shut, a running command's output shows under the turn's line. */}
+            {!between && !open && current?.type === 'tool' && current.active && !waiting && <LiveOutput lines={current.liveOutput} />}
+        </div>
+    );
+}
+
+/** Set inside the live run's card: the line above it wears the eyes, so its steps keep still. */
+const EyesOnLine = createContext(false);
+
+/** Set inside a run's live line, whose own eyes (and clock, once it shows one) stand in for the pause's. */
+export const InLiveRow = createContext<{ clock: boolean } | null>(null);
+
+/** How long the model must sit between two steps before the line says what it is doing. */
+const PAUSE_SHOWN_MS = 500;
+
+/** True once `on` has held for `ms` without a break. */
+function useHeld(on: boolean, ms: number): boolean {
+    const [held, setHeld] = useState(false);
+    useEffect(() => {
+        if (!on) {
+            setHeld(false);
+            return;
+        }
+        const timer = setTimeout(() => setHeld(true), ms);
+        return () => clearTimeout(timer);
+    }, [on, ms]);
+    return on && held;
+}
+
+/** The last lines a running command printed, under its row. */
+function LiveOutput({ lines }: { lines?: string[] }) {
+    const t = useT();
+    if (!lines?.length) return null;
+    return (
+        <div className="flow-tool-live" role="group" aria-label={t('activity.liveOutput')}>
+            {/* Output is left-to-right code, in an Arabic page too. */}
+            <pre dir="ltr">
+                {lines.map((line, i) => (
+                    <div key={i} className="flow-tool-live-line">{line}</div>
+                ))}
+            </pre>
+        </div>
     );
 }
 
@@ -938,7 +1387,8 @@ function FlowDone({ step }: { step: AgentStep }) {
 
 function FlowNote({ text }: { text: string }) {
     return (
-        <div className="flow-note md-content">
+        // An English note in the Arabic UI keeps its full stop at its own end.
+        <div className="flow-note md-content" dir="auto">
             <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}
@@ -971,6 +1421,7 @@ function FlowThought({ step, live, durationMs, now, host = false, settled = 'bra
     const t = useT();
     const text = (step.detail || '').trim();
     const [open, setOpen] = useState(false);
+    const onLine = useContext(EyesOnLine);
 
     if (!text) return null;
 
@@ -981,7 +1432,7 @@ function FlowThought({ step, live, durationMs, now, host = false, settled = 'bra
                 onClick={() => setOpen((o) => !o)}
                 aria-expanded={open}
             >
-                <StepGlyph live={live} phase="think" settled={settled} host={host} />
+                <StepGlyph live={live && !onLine} phase="think" settled={live ? 'brain' : settled} host={host} watchMood={onLine} />
                 <span>{thoughtLabel(live, live ? now - step.timestamp : durationMs, t)}</span>
                 <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
             </button>
@@ -1098,6 +1549,8 @@ interface FlowToolCardProps {
     thoughtMs?: number;
     /** The turn's last step, which plays GAIA's mood before it settles. */
     host?: boolean;
+    /** The note that GAIA ran this call without asking; it shows when the step is opened. */
+    autoNote?: ActivityRow;
 }
 
 const RTL_LETTER = /[\u0590-\u08FF]/;
@@ -1115,26 +1568,21 @@ function RowLine({ text }: { text: string }) {
     );
 }
 
-function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, status = null, thoughtMs, host = false }: FlowToolCardProps) {
+function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, status = null, thoughtMs, host = false, autoNote }: FlowToolCardProps) {
     const t = useT();
     const Icon = getToolMeta(step.tool, step).icon;
+    const onLine = useContext(EyesOnLine);
     // A call held for the user's answer hasn't started, so it neither runs nor times.
     const waiting = !!step.active && awaitingUser;
     const live = !waiting && !!step.active && status ? localizeLiveStatus(t, status) : '';
     const line = waiting ? t('activity.waiting') : live || toolRowText(step, t);
     const count = step.count ?? 1;
-    // A failed call's reason belongs on its row; a success's output stays one click deeper.
     const notRun = (!!step.declined || !!step.timedOut || !!step.refused || !!step.autoDeclined || !!step.skipped) && !step.active;
-    // A missing vision model is said by the offer under the row, not by the tool's raw error.
-    const failure = step.success === false && step.result && !notRun && !step.needsModel ? failureText(step, t) : '';
-    const timing = waiting
-        ? ''
-        : step.active
-        ? formatElapsed((now - step.timestamp) / 1000)
-        : step.latencyMs != null ? formatToolLatency(step.latencyMs) : '';
+    // A missing vision model is said by the offer under the row, not by a failure mark.
+    const failed = step.success === false && !notRun && !step.needsModel;
 
     return (
-        <div className={`flow-tool ${step.active ? 'active' : ''} ${step.success === false && !notRun ? 'error' : ''} ${notRun ? 'declined' : ''} ${SKILL_USE_TOOLS.has(step.tool ?? '') ? 'skill' : ''}`}>
+        <div className={`flow-tool ${step.active ? 'active' : ''} ${failed ? 'error' : ''} ${notRun ? 'declined' : ''} ${SKILL_USE_TOOLS.has(step.tool ?? '') ? 'skill' : ''}`}>
             <button
                 className="flow-tool-header"
                 onClick={onToggle}
@@ -1146,95 +1594,118 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 }
             >
                 <div className="flow-tool-left">
-                    {/* What the step did, not whether it worked: only a running or failed step says otherwise. */}
                     <StepGlyph
-                        live={!!step.active}
+                        live={!!step.active && !waiting && !onLine}
                         phase={waiting ? 'wait' : eyesPhase(toolRowText(step), false)}
                         host={host}
-                        settled={
-                            notRun ? <Ban size={13} className="flow-tool-icon is-muted" />
-                                : step.success === false ? <AlertCircle size={13} className="flow-tool-icon is-error" />
-                                : <Icon size={13} className="flow-tool-icon" />
-                        }
+                        watchMood={onLine}
+                        settled={notRun ? <Ban size={13} className="flow-tool-icon" /> : <Icon size={13} className="flow-tool-icon" />}
                     />
                     {/* A narration GAIA has no label for stays English; it truncates at its own end. */}
                     <span className="flow-tool-label" dir="auto"><RowLine text={line} /></span>
                     {count > 1 && (
-                        <span className="flow-tool-count" aria-label={t('activity.identicalCalls', { n: count })}>{'×'}{count}</span>
+                        <span className="flow-tool-count" aria-label={t('activity.identicalCalls', { n: count })}>{t('activity.repeated.other', { n: count })}</span>
                     )}
-                    {failure && <span className="flow-tool-failure" dir="auto">{failure}</span>}
+                    {failed && <span className="flow-tool-failure">{t('activity.rowFailed')}</span>}
                 </div>
                 <div className="flow-tool-right">
-                    {step.thought && (
-                        <span className="flow-tool-thought-mark" title={t('activity.thoughtFirst')} aria-hidden="true">
-                            <Brain size={11} />
-                        </span>
-                    )}
-                    {timing && <span className="flow-tool-latency">{timing}</span>}
+                    {step.active && !waiting && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed((now - step.timestamp) / 1000)}</bdi>}
                     <span className={`flow-tool-chevron ${isExpanded ? 'expanded' : ''}`}>
                         <ChevronRight size={12} />
                     </span>
                 </div>
             </button>
 
+            {step.active && !waiting && <LiveOutput lines={step.liveOutput} />}
+
             {step.needsModel === 'vision' && !step.active && <VisionOffer />}
 
-            {isExpanded && (
-                <div className="flow-tool-detail">
-                    {step.thought?.detail && (
-                        <div className="flow-tool-thought">
-                            <span className="detail-section-label">{thoughtLabel(false, thoughtMs, t)}</span>
-                            <div className="flow-thought-hacker">{step.thought.detail.trim()}</div>
-                        </div>
-                    )}
+            {isExpanded && <StepBody step={step} thoughtMs={thoughtMs} failed={failed} reason={failed && step.result ? failureText(step, t) : ''} autoNote={autoNote} />}
+        </div>
+    );
+}
+
+/** What a step was asked, in plain text: the command, or its arguments' values. */
+function stepInput(step: ActivityRow): string | undefined {
+    if (step.commandOutput?.command) return step.commandOutput.command;
+    if (!step.detail) return undefined;
+    // The model's short reason is the row's title, never part of what ran.
+    const all = splitArgs(step.detail);
+    const rows = all.filter((r) => r.key !== 'description');
+    const command = rows.find((r) => r.key === 'command' || (!r.key && rows.length === 1));
+    if (command && COMMAND_TOOLS.has((step.tool ?? '').slice((step.tool ?? '').lastIndexOf('/') + 1))) return command.value;
+    if (rows.length === 0) return undefined;
+    if (rows.length === 1) return rows[0].value;
+    if (rows.length === all.length) return step.detail;
+    return rows.map((r) => (r.key ? `${r.key}: ${r.value}` : r.value)).join(step.detail.includes('\n') ? '\n' : ', ');
+}
+
+/** An opened step: what it was asked, then what came back, and a quiet toggle for the rest. */
+function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: ActivityRow; thoughtMs?: number; failed: boolean; reason: string; autoNote?: ActivityRow }) {
+    const t = useT();
+    const [details, setDetails] = useState(false);
+    const [thoughtOpen, setThoughtOpen] = useState(false);
+    const input = stepInput(step);
+    const output = step.commandOutput;
+    return (
+        <div className="flow-tool-detail">
+            {autoNote && <FlowWarning step={autoNote} />}
+            {step.autoApproved && (
+                <div className="flow-tool-unasked">
+                    <ShieldAlert size={12} aria-hidden="true" />
+                    <span>{t(step.autoApproved === 'accept_edits' ? 'activity.unasked.edits' : 'activity.unasked.full')}</span>
+                </div>
+            )}
+            {step.thought?.detail && (
+                <div className="flow-tool-thought">
+                    {/* The reasoning stays shut until asked for, so the step leads with what ran. */}
+                    <button type="button" className="flow-details-toggle" aria-expanded={thoughtOpen} onClick={() => setThoughtOpen((o) => !o)}>
+                        {thoughtLabel(false, thoughtMs, t)}
+                        <ChevronRight size={11} className={`flow-tool-chevron ${thoughtOpen ? 'expanded' : ''}`} />
+                    </button>
+                    {thoughtOpen && <div className="flow-thought-hacker">{step.thought.detail.trim()}</div>}
+                </div>
+            )}
+            {/* Why it failed, in plain words, before the raw output. */}
+            {reason && reason !== step.result && <p className="flow-io-reason" dir="auto">{reason}</p>}
+            {/* A command reads left to right even inside an Arabic answer. */}
+            {input && <pre className="flow-io flow-io-in" dir="ltr">{markStrayDirection(input)}</pre>}
+            {output && <CommandOutputView output={output} />}
+            {step.mcpOutput && (
+                <div className="flow-io-out">
+                    <CodeBlock code={markStrayDirection(step.mcpOutput.text)} previewLines={MCP_OUTPUT_PREVIEW_LINES} testId="mcp-output" />
+                    {step.mcpOutput.truncated && <div className="cmd-truncated">{t('activity.truncated')}</div>}
+                </div>
+            )}
+            {step.result && !output && !step.mcpOutput && (
+                <div className={`flow-io flow-io-out ${failed ? 'is-error' : ''}`}>
+                    <StepResult text={step.result} renderShort={(text) => linkifyPaths(text, t)} />
+                </div>
+            )}
+            {step.retrievalChunks && step.retrievalChunks.length > 0 && <ChunksView chunks={step.retrievalChunks} />}
+            {step.fileList && step.fileList.files.length > 0 && <FileListView fileList={step.fileList} />}
+            <button type="button" className="flow-details-toggle" aria-expanded={details} onClick={() => setDetails((d) => !d)}>
+                {t('activity.details')}
+                <ChevronRight size={11} className={`flow-tool-chevron ${details ? 'expanded' : ''}`} />
+            </button>
+            {details && (
+                <div className="flow-details">
                     <div className="flow-tool-raw">
-                        <span className="detail-section-label">{t('activity.detail.tool')}</span>
+                        <span className="flow-io-label">{t('activity.detail.tool')}</span>
                         <code className="flow-tool-badge">{step.tool || 'unknown'}</code>
-                        {step.mcpServer && (
-                            <span className="flow-tool-mcp-server">{t('activity.detail.via', { server: step.mcpServer })}</span>
-                        )}
+                        {step.mcpServer && <span className="flow-tool-mcp-server">{t('activity.detail.via', { server: step.mcpServer })}</span>}
                     </div>
-                    {/* Arguments (except for commands) */}
-                    {step.detail && !step.commandOutput && (
-                        <div className="step-detail-args">
-                            <span className="detail-section-label">{t('activity.detail.arguments')}</span>
-                            <div className="detail-args-content">
-                                {formatArgsDisplay(step.detail)}
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Command output - terminal style */}
-                    {step.commandOutput && (
-                        <CommandOutputView output={step.commandOutput} />
-                    )}
-
-                    {step.mcpOutput && (
-                        <div className="step-detail-result result-success">
-                            <span className="detail-section-label">{t('activity.detail.output')}</span>
-                            <CodeBlock code={markStrayDirection(step.mcpOutput.text)} previewLines={MCP_OUTPUT_PREVIEW_LINES} testId="mcp-output" />
-                            {step.mcpOutput.truncated && (
-                                <div className="cmd-truncated">{t('activity.truncated')}</div>
+                    {step.detail && !output && <div className="detail-args-content">{formatArgsDisplay(step.detail)}</div>}
+                    {output && (
+                        <div className="flow-tool-raw" dir="ltr">
+                            {output.cwd && <span className="cmd-cwd">{output.cwd}</span>}
+                            {output.durationSeconds != null && <span className="cmd-duration">{output.durationSeconds.toFixed(1)}s</span>}
+                            {output.returnCode !== 0 && (
+                                <span className={`cmd-exit-code${output.expectedExit ? ' cmd-exit-expected' : ''}`} title={output.expectedExit ?? undefined}>
+                                    {t('activity.exit', { code: output.returnCode })}
+                                </span>
                             )}
                         </div>
-                    )}
-
-                    {/* Generic result */}
-                    {step.result && !step.commandOutput && !step.mcpOutput && (
-                        <div className={`step-detail-result ${step.success === false ? 'result-error' : 'result-success'}`}>
-                            <span className="detail-section-label">
-                                {step.success === false ? t('activity.detail.error') : t('activity.detail.result')}
-                            </span>
-                            <StepResult text={step.result} renderShort={(text) => linkifyPaths(text, t)} />
-                        </div>
-                    )}
-                    {/* Retrieved document chunks */}
-                    {step.retrievalChunks && step.retrievalChunks.length > 0 && (
-                        <ChunksView chunks={step.retrievalChunks} />
-                    )}
-                    {/* File list from file search tools */}
-                    {step.fileList && step.fileList.files.length > 0 && (
-                        <FileListView fileList={step.fileList} />
                     )}
                 </div>
             )}
@@ -1414,47 +1885,21 @@ function CommandOutputView({ output }: { output: CommandOutput }) {
     const isError = output.returnCode !== 0 && !output.expectedExit;
 
     return (
-        <div className={`cmd-output ${isError ? 'cmd-error' : ''}`}>
-            <div className="cmd-header">
-                <div className="cmd-header-left">
-                    <Terminal size={12} className="cmd-header-icon" />
-                    <span className="cmd-header-title">{t('activity.terminal')}</span>
-                    {output.cwd && <span className="cmd-cwd">{output.cwd}</span>}
-                </div>
-                <div className="cmd-header-right">
-                    {output.durationSeconds != null && (
-                        <span className="cmd-duration">{output.durationSeconds.toFixed(1)}s</span>
-                    )}
-                    {output.returnCode !== 0 && (
-                        <span
-                            className={`cmd-exit-code${isError ? '' : ' cmd-exit-expected'}`}
-                            title={output.expectedExit ?? undefined}
-                        >
-                            {t('activity.exit', { code: output.returnCode })}
-                        </span>
-                    )}
-                    {hasOutput && (
-                        <button
-                            className={`cmd-copy ${copyState === 'idle' ? '' : copyState}`}
-                            onClick={() => copy(output.stdout || output.stderr || '')}
-                            title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutput')}
-                            aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutputAria')}
-                        >
-                            {copyState === 'copied' ? <Check size={11} /> : copyState === 'failed' ? <AlertCircle size={11} /> : <Copy size={11} />}
-                        </button>
-                    )}
-                </div>
-            </div>
-            {/* A terminal reads left to right even inside an Arabic answer. */}
-            <div className="cmd-line" dir="ltr">
-                <span className="cmd-prompt">$</span>
-                <span className="cmd-text">{markStrayDirection(output.command)}</span>
-            </div>
+        <div className={`flow-io flow-io-out cmd-output ${isError ? 'is-error' : ''}`}>
+            {hasOutput && (
+                <button
+                    className={`cmd-copy ${copyState === 'idle' ? '' : copyState}`}
+                    onClick={() => copy(output.stdout || output.stderr || '')}
+                    title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutput')}
+                    aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutputAria')}
+                >
+                    {copyState === 'copied' ? <Check size={11} /> : copyState === 'failed' ? <AlertCircle size={11} /> : <Copy size={11} />}
+                </button>
+            )}
+            {/* Output reads left to right even inside an Arabic answer. */}
             {output.stdout && <pre className="cmd-stdout" dir="ltr">{markStrayDirection(output.stdout)}</pre>}
             {output.stderr && <pre className="cmd-stderr" dir="ltr">{markStrayDirection(output.stderr)}</pre>}
-            {output.truncated && (
-                <div className="cmd-truncated">{t('activity.truncated')}</div>
-            )}
+            {output.truncated && <div className="cmd-truncated">{t('activity.truncated')}</div>}
             {!hasOutput && <div className="cmd-empty">{t('activity.noOutput')}</div>}
         </div>
     );
@@ -1493,14 +1938,18 @@ function argRows(detail: string): { key?: string; value: string }[] {
     return rows.map((r) => ({ key: r.key, value: r.lines.join('\n').trim() }));
 }
 
-export function formatArgsDisplay(detail: string): React.ReactNode {
+function splitArgs(detail: string): { key?: string; value: string }[] {
     // Split on ", " only where a new `key: ` starts, so a list value stays on one row.
-    const parts = detail.includes('\n')
+    return detail.includes('\n')
         ? argRows(detail)
         : detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean).map((part) => {
             const row = ARG_ROW_RE.exec(part.trim());
             return row ? { key: row[1], value: (row[2] ?? '').trim() } : { value: part };
         });
+}
+
+export function formatArgsDisplay(detail: string): React.ReactNode {
+    const parts = splitArgs(detail);
 
     if (parts.length <= 1 && !(detail.includes('\n') && parts[0]?.key)) {
         return <span className="arg-value">{markStrayDirection(detail)}</span>;

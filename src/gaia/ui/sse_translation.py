@@ -39,7 +39,7 @@ Design commitments
   handler emits the name first and the arguments separately; the canonical
   ``tool_call`` carries ``{tool, args}`` together.
 - **Describe the work, not the harness** (#2804). ``tool_call`` carries an
-  additive ``narration`` ("Running command: git status") and ``tool_result`` an
+  additive ``narration`` ("Checking git status") and ``tool_result`` an
   additive one-line ``preview`` ("18 skills · 21ms"), both from
   :mod:`gaia.ui.event_narration`. Conversely the loop's own bookkeeping —
   ``Step 3/50``, ``Processing with <model>...``, a bare ``Thinking`` — is
@@ -81,6 +81,7 @@ from gaia.agents.base.call_risk import (
     SCRIPT_ARG,
     plain_risk_note,
 )
+from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.person_approval import visible, visible_line, visible_strict
 from gaia.agents.base.tool_grants import (
     NAME_ARGS,
@@ -92,6 +93,7 @@ from gaia.agents.base.tool_grants import (
     SITE_ARG,
 )
 from gaia.agents.base.untrusted_text import strip_untrusted_field_markers
+from gaia.agents.tools.plan_tools import PLAN_TOOL
 from gaia.ui.event_narration import (
     DEBUG_CHANNEL,
     derive_narration,
@@ -402,6 +404,17 @@ class CanonicalTranslator:
             # Never deduplicated: each one takes back the text since the last.
             self._last_status = message
             out = [{"type": "status", "message": message, "retracts_answer": True}]
+        elif event.get("phase") == COMMAND_OUTPUT_PHASE:
+            # Never deduplicated: the same last line can sit under new ones.
+            lines = event.get("lines")
+            if not isinstance(lines, list) or not all(
+                isinstance(x, str) for x in lines
+            ):
+                raise TypeError(
+                    f"a {COMMAND_OUTPUT_PHASE} status needs `lines`, a list of strings: {event!r}"
+                )
+            self._last_status = message
+            out = [{"type": "status", "message": message, "lines": list(lines)}]
         else:
             out = self._user_status(message)
         if out and event.get("status") == "warning":
@@ -454,6 +467,25 @@ class CanonicalTranslator:
         return self._user_status(content)
 
     def _on_plan(self, event: Dict[str, Any]) -> List[Dict[str, Any]]:
+        statuses = event.get("stage_statuses")
+        if isinstance(statuses, list):
+            # The stage list goes out as the call gaiacpp sends; the host draws it.
+            items = [
+                {"content": str(text), "status": status}
+                for text, status in zip(event.get("steps") or [], statuses)
+            ]
+            out = self._flush_pending()
+            out.append(self._emit_tool_call(PLAN_TOOL, {"items": items}))
+            self._result_seen_since_call = True
+            out.append(
+                {
+                    "type": "tool_result",
+                    "tool": PLAN_TOOL,
+                    "data": {"status": "success"},
+                    "preview": "",
+                }
+            )
+            return out
         steps = event.get("steps") or []
         joined = " → ".join(str(s) for s in steps)
         out = self._user_status(f"Plan: {joined}" if joined else "Plan")

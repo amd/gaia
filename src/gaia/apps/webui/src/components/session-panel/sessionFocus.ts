@@ -9,7 +9,8 @@
  */
 
 import { useMemo } from 'react';
-import { consolidateSteps, type PlanItemStatus } from '../AgentActivity';
+import { consolidateSteps, stagesOf, type PlanItemStatus } from '../AgentActivity';
+import { isErrorContent, SERVER_CANCELLED_TEXT, turnEnding } from '../MessageBubble';
 import { railState, turnHasDetails } from '../SideRail';
 import { useChatStore } from '../../stores/chatStore';
 import { useScheduleStore } from '../../stores/scheduleStore';
@@ -63,7 +64,9 @@ export function sameFile(a: string, b: string): boolean {
 }
 
 /** The latest plan among *steps* and how far it got; *running* says whether its turn is still going. */
-function planOf(steps: AgentStep[], running: boolean): LivePlan | null {
+function planOf(steps: AgentStep[], running: boolean, stoppedShort = false): LivePlan | null {
+    const stages = stagesOf(steps, running, stoppedShort);
+    if (stages) return { steps: stages.texts, statuses: stages.statuses };
     const rows = consolidateSteps(steps, running);
     for (let i = rows.length - 1; i >= 0; i--) {
         const row = rows[i];
@@ -89,7 +92,10 @@ export function livePlan(steps: AgentStep[]): LivePlan | null {
 export function finishedPlan(messages: Message[]): LivePlan | null {
     const last = messages[messages.length - 1];
     if (!last || last.role !== 'assistant') return null;
-    const plan = planOf(last.agentSteps ?? [], false);
+    const stopState = last.stopState ?? (last.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined);
+    const failed = last.failed === true || last.stalled === true || isErrorContent(last.content);
+    const endedShort = turnEnding(last.content, stopState, failed) !== undefined;
+    const plan = planOf(last.agentSteps ?? [], false, endedShort);
     return plan ? { ...plan, finished: true } : null;
 }
 
@@ -166,8 +172,8 @@ const SHELL_TOOL = 'run_shell_command';
  * ", " for one or two, by newlines for more, in whatever order the model sent.
  */
 const COMMAND_ARG = /(?:^|,[ \t]*|\n)[ \t]*command:[ \t]?/;
-/** Where the command's value ends: the next argument. A timeout (Fast and light's is in ms) is a number, so a script line about one is not it. */
-const NEXT_ARG = /(?:,[ \t]*|\n)[ \t]*(?:working_directory:[ \t]|timeout(?:_ms)?:[ \t]?\d+[ \t]*(?:,|\n|$))/;
+/** Where the command's value ends: the next argument (the model's short reason is one). A timeout (Fast and light's is in ms) is a number, so a script line about one is not it. */
+const NEXT_ARG = /(?:,[ \t]*|\n)[ \t]*(?:working_directory:[ \t]|description:[ \t]|timeout(?:_ms)?:[ \t]?\d+[ \t]*(?:,|\n|$))/;
 
 /** The command line of a shell step: its output's own record, else the argument the step was shown with. */
 function commandLine(step: AgentStep): string | null {

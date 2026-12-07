@@ -314,6 +314,12 @@ end of a turn and writes it again, a `status` with `retracts_answer: true`
 call: drop the `token` text since the last tool call, so the turn shows one
 answer. A check that keeps the answer sends no retraction.
 
+**A running command shows what it prints.** While a shell command runs, a
+`status` with phase `command_output` carries `lines`, its last few lines
+(masked like its result), at most four times a second; `message` is the last
+one. Each replaces the one before, and the call's `tool_result` ends them. Show
+them on the running call's row, not as the live line.
+
 **Showing how full the model's window is?** From contract 2.21 the `final`
 event carries `context`: the window size, the tokens the next call will take,
 and what takes them (prompt, tools, documents, history). Older binaries leave

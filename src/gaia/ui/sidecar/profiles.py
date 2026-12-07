@@ -443,6 +443,7 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "sign_in_cli": "Signing in to a CLI",
     "search_tools": "Searching for a tool",
     "request_user_input": "Asking you a question",
+    "update_plan": "Updating the plan",
     # Media / desktop
     "transcribe_media": "Transcribing recording",
     "refine_transcript": "Refining transcript",

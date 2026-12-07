@@ -93,6 +93,40 @@ std::string lastRequest(const bench::MockLlmServer& mock) { return mock.received
 
 }  // namespace
 
+// A call's description only titles it: rewording it is the same call, a turn later too.
+TEST(DeclinedCalls, ARewordedDescriptionIsTheSameDeclinedCall) {
+    ToolRegistry registry;
+    int ran = 0;
+    int asked = 0;
+    ToolInfo info;
+    info.name = "shell";
+    info.description = "Run a command";
+    info.parameters = {{"command", ToolParamType::STRING, true, "The command"},
+                       {"description", ToolParamType::STRING, false, "What it is for"}};
+    info.callback = [&ran](const json&) {
+        ++ran;
+        return json{{"status", "success"}};
+    };
+    info.policy = ToolPolicy::CONFIRM;
+    info.displayOnlyArgs = {"description"};
+    registry.registerTool(info);
+    registry.setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+
+    registry.beginTurn("tidy the folder");
+    registry.executeTool("shell", {{"command", "rm notes.txt"}, {"description", "Tidying up"}});
+    registry.beginTurn("what else can you do?");
+    const json again =
+        registry.executeTool("shell", {{"command", "rm notes.txt"}, {"description", "Removing an old file"}});
+
+    EXPECT_EQ(asked, 1);
+    EXPECT_EQ(ran, 0);
+    EXPECT_TRUE(again.value("already_declined", false)) << again.dump();
+    EXPECT_EQ(registry.callIdentity("shell", {{"command", "ls"}, {"description", "x"}}), json({{"command", "ls"}}));
+}
+
 // The release-test turn: one denied rm, then the same thing by eight other routes.
 TEST(DeclinedCalls, ADeniedCommandIsNotAskedAgainByOtherRoutes) {
     bench::MockLlmServer mock;

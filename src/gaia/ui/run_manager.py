@@ -39,6 +39,8 @@ import logging
 from collections import deque
 from typing import Awaitable, Callable, Dict, List, Optional, Set
 
+from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
+
 logger = logging.getLogger(__name__)
 
 # Sentinel pushed to a subscriber queue when the run is complete so the
@@ -188,9 +190,12 @@ class Run:
         if not line.startswith("data: "):
             return True
         event = _parse(line)
-        if event is not None and event.get("type") in _LIVE_ONLY_TYPES:
-            # A meter: the next reading arrives within a second, and recording
-            # it would split the answer text streaming around it.
+        if event is not None and (
+            event.get("type") in _LIVE_ONLY_TYPES
+            or event.get("phase") == COMMAND_OUTPUT_PHASE
+        ):
+            # A meter, or a command's latest lines: the next arrives within a
+            # second, and recording it would split the answer text around it.
             return True
         if event is not None and event.get("type") == "permission_resolved":
             confirm_id = event.get("confirm_id")

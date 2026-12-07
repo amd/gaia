@@ -111,6 +111,7 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
         active: false,
         success: event.success !== false,
         latencyMs: event.latency_ms,
+        liveOutput: undefined,
     };
     const denied = denial(event);
     if (denied) updates[denied] = true;

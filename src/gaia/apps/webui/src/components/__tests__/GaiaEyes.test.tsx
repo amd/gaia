@@ -252,7 +252,21 @@ describe('the eyes in the live status line', () => {
         const { container, rerender } = render(bubble(true, 'Reading file: notes.txt'));
         rerender(bubble(false, 'Reading the tool results'));
         expect(container.querySelectorAll('.step-glyph.is-live')).toHaveLength(1);
-        expect(container.querySelector('.flow-live-line .step-glyph.is-live')).not.toBeNull();
+        expect(container.querySelector('.flow-live-row .step-glyph.is-live')).not.toBeNull();
+    });
+
+    it('show the model at work on the turn\'s one line between steps, even once its steps went idle', () => {
+        useChatStore.setState({ messages: [message({ content: 'read the notes' })] });
+        const done = { id: 1, type: 'tool' as const, label: 'read_file', tool: 'read_file', detail: 'Reading file: notes.txt', active: false, success: true, timestamp: Date.now() };
+        vi.useFakeTimers();
+        const { container } = render(<MessageBubble message={streaming} isStreaming agentSteps={[done]} liveStatus="Reading the tool results" />);
+        // The step just ended: the same eyes carry on, with nothing swapped in yet.
+        expect(container.querySelectorAll('.step-glyph.is-live')).toHaveLength(1);
+        act(() => { vi.advanceTimersByTime(600); });
+        vi.useRealTimers();
+        expect(container.querySelector('.flow-live-line')).toBeNull();
+        expect(container.querySelector('.flow-live-row')).toHaveTextContent('Reading the tool results');
+        expect(container.querySelectorAll('.step-glyph.is-live')).toHaveLength(1);
     });
 
     it("keep one pair when GAIA's mood arrives with the answer while steps are still running", () => {
@@ -296,8 +310,9 @@ describe('the eyes in the live status line', () => {
 
     it('sit before the status text and follow what GAIA is doing', () => {
         const { container } = renderTurn('summarize this report', { liveStatus: 'Reading page 2 of 9…' });
-        const line = container.querySelector('.thinking-indicator')!;
-        // In a fixed slot, so the text beside it never moves.
+        // In the line's fixed slot, before the text, so the text beside it never moves.
+        const line = container.querySelector('.flow-live-row')!;
+        expect(line.textContent).toContain('Reading page 2 of 9');
         expect(line.firstElementChild!.classList.contains('step-glyph')).toBe(true);
         expect(line.firstElementChild!.querySelector('.gaia-eyes')).toBe(eyes(container));
         expect(eyes(container).dataset.eyes).toBe('read');
@@ -341,20 +356,23 @@ describe('the eyes in the live status line', () => {
         expect(container.querySelector('.flow-steps-summary .gaia-eyes')!.getAttribute('data-eyes')).toBe('nod');
         expect(visiblePairs(container)).toBe(1);
         act(() => { vi.advanceTimersByTime(LONGEST_MOOD_MS + 100); });
-        // A quiet reply: back to the group's check.
+        // A quiet reply: the line goes back to bare words, with no check.
         expect(container.querySelector('.flow-steps-summary .gaia-eyes')).toBeNull();
-        expect(container.querySelector('.flow-steps-summary .lucide-circle-check')).not.toBeNull();
+        expect(container.querySelector('.flow-steps-summary .lucide-circle-check')).toBeNull();
     });
 });
 
 describe('a step that ends', () => {
-    it('grows its brain out of the eyes, rather than the brain just appearing', () => {
-        const step = (active: boolean) => <AgentActivity steps={[{ id: 1, type: 'thinking', label: 'Thinking', detail: 'Hm.', active, timestamp: Date.now() }]} isActive={active} running />;
+    it('keeps the eyes on the running line after a thought ends, and shows the brain once the turn is over', () => {
+        const step = (active: boolean, running = true) => <AgentActivity steps={[{ id: 1, type: 'thinking', label: 'Thinking', detail: 'Hm.', active, timestamp: Date.now() }]} isActive={active} running={running} />;
         const { container, rerender } = render(step(true));
+        const eyes = container.querySelector('.flow-live-row .gaia-eyes')!;
         rerender(step(false));
-        const brain = container.querySelector('.flow-reasoning .gaia-eyes')!;
-        expect(brain.getAttribute('data-eyes')).toBe('brain');
-        expect('playing' in (brain as HTMLElement).dataset).toBe(true);
+        // Mid-turn the same eyes carry on: no brain pops in only to give way to the next step's eyes.
+        expect(container.querySelector('.flow-live-row .gaia-eyes')).toBe(eyes);
+        expect(eyes.getAttribute('data-eyes')).not.toBe('brain');
+        rerender(step(false, false));
+        expect(container.querySelector('.gaia-eyes[data-eyes="brain"]')).not.toBeNull();
     });
 
     it('keeps the eyes on the very frame a mood-hosting step ends, never flashing its icon', () => {

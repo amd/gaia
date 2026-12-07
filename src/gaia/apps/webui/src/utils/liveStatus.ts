@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { enMessages } from '../i18n/locales/en';
-import { ref, stripIsolates, type MessageKey, type Param } from '../i18n/registry';
+import { ref, stripIsolates, type MessageKey, type MessageRef, type Param } from '../i18n/registry';
 import type { Translate } from '../i18n/useT';
 import { placeInLine } from './chatAlerts';
 
@@ -37,8 +37,9 @@ export function splitToolAction(t: Translate, line: string): [string, string] | 
 
 /** "Writing file: notes.txt" in each language; a narration GAIA has no label for stays as sent. */
 function narrationParam(narration: string): Param {
-    const whole = toolAction(narration);
-    if (whole) return ref(whole);
+    // A line carries no mark of who wrote it, so a name with spaces is not taken for GAIA's.
+    const whole = toolAction(narration) ?? commandTitleRef(narration, true);
+    if (whole) return typeof whole === 'string' ? ref(whole) : whole;
     const m = /^(.+?): (.+)$/s.exec(narration);
     const key = m ? toolAction(m[1]) : undefined;
     return m && key ? ref('live.toolAction', { action: ref(key), detail: m[2] }) : narration;
@@ -51,6 +52,72 @@ export function localizeNarration(t: Translate, narration: string): string {
     const m = /^(.+?): (.+)$/s.exec(narration);
     const key = m ? toolAction(m[1]) : undefined;
     return m && key ? t.bare('live.toolAction', { action: t(key), detail: m[2] }) : narration;
+}
+
+interface CommandTitle {
+    key: MessageKey;
+    pattern: RegExp;
+    names: string[];
+}
+
+let commandTitles: CommandTitle[] | null = null;
+
+/** The `activity.cmd.*` English templates as patterns; fixed wording first, then the most specific. */
+function commandTitleList(): CommandTitle[] {
+    if (!commandTitles) {
+        commandTitles = Object.entries(enMessages)
+            .filter(([key]) => key.startsWith('activity.cmd.') && !key.startsWith('activity.cmd.more.'))
+            .map(([key, english]) => {
+                const names: string[] = [];
+                const source = english.split(/(\{\w+\})/).map((part) => {
+                    const name = /^\{(\w+)\}$/.exec(part)?.[1];
+                    if (!name) return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    names.push(name);
+                    return '(.+?)';
+                }).join('');
+                return { key: key as MessageKey, pattern: new RegExp(`^${source}$`, 's'), names };
+            })
+            .sort((a, b) => a.names.length - b.names.length || b.pattern.source.length - a.pattern.source.length);
+    }
+    return commandTitles;
+}
+
+const MORE_STEPS = /^(.+) and (\d+) more steps?$/s;
+
+/** Params GAIA fills with one word: a program, a git subcommand. */
+const ONE_WORD_PARAMS = new Set(['program', 'sub']);
+
+/**
+ * A shell step's English title as a message, or null when it is not one of GAIA's.
+ * `strict` also refuses a file or folder name with spaces, so "Reading the saved
+ * chats", a model's own words, is not read as "Reading {target}".
+ */
+function commandTitleRef(title: string, strict = false): MessageRef | null {
+    const more = MORE_STEPS.exec(title);
+    if (more) {
+        const first = commandTitleRef(more[1], strict);
+        const n = Number(more[2]);
+        // `.other` with a number: each language picks its own `.one` form.
+        return first ? ref('activity.cmd.more.other', { title: first, n }) : null;
+    }
+    for (const { key, pattern, names } of commandTitleList()) {
+        const m = pattern.exec(title);
+        if (!m) continue;
+        const params = Object.fromEntries(names.map((name, i) => [name, m[i + 1]]));
+        const oneWord = (name: string) => ONE_WORD_PARAMS.has(name) || (strict && name === 'target');
+        if (names.some((name) => oneWord(name) && /\s/.test(params[name]))) continue;
+        return ref(key, params);
+    }
+    return null;
+}
+
+/**
+ * "Listing files in src" in the chosen language; null for a line that is no title of GAIA's.
+ * Call it only for a title GAIA wrote: a model's "Reading the saved chats" fits "Reading {target}".
+ */
+export function localizeCommandTitle(t: Translate, title: string): string | null {
+    const message = commandTitleRef(title);
+    return message ? t(message.ref, message.params) : null;
 }
 
 /** Live status lines the backend and ChatView write in English, matched whole. */

@@ -35,7 +35,7 @@ The committed SSE sequence pins under `python/eval_baselines/query_sequences/` s
 
 ## Surface totals
 
-- Registered agent-loop tools: **107** (CORE 30 + 29 bundles; bundles overlap CORE and each other by design, so per-bundle counts sum past the unique total)
+- Registered agent-loop tools: **108** (CORE 31 + 30 bundles; bundles overlap CORE and each other by design, so per-bundle counts sum past the unique total)
   - `app_help`: 1
   - `audio_generation`: 3
   - `browser_nav`: 2
@@ -55,6 +55,7 @@ The committed SSE sequence pins under `python/eval_baselines/query_sequences/` s
   - `loop_control`: 4
   - `media_transcription`: 6
   - `memory`: 6
+  - `plan`: 1
   - `rag_index`: 5
   - `rag_query`: 6
   - `screenshot`: 1

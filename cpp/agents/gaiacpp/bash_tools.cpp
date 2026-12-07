@@ -69,13 +69,18 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "effect for later commands, and the current directory is returned as "
         "cwd. On Windows without a POSIX shell, commands run as a cmd.exe "
         "script, so write a for-loop variable as %%i rather than %i. Output is "
-        "truncated at 32 KB. Use timeout_ms to control the deadline.";
+        "truncated at 32 KB. Use timeout_ms to control the deadline. Set "
+        "description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
          "The shell command to execute"},
         {"timeout_ms", ToolParamType::INTEGER, /*required=*/false,
          "Timeout in milliseconds (default: 30000)"},
+        {"description", ToolParamType::STRING, /*required=*/false,
+         "What this is for, in 3-8 plain words in the user's language "
+         "(\"Listing files in src\"). Shown as the step's title; never changes what runs."},
     };
+    info.displayOnlyArgs = {"description"};
     info.callback = [session](const json& args) {
         return doBashExecute(session ? *session : defaultSession(), args);
     };

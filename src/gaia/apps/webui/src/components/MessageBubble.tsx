@@ -23,7 +23,7 @@ import { namesASkill } from '../utils/skillCommand';
 import { SkillMention } from './SkillMention';
 import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
-import { AgentActivity, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
+import { AgentActivity, InLiveRow, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
@@ -122,6 +122,8 @@ function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain
     const waitingOnModel = active && !awaitingUser && isModelWaitLabel(label);
     const modelWaitElapsed = useElapsedSeconds(waitingOnModel);
     const place = useInferencePlace();
+    // On a run's live line, that line's eyes and clock already show.
+    const inRow = useContext(InLiveRow);
 
     // Her mood often arrives with the answer's first words: the eyes stay to play it, then fold away.
     if (!active) return <MoodEyes glyph={glyph} />;
@@ -130,10 +132,10 @@ function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain
 
     return (
         <span className={`thinking-indicator${!awaitingUser ? ' is-live' : ''}`}>
-            <span className="step-glyph is-live" aria-hidden="true"><LiveEyes phase={eyesPhase(label, awaitingUser)} /></span>
+            {!inRow && <span className="step-glyph is-live" aria-hidden="true"><LiveEyes phase={eyesPhase(label, awaitingUser)} /></span>}
             <span>
                 <span className="thinking-indicator-text">{text}</span>
-                {!awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
+                {!inRow?.clock && !awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
                     <span className="thinking-indicator-elapsed"> · <bdi dir="ltr">{elapsed}s</bdi></span>
                 )}
             </span>
@@ -502,7 +504,7 @@ export function formatShortTimestamp(iso: string, t: Translate, now: Date = new 
 }
 
 /** What the server persists for a turn stopped before it wrote any text (_empty_answer_outcome). */
-const SERVER_CANCELLED_TEXT = 'Cancelled.';
+export const SERVER_CANCELLED_TEXT = 'Cancelled.';
 
 /** The notices that close a turn cut off before its answer (gaia/ui/restart_recovery.py), and their translations. */
 const CUT_OFF_NOTICES: ReadonlyArray<readonly [string, MessageKey]> = [
@@ -694,7 +696,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         : 'brain';
     // Where this turn's mood and icon live: on its last thought, or on a line of their own.
     // Decided once, so nothing appears or moves when the reply finishes.
-    const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent), [echo.steps, cleanedContent]);
+    // A turn that ended short stays open, so the user sees what happened.
+    const endedShort = message.role === 'assistant' && !isStreaming
+        && turnEnding(message.content, stopState, isError || Boolean(endedBy)) !== undefined;
+    const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent, endedShort), [echo.steps, cleanedContent, endedShort]);
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
     // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
     const stoppedNotes = useMemo(
@@ -854,9 +859,13 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             awaitingUser={awaitingUser}
                             toolStatus={isStreaming ? toolStatus : null}
                             answer={isStreaming ? undefined : cleanedContent}
+                            workedMs={latencyMs}
+                            keepOpen={endedShort}
                             liveLine={isStreaming && (
                                 <ThinkingIndicator active={!!agentStepsActive || !cleanedContent} label={liveStatus} awaitingUser={awaitingUser} glyph={final} />
                             )}
+                            modelWorking={!!isStreaming && (!!agentStepsActive || !cleanedContent)}
+                            livePhase={eyesPhase(liveStatus, !!awaitingUser)}
                             // Only once the live line is gone: while it shows, it has the eyes.
                             moodHost={finalOnTimeline && (isStreaming ? !agentStepsActive && !!cleanedContent : latest)}
                             finalGlyph={final}
