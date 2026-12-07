@@ -289,6 +289,26 @@ def test_keep_trying_never_retries_a_full_disk():
     )
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "SSL certificate problem: unable to get local issuer certificate",
+        "CURL error: Unsupported protocol",
+        "Proxy error: 407 authentication required",
+    ],
+)
+def test_keep_trying_never_waits_on_an_error_time_cannot_clear(message):
+    client = _FlakyClient([message])
+    assert not mc.pull_model(
+        client, QWEN, lambda e: None, keep_trying_s=120, sleep=pytest.fail
+    )
+    assert len(client.calls) == 1
+
+
+def test_a_model_name_containing_proxy_text_is_not_a_network_error():
+    assert mc.error_kind("checkpoint reverse-proxyless/model not found") == "lemonade"
+
+
 class _SilentRaiser:
     """Raises without a progress error event first, like a polled pull."""
 
