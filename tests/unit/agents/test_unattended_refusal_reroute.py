@@ -12,10 +12,12 @@ and the real shell policy; the other tools are probes and nothing is fetched.
 from __future__ import annotations
 
 import os
+import sys
 from unittest.mock import patch
 
 import pytest
 
+from gaia import program_lookup
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.console import (
     SilentConsole,
@@ -324,7 +326,16 @@ def _python_c(code: str) -> str:
     ],
 )
 @pytest.mark.parametrize("reroute", _PY_DELETES)
-def test_a_delete_refused_unattended_stays_off_python(_isolated, command, reroute):
+def test_a_delete_refused_unattended_stays_off_python(
+    _isolated, command, reroute, monkeypatch
+):
+    # Reach the delete policy even when this host only provides python3.
+    resolve = program_lookup.resolve
+    monkeypatch.setattr(
+        program_lookup,
+        "resolve",
+        lambda name: sys.executable if name == "python" else resolve(name),
+    )
     (_isolated / "victim").mkdir()
     agent = _unattended(_isolated)
 

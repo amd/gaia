@@ -56,7 +56,7 @@ public:
 
     /// Opens (creating) the store. ":memory:" gives a throwaway one. Facts a
     /// gaiacpp before the shared store kept in memory-cpp.db beside it are
-    /// copied in once.
+    /// copied in once, minus any with a credential in domain or entity.
     explicit MemoryStore(const std::string& path = defaultPath());
 
     /// The categories a chat may write; the profile categories are the user's own, from Memory.
@@ -66,7 +66,7 @@ public:
     static std::string refusalFor(const std::string& content);
 
     /// Stores a fact and returns its id. Throws std::invalid_argument for an
-    /// unknown category, empty or credential-shaped content, or a due date
+    /// unknown category, empty content, a credential-shaped content, domain or entity, or a due date
     /// that is not an ISO 8601 date.
     std::string remember(const std::string& content, const std::string& category = "fact",
                          const std::string& domain = "", const std::string& entity = "",
@@ -121,7 +121,7 @@ public:
     /// Stops a row applying without a replacement; the row is kept. false when nothing changed.
     bool archiveDelta(const std::string& id);
 
-    /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none).
+    /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none); one line per entry.
     std::string promptBlock(int limit = 10);
 
     /// remember, recall, update_memory, forget, search_past_conversations.

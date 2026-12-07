@@ -1610,6 +1610,26 @@ TEST(AgentStreaming, AStreamThatFailsAfterTextWasShownIsNotSentAgain) {
     EXPECT_NE(why.find("upstream overloaded"), std::string::npos) << why;
 }
 
+TEST(AgentStreaming, ARequestWhoseReplyFailedIsNotLeftOpenForTheNextTurn) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + delta({{"content", "Once upon"}}).dump() + "\n\n" +
+                       "data: {\"error\":{\"message\":\"upstream overloaded\"}}\n\n");
+    mock.pushSseStream(sse({delta({{"content", "81"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Write a long story.")["status"], "error");
+    EXPECT_EQ(agent.processQuery("What is 9 * 9?")["result"], "81");
+    const json messages = json::parse(mock.receivedBodies()[1])["messages"];
+    ASSERT_EQ(rolesOf(messages), (std::vector<std::string>{"system", "user", "assistant", "user"})) << messages.dump(2);
+    const std::string note = messages[2]["content"];
+    EXPECT_NE(note.find("This reply failed before it finished"), std::string::npos) << note;
+    EXPECT_NE(note.find("unless they ask again"), std::string::npos) << note;
+    EXPECT_EQ(note.find("Once upon"), std::string::npos) << "none of the failed reply is kept as an answer";
+}
+
 TEST(AgentResilience, ALoopWarningIsEarnedAgainAfterADifferentCallSucceeds) {
     bench::MockLlmServer mock;
     for (int i = 0; i < 3; ++i) mock.pushResponse(call("a" + std::to_string(i), "add", R"({"a":1})"));

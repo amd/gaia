@@ -30,17 +30,21 @@ std::string runGit(const std::string& command, std::string& failure) {
     // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
     const std::string git = "\"\"" + gitPath + "\"";
     const std::string close = "\"";
+    const std::string hooksNull = "NUL";
 #else
     const std::string git = "git";
     const std::string close;
+    const std::string hooksNull = "/dev/null";
 #endif
-    // These tools run without asking, and a repo's own config can name a program for git to start:
-    // a file-system monitor, an external diff, a textconv filter.
-    std::string guarded = git + " -c core.fsmonitor=false " + command + close;
+    // These tools run without asking, and a repo's own config or hooks can name a program for git to start:
+    // a file-system monitor, an external diff, a textconv filter, or a post-index-change hook.
+    const std::string safePrefix =
+        git + " -c core.fsmonitor=false -c core.hooksPath=" + hooksNull + " ";
+    std::string guarded = safePrefix + command + close;
     for (const char* sub : {"diff", "show", "log"}) {
         const size_t n = std::strlen(sub);
         if (command.compare(0, n, sub) == 0 && (command.size() == n || command[n] == ' ')) {
-            guarded = git + " -c core.fsmonitor=false " + sub + " --no-ext-diff --no-textconv" +
+            guarded = safePrefix + sub + " --no-ext-diff --no-textconv" +
                       command.substr(n) + close;
         }
     }

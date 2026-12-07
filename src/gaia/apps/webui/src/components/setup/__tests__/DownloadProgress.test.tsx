@@ -470,6 +470,15 @@ describe('speed after a resume', () => {
         expect(screen.getByRole('progressbar', { name: /overall/i })).toHaveAttribute('aria-valuenow', '99');
     });
 
+    it('estimates no time left once every byte is in and only the load checks remain', () => {
+        render(<DownloadProgress status={runStatus([
+            progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 }),
+        ], { components: { backend: 'done' } })} names={NAMES} />);
+        const line = screen.getByText(/Overall/);
+        expect(line).toHaveTextContent('100%');
+        expect(line).not.toHaveTextContent(/Estimating|left/);
+    });
+
     it('says 100% once the GAIA assistant is in too', () => {
         render(<DownloadProgress status={runStatus([
             progress({ id: QWEN.id, state: 'verifying', bytes_done: 23.3e9, bytes_total: 23.3e9 }),

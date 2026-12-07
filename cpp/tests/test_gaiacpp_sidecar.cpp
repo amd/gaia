@@ -504,19 +504,19 @@ TEST_F(GaiacppSidecar, HealthAndVersionNeedNoTokenButStillCheckHostAndOrigin) {
         EXPECT_EQ(r->status, 200) << path << ": " << r->body;
         EXPECT_NE(r->get_header_value("Content-Type").find("application/json"), std::string::npos) << path;
 
-        auto host = client().Get(path, {{"Host", "attacker.example:8200"}});
+        auto host = client().Get(path, httplib::Headers{{"Host", "attacker.example:8200"}});
         ASSERT_TRUE(host) << path;
         EXPECT_EQ(host->status, 400) << path << " must refuse a non-loopback Host (DNS rebinding)";
 
-        auto rebind = client().Get(path, {{"Host", "127.0.0.1.attacker.example"}});
+        auto rebind = client().Get(path, httplib::Headers{{"Host", "127.0.0.1.attacker.example"}});
         ASSERT_TRUE(rebind) << path;
         EXPECT_EQ(rebind->status, 400) << path;
 
-        auto origin = client().Get(path, {{"Origin", "http://evil.example"}});
+        auto origin = client().Get(path, httplib::Headers{{"Origin", "http://evil.example"}});
         ASSERT_TRUE(origin) << path;
         EXPECT_EQ(origin->status, 403) << path << " must refuse a foreign browser Origin";
 
-        auto local = client().Get(path, {{"Origin", "http://localhost:5174"}});
+        auto local = client().Get(path, httplib::Headers{{"Origin", "http://localhost:5174"}});
         ASSERT_TRUE(local) << path;
         EXPECT_EQ(local->status, 200) << path;
     }
@@ -525,7 +525,7 @@ TEST_F(GaiacppSidecar, HealthAndVersionNeedNoTokenButStillCheckHostAndOrigin) {
     EXPECT_EQ(health["service"], "gaia-agent-gaia");
 
     // A foreign Origin is refused on a token route even with the right token.
-    auto r = client().Get("/v1/gaia/skills", {{"Authorization", std::string("Bearer ") + kToken},
+    auto r = client().Get("/v1/gaia/skills", httplib::Headers{{"Authorization", std::string("Bearer ") + kToken},
                                               {"Origin", "https://evil.example"}});
     ASSERT_TRUE(r);
     EXPECT_EQ(r->status, 403);
@@ -3074,6 +3074,12 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":7})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"vision_unavailable":""})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":"m","vision_unavailable":"none"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":""})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":3})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":512})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":"65536"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":65536.5})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":"very high"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"session_id":"bad id!"})", 400},
     };
     for (const auto& [body, want] : queries) {
@@ -3132,7 +3138,32 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         ASSERT_TRUE(v.contains("capabilities")) << path << " " << r->body;
         EXPECT_EQ(v["capabilities"]["one_shot_fields"].get<std::vector<std::string>>(), want) << path;
         EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;
+        EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
+        EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
     }
+}
+
+TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowGivesAModelGaiaListsItsOwnSmallestOne) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-floor";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-1", {{"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-2", {{"model", "Qwen4-35B-A3B-GGUF"}, {"ctx_size", 20000}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-3", {{"model", "a-model-gaia-does-not-list"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    // The reply limit follows the window, so it shows which window the turn ran with.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 16384) << "a quarter of 65536: " << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 8192) << "a window the turn names is kept";
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "an unlisted model keeps the default";
 }
 
 TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChatModel) {
@@ -3169,6 +3200,94 @@ TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChat
     EXPECT_EQ(sent[0]["model"], "cloud-chat-model");
     EXPECT_EQ(sent[1]["model"], "local-reader") << "the picture is read by the model the user chose for images";
     EXPECT_EQ(sent[4]["model"], "cloud-chat-model") << "a turn that names none reads with the chat's own model";
+}
+
+TEST_F(GaiacppSidecar, ATurnsThinkingLevelReachesTheModelAndDoesNotCarryIntoTheNextTurn) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_REASONING_EFFORT", std::string("low")}}));
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-effort";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-1", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-2", {{"reasoning_effort", "high"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-3", json::object()));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "low") << "as launched";
+    EXPECT_EQ(sent[1].value("reasoning_effort", ""), "high");
+    EXPECT_EQ(sent[2].value("reasoning_effort", ""), "low") << "the turn before asked for high, this one for nothing";
+}
+
+TEST_F(GaiacppSidecar, ATurnsContextWindowSizesThatTurnAndDoesNotCarryIntoTheNextTurn) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-window";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-1", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-2", {{"ctx_size", 262144}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-3", json::object()));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    // The reply limit follows the window, so it shows which window the turn ran with.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 8192) << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 32768) << sent[1].dump();
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "the turn before named a window";
+}
+
+TEST_F(GaiacppSidecar, TheThinkingLevelSavedForTheTurnsModelIsSentWhenTheRequestNamesNone) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    fs::create_directories(root_ / "home");
+    std::ofstream(root_ / "home" / "config.json") << R"({"thinking_levels": {"user.Qwen4-35B-A3B-GGUF": "xhigh"}})";
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-saved-effort";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-1", {{"model", "qwen4-35b-a3b-gguf"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-2", {{"model", "qwen4-35b-a3b-gguf"}, {"reasoning_effort", "low"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-3", {{"model", "another-model"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "xhigh") << "as saved for this model";
+    EXPECT_EQ(sent[1].value("reasoning_effort", ""), "low") << "the request's own level wins";
+    EXPECT_FALSE(sent[2].contains("reasoning_effort")) << "no level is saved for this model";
+}
+
+TEST_F(GaiacppSidecar, ASavedThinkingLevelTheModelNoLongerTakesStopsTheTurnWithTheFix) {
+    fs::create_directories(root_ / "home");
+    std::ofstream(root_ / "home" / "config.json")
+        << R"({"thinking_levels": {"Qwen4-35B-A3B-GGUF": "medium", "Plain-GGUF": "low"}})";
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    for (const auto& [model, why] : std::vector<std::pair<std::string, std::string>>{
+             {"Qwen4-35B-A3B-GGUF", "is not one it takes (low, high, xhigh)"},
+             {"Plain-GGUF", "is not one it takes (it offers no choice)"}}) {
+        Turn t(port_, queryBody("run-stale-" + model, "hi", {{"session_id", "chat-stale"}, {"model", model}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "error")) << t.describe();
+        const std::string told = t.events().back().value("detail", "");
+        EXPECT_NE(told.find(why), std::string::npos) << told;
+        EXPECT_NE(told.find("in Settings > Agent & model"), std::string::npos) << told;
+    }
+    EXPECT_TRUE(modelRequests().empty()) << "a level the model refuses never reaches it";
 }
 
 TEST_F(GaiacppSidecar, WithNoModelToReadImagesThePictureGoesNowhereAndTheUserIsToldWhy) {
@@ -4799,4 +4918,138 @@ TEST_F(GaiacppSidecar, AnUnreachableModelServerIsNamedWithoutItsSignInPart) {
         EXPECT_EQ(e.dump().find("pw-example"), std::string::npos) << "a turn event shows the sign-in part";
     }
     EXPECT_EQ(readFile(root_ / "sidecar.stderr").find("pw-example"), std::string::npos) << "the log shows it";
+}
+
+// ---- request size limit, and the token before the body ----
+
+namespace {
+
+constexpr size_t kSidecarBodyLimit = 64u * 1024 * 1024;
+
+/// `total` bytes of body sent with Transfer-Encoding: chunked, so no length is declared.
+httplib::Result postChunkedBody(httplib::Client cli, size_t total, const httplib::Headers& headers) {
+    cli.set_write_timeout(30);
+    const std::string piece(256 * 1024, ' ');
+    return cli.Post(
+        "/v1/gaia/query", headers,
+        [&piece, total](size_t offset, httplib::DataSink& sink) {
+            if (offset >= total) {
+                sink.done();
+                return true;
+            }
+            return sink.write(piece.data(), std::min(piece.size(), total - offset));
+        },
+        "application/json");
+}
+
+}  // namespace
+
+TEST_F(GaiacppSidecar, ABodySentInChunksPastTheSizeLimitIsNotReadWhole) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const size_t total = kSidecarBodyLimit + 8u * 1024 * 1024;
+    // The server may hang up on a body it stopped reading, so a lost connection is accepted too.
+    const auto noToken = postChunkedBody(client(), total, {});
+    if (noToken) EXPECT_EQ(noToken->status, 401) << noToken->body.substr(0, 300);
+    const auto withToken = postChunkedBody(client(), total, bearer());
+    if (withToken) EXPECT_EQ(withToken->status, 413) << withToken->body.substr(0, 300);
+    EXPECT_TRUE(child_->running());
+    auto health = client().Get("/health");
+    ASSERT_TRUE(health);
+    EXPECT_EQ(health->status, 200);
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppSidecar, ABodyThatDeclaresALengthPastTheSizeLimitIsRefused) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string body(kSidecarBodyLimit + 8u * 1024 * 1024, ' ');
+    auto cli = client();
+    cli.set_write_timeout(30);
+    const auto noToken = cli.Post("/v1/gaia/query", body, "application/json");
+    if (noToken) EXPECT_TRUE(noToken->status == 413 || noToken->status == 401) << noToken->status << " " << noToken->body.substr(0, 300);
+    auto second = client();
+    second.set_write_timeout(30);
+    const auto withToken = second.Post("/v1/gaia/query", bearer(), body, "application/json");
+    if (withToken) EXPECT_EQ(withToken->status, 413) << withToken->body.substr(0, 300);
+    auto health = client().Get("/health");
+    ASSERT_TRUE(health);
+    EXPECT_EQ(health->status, 200);
+}
+
+TEST_F(GaiacppSidecar, AChunkedBodyAtTheSizeLimitIsReadAndOnePastItIsNot) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    // Within the limit the body is read, and refused for what it holds: spaces are not a query.
+    const auto atLimit = postChunkedBody(client(), kSidecarBodyLimit, bearer());
+    ASSERT_TRUE(atLimit);
+    EXPECT_EQ(atLimit->status, 422) << atLimit->body.substr(0, 300);
+    const auto over = postChunkedBody(client(), kSidecarBodyLimit + 1, bearer());
+    if (over) EXPECT_EQ(over->status, 413) << over->body.substr(0, 300);
+    EXPECT_TRUE(child_->running());
+    auto health = client().Get("/health");
+    ASSERT_TRUE(health);
+    EXPECT_EQ(health->status, 200);
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppSidecar, ARequestWithoutTheTokenIsRefusedBeforeItsBodyArrives) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    struct Call {
+        std::string method, path;
+    };
+    const std::vector<Call> calls = {{"POST", "/v1/gaia/query"},
+                                     {"PUT", "/v1/gaia/memory/some-id"},
+                                     {"POST", "/v1/gaia/sessions/s1/bypass"},
+                                     {"GET", "/v1/gaia/skills"}};
+    std::vector<long long> spentMs(calls.size(), 0);
+    std::vector<int> statuses(calls.size(), 0);
+    std::vector<std::thread> callers;
+    for (size_t i = 0; i < calls.size(); ++i) {
+        callers.emplace_back([&, i] {
+            const auto start = std::chrono::steady_clock::now();
+            const auto spent = [&] {
+                return std::chrono::duration_cast<milliseconds>(std::chrono::steady_clock::now() - start);
+            };
+            // A megabyte declared, sent a byte every 200 ms: the body would take days to arrive.
+            httplib::Request req;
+            req.method = calls[i].method;
+            req.path = calls[i].path;
+            req.set_header("Content-Type", "application/json");
+            req.set_header("Content-Length", "1000000");
+            req.content_length_ = 1000000;
+            req.content_provider_ = [&](size_t, size_t, httplib::DataSink& sink) {
+                if (spent() > seconds(14)) return false;
+                std::this_thread::sleep_for(milliseconds(200));
+                return sink.write(" ", 1);
+            };
+            auto cli = client();
+            cli.set_write_timeout(30);
+            const auto r = cli.send(req);
+            spentMs[i] = spent().count();
+            if (r) statuses[i] = r->status;
+        });
+    }
+    for (auto& t : callers) t.join();
+    for (size_t i = 0; i < calls.size(); ++i) {
+        SCOPED_TRACE(calls[i].method + " " + calls[i].path);
+        EXPECT_LT(spentMs[i], 10000) << "the sidecar kept reading a body that came with no token";
+        // 0: the connection was closed before the client read the answer.
+        EXPECT_TRUE(statuses[i] == 401 || statuses[i] == 0) << statuses[i];
+    }
+    EXPECT_TRUE(child_->running());
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppSidecar, ARequestWithTheTokenStillHasItsBodyRead) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    mock().pushResponse(answerReply("Read."));
+    Turn t(port_, queryBody("r-body", "is the body read?"));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    EXPECT_EQ(t.events().back()["answer"], "Read.");
+    // A wrong token is refused the same way with a body as without one.
+    const auto wrong = send("POST", "/v1/gaia/query", bearer("not-the-token"), queryBody("r-wrong", "hello").dump());
+    ASSERT_TRUE(wrong);
+    EXPECT_EQ(wrong->status, 401) << wrong->body;
+    const json detail = json::parse(wrong->body, nullptr, false);
+    EXPECT_TRUE(detail.is_object() && detail["detail"].is_string()) << wrong->body;
+    EXPECT_EQ(mock().requestCount(), 1);
 }
