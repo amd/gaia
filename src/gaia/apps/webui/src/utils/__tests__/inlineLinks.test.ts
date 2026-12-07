@@ -26,11 +26,23 @@ describe('stripInlineLinks', () => {
     it('leaves malformed links alone and resolves a nested one to its inner link', () => {
         expect(stripInlineLinks('See [docs](https://x.test/a')).toBe('See [docs](https://x.test/a');
         expect(stripInlineLinks('[a [b](u)')).toBe('[a b (u)');
+        expect(stripInlineLinks('[a [b](x) c](y')).toBe('[a b (x) c](y');
+        expect(stripInlineLinks('[](u [b](v))')).toBe('[](u b (v))');
     });
 
     it('keeps a label whose brackets balance', () => {
         expect(stripInlineLinks('[report[1].pdf](u)', { link: 'label' })).toBe('report[1].pdf');
         expect(stripInlineLinks('[[a]](u)', { link: 'label' })).toBe('[a]');
+    });
+
+    it('does not treat a link after a bang-labeled link as an image', () => {
+        expect(stripInlineLinks('[!](u)[x](v)')).toBe('! (u)x (v)');
+        expect(stripInlineLinks('[!](u)[x](v)', { link: 'label' })).toBe('!x');
+        expect(stripInlineLinks('[!]()[x](v)')).toBe('!x (v)');
+        expect(stripInlineLinks('![!](u)[x](v)', { image: 'drop', link: 'label' })).toBe('x');
+        expect(stripInlineLinks('[!](u)![x](v)', { image: 'drop', link: 'label' })).toBe('!');
+        expect(stripInlineLinks('!![x](v)')).toBe('!x');
+        expect(stripInlineLinks('!![x](v)', { image: 'drop' })).toBe('!');
     });
 
     it('scans bracket-heavy text in linear time', () => {

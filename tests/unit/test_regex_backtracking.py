@@ -189,16 +189,28 @@ def test_markdown_link_strip_matches_before_without_nested_brackets():
         ("![alt](p.png)", "alt"),
         ("[Foo](https://en.wikipedia.org/wiki/Foo_(bar))", "Foo)"),
         ("[a [b](u)", "[a b"),
+        ("[a [b](x) c](y", "[a b c](y"),
         ("[report[1].pdf](u)", "report[1].pdf"),
         ("[[a]](u)", "[a]"),
+        ("[a](u)[b](v)", "ab"),
+        ("[!](u)[x](v)", "!x"),
+        ("![!](u)[x](v)", "!x"),
+        ("[!](u)![x](v)", "!x"),
+        ("!![x](v)", "!x"),
     ],
     ids=[
         "link",
         "image",
         "paren-in-target",
         "innermost",
+        "innermost-unclosed-target",
         "bracketed-label",
         "nested-label",
+        "adjacent",
+        "bang-label-before-link",
+        "image-bang-before-link",
+        "bang-label-before-image",
+        "literal-bang-before-image",
     ],
 )
 def test_markdown_link_strip_results(text, expected):
@@ -235,6 +247,8 @@ def test_markdown_link_strip_keeps_an_ipv6_target():
 def test_chat_search_link_stops_at_whitespace():
     assert chat_search.plain_text("see [a](b c)") == "see [a](b c)"
     assert chat_search.plain_text("see [a](b)") == "see a"
+    assert chat_search.plain_text("[!](u)[x](v)") == "!x"
+    assert chat_search.plain_text("[a [b](x) c](y z)") == "[a b c](y z)"
 
 
 @pytest.mark.parametrize(
@@ -317,6 +331,22 @@ def test_turn_summary_upload_scan_scales_linearly(unit):
         lambda n: unit * (n // len(unit)),
         20000,
     )
+
+
+def test_turn_summary_upload_scan_is_fast_on_120k_open_links():
+    from gaia.ui.turn_summary import upload_display_names
+
+    # Warm lazy imports before timing the scan itself.
+    upload_display_names("[warm](u)")
+    for text in (
+        "[a](" * 40_000,
+        "[a](" * 40_000 + ")",
+        "[" * 30_000 + "]( " * 30_000 + ")",
+    ):
+        started = time.perf_counter()
+        assert upload_display_names(text) == {}
+        elapsed = time.perf_counter() - started
+        assert elapsed < BUDGET_S, f"{elapsed:.3f}s on {len(text)} characters"
 
 
 @pytest.mark.parametrize(

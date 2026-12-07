@@ -26,6 +26,32 @@ def _match_brackets(text: str) -> List[int]:
     return matches
 
 
+def _next_close_parens(text: str) -> List[int]:
+    """For each index, the index of the next ``)`` at or after it, or -1."""
+    length = len(text)
+    next_paren = [-1] * length
+    pos = 0
+    while pos < length:
+        found = text.find(")", pos)
+        if found < 0:
+            break
+        next_paren[pos : found + 1] = [found] * (found + 1 - pos)
+        pos = found + 1
+    return next_paren
+
+
+def _next_spaces(text: str) -> List[int]:
+    """For each index, the index of the next whitespace at or after it, or -1."""
+    length = len(text)
+    next_space = [-1] * length
+    last_space = -1
+    for index in range(length - 1, -1, -1):
+        if text[index].isspace():
+            last_space = index
+        next_space[index] = last_space
+    return next_space
+
+
 def strip_markdown_links(
     text: str,
     *,
@@ -44,17 +70,15 @@ def strip_markdown_links(
     link is found, so a caller that needs the target does not have to scan the
     message again with a pattern that can backtrack.
     """
-    if "[" not in text:
+    if "[" not in text or "](" not in text or ")" not in text:
         return text
 
     matches = _match_brackets(text)
-    out = []
+    next_paren = _next_close_parens(text)
+    next_space = None if target_allows_whitespace else _next_spaces(text)
+    out: List[str] = []
     i = 0
     length = len(text)
-    close_paren = -1
-    next_space = -1
-    space_scanned_to = -1
-    no_paren = False
 
     while i < length:
         if text[i] != "[":
@@ -72,35 +96,25 @@ def strip_markdown_links(
             i += 1
             continue
 
-        label = text[i + 1 : close_bracket]
         target_start = close_bracket + 2
-        if close_paren < target_start and not no_paren:
-            close_paren = text.find(")", target_start)
-            if close_paren < 0:
-                no_paren = True
-        if no_paren or close_paren < target_start:
+        close_paren = next_paren[target_start] if target_start < length else -1
+        if close_paren < 0:
             out.append(text[i])
             i += 1
             continue
 
-        # The optional ``!`` of an image is already in ``out``.
-        if not target_allows_whitespace:
-            # A target that spans a space is not a link; remember where the
-            # next space is so a rejected candidate does not rescan its whole
-            # target from every ``[`` it contains.
-            if next_space < target_start or space_scanned_to < close_paren:
-                next_space = -1
-                for j in range(target_start, close_paren):
-                    if text[j].isspace():
-                        next_space = j
-                        break
-                space_scanned_to = close_paren
-            if next_space >= 0:
+        if next_space is not None:
+            space_at = next_space[target_start] if target_start < close_paren else -1
+            if 0 <= space_at < close_paren:
                 out.append(text[i])
                 i += 1
                 continue
-        if out and out[-1] == "!":
+
+        # Only a literal ``!`` immediately before ``[`` in the source text
+        # marks an image; a ``!`` emitted as the previous link's label stays.
+        if i > 0 and text[i - 1] == "!":
             out.pop()
+        label = text[i + 1 : close_bracket]
         if on_link is not None:
             on_link(label, text[target_start:close_paren])
         out.append(label)

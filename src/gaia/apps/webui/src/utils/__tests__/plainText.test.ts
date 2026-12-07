@@ -20,6 +20,8 @@ describe('plainAnswerText', () => {
         expect(plainAnswerText('[same](same) and [empty]()')).toBe('same and empty');
         expect(plainAnswerText('[IPv6](http://[::1]/)')).toBe('IPv6 (http://[::1]/)');
         expect(plainAnswerText('[report[1].pdf](u)')).toBe('report[1].pdf (u)');
+        expect(plainAnswerText('[!](u)[x](v)')).toBe('! (u)x (v)');
+        expect(plainAnswerText('[!]()[x](v)')).toBe('!x (v)');
     });
 
     it('leaves malformed links alone and resolves a nested one to its inner link', () => {
