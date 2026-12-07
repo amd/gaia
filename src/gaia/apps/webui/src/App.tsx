@@ -651,14 +651,20 @@ function App() {
         }
         store.clearDraftDocuments();
         store.setDraftPrivate(false);
+        const offline = !store.draftInternet;
+        store.setDraftInternet(true);
         // Not a chat opened from elsewhere (the file browser, a connector).
         store.adoptDraftResearch(session.id, text);
         store.setDraftFolder(null);
         // Always sent, so the chat runs in exactly the mode its chip showed.
         // Set before the chat opens, so a refused message can wait in its box.
         let modeError: unknown = null;
+        let unset = 'permission mode';
         try {
             await api.setPermissionMode(session.id, store.draftPermissionMode);
+            // Off before the first turn, so not even that one goes online.
+            unset = 'internet setting';
+            if (offline) await api.setInternet(session.id, false);
         } catch (err) {
             modeError = err;
         }
@@ -673,7 +679,7 @@ function App() {
         setDraftText('');
         if (modeError) {
             setCreateError(
-                `The chat was created, but its permission mode could not be set, so your message was not sent${
+                `The chat was created, but its ${unset} could not be set, so your message was not sent${
                     session.private ? '' : " — it is in the chat's box"}: ${modeError instanceof Error ? modeError.message : modeError}`,
             );
             return false;

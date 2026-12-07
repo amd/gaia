@@ -1,6 +1,6 @@
 # `@amd-gaia/gaia` — technical reference
 
-Version **0.3.8**. Companion to [`README.md`](./README.md), which is the
+Version **0.3.10**. Companion to [`README.md`](./README.md), which is the
 user-facing doc. This file specifies the wire and file formats the package
 depends on and the guarantees it makes.
 
@@ -32,11 +32,11 @@ of truth for what is downloaded and what it must hash to.
 ```jsonc
 {
   "schemaVersion": "3.0",
-  "agentVersion": "0.3.8",
+  "agentVersion": "0.3.10",
   "components": {
     "sidecar": {
-      "componentVersion": "0.3.8",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.8",
+      "componentVersion": "0.3.10",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.10",
       "platforms": { "<platformKey>": { /* entry */ } }
     },
     "tui": {
@@ -265,7 +265,7 @@ the header.
 | ------------------ | --------------------------------------- |
 | Default port       | `8141` (`DEFAULT_PORT` in `server.py`)  |
 | Reserved port      | `4001` — refused with a `RangeError`    |
-| Contract version   | `API_VERSION = "2.33"`                  |
+| Contract version   | `API_VERSION = "2.34"`                  |
 | Agent id / prefix  | `gaia` → `/v1/gaia/...`                 |
 
 ### 5.1 Endpoints
@@ -486,6 +486,8 @@ sealed as the agent prints the answer, so a run still storing memory when
 `performance` is the one part that needs the loop to return, so it is absent
 when the run had not finished 15 s after its answer. Pre-2.25 binaries `422`
 `turns`.
+
+`turns_complete` (contract ≥ 2.34) says `turns` is the whole chat, first turn first, not a window of it. With chat summaries on and a `session_id`, the agent then folds older turns that no longer fit into one summary instead of dropping them, keeps that summary under the session id for later turns, and says so in a `status` event. Summaries are on by default and never run in Light mode; `history_compaction` in `~/.gaia/config.json` turns them off and `GAIA_HISTORY_COMPACTION=on|off` overrides both. Send the flag only with every turn, since a summary only matches a chat sent from its first turn. `DELETE /sessions/{id}` deletes the stored summary too.
 
 A caller that sends `turns` is also streamed a `context_usage` event before the
 answer (contract ≥ 2.28):

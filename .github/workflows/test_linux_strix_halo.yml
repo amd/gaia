@@ -23,8 +23,9 @@
 # The same job then runs both agent programs, the Python agent and gaiacpp, on
 # the Gemma this lane already has on disk (tests/hardware/
 # test_halo_harness_surfaces.py): setup with gaiacpp chosen, a chat with each
-# through the Agent UI backend, and gaiacpp as the terminal UI's child. One
-# more step on a machine that is already set up, not a lane of its own.
+# through the Agent UI backend, gaiacpp as the terminal UI's child, and gaiacpp
+# behind the app under load (tests/hardware/test_halo_gaiacpp_stress.py). Two
+# more steps on a machine that is already set up, not a lane of its own.
 name: Linux Strix Halo (Hardware)
 
 on:
@@ -57,7 +58,7 @@ jobs:
   user-issues:
     name: User-reported Linux issues (Strix Halo)
     runs-on: [self-hosted, Linux, xsj-dispatch, strix-halo]
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       GAIA_HW_REQUIRE: '1'
     steps:
@@ -162,6 +163,19 @@ jobs:
           "$VENV/bin/python" -m pytest tests/hardware/test_halo_harness_surfaces.py \
             -v -s -rA --timeout=600 -p no:cacheprovider \
             --junitxml="$GAIA_HW_ARTIFACTS/harness-surfaces-junit.xml"
+
+      # Longer than the step above, so it has its own time limit: chats at once, a
+      # long chat, Stop, the model freed from memory and the model program killed.
+      - name: gaiacpp behind the app under load
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        env:
+          GAIA_ALLOW_EXTERNAL_IMPORTS: '1'
+        run: |
+          mkdir -p "$GAIA_HW_ARTIFACTS"
+          "$VENV/bin/python" -m pytest tests/hardware/test_halo_gaiacpp_stress.py \
+            -v -s -rA --timeout=900 -p no:cacheprovider \
+            --junitxml="$GAIA_HW_ARTIFACTS/gaiacpp-stress-junit.xml"
 
       - name: Evidence to the job summary
         if: always()

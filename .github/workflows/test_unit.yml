@@ -50,6 +50,7 @@ on:
       - 'cpp/agents/gaiacpp/gaia_setup.h'
       - 'cpp/agents/gaiacpp/gaia_agent.cpp'
       - 'cpp/src/model_registry.cpp'
+      - 'cpp/src/visible_text.cpp'
       - 'cpp/src/memory_store.cpp'
       - 'cpp/include/gaia/automation_store.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
@@ -141,6 +142,7 @@ on:
       - 'cpp/agents/gaiacpp/gaia_setup.h'
       - 'cpp/agents/gaiacpp/gaia_agent.cpp'
       - 'cpp/src/model_registry.cpp'
+      - 'cpp/src/visible_text.cpp'
       - 'cpp/src/memory_store.cpp'
       - 'cpp/include/gaia/automation_store.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
@@ -351,6 +353,9 @@ jobs:
       needs.select.outputs.linux_triggered != 'false' &&
       (github.event_name != 'pull_request' || github.event.pull_request.draft == false ||
        contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))
+    env:
+      # Fail any session that changes ~/.gaia (tests/unit/real_home_guard.py).
+      GAIA_ENFORCE_REAL_HOME_GUARD: "1"
     steps:
       - uses: actions/checkout@v7
 
@@ -360,7 +365,18 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
+
+      # A developer's ~/.gaia holds settings; give the guard one to compare, so
+      # a test that edits or deletes a real setting fails here too.
+      - name: Seed a GAIA home for the real-home guard
+        shell: bash
+        run: |
+          mkdir -p ~/.gaia/connectors
+          echo '{}' > ~/.gaia/config.json
+          echo '{"version": 1, "activations": {"ci-real-home-guard": {"sentinel": false}}}' > ~/.gaia/connectors/activations.json
 
       - name: Install dependencies
         run: |
@@ -382,10 +398,10 @@ jobs:
           # (the security-audit scorer); it lives in the [dev] extra, not [api].
           # responses is required by tests/unit/test_lemonade_error_classification.py
           # — same story as cvss: declared in [dev], and this job installs [api].
-          # faiss-cpu + pypdf are required by tests/unit/test_doc_examples_runnable.py:
-          # it execs the custom-agent guide's own RAG example, which constructs a
+          # pypdf is required by tests/unit/test_doc_examples_runnable.py: it
+          # execs the custom-agent guide's own RAG example, which constructs a
           # real RAGSDK — RAGSDK._check_dependencies() raises ImportError without
-          # them. They live only in the [rag]/[ui] extras, which this job (like the
+          # it. It lives only in the [rag]/[ui] extras, which this job (like the
           # RAG dependencies above) does not install.
           # python-docx, python-pptx, openpyxl, reportlab and slack-sdk:
           # tests/unit/rag/, tests/unit/chat/ui/test_xlsx_upload.py and
@@ -393,7 +409,7 @@ jobs:
           # module level, so without them those files skip wholesale (#4206).
           uv pip install --system pytest pytest-cov pytest-asyncio pytest-mock pytest-timeout pytest-xdist \
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
-                                  faiss-cpu pypdf python-docx python-pptx openpyxl reportlab slack-sdk
+                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk
           uv pip install --system -e ".[api]"
 
       - name: Check no test file skips wholesale
@@ -682,7 +698,7 @@ jobs:
           # tests/mcp/ files import the MCP server SDK.
           uv pip install --system pytest pytest-asyncio pytest-mock pytest-timeout \
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
-                                  faiss-cpu pypdf
+                                  pypdf
           uv pip install --system -e ".[api,mcp,browser]"
 
       # test_browser_use_live.py drives a real Chromium against a local HTML
@@ -741,6 +757,8 @@ jobs:
       !cancelled() && needs.select.result == 'success' &&
       (needs.select.outputs.platform_full == 'true' || needs.select.outputs.platform_count != '0') &&
       (github.event_name != 'pull_request' || needs.select.outputs.platform_os == 'true')
+    env:
+      GAIA_ENFORCE_REAL_HOME_GUARD: "1"
     steps:
       - uses: actions/checkout@v7
 
@@ -750,7 +768,16 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
+
+      - name: Seed a GAIA home for the real-home guard
+        shell: bash
+        run: |
+          mkdir -p ~/.gaia/connectors
+          echo '{}' > ~/.gaia/config.json
+          echo '{"version": 1, "activations": {"ci-real-home-guard": {"sentinel": false}}}' > ~/.gaia/connectors/activations.json
 
       - name: Install dependencies
         run: |
@@ -758,7 +785,7 @@ jobs:
           # one is needed. A missing one skips files that Linux runs.
           uv pip install --system pytest pytest-asyncio pytest-mock pytest-timeout pytest-xdist \
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
-                                  faiss-cpu pypdf python-docx python-pptx openpyxl reportlab slack-sdk
+                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk
           uv pip install --system -e ".[api]"
 
       - name: Validate packaging integrity
@@ -813,6 +840,8 @@ jobs:
     if: >-
       !cancelled() && needs.select.result == 'success' &&
       (needs.select.outputs.platform_full == 'true' || needs.select.outputs.platform_count != '0')
+    env:
+      GAIA_ENFORCE_REAL_HOME_GUARD: "1"
     steps:
       - uses: actions/checkout@v7
 
@@ -822,7 +851,17 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
+
+      # Git Bash's ~ is %USERPROFILE%, the home Python's Path.home() reads.
+      - name: Seed a GAIA home for the real-home guard
+        shell: bash
+        run: |
+          mkdir -p ~/.gaia/connectors
+          echo '{}' > ~/.gaia/config.json
+          echo '{"version": 1, "activations": {"ci-real-home-guard": {"sentinel": false}}}' > ~/.gaia/connectors/activations.json
 
       - name: Install dependencies
         shell: bash
@@ -831,7 +870,7 @@ jobs:
           # one is needed.
           uv pip install --system pytest pytest-asyncio pytest-mock pytest-timeout pytest-xdist \
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
-                                  faiss-cpu pypdf python-docx python-pptx openpyxl reportlab slack-sdk
+                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk
           uv pip install --system -e ".[api]"
 
       - name: Validate packaging integrity
@@ -888,13 +927,17 @@ jobs:
   # The check to require. A skipped job reads as passing to a required check,
   # so requiring the lanes themselves would let a failed selection through as
   # skipped lanes; this job runs whatever happened and judges each lane.
+  # Except a cancelled pull_request run: the run that replaced it reports, and
+  # judging its cancelled lanes posted a stale red result beside the real one.
+  # A lane that times out still fails here, because only the RUN is checked.
   unit-tests-result:
     name: Unit Tests Result
     needs: [select, unit-tests, import-floor-py310, offline-integration, unit-tests-macos, unit-tests-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: >-
-      always() &&
+      (github.event_name == 'pull_request' && !cancelled() ||
+       github.event_name != 'pull_request' && always()) &&
       (github.event_name != 'schedule' || github.repository == 'amd/gaia') &&
       (github.event_name != 'pull_request' || github.event.pull_request.draft == false ||
        contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))

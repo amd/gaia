@@ -20,6 +20,7 @@ import copy
 import functools
 import json
 import logging
+import math
 import os
 import re as _re
 import sqlite3
@@ -33,6 +34,7 @@ from typing import Any, Callable, ContextManager, Optional, Tuple
 
 from fastapi import HTTPException
 
+from gaia.agents.base.history_compaction import compaction_enabled
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
@@ -65,6 +67,7 @@ from gaia.ui.sidecar.profiles import (
     SIDECAR_AGENT_IDS,
     api_version_supported,
     changes_supported,
+    complete_turns_supported,
     confirmations_supported,
     context_supported,
     documents_supported,
@@ -109,7 +112,7 @@ logger = logging.getLogger(__name__)
 def _register_agent_memory_ops(agent) -> None:
     """Register LLM-powered memory operations from a ChatAgent with the memory router.
 
-    Consolidation and reconciliation require a live LLM + FAISS index, so they
+    Consolidation and reconciliation require a live LLM + vector index, so they
     cannot run from the router's standalone MemoryStore.  This function wires
     the agent's methods into module-level callables that the router can invoke.
 
@@ -1014,6 +1017,7 @@ async def _generate_session_title(
         no_thinking_kwargs,
         reasoning_headroom,
     )
+    from gaia.llm.retry import RetryPolicy
 
     def _fenced(text: str) -> str:
         # A pasted closing tag must not end the fence early.
@@ -1045,6 +1049,8 @@ async def _generate_session_title(
         client = LemonadeClient(
             base_url=base_url, verbose=False, model_lease_priority="background"
         )
+        # A failed title just keeps the current one: never retry it.
+        client.retry_policy = RetryPolicy(max_attempts=1)
         # A thinking model would spend all 24 tokens reasoning and title nothing.
         kwargs = dict(no_thinking_kwargs(model_id))
         local = not _ui_cloud_provider(model_id)
@@ -2626,8 +2632,14 @@ def relayed_context_reason_code(profile, api_version) -> Optional[str]:
 
 
 def forget_relayed_context(session_id: str) -> None:
+    """Drop everything kept in memory for a chat that was deleted."""
     with _relayed_contexts_lock:
         _relayed_contexts.pop(session_id, None)
+    _history_cuts.pop(session_id, None)
+    _relay_clips.pop(session_id, None)
+    _AUTO_TITLE_FAILURES.pop(session_id, None)
+    _AUTO_TITLE_ATTEMPTS.pop(session_id, None)
+    _AUTO_TITLE_SETTLED.discard(session_id)
 
 
 def relayed_context(session_id: str) -> Optional[dict]:
@@ -2732,6 +2744,7 @@ def _relayed_turns(
     query: str,
     sse_handler,
     session_id: str | None,
+    complete: bool = False,
 ) -> list:
     """The chat's recorded turns that fit *model_id*'s history budget, kept whole.
 
@@ -2741,6 +2754,10 @@ def _relayed_turns(
     """
     from gaia.agents.base.history import CutReporter, fit_turns, relayed_history_budget
 
+    if complete:
+        # The sidecar summarizes what no longer fits, so it gets every turn.
+        sse_handler.relay_hidden_turns = 0
+        return turns
     budget = relayed_history_budget(
         model_id, query, cloud=bool(model_id) and bool(_ui_cloud_provider(model_id))
     )
@@ -2903,7 +2920,7 @@ def cached_session_agent_of(session_id: str, agent_type: str):
 
 
 def _restore_model_history(
-    agent, db, session_id: str, query: str, sse_handler=None
+    agent, db, session_id: str, query: str, sse_handler=None, cancel=None
 ) -> None:
     """Reserve the current prompt and output before admitting completed turns.
 
@@ -2913,11 +2930,12 @@ def _restore_model_history(
     from gaia.agents.base.history import (
         CutReporter,
         context_usage,
+        fit_agent_turns,
         history_budget,
-        select_history,
     )
 
     turns = model_turns(agent, db, session_id)
+    agent._history_scope = f"session:{session_id}"
 
     def on_cut(cut):
         sse_handler._emit(
@@ -2930,11 +2948,13 @@ def _restore_model_history(
             }
         )
 
-    if sse_handler is not None:
+    summarizing = compaction_enabled()
+    if sse_handler is not None and not summarizing:
         sse_handler._emit(
             {"type": "context_usage", **context_usage(agent, turns, query)}
         )
-    agent.conversation_history = select_history(
+    kept = fit_agent_turns(
+        agent,
         turns,
         history_budget(agent, query),
         on_cut if sse_handler is not None else None,
@@ -2945,7 +2965,16 @@ def _restore_model_history(
             if sse_handler is not None
             else None
         ),
+        cancel=cancel,
     )
+    agent.conversation_history = [message for turn in kept for message in turn]
+    if sse_handler is not None and summarizing:
+        # With older turns summarized, the meter measures the view the model gets.
+        summarized = getattr(agent, "_history_summary_state", None) is not None
+        measured = kept if summarized else turns
+        sse_handler._emit(
+            {"type": "context_usage", **context_usage(agent, measured, query)}
+        )
 
 
 def _probe_is_only_unreachable(init_body: dict | None) -> bool:
@@ -3216,6 +3245,70 @@ def relay_one_prompt(
     return content
 
 
+def _relayed_vision_reader(
+    proxy, agent_type: str, model_id: str | None
+) -> tuple[str | None, str | None]:
+    """How gaiacpp reads pictures this turn: ``(model, None)``, ``(None, why)``
+    when nothing can, or ``(None, None)`` to leave it as launched.
+
+    gaiacpp has no model rules of its own, so the reader is picked here by the
+    Python agent's rule (:func:`vision_reader`). Nothing is sent to the Python
+    agent, which picks its own, or to a gaiacpp too old to take it.
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.lemonade_client import LemonadeClient, vision_reader
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None, None
+    if proxy.capabilities().get("vision_model") is not True:
+        return None, None
+    model, why = vision_reader(model_id, LemonadeClient(verbose=False))
+    return model, _agent_ui_wording(why) if why else None
+
+
+def _relayed_thinking_level(proxy, agent_type: str, model_id: str | None) -> str | None:
+    """The thinking level the user chose for *model_id*, for gaiacpp to send.
+
+    None for the Python agent, whose model client reads the same setting.
+
+    Raises:
+        ThinkingChoiceError: a level is saved and this gaiacpp cannot take it,
+            or the model no longer lists it.
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.thinking_choice import ThinkingChoiceError, saved_thinking_level
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None
+    level = saved_thinking_level(model_id)
+    if level is not None and proxy.capabilities().get("reasoning_effort") is not True:
+        raise ThinkingChoiceError(
+            f"{model_id} is set to the {level} thinking level, which this version "
+            "of the agent can't apply. Choose Automatic under Settings › Agent & "
+            "model, or update GAIA."
+        )
+    return level
+
+
+def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | None:
+    """The window gaiacpp should load *model_id* with this turn, as this PC sizes it.
+
+    gaiacpp loads its own model, and without this reloads it at its launch
+    window after an idle unload or a crash. None for the Python agent, which
+    sizes its own loads, for a cloud model, and for a gaiacpp too old to take one.
+    """
+    from gaia.daemon.sidecars import fetch
+    from gaia.llm.lemonade_client import resolve_ctx_size
+
+    if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None
+    if not model_id or _ui_cloud_provider(model_id):
+        return None
+    if proxy.capabilities().get("ctx_size") is not True:
+        return None
+    return resolve_ctx_size(model_id)
+
+
 def _dispatch_sidecar_query(
     sse_handler,
     request: ChatRequest,
@@ -3287,6 +3380,7 @@ def _dispatch_sidecar_query(
     from gaia.daemon.sidecars.errors import SidecarError
     from gaia.llm.lemonade_client import LemonadeClientError
     from gaia.llm.model_fit import ModelFitError
+    from gaia.llm.thinking_choice import ThinkingChoiceError
     from gaia.ui.sidecar import daemon_client
     from gaia.ui.sidecar.relay import AGENT_FAILED, relay_query
 
@@ -3512,6 +3606,14 @@ def _dispatch_sidecar_query(
         if turns is not None and turns_supported(profile, handle.api_version)
         else None
     )
+    # The whole chat goes to an agent that summarizes; it needs the chat's id too.
+    turns_complete = (
+        relayed_turns is not None
+        and bool(session_id)
+        and session_id_supported(profile, handle.api_version)
+        and complete_turns_supported(profile, handle.api_version)
+        and compaction_enabled()
+    )
     context: list = []
     try:
         if relayed_turns is None:
@@ -3520,7 +3622,12 @@ def _dispatch_sidecar_query(
             )
         else:
             relayed_turns = _relayed_turns(
-                relayed_turns, model_id, query, sse_handler, session_id
+                relayed_turns,
+                model_id,
+                query,
+                sse_handler,
+                session_id,
+                complete=turns_complete,
             )
     except (LemonadeClientError, ModelFitError, GaiaConfigError) as exc:
         sse_handler._emit(
@@ -3559,6 +3666,63 @@ def _dispatch_sidecar_query(
                 }
             )
             return
+
+    try:
+        vision_model, vision_unavailable = _relayed_vision_reader(
+            proxy, agent_type, model_id
+        )
+    except (SidecarError, requests.exceptions.RequestException) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Couldn't ask the {profile.display_name} agent which model "
+                    f"reads pictures, so this turn was stopped: {exc}. Send the "
+                    "message again; if it keeps failing, restart the agent from "
+                    "its card."
+                ),
+            }
+        )
+        return
+
+    try:
+        thinking_level = _relayed_thinking_level(proxy, agent_type, model_id)
+    except ThinkingChoiceError as exc:
+        sse_handler._emit({"type": "agent_error", "content": str(exc)})
+        return
+    except (SidecarError, requests.exceptions.RequestException) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Couldn't ask the {profile.display_name} agent whether it "
+                    f"takes a thinking level, so this turn was stopped: {exc}. "
+                    "Send the message again; if it keeps failing, restart the "
+                    "agent from its card."
+                ),
+            }
+        )
+        return
+
+    try:
+        ctx_size = _relayed_ctx_size(proxy, agent_type, model_id)
+    except (
+        LemonadeClientError,
+        ModelFitError,
+        GaiaConfigError,
+        SidecarError,
+        requests.exceptions.RequestException,
+    ) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Could not work out the context window for {model_id}, so "
+                    f"this turn was stopped: {exc}"
+                ),
+            }
+        )
+        return
 
     run_id = str(uuid.uuid4())
     inbox = None
@@ -3631,8 +3795,13 @@ def _dispatch_sidecar_query(
                 "agent_ui" if surface_supported(profile, handle.api_version) else None
             ),
             reasoning=reasoning_supported(profile, handle.api_version),
+            vision_model=vision_model,
+            vision_unavailable=vision_unavailable,
+            reasoning_effort=thinking_level,
+            ctx_size=ctx_size,
             max_steps=max_steps,
             turns=relayed_turns,
+            turns_complete=turns_complete,
             on_followup_taken=inbox.mark_taken if inbox is not None else None,
         )
     finally:
@@ -4029,19 +4198,24 @@ def _empty_answer_outcome(
 def _turn_inference_stats(
     backend_stats: Optional[dict], answer_event: Optional[dict]
 ) -> Optional[dict]:
-    """Merge the backend's last-call rate/TTFT with the agent's turn totals.
+    """Merge the backend's last-call rate with the agent's turn totals.
 
-    Token counts and the step count come only from the agent's ``answer``
-    event, which covers every model call in the turn. Lemonade's ``/stats``
-    describes just the last call, so its counts are dropped rather than shown
-    as the turn's.
+    Token counts, the first-word time and the step count come only from the
+    agent's ``answer`` event, which covers the turn. Lemonade's ``/stats``
+    describes the last request it served, which may not even be this turn's,
+    so its counts and first-word time are dropped rather than shown as the
+    turn's. :func:`_with_turn_first_token` later prefers the turn's measured
+    first call.
     """
     stats = {
         k: v
         for k, v in (backend_stats or {}).items()
-        if k not in ("input_tokens", "output_tokens")
+        if k not in ("input_tokens", "output_tokens", "time_to_first_token")
     }
     answer_event = answer_event or {}
+    ttft = answer_event.get("ttft")
+    if _positive_seconds(ttft):
+        stats["time_to_first_token"] = round(ttft, 3)
     output_tokens = answer_event.get("tokens")
     if isinstance(output_tokens, int) and output_tokens > 0:
         stats["output_tokens"] = output_tokens
@@ -4055,6 +4229,28 @@ def _turn_inference_stats(
     if isinstance(steps, int) and steps > 0:
         stats["steps"] = steps
     return stats or None
+
+
+def _positive_seconds(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
+def _with_turn_first_token(stats: dict) -> dict:
+    """*stats* with the footer's first-word time set from the turn's performance.
+
+    ``performance.first_token_seconds`` is the turn's first model call, the
+    one the user waited on. Without it the answer event's figure stays, or
+    none does.
+    """
+    first = (stats.get("performance") or {}).get("first_token_seconds")
+    if _positive_seconds(first):
+        stats["time_to_first_token"] = round(first, 3)
+    return stats
 
 
 def _agent_location(agent) -> InferenceLocation | None:
@@ -4957,7 +5153,7 @@ async def _get_chat_response(
             message += "\n\n" + "\n".join(index_failures)
         query = with_folder_note(message, load_environment(db, session_id)["folders"])
 
-        _restore_model_history(agent, db, session_id, query)
+        _restore_model_history(agent, db, session_id, query, cancel=cancel_event)
 
         # Pre-flight on agent's ACTUAL effective model. When model_id kwarg was
         # omitted, the agent's __init__ set model_id via kwargs.setdefault —
@@ -5547,7 +5743,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     session_id, agent, _followup_taken
                 )
 
-                _restore_model_history(agent, db, session_id, query, sse_handler)
+                _restore_model_history(
+                    agent, db, session_id, query, sse_handler, cancel=cancel_event
+                )
 
                 # Early-exit if consumer disconnected
                 if sse_handler.cancelled.is_set():
@@ -6262,9 +6460,6 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "tokens_per_second": round(
                                 stats_data.get("tokens_per_second", 0), 1
                             ),
-                            "time_to_first_token": round(
-                                stats_data.get("time_to_first_token", 0), 3
-                            ),
                             "input_tokens": stats_data.get("input_tokens", 0),
                             "output_tokens": stats_data.get("output_tokens", 0),
                         }
@@ -6306,6 +6501,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         failed=unanswered,
                         stats=inference_stats,
                     )
+                    _with_turn_first_token(inference_stats)
                     # The footer's answer time leaves out the user's own thinking time.
                     perf_time = inference_stats["performance"].get("time") or {}
                     waited = perf_time.get("waiting_seconds") or 0

@@ -51,6 +51,7 @@ from gaia.agents.install_hints import (
     gaia_extra_requirements,
     resolve_pip_frontend,
 )
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.frozen import is_frozen
 from gaia.installer import model_choice
 from gaia.installer._stdin import stdin_is_tty
@@ -352,6 +353,8 @@ class ChatModelChoice:
     #: The smaller default this PC would get now, when an install that already
     #: had Gemma downloaded keeps it instead.
     kept_over: Optional[str] = None
+    #: The retired large default this pick replaces as ``default_model``.
+    replaces: Optional[str] = None
 
     @property
     def forced_by_free_memory(self) -> bool:
@@ -404,6 +407,9 @@ def resolve_init_chat_model(
         and (runs_on_npu(configured) or not on_npu)
     )
     if is_local:
+        upgrade = _retired_default_upgrade(client, configured)
+        if upgrade is not None:
+            return upgrade
         if enforce_fit:
             _refuse_if_it_does_not_fit(client, configured)
         return ChatModelChoice(model_id=configured, user_set=True, skipped=[])
@@ -438,6 +444,37 @@ def resolve_init_chat_model(
         skipped=skipped,
         capacity=capacity,
         capacity_pick=capacity_pick,
+    )
+
+
+def _retired_default_upgrade(client, configured: str) -> Optional[ChatModelChoice]:
+    """Qwen4 for a PC whose saved ``default_model`` is the retired Qwen3.6, where
+    the ladder picks Qwen4 now; else None, which keeps Qwen3.6.
+
+    GAIA records nothing about who set ``default_model``, and `gaia init` saved
+    Qwen3.6 there on every PC it picked it for, so it reads as the hardware's
+    pick. A PC Qwen4 does not fit keeps Qwen3.6, which already runs there. Once
+    Qwen4 is downloaded the move has happened, so a Qwen3.6 picked after it stays.
+    """
+    from gaia.llm.lemonade_client import (
+        LARGE_DEFAULT_MODEL_NAME,
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        recommend_default_chat_model,
+    )
+
+    if not model_choice.ids_match(configured, RETIRED_LARGE_DEFAULT_MODEL_NAME):
+        return None
+    if client.check_model_available(LARGE_DEFAULT_MODEL_NAME):
+        return None
+    model_id, skipped, capacity = recommend_default_chat_model(client)
+    if model_id != LARGE_DEFAULT_MODEL_NAME:
+        return None
+    return ChatModelChoice(
+        model_id=model_id,
+        user_set=False,
+        skipped=skipped,
+        capacity=capacity,
+        replaces=configured,
     )
 
 
@@ -845,7 +882,10 @@ def check_setup_status(
     except LemonadeClientError as e:
         return SetupStatus(
             ready=False,
-            reasons=[f"Lemonade Server at {base_url} is not reachable: {e}"],
+            reasons=[
+                f"Lemonade Server at {redact_url_userinfo(base_url)} "
+                f"is not reachable: {e}"
+            ],
             stage="server",
         )
     if configured:
@@ -859,7 +899,10 @@ def check_setup_status(
     except LemonadeClientError as e:
         return SetupStatus(
             ready=False,
-            reasons=[f"Could not read the model list from {base_url}: {e}"],
+            reasons=[
+                "Could not read the model list from "
+                f"{redact_url_userinfo(base_url)}: {e}"
+            ],
             stage="server",
             model_list_unread=isinstance(e, ModelListShapeError),
         )
@@ -2641,7 +2684,8 @@ class InitCommand:
 
     def _record_chat_choice(self, config) -> None:
         """Save a hardware-picked chat model as ``default_model`` so every agent
-        resolves to it. Never overwrites a model the user chose, except under
+        resolves to it. Never overwrites a model the user chose, except the
+        retired large default (:func:`_retired_default_upgrade`) and under
         ``--profile npu``: asking for the NPU is the choice, so its model
         replaces a local ``default_model`` and ``last_model``, the one the Agent
         UI and TUI start on. A Claude or cloud model is left as it is.
@@ -2679,6 +2723,14 @@ class InitCommand:
             if replaceable(config.last_model):
                 config.last_model = choice.model_id
                 config.last_provider = "local"
+            return
+        if choice.replaces and model_choice.ids_match(
+            config.default_model, choice.replaces
+        ):
+            config.default_model = choice.model_id
+            # Chat would otherwise reopen on the retired model it was left on.
+            if model_choice.ids_match(config.last_model, choice.replaces):
+                config.last_model = choice.model_id
             return
         if choice.user_set or config.default_model:
             return

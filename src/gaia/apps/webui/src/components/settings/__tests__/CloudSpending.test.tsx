@@ -13,14 +13,17 @@ import { RunModeChip } from '../../RunModeChip';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
+import * as thinkingApi from '../../../services/thinkingApi';
 import { mockSetupApis } from '../../../test/setupApiMocks';
 import type { ActiveModel, ModelPrice, ProviderInfo, SpendingReport } from '../../../types';
 
 import { openModeMenu, runModesView } from '../../../test/runModes';
 
 vi.mock('../../../services/api');
+vi.mock('../../../services/thinkingApi');
 
 const mockedApi = vi.mocked(api);
+const mockedThinking = vi.mocked(thinkingApi);
 
 const FLASH: ModelPrice = {
     input_per_million: 0.15, cached_input_per_million: 0.03, output_per_million: 0.5, source: 'Fireworks AI list price',
@@ -58,6 +61,7 @@ beforeEach(() => {
     mockedApi.getSpending.mockResolvedValue(REPORT);
     mockedApi.setSpendingLimit.mockImplementation(async (limit) => ({ ...REPORT, limit_usd: limit, state: limit ? 'ok' : 'no_limit' }));
     mockedApi.allowSpendingThisMonth.mockResolvedValue({ ...REPORT, limit_usd: 1, state: 'allowed_over' });
+    mockedThinking.getThinkingChoice.mockResolvedValue({ model: 'm', display_name: 'm', chosen: null, options: [] });
     mockedApi.getContextChoice.mockResolvedValue({
         model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B', chosen: null, automatic: 65536,
         min: 65536, max_fit: 65536, options: [65536], loaded_ctx: null, memory_source: 'AMD iGPU', note: null,

@@ -1328,10 +1328,10 @@ jobs:
         if: steps.existing.outputs.pr == ''
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh
-          # faiss-cpu + pypdf are required by tests/unit/test_doc_examples_runnable.py;
+          # pypdf is required by tests/unit/test_doc_examples_runnable.py;
           # PHASE 3 below runs the full tests/unit/ suite with -x.
           uv pip install --system pytest pytest-cov pytest-asyncio pytest-mock pyfakefs \
-                                  keyring httpx respx faiss-cpu pypdf
+                                  keyring httpx respx pypdf
           uv pip install --system -e ".[api]"
 
       - name: Pick the Claude account
@@ -1664,6 +1664,7 @@ jobs:
         if: steps.claude.outcome == 'success'
         env:
           OUTCOME_FILE: /tmp/autofix-outcome.md
+          HANDOVER_DIR: /tmp/autofix
           EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           set -euo pipefail
@@ -1671,6 +1672,12 @@ jobs:
           # Recover the stated `Outcome:` line from the transcript; never invent one.
           if [ ! -s "$OUTCOME_FILE" ] && [ -s "${EXEC_FILE:-}" ]; then
             python util/autofix_outcome.py "$EXEC_FILE" "$OUTCOME_FILE" "$GITHUB_STEP_SUMMARY"
+          fi
+          # A committed fix branch plus its PR title is outcome A, whatever Claude said last;
+          # packaging and auto-fix-publish still check all of it.
+          if [ ! -s "$OUTCOME_FILE" ] && [ -s "$HANDOVER_DIR/pr-title.txt" ] &&
+             git rev-parse --verify --quiet "refs/heads/autofix/issue-$ISSUE_NUMBER" >/dev/null; then
+            printf 'Outcome: A\nClaude committed a fix and wrote its PR files but no outcome file.\n' > "$OUTCOME_FILE"
           fi
           if [ ! -s "$OUTCOME_FILE" ]; then
             echo "::error title=Auto-fix ended without an outcome::#$ISSUE_NUMBER: Claude stopped without writing $OUTCOME_FILE or stating an outcome, so nothing says whether it fixed, proposed or declined. Its last reply is in the job summary."

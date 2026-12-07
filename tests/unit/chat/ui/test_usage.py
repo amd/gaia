@@ -22,7 +22,7 @@ pytestmark = pytest.mark.allow_network  # TestClient only; nothing leaves the ma
 def perf(
     *,
     local=True,
-    model="Qwen3.6-35B-A3B-GGUF",
+    model="Qwen4-35B-A3B-GGUF",
     rate=48.0,
     first=1.2,
     tokens_in=20000,
@@ -158,12 +158,12 @@ def test_a_rewritten_answer_replaces_its_row_rather_than_adding_one(db, chat):
 def test_a_kept_retry_replaces_the_answer_it_replaced(db, chat):
     msg = answer(db, chat, perf(model="glm-5p3-flash", local=False))
     assert db.replace_answer(
-        chat, msg, "kept", None, {"performance": perf(model="Qwen3.6-35B-A3B-GGUF")}
+        chat, msg, "kept", None, {"performance": perf(model="Qwen4-35B-A3B-GGUF")}
     )
     [row] = db.usage_turns_since("2000-01-01")
     assert (row["message_id"], row["model"], row["local"]) == (
         msg,
-        "Qwen3.6-35B-A3B-GGUF",
+        "Qwen4-35B-A3B-GGUF",
         1,
     )
 

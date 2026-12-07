@@ -49,7 +49,9 @@ GAIA_API std::string shellCommandScope(const std::string& command, bool posixShe
 /// with quotes removed, the way `posixShell` (bash) or cmd.exe would. False
 /// when the line holds anything that could run or write something else: & or
 /// a redirection, an expansion, a backslash bash would consume, an unbalanced
-/// quote, or a quoted program name.
+/// quote, or a quoted program name. Under cmd.exe ; does not split segments:
+/// words end at it, at , and =, and at cmd's other blanks; a control or
+/// non-ASCII character, or a cd folder holding , ; or =, is false there.
 GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
                                 std::vector<std::vector<std::string>>& segments);
 

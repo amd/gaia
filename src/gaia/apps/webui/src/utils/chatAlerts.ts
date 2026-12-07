@@ -5,7 +5,7 @@
 
 import type { AlertEvent, AlertSettings } from '../stores/notificationStore';
 import type { AwaitingUser, Session } from '../types';
-import { DEFAULT_LOCALE } from '../i18n/registry';
+import { DEFAULT_LOCALE, type MessageKey } from '../i18n/registry';
 import type { Translate } from '../i18n/useT';
 
 /** A chat's turn state as the alert logic sees it. */
@@ -45,21 +45,25 @@ export function chatAlertEvents(prev: ChatPhases, next: ChatPhases): ChatAlert[]
     return out;
 }
 
-const EVENT_TITLE: Record<AlertEvent, string> = {
-    needs_approval: 'GAIA needs your approval',
-    question: 'GAIA has a question',
-    finished: 'GAIA finished',
+const EVENT_TITLE: Record<AlertEvent, MessageKey> = {
+    needs_approval: 'alerts.needsApproval',
+    question: 'alerts.question',
+    finished: 'alerts.finished',
 };
 
 /** For `finished`, `session` must be fresh: its `last_run_status` is that turn's outcome. */
-export function alertText(event: AlertEvent, session: Session | undefined): { title: string; body: string } {
-    const chat = session?.title || 'A chat';
-    if (event !== 'finished') return { title: EVENT_TITLE[event], body: chat };
+export function alertText(
+    event: AlertEvent,
+    session: Session | undefined,
+    t: Translate,
+): { title: string; body: string } {
+    const chat = session?.title || t('alerts.untitledChat');
+    if (event !== 'finished') return { title: t(EVENT_TITLE[event]), body: chat };
     switch (session?.last_run_status) {
-        case 'done': return { title: EVENT_TITLE.finished, body: chat };
-        case 'failed': return { title: 'GAIA hit a problem', body: chat };
-        case 'stopped': return { title: 'GAIA stopped', body: chat };
-        default: return { title: 'A chat stopped running', body: chat };
+        case 'done': return { title: t(EVENT_TITLE.finished), body: chat };
+        case 'failed': return { title: t('alerts.failed'), body: chat };
+        case 'stopped': return { title: t('alerts.stopped'), body: chat };
+        default: return { title: t('alerts.stoppedUnknown'), body: chat };
     }
 }
 

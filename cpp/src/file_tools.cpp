@@ -156,18 +156,6 @@ std::string notAFileReason(const std::string& path) {
     return path + " is not a regular file (a device, pipe or socket) and was not opened.";
 }
 
-/// "" when the agent may open `path`; else why a credential file stays closed.
-/// Judged by the real file's name, so a link called notes.txt to .env is refused too.
-std::string credentialFileReason(const std::string& path) {
-    const fs::path given = fs::u8path(path);
-    std::error_code ec;
-    const fs::path real = fs::weakly_canonical(given, ec);
-    const std::string name = (ec ? given : real).filename().u8string();
-    if (!isCredentialFileName(name)) return "";
-    return "'" + name + "' holds credentials, keys or secrets, so the agent may not read or change it. "
-           "Open it yourself if you need its contents.";
-}
-
 size_t countOf(const std::string& text, const std::string& what) {
     size_t count = 0;
     for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + what.size())) ++count;

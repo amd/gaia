@@ -29,6 +29,7 @@
 
 #include "../agents/gaiacpp/gaia_setup.h"
 #include "gaia/keyring.h"
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 
 using namespace gaia;
@@ -202,6 +203,56 @@ TEST_F(GaiaSetup, ConfigDirOverridesHomeForConfigOnly) {
     EXPECT_EQ(gaiaLemonadeDir(), home_ / "lemonade");
 }
 
+TEST_F(GaiaSetup, EnvValuesExpandVariablesLikePython) {
+    const fs::path other = home_ / "expanded-home";
+    fs::create_directories(other);
+    env_.set("GAIA_CPP_9763_SETUP_HOME", other.string());
+    env_.set("GAIA_HOME", "  ${GAIA_CPP_9763_SETUP_HOME}  ");
+    EXPECT_EQ(gaiaLemonadeDir(), other / "lemonade");
+    EXPECT_EQ(gaiaConfigFile(), other / "config.json");
+    env_.set("GAIA_CONFIG_FILE", "  ${GAIA_CPP_9763_SETUP_HOME}/config.json  ");
+    EXPECT_EQ(gaiaConfigFile(), other / "config.json");
+}
+
+TEST_F(GaiaSetup, EnvValuesExpandTildeLikePython) {
+    const std::string userHome = testsupport::homeDir();
+    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    env_.set("GAIA_HOME", "  ~/gaia-9763-setup-home  ");
+    EXPECT_EQ(gaiaLemonadeDir(), fs::path(userHome) / "gaia-9763-setup-home" / "lemonade");
+}
+
+#ifdef _WIN32
+TEST_F(GaiaSetup, SiblingPathsReadANonAnsiProfileAndOverrides) {
+    const fs::path profilePath = home_ / fs::u8path("perfil-\xD0\x96");
+    std::error_code ec;
+    fs::create_directories(profilePath, ec);
+    testsupport::EnvGuard profile("USERPROFILE");
+    testsupport::EnvGuard lemonade("GAIA_HOME");
+    testsupport::EnvGuard configDir("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard configFile("GAIA_CONFIG_FILE");
+    lemonade.clear();
+    configDir.clear();
+    configFile.clear();
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    EXPECT_EQ(gaiaLemonadeDir(), profilePath / ".gaia" / "lemonade");
+    EXPECT_EQ(gaiaConfigFile(), profilePath / ".gaia" / "config.json");
+
+    const fs::path gaiaHomePath = home_ / fs::u8path("gaia-home-\xD0\x96");
+    testsupport::setEnvWide(L"GAIA_HOME", gaiaHomePath.u8string());
+    EXPECT_EQ(gaiaLemonadeDir(), gaiaHomePath / "lemonade");
+    EXPECT_EQ(gaiaConfigFile(), gaiaHomePath / "config.json");
+
+    const fs::path configDirPath = home_ / fs::u8path("config-\xD0\x96");
+    testsupport::setEnvWide(L"GAIA_CONFIG_DIR", configDirPath.u8string());
+    EXPECT_EQ(gaiaConfigFile(), configDirPath / "config.json");
+    EXPECT_EQ(gaiaLemonadeDir(), gaiaHomePath / "lemonade");
+
+    const fs::path configFilePath = home_ / fs::u8path("file-\xD0\x96.json");
+    testsupport::setEnvWide(L"GAIA_CONFIG_FILE", configFilePath.u8string());
+    EXPECT_EQ(gaiaConfigFile(), configFilePath);
+}
+#endif
+
 // gaia -p, the TUI and the Agent UI read last_model first (resolve_chat_model).
 TEST_F(GaiaSetup, ModelIsLastModelThenDefaultModelThenGemma) {
     EXPECT_EQ(resolveGaiaModel(), kGaiaFallbackModel) << "no config.json";
@@ -283,11 +334,12 @@ protected:
         setKeyringBackendForTesting({});
         GaiaSetup::TearDown();
     }
-    void writeVault(std::string hex) {
+    void writeVaultAt(const fs::path& path, const std::string& hex) {
         std::string bytes;
         for (size_t i = 0; i + 1 < hex.size(); i += 2) bytes += static_cast<char>(std::stoi(hex.substr(i, 2), nullptr, 16));
-        std::ofstream(home_ / "vault.enc", std::ios::binary) << bytes;
+        std::ofstream(path, std::ios::binary) << bytes;
     }
+    void writeVault(std::string hex) { writeVaultAt(home_ / "vault.enc", hex); }
     std::map<std::string, std::string> store_;
 };
 
@@ -296,6 +348,22 @@ TEST_F(SavedKey, ReadsTheKeyFromGaiasVault) {
     writeVault(kVaultHex);
     EXPECT_EQ(savedFireworksKey(), "fw-test-key-123");
 }
+
+#ifdef _WIN32
+TEST_F(SavedKey, ReadsTheVaultFromANonAnsiUserProfile) {
+    env_.set("GAIA_VAULT_FILE", std::nullopt);
+    testsupport::EnvGuard profile("USERPROFILE");
+    const fs::path profilePath = fs::temp_directory_path() / fs::u8path("gaia-9924-vault-\xD0\x96");
+    std::error_code ec;
+    fs::remove_all(profilePath, ec);
+    fs::create_directories(profilePath / ".gaia" / "connectors", ec);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+    store_["vault-master-key"] = kVaultMasterKey;
+    writeVaultAt(profilePath / ".gaia" / "connectors" / "vault.enc", kVaultHex);
+    EXPECT_EQ(savedFireworksKey(), "fw-test-key-123");
+    fs::remove_all(profilePath, ec);
+}
+#endif
 
 TEST_F(SavedKey, AKeySavedBeforeTheVaultIsStillRead) {
     store_["secret:fireworks_api_key"] = "fw-legacy\n";

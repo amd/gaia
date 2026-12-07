@@ -24,7 +24,7 @@ The memory system has three layers:
 
 | Layer | Class | File | Purpose |
 |-------|-------|------|---------|
-| **Agent integration** | `MemoryMixin` | `memory.py` | Hooks memory into the Agent lifecycle — embedding pipeline, FAISS index, hybrid search orchestration, Mem0-style LLM extraction, consolidation, reconciliation |
+| **Agent integration** | `MemoryMixin` | `memory.py` | Hooks memory into the Agent lifecycle — embedding pipeline, vector index, hybrid search orchestration, Mem0-style LLM extraction, consolidation, reconciliation |
 | **Data layer** | `MemoryStore` | `memory_store.py` | Pure SQLite + FTS5 storage with schema v2 (embedding BLOB, `superseded_by`, `consolidated_at`), vector data retrieval, temporal filtering, consolidation queries, reconciliation queries. No agent dependencies. |
 | **Bootstrap** | `SystemDiscovery` | `discovery.py` | Local system scanner for day-zero onboarding. Returns facts for user review. |
 
@@ -32,7 +32,7 @@ The memory system has three layers:
 Agent
   ├── MemoryMixin (hooks into prompt, tool exec, post-query)
   │     ├── Embedding pipeline (Lemonade → user.embeddinggemma-300m-GGUF, 768-dim)
-  │     ├── FAISS index (IndexFlatIP, cosine similarity)
+  │     ├── Vector index (exact inner product, cosine similarity)
   │     └── MemoryStore (SQLite: ~/.gaia/memory.db)
   │           ├── conversations table (+ consolidated_at column)
   │           ├── knowledge table (FTS5 + embedding BLOB + superseded_by)
@@ -91,7 +91,7 @@ def init_memory(
 1. Open/create DB, apply schema migrations (v1 → v2: adds `embedding BLOB`, `superseded_by TEXT`, `consolidated_at TEXT`)
 2. Validate Lemonade embedding service connectivity — raises `RuntimeError` if unreachable
 3. Backfill embeddings for items missing them (up to 100 per startup)
-4. Rebuild FAISS index from stored embeddings
+4. Rebuild the vector index from stored embeddings
 5. `apply_confidence_decay()` — 30-day decay
 6. `reconcile_memory()` — Hindsight-inspired, max 20 pairs
 7. `consolidate_old_sessions()` — max 5 sessions, windowed (see [Consolidation](#consolidation))
@@ -167,7 +167,7 @@ No memories stored yet. Start building your knowledge base by remembering what t
 ```
 
 **Filters applied to the knowledge sections:**
-- Includes items from every context when the active context is `global` (the default), otherwise `global` + the active context
+- Includes items from every context except another workspace's (`workspace:<root>`) when the active context is `global` (the default), otherwise `global` + the active context
 - Excludes items where `sensitive=1`
 - Excludes items where `superseded_by IS NOT NULL` (only current/active items)
 - Covers preferences, facts, skills, errors, reminders and notes; lessons have their own section, and session summaries (consolidation notes) are left out because their dated history would contradict newer facts — they stay recallable. A reminder whose due day has passed is left to the upcoming/overdue path, and a reminder shows its due date
@@ -215,7 +215,7 @@ Reply with just: restored
 
 **Recalled procedures** (procedural memory) ride here too, under a `=== RECALLED PROCEDURES (learned from past successful runs) ===` heading, whenever a stored procedure matches the goal. The matched set changes from turn to turn, so it never goes in the system prompt. A procedure longer than `max_recall_body_chars` (1500) is never cut mid-step: it is left out when a complete, better-matching procedure is shown, and otherwise cut at a step boundary and marked `INCOMPLETE`, with the heading telling the model to plan the missing steps itself.
 
-**Relevant memories** come from a vector search on the user's message: at most `TURN_RECALL_TOP_K` (3) items of category fact, preference, note, skill or error. With the default embedder a natural question scores the memory it is about at only 0.35-0.55 and unrelated ones at 0.25-0.40, so no fixed floor works. A match passes on a cosine of at least 0.5, or, once the store holds 8 or more memories, on clearing all three of 0.38, the median score across the store (its 200 nearest memories, in a bigger one) plus 0.08, and the best match minus 0.06. Up to two more memories (cosine 0.35 or higher) come along when they share a capitalised mid-sentence word with a match — usually a name, but places and products count too — so "children named Ada and Leo" brings "Leo is allergic to peanuts". Sensitive items, items already in the stable memory section, and items from other contexts are skipped; a default `global` session is unscoped and reads every context. Lessons (`domain='lesson'`) are skipped here whatever the scope — they are filed as notes but belong to one workspace, and their own path scopes them and frames their raw tool output against injection. Credential-shaped content is masked. Surfacing a memory here does not bump its confidence or use count. If the embedding call fails, the section is left out and a warning is logged. Returns an empty string only if `init_memory()` has not been called.
+**Relevant memories** come from a vector search on the user's message: at most `TURN_RECALL_TOP_K` (3) items of category fact, preference, note, skill or error. With the default embedder a natural question scores the memory it is about at only 0.35-0.55 and unrelated ones at 0.25-0.40, so no fixed floor works. A match passes on a cosine of at least 0.5, or, once the store holds 8 or more memories, on clearing all three of 0.38, the median score across the store (its 200 nearest memories, in a bigger one) plus 0.08, and the best match minus 0.06. Up to two more memories (cosine 0.35 or higher) come along when they share a capitalised mid-sentence word with a match — usually a name, but places and products count too — so "children named Ada and Leo" brings "Leo is allergic to peanuts". Sensitive items, items already in the stable memory section, and items from other contexts are skipped; a default `global` session reads every context except another workspace's (`workspace:<root>`). Lessons (`domain='lesson'`) are skipped here whatever the scope — they are filed as notes but belong to one workspace, and their own path scopes them and frames their raw tool output against injection. Credential-shaped content is masked. Surfacing a memory here does not bump its confidence or use count. If the embedding call fails, the section is left out and a warning is logged. Returns an empty string only if `init_memory()` has not been called.
 
 The upcoming/overdue section is **rate-limited, not per-turn**. It rides the first turn of a session and the first turn after `REMINDER_PAUSE_SECONDS` (30 min) of silence — a natural pause — so an `[OVERDUE ...]` block never lands on an unrelated turn.
 
@@ -329,7 +329,7 @@ Lazy-initializes a `LemonadeProvider` for embedding. Cached for the process life
 def _embed_text(self, text: str) -> np.ndarray
 ```
 
-Embeds a single text string into a 768-dimensional vector via `user.embeddinggemma-300m-GGUF`. Returns a normalized `numpy` array suitable for cosine similarity via FAISS `IndexFlatIP`.
+Embeds a single text string into a 768-dimensional vector via `user.embeddinggemma-300m-GGUF`. Returns a normalized `numpy` array suitable for cosine similarity via an inner-product `FlatIndex`.
 
 <Note>
 The store records which embedder produced its vectors. When that differs from the active embedder — or is missing, as in memory written before v0.22.0 with the retired `nomic-embed-text-v2-moe-GGUF` — the stored vectors are cleared and re-embedded on the next agent start (or dashboard rebuild), with a warning in the log. Vectors from two models are never mixed in one index.
@@ -357,10 +357,10 @@ def _hybrid_search(
 ) -> List[Dict]:
 ```
 
-Combines vector similarity (FAISS) and keyword matching (FTS5 BM25) via Reciprocal Rank Fusion (RRF). The full pipeline:
+Combines vector similarity and keyword matching (FTS5 BM25) via Reciprocal Rank Fusion (RRF). The full pipeline:
 
 1. Embed query via Lemonade (`user.embeddinggemma-300m-GGUF`, 768-dim)
-2. FAISS cosine search: top-K × 4 candidates (oversample)
+2. Vector cosine search: top-K × 4 candidates (oversample)
 3. FTS5 BM25 search: top-K × 4 candidates (oversample)
 4. Deduplicate by ID, apply RRF weights: `0.6 / (60 + rank_vector) + 0.4 / (60 + rank_bm25)`
 5. Return the top-K results by fused score
@@ -537,7 +537,7 @@ Memory reaches the model in two parts, and neither is in the system prompt:
 | **Stable section** | `get_memory_system_prompt()` | Session context, at the start of the session's first user message | No -- frozen for the session; a forget or edit of a shown item re-renders it |
 | **Dynamic context** | `get_memory_dynamic_context()` | Prepended to user message each turn | Yes -- current time, upcoming items, relevant memories, recalled procedures |
 
-The system prompt and tool list then stay byte-identical across fresh sessions of the same agent, so an inference engine (like Lemonade Server) reuses its cache for them even when memory changed since the last chat. Hybrid models such as Qwen3.6 can resume only from a checkpoint at a user-message start, never from inside the system prompt, so per-session text there would make every new chat re-read the whole prompt.
+The system prompt and tool list then stay byte-identical across fresh sessions of the same agent, so an inference engine (like Lemonade Server) reuses its cache for them even when memory changed since the last chat. Hybrid models such as Qwen4 can resume only from a checkpoint at a user-message start, never from inside the system prompt, so per-session text there would make every new chat re-read the whole prompt.
 
 The session context holds every fragment named in `Agent.VOLATILE_PROMPT_FRAGMENTS` — memory, loaded skills, the project map or working directory, and (for the chat agents) the session's folders and scratch directory. `Agent.session_context` returns it; every request carries it, fenced, at the start of its first user message:
 
@@ -620,7 +620,7 @@ def store(
 
 **Validation:** `content` must be non-empty (raises `ValueError` otherwise). Content longer than 2000 characters is silently truncated. `due_at`, if provided, is normalized to timezone-aware ISO 8601.
 
-**Embedding:** After storage, `MemoryMixin` immediately embeds the new item via `_embed_text()` and writes the embedding BLOB back via `store_embedding()`. The FAISS index is incrementally updated.
+**Embedding:** After storage, `MemoryMixin` immediately embeds the new item via `_embed_text()` and writes the embedding BLOB back via `store_embedding()`. The vector index is incrementally updated.
 
 #### search()
 
@@ -867,7 +867,7 @@ def get_items_with_embeddings(
 ) -> List[Dict]
     # Returns knowledge items that have embeddings (embedding IS NOT NULL,
     # superseded_by IS NULL). Includes the embedding BLOB in each dict.
-    # Used to build/rebuild the FAISS index and for filtered vector retrieval.
+    # Used to build/rebuild the vector index and for filtered vector retrieval.
 
 def get_items_without_embeddings(self, limit: int = 100) -> List[Dict]
     # Returns knowledge items missing embeddings (embedding IS NULL).
@@ -1003,10 +1003,10 @@ class RememberBot(MemoryMixin, Agent):
 
     def __init__(self):
         self.init_memory(context="global")
-        super().__init__(
-            name="RememberBot",
-            system_prompt="You are a helpful assistant with persistent memory.",
-        )
+        super().__init__()
+
+    def _get_system_prompt(self) -> str:
+        return "You are a helpful assistant with persistent memory."
 
     def _register_tools(self):
         super()._register_tools()
@@ -1020,13 +1020,19 @@ result = agent.process_query("My name is Alex and I prefer concise answers")
 # Next session, the session context includes these automatically
 ```
 
+<Note>
+  `Agent.__init__` takes no `name` or `system_prompt` argument. Subclasses
+  override `_get_system_prompt()` for their own instructions, and
+  `MemoryMixin` contributes the memory section on top of it.
+</Note>
+
 ### Switching Contexts
 
 ```python
 class WorkPersonalAgent(MemoryMixin, Agent):
     def __init__(self, context="work"):
         self.init_memory(context=context)
-        super().__init__(name="DualContext")
+        super().__init__()
 
     def _register_tools(self):
         super()._register_tools()
@@ -1090,7 +1096,7 @@ class TestAgent(MemoryMixin, Agent):
             db_path=Path("./test_memory.db"),
             context="testing",
         )
-        super().__init__(name="TestAgent")
+        super().__init__()
 
     def _register_tools(self):
         super()._register_tools()
@@ -1156,7 +1162,7 @@ These map to CRUD operations: `remember` = create, `recall` = read, `update_memo
 
 | Method | Description |
 |--------|-------------|
-| `init_memory(db_path, context)` | Initialize memory subsystem (v2: includes embedding validation, FAISS rebuild, reconciliation, consolidation) |
+| `init_memory(db_path, context)` | Initialize memory subsystem (v2: includes embedding validation, vector index rebuild, reconciliation, consolidation) |
 | `get_memory_system_prompt()` | Stable memory section, sent in the session context (includes Skills section) |
 | `get_memory_dynamic_context()` | Per-turn time + upcoming items |
 | `register_memory_tools()` | Register 5 LLM-facing tools |
@@ -1190,7 +1196,7 @@ These map to CRUD operations: `remember` = create, `recall` = read, `update_memo
 | `update_confidence(knowledge_id, delta)` | Adjust confidence by delta, clamped to [0.0, 1.0] |
 | `delete_by_source(source)` | Delete all knowledge entries with a given source |
 | `store_embedding(knowledge_id, embedding)` | Store float32 embedding BLOB for a knowledge item **(v2)** |
-| `get_items_with_embeddings(...)` | Get items that have embeddings for FAISS index **(v2)** |
+| `get_items_with_embeddings(...)` | Get items that have embeddings for the vector index **(v2)** |
 | `get_items_without_embeddings(limit)` | Get items missing embeddings for backfill **(v2)** |
 | `get_unconsolidated_sessions(...)` | Get session IDs eligible for consolidation **(v2)** |
 | `get_unconsolidated_turns(session_id, limit)` | Oldest unconsolidated turns of a session — one consolidation window |
