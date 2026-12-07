@@ -71,6 +71,12 @@ Built for GAIA 0.27.2; superseded by 0.3.10 before the core release.
 
 ### Fixed
 
+- **Transcribing a long recording no longer fails after the transcript is
+  done.** The binary separated voices in its own process, which froze the
+  agent for the whole step (minutes, on an hour-long video), so the stream
+  went silent past the relay's idle timeout and the turn was cancelled. Voice
+  separation now runs in a relaunch of the binary, as it already did from
+  source, and Stop still ends it at once.
 - **A "no" to a call outside the chat's folder no longer ends the task.** A
   chat working in a folder now keeps its helper scripts and downloads in
   `.gaia-scratch` inside it (ignored by git, removed when the chat closes)
