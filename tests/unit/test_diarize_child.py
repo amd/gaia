@@ -40,6 +40,9 @@ class _Child:
             return self.returncode
         raise subprocess.TimeoutExpired(self.argv, timeout)
 
+    def poll(self):
+        return self.returncode
+
     def kill(self):
         self.killed = True
 
@@ -91,6 +94,28 @@ def test_stop_kills_the_child(tmp_path):
         set_tool_cancel_event(None)
 
     assert made[0].killed
+
+
+def test_any_other_way_out_of_the_wait_kills_the_child_too(tmp_path):
+    popen, made = _launch(finishes=False)
+
+    def boom():
+        raise KeyboardInterrupt
+
+    with patch.object(diarize.subprocess, "Popen", side_effect=popen):
+        with patch.object(diarize, "current_cancel_event", side_effect=boom):
+            with pytest.raises(KeyboardInterrupt):
+                diarize.diarize_in_child(tmp_path / "a.wav")
+
+    assert made[0].killed
+
+
+def test_a_child_that_already_ended_is_not_killed(tmp_path):
+    popen, made = _launch()
+    with patch.object(diarize.subprocess, "Popen", side_effect=popen):
+        diarize.diarize_in_child(tmp_path / "a.wav")
+
+    assert not made[0].killed
 
 
 def test_the_child_entry_point_reports_errors_on_stderr(tmp_path, capsys):

@@ -241,16 +241,20 @@ def diarize_in_child(
                 env=_child_env_with_this_gaia(),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            cancel = current_cancel_event()
-            while True:
-                try:
-                    child.wait(timeout=0.25)
-                    break
-                except subprocess.TimeoutExpired:
-                    if cancel is not None and cancel.is_set():
-                        child.kill()
-                        child.wait()
-                        raise ToolCancelled() from None
+            try:
+                cancel = current_cancel_event()
+                while True:
+                    try:
+                        child.wait(timeout=0.25)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if cancel is not None and cancel.is_set():
+                            raise ToolCancelled() from None
+            finally:
+                # Any way out of the wait (Stop, Ctrl-C, an error) ends the child.
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
         if child.returncode != 0:
             said = errors_file.read_text(encoding="utf-8", errors="replace").strip()
             raise DiarizationError(
