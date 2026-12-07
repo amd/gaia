@@ -221,6 +221,12 @@ def test_upload_display_names_reads_the_composer_link_labels():
     }
 
 
+def test_upload_display_names_keeps_a_file_name_with_brackets():
+    root = uploads_dir().resolve()
+    message = f"read [report[1].pdf]({root}/abc.pdf)"
+    assert upload_display_names(message) == {"abc.pdf": "report[1].pdf"}
+
+
 def test_upload_display_names_matches_the_uploads_folder_however_it_is_spelled():
     root = uploads_dir().resolve()
     spellings = {

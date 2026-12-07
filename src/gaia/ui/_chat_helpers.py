@@ -85,6 +85,7 @@ from gaia.ui.sidecar.profiles import (
 from gaia.ui.turn_changes import TurnRecording
 from gaia.utils import awake_clock as _awake_clock
 from gaia.utils.awake_clock import AwakeClockError
+from gaia.utils.markdown_text import strip_markdown_links
 
 from . import followups
 from . import permissions as session_permissions
@@ -723,8 +724,6 @@ _TITLE_INSTRUCTION_WORDS = frozenset(
     _WORD_RE.findall((_TITLE_FORM + _TITLE_NOTHING_YET).lower()) + ["summarize"]
 )
 _QUESTION_TITLE_MAX_CHARS = 60
-#: A link or image the user typed: ``[text](target)`` / ``![alt](target)``.
-_MARKDOWN_LINK_RE = _re.compile(r"!?\[([^\[\]]*)\]\([^\[)]*\)")
 #: The Research switch sends ``/research <topic>``; the topic is the title.
 _RESEARCH_COMMAND_RE = _re.compile(
     r"\A\s*/research(?:-report)?(?=\s|\Z)", _re.IGNORECASE
@@ -937,7 +936,7 @@ def _title_from_question(user_msg: str) -> Optional[str]:
     """
     user_msg = _RESEARCH_COMMAND_RE.sub("", user_msg or "", count=1)
     words = UPLOAD_LINK_RE.sub(" ", user_msg)
-    text = " ".join(_MARKDOWN_LINK_RE.sub(r"\1", words).split())
+    text = " ".join(strip_markdown_links(words).split())
     if not text and (first := UPLOAD_LINK_RE.search(user_msg)):
         text = first.group("label").strip() or first.group("name")
     text = _mask_title_secrets(text, text)

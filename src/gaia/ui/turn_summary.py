@@ -571,6 +571,14 @@ def _cost(
     return {"kind": "estimate", "usd": round(usd, 6)}
 
 
+#: One Markdown link whose label may hold one level of brackets, so a file
+#: named ``report[1].pdf`` still matches, but a bare ``[`` cannot start a scan
+#: to the end of the message.
+_UPLOAD_LINK = re.compile(
+    r"\[(?P<label>(?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]\((?P<target>[^)\s]+)\)"
+)
+
+
 def upload_display_names(message: str) -> Dict[str, str]:
     """Upload copy file name -> the name the user attached it as (#5183).
 
@@ -581,9 +589,7 @@ def upload_display_names(message: str) -> Dict[str, str]:
 
     root = os.path.normcase(str(uploads_dir().resolve())) + os.sep
     names: Dict[str, str] = {}
-    for match in re.finditer(
-        r"\[(?P<label>[^\]\n]+)\]\((?P<target>[^)\s]+)\)", message
-    ):
+    for match in _UPLOAD_LINK.finditer(message):
         target = match.group("target")
         base = re.split(r"[\\/]", target)[-1]
         # A Windows link may use either slash and any letter case.

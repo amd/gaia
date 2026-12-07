@@ -41,6 +41,18 @@ describe('speakableText', () => {
         expect(speakableText('```\nls -la\n```')).toBe('');
         expect(speechPieces('```\nls -la\n```')).toEqual([]);
     });
+
+    it('reads link labels and drops images', () => {
+        expect(speakableText('Read [docs](https://x.test/a) and ![chart](p.png)')).toBe('Read docs and');
+    });
+
+    it('reads a bracket-heavy reply in linear time', () => {
+        const brackets = '['.repeat(90_000);
+        const started = performance.now();
+        expect(speakableText(brackets)).toBe(brackets);
+        expect(speakableText('[]('.repeat(30_000))).toBe('[]('.repeat(30_000));
+        expect(performance.now() - started).toBeLessThan(1000);
+    });
 });
 
 describe('speechPieces', () => {
