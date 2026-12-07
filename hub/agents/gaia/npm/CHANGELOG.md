@@ -451,6 +451,11 @@ into audio and drive the GAIA desktop browser pane.
   The track is listed under the session panel's Outputs, and the work log
   reads "Composing 30 s of music" or "Generating a 3 s sound effect".
 
+- **A missing data library names the command that adds it.** On a pip or uv
+  install, a `run_python` script that imports pandas, openpyxl, duckdb or
+  another library setup offers now fails with a hint to run
+  `gaia init --data-libraries`, instead of saying pip is not available. The
+  desktop app's binary bundles its libraries, so its hint is unchanged.
 - **The sidecar no longer crashes on a busy Windows PC.** It died with an access
   violation in Python's `_wmi` module when a WMI query timed out. It now reads
   OS and CPU facts without WMI.
