@@ -706,8 +706,77 @@ json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, 
                 spans.emplace_back(start, end);
             }
         }
+        bool keywordFallback = false;
+        if (spans.empty() && needle.find_first_of(" \t\r\n") != std::string::npos) {
+            // Small models often pass a bag of keywords to `find` instead of an exact substring.
+            // Fall back to passages matching distinctive words rather than dropping the whole page.
+            static const std::set<std::string> kStopWords = {
+                "the", "and", "for", "per", "with", "from", "that", "this", "into", "about",
+                "are", "was", "were", "have", "has", "not", "all", "can", "will", "how", "what",
+            };
+            std::vector<std::string> terms;
+            for (size_t i = 0; i < needle.size();) {
+                while (i < needle.size() && !std::isalnum(static_cast<unsigned char>(needle[i]))) ++i;
+                const size_t start = i;
+                while (i < needle.size() && (std::isalnum(static_cast<unsigned char>(needle[i])) ||
+                                             needle[i] == '.' || needle[i] == '-' || needle[i] == '_')) {
+                    ++i;
+                }
+                if (i > start) {
+                    std::string tok = needle.substr(start, i - start);
+                    while (!tok.empty() && (tok.back() == '.' || tok.back() == '-' || tok.back() == '_')) {
+                        tok.pop_back();
+                    }
+                    if (tok.size() >= 3 && kStopWords.find(tok) == kStopWords.end() &&
+                        std::find(terms.begin(), terms.end(), tok) == terms.end()) {
+                        terms.push_back(std::move(tok));
+                    }
+                }
+            }
+            if (terms.size() >= 2) {
+                std::vector<std::pair<size_t, size_t>> rawSpans;
+                for (const auto& term : terms) {
+                    for (size_t at = hay.find(term, offset); at != std::string::npos; at = hay.find(term, at + term.size())) {
+                        const size_t start =
+                            utf8Start(text, (std::max)(offset, at >= kFindContextChars ? at - kFindContextChars : 0));
+                        const size_t end = utf8Start(text, (std::min)(total, at + term.size() + kFindContextChars));
+                        rawSpans.emplace_back(start, end);
+                    }
+                }
+                if (!rawSpans.empty()) {
+                    std::sort(rawSpans.begin(), rawSpans.end());
+                    std::vector<std::pair<size_t, size_t>> merged;
+                    for (const auto& sp : rawSpans) {
+                        if (!merged.empty() && sp.first <= merged.back().second) {
+                            merged.back().second = (std::max)(merged.back().second, sp.second);
+                        } else {
+                            merged.push_back(sp);
+                        }
+                    }
+                    std::vector<std::pair<size_t, std::pair<size_t, size_t>>> scored;
+                    scored.reserve(merged.size());
+                    for (const auto& sp : merged) {
+                        const std::string_view slice(hay.data() + sp.first, sp.second - sp.first);
+                        size_t distinct = 0;
+                        for (const auto& term : terms) {
+                            if (slice.find(term) != std::string_view::npos) ++distinct;
+                        }
+                        scored.push_back({distinct, sp});
+                    }
+                    std::stable_sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) {
+                        return a.first > b.first;
+                    });
+                    for (const auto& [score, sp] : scored) {
+                        (void)score;
+                        spans.push_back(sp);
+                    }
+                    keywordFallback = true;
+                }
+            }
+        }
         out["find"] = find;
         out["matches"] = spans.size();
+        if (keywordFallback) out["find_fallback"] = "keywords";
         if (spans.empty()) {
             out["text"] = "";
             out["note"] = "No occurrence of '" + find + "' " +
@@ -742,6 +811,9 @@ json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, 
             }
         }
         out["text"] = body;
+        if (keywordFallback && !out.contains("note")) {
+            out["note"] = "Exact phrase '" + find + "' was not found; showing passages matching its keywords." + again;
+        }
         return out;
     }
     const size_t end = utf8Start(text, (std::min)(total, offset + maxChars));
