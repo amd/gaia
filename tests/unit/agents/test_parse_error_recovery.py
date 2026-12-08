@@ -15,6 +15,7 @@ the loop so the model can retry with cleaner arguments.
 
 import json
 import logging
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1241,3 +1242,28 @@ class TestGiveUpAnswersFromWhatWasFound:
 
         assert "40 dollars a month" in text
         assert "trouble formatting my plan" not in text
+
+    def test_stop_during_the_closing_answer_ends_the_turn_cancelled(self):
+        agent = self._agent({"status": "success", "chunks": [self._PASSAGE]})
+        stop = threading.Event()
+        agent.console.cancelled = stop
+        replies = [self._search(), self._BAD, self._BAD, self._BAD]
+        chat = MagicMock()
+
+        def _send(*_, **__):
+            resp = MagicMock()
+            resp.text = replies.pop(0)
+            resp.stats = {}
+            if not replies:
+                # Stop lands after the last unreadable reply, before the answer.
+                stop.set()
+            return resp
+
+        chat.send_messages = MagicMock(side_effect=_send)
+        agent.chat = chat
+
+        result = agent.process_query("And what's the late fee?", max_steps=10)
+
+        assert result["status"] == "cancelled", result["result"]
+        assert result["result"] == ""
+        assert chat.send_messages.call_count == 4
