@@ -866,12 +866,30 @@ private:
 };
 } // namespace
 
+ClaudeClient& Agent::claudeClient(const AgentConfig& cfg) {
+    const std::string key = resolveApiKey(cfg);
+    const std::string identity = cfg.baseUrl + "\n" + key;
+    if (!claude_ || claudeFor_ != identity) {
+        claude_ = std::make_unique<ClaudeClient>(cfg.baseUrl, key, cfg.debug);
+        claude_->setAbortCheck([this] { return cancelRequested(); });
+        claudeFor_ = identity;
+    }
+    return *claude_;
+}
+
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools) {
+    ClaudeClient* claude = nullptr;
+    if (cfg.usesClaudeApi()) {
+        // Read before every request, as Python does: Local only can be switched on mid-session.
+        std::string blocked;
+        if (!cloudModelsAllowed(&blocked)) throw std::runtime_error(blocked);
+        claude = &claudeClient(cfg);
+    }
     // Two agents on the NPU at once each run several times slower than in turn, and taking
     // turns per request still makes each re-read its whole prompt. So the NPU is kept for
     // the turn. Taken before the load, so one agent can't swap the model under another's reply.
-    if (!(npuTurnLock_ && npuTurnLock_->held()) && runsOnNpu(cfg.modelId, lemonade_.recipeOf(cfg.modelId))) {
+    if (!claude && !(npuTurnLock_ && npuTurnLock_->held()) && runsOnNpu(cfg.modelId, lemonade_.recipeOf(cfg.modelId))) {
         auto lock = std::make_unique<MachineLock>("npu");
         if (!lock->acquire(0)) {
             console_->printWarning("Another agent is using the NPU; waiting for its turn to finish.");
@@ -890,7 +908,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     } npuRelease{*this};
 
     // Re-check before every request: another client can reload the model at a smaller ctx mid-turn.
-    if (!cfg.modelId.empty()) {
+    if (!claude && !cfg.modelId.empty()) {
         try {
             lemonade_.ensureModelLoaded();
         } catch (const HttpError& e) {
@@ -980,11 +998,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             nextReport = now + std::chrono::seconds(2);
             console_->printReasoningProgress(reasonedWords);
         };
-        lemonade_.setReasoningCallback([&](const std::string& piece) {
+        const StreamCallback onReasoning = [&](const std::string& piece) {
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             console_->printReasoningDelta(piece);
             countReasoning(piece);
-        });
+        };
         // A server that leaves the thinking in the reply text, inside <think> tags, gets the same progress.
         ThinkTagReader thinkTags;
         // A file being written shows as it grows rather than only once it is saved.
@@ -996,32 +1014,40 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             [this](const std::string& tool, const ToolCallDraft& draft) {
                 console_->printToolDraft(tool, draft.text, draft.target);
             });
-        lemonade_.setToolCallCallback([this, &drafts, nativeTools](const ToolCall& call) {
+        const std::function<void(const ToolCall&)> onToolCall = [this, &drafts, nativeTools](const ToolCall& call) {
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             if (nativeTools) drafts.onToolCall(call);
-        });
+        };
+        lemonade_.setReasoningCallback(onReasoning);
+        lemonade_.setToolCallCallback(onToolCall);
+        if (claude) {
+            claude->setReasoningCallback(onReasoning);
+            claude->setToolCallCallback(onToolCall);
+        }
         struct ClearReasoning {
             LemonadeClient& client;
+            ClaudeClient* claude;
             ~ClearReasoning() {
                 client.setReasoningCallback({});
                 client.setToolCallCallback({});
+                if (claude) {
+                    claude->setReasoningCallback({});
+                    claude->setToolCallCallback({});
+                }
             }
-        } clearReasoning{lemonade_};
+        } clearReasoning{lemonade_, claude};
         firstPieceAt_.reset();
         requestSentAt_ = std::chrono::steady_clock::now();
         try {
-            rawResponse = lemonade_.chatCompletionsStreaming(
-                requestBody,
-                [this, &accumulated, &thinkTags, &countReasoning](const std::string& token) {
-                    if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
-                    accumulated += token;
-                    const std::string thought = thinkTags.insideOf(token);
-                    if (!thought.empty()) countReasoning(thought);
-                    console_->printStreamToken(token);
-                },
-                streamedToolCalls,
-                timeoutSec
-            );
+            const StreamCallback onToken = [this, &accumulated, &thinkTags, &countReasoning](const std::string& token) {
+                if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+                accumulated += token;
+                const std::string thought = thinkTags.insideOf(token);
+                if (!thought.empty()) countReasoning(thought);
+                console_->printStreamToken(token);
+            };
+            rawResponse = claude ? claude->chatCompletionsStreaming(requestBody, onToken, streamedToolCalls, timeoutSec)
+                                 : lemonade_.chatCompletionsStreaming(requestBody, onToken, streamedToolCalls, timeoutSec);
         } catch (const std::exception& e) {
             if (accumulated.empty() || cancelRequested()) throw;
             console_->printStreamEnd();
@@ -1102,7 +1128,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
 
     // ---- Non-streaming path ----
-    std::string responseBody = lemonade_.chatCompletions(requestBody, timeoutSec);
+    std::string responseBody = claude ? claude->chatCompletions(requestBody, timeoutSec)
+                                      : lemonade_.chatCompletions(requestBody, timeoutSec);
 
     // Parse response
     json responseJson;
@@ -1191,6 +1218,8 @@ bool isContextOverflow(const std::exception& e) {
                                "maximum context length", "context_length_exceeded",
                                "context length", "too many tokens",
                                "exceed_context_size", "got too long",
+                               // Anthropic's wording
+                               "prompt is too long",
                                // FastFlowLM's wording for a full window
                                "Max length reached"}) {
         if (what.find(marker) != std::string::npos) return true;
@@ -2472,13 +2501,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
 
     // Settled once so the prompt and every request of the turn agree.
-    if (cfg.nativeToolCalls == NativeToolCalls::Auto) {
+    if (cfg.nativeToolCalls == NativeToolCalls::Auto && cfg.usesClaudeApi()) {
+        cfg.nativeToolCalls = NativeToolCalls::Always;  // every Claude model calls tools natively
+    } else if (cfg.nativeToolCalls == NativeToolCalls::Auto) {
         cfg.nativeToolCalls = autoNativeToolCalls(cfg) ? NativeToolCalls::Always : NativeToolCalls::Never;
-    } else {
+    } else if (!cfg.usesClaudeApi()) {
         resolveCloudProvider(cfg);
     }
 
-    if (cfg.maxTokensFromWindow) {
+    if (cfg.maxTokensFromWindow && !cfg.usesClaudeApi()) {
         // Another client may have loaded the model with a larger window than the configured one.
         const LemonadeHealth h = lemonade_.healthCheck();
         if (h.running && h.modelId == cfg.modelId && h.contextSize > cfg.contextSize) {
@@ -3431,8 +3462,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         if (window > 0 && bytes > 0 && tokens > historyRoom(window, cfg.maxTokens)) {
             // Another program may have loaded the model with a larger window than the configured one.
-            const LemonadeHealth h = lemonade_.healthCheck();
-            if (h.running && h.modelId == cfg.modelId && h.contextSize > window) window = h.contextSize;
+            if (!cfg.usesClaudeApi()) {
+                const LemonadeHealth h = lemonade_.healthCheck();
+                if (h.running && h.modelId == cfg.modelId && h.contextSize > window) window = h.contextSize;
+            }
             const long room = historyRoom(window, cfg.maxTokens);
             if (tokens > room) {
                 // Down to three quarters, so the next turn doesn't drop one again.

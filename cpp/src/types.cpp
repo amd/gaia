@@ -308,6 +308,8 @@ void AgentConfig::validate() const {
         throw std::invalid_argument("llmRetries must be >= 0");
     if (maxToolResultChars < 1000)
         throw std::invalid_argument("maxToolResultChars must be >= 1000");
+    if (llmApi != "openai" && llmApi != "anthropic")
+        throw std::invalid_argument("llmApi must be \"openai\" or \"anthropic\", got \"" + llmApi + "\"");
     if (toolChoice != "auto" && toolChoice != "required")
         throw std::invalid_argument(
             "toolChoice must be \"auto\" or \"required\", got \"" + toolChoice +
@@ -386,6 +388,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
     c.featureTier           = j.value("featureTier",           c.featureTier);
+    c.llmApi                = j.value("llmApi",                c.llmApi);
     if (j.contains("apiKey")) {
         throw std::invalid_argument(
             "config must not carry an API key: name its environment variable in "
@@ -444,7 +447,8 @@ json AgentConfig::toJson() const {
         {"llmRetries",            llmRetries},
         {"maxToolResultChars",    maxToolResultChars},
         {"stepBudgetNotices",     stepBudgetNotices},
-        {"featureTier",           featureTier}
+        {"featureTier",           featureTier},
+        {"llmApi",                llmApi}
     };
 }
 

@@ -56,7 +56,8 @@ bool isHostedModel(const std::string& modelId, const std::string& baseUrl) {
     for (const char* prefix : {"fireworks.", "amd.", "accounts/fireworks/"}) {
         if (modelId.rfind(prefix, 0) == 0) return true;
     }
-    return lowered(baseUrl).find("api.fireworks.ai") != std::string::npos;
+    const std::string url = lowered(baseUrl);
+    return url.find("api.fireworks.ai") != std::string::npos || url.find("api.anthropic.com") != std::string::npos;
 }
 
 HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,

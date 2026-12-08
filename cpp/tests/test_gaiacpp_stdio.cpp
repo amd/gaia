@@ -2918,13 +2918,14 @@ TEST_F(GaiacppStdioBinary, StartsAndAnswersSentinelsWithNoModelServer) {
     EXPECT_EQ(events[1]["answer"], "conversation_cleared");
 }
 
-TEST_F(GaiacppStdioBinary, ClaudeFlagsAndUnknownFlagsFailLoudly) {
+TEST_F(GaiacppStdioBinary, MisusedClaudeFlagsAndUnknownFlagsFailLoudly) {
     bench::MockLlmServer mock;
-    for (const std::string flag : {"--use-claude", "--claude-model claude-sonnet-5"}) {
+    for (const auto& [flag, says] : {std::pair<std::string, std::string>{"--claude-model claude-sonnet-5", "--use-claude"},
+                                     {"--use-claude --provider fireworks", "pick one"},
+                                     {"--use-claude --claude-model claude-sonnet-5", "pick one"}}) {
         const ProcessResult r = run(mock.baseUrl(), std::string(kQuietFlags) + " " + flag, {});
         EXPECT_EQ(r.exitCode, 2) << flag;
-        EXPECT_NE(r.stderr_output.find("no Claude provider"), std::string::npos) << r.stderr_output;
-        EXPECT_NE(r.stderr_output.find("--model"), std::string::npos) << "says what to do instead";
+        EXPECT_NE(r.stderr_output.find(says), std::string::npos) << r.stderr_output;
         EXPECT_TRUE(r.stdout_output.empty()) << r.stdout_output;
     }
     const ProcessResult r = run(mock.baseUrl(), std::string(kQuietFlags) + " --bypass-permissions", {});

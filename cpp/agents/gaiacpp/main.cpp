@@ -27,6 +27,7 @@
 #include <vector>
 
 #include <gaia/api_server.h>
+#include <gaia/claude_client.h>
 #include <gaia/clean_console.h>
 #include <gaia/console.h>
 #include <gaia/http_client.h>
@@ -113,6 +114,7 @@ struct Cli {
     std::string model;
     std::string baseUrl;
     std::string provider;
+    std::string claudeModel;  // --claude-model
     std::string apiKeyEnv;
     std::string nativeTools;
     std::string featureTier;
@@ -176,8 +178,12 @@ void printUsage() {
         "                            Fireworks with the key saved in GAIA)\n"
         "  --base-url URL            OpenAI-compatible endpoint (env GAIA_BASE_URL,\n"
         "                            LEMONADE_BASE_URL; default GAIA's own model server)\n"
-        "  --provider NAME           lemonade (default) or fireworks (key from\n"
-        "                            FIREWORKS_API_KEY, else the one saved in GAIA)\n"
+        "  --provider NAME           lemonade (default), fireworks (key from\n"
+        "                            FIREWORKS_API_KEY, else the one saved in GAIA) or\n"
+        "                            claude (Anthropic's API; key from ANTHROPIC_API_KEY)\n"
+        "  --use-claude              Same as --provider claude\n"
+        "  --claude-model ID         Claude model with --use-claude (default\n"
+        "                            " + std::string(gaia::CLAUDE_DEFAULT_MODEL) + ")\n"
         "  --api-key-env VAR         Variable holding the endpoint key (default\n"
         "                            GAIA_API_KEY, then LEMONADE_API_KEY)\n"
         "  --native-tools MODE       auto | always | never (OpenAI tool calls)\n"
@@ -264,6 +270,7 @@ void printUsage() {
         "  --debug, -v/--version, -h/--help\n\n"
         "Environment: GAIA_BASE_URL, GAIA_MODEL_ID, GAIA_API_KEY, LEMONADE_BASE_URL,\n"
         "LEMONADE_API_KEY, FIREWORKS_API_KEY (with --provider fireworks),\n"
+        "ANTHROPIC_API_KEY (with --provider claude),\n"
         "GAIA_REASONING_EFFORT.\n";
 }
 
@@ -415,16 +422,24 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--stdio") setMode(Cli::Mode::Stdio, a);
         else if (a == "--accept-edits") cli.acceptEdits = true;
         else if (a == "--dev") cli.dev = true;
-        else if (a == "--use-claude" || a == "--claude-model") {
-            usageError(a + " isn't supported: gaiacpp has no Claude provider and runs models through "
-                           "Lemonade only. Drop the flag and pick a model with --model, or use the "
-                           "Python agent (gaia-agent) for Claude.");
+        else if (a == "--use-claude") {
+            if (!cli.provider.empty() && cli.provider != "claude") {
+                usageError("--use-claude and --provider " + cli.provider + " name different providers: pick one");
+            }
+            cli.provider = "claude";
         }
+        else if (a == "--claude-model") cli.claudeModel = need(i, a);
         else if (a == "--prompt-file") { setMode(Cli::Mode::Print, a); cli.promptFile = need(i, a); }
         else if (a == "--output-format") cli.outputFormat = need(i, a);
         else if (a == "-m" || a == "--model") cli.model = need(i, a);
         else if (a == "--base-url") cli.baseUrl = need(i, a);
-        else if (a == "--provider") cli.provider = need(i, a);
+        else if (a == "--provider") {
+            const std::string named = need(i, a);
+            if (cli.provider == "claude" && named != "claude") {
+                usageError("--use-claude and --provider " + named + " name different providers: pick one");
+            }
+            cli.provider = named;
+        }
         else if (a == "--api-key-env") cli.apiKeyEnv = need(i, a);
         else if (a == "--native-tools") cli.nativeTools = need(i, a);
         else if (a == "--feature-tier") cli.featureTier = need(i, a);
@@ -467,6 +482,10 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--debug") cli.debug = true;
         else usageError("unknown argument '" + a + "'");
     }
+    if (!cli.claudeModel.empty()) {
+        if (cli.provider != "claude") usageError("--claude-model goes with --use-claude (or --provider claude)");
+        if (!cli.model.empty()) usageError("--model and --claude-model both name the model: pick one");
+    }
     if (cli.prompt && !cli.promptFile.empty()) {
         usageError("pass a prompt argument or --prompt-file, not both");
     }
@@ -503,8 +522,15 @@ void applyProvider(gaia::json& merged, const std::string& provider, const std::s
         merged["nativeToolCalls"] = "always";
         merged["contextSize"] = 131072;
         merged["embeddingModel"] = "nomic-ai/nomic-embed-text-v1.5";
+    } else if (provider == "claude") {
+        // Anthropic serves no embeddings, so document search stays keyword-only, as in Python.
+        merged["baseUrl"] = gaia::CLAUDE_DEFAULT_URL;
+        merged["apiKeyEnv"] = "ANTHROPIC_API_KEY";
+        merged["llmApi"] = "anthropic";
+        merged["nativeToolCalls"] = "always";
+        merged["contextSize"] = gaia::CLAUDE_CONTEXT_SIZE;
     } else if (provider != "lemonade") {
-        throw std::runtime_error(where + ": provider must be lemonade or fireworks, got '" +
+        throw std::runtime_error(where + ": provider must be lemonade, fireworks or claude, got '" +
                                  provider + "'");
     }
 }
@@ -518,7 +544,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     };
     for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "featureTier", "responseMode",
                             "nativeToolCalls", "embeddingModel", "transcribeModel", "audioBaseUrl",
-                            "imageModel", "mcpConfig", "provider", "reasoningEffort"}) {
+                            "imageModel", "mcpConfig", "provider", "reasoningEffort", "llmApi"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
     }
     for (const char* key : {"contextSize", "maxTokens"}) {
@@ -674,6 +700,7 @@ Settings buildSettings(const Cli& cli) {
         server = {gaia::ServerSource::Flag, "--base-url"};
     }
     if (!cli.model.empty()) merged["modelId"] = cli.model;
+    if (!cli.claudeModel.empty()) merged["modelId"] = cli.claudeModel;
     if (!cli.apiKeyEnv.empty()) merged["apiKeyEnv"] = cli.apiKeyEnv;
     if (!cli.nativeTools.empty()) merged["nativeToolCalls"] = cli.nativeTools;
     if (!cli.featureTier.empty()) merged["featureTier"] = cli.featureTier;
@@ -697,7 +724,9 @@ Settings buildSettings(const Cli& cli) {
     const bool appChild = cli.mode == Cli::Mode::Stdio;
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
     std::optional<gaia::GaiaServer> resolvedServer;  // resolveGaiaServer(), when already read
-    if (!merged.contains("modelId") && provider == "fireworks") {
+    if (!merged.contains("modelId") && provider == "claude") {
+        merged["modelId"] = gaia::CLAUDE_DEFAULT_MODEL;
+    } else if (!merged.contains("modelId") && provider == "fireworks") {
         // GAIA's local default isn't served by Fireworks.
         merged["modelId"] = reachesModel ? gaia::resolveFireworksModel(order) : gaia::kFireworksDefaultModel;
     } else if (!merged.contains("modelId") && !reachesModel) {
@@ -812,6 +841,23 @@ Settings buildSettings(const Cli& cli) {
         if (s.cfg.apiKey.empty() && reachesModel) {
             throw std::runtime_error("Fireworks needs your API key, and none is set. Save it in GAIA (the terminal "
                                      "UI's /provider, or the Agent UI's Settings), or set FIREWORKS_API_KEY to it.");
+        }
+    }
+    if (provider == "claude" && s.cfg.modelId.rfind("claude-", 0) != 0) {
+        throw std::runtime_error("The Claude provider can't run '" + s.cfg.modelId +
+                                 "': it isn't a Claude model id. Pick one with --claude-model (e.g. " +
+                                 gaia::CLAUDE_DEFAULT_MODEL + "), or drop the model --model, GAIA_MODEL_ID "
+                                 "or the settings file names.");
+    }
+    if (provider == "claude" && reachesModel) {
+        std::string blocked;
+        if (!gaia::cloudModelsAllowed(&blocked)) throw std::runtime_error(blocked);
+        if (s.cfg.apiKey.empty() && s.cfg.apiKeyEnv == "ANTHROPIC_API_KEY" &&
+            gaia::getEnvVar("ANTHROPIC_API_KEY").empty()) {
+            throw std::runtime_error(
+                "ANTHROPIC_API_KEY is not set. The Claude provider needs an Anthropic credential: run "
+                "`claude setup-token` and export the token it prints as ANTHROPIC_API_KEY, or export an "
+                "API key from https://console.anthropic.com as ANTHROPIC_API_KEY.");
         }
     }
     // Without a model, --mcp reports a missing key only from a tool that needs one.
@@ -1274,7 +1320,7 @@ void printModelsUsage() {
         "  --checkpoint C      Model checkpoint when registering a user.* model\n"
         "  --recipe R          Model recipe when registering a user.* model\n"
         "  --base-url URL      OpenAI-compatible / Lemonade endpoint\n"
-        "  --provider NAME     lemonade (default) or fireworks\n"
+        "  --provider NAME     lemonade (default) or fireworks (claude has no model list here)\n"
         "  --api-key-env VAR   Variable holding the endpoint key\n"
         "  --config FILE       Settings file\n"
         "  -h, --help          Show this help\n";
@@ -1390,6 +1436,9 @@ int runModels(int argc, char** argv) {
         usageError("--checkpoint and --recipe go with 'models pull'");
     }
 
+    if (cli.provider == "claude") {
+        usageError("'models' manages Lemonade models; Claude models are picked with --claude-model");
+    }
     // Same endpoint and key the agent itself would use.
     const Settings settings = buildSettings(cli);
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{settings.cfg.baseUrl});

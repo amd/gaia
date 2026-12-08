@@ -276,6 +276,7 @@ add_library(gaia_core
     src/json_utils.cpp
     src/http_client.cpp
     src/lemonade_client.cpp
+    src/claude_client.cpp
     src/agent.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
@@ -555,6 +556,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_console_and_card_text.cpp
         tests/test_http_client.cpp
         tests/test_lemonade_client.cpp
+        tests/test_claude_client.cpp
         tests/test_clean_console.cpp
         tests/test_tool_integration.cpp
         tests/test_native_tool_calls.cpp

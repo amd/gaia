@@ -522,7 +522,7 @@ This C++ library implements the core agent from `src/gaia/agents/base/` of the [
 | MCP client (stdio) | ✓ | ✓ |
 | JSON parsing with fallbacks | ✓ | ✓ |
 | OpenAI-compatible LLM backend | ✓ | ✓ |
-| Claude provider | ✓ | Python-only |
+| Claude provider | ✓ | ✓ (`gaiacpp --use-claude`) |
 | OpenAI-compatible server | ✓ (`gaia api`) | ✓ (`gaiacpp serve`) |
 | Audio / RAG / Stable Diffusion | ✓ | Python-only |
 

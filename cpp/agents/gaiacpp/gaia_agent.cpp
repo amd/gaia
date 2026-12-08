@@ -931,7 +931,9 @@ std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::
                "`. GAIA is not sending this conversation to any cloud provider.";
     }
     std::string provider = "Fireworks AI";
-    if (modelId.rfind("amd.", 0) == 0 || cloudProvider == "amd") {
+    if (baseUrl.find("api.anthropic.com") != std::string::npos) {
+        provider = "Anthropic";
+    } else if (modelId.rfind("amd.", 0) == 0 || cloudProvider == "amd") {
         provider = "the AMD LLM Gateway";
     } else if (!cloudProvider.empty() && cloudProvider != "fireworks") {
         provider = cloudProvider;

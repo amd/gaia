@@ -536,6 +536,13 @@ struct AgentConfig {
     /// is offered fewer tools and no prose copy of the tool list.
     std::string featureTier = "auto";
 
+    /// The wire protocol of the LLM endpoint: "openai" (chat completions: Lemonade,
+    /// Fireworks, any OpenAI-compatible server) or "anthropic" (the Claude Messages API).
+    std::string llmApi = "openai";
+
+    /// True when requests go to the Claude Messages API.
+    bool usesClaudeApi() const { return llmApi == "anthropic"; }
+
     /// Resolve featureTier against ``modelId``.
     GAIA_API bool compactFeatures() const;
 

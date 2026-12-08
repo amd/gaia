@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "claude_client.h"
 #include "console.h"
 #include "json_utils.h"
 #include "lemonade_client.h"
@@ -586,6 +587,10 @@ private:
     ToolRegistry tools_;
     std::unique_ptr<OutputHandler> console_;
     LemonadeClient lemonade_;
+    /// The Messages API client, made on the first Claude call and again when the endpoint or key changes.
+    std::unique_ptr<ClaudeClient> claude_;
+    std::string claudeFor_;  // the baseUrl and key claude_ was made with
+    ClaudeClient& claudeClient(const AgentConfig& cfg);
 
     // Concurrency guard — Agent is NOT re-entrant. A second processQuery
     // call on the same Agent (from any thread) throws std::runtime_error.
