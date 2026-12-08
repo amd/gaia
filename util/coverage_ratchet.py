@@ -82,7 +82,7 @@ def compare(baseline: dict, current: dict) -> tuple[list[dict], list[tuple[str, 
                     f"tests/coverage-baseline.json has no '{lang}' section, so nothing can be compared",
                 )
             )
-            continue
+            base = {"areas": {}}
         for area in sorted(set(base["areas"]) | set(areas)):
             b = base["areas"].get(area)
             c = areas.get(area)

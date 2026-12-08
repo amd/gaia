@@ -292,6 +292,10 @@ def test_check_fails_without_a_baseline_for_the_lang(tmp_path, capsys):
     )
     assert _check(tmp_path, base, cur) == 1
     assert "no 'python' section" in capsys.readouterr().out
+    # The measured values still reach the summary.
+    assert "| python | src/gaia/llm (new) | — | 90.00% |" in (
+        tmp_path / "summary.md"
+    ).read_text(encoding="utf-8")
 
 
 def test_check_fails_when_report_is_missing_or_empty(tmp_path):
