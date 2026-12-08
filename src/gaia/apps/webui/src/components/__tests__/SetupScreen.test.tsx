@@ -2001,6 +2001,26 @@ describe('SetupScreen: a Lemonade the user already runs', () => {
         expect(mockedApi.startSetup).not.toHaveBeenCalled();
     });
 
+    // Product bug: theirs was still starting at the first look, so GAIA's own came up; found on
+    // the second look, its Continue sat beside the checks' Continue, two buttons with one name.
+    it("shows one Continue when theirs answers only after GAIA's own is running", async () => {
+        mockedApi.getLemonadeTarget.mockResolvedValue(TARGET);
+        mockedApi.detectLemonade
+            .mockResolvedValueOnce({ found: null, unchecked: [] })
+            .mockResolvedValue({ found: FOUND, unchecked: [] });
+        mockedApi.getSetupPlan.mockResolvedValueOnce(COLD_SERVER).mockResolvedValue(COLD_BIG());
+        mockedApi.startSetup.mockResolvedValue({ state: 'ready', server_only: true, steps: steps('done', 'pending'), models: [] });
+        mockedApi.setLemonadeTarget.mockResolvedValue({ ...TARGET, daemon: null });
+        renderSetup();
+        await screen.findByRole('form', { name: FORM }, { timeout: 4000 });
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
+        expect(screen.getAllByRole('button', { name: 'Continue' })).toHaveLength(1);
+        proceed();
+        await waitFor(() => expect(mockedApi.setLemonadeTarget).toHaveBeenCalledExactlyOnceWith({ mode: 'gaia' }));
+        await screen.findByText('GAIA will install its own model server.');
+        await waitFor(() => expect(screen.getAllByRole('button', { name: 'Continue' })).toHaveLength(1));
+    });
+
     it('keeps the newest plan when an older request answers last', async () => {
         let answerFirst!: (p: SetupPlan) => void;
         mockedApi.getSetupPlan
