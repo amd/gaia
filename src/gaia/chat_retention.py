@@ -19,13 +19,12 @@ from typing import Dict, List, Optional
 
 from gaia.config import CHAT_RETENTION_MAX_DAYS as MAX_DAYS
 from gaia.config import GaiaConfig
+from gaia.home import gaia_home
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
 
-_STEM = re.compile(
-    r"^([0-9a-f]{8,64})\.(?:sqlite3(?:-wal|-shm)?|json|jsonl|lock)$"
-)
+_STEM = re.compile(r"^([0-9a-f]{8,64})\.(?:sqlite3(?:-wal|-shm)?|json|jsonl|lock)$")
 
 
 class RetentionError(Exception):
@@ -49,7 +48,7 @@ def check_days(days: int) -> int:
 
 def history_dir() -> Path:
     """Where the TUI and the messaging adapters keep transcripts."""
-    home = os.environ.get("GAIA_TUI_HOME") or str(Path.home() / ".gaia" / "tui")
+    home = os.environ.get("GAIA_TUI_HOME") or str(gaia_home() / "tui")
     return Path(home) / "history"
 
 

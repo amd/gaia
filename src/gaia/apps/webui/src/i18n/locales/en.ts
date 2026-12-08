@@ -1334,6 +1334,7 @@ export const enMessages = {
     'docs.failureHint.empty': 'The PDF has no readable text, which usually means it is a scan. Run OCR on it, then add it again.',
     'docs.failureHint.emptyFile': 'This file is empty. Add content to it, then add it again.',
     'docs.failureHint.unsupportedWorkbook': 'This is an old .xls workbook or has a password. Open it in Excel, save a copy as .xlsx without a password, then add that.',
+    'docs.failureHint.workbookTooLarge': 'This workbook is too large to index. Split it into smaller workbooks, or save a copy with only the sheets you need, then add that.',
     'docs.drop': 'Drop files here to add them',
     'docs.dropHint': 'PDF, TXT, MD, code files, and 50+ formats',
     'docs.pathHint': 'Or enter a file or folder path',
@@ -1390,6 +1391,7 @@ export const enMessages = {
     'docs.folder.reason.empty': '"{name}" has no readable text, so it may be a scan.',
     'docs.folder.reason.emptyFile': '"{name}" is empty.',
     'docs.folder.reason.unsupportedWorkbook': '"{name}" is an old .xls workbook or has a password.',
+    'docs.folder.reason.workbookTooLarge': '"{name}" is too large to index.',
     'docs.folder.reason.serverDown': "\"{name}\" waits for GAIA's model server, which isn't answering.",
     'docs.folder.reason.serverBusy': "\"{name}\" timed out because GAIA's model server was busy.",
     'docs.folder.skippedFiles.unsupported': "Files GAIA can't add: {names}.",
@@ -3735,6 +3737,7 @@ export const enMessages = {
     'settings.spend.limit': 'Monthly limit ($)',
     'settings.spend.noLimit': 'No limit',
     'settings.spend.removeLimit': 'Remove limit',
+    'settings.spend.phoneLowerOnly': 'On your phone you can only lower the limit. Raise or remove it on the PC running GAIA.',
     'settings.spend.how': 'Counts cloud chats in GAIA’s Agent UI at list price, with cached input at its cached rate, as each answer’s cost is. Your provider’s bill is the final word. Turns stopped before any reply aren’t counted, nor are turns that fail before any reply with no usage reported; an answer stopped partway still is, since your provider may bill it. Models with an unknown price, like the AMD LLM Gateway’s, add nothing to the total, but are stopped too once the limit is reached.',
 
     // Settings > Model: the page itself

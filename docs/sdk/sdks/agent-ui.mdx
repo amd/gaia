@@ -3724,11 +3724,15 @@ model with no known price reads as unknown, never $0. Cloud models from
     Set the monthly limit: `{"limit_usd": 10}`, or `null` for none. **422**
     for a limit of $0 or less. Once `total_usd` reaches it, a chat turn on a
     cloud model is refused before anything is sent, with how to go on; models
-    on this PC are never stopped.
+    on this PC are never stopped. Over mobile access only a lower limit is
+    accepted (or a first limit where there was none); raising or removing it
+    is **403** there. Every spending response carries `may_raise`, false over
+    mobile access.
   </Accordion>
 
   <Accordion title="POST /api/spending/allow-month">
-    Let cloud chats go on past the limit until the month ends.
+    Let cloud chats go on past the limit until the month ends. **403** over
+    mobile access: only the PC running GAIA can allow more.
   </Accordion>
 </AccordionGroup>
 
