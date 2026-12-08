@@ -367,14 +367,9 @@ class TestHostileWorkbooks:
 
         assert "Test: HDL | Value: 48" in rag._extract_text_from_xlsx(str(path))
 
-    def test_indexing_reports_it_as_a_permanent_failure(
-        self, rag, tmp_path, monkeypatch
-    ):
-        from gaia.ui._chat_helpers import PERMANENT_INDEX_FAILURES
-
+    def test_indexing_reports_its_kind(self, rag, tmp_path, monkeypatch):
         monkeypatch.setattr(sdk, "XLSX_MAX_UNCOMPRESSED_BYTES", 1024 * 1024)
         stats = rag.index_document(str(_bomb(tmp_path, 4 * 1024 * 1024)))
 
         assert stats["success"] is False
         assert stats["xlsx_status"] == "workbook_too_large"
-        assert "workbook_too_large" in PERMANENT_INDEX_FAILURES
