@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -393,16 +394,35 @@ GaiaServer resolveGaiaServer() {
     return s;
 }
 
+namespace {
+
+std::string resolveHybridInConfig(const json& cfg, const fs::path& path) {
+    const std::string cheap = trim(stringSetting(cfg, "hybrid_cheap_model", path));
+    if (isHybridModel(cheap)) {
+        throw std::runtime_error("GAIA's settings at " + path.u8string() +
+                                 ": \"hybrid_cheap_model\" is 'hybrid', which would route to itself. "
+                                 "Set it to another model id.");
+    }
+    return cheap.empty() ? std::string(kHybridCheapModel) : cheap;
+}
+
+}  // namespace
+
+bool isHybridModel(const std::string& modelId) { return lower(trim(modelId)) == "hybrid"; }
+
+std::string resolveHybridModel(const std::string& modelId) {
+    if (!isHybridModel(modelId)) return modelId;
+    const fs::path path = gaiaConfigFile();
+    return resolveHybridInConfig(readJsonObject(path), path);
+}
+
 std::string resolveGaiaModel(ModelOrder order) {
     const fs::path path = gaiaConfigFile();
     const json cfg = readJsonObject(path);
     const bool lastFirst = order == ModelOrder::LastPickFirst;
     for (const char* key : {lastFirst ? "last_model" : "default_model", lastFirst ? "default_model" : "last_model"}) {
         std::string model = stringSetting(cfg, key, path);
-        if (lower(model) == "hybrid") {
-            model = stringSetting(cfg, "hybrid_cheap_model", path);
-            if (model.empty()) model = kHybridCheapModel;
-        }
+        if (isHybridModel(model)) model = resolveHybridInConfig(cfg, path);
         // Lemonade can't run a Claude id (resolve_local_chat_model skips it too).
         if (model.empty() || model.rfind("claude-", 0) == 0) continue;
         return model;
@@ -570,6 +590,194 @@ void checkServerAndModel(LemonadeClient& client, const std::string& model, const
     err << "gaiacpp: downloading " << model << sizeText(*entry) << ". Ctrl+C stops the download.\n" << std::flush;
     client.pullModel(model);
     err << "gaiacpp: downloaded " << model << "\n" << std::flush;
+}
+
+const char* minLemonadeVersion() {
+#ifdef GAIA_MIN_LEMONADE_VERSION
+    return GAIA_MIN_LEMONADE_VERSION;
+#else
+    return "2026.44.1";
+#endif
+}
+
+std::optional<std::vector<int>> parseLemonadeVersion(const std::string& version) {
+    std::string s = trim(version);
+    while (!s.empty() && (s.front() == 'v' || s.front() == 'V')) s.erase(s.begin());
+    const size_t suffix = s.find_first_of("~+");
+    if (suffix != std::string::npos) s.resize(suffix);
+    s = trim(s);
+    if (s.empty()) return std::nullopt;
+
+    std::vector<int> parts;
+    size_t start = 0;
+    while (start <= s.size() && parts.size() < 3) {
+        const size_t dot = s.find('.', start);
+        std::string seg = dot == std::string::npos ? s.substr(start) : s.substr(start, dot - start);
+        const size_t first = seg.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::nullopt;
+        size_t pos = first;
+        long long value = 0;
+        bool hasDigit = false;
+        while (pos < seg.size() && std::isdigit(static_cast<unsigned char>(seg[pos]))) {
+            hasDigit = true;
+            value = value * 10 + (seg[pos] - '0');
+            if (value > std::numeric_limits<int>::max()) return std::nullopt;
+            ++pos;
+        }
+        if (!hasDigit) return std::nullopt;
+        parts.push_back(static_cast<int>(value));
+        if (dot == std::string::npos) break;
+        start = dot + 1;
+    }
+    return parts.empty() ? std::nullopt : std::optional<std::vector<int>>(std::move(parts));
+}
+
+std::optional<bool> lemonadeVersionMeetsMin(const std::string& found, const std::string& minimum) {
+    const auto foundTuple = parseLemonadeVersion(found);
+    const auto minTuple = parseLemonadeVersion(minimum);
+    if (!foundTuple || !minTuple) return std::nullopt;
+    return *foundTuple >= *minTuple;
+}
+
+bool modelIdsMatch(const std::string& a, const std::string& b) {
+    auto norm = [](const std::string& raw) {
+        std::string s = lower(trim(raw));
+        if (s.rfind("user.", 0) == 0) s.erase(0, 5);
+        return s;
+    };
+    const std::string na = norm(a);
+    const std::string nb = norm(b);
+    return !na.empty() && na == nb;
+}
+
+InitProbeResult probeInitReadiness(LemonadeClient& client, const ServerOrigin& origin,
+                                   const std::string& modelId, const std::string& minVersion) {
+    InitProbeResult out;
+    out.baseUrl = client.displayUrl();
+    out.modelId = modelId;
+    out.minVersion = minVersion;
+
+    if (!isLemonadeUrl(client.baseUrl())) {
+        out.ready = true;
+        out.reachable = true;
+        out.compatible = true;
+        out.modelPresent = true;
+        out.modelLoadable = true;
+        return out;
+    }
+
+    LemonadeHealth h = client.healthCheck();
+    for (int attempt = 1; attempt < 3 && !h.error.empty() && !h.errorStatus; ++attempt) h = client.healthCheck();
+    if (!h.running) {
+        if (h.errorStatus) out.hint = answeredWrong(out.baseUrl, origin, h.errorStatus, h.errorBody, Surface::Terminal);
+        else if (h.error.empty()) out.hint = answeredWrong(out.baseUrl, origin, 0, "not JSON", Surface::Terminal);
+        else out.hint = unreachable(out.baseUrl, origin, h.error, Surface::Terminal);
+        return out;
+    }
+
+    out.reachable = true;
+    if (h.raw.is_object()) {
+        for (const char* key : {"version", "server_version"}) {
+            if (h.raw.contains(key) && h.raw[key].is_string()) {
+                const std::string v = trim(h.raw[key].get<std::string>());
+                if (!v.empty()) {
+                    out.version = v;
+                    break;
+                }
+            }
+        }
+    }
+    if (out.version) out.compatible = lemonadeVersionMeetsMin(*out.version, minVersion);
+
+    json catalog;
+    try {
+        catalog = client.listModels(false);
+    } catch (const std::exception& e) {
+        if (out.compatible && !*out.compatible) {
+            out.hint = "Lemonade " + *out.version + " is older than the required " + minVersion +
+                       ". Upgrade Lemonade Server (see https://lemonade-server.ai or run `gaia init`), then re-check.";
+            return out;
+        }
+        out.reachable = false;
+        out.compatible = std::nullopt;
+        out.hint = serverFailure(out.baseUrl, origin, e);
+        return out;
+    }
+    if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
+        if (out.compatible && !*out.compatible) {
+            out.hint = "Lemonade " + *out.version + " is older than the required " + minVersion +
+                       ". Upgrade Lemonade Server (see https://lemonade-server.ai or run `gaia init`), then re-check.";
+            return out;
+        }
+        out.reachable = false;
+        out.compatible = std::nullopt;
+        out.hint = answeredWrong(out.baseUrl, origin, 0, "not a model list", Surface::Terminal);
+        return out;
+    }
+
+    for (const auto& entry : catalog["data"]) {
+        if (!entry.is_object()) continue;
+        const std::string entryId =
+            entry.contains("id") && entry["id"].is_string() ? entry["id"].get<std::string>() : "";
+        const std::string checkpoint =
+            entry.contains("checkpoint") && entry["checkpoint"].is_string() ? entry["checkpoint"].get<std::string>() : "";
+        const bool matched = modelIdsMatch(entryId, modelId) ||
+                             (!modelId.empty() && !checkpoint.empty() && checkpoint.find(modelId) != std::string::npos);
+        if (!matched) continue;
+        const bool isCloud = entry.contains("recipe") && entry["recipe"].is_string() &&
+                             entry["recipe"].get<std::string>() == "cloud";
+        const bool downloaded = isCloud || !entry.contains("downloaded") ||
+                                (entry["downloaded"].is_boolean() && entry["downloaded"].get<bool>());
+        if (!downloaded) continue;
+        out.modelPresent = true;
+        out.modelLoadable = true;
+        for (const char* ctxKey : {"ctx_size", "context_length"}) {
+            if (entry.contains(ctxKey) && entry[ctxKey].is_number_integer()) {
+                const int ctx = entry[ctxKey].get<int>();
+                if (ctx > 0) {
+                    out.ctxSize = ctx;
+                    break;
+                }
+            }
+        }
+        break;
+    }
+
+    if (!out.ctxSize && h.raw.is_object() && h.raw.contains("all_models_loaded") && h.raw["all_models_loaded"].is_array()) {
+        for (const auto& entry : h.raw["all_models_loaded"]) {
+            if (!entry.is_object()) continue;
+            const std::string name =
+                entry.contains("model_name") && entry["model_name"].is_string() ? entry["model_name"].get<std::string>() : "";
+            const std::string cp =
+                entry.contains("checkpoint") && entry["checkpoint"].is_string() ? entry["checkpoint"].get<std::string>() : "";
+            if (!modelIdsMatch(name, modelId) && !modelIdsMatch(cp, modelId)) continue;
+            const auto opts = entry.find("recipe_options");
+            if (opts != entry.end() && opts->is_object()) {
+                const auto ctx = opts->find("ctx_size");
+                if (ctx != opts->end() && ctx->is_number_integer() && ctx->get<int>() > 0) {
+                    out.ctxSize = ctx->get<int>();
+                    break;
+                }
+            }
+        }
+    }
+
+    if (out.compatible && !*out.compatible) {
+        out.ready = false;
+        out.hint = "Lemonade " + *out.version + " is older than the required " + minVersion +
+                   ". Upgrade Lemonade Server (see https://lemonade-server.ai or run `gaia init`), then re-check.";
+        return out;
+    }
+    if (!out.modelPresent) {
+        out.ready = false;
+        out.modelLoadable = std::nullopt;
+        out.hint = "The model " + modelId + " is not downloaded. Run `gaiacpp models pull " + modelId +
+                   "` or `gaia init`, then re-check.";
+        return out;
+    }
+
+    out.ready = true;
+    return out;
 }
 
 }  // namespace gaia

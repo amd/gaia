@@ -1870,6 +1870,35 @@ TEST_F(GaiacppCli, AModelServerAddressSignInPartIsSentAsBasicAuthorization) {
     EXPECT_EQ(r.stderr_output.find("pw-example"), std::string::npos) << "stderr shows the sign-in part";
 }
 
+#ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+TEST_F(GaiacppCli, SkillsListIncludesBundledStarterSkillsOnCleanHome) {
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto r = gaia::ProcessRunner::run(bin + " skills list", 60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stdout_output.find("research-report  (agent-bundled)"), std::string::npos) << r.stdout_output;
+    EXPECT_EQ(r.stderr_output.find("unreadable:"), std::string::npos) << r.stderr_output;
+}
+#endif
+
+TEST_F(GaiacppCli, PrintModeResolvesExplicitHybridModel) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("from hybrid")}}})}}.dump());
+    const fs::path cfg = dir_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    auto env = isolated();
+    env["GAIA_CONFIG_FILE"] = cfg.string();
+    const std::string cmd = bin + " -p hi -m hybrid --base-url " + mock.baseUrl() +
+                            " --native-tools always --output-format json --no-memory --no-skills --no-web";
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(json::parse(r.stdout_output)["result"], "from hybrid");
+    ASSERT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[0]).value("model", ""), "amd.CustomCheap");
+}
+
 // Opening a link, rewriting or deleting a memory, and running git in a repository whose settings name a
 // program all ask first. A headless run has nobody to ask, so without a skip flag the call never reaches
 // its tool; with --dangerously-skip-permissions, --yolo or "yolo": true it runs with no prompt at all.
