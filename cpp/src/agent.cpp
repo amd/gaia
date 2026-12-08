@@ -2684,9 +2684,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                              ? " (web_search has been rate-limited " +
                                    std::to_string(webSearchRateLimitCount) + " times this turn)"
                              : std::string()) +
-                        ". Instead, call web_fetch with known direct URLs (official documentation, "
-                        "repositories, or primary sources), or answer now with what you already have "
-                        "and clearly note that web search is temporarily rate-limited.\n";
+                        ". Next, call web_fetch on a page likely to hold the answer: an official "
+                        "site, its docs or blog, or a data page (for example coingecko.com for "
+                        "crypto prices). Try two or three pages; only if they all fail, answer "
+                        "with what you have and note that web search is temporarily rate-limited.\n";
                 } else {
                     const std::string toolLabel = lastFailedTool.empty() ? "the tool" : lastFailedTool;
                     errorMsg.content =

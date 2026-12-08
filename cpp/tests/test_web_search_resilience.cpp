@@ -667,6 +667,11 @@ TEST(WebSearchResilience, AgentDoesNotNudgeSearchRetryOnRateLimitedError) {
     EXPECT_EQ(direct.value("http_status", 0), 202);
     EXPECT_TRUE(has(direct.value("error", ""), "Do not call web_search again")) << direct.dump();
     EXPECT_TRUE(has(direct.value("error", ""), "web_fetch")) << direct.dump();
+    // Small models take the first way out offered, so giving up must come after fetching.
+    for (const std::string text : {direct.value("error", ""), direct.value("hint", "")}) {
+        EXPECT_LT(text.find("web_fetch"), text.find("rate-limited.")) << text;
+        EXPECT_TRUE(has(text, "two or three")) << text;
+    }
 
     // Native tool-calling agent: model calls web_search twice (rephrased), then answers.
     WebTools::resetSearchStateForTests();
@@ -701,6 +706,7 @@ TEST(WebSearchResilience, AgentDoesNotNudgeSearchRetryOnRateLimitedError) {
         ASSERT_FALSE(nudge1.empty()) << bodies[1];
         EXPECT_TRUE(has(nudge1, "DO NOT RETRY web_search")) << nudge1;
         EXPECT_TRUE(has(nudge1, "web_fetch")) << nudge1;
+        EXPECT_TRUE(has(nudge1, "only if they all fail")) << nudge1;
         EXPECT_FALSE(has(nudge1, "TOOL EXECUTION FAILED")) << nudge1;
 
         const std::string nudge2 = findRecoveryText(bodies[2]);

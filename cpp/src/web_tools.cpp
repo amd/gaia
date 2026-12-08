@@ -2079,9 +2079,11 @@ json WebTools::doWebSearch(const json& args) {
         const long long displaySec = std::max<long long>(1, static_cast<long long>(std::ceil(retryAfterSec)));
         errorMsg += " (retry after about " + std::to_string(displaySec) + "s)";
     }
-    errorMsg += ". Do not call web_search again with rephrased queries right now; "
-                "instead, use web_fetch on direct primary URLs you already know, or tell the user "
-                "that web search is temporarily rate-limited.";
+    errorMsg += ". Do not call web_search again with rephrased queries right now. "
+                "Next, call web_fetch on a page likely to hold the answer: an official site, "
+                "its docs or blog, or a data page (for example coingecko.com for crypto prices). "
+                "Try two or three pages; only if they all fail, tell the user web search is "
+                "temporarily rate-limited.";
     if (!fallbackErrors.empty()) {
         errorMsg += " Fallback search providers also failed: ";
         for (size_t i = 0; i < fallbackErrors.size(); ++i) {
@@ -2102,8 +2104,9 @@ json WebTools::doWebSearch(const json& args) {
         {"retry_after_seconds", roundedRetry},
         {"error", errorMsg},
         {"hint", "Do NOT call web_search again with rephrased queries right now. "
-                 "Use web_fetch on direct primary URLs you already know, or answer "
-                 "with what you have and tell the user web search is temporarily rate-limited."},
+                 "Call web_fetch on two or three pages likely to hold the answer (an official "
+                 "site, its docs or blog, or a data page) before telling the user web search "
+                 "is temporarily rate-limited."},
     };
     if (lastBlockStatus > 0) err["http_status"] = lastBlockStatus;
     if (!fallbackErrors.empty()) err["fallback_errors"] = fallbackErrors;
