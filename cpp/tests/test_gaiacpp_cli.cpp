@@ -10,6 +10,7 @@
 #include <chrono>
 #include <deque>
 #include <filesystem>
+#include <iterator>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -1038,6 +1039,23 @@ TEST_F(GaiacppCli, NoSessionPersistenceSavesNothingAndReportsNoId) {
     EXPECT_FALSE(out.contains("session_saved"));
     const fs::path sessions = dir_ / "gaia-home" / "sessions";
     EXPECT_TRUE(!fs::exists(sessions) || fs::is_empty(sessions)) << "a session file was written";
+
+    // With --resume it carries the session on but leaves the saved copy as it was.
+    mock.pushResponse(withUsage(finalAnswer("Kept."), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Read, not saved."), 50, 0, 5));
+    const gaia::ProcessResult kept = run(mock, "");
+    ASSERT_EQ(kept.exitCode, 0) << kept.stderr_output;
+    const std::string id = json::parse(kept.stdout_output).value("session_id", "");
+    std::ifstream before(sessions / (id + ".json"));
+    const std::string savedBefore((std::istreambuf_iterator<char>(before)), std::istreambuf_iterator<char>());
+    before.close();
+    const gaia::ProcessResult resumed = run(mock, "", " --resume " + id + " --no-session-persistence");
+    ASSERT_EQ(resumed.exitCode, 0) << resumed.stderr_output;
+    EXPECT_FALSE(json::parse(resumed.stdout_output).contains("session_id"));
+    EXPECT_TRUE(carriesAnswer(mock.receivedBodies().back(), "Kept.")) << "the session was not carried on";
+    std::ifstream after(sessions / (id + ".json"));
+    const std::string savedAfter((std::istreambuf_iterator<char>(after)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(savedAfter, savedBefore) << "the saved session was changed";
 }
 
 TEST_F(GaiacppCli, ServeWithoutAKeyDoesNotStart) {
