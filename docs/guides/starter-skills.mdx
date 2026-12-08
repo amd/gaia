@@ -546,7 +546,9 @@ and prove the change works before reporting it.
 - **Consumes** — `read_file`, `edit_file`, `search_file_content`,
   `search_code_index`, `run_python`, `run_shell_command`.
 - **Configure** — nothing. It declares `shell:execute:pytest`, `python`,
-  `python3` and `git`.
+  `python3` and `git`. When the agent loads it, the chat names those programs.
+  While it is loaded, Accept edits still asks before writing a `.py` file or a
+  pytest config file, because the grant would then run it.
 
 ### file-ops
 

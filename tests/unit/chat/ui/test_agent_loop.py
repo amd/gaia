@@ -235,6 +235,59 @@ class TestRunStepModeGate:
         assert settled.status == "completed"
         assert "14 * 12 = 168" in (settled.progress_notes or "")
 
+    async def test_relayed_goal_run_takes_the_chats_internet_and_folders(
+        self, tmp_path, monkeypatch
+    ):
+        """A goal on a separate-binary agent keeps the goals chat's limits."""
+        import gaia.config as config_mod
+        import gaia.ui._chat_helpers as helpers
+        from gaia.agents.base.goal_store import GoalStore
+        from gaia.ui.database import ChatDatabase
+
+        gaia_dir = tmp_path / ".gaia"
+        initialized = gaia_dir / "chat" / "initialized"
+        initialized.parent.mkdir(parents=True, exist_ok=True)
+        initialized.touch()
+        config_file = gaia_dir / "config.json"
+        config_file.write_text('{"flagship_agent": "gaiacpp"}\n', encoding="utf-8")
+        monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", config_file)
+        monkeypatch.setattr(
+            helpers,
+            "_agent_registry",
+            SimpleNamespace(get=lambda _id: SimpleNamespace(is_sidecar=False)),
+        )
+        folder = str(tmp_path / "project")
+        seen = {}
+
+        def fake_relay(handler, prompt, **kwargs):
+            seen.update(kwargs)
+            with kwargs["hold_internet_off"]() as held:
+                seen["held"] = held
+            return "done"
+
+        monkeypatch.setattr(helpers, "relay_one_prompt", fake_relay)
+
+        db = ChatDatabase(":memory:")
+        try:
+            loop = self._make_loop(db)
+            db.set_session_environment(
+                loop._goals_session_id(),
+                folders=[folder],
+                withheld=[],
+                internet_off=True,
+            )
+            with patch.dict(os.environ, {"GAIA_HOME": str(gaia_dir)}):
+                GoalStore().create_goal("Tidy notes", "Tidy notes", source="user")
+                await loop._run_step(agent_loop_mod.AgentTrigger("idle_tick", None))
+        finally:
+            db.close()
+
+        assert seen["internet_off"] is True
+        assert seen["held"] is True
+        assert seen["folders"] == [folder]
+        assert seen["withheld"] == []
+        assert isinstance(seen["allowed_paths"], list)
+
 
 class TestHourlyBudgetOnlySpentOnRealTicks:
     """The hourly call budget must only be spent when a tick actually reaches

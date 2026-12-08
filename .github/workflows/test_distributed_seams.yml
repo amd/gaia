@@ -38,6 +38,7 @@ on:
       # The harness contract suite: both agents behind the real daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/harness_contract/**'
+      - 'tests/fixtures/gaia/mcp_stub/**'
       - 'installer/headless/fake_model_server.py'
       - 'util/fetch_ci_gaiacpp.py'
       - 'hub/agents/gaia/python/gaiapy/**'
@@ -75,6 +76,7 @@ on:
       # The harness contract suite: both agents behind the real daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/harness_contract/**'
+      - 'tests/fixtures/gaia/mcp_stub/**'
       - 'installer/headless/fake_model_server.py'
       - 'util/fetch_ci_gaiacpp.py'
       - 'hub/agents/gaia/python/gaiapy/**'

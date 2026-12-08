@@ -106,6 +106,13 @@ def test_an_attachment_link_is_named_by_its_file():
     )
 
 
+def test_a_bracketed_file_name_names_the_chat():
+    assert (
+        ch._title_from_question("[report[1].pdf](/api/files/uploads/report%5B1%5D.pdf)")
+        == "report[1].pdf"
+    )
+
+
 def test_attachments_are_left_out_of_a_question_title():
     """It read "hi !red.png notes.txt" with an image and a file attached."""
     sent = (

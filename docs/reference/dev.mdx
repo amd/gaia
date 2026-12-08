@@ -141,6 +141,14 @@ fails until you run that command again.
 | `youtube` | `gaia youtube --download-transcript` |
 | `lint` | Standalone lint dependency bundle |
 
+<Note>
+The frozen release binaries and the publish jobs install from hashed lock files,
+not from `setup.py`'s ranges. After changing a dependency in `setup.py` or
+`hub/agents/gaia/python/pyproject.toml`, run `python util/freeze_lock.py` and
+commit the updated `requirements-freeze.txt` files; lint fails while a lock is
+stale. `python util/freeze_lock.py --upgrade` moves every pin to the newest release.
+</Note>
+
 ### Step 6: Claude Code Plugins (Optional)
 
 <Note>

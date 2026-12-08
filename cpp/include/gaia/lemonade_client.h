@@ -240,6 +240,7 @@ public:
     ///                     one read (default: LEMONADE_REQUEST_TIMEOUT). A reply still
     ///                     arriving after that is given up on.
     /// @throws std::runtime_error on HTTP or connection error, or a reply over maxReplyBytes()
+    /// @throws CloudDisabledError while Local only is on and the model may run in the cloud
     std::string chatCompletions(const json& requestBody,
                                 int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
 
@@ -323,6 +324,9 @@ public:
     }
 
 private:
+    /// Throws CloudDisabledError when Local only is on and the chat could reach a cloud model.
+    void refuseCloudUnderLocalOnly(const json& requestBody);
+
     /// Normalize URL: strip trailing slashes, preserve /v1 or /api/v1, append /api/v1 otherwise.
     static std::string normalizeUrl(const std::string& url);
 

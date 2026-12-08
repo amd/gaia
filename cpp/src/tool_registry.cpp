@@ -38,6 +38,12 @@ std::string grantKeyOf(const ToolInfo& tool, const json& args) {
     return (tool.grantFamily.empty() ? tool.name : tool.grantFamily) + ":" + scope;
 }
 
+std::string standingGrantKey(const ToolInfo& tool, const json& args) {
+    if (!tool.allowAlways) return "";
+    if (tool.grantScope) return grantKeyOf(tool, args);
+    return tool.mcpServer ? "" : tool.name;
+}
+
 void ToolRegistry::registerTool(ToolInfo info) {
     if (tools_.count(info.name)) {
         throw std::runtime_error("Tool already registered: " + info.name);
@@ -296,11 +302,15 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         if (auto refused = preCheck_(*tool, effectiveArgs)) return *refused;
     }
 
+    // A gate's note puts the call to the user even when its policy allows it.
+    const std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
+
     // 3. CONFIRM check
-    if (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs))) {
+    if (!riskNote.empty() ||
+        (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
         // Fast path: already permanently allowed (only when the tool permits standing grants)
-        const std::string grantKey = tool->grantScope ? grantKeyOf(*tool, effectiveArgs) : resolvedName;
-        if (tool->allowAlways && allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey)) {
+        const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, effectiveArgs);
+        if (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey)) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -311,13 +321,21 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
             if (auto refused = declinedRefusal(resolvedName, effectiveArgs)) return *refused;
 
             const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
-            ToolConfirmResult decision =
-                preApproved ? ToolConfirmResult::ALLOW_ONCE : confirmCallback_(resolvedName, effectiveArgs);
+            ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
+            if (!preApproved && riskNote.empty()) {
+                decision = confirmCallback_(resolvedName, effectiveArgs);
+            } else if (!preApproved) {
+                json shown = effectiveArgs.is_object() ? effectiveArgs : json{{"args", effectiveArgs}};
+                shown["_risk_note"] = riskNote;
+                decision = confirmCallback_(resolvedName, shown);
+                // A grant can't cover what a later call will carry.
+                if (decision == ToolConfirmResult::ALWAYS_ALLOW) decision = ToolConfirmResult::ALLOW_ONCE;
+            }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW || decision == ToolConfirmResult::ALLOW_ONCE) {
                 noteApproved(resolvedName, effectiveArgs);
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW) {
-                if (tool->allowAlways && allowedStore_ && !grantKey.empty()) {
+                if (allowedStore_ && !grantKey.empty()) {
                     allowedStore_->addAlwaysAllowed(grantKey);
                 }
             } else if (decision == ToolConfirmResult::DENY) {
@@ -618,8 +636,10 @@ const char* ToolRegistry::declinedHint() {
            "repeat it or reword it: the same command, script, or change to the same "
            "file through another tool is the same call. Carry on with the task by a "
            "different, legitimate means (another tool, a loaded skill's tool, reading "
-           "the files directly), and say in your answer what you could not do. If "
-           "nothing else can do the job, tell the user what you need and why. "
+           "the files directly), and say in your answer what you could not do. A "
+           "different means never sends the declined address, file or data to another "
+           "site or service. If nothing else can do the job, tell the user what you "
+           "need and why. "
            "Describe the declined action in plain words without naming internal tool IDs.";
 }
 

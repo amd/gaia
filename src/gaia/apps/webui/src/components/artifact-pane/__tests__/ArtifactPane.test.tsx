@@ -221,6 +221,7 @@ describe('ArtifactPane', () => {
         expect(screen.queryByText('Saved')).toBeNull();
         expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
         expect(screen.getByText('GAIA is writing plan.md')).toBeTruthy();
+        expect(read).not.toHaveBeenCalled();
     });
 
     it('marks a draft the turn never finished, instead of showing it as a document', async () => {
@@ -368,10 +369,10 @@ describe('ArtifactPane: an edit and a change to the file never overwrite each ot
     });
 
     it('goes from the streamed draft to the file without flashing an error', async () => {
-        read.mockRejectedValueOnce(refusal(404, 'not_in_chat'));
         render(<ArtifactPane />);
         act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: '# Plan\n\nWriting', target: PLAN } as StreamEvent); });
         await screen.findByText('GAIA is writing');
+        expect(read).not.toHaveBeenCalled();
         let landRead!: (doc: DocumentContent) => void;
         read.mockImplementationOnce(() => new Promise((resolve) => { landRead = resolve; }));
         act(() => { followDocumentEvent(CHAT, { type: 'tool_result', tool: 'write_file', success: true } as StreamEvent); });

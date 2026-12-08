@@ -574,7 +574,9 @@ error. To run the chat model in the cloud instead, see
     memory doesn't evict the conversation, and a long chat doesn't keep growing the model
     server's memory. On the Vulkan backend GAIA also keeps the model's token-embedding tables
     in GPU memory (`--override-tensor token_embd=Vulkan0`, for chat models and the
-    embedder) instead of system RAM. Some models and llama.cpp builds can't start with
+    embedder) instead of system RAM. It does that only on its own server on this PC with one
+    GPU: with two GPUs, or on your own server or one on another PC, llama.cpp places them.
+    Some models and llama.cpp builds can't start with
     those flags: Gemma 4 with an MTP draft model aborts on llama.cpp b12020, for example
     ([#6221](https://github.com/amd/gaia/issues/6221)).
 

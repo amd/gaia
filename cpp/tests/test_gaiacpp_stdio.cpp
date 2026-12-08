@@ -34,6 +34,7 @@
 #include "../agents/gaiacpp/stdio_server.h"
 #include "gaia/memory_store.h"
 #include "gaia/process.h"
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 
 #ifdef _WIN32
@@ -382,15 +383,18 @@ struct Start {
     bool acceptEdits = false;
     bool preApproveTools = false;
     bool memory = false;
+    bool webTools = false;
     bool shell = false;
     std::function<bool()> hostAlive;
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
     NativeToolCalls nativeTools = NativeToolCalls::Always;
+    std::string launchEffort;
 };
 
 class GaiacppStdio : public ::testing::Test {
 protected:
     fs::path work_;
+    testsupport::EnvGuard configGuard_{"GAIA_CONFIG_FILE"};
     bench::MockLlmServer mock_;
     PipeBuf inBuf_;
     LineSink outBuf_;
@@ -410,6 +414,7 @@ protected:
         std::mt19937_64 rng(std::random_device{}());
         work_ = fs::weakly_canonical(fs::temp_directory_path()) / ("gaiacpp-stdio-" + std::to_string(rng()));
         fs::create_directories(work_);
+        configGuard_.set((work_ / "no-gaia-config.json").string());
     }
 
     void start(const Start& s = {}) {
@@ -423,7 +428,7 @@ protected:
         c.nativeToolCalls = s.nativeTools;
         GaiaAgent::Options o;
         o.skills = false;
-        o.webTools = false;
+        o.webTools = s.webTools;
         o.documents = false;
         o.vision = false;
         o.workspaceRoots = {work_.string()};
@@ -442,6 +447,7 @@ protected:
         so.memory = s.memory;
         so.memoryPath = o.memoryPath;
         so.nativeTools = s.nativeTools;
+        so.launchEffort = s.launchEffort;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
         so.confirmTimeout = s.confirmTimeout;
@@ -909,6 +915,46 @@ TEST_F(GaiacppStdio, ALongWritePromptCountsTheLinesItLeavesOut) {
     ASSERT_TRUE(waitTerminal(1).is_object());
 }
 
+// The summary cuts the middle; the uncut copy lets the terminal UI show every line before a yes.
+TEST_F(GaiacppStdio, ACutPromptAlsoCarriesTheUncutText) {
+    std::string content;
+    for (int i = 1; i <= 15; ++i) content += "line " + std::to_string(i) + "\n";
+    content += std::string(250, 'x') + "\x1b[2Jsneaky\n";
+    const fs::path out = work_ / "long.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", content}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    ASSERT_TRUE(prompt.contains("full_summary")) << prompt.dump();
+    const std::string full = prompt.value("full_summary", "");
+    for (int i = 1; i <= 15; ++i) {
+        EXPECT_NE(full.find("    line " + std::to_string(i) + "\n"), std::string::npos) << full;
+    }
+    EXPECT_NE(full.find(std::string(250, 'x')), std::string::npos) << full;
+    EXPECT_EQ(full.find("not shown"), std::string::npos) << full;
+    // Uncut is not unescaped: hidden characters still show as codes.
+    EXPECT_EQ(full.find('\x1b'), std::string::npos) << full;
+    EXPECT_NE(full.find("[U+001B][2Jsneaky"), std::string::npos) << full;
+    EXPECT_NE(prompt.value("summary", "").find("not shown"), std::string::npos);
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+TEST_F(GaiacppStdio, AShortPromptCarriesNoUncutCopy) {
+    const fs::path out = work_ / "short.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi\n"}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_FALSE(prompt.contains("full_summary")) << prompt.dump();
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
 TEST_F(GaiacppStdio, AWritePromptShowsHiddenTextAsCodesAndCountsACutLine) {
     // An ESC sequence could repaint the card and a bidi override reorder it.
     const std::string content = "ok\x1b[2Ksneaky\nabc\xE2\x80\xAE" "cba\n" + std::string(250, 'x') + "\n";
@@ -1285,7 +1331,7 @@ TEST_F(GaiacppStdio, ADecisionForAnotherApprovalIsDropped) {
 
 TEST_F(GaiacppStdio, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
     const fs::path source = work_ / "src" / "a.py", sibling = work_ / "src" / "b.py",
-                   above = work_ / "c.py", hook = work_ / ".git" / "hooks" / "pre-commit";
+                   above = work_ / "c.py", hook = work_ / ".vscode" / "tasks.json";
     mock_.pushResponse(toolCall("file_write", {{"path", source.string()}, {"content", "1"}}));
     mock_.pushResponse(answer("One."));
     mock_.pushResponse(toolCall("file_edit", {{"path", source.string()}, {"old_string", "1"}, {"new_string", "2"}}));
@@ -1318,7 +1364,7 @@ TEST_F(GaiacppStdio, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
 
     ask("write the hook");
     const json hooked = waitFor("needs_confirmation", 3);
-    ASSERT_TRUE(hooked.is_object()) << "a .git file still asks";
+    ASSERT_TRUE(hooked.is_object()) << "a dot-folder file still asks";
     EXPECT_FALSE(hooked.contains("always_scope")) << "no folder grant where a write can run code: " << hooked.dump();
     decide("always", hooked["confirm_id"]);  // a host that sends it anyway
     ASSERT_TRUE(waitTerminal(4).is_object());
@@ -2303,6 +2349,82 @@ TEST_F(GaiacppStdio, ModelSwitchUsesTheServersSpellingOfAUserModel) {
         EXPECT_EQ(final["type"], "final") << final.dump();
         EXPECT_EQ(json::parse(mock_.receivedBodies().at(i))["model"], cases[i].second);
     }
+}
+
+TEST_F(GaiacppStdio, ModelCommandResolvesHybrid) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
+    configGuard_.set(cfg.string());
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true},
+        {"id":"amd.CustomCheap","recipe":"cloud","labels":["cloud","chat"]}]})");
+    mock_.pushResponse(answer("from hybrid stdio"));
+    start();
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model hybrid");
+    const json switched = waitTerminal(queries_);
+    ASSERT_TRUE(switched.is_object());
+    ASSERT_EQ(switched["type"], "final") << switched.dump();
+    EXPECT_EQ(agent_->config().modelId, "amd.CustomCheap");
+
+    ask("who answers?");
+    const json final = waitTerminal(queries_);
+    ASSERT_TRUE(final.is_object());
+    ASSERT_EQ(final["type"], "final") << final.dump();
+    EXPECT_EQ(json::parse(mock_.receivedBodies().at(0))["model"], "amd.CustomCheap");
+    finish();
+}
+
+TEST_F(GaiacppStdio, HonorsSavedThinkingLevelsAcrossModelSwitches) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "low"}}}}.dump();
+    configGuard_.set(cfg.string());
+    mock_.setModelsList(R"({"data":[
+        {"id":"Gemma-4-E4B-it-GGUF","downloaded":true},
+        {"id":"Qwen4-35B-A3B-GGUF","downloaded":true}]})");
+    mock_.pushResponse(answer("from gemma"));
+    mock_.pushResponse(answer("from qwen4"));
+    mock_.pushResponse(answer("back on gemma"));
+    Start s;
+    s.model = "Gemma-4-E4B-it-GGUF";
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    // 1. Starts on Gemma (no saved level): no reasoning_effort sent.
+    ask("turn 1");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+
+    // 2. Switch to Qwen4: picks up saved "low" from config.json.
+    ask("/model Qwen4-35B-A3B-GGUF");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().reasoningEffort, "low");
+    ask("turn 2");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+
+    // 3. Switch back to Gemma: Qwen4's saved "low" does not leak.
+    ask("/model Gemma-4-E4B-it-GGUF");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().reasoningEffort, "");
+    ask("turn 3");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_FALSE(json::parse(bodies[0]).contains("reasoning_effort"));
+    const json qwenBody = json::parse(bodies[1]);
+    EXPECT_EQ(qwenBody.value("reasoning_effort", ""), "low");
+    EXPECT_EQ(qwenBody["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_FALSE(json::parse(bodies[2]).contains("reasoning_effort"));
+
+    // 4. Stale saved level rejects /model switch cleanly without changing the active model.
+    std::ofstream(cfg) << json{{"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "medium"}}}}.dump();
+    ask("/model Qwen4-35B-A3B-GGUF");
+    const json bad = waitTerminal(queries_);
+    EXPECT_EQ(bad["type"], "error") << bad.dump();
+    EXPECT_NE(bad.value("detail", "").find("low, high, xhigh"), std::string::npos) << bad.dump();
+    EXPECT_EQ(agent_->config().modelId, "Gemma-4-E4B-it-GGUF");
+    finish();
 }
 
 // ---- controls ----
@@ -3483,4 +3605,57 @@ TEST_F(GaiacppStdioBinary, YoloAsksNothingButKeepsTheToolsInTheFolder) {
     }
     child->closeStdin();
     EXPECT_TRUE(child->waitExit(kWait));
+}
+
+// Full access means no prompt: changing a memory and opening a link run unasked. Without it each asks.
+TEST_F(GaiacppStdio, FullAccessChangesMemoriesAndOpensLinksWithoutAPrompt) {
+    std::string kept, gone;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        kept = store.remember("Likes oat milk");
+        gone = store.remember("Lives in Lisbon");
+    }
+    // A loopback link gets past the approval and is then refused by the address screen: no browser opens.
+    mock_.pushResponse(toolCall("update_memory", {{"id", kept}, {"fact", "Likes soy milk"}}));
+    mock_.pushResponse(toolCall("forget", {{"id", gone}}));
+    mock_.pushResponse(toolCall("open_url", {{"url", "http://127.0.0.1:9/"}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    s.webTools = true;
+    start(s);
+    ask("update my memories and open the page");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 0u) << "full access asked";
+    const json opened = waitFor("tool_result", 3);
+    ASSERT_TRUE(opened.is_object());
+    EXPECT_NE(opened.dump().find("local or private address"), std::string::npos) << opened.dump();
+    stop();
+    MemoryStore store((work_ / "memory.db").string());
+    EXPECT_EQ(store.count(), 1u) << "forget ran";
+    const auto hits = store.recall("milk");
+    ASSERT_FALSE(hits.empty());
+    EXPECT_EQ(hits[0].content, "Likes soy milk") << "update_memory ran";
+}
+
+TEST_F(GaiacppStdio, WithoutFullAccessChangingAMemoryAsksFirst) {
+    std::string id;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        id = store.remember("Likes oat milk");
+    }
+    mock_.pushResponse(toolCall("forget", {{"id", id}}));
+    mock_.pushResponse(answer("Kept."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ask("tidy up my memories");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object()) << "forget ran without asking";
+    EXPECT_EQ(prompt.value("action", ""), "forget");
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    stop();
+    EXPECT_EQ(MemoryStore((work_ / "memory.db").string()).count(), 1u);
 }
