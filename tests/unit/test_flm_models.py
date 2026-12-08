@@ -391,17 +391,34 @@ def test_any_other_saved_id_is_refused(model_id, tmp_path):
 
 
 class _Lemonade(LemonadeClient):
-    def __init__(self, info):  # pylint: disable=super-init-not-called
+    """Lemonade as GAIA sees it: ``/install`` leaves the backend in
+    *after_install* (``installed`` unless a test says the install didn't take),
+    and a pull for an FLM model it doesn't list 400s as the real one does."""
+
+    def __init__(self, info, after_install="installed"):
+        # pylint: disable=super-init-not-called
         self.info, self.sent = info, []
+        self.after_install = after_install
         self.log = lc.get_logger(__name__)
         self.base_url = "http://localhost:1/api/v1"
+
+    def _flm_state(self):
+        return self.info["recipes"]["flm"]["backends"]["npu"]["state"]
 
     def get_system_info(self, *a, **k):
         self.sent.append(("GET", "system-info", None))
         return self.info
 
     def _send_request(self, method, url, data=None, timeout=None, **k):
-        self.sent.append((method, url.rsplit("/", 1)[-1], data))
+        verb = url.rsplit("/", 1)[-1]
+        self.sent.append((method, verb, data))
+        if verb == "install":
+            self.info["recipes"]["flm"]["backends"]["npu"]["state"] = self.after_install
+        if verb == "pull" and self._flm_state() != "installed":
+            raise LemonadeClientError(
+                "When registering a new model, the model name must include the "
+                f"`user` namespace. Received: {data['model_name']}"
+            )
         return {"status": "success"}
 
     def list_models(self, *a, **k):
@@ -414,12 +431,100 @@ class _Lemonade(LemonadeClient):
         return True
 
 
-@pytest.mark.parametrize("state", ["installable", "update_required"])
+@pytest.mark.parametrize(
+    "state", ["installable", "update_required", "update_available"]
+)
 def test_an_flm_model_installs_the_backend_with_a_valid_request(state):
     client = _Lemonade(_system_info(state=state))
     client.ensure_npu_backend("gemma4-it-e4b-FLM")
     # /install 400s on anything but this body (#3175).
     assert ("post", "install", {"recipe": "flm", "backend": "npu"}) in client.sent
+
+
+def _pulls(client):
+    return [c for c in client.sent if c[1] == "pull"]
+
+
+@pytest.mark.parametrize("stuck", ["update_required", "update_available"])
+def test_an_update_that_does_not_take_says_why_instead_of_pulling(stuck):
+    # #10105: Lemonade 2026.50.3 wants FLM v1.0.14 and kept v1.0.7, hid its FLM
+    # models, and the pull came back as a "user namespace" error.
+    info = _system_info(state="update_required", version="v1.0.7")
+    info["recipes"]["flm"]["backends"]["npu"][
+        "release_url"
+    ] = "https://github.com/ROCm/FastFlowLM/releases/tag/v1.0.14"
+    client = _Lemonade(info, after_install=stuck)
+    with pytest.raises(LemonadeClientError) as raised:
+        client.pull_model("gemma4-it-e4b-FLM")
+    said = str(raised.value)
+    assert "FastFlowLM v1.0.7" in said and stuck in said
+    assert "Install the FastFlowLM release Lemonade needs" in said
+    assert "releases/tag/v1.0.14" in said
+    assert "namespace" not in said
+    assert "https://amd-gaia.ai/docs/guides/npu" in said
+    assert _pulls(client) == []
+    # Judged on a fresh read after the install, not the one before it.
+    verbs = [c[1] for c in client.sent]
+    assert verbs.index("install") < len(verbs) - 1 - verbs[::-1].index("system-info")
+
+
+def test_a_cold_download_with_a_stuck_backend_fails_loudly_without_pulling():
+    client = _Lemonade(
+        _system_info(state="update_required"), after_install="update_required"
+    )
+    seen = []
+    with pytest.raises(LemonadeClientError):
+        client.ensure_model_downloaded(
+            "gemma4-it-e4b-FLM", show_progress=False, on_progress=seen.append
+        )
+    assert _pulls(client) == []
+    assert "isn't ready" in seen[-1]["error"]
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        {"state": "action_required", "message": "NPU firmware too old"},
+        {"state": "some_future_state"},
+        {},
+    ],
+)
+def test_any_state_lemonade_wont_list_models_in_is_refused_before_the_pull(backend):
+    info = _system_info()
+    info["recipes"]["flm"]["backends"]["npu"] = backend
+    client = _Lemonade(info)
+    with pytest.raises(LemonadeClientError):
+        client.pull_model("gemma4-it-e4b-FLM")
+    assert _pulls(client) == []
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        {"devices": {"amd_npu": {"available": True}}},
+        {"recipes": None},
+        {"recipes": {"flm": None}},
+        {"recipes": {"flm": {"backends": "npu"}}},
+        {"recipes": {"flm": {"backends": {"npu": "installed"}}}},
+    ],
+)
+def test_a_malformed_report_is_refused_not_crashed_on(info):
+    client = _Lemonade(info)
+    with pytest.raises(LemonadeClientError, match="gemma4-it-e4b-FLM"):
+        client.ensure_npu_backend("gemma4-it-e4b-FLM")
+    assert not [c for c in client.sent if c[1] in ("install", "pull")]
+
+
+def test_an_install_that_fails_is_reported_and_nothing_is_pulled():
+    client = _Lemonade(_system_info(state="update_required"))
+
+    def broken(*a, **k):
+        raise LemonadeClientError("Failed to install backend flm:npu: HTTP 500")
+
+    client.install_backend = broken
+    with pytest.raises(LemonadeClientError, match="Failed to install backend"):
+        client.pull_model("gemma4-it-e4b-FLM")
+    assert _pulls(client) == []
 
 
 def test_an_installed_backend_is_left_alone():

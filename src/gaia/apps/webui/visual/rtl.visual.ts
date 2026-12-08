@@ -1246,6 +1246,52 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+const REMOTE_PICTURE_HOST = 'https://images.example.com';
+
+async function withReplyImages(page: Page): Promise<string[]> {
+    const remoteRequests: string[] = [];
+    await page.route(`${REMOTE_PICTURE_HOST}/**`, (route) => {
+        remoteRequests.push(route.request().url());
+        return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: PICTURE });
+    });
+    await page.route('**/api/files/uploads/*', (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: PICTURE }));
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                messages: [
+                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'أرني الرسم البياني', created_at: NOW.toISOString(), rag_sources: null },
+                    {
+                        id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null,
+                        content: 'هذا هو الرسم البياني:\n\n'
+                            + `![مبيعات الربع الثالث](${REMOTE_PICTURE_HOST}/q3.png?notes=private)\n\n`
+                            + `Quarterly revenue chart: ![Q3 revenue by region](${REMOTE_PICTURE_HOST}/q3-region.png)\n\n`
+                            + 'لقطة الشاشة التي أرسلتها:\n\n![screenshot.png](/api/files/uploads/s1.png)',
+                    },
+                ],
+                total: 2,
+            },
+        }),
+    );
+    return remoteRequests;
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`a reply's remote images are links that load nothing, its uploads still show (${locale})`, async ({ page }, info) => {
+        let remote: string[] = [];
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { remote = await withReplyImages(p); });
+        const links = page.locator('a.md-remote-image');
+        await expect(links).toHaveCount(2);
+        await expect(links.first()).toHaveText('مبيعات الربع الثالث');
+        await expect(page.locator('.md-content img[src*="images.example.com"]')).toHaveCount(0);
+        const upload = page.locator('img.md-image');
+        await expect(upload).toBeVisible();
+        expect(await upload.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0), 'the uploaded image loads').toBe(true);
+        expect(await audit(page)).toEqual([]);
+        expect(remote, 'no remote image was fetched').toEqual([]);
+        await page.screenshot({ path: info.outputPath(`reply-images-${locale}.png`) });
+    });
+}
+
 const RAW_MODEL_ERROR = "Failed to start the query run: Failed to preload Lemonade model 'no-such-model-xyz-123' with ctx_size=65536 "
     + "on idle server at http://localhost:64679/api/v1: Failed to auto-download 'no-such-model-xyz-123': Download failed: "
     + 'When registering a new model, the model name must include the `user` namespace. Received: no-such-model-xyz-123';

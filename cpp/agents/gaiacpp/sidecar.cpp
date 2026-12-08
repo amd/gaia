@@ -412,7 +412,7 @@ bool sameOrInside(const std::string& path, const std::string& folder) {
 }
 
 std::string toolRisk(const std::string& tool) {
-    if (isShellTool(tool)) return "execute";
+    if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
@@ -601,7 +601,9 @@ public:
         lemonadeKey_ = getEnvVar("LEMONADE_API_KEY");
         // Shells the agent starts inherit this environment; keep the secrets out of it.
         for (const char* secret : {"GAIA_GAIA_SIDECAR_TOKEN", "GAIA_GAIA_SIDECAR_TOKEN_FILE", "LEMONADE_API_KEY",
-                                   "GAIA_HOST_CUSTODY_SECRET", "GAIA_HOST_KEYCHAIN_SECRET_FILE"}) {
+                                   "GAIA_HOST_CUSTODY_SECRET", "GAIA_HOST_KEYCHAIN_SECRET_FILE",
+                                   "GAIA_MODEL_BROKER_TOKEN", "GAIA_MODEL_BROKER_TOKEN_FILE",
+                                   "GAIA_ENGINEERING_TOKEN"}) {
 #ifdef _WIN32
             _putenv_s(secret, "");
 #else

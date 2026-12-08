@@ -1650,6 +1650,44 @@ class ChatDatabase:
                 self._record_usage(message_id, session_id, inference_stats)
         return cursor.rowcount > 0
 
+    def get_conversation_messages(
+        self, session_id: str, message_id: int, and_below: bool = False
+    ) -> List[Dict[str, Any]]:
+        """``role``, ``content`` and ``turn_ended_at`` of the user and
+        assistant messages a delete would remove: *message_id*, and with
+        *and_below* every later one too.
+
+        ``turn_ended_at`` is when the turn's answer was saved, which is when
+        memory stores both of its turns: the reply's time for a question, the
+        message's own for an answer. A question with no reply has none.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, role, content, created_at FROM messages "
+                "WHERE session_id = ? AND id >= ? "
+                "AND role IN ('user', 'assistant') ORDER BY id",
+                (session_id, message_id),
+            ).fetchall()
+        rows = [dict(r) for r in rows]
+        if not rows or rows[0]["id"] != message_id:
+            return []
+        picked = rows if and_below else rows[:1]
+        out = []
+        for i, row in enumerate(picked):
+            if row["role"] == "assistant":
+                ended = row["created_at"]
+            else:
+                after = rows[i + 1] if i + 1 < len(rows) else None
+                ended = (
+                    after["created_at"]
+                    if after and after["role"] == "assistant"
+                    else None
+                )
+            out.append(
+                {"role": row["role"], "content": row["content"], "turn_ended_at": ended}
+            )
+        return out
+
     def delete_message(self, session_id: str, message_id: int) -> bool:
         """Delete a single message by ID.
 

@@ -60,7 +60,9 @@ private:
 class GAIA_API WebTools {
 public:
     /// With a cache, a page is fetched once until the cache is cleared.
-    static void registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache = nullptr);
+    /// `userText` is passed to openUrl.
+    static void registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache = nullptr,
+                            std::function<std::string()> userText = nullptr);
 
     /// web_fetch: GET an http(s) URL and return its text (HTML reduced to text).
     /// Redirects are followed by hand (at most 5), and every hop that resolves
@@ -101,9 +103,14 @@ public:
     /// open_url: open a public http(s) URL in the default web browser, the
     /// Python agent's tool of the same name. The address gets web_fetch's
     /// screen (GAIA_WEB_FETCH_ALLOW_PRIVATE=1 lifts it, GAIA_WEB_ALLOWED_HOSTS
-    /// lets a named host reach loopback). Policy: ALLOW, as on
-    /// the Python agent. `opener` replaces the browser launch (tests).
-    static ToolInfo openUrl(UrlOpener opener = nullptr);
+    /// lets a named host reach loopback). Policy: CONFIRM: the page opens
+    /// signed in to the user's sites. A URL that appears whole in `userText()`
+    /// (what the user typed this turn) opens without asking. `opener` replaces
+    /// the browser launch (tests).
+    static ToolInfo openUrl(UrlOpener opener = nullptr, std::function<std::string()> userText = nullptr);
+
+    /// Whether `url` appears in `text` as a whole link, not as part of a longer one.
+    static bool urlTypedIn(const std::string& text, const std::string& url);
 
     /// HTML to readable text: drops script/style/head, turns block tags into
     /// line breaks, decodes common entities, collapses blank runs.

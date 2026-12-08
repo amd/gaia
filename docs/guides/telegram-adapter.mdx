@@ -120,6 +120,8 @@ The adapter deletes `~/.gaia/telegram.pid` when it exits. `stop` signals the rec
 - **Long polling** — the adapter asks Telegram for new messages over HTTPS, so it needs no public URL or open port. Only new messages are fetched: edits to a message already sent are not answered, and commands other than `/start` are ignored. Only one process can poll a bot at a time; a second one stops with an error naming the conflict.
 - **Token stays out of logs** — the bot token is replaced with `REDACTED` in every logged URL and error message.
 - **Allowlist first** — every update, including `/start`, is checked against `--allowed-users` before a session is created or any model is called.
+- **Private chats only** — the bot answers only in a private chat with it. In a group it replies that it works only in a private chat, so other members never see your answers.
+- **No link previews** — replies are sent with link previews off, so Telegram never fetches a URL in an answer.
 - **No tool loop** — a Telegram session is a chat session, not an agent. There are no shell, file-write, or other action tools for a message to reach.
 - **Per-user sessions** — the adapter keeps one Agent SDK session per Telegram user ID, so conversation history stays separated between users. Sessions live in memory and are lost when the adapter restarts.
 - **Streaming replies** — responses stream back into the Telegram chat as the model generates them.

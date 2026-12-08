@@ -23,6 +23,8 @@
 //     Anything else (including `javascript:`, `data:`, `vbscript:`) becomes
 //     an empty string so React renders the anchor as an inert
 //     `<a href="">` rather than a navigatable link.
+//   * Image `src` values resolve only to those chat-upload URLs. A remote
+//     image never loads by itself; `rehypeRemoteImageLinks` shows it as a link.
 //
 // `mailto:` is acceptable for catalog/developer-authored content; it should
 // be removed from this allow list if a future surface lets untrusted /
@@ -126,15 +128,22 @@ export function isUploadUrl(url: string | undefined): url is string {
  * The one scheme-less exception is a chat attachment the composer linked:
  * `/api/files/uploads/<file>`, where `<file>` is a single plain file name.
  * It is pointed at the backend (`getApiBase()`), never at `file://`.
+ *
+ * An image source (`key === 'src'`) keeps only that upload link: a remote
+ * image would load the moment the reply renders. `rehypeRemoteImageLinks`
+ * turns remote images into links first, so the user can still open them.
  */
-export function safeUrlTransform(url: string): string {
+export function safeUrlTransform(url: string, key?: string): string {
     if (!url) return '';
-
-    // Same-page anchors.
-    if (url.startsWith('#')) return url;
 
     const upload = uploadName(url);
     if (upload !== null) return `${getApiBase()}/files/uploads/${upload}`;
+
+    // An image loads with no click, so its URL could carry chat data to any site.
+    if (key === 'src') return '';
+
+    // Same-page anchors.
+    if (url.startsWith('#')) return url;
 
     // Extract scheme (case-insensitive). RFC 3986: scheme = ALPHA *(ALPHA / DIGIT / "+" / "-" / ".")
     const colonIdx = url.indexOf(':');
@@ -145,4 +154,42 @@ export function safeUrlTransform(url: string): string {
         return url;
     }
     return '';
+}
+
+interface HastNode {
+    type: string;
+    tagName?: string;
+    properties?: Record<string, unknown>;
+    children?: HastNode[];
+    value?: string;
+}
+
+/** Class on the link a remote image becomes, so the renderer can mark it as an image. */
+export const REMOTE_IMAGE_CLASS = 'md-remote-image';
+
+const REMOTE_IMAGE_RE = /^https?:/i;
+
+function swapRemoteImages(node: HastNode, inLink: boolean): void {
+    if (!node.children) return;
+    node.children = node.children.map((child) => {
+        if (child.type === 'element' && child.tagName === 'img') {
+            const src = String(child.properties?.src ?? '').trim();
+            if (!REMOTE_IMAGE_RE.test(src)) return child;
+            const alt = String(child.properties?.alt ?? '').trim();
+            const label: HastNode = { type: 'text', value: alt || src };
+            // A link inside a link is invalid HTML; the outer link already goes somewhere.
+            if (inLink) return label;
+            return { type: 'element', tagName: 'a', properties: { href: src, className: [REMOTE_IMAGE_CLASS] }, children: [label] };
+        }
+        swapRemoteImages(child, inLink || (child.type === 'element' && child.tagName === 'a'));
+        return child;
+    });
+}
+
+/**
+ * Rehype plugin: a remote (`http:`/`https:`) image becomes a link to it, labelled
+ * with its alt text. Nothing is fetched until the user opens the link.
+ */
+export function rehypeRemoteImageLinks() {
+    return (tree: HastNode) => swapRemoteImages(tree, false);
 }

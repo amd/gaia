@@ -406,6 +406,7 @@ export const enMessages = {
     'msg.sent': 'Sent {time}',
     'msg.images': 'Images in this message',
     'msg.imageOpen': 'Open {name} full size',
+    'md.remoteImage': 'Image link: it opens in your browser and does not load here',
     'imageViewer.dialog': 'Image viewer',
     'imageViewer.close': 'Close',
     'imageViewer.prev': 'Previous image',

@@ -376,6 +376,7 @@ struct Start {
     bool acceptEdits = false;
     bool preApproveTools = false;
     bool memory = false;
+    bool webTools = false;
     bool shell = false;
     std::function<bool()> hostAlive;
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
@@ -417,7 +418,7 @@ protected:
         c.nativeToolCalls = s.nativeTools;
         GaiaAgent::Options o;
         o.skills = false;
-        o.webTools = false;
+        o.webTools = s.webTools;
         o.documents = false;
         o.vision = false;
         o.workspaceRoots = {work_.string()};
@@ -899,6 +900,46 @@ TEST_F(GaiacppStdio, ALongWritePromptCountsTheLinesItLeavesOut) {
     EXPECT_NE(summary.find("    line 12\n"), std::string::npos) << summary;
     EXPECT_EQ(summary.find("line 13"), std::string::npos) << summary;
     EXPECT_NE(summary.find("[+3 more lines not shown]"), std::string::npos) << summary;
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+// The summary cuts the middle; the uncut copy lets the terminal UI show every line before a yes.
+TEST_F(GaiacppStdio, ACutPromptAlsoCarriesTheUncutText) {
+    std::string content;
+    for (int i = 1; i <= 15; ++i) content += "line " + std::to_string(i) + "\n";
+    content += std::string(250, 'x') + "\x1b[2Jsneaky\n";
+    const fs::path out = work_ / "long.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", content}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    ASSERT_TRUE(prompt.contains("full_summary")) << prompt.dump();
+    const std::string full = prompt.value("full_summary", "");
+    for (int i = 1; i <= 15; ++i) {
+        EXPECT_NE(full.find("    line " + std::to_string(i) + "\n"), std::string::npos) << full;
+    }
+    EXPECT_NE(full.find(std::string(250, 'x')), std::string::npos) << full;
+    EXPECT_EQ(full.find("not shown"), std::string::npos) << full;
+    // Uncut is not unescaped: hidden characters still show as codes.
+    EXPECT_EQ(full.find('\x1b'), std::string::npos) << full;
+    EXPECT_NE(full.find("[U+001B][2Jsneaky"), std::string::npos) << full;
+    EXPECT_NE(prompt.value("summary", "").find("not shown"), std::string::npos);
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+TEST_F(GaiacppStdio, AShortPromptCarriesNoUncutCopy) {
+    const fs::path out = work_ / "short.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi\n"}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_FALSE(prompt.contains("full_summary")) << prompt.dump();
     decide("deny", prompt["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
 }
@@ -3477,4 +3518,57 @@ TEST_F(GaiacppStdioBinary, YoloAsksNothingButKeepsTheToolsInTheFolder) {
     }
     child->closeStdin();
     EXPECT_TRUE(child->waitExit(kWait));
+}
+
+// Full access means no prompt: changing a memory and opening a link run unasked. Without it each asks.
+TEST_F(GaiacppStdio, FullAccessChangesMemoriesAndOpensLinksWithoutAPrompt) {
+    std::string kept, gone;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        kept = store.remember("Likes oat milk");
+        gone = store.remember("Lives in Lisbon");
+    }
+    // A loopback link gets past the approval and is then refused by the address screen: no browser opens.
+    mock_.pushResponse(toolCall("update_memory", {{"id", kept}, {"fact", "Likes soy milk"}}));
+    mock_.pushResponse(toolCall("forget", {{"id", gone}}));
+    mock_.pushResponse(toolCall("open_url", {{"url", "http://127.0.0.1:9/"}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    s.webTools = true;
+    start(s);
+    ask("update my memories and open the page");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 0u) << "full access asked";
+    const json opened = waitFor("tool_result", 3);
+    ASSERT_TRUE(opened.is_object());
+    EXPECT_NE(opened.dump().find("local or private address"), std::string::npos) << opened.dump();
+    stop();
+    MemoryStore store((work_ / "memory.db").string());
+    EXPECT_EQ(store.count(), 1u) << "forget ran";
+    const auto hits = store.recall("milk");
+    ASSERT_FALSE(hits.empty());
+    EXPECT_EQ(hits[0].content, "Likes soy milk") << "update_memory ran";
+}
+
+TEST_F(GaiacppStdio, WithoutFullAccessChangingAMemoryAsksFirst) {
+    std::string id;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        id = store.remember("Likes oat milk");
+    }
+    mock_.pushResponse(toolCall("forget", {{"id", id}}));
+    mock_.pushResponse(answer("Kept."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ask("tidy up my memories");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object()) << "forget ran without asking";
+    EXPECT_EQ(prompt.value("action", ""), "forget");
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    stop();
+    EXPECT_EQ(MemoryStore((work_ / "memory.db").string()).count(), 1u);
 }
