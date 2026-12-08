@@ -1280,7 +1280,9 @@ int runPrint(const Cli& cli) {
         out["result"] = result.value("result", "");
         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
     } else {
-        std::cout << result.value("result", "") << std::endl;
+        std::cout << gaia::answerForStdout(result.value("result", ""),
+                                           gaia::ReplRunner::isInteractiveTerminal())
+                  << std::endl;
     }
     return status == "success" ? 0 : 1;
 }
