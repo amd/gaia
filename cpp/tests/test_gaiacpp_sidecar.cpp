@@ -2623,8 +2623,8 @@ TEST_F(GaiacppSidecar, FileInsideTheChatsFoldersRaisesNoFolderCard) {
 }
 
 #ifndef _WIN32
-// A PC with no pdftotext: a Mac reads the PDF itself; elsewhere the turn ends with what to do.
-TEST_F(GaiacppSidecar, AnAttachedPdfIsReadOrTheTurnSaysWhyNot) {
+// A PC with no pdftotext still reads an attached PDF: a Mac with its own reader, other PCs with GAIA's.
+TEST_F(GaiacppSidecar, AnAttachedPdfIsReadWithoutPdftotext) {
     const fs::path pdf = fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf";
     ASSERT_TRUE(fs::exists(pdf)) << pdf;
     fs::create_directories(root_ / "home" / "chat" / "uploads");
@@ -2640,22 +2640,12 @@ TEST_F(GaiacppSidecar, AnAttachedPdfIsReadOrTheTurnSaysWhyNot) {
     auto events = t.events();
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
     const json& final = events.back();
-#ifdef __APPLE__
     EXPECT_FALSE(final.value("failed", false)) << t.describe();
     const int indexed = indexOf(events, "tool_result");
     ASSERT_GE(indexed, 0) << t.describe();
     EXPECT_EQ(events[indexed]["data"].value("status", ""), "ok") << t.describe();
     ASSERT_EQ(events[indexed]["data"]["indexed"].size(), 1u) << t.describe();
     EXPECT_GT(events[indexed]["data"]["indexed"][0].value("chunks", 0), 20) << t.describe();
-#else
-    EXPECT_TRUE(final.value("failed", false)) << t.describe();
-    const std::string answer = final.value("answer", "");
-    for (const char* part : {"report.pdf", "pdftotext", "not installed", "Full-featured", "Agent & model"}) {
-        EXPECT_NE(answer.find(part), std::string::npos) << part << " in: " << answer;
-    }
-    EXPECT_EQ(answer.find("Tell the user"), std::string::npos) << "a note for the model, not the user";
-    EXPECT_EQ(mock().requestCount(), 0) << "the model was asked to guess";
-#endif
 }
 
 TEST_F(GaiacppSidecar, ReadingAnAttachedFileThroughTheShellAsksNothingButItsNeighboursStillAsk) {
