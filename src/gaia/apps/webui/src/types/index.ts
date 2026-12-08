@@ -616,16 +616,6 @@ export interface AgentPrograms {
     download: AgentDownload;
 }
 
-/** `GET /api/settings/chat-retention`: chats older than `days` are deleted; 0 keeps everything. */
-export interface ChatRetention {
-    days: number;
-}
-
-/** `PUT /api/settings/chat-retention`: the saved value and how many chats it deleted right away. */
-export interface ChatRetentionSaved extends ChatRetention {
-    deleted: number;
-}
-
 export interface Settings {
     custom_model: string | null;
     model_status: ModelStatus | null;
