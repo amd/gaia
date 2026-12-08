@@ -262,6 +262,45 @@ def test_each_run_switch_reaches_gaiacpp_as_typed(monkeypatch, gaiacpp, started,
     assert started == [[str(gaiacpp), "-p", *flag, "--", "hi"]]
 
 
+def test_run_switches_together_all_reach_gaiacpp_before_the_prompt(
+    monkeypatch, gaiacpp, started
+):
+    flags = [
+        "--config",
+        "role.json",
+        "--append-system-prompt",
+        "Answer in French.",
+        "--append-system-prompt-file",
+        "rules.md",
+        "--resume",
+        "20261208-abc",
+        "--no-session-persistence",
+        "--json-schema",
+        '{"type":"object"}',
+        "--disallowed-tools",
+        "search_web",
+    ]
+    assert _main(monkeypatch, ["-p", "hi", *flags]) == 0
+    assert len(started) == 1
+    argv = started[0]
+    assert argv[:2] == [str(gaiacpp), "-p"]
+    assert argv[-2:] == ["--", "hi"]
+    options = argv[2:-2]
+    pairs = {
+        "--config": "role.json",
+        "--append-system-prompt": "Answer in French.",
+        "--append-system-prompt-file": "rules.md",
+        "--resume": "20261208-abc",
+        "--json-schema": '{"type":"object"}',
+        "--disallowed-tools": "search_web",
+    }
+    for flag, value in pairs.items():
+        assert options.count(flag) == 1, flag
+        assert options[options.index(flag) + 1] == value, flag
+    assert options.count("--no-session-persistence") == 1
+    assert len(options) == 2 * len(pairs) + 1
+
+
 def test_disallowed_tools_reach_gaiacpp_as_one_list(monkeypatch, gaiacpp, started):
     flags = ["--disallowed-tools", "search_web browser_*", "--disallowed-tools", "a,b"]
     assert _main(monkeypatch, ["-p", "hi", *flags]) == 0
