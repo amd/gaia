@@ -125,6 +125,7 @@ def test_the_rc_report_lists_the_linux_suite_first_and_on_its_own():
         ("test_gaia_init_hw.yml", ()),
         ("test_sd.yml", ()),
         ("test_linux_strix_halo.yml", ()),
+        ("test_agent_ui_setup_hw.yml", ()),
     ]
 
 
@@ -136,6 +137,7 @@ def test_the_final_requires_windows_npu_and_only_reports_linux():
     assert advisory == [
         ("test_npu_agent_chat.yml", (NPU_ROWS[1],)),
         ("test_linux_strix_halo.yml", ()),
+        ("test_agent_ui_setup_hw.yml", ()),
     ]
 
 

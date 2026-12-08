@@ -88,6 +88,10 @@ _NPU_WHY = (
 # Real models on real hardware, from the state a new user starts in.
 _INIT_HW_WHY = "a cold `gaia init` on a fresh Strix Halo, then a real prompt (#1655)"
 _MEDIA_HW_WHY = "creating an image with SDXL-Turbo and reading one with Gemma"
+_UI_SETUP_HW_WHY = (
+    "the Agent UI's setup screens, clicked through to Ready with real downloads "
+    "on a fresh Strix Halo"
+)
 _LINUX_HALO_WHY = (
     "a fresh Linux install, the daemon, the memory guard and both agent "
     "programs on a real Strix Halo"
@@ -130,6 +134,7 @@ RC_REPORTED = (
     Check("test_gaia_init_hw.yml", why=_INIT_HW_WHY),
     Check("test_sd.yml", why=_MEDIA_HW_WHY),
     Check("test_linux_strix_halo.yml", why=_LINUX_HALO_WHY),
+    Check("test_agent_ui_setup_hw.yml", why=_UI_SETUP_HW_WHY),
 )
 
 # The dry run takes an RC name, so the gate never starts one for a final: run
@@ -152,10 +157,12 @@ FINAL_REQUIRED = (
 # The Linux NPU row goes back into FINAL_REQUIRED once the Linux Strix Halo
 # runners lock enough memory for the NPU model (#6764).
 # The Linux Strix Halo pool is a persistent, shared lab box, so its run is
-# reported like the Linux NPU row, not required.
+# reported like the Linux NPU row, not required. The Agent UI setup run is
+# reported until it has a record on RC tags.
 FINAL_ADVISORY = (
     Check("test_npu_agent_chat.yml", jobs=(_NPU_LINUX,), why=_NPU_WHY),
     Check("test_linux_strix_halo.yml", why=_LINUX_HALO_WHY),
+    Check("test_agent_ui_setup_hw.yml", why=_UI_SETUP_HW_WHY),
 )
 
 # Jobs in publish.yml itself that approve-publish requires on a candidate: they

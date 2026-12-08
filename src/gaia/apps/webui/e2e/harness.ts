@@ -30,6 +30,8 @@ const SCREENS = process.env.GAIA_E2E_SCREENS || join(HERE, 'test-results', 'scre
 /** A built gaiacpp for the journeys that choose it; unset, those journeys cannot run. */
 export const GAIACPP = process.env.GAIA_E2E_GAIACPP || '';
 const START_TIMEOUT_MS = 120_000;
+/** How long one setup step may take. Real downloads on real hardware set GAIA_E2E_STEP_MINUTES. */
+export const STEP_TIMEOUT_MS = Number(process.env.GAIA_E2E_STEP_MINUTES || 5) * 60_000;
 
 const uiToken = createRequire(import.meta.url)('../services/ui-token.cjs') as { uiTokenPath: (opts?: { env?: NodeJS.ProcessEnv }) => string };
 const { taskkillExe } = createRequire(import.meta.url)('../services/process-tree.cjs') as { taskkillExe: () => string };
@@ -562,12 +564,12 @@ export async function watchDownload(page: Page, say: Say, shot: (name: string) =
 /** The Test step runs for real, and Ready comes only when it passed. */
 export async function testToReady(page: Page, say: Say, shot: (name: string) => Promise<void>): Promise<void> {
     // The Download step stays up for as long as the models take.
-    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: 5 * 60_000 });
+    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: STEP_TIMEOUT_MS });
     await expect(page.locator('.setup-result.is-running, .setup-result.is-passed').first()).toBeVisible();
     await shot('testing');
     const ready = page.getByRole('button', { name: say('setup.ready.start') });
     const failed = page.locator('.setup-failure');
-    await expect(ready.or(failed)).toBeVisible({ timeout: 5 * 60_000 });
+    await expect(ready.or(failed)).toBeVisible({ timeout: STEP_TIMEOUT_MS });
     if (await failed.count()) {
         // A run that stops before a test row fails keeps its reason in the collapsed Details.
         const why = [
