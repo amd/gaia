@@ -6,7 +6,7 @@ import { Loader2 } from 'lucide-react';
 import * as api from '../../services/api';
 import { useT } from '../../i18n/useT';
 import { formatWindow } from '../modelMeta';
-import type { ContextCap as ContextCapView } from '../../types';
+import type { ContextCap as ContextCapView } from '../../types/contextCap';
 
 const NO_CAP = 'none';
 

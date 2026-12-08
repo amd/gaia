@@ -3,7 +3,8 @@
 
 /** AI providers and models, run modes and features (the TUI's /provider). */
 
-import type { ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextCap, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, ConnectProviderBody, RunModeId, RunModesView, HarnessUpdate, HarnessView } from '../types';
+import type { ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, ConnectProviderBody, RunModeId, RunModesView, HarnessUpdate, HarnessView } from '../types';
+import type { ContextCap } from '../types/contextCap';
 import { ApiError, apiFetch } from './api';
 
 export async function listProviders(): Promise<ProvidersResponse> {
