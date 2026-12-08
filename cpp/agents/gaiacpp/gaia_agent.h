@@ -220,17 +220,18 @@ public:
     /// (`| tail`, `&& git commit`) and the steps before it known not to matter (a look around, an
     /// install, an edit, a linter) left out. nullopt when no runner starts it, a step before it is
     /// none of these, what would run uses git or edits files, names a place outside `root` (an
-    /// absolute, `~`, `$` or `..` path), or builds with `linkedBuild` (the copy's generated build
-    /// folder, see fresh::CleanCopy) or runs from it: a rerun must change nothing outside the copy.
+    /// absolute, `~`, `$` or `..` path), or, with `linkedBuilds` (the copy's generated build folders,
+    /// see fresh::CleanCopy), builds, runs from one of them or by a preset: a rerun must change nothing
+    /// outside the copy.
     static std::optional<std::string> rerunPart(const std::string& command, const std::string& root,
-                                                const std::string& linkedBuild = "");
+                                                const std::vector<std::string>& linkedBuilds = {});
     /// The calls a claim is judged on: not those run in `copyDir` (the fresh check's clean copy, gone
     /// once the check ends), whatever they printed.
     static std::vector<CallSeen> callsOutside(const std::vector<CallSeen>& calls, const std::string& copyDir);
     /// Whether every path is documentation only: a README, CHANGELOG, LICENSE (and the like) with no
-    /// extension or a doc one, a .md, .mdx, .rst or .adoc file, or a .txt file in a docs folder. Never a build
-    /// or dependency file (CMakeLists.txt, requirements.txt) or a file under a tests folder. The same
-    /// rule says which edits leave an earlier test run current.
+    /// extension or a doc one, or a .md, .mdx, .rst, .adoc or .txt file in a docs folder. Never a build
+    /// or dependency file (CMakeLists.txt, requirements.txt) or a file under a tests folder. Which edits
+    /// leave an earlier test run current uses the same rule, with .md, .mdx, .rst or .adoc anywhere too.
     static bool onlyDocs(const std::vector<std::string>& paths);
     static constexpr size_t kReviewQuietCalls = 6;
     /// The fresh reviewer's limits: steps, the least time worth starting it with, and the diff it is

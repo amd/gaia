@@ -3470,10 +3470,12 @@ bool shellChangesCode(const std::string& command) {
 }
 
 // A file that only documents: a README, CHANGELOG, LICENSE (and the like) with no extension or a doc
-// one, a .md, .mdx, .rst or .adoc file, or a .txt file in a docs folder (elsewhere .txt is data:
-// requirements/base.txt, templates, VERSION.txt). Never a build or dependency list (CMakeLists.txt,
+// one, or a .md, .mdx, .rst, .adoc or .txt file in a docs folder. With `markupAnywhere`, a .md, .mdx,
+// .rst or .adoc file anywhere as well: an agent's NOTES.md leaves a test run current, but markup the
+// code loads (a prompt, an .mdx component) still gets a reviewer. Elsewhere .txt is data
+// (requirements/base.txt, templates, VERSION.txt). Never a build or dependency list (CMakeLists.txt,
 // requirements.txt) or a file in a tests folder (expected output, fixtures).
-bool isDocPath(const std::string& path) {
+bool isDocPath(const std::string& path, bool markupAnywhere) {
     static const std::regex named(
         R"((?:^|[/\\])(?:README|CHANGELOG|CHANGES|HISTORY|LICEN[CS]E|COPYING|NOTICE|AUTHORS|CONTRIBUTING)(?:\.(?:md|mdx|rst|txt|adoc))?$)",
         std::regex::icase);
@@ -3486,14 +3488,15 @@ bool isDocPath(const std::string& path) {
     if (std::regex_search(path, notDoc)) return false;
     if (std::regex_search(path, named)) return true;
     static const std::regex markup(R"(\.(?:md|mdx|rst|adoc)$)", std::regex::icase);
-    return std::regex_search(path, markup) || (std::regex_search(path, docFile) && std::regex_search(path, docsFolder));
+    return (markupAnywhere && std::regex_search(path, markup)) ||
+           (std::regex_search(path, docFile) && std::regex_search(path, docsFolder));
 }
 
 // A write a test run could depend on; docs and notes leave an earlier run standing.
 bool changesCode(const GaiaAgent::CallSeen& c) {
     if ((c.name != "file_write" && c.name != "file_edit") || !c.succeeded) return false;
     if (!c.args.is_object() || !c.args.contains("path") || !c.args["path"].is_string()) return true;
-    return !isDocPath(c.args["path"].get<std::string>());
+    return !isDocPath(c.args["path"].get<std::string>(), true);
 }
 
 std::string comparablePath(std::string p) {
@@ -4118,35 +4121,47 @@ bool GaiaAgent::reviewSettled(const std::vector<CallSeen>& calls, size_t quietCa
 std::optional<std::string> GaiaAgent::reviewerOpenFailure(const std::vector<CallSeen>& calls) {
     const size_t lastChange = reviewerLastWrite(calls);
     if (lastChange == calls.size()) return std::nullopt;
-    // Its own test files, by name (gaia_review_..., as its brief asks): what its file tool wrote, and
-    // what its shell commands wrote.
-    std::set<std::string> own;
-    static const std::regex reviewFile(R"((gaia_review_[\w.-]*))");
+    // Its own test files (gaia_review_..., as its brief asks), by stem, from what its file tool and its
+    // shell commands wrote; and the Go tests they define (`--- FAIL: TestX` names no file).
+    std::set<std::string> stems, goTests;
+    static const std::regex reviewFile(R"(gaia_review_[\w-]*)");
+    static const std::regex goTest(R"(func\s+(Test\w+)\s*\()");
+    const auto collect = [&](const std::string& names, const std::string& code) {
+        for (std::sregex_iterator it(names.begin(), names.end(), reviewFile), end; it != end; ++it) stems.insert(it->str());
+        for (std::sregex_iterator it(code.begin(), code.end(), goTest), end; it != end; ++it) goTests.insert((*it)[1].str());
+    };
     for (const CallSeen& c : calls) {
-        if ((c.name == "file_write" || c.name == "file_edit") && c.args.is_object() && c.args.contains("path") &&
-            c.args["path"].is_string()) {
+        if (!c.args.is_object()) continue;
+        if ((c.name == "file_write" || c.name == "file_edit") && c.args.contains("path") && c.args["path"].is_string()) {
             const std::string name = fs::u8path(c.args["path"].get<std::string>()).filename().u8string();
-            if (name.find("gaia_review_") != std::string::npos) own.insert(name);
-        } else if (c.name == "bash_execute" && c.args.is_object() && c.args.contains("command") &&
-                   c.args["command"].is_string()) {
-            const std::string command = c.args["command"].get<std::string>();
-            if (!shellEditsFiles(command)) continue;
-            for (std::sregex_iterator it(command.begin(), command.end(), reviewFile), end; it != end; ++it) {
-                own.insert((*it)[1].str());
+            if (name.find("gaia_review_") == std::string::npos) continue;
+            std::string code;
+            for (const char* key : {"content", "new_string", "new_text"}) {
+                if (c.args.contains(key) && c.args[key].is_string()) code += c.args[key].get<std::string>() + "\n";
             }
+            collect(name, code);
+        } else if (c.name == "bash_execute" && c.args.contains("command") && c.args["command"].is_string()) {
+            const std::string command = c.args["command"].get<std::string>();
+            if (shellEditsFiles(command) && command.find("gaia_review_") != std::string::npos) collect(command, command);
         }
     }
     // The latest run of its own tests after its last edit: one whose command names one of its files,
-    // or that failed on one (`FAILED tests/gaia_review_x.py::t`, `gaia_review_x_test.go:12:`, `FAIL
-    // src/gaia_review_x.test.ts`, whatever named the tests: `go test ./pkg`, `pytest tests/`). Reported
-    // only when it failed. A wider run failing on other tests is not its finding.
-    static const std::regex failedLine(R"(FAIL|:\d+:|panic:|Error\b)");
+    // or that failed on one, whatever named the tests (`go test ./pkg`, `pytest tests/`). A failure is
+    // a line with a failure mark that names one of its files (`FAILED tests/gaia_review_x.py::t`, `FAIL
+    // src/gaia_review_x.test.ts`, `FAIL: test_a (gaia_review_x.T.test_a)`, a compile error
+    // `gaia_review_x_test.go:12:5:`), or `--- FAIL: TestX` for a Go test it wrote (a panic too). A
+    // warning or a log line naming its file is not one. Reported only when that run failed: a wider run
+    // failing on other tests is not its finding.
+    static const std::regex failMark(R"((?:^|\s)(?:FAILED|FAIL|ERROR)(?:[\s:]|$)|:\d+:\d+)");
+    static const std::regex goFail(R"(--- FAIL: (\w+))");
     const auto failedOnOwn = [&](const std::string& output) {
         std::istringstream lines(output);
         for (std::string line; std::getline(lines, line);) {
-            const bool names = std::any_of(own.begin(), own.end(),
-                                           [&](const std::string& name) { return line.find(name) != std::string::npos; });
-            if (names && std::regex_search(line, failedLine)) return true;
+            std::smatch m;
+            if (std::regex_search(line, m, goFail) && goTests.count(m[1].str())) return true;
+            const bool names = std::any_of(stems.begin(), stems.end(),
+                                           [&](const std::string& s) { return line.find(s) != std::string::npos; });
+            if (names && std::regex_search(line, failMark)) return true;
         }
         return false;
     };
@@ -4154,9 +4169,8 @@ std::optional<std::string> GaiaAgent::reviewerOpenFailure(const std::vector<Call
     const TestRunSeen* latest = nullptr;
     for (const auto& [key, run] : scan.latest) {
         if (run.ignored || run.at < lastChange || run.at >= calls.size()) continue;
-        const bool namesOwn = std::any_of(own.begin(), own.end(), [&](const std::string& name) {
-            return run.command.find(name.substr(0, name.find('.'))) != std::string::npos;
-        });
+        const bool namesOwn = std::any_of(stems.begin(), stems.end(),
+                                          [&](const std::string& s) { return run.command.find(s) != std::string::npos; });
         const bool isOwn = namesOwn || (!run.passed && failedOnOwn(readShellRun(calls[run.at].output).text));
         if (isOwn && (!latest || run.at > latest->at)) latest = &run;
     }
@@ -4362,7 +4376,7 @@ std::vector<GaiaAgent::CallSeen> GaiaAgent::callsOutside(const std::vector<CallS
 
 bool GaiaAgent::onlyDocs(const std::vector<std::string>& paths) {
     return !paths.empty() &&
-           std::all_of(paths.begin(), paths.end(), [](const std::string& p) { return isDocPath(p); });
+           std::all_of(paths.begin(), paths.end(), [](const std::string& p) { return isDocPath(p, false); });
 }
 
 std::optional<std::string> GaiaAgent::failedScriptNote(const std::string& answer, const std::vector<CallSeen>& calls) {
@@ -5759,7 +5773,7 @@ bool namesPlaceOutside(const std::string& step, const std::string& root, const s
 }  // namespace
 
 std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, const std::string& root,
-                                                const std::string& linkedBuild) {
+                                                const std::vector<std::string>& linkedBuilds) {
     const std::optional<RunnerAt> runner = runnerAt(command);
     if (!runner) return std::nullopt;
     const std::string text = withoutInertText(command);
@@ -5839,11 +5853,21 @@ std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, cons
         return std::nullopt;  // a step it doesn't know may matter: no rerun rather than one without it
     }
     if (!found) return std::nullopt;
-    // A build folder generated in the project and linked into the copy: a build there builds the
-    // project (or fails on its cache), and a run from there runs the project's programs.
-    if (!linkedBuild.empty()) {
-        const std::string named = "(?:^|[\\s/=])" + std::regex_replace(linkedBuild, std::regex(R"([.^$|()\[\]{}*+?\\])"), "\\$&") + "(?:[\\s/]|$)";
-        if (builds || linkedBuild == "." || std::regex_search(out, std::regex(named))) return std::nullopt;
+    // Build folders generated in the project and linked into the copy: a build there builds the
+    // project (or fails on its cache), and a run from one (by its path, or a preset that names it)
+    // runs the project's programs.
+    if (!linkedBuilds.empty()) {
+        if (builds || out.find("--preset") != std::string::npos) return std::nullopt;
+        for (const std::string& folder : linkedBuilds) {
+            if (folder == ".") return std::nullopt;
+            for (size_t at = out.find(folder); at != std::string::npos; at = out.find(folder, at + 1)) {
+                const size_t after = at + folder.size();
+                if ((at == 0 || std::string(" \t/='\"").find(out[at - 1]) != std::string::npos) &&
+                    (after == out.size() || std::string(" \t/'\"").find(out[after]) != std::string::npos)) {
+                    return std::nullopt;
+                }
+            }
+        }
     }
     // What would run must not change the project.
     const std::string runs = withoutInertText(out);
@@ -5913,7 +5937,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             for (const auto& [name, value] : agentShell.environment()) {
                 shell.setEnv(name, fresh::movedCommand(value, root, copy.dir));
             }
-            const std::optional<std::string> part = rerunPart(command, root, copy.generatedBuild);
+            const std::optional<std::string> part = rerunPart(command, root, copy.generatedBuilds);
             if (!part) {
                 logStep({{"kind", "fresh_check"}, {"rerun_skipped", headOf(command, 200)}});
                 continue;

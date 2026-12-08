@@ -446,6 +446,9 @@ std::vector<std::string> changedIgnoredFiles(const std::string& root, fs::file_t
     return out;
 }
 
+// The generated build folders at or under the ignored entry `rel` of `root` (see CleanCopy).
+void generatedBuildsIn(const std::string& root, const std::string& rel, std::vector<std::string>& found);
+
 CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const std::vector<std::string>& leaveOut) {
     CleanCopy copy;
     const std::string head = headCommit(root);
@@ -538,20 +541,7 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         if (rel.empty() || isRebuiltCache(rel)) continue;
         if (std::any_of(done.begin(), done.end(), [&](const std::string& d) { return within(rel, d); })) continue;
         done.push_back(rel);
-        if (copy.generatedBuild.empty()) {
-            const fs::path at = fs::u8path(root) / fs::u8path(rel);
-            for (const char* marker : {"CMakeCache.txt", "build.ninja", "config.status", "meson-private"}) {
-                if (at.filename() == marker) {
-                    const std::string folder = fs::u8path(rel).parent_path().generic_u8string();
-                    copy.generatedBuild = folder.empty() ? "." : folder;
-                    break;
-                }
-                if (fs::exists(at / marker, ec)) {
-                    copy.generatedBuild = rel;
-                    break;
-                }
-            }
-        }
+        if (!isScratchPath(rel)) generatedBuildsIn(root, rel, copy.generatedBuilds);
         if (!linkTree(fs::u8path(root) / fs::u8path(rel), fs::u8path(dest) / fs::u8path(rel), rel, leaveOut,
                       copy.linked)) {
             copy.notLinked.push_back(rel);
@@ -559,6 +549,34 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
     }
     copy.dir = dest;
     return copy;
+}
+
+void generatedBuildsIn(const std::string& root, const std::string& rel, std::vector<std::string>& found) {
+    static const std::set<std::string> markers = {"CMakeCache.txt", "build.ninja", "config.status", "meson-private"};
+    const auto add = [&found](const std::string& folder) {
+        const std::string f = folder.empty() ? "." : folder;
+        if (std::find(found.begin(), found.end(), f) == found.end()) found.push_back(f);
+    };
+    const fs::path top = fs::u8path(root) / fs::u8path(rel);
+    std::error_code ec;
+    if (markers.count(top.filename().u8string())) {
+        add(fs::u8path(rel).parent_path().generic_u8string());
+        return;
+    }
+    if (!fs::is_directory(top, ec) || fs::is_symlink(top, ec)) return;
+    // Three levels down (out/build/<preset>), a few thousand entries at most.
+    size_t seen = 0;
+    for (auto it = fs::recursive_directory_iterator(top, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::recursive_directory_iterator() && ++seen < 5000; it.increment(ec)) {
+        if (it.depth() >= 3) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (markers.count(it->path().filename().u8string())) {
+            add(it->path().parent_path().lexically_relative(fs::u8path(root)).generic_u8string());
+            it.disable_recursion_pending();
+        }
+    }
 }
 
 std::string movedCommand(const std::string& command, const std::string& root, const std::string& copy) {

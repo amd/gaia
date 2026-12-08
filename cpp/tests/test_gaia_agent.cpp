@@ -4920,9 +4920,19 @@ TEST(GaiaAgentTest, TheRerunKeepsTheBuildAndNothingItDoesntKnow) {
     for (const auto& [command, part] : places) EXPECT_EQ(rerun(command), part) << command;
     // A build folder generated in the project and linked into the copy: no build, and no run from it.
     const auto withBuild = [](const std::string& command) {
-        const std::optional<std::string> part = GaiaAgent::rerunPart(command, "/app", "build");
+        const std::optional<std::string> part = GaiaAgent::rerunPart(command, "/app", {"build"});
         return part ? *part : std::string("<none>");
     };
+    // Round 9: every generated folder, nested ones too, and a preset (which names one).
+    const auto withBuilds = [](const std::string& command) {
+        const std::optional<std::string> part = GaiaAgent::rerunPart(command, "/app", {"out/build/x64", "build-rel"});
+        return part ? *part : std::string("<none>");
+    };
+    EXPECT_EQ(withBuilds("ctest --test-dir out/build/x64"), "<none>");
+    EXPECT_EQ(withBuilds("ctest --test-dir build-rel"), "<none>");
+    EXPECT_EQ(withBuilds("ctest --preset default"), "<none>");
+    EXPECT_EQ(withBuilds("ctest --test-dir build-relx"), "ctest --test-dir build-relx");
+    EXPECT_EQ(withBuilds("pytest -q"), "pytest -q");
     EXPECT_EQ(withBuild("cmake --build build && ctest --test-dir build"), "<none>");
     EXPECT_EQ(withBuild("cd build && ctest"), "<none>");
     EXPECT_EQ(withBuild("make && pytest -q"), "<none>");
@@ -4994,7 +5004,10 @@ TEST(GaiaAgentTest, AStoppedReviewersFailingRunIsKept) {
     EXPECT_NE(byShell->back(), '\n') << "no trailing blank lines";
     // Round 8: a run that names no file of its own but fails on one is its run: Go by package, a
     // whole test folder, jest by part of a name.
-    const C goWrote{"file_write", json{{"path", "/tmp/c/clean/pkg/gaia_review_x_test.go"}, {"content", "x"}}, "{}", true};
+    const C goWrote{"file_write",
+                    json{{"path", "/tmp/c/clean/pkg/gaia_review_x_test.go"},
+                         {"content", "package pkg\n\nfunc TestGaiaX(t *testing.T) {\n\tt.Log(\"checking\")\n}\n"}},
+                    "{}", true};
     const C goFailed = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && go test ./pkg/ -run TestGaia", 1,
                                   "--- FAIL: TestGaiaX (0.00s)\n    gaia_review_x_test.go:12: got 1, want 2\nFAIL\n"
                                   "FAIL\texample.com/m/pkg\t0.01s\n");
@@ -5009,6 +5022,33 @@ TEST(GaiaAgentTest, AStoppedReviewersFailingRunIsKept) {
     const C jsFailed = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && npx jest gaia_review", 1,
                                   "FAIL src/__tests__/gaia_review_x.test.ts\nTests:       1 failed, 1 total\n");
     EXPECT_TRUE(GaiaAgent::reviewerOpenFailure({jsWrote, jsFailed}).has_value()) << "jest by part of a name";
+    // Round 9: a failure is a line with a failure mark. A warning or a log line naming its file is
+    // not; a Go panic (`--- FAIL: TestGaiaX` names the test, not the file) and unittest's `FAIL: test_a
+    // (gaia_review_x.T.test_a)` are.
+    const C warned = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && python3 -m pytest tests -q", 1,
+                                "FAILED tests/test_net.py::test_a - OSError\n"
+                                "tests/gaia_review_x.py:7: DeprecationWarning: old api\n1 failed, 3 passed in 1s\n");
+    EXPECT_FALSE(GaiaAgent::reviewerOpenFailure({wrote, warned}).has_value()) << "a warning names its file";
+    const C logged = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && go test -v ./...", 1,
+                                "=== RUN   TestGaiaX\n    gaia_review_x_test.go:4: checking\n--- PASS: TestGaiaX (0.00s)\n"
+                                "--- FAIL: TestOther (0.00s)\n    other_test.go:9: boom\nFAIL\n");
+    EXPECT_FALSE(GaiaAgent::reviewerOpenFailure({goWrote, logged}).has_value()) << "a log line names its file";
+    const C panicked = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && go test ./...", 2,
+                                  "--- FAIL: TestGaiaX (0.00s)\npanic: runtime error: index out of range [recovered]\n"
+                                  "\t/tmp/c/clean/pkg/gaia_review_x_test.go:14 +0x1d\nFAIL\texample.com/m/pkg\t0.01s\n");
+    EXPECT_TRUE(GaiaAgent::reviewerOpenFailure({goWrote, panicked}).has_value()) << "a Go panic";
+    const std::string unittestOut =
+        "FAIL: test_a (gaia_review_x.T.test_a)\n------\nTraceback (most recent call last):\n"
+        "  File \"/tmp/c/clean/tests/gaia_review_x.py\", line 4, in test_a\nAssertionError\n\nRan 9 tests in 0.1s\n\n"
+        "FAILED (failures=1)\n";
+    EXPECT_TRUE(GaiaAgent::reviewerOpenFailure(
+                    {wrote, shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && python3 -m unittest discover", 1, unittestOut)})
+                    .has_value())
+        << "unittest";
+    EXPECT_TRUE(GaiaAgent::reviewerOpenFailure(
+                    {wrote, shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && python3 manage.py test", 1, unittestOut)})
+                    .has_value())
+        << "Django";
     // A file not named as its brief asks (test.py) is no reason to take every run for its own.
     const C plain{"file_write", json{{"path", "/tmp/c/clean/test.py"}, {"content", "x"}}, "{}", true};
     EXPECT_FALSE(GaiaAgent::reviewerOpenFailure({plain, suite}).has_value());
@@ -5054,6 +5094,11 @@ TEST(GaiaAgentTest, OnlyDocsAreDocs) {
         EXPECT_TRUE(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit(code)}).empty()) << code;
     }
     EXPECT_EQ(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit("/p/README.md")}).size(), 1u);
+    // Round 9: markup the code may load (a prompt, an .mdx component, notes outside a docs folder)
+    // still gets a reviewer, though an edit to it leaves an earlier run current.
+    for (const char* loaded : {"src/prompts/system.md", "components/Button.mdx", "src/guide.md", "NOTES.md"}) {
+        EXPECT_FALSE(GaiaAgent::onlyDocs({loaded})) << loaded;
+    }
     // Round 8: the same rule for stale runs: data files are not docs. (A checklist in a temp folder is
     // outside the run's folder, so it never made the run stale.)
     for (const char* data : {"/p/requirements/base.txt", "/p/src/templates/email.txt", "/p/golden/expected.txt",

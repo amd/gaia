@@ -489,14 +489,29 @@ TEST(FreshCheck, AGeneratedBuildFolderIsNamed) {
     {
         const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
         ASSERT_FALSE(copy.dir.empty()) << copy.error;
-        EXPECT_EQ(copy.generatedBuild, "") << "a dependency folder is no build";
+        EXPECT_TRUE(copy.generatedBuilds.empty()) << "a dependency folder is no build";
         fresh::removeTree(dest.u8string());
     }
     write(root / "build" / "CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + root.u8string() + "\n");
     {
         const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
         ASSERT_FALSE(copy.dir.empty()) << copy.error;
-        EXPECT_EQ(copy.generatedBuild, "build");
+        EXPECT_EQ(copy.generatedBuilds, std::vector<std::string>{"build"});
+        fresh::removeTree(dest.u8string());
+    }
+    // Round 9: nested (a CMake preset's out/build/<preset>) and a second folder are named too; a
+    // native addon's build inside a dependency folder is not.
+    write(root / ".gitignore", "build/\nbuild-rel/\nout/\nnode_modules/\n");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -am ignore");
+    write(root / "out" / "build" / "x64" / "CMakeCache.txt", "x\n");
+    write(root / "build-rel" / "build.ninja", "x\n");
+    write(root / "node_modules" / "addon" / "build" / "build.ninja", "x\n");
+    {
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
+        ASSERT_FALSE(copy.dir.empty()) << copy.error;
+        std::vector<std::string> builds = copy.generatedBuilds;
+        std::sort(builds.begin(), builds.end());
+        EXPECT_EQ(builds, (std::vector<std::string>{"build", "build-rel", "out/build/x64"}));
         fresh::removeTree(dest.u8string());
     }
     std::error_code ec;
