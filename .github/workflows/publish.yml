@@ -258,16 +258,15 @@ jobs:
       - name: Build distributions
         run: |
           rm -rf dist/ build/ *.egg-info
-          python -m pip install build
-          python -m build
+          # Hash-pinned tools and build backend: these bytes are what PyPI gets.
+          python -m pip install --require-hashes -r util/requirements-release-tools.txt
+          python -m build --no-isolation
       - name: Verify wheel ships frontend assets
         run: |
           WHL=$(ls dist/*.whl | head -1)
           python util/verify_wheel_dist.py --wheel "$WHL"
       - name: Verify with twine
-        run: |
-          python -m pip install twine
-          twine check dist/*
+        run: twine check dist/*
       - name: Upload distributions
         uses: actions/upload-artifact@v7
         with:
@@ -610,8 +609,9 @@ jobs:
         # lockfile is stale, fail here rather than publish a divergent tree.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
+          # --ignore-scripts: node_modules is not published, and this job can publish.
           for attempt in 1 2 3; do
-            npm ci --omit=dev && break
+            npm ci --omit=dev --ignore-scripts && break
             [ "$attempt" -lt 3 ] || exit 1
             echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
             sleep $((attempt * 30))
@@ -1303,7 +1303,7 @@ jobs:
       - name: Check the update manifests name only attached files
         run: |
           set -euo pipefail
-          python -m pip install --quiet pyyaml
+          python -m pip install --quiet --require-hashes -r util/requirements-release-tools.txt
           python util/check_release_assets.py --dir release-assets
 
       # Create the release as a draft, upload assets idempotently, then publish

@@ -527,16 +527,64 @@ if (-not $ForceRestart -and (Test-Health)) {
 # profile (e.g. a pre-v10.1 default of 8000) is what pins the server to the wrong
 # port. We pass `--port` to override it AND clear the stale config so the 13305
 # default regenerates. The search includes the SYSTEM profile because the task
-# runs as SYSTEM.
+# runs as SYSTEM. It never looks in another account's profile: the task runs the
+# file as SYSTEM, so only a copy this account or an administrator owns is eligible.
 if (-not $ServerExe -or -not (Test-Path $ServerExe)) {
     $ServerExe = (Get-ChildItem `
-        "C:\Users\*\AppData\Local\lemonade_server\bin\LemonadeServer.exe", `
+        "$env:LOCALAPPDATA\lemonade_server\bin\LemonadeServer.exe", `
         "C:\windows\system32\config\systemprofile\AppData\Local\lemonade_server\bin\LemonadeServer.exe", `
         "C:\Program Files*\Lemonade Server\bin\LemonadeServer.exe" `
         -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
 }
-if (-not $ServerExe) { Write-Host "ERROR: LemonadeServer.exe not found on the runner."; exit 1 }
+if (-not $ServerExe) { Write-Host "ERROR: LemonadeServer.exe not found on the runner. Install it for this account or machine-wide, or set LEMONADE_SERVER_PATH."; exit 1 }
+$ServerExe = (Resolve-Path -LiteralPath $ServerExe).Path
 Write-Host "Server binary: $ServerExe"
+
+# Refuse a binary another account could have planted or can still swap: the task
+# runs it as SYSTEM. A valid Authenticode signature is enough; an unsigned build
+# (current Lemonade releases) must be owned, with its folder, by SYSTEM,
+# Administrators, TrustedInstaller or this account, and writable by no one else.
+function Assert-ServerExeTrusted([string]$Path) {
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($sig.Status -eq 'Valid') {
+        Write-Host "Server binary signature: valid ($($sig.SignerCertificate.Subject))"
+        return
+    }
+    if ($sig.Status -ne 'NotSigned') {
+        Write-Host "ERROR: $Path carries a signature that does not verify ($($sig.Status): $($sig.StatusMessage)). Refusing to run it as SYSTEM; reinstall Lemonade Server."
+        exit 1
+    }
+    $sidType = [System.Security.Principal.SecurityIdentifier]
+    $trusted = @(
+        'S-1-5-18',      # SYSTEM
+        'S-1-5-32-544',  # Administrators
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464',  # TrustedInstaller
+        [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    )
+    # WriteData/CreateFiles, AppendData, DeleteSubdirectoriesAndFiles, Delete,
+    # ChangePermissions, TakeOwnership, GenericAll, GenericWrite.
+    $writeMask = 0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+    foreach ($item in @($Path, (Split-Path -Parent $Path))) {
+        $acl = Get-Acl -LiteralPath $item
+        $owner = $acl.GetOwner($sidType).Value
+        if ($trusted -notcontains $owner) {
+            Write-Host "ERROR: $item is owned by $owner, not by SYSTEM, Administrators or this account. Refusing to run an unsigned server from it as SYSTEM; install Lemonade Server for this account or machine-wide, or set LEMONADE_SERVER_PATH."
+            exit 1
+        }
+        foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+            if ($rule.AccessControlType -ne 'Allow') { continue }
+            if ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+            if (-not ([int64]$rule.FileSystemRights -band $writeMask)) { continue }
+            $sid = $rule.IdentityReference.Value
+            if ($trusted -notcontains $sid) {
+                Write-Host "ERROR: $sid can modify $item. Refusing to run an unsigned server from it as SYSTEM; restrict write access to SYSTEM, Administrators and this account, or reinstall Lemonade Server."
+                exit 1
+            }
+        }
+    }
+    Write-Host "Server binary is unsigned; owner and write access are limited to trusted accounts."
+}
+Assert-ServerExeTrusted $ServerExe
 
 # Clear any stale config.json so it can't keep pinning the server to an old port.
 # The SYSTEM scheduled task reads the SYSTEM profile cache. --port below also
