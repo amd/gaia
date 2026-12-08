@@ -38,6 +38,11 @@
     line-height: 1.5;
 }
 
+/* The browser grows the box with its text, so typing never forces a layout of the whole page. */
+@supports (field-sizing: content) {
+    .composer-input { field-sizing: content; }
+}
+
 /* The text box and, behind it, a copy that marks the skill command it holds. */
 .composer-field { position: relative; }
 

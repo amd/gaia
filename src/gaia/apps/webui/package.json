@@ -63,7 +63,8 @@
     "test:visual": "vite build && playwright test -c visual/playwright.config.ts",
     "docs:shots": "vite build && playwright test -c visual/docs.playwright.config.ts",
     "test:rtl": "vite build && playwright test -c visual/playwright.config.ts visual/rtl.visual.ts --project=light",
-    "test:scroll": "vite build && playwright test -c visual/playwright.config.ts autoscroll --project=light",
+    "perf": "vite build && playwright test -c visual/perf.playwright.config.ts",
+    "test:scroll":"vite build && playwright test -c visual/playwright.config.ts autoscroll --project=light",
     "gen:api-types": "node scripts/gen-api-types.mjs",
     "gen:gaia-eyes": "node scripts/gen-gaia-eyes.mjs"
   },

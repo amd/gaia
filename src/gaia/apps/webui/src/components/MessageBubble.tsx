@@ -5,7 +5,9 @@ import React, { createContext, useCallback, useContext, useId, useLayoutEffect, 
 import type { Components, Options as MarkdownOptions } from 'react-markdown';
 import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
+import { flushSync } from 'react-dom';
 import { SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
+import { getApiBase } from '../utils/apiBase';
 import { AttachmentLink } from './AttachmentLink';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -473,13 +475,31 @@ export function escapeBareNumberLines(text: string): string {
     }).join('\n');
 }
 
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** Building a formatter costs far more than using one, and every message shows two timestamps. */
+function dateFormat(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+    const key = `${locale ?? ''}|${JSON.stringify(options)}`;
+    let format = dateFormats.get(key);
+    if (!format) {
+        format = new Intl.DateTimeFormat(locale, options);
+        dateFormats.set(key, format);
+    }
+    return format;
+}
+
+const FULL_TIMESTAMP: Intl.DateTimeFormatOptions = {
+    month: 'short', day: 'numeric', year: 'numeric',
+    hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true,
+};
+const SHORT_TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
+const SHORT_DATE: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+const SHORT_DATE_YEAR: Intl.DateTimeFormatOptions = { ...SHORT_DATE, year: 'numeric' };
+
 /** Format a full absolute timestamp for the stats tooltip. */
 function formatFullTimestamp(iso: string, t: Translate): string {
     if (!iso) return '';
-    return new Date(iso).toLocaleString(dateLocale(t), {
-        month: 'short', day: 'numeric', year: 'numeric',
-        hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true,
-    });
+    return dateFormat(dateLocale(t), FULL_TIMESTAMP).format(new Date(iso));
 }
 
 /** "11:13 PM" today, "Yesterday, 4:10 PM", "Nov 9, 4:10 PM" this year, with the year before that. */
@@ -487,15 +507,12 @@ export function formatShortTimestamp(iso: string, t: Translate, now: Date = new 
     if (!iso) return '';
     const when = new Date(iso);
     const locale = dateLocale(t);
-    const time = when.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
+    const time = dateFormat(locale, SHORT_TIME).format(when);
     const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
     const daysAgo = Math.round((dayStart(now) - dayStart(when)) / 86_400_000);
     if (daysAgo === 0) return time;
     if (daysAgo === 1) return t('msg.yesterdayAt', { time });
-    return when.toLocaleString(locale, {
-        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
-        ...(when.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
-    });
+    return dateFormat(locale, when.getFullYear() === now.getFullYear() ? SHORT_DATE : SHORT_DATE_YEAR).format(when);
 }
 
 /** What the server persists for a turn stopped before it wrote any text (_empty_answer_outcome). */
@@ -1314,6 +1331,8 @@ function MathFormula({ tex, display }: { tex: string; display: boolean }) {
     );
     const ref = useRef<HTMLElement | null>(null);
     const [wide, setWide] = useState(false);
+    const wideRef = useRef(wide);
+    wideRef.current = wide;
     // A formula can't wrap: one wider than its line gets a line of its own that scrolls.
     useLayoutEffect(() => {
         const el = ref.current;
@@ -1323,11 +1342,19 @@ function MathFormula({ tex, display }: { tex: string; display: boolean }) {
             // An inline ancestor (bold, a link) has no width of its own.
             let block = el.parentElement;
             while (block && block.clientWidth === 0) block = block.parentElement;
-            if (math && block) setWide(math.getBoundingClientRect().width > block.clientWidth);
+            if (math && block) {
+                const next = math.getBoundingClientRect().width > block.clientWidth;
+                // Before the frame paints, so a wide formula never shows spilling for a frame.
+                if (next !== wideRef.current) flushSync(() => setWide(next));
+            }
         };
-        measure();
         const column = el.closest('.md-content');
-        if (!column || typeof ResizeObserver === 'undefined') return;
+        if (!column || typeof ResizeObserver === 'undefined') {
+            measure();
+            return;
+        }
+        // Its first callback runs after the browser's own layout, where measuring
+        // here would force a layout of the whole chat once per formula.
         const observer = new ResizeObserver(measure);
         observer.observe(column);
         return () => observer.disconnect();
@@ -1472,6 +1499,28 @@ const NO_WRITTEN_FILES: readonly string[] = [];
 // Single dollars are money ("$5 and $10"); normalizeMathDelimiters turns real maths into `$$`.
 const REMARK_MATH: [typeof remarkMath, { singleDollarTextMath: boolean }] = [remarkMath, { singleDollarTextMath: false }];
 
+const DISALLOWED = [...SAFE_DISALLOWED_ELEMENTS];
+
+/** Parsed messages by text, so reopening a chat doesn't parse every message again. */
+const parsedMarkdown = new Map<string, React.ReactElement>();
+const PARSED_MARKDOWN_LIMIT = 600;
+
+/** Markdown is a pure function of its options, so a parse can be reused for the same text and settings. */
+function parseMarkdown(options: MarkdownOptions, cacheKey: string | null): React.ReactElement {
+    const hit = cacheKey === null ? undefined : parsedMarkdown.get(cacheKey);
+    if (hit) {
+        parsedMarkdown.delete(cacheKey!);
+        parsedMarkdown.set(cacheKey!, hit);
+        return hit;
+    }
+    const tree = ReactMarkdown(options) as React.ReactElement;
+    if (cacheKey !== null) {
+        parsedMarkdown.set(cacheKey, tree);
+        if (parsedMarkdown.size > PARSED_MARKDOWN_LIMIT) parsedMarkdown.delete(parsedMarkdown.keys().next().value!);
+    }
+    return tree;
+}
+
 export function RenderedContent({ content, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false, keepIndent = false }: {
     content: string;
     showCursor?: boolean;
@@ -1491,6 +1540,16 @@ export function RenderedContent({ content, showCursor, isStreaming = false, writ
         const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, ...(keepIndent ? [remarkKeepIndent] : []), file ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
         return skills ? [...base, [remarkSkillCommand, { skills }]] as PluggableList : base;
     }, [skills, file, keepIndent]);
+    // A streaming reply changes every frame and a skill map is per-chat, so neither is kept.
+    // Upload links carry the API base, which moves when the desktop app restarts the backend on a new port.
+    const cacheKey = isStreaming || skills ? null : `${getApiBase()}\n${file ? 'f' : '-'}${keepIndent ? 'k' : '-'}${markdown}`;
+    const tree = useMemo(() => parseMarkdown({
+        remarkPlugins,
+        disallowedElements: DISALLOWED,
+        urlTransform: safeUrlTransform,
+        components: skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS,
+        children: markdown,
+    }, cacheKey), [remarkPlugins, skills, markdown, cacheKey]);
     if (!content && !showCursor) return null;
     if (!content && showCursor) return <span className="cursor" />;
 
@@ -1499,14 +1558,7 @@ export function RenderedContent({ content, showCursor, isStreaming = false, writ
         <CitationContext.Provider value={citations}>
         <WrittenFilesContext.Provider value={writtenFiles}>
         <div className="md-content">
-            <ReactMarkdown
-                remarkPlugins={remarkPlugins}
-                disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}
-                urlTransform={safeUrlTransform}
-                components={skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
-            >
-                {markdown}
-            </ReactMarkdown>
+            {tree}
             {showCursor && <span className="cursor" />}
         </div>
         </WrittenFilesContext.Provider>

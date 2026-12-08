@@ -350,7 +350,9 @@ a:hover { text-decoration: underline; }
 }
 .md-content :is(.md-p, .md-li, .md-blockquote, td, th):dir(rtl),
 .composer-input:dir(rtl),
-.composer-mirror:dir(rtl) {
+.composer-mirror:dir(rtl),
+/* The message box keeps one height in the Arabic UI, so a first Latin letter doesn't shrink it. */
+:root[lang="ar"] :is(.composer-input, .composer-mirror) {
     line-height: 1.85;
 }
 
