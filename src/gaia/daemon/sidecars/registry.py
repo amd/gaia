@@ -681,7 +681,8 @@ class SidecarRegistry:
                 manager.shutdown()
 
     def _dev_src_dir(self, agent_id: str) -> Optional[str]:
-        spec = self._specs[agent_id]
+        # `agent_id` may be `<agent>@<account>`; `_specs` holds only the base id.
+        spec = self._spec(agent_id)
         return str(spec.dev_src_dir) if spec.dev_src_dir is not None else None
 
     def _entry(self, agent_id: str, manager, *, include_token: bool) -> dict:

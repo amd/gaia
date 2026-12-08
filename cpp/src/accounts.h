@@ -16,6 +16,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "gaia/export.h"
+
 namespace gaia {
 namespace accounts {
 
@@ -27,24 +29,24 @@ struct Account {
 
 /// The account a process works for under machineHome, or none before accounts.
 /// Throws when accounts.json exists but can't be read.
-std::optional<Account> current(const std::string& machineHome);
+GAIA_API std::optional<Account> current(const std::string& machineHome);
 
 /// The folder keeping the current account's data below machineHome; machineHome itself
 /// before the PC has accounts, and "" for an empty machineHome.
-std::string homeUnder(const std::string& machineHome);
+GAIA_API std::string homeUnder(const std::string& machineHome);
 
 /// homeUnder(paths::gaiaHome()): where gaiacpp keeps the account's data.
-std::string home();
+GAIA_API std::string home();
 
 /// Prepended to every keyring username the account saves ("" for the first account).
-std::string keyringPrefix();
+GAIA_API std::string keyringPrefix();
 
 /// True for a config.json key that belongs to a person (kept in the account's own file).
-bool isAccountConfigKey(const std::string& key);
+GAIA_API bool isAccountConfigKey(const std::string& key);
 
 /// machineDoc (the PC's config.json, read from machineConfig) with the account's own
 /// keys over it, when machineConfig is the PC's file and the PC has accounts.
-nlohmann::json mergeConfig(const std::filesystem::path& machineConfig, nlohmann::json machineDoc);
+GAIA_API nlohmann::json mergeConfig(const std::filesystem::path& machineConfig, nlohmann::json machineDoc);
 
 }  // namespace accounts
 }  // namespace gaia

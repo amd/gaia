@@ -8,7 +8,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
+import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:net';
@@ -345,19 +345,50 @@ export class Journey {
 
     config(): Record<string, unknown> {
         const path = join(this.home, '.gaia', 'config.json');
-        return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>) : {};
+        const doc: Record<string, unknown> = existsSync(path)
+            ? (JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>)
+            : {};
+        // #10108: the backend migrates the first account at startup, and the
+        // person's keys (default_model, image_model, flagship_agent, ...) live
+        // in that account's own config.json from then on.
+        const accountsDir = join(this.home, '.gaia', 'accounts');
+        if (existsSync(accountsDir)) {
+            for (const account of readdirSync(accountsDir)) {
+                const accountConfig = join(accountsDir, account, 'config.json');
+                if (existsSync(accountConfig)) {
+                    Object.assign(
+                        doc,
+                        JSON.parse(readFileSync(accountConfig, 'utf-8')) as Record<string, unknown>
+                    );
+                }
+            }
+        }
+        return doc;
     }
 
     hasGaiaFile(name: string): boolean {
         return existsSync(join(this.home, '.gaia', name));
     }
 
-    /** The program the daemon runs as the GAIA agent, by its command line; null when none runs. */
+    /**
+     * The program the daemon runs as the GAIA agent, by its command line; null when none runs.
+     * With accounts (#10108) the daemon runs one copy per account, as ``gaia@<account id>``:
+     * the open account's copy answers, and one started before the first account may still run.
+     */
     agentProgram(): 'gaiapy' | 'gaiacpp' | null {
+        const accounts = readJson(join(this.home, '.gaia', 'accounts.json')) as
+            { last_account_id?: string; accounts?: Array<{ id?: string; role?: string }> } | null;
+        const list = Array.isArray(accounts?.accounts) ? accounts!.accounts : [];
+        const open = list.some((a) => a.id === accounts?.last_account_id)
+            ? accounts?.last_account_id
+            : list.find((a) => a.role === 'admin')?.id;
+        const wanted = open ? [`gaia@${open}`, 'gaia'] : ['gaia'];
         const sidecars = readJson(join(this.home, '.gaia', 'host', 'sidecars.json'));
-        for (const entry of Array.isArray(sidecars) ? (sidecars as Array<{ agent_id?: string; pid?: number; argv?: string[] }>) : []) {
-            if (entry.agent_id !== 'gaia' || typeof entry.pid !== 'number' || !alive(entry.pid)) continue;
-            return /(^|[\\/])gaiacpp(\.exe)?$/i.test(entry.argv?.[0] ?? '') ? 'gaiacpp' : 'gaiapy';
+        const live = (Array.isArray(sidecars) ? (sidecars as Array<{ agent_id?: string; pid?: number; argv?: string[] }>) : [])
+            .filter((entry) => typeof entry.pid === 'number' && alive(entry.pid));
+        for (const id of wanted) {
+            const entry = live.find((e) => e.agent_id === id);
+            if (entry) return /(^|[\\/])gaiacpp(\.exe)?$/i.test(entry.argv?.[0] ?? '') ? 'gaiacpp' : 'gaiapy';
         }
         return null;
     }

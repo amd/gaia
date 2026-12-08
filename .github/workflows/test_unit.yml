@@ -54,6 +54,7 @@ on:
       - 'cpp/src/visible_text.cpp'
       - 'cpp/src/memory_store.cpp'
       - 'cpp/src/mcp_registry.cpp'
+      - 'cpp/src/accounts.cpp'
       - 'cpp/include/gaia/automation_store.h'
       - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
@@ -100,6 +101,7 @@ on:
       # Doc pages unit tests check against the code (drift and runnable-command tests).
       - 'docs/connectors/google.mdx'
       - 'docs/connectors/slack.mdx'
+      - 'docs/guides/accounts.mdx'
       - 'docs/guides/building-skills.mdx'
       - 'docs/guides/chat.mdx'
       - 'docs/guides/eval-ci.mdx'
@@ -149,6 +151,7 @@ on:
       - 'cpp/src/visible_text.cpp'
       - 'cpp/src/memory_store.cpp'
       - 'cpp/src/mcp_registry.cpp'
+      - 'cpp/src/accounts.cpp'
       - 'cpp/include/gaia/automation_store.h'
       - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
@@ -195,6 +198,7 @@ on:
       # Doc pages unit tests check against the code (drift and runnable-command tests).
       - 'docs/connectors/google.mdx'
       - 'docs/connectors/slack.mdx'
+      - 'docs/guides/accounts.mdx'
       - 'docs/guides/building-skills.mdx'
       - 'docs/guides/chat.mdx'
       - 'docs/guides/eval-ci.mdx'

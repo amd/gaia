@@ -122,6 +122,12 @@ def read_accounts_doc(home: Optional[Path] = None) -> Optional[dict]:
         st = path.stat()
     except FileNotFoundError:
         return None
+    except NotADirectoryError:
+        # A parent of the path is a file (a broken GAIA_HOME) — "no accounts
+        # file here", not "the accounts file is unreadable". Callers that
+        # validate the home folder itself (gaia init) must get to raise their
+        # own, clearer error.
+        return None
     except OSError as e:
         raise AccountsFileError(f"Cannot read GAIA's accounts at {path}: {e}") from e
     key = (st.st_size, st.st_mtime_ns)
