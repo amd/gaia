@@ -29,6 +29,7 @@
 
 #include "cli_setup.h"
 #include "gaia_agent.h"
+#include "gaia_setup.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -952,8 +953,17 @@ json StdioServer::runModelCommand(const std::string& arg) {
                 {"detail", "Unknown model '" + arg + "'. Models this server can run now: " +
                                (names.empty() ? std::string("(none downloaded)") : names) + "."}};
     }
+    std::string nextEffort = options_.launchEffort;
+    if (nextEffort.empty()) {
+        try {
+            nextEffort = savedThinkingLevel(target);
+        } catch (const std::exception& e) {
+            return {{"type", "error"}, {"detail", e.what()}};
+        }
+    }
     AgentConfig cfg = current;
     cfg.modelId = target;
+    cfg.reasoningEffort = nextEffort;
     const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
                                                                   : agent_.resolveCloudProvider(cfg);
     applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
@@ -1018,6 +1028,14 @@ json StdioServer::memoryDump() {
 }
 
 json StdioServer::runTurn(const std::string& query) {
+    if (options_.launchEffort.empty()) {
+        AgentConfig cfg = agent_.config();
+        const std::string saved = savedThinkingLevel(cfg.modelId);
+        if (cfg.reasoningEffort != saved) {
+            cfg.reasoningEffort = saved;
+            agent_.setConfig(cfg);
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         runId_ = "run-" + std::to_string(++turnCounter_);
