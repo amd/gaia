@@ -737,8 +737,14 @@ class OutputHandler(ABC):
         return bool(self.auto_approve_gated_tools) or auto_approve_env_enabled()
 
     def edit_is_auto_accepted(self, tool_name: str, tool_args: Any) -> bool:
-        """True when "accept edits" covers this call: a file edit in the workspace."""
+        """True when "accept edits" covers this call: a file edit in the workspace.
+
+        Never one carrying a risk note, such as a file a skill's command grant
+        would then run (``Agent._note_grant_runs_edit``).
+        """
         if not self.accept_edits or tool_name not in PATH_TOOLS:
+            return False
+        if isinstance(tool_args, dict) and tool_args.get(RISK_NOTE_ARG):
             return False
         target = edit_target(tool_args)
         return bool(target) and edit_is_inside(target, self.edit_roots)
@@ -2422,16 +2428,16 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
             bytes_total: Total bytes to download
             speed_mbps: Download speed in MB/s (optional)
         """
-        # Format sizes
-        if bytes_total > 1024**3:  # > 1 GB
-            dl_str = f"{bytes_downloaded / 1024**3:.2f} GB"
-            total_str = f"{bytes_total / 1024**3:.2f} GB"
-        elif bytes_total > 1024**2:  # > 1 MB
-            dl_str = f"{bytes_downloaded / 1024**2:.0f} MB"
-            total_str = f"{bytes_total / 1024**2:.0f} MB"
+        # Decimal units, as the setup plan and model sizes are given.
+        if bytes_total > 1000**3:
+            dl_str = f"{bytes_downloaded / 1000**3:.2f} GB"
+            total_str = f"{bytes_total / 1000**3:.2f} GB"
+        elif bytes_total > 1000**2:
+            dl_str = f"{bytes_downloaded / 1000**2:.0f} MB"
+            total_str = f"{bytes_total / 1000**2:.0f} MB"
         else:
-            dl_str = f"{bytes_downloaded / 1024:.0f} KB"
-            total_str = f"{bytes_total / 1024:.0f} KB"
+            dl_str = f"{bytes_downloaded / 1000:.0f} KB"
+            total_str = f"{bytes_total / 1000:.0f} KB"
 
         # Progress bar characters
         bar_width = 25

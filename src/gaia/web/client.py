@@ -350,6 +350,29 @@ def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
     )
 
 
+#: 0.0.0.0/8 — "this network"; several stacks route it to the local host.
+_THIS_NETWORK = ipaddress.ip_network("0.0.0.0/8")
+
+
+def is_private_range_ip(ip: "ipaddress._BaseAddress") -> bool:
+    """Whether ``ip`` is loopback or a private LAN range (10/8, 172.16/12, 192.168/16, fc00::/7, CGNAT).
+
+    Never link-local (cloud metadata lives at 169.254.169.254), multicast,
+    reserved, unspecified or 0.0.0.0/8, all of which ``is_private`` also covers.
+    """
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    # ::1 sits inside IPv6's reserved ::/8, so loopback is decided first.
+    if ip.is_loopback:
+        return True
+    if ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        return False
+    if ip.version == 4 and ip in _THIS_NETWORK:
+        return False
+    return ip.is_private or (ip.version == 4 and ip in CGNAT_NETWORK)
+
+
 def _loopback_allowed_hosts() -> frozenset:
     """Hostnames the operator has explicitly opted to allow on loopback.
 
@@ -829,13 +852,16 @@ class WebClient:
 
     # -- URL Validation (SSRF Prevention) ------------------------------------
 
-    def validate_url(self, url: str) -> str:
+    def validate_url(self, url: str, *, allow_private: bool = False) -> str:
         """Validate URL is safe to fetch. Raises ValueError if not.
 
         Checks:
         1. Scheme is http or https only
         2. Port is not in blocked set
         3. Resolved IP is not private/loopback/link-local/reserved
+
+        ``allow_private`` admits loopback and private LAN addresses only
+        (:func:`is_private_range_ip`); every other check still applies.
         """
         parsed = urlparse(url)
 
@@ -853,11 +879,11 @@ class WebClient:
             raise ValueError(f"Blocked port: {port}")
 
         # Resolve and validate IP
-        self._validate_host_ip(hostname)
+        self._validate_host_ip(hostname, allow_private=allow_private)
 
         return url
 
-    def _validate_host_ip(self, hostname: str) -> None:
+    def _validate_host_ip(self, hostname: str, *, allow_private: bool = False) -> None:
         """Resolve hostname and check IP is not private/internal."""
         allowed = hostname in _loopback_allowed_hosts()
         try:
@@ -875,6 +901,8 @@ class WebClient:
             # Opt-in affordance: loopback ONLY, for a named host (see
             # ``_assert_ip_allowed`` for why not ``is_private``).
             if allowed and ip.is_loopback:
+                continue
+            if allow_private and is_private_range_ip(ip):
                 continue
 
             if _is_blocked_ip(ip):

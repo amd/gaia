@@ -1890,6 +1890,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	if isFeaturesCommand(query) {
 		return m.runFeaturesCommand(commandArg(query, featuresCommand))
 	}
+	if isRetentionCommand(query) {
+		return m.runRetentionCommand(commandArg(query, retentionCommand))
+	}
 	// `/model` takes a free-form argument (a model id), so it can't join the
 	// exact-match switch below like /full-access's fixed variants — it's dispatched
 	// here instead, still before anything falls through to sendQuery.

@@ -25,6 +25,7 @@ import hmac
 import ipaddress
 import json
 import math
+import os
 import re
 import threading
 import time
@@ -1096,8 +1097,38 @@ REMOTE_TOKEN_ENV = "GAIA_AGENT_UI_MCP_TOKEN"
 MIN_TOKEN_CHARS = 32
 
 
+#: Per-install token file a loopback bind requires, in GAIA's home folder.
+LOCAL_TOKEN_FILE = "agent-ui-mcp-token"
+
+
 class RemoteBindError(ValueError):
     """A non-loopback bind without the opt-in and token it requires."""
+
+
+def local_bearer_token(env_var: str, file_name: str) -> Tuple[str, str]:
+    """The bearer token a loopback HTTP bind requires, and where it came from.
+
+    Loopback is not access control: any local process can reach the port.
+    *env_var* wins when set; otherwise the token is read from, or created
+    owner-only in, *file_name* under GAIA's home, the way the Agent UI keeps
+    its own token. Returns ``(token, source)`` so the banner can say where a
+    client finds it.
+    """
+    from gaia.home import gaia_home
+    from gaia.ui.api_token import load_or_create_secret_file
+
+    token = os.environ.get(env_var, "").strip()
+    if token:
+        if len(token) < MIN_TOKEN_CHARS:
+            raise RemoteBindError(
+                f"{env_var} must hold at least {MIN_TOKEN_CHARS} characters. "
+                f"Unset it to use the generated token in {gaia_home() / file_name}, "
+                'or generate one with: python -c "import secrets; '
+                'print(secrets.token_urlsafe(32))"'
+            )
+        return token, f"${env_var}"
+    path = gaia_home() / file_name
+    return load_or_create_secret_file(path), str(path)
 
 
 def is_loopback_host(host: str) -> bool:
@@ -1203,6 +1234,16 @@ def loopback_app(mcp, host: str):
             transport_security=transport_security_settings(host), host=host
         )
     )
+
+
+def print_token_hint(source: str) -> None:
+    """Tell the user where an MCP client finds the token, never the token."""
+    print(f"   Auth    : 'Authorization: Bearer <token>', token in {source}")
+
+
+def guarded_loopback_app(mcp, host: str, token: str):
+    """:func:`loopback_app` that also requires the local bearer token."""
+    return BearerTokenMiddleware(loopback_app(mcp, host), token)
 
 
 def remote_app(mcp, host: str, token: str):

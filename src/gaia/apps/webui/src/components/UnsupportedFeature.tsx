@@ -238,6 +238,7 @@ export const PERMANENT_FAILURE_HINTS: Record<string, MessageKey> = {
     empty: 'docs.failureHint.empty',
     empty_file: 'docs.failureHint.emptyFile',
     unsupported_workbook: 'docs.failureHint.unsupportedWorkbook',
+    workbook_too_large: 'docs.failureHint.workbookTooLarge',
 };
 
 interface UploadErrorToastProps {

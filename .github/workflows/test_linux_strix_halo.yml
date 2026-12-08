@@ -25,7 +25,9 @@
 # test_halo_harness_surfaces.py): setup with gaiacpp chosen, a chat with each
 # through the Agent UI backend, gaiacpp as the terminal UI's child, and gaiacpp
 # behind the app under load (tests/hardware/test_halo_gaiacpp_stress.py). Two
-# more steps on a machine that is already set up, not a lane of its own.
+# more steps on a machine that is already set up, not a lane of its own. A last
+# step installs Lemonade's TheNoise image engine and has GAIA create an image
+# with a TheNoise model, which only Linux can run.
 name: Linux Strix Halo (Hardware)
 
 on:
@@ -58,7 +60,7 @@ jobs:
   user-issues:
     name: User-reported Linux issues (Strix Halo)
     runs-on: [self-hosted, Linux, xsj-dispatch, strix-halo]
-    timeout-minutes: 120
+    timeout-minutes: 300
     env:
       GAIA_HW_REQUIRE: '1'
     steps:
@@ -163,6 +165,19 @@ jobs:
           "$VENV/bin/python" -m pytest tests/hardware/test_halo_harness_surfaces.py \
             -v -s -rA --timeout=600 -p no:cacheprovider \
             --junitxml="$GAIA_HW_ARTIFACTS/harness-surfaces-junit.xml"
+
+      # A TheNoise image model on the server, offered by setup, saved and used by
+      # GAIA's image tool. Its own limit: a first run downloads the model.
+      - name: A TheNoise image model, end to end
+        if: ${{ !cancelled() }}
+        timeout-minutes: 150
+        env:
+          GAIA_ALLOW_EXTERNAL_IMPORTS: '1'
+        run: |
+          mkdir -p "$GAIA_HW_ARTIFACTS"
+          "$VENV/bin/python" -m pytest tests/hardware/test_halo_thenoise.py \
+            -v -s -rA --timeout=8400 -p no:cacheprovider \
+            --junitxml="$GAIA_HW_ARTIFACTS/thenoise-junit.xml"
 
       # Longer than the step above, so it has its own time limit: chats at once, a
       # long chat, Stop, the model freed from memory and the model program killed.

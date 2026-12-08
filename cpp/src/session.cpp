@@ -189,13 +189,9 @@ Message SessionStore::messageFromJson(const json& j) {
 void SessionStore::save(const std::string& id, const std::vector<Message>& history) {
     validateId(id);
 
-    // Ensure directory exists
+    // Owner-only: saved chats are the user's own words.
     std::error_code ec;
-    fs::create_directories(fs::u8path(dir_), ec);
-    if (ec) {
-        throw std::runtime_error(
-            "Failed to create session directory '" + dir_ + "': " + ec.message());
-    }
+    makePrivateDir(dir_);
 
     // Build JSON envelope
     json j;
@@ -216,6 +212,7 @@ void SessionStore::save(const std::string& id, const std::vector<Message>& histo
     static std::atomic<unsigned long long> saves{0};
     const std::string tmp =
         path + ".tmp-" + std::to_string(processTag) + "-" + std::to_string(saves.fetch_add(1));
+    makePrivateFile(tmp);
     {
         std::ofstream f(fs::u8path(tmp));
         if (!f.is_open()) {

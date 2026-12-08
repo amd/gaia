@@ -12,7 +12,7 @@ import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readF
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:net';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -62,6 +62,19 @@ export interface FakeOptions {
      * its agents have to find it the way an installed GAIA does.
      */
     own?: boolean;
+    /**
+     * Serve it on this PC's network address, not loopback, so GAIA treats it as a
+     * Lemonade on another PC: the setup the reporter of #10107 had.
+     */
+    remote?: boolean;
+}
+
+/** This PC's first non-loopback IPv4 address: what another PC would reach it by. */
+export function networkAddress(): string {
+    for (const list of Object.values(networkInterfaces())) {
+        for (const nic of list ?? []) if (nic.family === 'IPv4' && !nic.internal) return nic.address;
+    }
+    throw new Error('This PC has no network address, so no journey can play a Lemonade on another PC.');
 }
 
 interface FakeRequest {
@@ -70,6 +83,8 @@ interface FakeRequest {
     status: number;
     model: string | null;
     body_keys: string[];
+    /** A /load's llama.cpp flags, when it sent any. */
+    llamacpp_args?: string;
     /** With a key set: whether the request carried it. */
     auth?: 'ok' | 'missing' | 'wrong';
 }
@@ -186,6 +201,7 @@ export class Journey {
     private fake: Service | null = null;
     private backendPort = 0;
     private lemonadePort = 0;
+    private lemonadeHost = '127.0.0.1';
     /** Set when the fake runs as GAIA's own server: the key it requires. */
     private ownKey = '';
     private readonly listeners: Server[] = [];
@@ -205,7 +221,7 @@ export class Journey {
     }
 
     get lemonadeUrl(): string {
-        return `http://127.0.0.1:${this.lemonadePort}/api/v1`;
+        return `http://${this.lemonadeHost}:${this.lemonadePort}/api/v1`;
     }
 
     private env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -254,9 +270,10 @@ export class Journey {
         expect(run.status, `gaia init --agent-only:\n${run.error ?? ''}${run.stdout}${run.stderr}`).toBe(0);
     }
 
-    async startFake({ port, models = [], env = {}, own = false }: FakeOptions = {}): Promise<void> {
+    async startFake({ port, models = [], env = {}, own = false, remote = false }: FakeOptions = {}): Promise<void> {
         this.lemonadePort = port ?? (await freePort());
-        const argv = [PYTHON, FAKE_SERVER, '--catalog', '--port', String(this.lemonadePort), '--log', this.requestLog];
+        this.lemonadeHost = remote ? networkAddress() : '127.0.0.1';
+        const argv = [PYTHON, FAKE_SERVER, '--catalog', '--host', this.lemonadeHost, '--port', String(this.lemonadePort), '--log', this.requestLog];
         for (const model of models) argv.push('--model', model);
         if (own) {
             this.ownKey = randomBytes(16).toString('hex');
@@ -552,7 +569,12 @@ export async function testToReady(page: Page, say: Say, shot: (name: string) => 
     const failed = page.locator('.setup-failure');
     await expect(ready.or(failed)).toBeVisible({ timeout: 5 * 60_000 });
     if (await failed.count()) {
-        throw new Error(`the Test step failed: ${(await page.locator('.setup-result-error').allTextContents()).join('; ')}`);
+        // A run that stops before a test row fails keeps its reason in the collapsed Details.
+        const why = [
+            ...(await page.locator('.setup-result-error').allTextContents()),
+            ...(await failed.locator('xpath=following-sibling::details[1]').allTextContents()),
+        ];
+        throw new Error(`the Test step failed: ${why.join('; ')}`);
     }
     await expect(stepTitle(page)).toHaveText(say('setup.ready.heading'));
 }

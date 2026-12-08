@@ -1746,7 +1746,8 @@ TEST_F(GaiacppSidecar, TheFinalEventTimesTheFirstWordOfAStreamedAnswer) {
 TEST_F(GaiacppSidecar, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
     const fs::path first = work_ / "notes.txt";
     const fs::path second = work_ / "todo.txt";
-    const fs::path hook = work_ / ".git" / "hooks" / "pre-commit";
+    // A .git hook is refused outright (ProtectedWriteTest); a dot-folder file still asks.
+    const fs::path hook = work_ / ".vscode" / "tasks.json";
     mock().pushResponse(toolReply("file_write", writeArgs(first, "notes")));
     mock().pushResponse(answerReply("ok"));
     mock().pushResponse(toolReply("file_write", writeArgs(second, "todo")));
@@ -1778,7 +1779,7 @@ TEST_F(GaiacppSidecar, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
 
     // A file where a write can run code asks, and offers no folder grant.
     auto again = runTurn(*this, port_, "run-w3", "chat-write", allowed, "deny");
-    ASSERT_TRUE(again) << "a .git file must show its own card";
+    ASSERT_TRUE(again) << "a dot-folder file must show its own card";
     EXPECT_EQ((*again)["args"]["path"], hook.string());
     EXPECT_FALSE(again->contains("always_scope")) << again->dump();
     EXPECT_FALSE(fs::exists(hook));

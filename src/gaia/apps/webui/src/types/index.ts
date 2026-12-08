@@ -549,7 +549,7 @@ export interface Document {
     sessions_using: number;
     indexing_status?: 'pending' | 'indexing' | 'complete' | 'failed' | 'cancelled' | 'missing';
     last_error?: string | null;
-    /** Set when retrying can't help until the file is fixed: corrupted, encrypted, empty (no text), empty_file (nothing to index) or unsupported_workbook (.xls or password-protected). */
+    /** Set when retrying can't help until the file is fixed: corrupted, encrypted, empty (no text), empty_file (nothing to index), unsupported_workbook (.xls or password-protected) or workbook_too_large (past the .xlsx size, row or cell caps). */
     error_kind?: string | null;
 }
 
@@ -1355,6 +1355,8 @@ export interface SpendingReport {
     state: 'no_limit' | 'ok' | 'near' | 'reached' | 'allowed_over';
     by_model: Array<{ model: string; provider: string; turns: number; usd: number; unpriced_turns: number; unreported_turns: number }>;
     price_source: string;
+    /** False over mobile access: the limit can only be lowered there. */
+    may_raise: boolean;
 }
 
 /** GET /api/spending/chat/{session_id}: this chat's and today's cloud answers at list price. */

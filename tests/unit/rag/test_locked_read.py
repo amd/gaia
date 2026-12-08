@@ -405,7 +405,10 @@ def _setup_json(rag, path, monkeypatch):
 
 def _setup_xlsx(rag, path, monkeypatch):
     openpyxl = pytest.importorskip("openpyxl")
-    path.write_bytes(b"PK placeholder")
+    # A real workbook, so the size check reads it before the lock hits openpyxl.
+    book = openpyxl.Workbook()
+    book.active.append(["a", 1])
+    book.save(path)
 
     def _locked(*args, **kwargs):
         raise _eacces()
