@@ -10,6 +10,7 @@
 #pragma once
 
 #include <functional>
+#include <istream>
 #include <optional>
 #include <string>
 
@@ -80,5 +81,38 @@ GAIA_API std::string fixCommonJsonErrors(const std::string& text);
 /// @param text Text containing JSON
 /// @return Extracted JSON string, or empty string if not found
 GAIA_API std::string extractFirstJsonObject(const std::string& text);
+
+/// A settings or config file nests a few levels; deeper than this is refused, because
+/// copying or printing a JSON value recurses once per level and would overflow the stack.
+inline constexpr size_t kMaxConfigJsonDepth = 64;
+
+/// The deepest JSON read from outside the process: a model's reply, a tool's arguments or result,
+/// an MCP message, a request body, a line of input, a saved file. Real payloads nest a dozen
+/// levels (a JSON Schema with nested objects, a chat with tool calls); 256 leaves them twenty
+/// times that and keeps a copy, dump or comparison within a few hundred stack frames.
+inline constexpr size_t kMaxWireJsonDepth = 256;
+
+/// How deep `text` nests objects and arrays, read as JSON: brackets inside strings don't count.
+GAIA_API size_t jsonNestingDepth(const std::string& text);
+
+/// Whether an already-parsed value nests no deeper than `maxDepth` ("[]" is one level). Walks the
+/// value without recursing, so it is safe on a value of any depth. Check a value an embedder
+/// hands over before copying, dumping or comparing it.
+GAIA_API bool jsonDepthWithin(const json& value, size_t maxDepth = kMaxWireJsonDepth);
+
+/// Parse JSON text that came from outside the process. The depth is counted before the parse.
+/// @throws json::parse_error when the text is not valid JSON or nests deeper than `maxDepth`
+///         (the message then says how deep it nests and how deep is read).
+GAIA_API json parseBoundedJson(const std::string& text, size_t maxDepth = kMaxWireJsonDepth);
+GAIA_API json parseBoundedJson(std::istream& in, size_t maxDepth = kMaxWireJsonDepth);
+
+/// The same, returning a discarded value (`is_discarded()`) instead of throwing.
+GAIA_API json parseBoundedJsonOrDiscarded(const std::string& text, size_t maxDepth = kMaxWireJsonDepth);
+GAIA_API json parseBoundedJsonOrDiscarded(std::istream& in, size_t maxDepth = kMaxWireJsonDepth);
+
+/// Parse the text of a settings or config file.
+/// @throws std::runtime_error when it is not valid JSON (trailing content included) or nests
+///         deeper than kMaxConfigJsonDepth. The message says which; the caller names the file.
+GAIA_API json parseConfigJson(const std::string& text);
 
 } // namespace gaia

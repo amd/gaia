@@ -120,7 +120,14 @@ public:
     /// Remove an installed skill from `root`. Returns false when absent.
     static bool removeInstalled(const std::string& name, const std::string& root = userRoot());
 
+    /// The largest SKILL.md loadSkill() puts in the system prompt: four times the longest in
+    /// this repository, since every byte is sent with every request.
+    static constexpr size_t kMaxLoadedSkillBytes = 256 * 1024;
+
     // ---- SkillLoader (manifest skill sets) ----
+    /// Loads from the bundled and installed roots only: a skill that exists only under a
+    /// `.claude/skills` root is not found (false). Throws SkillError naming a skill larger than
+    /// kMaxLoadedSkillBytes.
     bool loadSkill(const std::string& name) override;
     bool unloadSkill(const std::string& name) override;
     bool isLoaded(const std::string& name) const override;

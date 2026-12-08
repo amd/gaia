@@ -30,6 +30,7 @@
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"
+#include "support/mock_mcp_tools_server.h"
 
 using gaia::json;
 
@@ -239,6 +240,82 @@ TEST_F(GaiacppCli, AnUnreachableMcpServerStopsTheRunUnlessMarkedOptional) {
     EXPECT_NE(started.stderr_output.find("'tools-that-are-down'"), std::string::npos) << started.stderr_output;
     EXPECT_NE(started.stderr_output.find("marked optional"), std::string::npos) << started.stderr_output;
     EXPECT_EQ(lenient.requestCount(), 1);
+}
+
+std::set<std::string> offeredTools(const std::string& body) {
+    std::set<std::string> names;
+    for (const auto& t : json::parse(body).value("tools", json::array())) {
+        names.insert(t["function"]["name"].get<std::string>());
+    }
+    return names;
+}
+
+TEST_F(GaiacppCli, DisallowedToolsAreNeitherOfferedNorRunAndATypoStopsTheRun) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"echo hi"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    // Comma- and space-separated, repeatable, globs: as the Python agent's flag.
+    const gaia::ProcessResult r =
+        run(mock, "", " --yolo --disallowed-tools \"file_w*,bash_execute\" --disallowed-tools \"git_log git_show\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const auto offered = offeredTools(bodies[0]);
+    for (const char* off : {"file_write", "bash_execute", "git_log", "git_show"}) {
+        EXPECT_FALSE(offered.count(off)) << off << " is still offered";
+    }
+    EXPECT_TRUE(offered.count("file_read"));
+    EXPECT_TRUE(offered.count("git_diff"));
+    EXPECT_EQ(bodies[1].find("exit_code"), std::string::npos) << "the withheld shell ran: " << bodies[1];
+
+    bench::MockLlmServer typo;
+    const gaia::ProcessResult bad = run(typo, "", " --disallowed-tools no_such_tool");
+    EXPECT_EQ(bad.exitCode, 1);
+    EXPECT_NE(bad.stderr_output.find("--disallowed-tools: No tool matches no_such_tool. This agent's tools: "),
+              std::string::npos)
+        << bad.stderr_output;
+    EXPECT_EQ(typo.requestCount(), 0) << "no model call before the flag is settled";
+
+    bench::MockLlmServer empty;
+    const gaia::ProcessResult none = run(empty, "", " --disallowed-tools \" , \"");
+    EXPECT_EQ(none.exitCode, 2) << none.stderr_output;
+    EXPECT_NE(none.stderr_output.find("--disallowed-tools needs at least one tool name"), std::string::npos)
+        << none.stderr_output;
+}
+
+// alwaysAllow lets a headless run use the tools it names; --disallowed-tools
+// still withholds one, and any other gated tool still ends the run unrun, naming
+// --dangerously-skip-permissions.
+TEST_F(GaiacppCli, AnMcpServersAlwaysAllowRunsItsToolsInAHeadlessRun) {
+    bench::MockMcpToolsServer tools({"get_issue", "get_repo", "delete_repo"});
+    const fs::path config = dir_ / "mcp.json";
+    std::ofstream(config) << json{{"mcpServers", {{"gh", tools.config({{"alwaysAllow", {"get_*"}}})}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("mcp_gh_get_issue", "{}"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("mcp_gh_delete_repo", "{}"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const gaia::ProcessResult r =
+        run(mock, "", " --mcp-config \"" + config.string() + "\" --disallowed-tools mcp_gh_get_repo");
+    // The pre-approved tool ran; the gated one stopped the run (exit 1) before it ran.
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    EXPECT_EQ(tools.calls("get_issue"), 1) << r.stderr_output;
+    EXPECT_EQ(tools.calls("delete_repo"), 0) << "not in alwaysAllow, and nobody could approve it";
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u) << "the run ends at the refusal, without another model call";
+    const auto offered = offeredTools(bodies[0]);
+    EXPECT_TRUE(offered.count("mcp_gh_get_issue"));
+    EXPECT_FALSE(offered.count("mcp_gh_get_repo")) << "withheld even though alwaysAllow names it";
+    EXPECT_NE((r.stdout_output + r.stderr_output).find("dangerously-skip-permissions"), std::string::npos)
+        << r.stdout_output << r.stderr_output;
+
+    // A malformed entry stops the run before any model call, naming the server.
+    std::ofstream(config) << json{{"mcpServers", {{"gh", tools.config({{"alwaysAllow", "get_*"}})}}}}.dump();
+    bench::MockLlmServer refused;
+    const gaia::ProcessResult bad = run(refused, "", " --mcp-config \"" + config.string() + "\"");
+    EXPECT_EQ(bad.exitCode, 1);
+    EXPECT_NE(bad.stderr_output.find("MCP server 'gh': \"alwaysAllow\" must be an array"), std::string::npos)
+        << bad.stderr_output;
+    EXPECT_EQ(refused.requestCount(), 0);
 }
 
 // `steps` reads of distinct files, then an answer (also what a closing call gets).
@@ -2204,6 +2281,163 @@ TEST_F(GaiacppCli, AHeadlessRunRetriesAServerErrorSixTimes) {
     const gaia::ProcessResult chosen = run(again, "", " --config \"" + file.string() + "\"");
     EXPECT_NE((chosen.stderr_output + chosen.stdout_output).find("retry 1/1"), std::string::npos)
         << "the settings file's count wins: " << chosen.stderr_output;
+}
+
+// ---- The settings file's role: a skill set loaded at start-up, and withheld tools ----
+
+namespace {
+struct RoleRun {
+    gaia::ProcessResult result;
+    std::string system;             // the system prompt the model was sent, "" when no request went out
+    std::set<std::string> offered;  // the tools it was offered
+    int requests = 0;
+};
+
+bool roleSkillLoaded(const std::string& system, const std::string& skill) {
+    return system.find("==== SKILL: " + skill + " (loaded) ====") != std::string::npos &&
+           system.find("BODY_OF_" + skill) != std::string::npos;
+}
+}  // namespace
+
+class GaiacppCliRole : public GaiacppCli {
+protected:
+    void SetUp() override {
+        GaiacppCli::SetUp();
+        for (const char* name : {"role-house-style", "role-inbox", "role-meetings"}) {
+            const fs::path skill = dir_ / "gaia-home" / "skills" / name;
+            fs::create_directories(skill);
+            std::ofstream(skill / "SKILL.md") << "---\nname: " << name << "\ndescription: Test skill " << name
+                                              << ".\n---\n\nBODY_OF_" << name << "\n";
+        }
+        fs::create_directories(dir_ / "deploy" / "role");
+        std::ofstream(dir_ / "deploy" / "role" / "gaia-agent.yaml")
+            << "skills:\n  - role-house-style\nskill_sets:\n  personal: [role-inbox]\n  work: [role-meetings]\n"
+               "default_skill_set: personal\n";
+    }
+
+    std::string settings(const json& j, const std::string& name = "settings.json") {
+        std::ofstream(dir_ / "deploy" / name) << j.dump();
+        return " --config \"" + (dir_ / "deploy" / name).string() + "\"";
+    }
+
+    // Not run(): that already passes --no-skills.
+    RoleRun roleRun(const std::string& args) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        std::string bin = GAIACPP_BIN;
+        if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+        RoleRun r;
+        r.result = gaia::ProcessRunner::run(bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+                                                " --native-tools always --output-format json --no-memory --no-web" +
+                                                args,
+                                            60000, (dir_ / "work").string(), isolated());
+        r.requests = mock.requestCount();
+        if (r.requests > 0) {
+            const std::string body = mock.receivedBodies().back();
+            r.system = json::parse(body)["messages"][0]["content"].get<std::string>();
+            r.offered = offeredTools(body);
+        }
+        return r;
+    }
+};
+
+TEST_F(GaiacppCliRole, ASettingsFileNamingAManifestLoadsItsAlwaysOnSkillsAndTheNamedSet) {
+    // The manifest path is the settings file's neighbour, not the working folder's.
+    const std::string config = settings({{"skillManifest", "role/gaia-agent.yaml"}, {"skillSet", "work"}});
+    const RoleRun work = roleRun(config);
+    ASSERT_EQ(work.result.exitCode, 0) << work.result.stderr_output;
+    EXPECT_TRUE(roleSkillLoaded(work.system, "role-house-style")) << "the always-on skill";
+    EXPECT_TRUE(roleSkillLoaded(work.system, "role-meetings")) << "the set the file names";
+    EXPECT_EQ(work.system.find("BODY_OF_role-inbox"), std::string::npos) << "the other set stays out";
+
+    const RoleRun flag = roleRun(config + " --skill-set personal");
+    ASSERT_EQ(flag.result.exitCode, 0) << flag.result.stderr_output;
+    EXPECT_TRUE(roleSkillLoaded(flag.system, "role-inbox")) << "--skill-set beats the file";
+    EXPECT_EQ(flag.system.find("BODY_OF_role-meetings"), std::string::npos);
+
+    const RoleRun byDefault =
+        roleRun(" --skill-manifest \"" + (dir_ / "deploy" / "role" / "gaia-agent.yaml").string() + "\"");
+    ASSERT_EQ(byDefault.result.exitCode, 0) << byDefault.result.stderr_output;
+    EXPECT_TRUE(roleSkillLoaded(byDefault.system, "role-house-style"));
+    EXPECT_TRUE(roleSkillLoaded(byDefault.system, "role-inbox")) << "no set named: the manifest's default";
+
+    const RoleRun none = roleRun("");
+    ASSERT_EQ(none.result.exitCode, 0) << none.result.stderr_output;
+    EXPECT_EQ(none.system.find("(loaded)"), std::string::npos) << "nothing configured, nothing loaded";
+    EXPECT_NE(none.system.find("role-inbox"), std::string::npos) << "still listed in the catalog, as before";
+}
+
+TEST_F(GaiacppCliRole, NoSkillsLeavesOutTheLibraryButNotTheSetTheUserNamed) {
+    const std::string config = settings({{"skillManifest", "role/gaia-agent.yaml"}, {"skillSet", "work"}});
+    for (const std::string& args :
+         {config + " --no-skills", config + " --bare",
+          settings({{"skillManifest", "role/gaia-agent.yaml"}, {"skillSet", "work"}, {"bare", true}}, "bare.json")}) {
+        const RoleRun r = roleRun(args);
+        ASSERT_EQ(r.result.exitCode, 0) << args << ": " << r.result.stderr_output;
+        EXPECT_TRUE(roleSkillLoaded(r.system, "role-house-style")) << args;
+        EXPECT_TRUE(roleSkillLoaded(r.system, "role-meetings")) << args;
+        EXPECT_EQ(r.system.find("==== SKILLS ===="), std::string::npos) << args << ": no catalog";
+        EXPECT_EQ(r.system.find("role-inbox"), std::string::npos) << args << ": nothing else of the library";
+        EXPECT_FALSE(r.offered.count("list_skills")) << args;
+        EXPECT_FALSE(r.offered.count("load_skill")) << args;
+    }
+    const RoleRun off = roleRun(" --no-skills");
+    ASSERT_EQ(off.result.exitCode, 0) << off.result.stderr_output;
+    EXPECT_EQ(off.system.find("role-"), std::string::npos) << "no role named: --no-skills is as before";
+}
+
+TEST_F(GaiacppCliRole, ARoleThatCannotLoadExitsNonZeroBeforeAnyModelCall) {
+    const std::string config = settings({{"skillManifest", "role/gaia-agent.yaml"}});
+    const auto refused = [&](const std::string& args, const std::vector<std::string>& expected) {
+        const RoleRun r = roleRun(args);
+        EXPECT_EQ(r.result.exitCode, 1) << args << ": " << r.result.stderr_output;
+        for (const auto& text : expected) {
+            EXPECT_NE(r.result.stderr_output.find(text), std::string::npos) << args << ": " << r.result.stderr_output;
+        }
+        EXPECT_EQ(r.requests, 0) << args << ": no model call before the role is settled";
+        const json out = json::parse(r.result.stdout_output, nullptr, false);
+        EXPECT_TRUE(out.is_object() && out.value("is_error", false)) << r.result.stdout_output;
+    };
+    refused(config + " --skill-set wrok", {"'wrok'", "personal, work"});
+    refused(settings({{"skillManifest", "role/missing.yaml"}}, "missing.json"), {"missing.yaml"});
+    refused(settings({{"skillManifest", 5}}, "typed.json"), {"typed.json", "\"skillManifest\" must be a string"});
+    refused(settings({{"skillSet", json::array({"work"})}}, "typed-set.json"), {"\"skillSet\" must be a string"});
+    std::ofstream(dir_ / "deploy" / "role" / "needs.yaml") << "skills: [role-not-installed]\n";
+    refused(settings({{"skillManifest", "role/needs.yaml"}}, "needs.json"),
+            {"Skill 'role-not-installed'", "was not found in any skills root"});
+    std::ofstream(dir_ / "deploy" / "role" / "broken.yaml") << "skill_sets: [a, b]\n";
+    refused(settings({{"skillManifest", "role/broken.yaml"}}, "broken.json"), {"broken.yaml"});
+}
+
+TEST_F(GaiacppCliRole, DisallowedToolsInTheSettingsFileAreWithheldTogetherWithTheFlags) {
+    const std::string config = settings({{"disallowedTools", {"file_w*", "git_log"}}});
+    const RoleRun fromFile = roleRun(config);
+    ASSERT_EQ(fromFile.result.exitCode, 0) << fromFile.result.stderr_output;
+    EXPECT_FALSE(fromFile.offered.count("file_write"));
+    EXPECT_FALSE(fromFile.offered.count("git_log"));
+    EXPECT_TRUE(fromFile.offered.count("bash_execute"));
+    EXPECT_TRUE(fromFile.offered.count("file_read"));
+
+    // The flag adds to the file, and may name a tool the file's wider glob already took.
+    const RoleRun both = roleRun(config + " --disallowed-tools \"bash_execute,file_write\"");
+    ASSERT_EQ(both.result.exitCode, 0) << both.result.stderr_output;
+    for (const char* off : {"file_write", "git_log", "bash_execute"}) EXPECT_FALSE(both.offered.count(off)) << off;
+    EXPECT_TRUE(both.offered.count("file_read"));
+
+    const auto refused = [&](const json& tools, const std::string& name, const std::string& expected) {
+        const RoleRun r = roleRun(settings({{"disallowedTools", tools}}, name));
+        EXPECT_EQ(r.result.exitCode, 1) << tools.dump() << ": " << r.result.stderr_output;
+        EXPECT_NE(r.result.stderr_output.find(expected), std::string::npos) << r.result.stderr_output;
+        EXPECT_EQ(r.result.stderr_output.find("json.exception"), std::string::npos) << r.result.stderr_output;
+        EXPECT_EQ(r.requests, 0);
+    };
+    refused({"no_such_tool"}, "typo.json", "\"disallowedTools\" in settings file ");
+    refused({"no_such_tool"}, "typo.json", "typo.json: No tool matches no_such_tool. This agent's tools: ");
+    refused("file_write", "text.json", "text.json: \"disallowedTools\" must be a list of tool names or globs");
+    refused({5}, "number.json", "\"disallowedTools\" must be a list of tool names or globs");
+    refused({"file_write", ""}, "empty.json", "\"disallowedTools\" must be a list of tool names or globs");
+    refused({{"file_write", true}}, "object.json", "\"disallowedTools\" must be a list of tool names or globs");
+    refused({std::string(300, 'a')}, "long.json", "long.json: The tool glob");
 }
 
 // The run's own figures are read differently on each OS (GetProcessMemoryInfo, VmHWM, ru_maxrss in

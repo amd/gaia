@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/clean_console.h"
+#include "gaia/json_utils.h"
 #include "gaia/visible_text.h"
 
 #include <limits>
@@ -236,7 +237,7 @@ void CleanConsole::printFinalAnswer(const std::string& answer,
         if (jsonEnd != std::string::npos) {
             std::string candidate = answer.substr(jsonStart, jsonEnd - jsonStart + 1);
             try {
-                auto j = json::parse(candidate);
+                auto j = parseBoundedJson(candidate);
                 if (j.is_object()) {
                     // Best case: explicit "answer" field
                     if (j.contains("answer") && j["answer"].is_string()) {
