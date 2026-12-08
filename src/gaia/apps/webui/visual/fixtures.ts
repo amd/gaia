@@ -630,7 +630,7 @@ export async function withModelPage(page: Page, models: unknown[], plan: unknown
         'GET /providers/fireworks/models': localOnly
             ? { provider: 'fireworks', models: [], blocked: true, blocked_reason: 'Local only is on; turn it off in Settings to use cloud models.' }
             : { provider: 'fireworks', models: FIREWORKS_MODELS },
-        'GET /spending': { month: '2026-10', total_usd: 1.25, turns: 12, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price' },
+        'GET /spending': { month: '2026-10', total_usd: 1.25, turns: 12, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price', may_raise: true },
     };
     await page.route('**/api/**', async (route: Route) => {
         const url = new URL(route.request().url());

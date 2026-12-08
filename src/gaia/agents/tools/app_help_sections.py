@@ -508,7 +508,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Cloud cost and limits",
-        "Before you pick a cloud model, setup and **Settings → Agent & model** show what it\ncosts per million tokens at the provider's list price; a model with no\npublished price says \"price unknown\". In setup the listed models are a\nchoice: the provider's top pick is marked **Default** and picked, and the\nmodel you pick is the one chat uses. Once the key works, setup says so and\nnames that model. The AMD LLM Gateway is listed only on a network that can\nreach it, unless you picked it before. **Settings → Agent & model** also shows what\nthis month's cloud chats (background goal runs included) have cost and lets\nyou set a monthly limit; once it is reached, goals wait instead of running. GAIA warns\nwhen you're close, and once you reach it, it stops before sending a chat to the\ncloud and tells you how to go on: raise the limit, allow more for this month,\nor use a model on this PC. The total is an estimate at list price, with cached\ninput at its cached rate; it leaves out turns stopped before any reply, and\nturns that fail before any reply with no usage reported (an answer stopped\npartway still counts, since the provider may bill it), so your provider's bill\nis the final word.",
+        "Before you pick a cloud model, setup and **Settings → Agent & model** show what it\ncosts per million tokens at the provider's list price; a model with no\npublished price says \"price unknown\". In setup the listed models are a\nchoice: the provider's top pick is marked **Default** and picked, and the\nmodel you pick is the one chat uses. Once the key works, setup says so and\nnames that model. The AMD LLM Gateway is listed only on a network that can\nreach it, unless you picked it before. **Settings → Agent & model** also shows what\nthis month's cloud chats (background goal runs included) have cost and lets\nyou set a monthly limit; once it is reached, goals wait instead of running. GAIA warns\nwhen you're close, and once you reach it, it stops before sending a chat to the\ncloud and tells you how to go on: raise the limit, allow more for this month,\nor use a model on this PC. The total is an estimate at list price, with cached\ninput at its cached rate; it leaves out turns stopped before any reply, and\nturns that fail before any reply with no usage reported (an answer stopped\npartway still counts, since the provider may bill it), so your provider's bill\nis the final word. From a phone over mobile access you can only lower the\nlimit; raising or removing it, and allowing more for the month, happen on the\nPC running GAIA.",
     ),
     (
         "agent_ui",
@@ -739,6 +739,11 @@ SECTIONS = (
         "agent_ui",
         "The desktop app › Keeping the PC awake",
         "GAIA keeps the PC from idle-sleeping while a chat is working; see Notifications for the battery level it stops at. If the PC does sleep mid-reply, see Long responses.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Spell-check",
+        "The message box underlines misspelled words, and right-clicking one offers\nsuggestions. On Windows and macOS this uses the spell-checker built into the\nOS. The desktop app never downloads dictionaries, so on Linux, which has no\nOS spell-checker for it to use, spell-check is off, and on Windows a language\nthe OS can't check isn't checked.",
     ),
     (
         "agent_ui",

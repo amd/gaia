@@ -3200,6 +3200,11 @@ def relay_one_prompt(
     memory: str,
     max_steps: int | None,
     stats: dict | None = None,
+    allowed_paths: list | None = None,
+    folders: list | None = None,
+    withheld: list | None = None,
+    internet_off: bool = False,
+    hold_internet_off: Callable[[], ContextManager[bool]] | None = None,
 ) -> str | None:
     """One prompt through *agent_type*'s installed binary, with no chat history.
 
@@ -3208,6 +3213,10 @@ def relay_one_prompt(
     *handler* must be a background-mode ``SSEOutputHandler``: its events are
     read back here once the turn ends. *stats* receives the answer's token
     counts, failed runs included, so a caller can price the run.
+
+    *allowed_paths*, *folders*, *withheld*, *internet_off* and
+    *hold_internet_off* hold the run to a chat's scope and Internet switch, as
+    :func:`_dispatch_sidecar_query` does for a chat turn.
     """
     _dispatch_sidecar_query(
         handler,
@@ -3215,7 +3224,12 @@ def relay_one_prompt(
         history_pairs=[],
         model_id=model_id,
         agent_type=agent_type,
+        allowed_paths=allowed_paths,
+        folders=folders,
+        withheld=withheld,
         memory=memory,
+        internet_off=internet_off,
+        hold_internet_off=hold_internet_off,
         max_steps=max_steps,
     )
     # Drained only after the turn ends: safe because event_queue is unbounded.
@@ -7080,7 +7094,14 @@ def _settled_quietly(future) -> None:
 # docx_status, xlsx_status and pptx_status values, plus "empty_file" for an
 # empty file.
 PERMANENT_INDEX_FAILURES = frozenset(
-    {"corrupted", "encrypted", "empty", "empty_file", "unsupported_workbook"}
+    {
+        "corrupted",
+        "encrypted",
+        "empty",
+        "empty_file",
+        "unsupported_workbook",
+        "workbook_too_large",
+    }
 )
 
 

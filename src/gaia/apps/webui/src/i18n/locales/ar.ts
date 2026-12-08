@@ -1333,6 +1333,7 @@ const messages: Messages = {
     'docs.failureHint.empty': 'لا يحتوي ملف PDF على نص قابل للقراءة، وهذا يعني عادةً أنه ممسوح ضوئيًا. شغّل عليه التعرّف الضوئي على النصوص (OCR)، ثم أضفه مرة أخرى.',
     'docs.failureHint.emptyFile': 'هذا الملف فارغ. أضف إليه محتوى، ثم أضفه مرة أخرى.',
     'docs.failureHint.unsupportedWorkbook': 'هذا مصنّف ‎.xls قديم أو محمي بكلمة مرور. افتحه في Excel واحفظ نسخة منه بصيغة ‎.xlsx بلا كلمة مرور، ثم أضفها.',
+    'docs.failureHint.workbookTooLarge': 'هذا المصنّف أكبر من أن تتم فهرسته. قسّمه إلى مصنّفات أصغر، أو احفظ نسخة منه بالأوراق التي تحتاجها فقط، ثم أضفها.',
     'docs.drop': 'أفلت الملفات هنا لإضافتها',
     'docs.dropHint': 'ملفات PDF وTXT وMD والشيفرة البرمجية، وأكثر من 50 صيغة أخرى',
     'docs.pathHint': 'أو أدخل مسار ملف أو مجلد',
@@ -1389,6 +1390,7 @@ const messages: Messages = {
     'docs.folder.reason.empty': 'لا يحتوي «{name}» على نص قابل للقراءة، وقد يكون ممسوحًا ضوئيًا.',
     'docs.folder.reason.emptyFile': 'الملف «{name}» فارغ.',
     'docs.folder.reason.unsupportedWorkbook': '«{name}» مصنّف ‎.xls قديم أو محمي بكلمة مرور.',
+    'docs.folder.reason.workbookTooLarge': '«{name}» أكبر من أن تتم فهرسته.',
     'docs.folder.reason.serverDown': 'ينتظر «{name}» خادم النماذج في GAIA لأنه لا يستجيب.',
     'docs.folder.reason.serverBusy': 'انتهت مهلة «{name}» لأن خادم النماذج في GAIA كان مشغولًا.',
     'docs.folder.skippedFiles.unsupported': 'الملفات التي لا يستطيع GAIA إضافتها: {names}.',
@@ -3731,6 +3733,7 @@ const messages: Messages = {
     'settings.spend.limit': 'الحد الشهري ($)',
     'settings.spend.noLimit': 'بلا حد',
     'settings.spend.removeLimit': 'إزالة الحد',
+    'settings.spend.phoneLowerOnly': 'يمكنك من هاتفك خفض الحد فقط. ارفعه أو أزِله من الكمبيوتر الذي يشغّل GAIA.',
     'settings.spend.how': 'يحسب المحادثات السحابية في واجهة GAIA بسعر القائمة، مع احتساب المدخلات المخزّنة مؤقتًا بسعرها المخفّض، كما تُحسب تكلفة كل إجابة. فاتورة المزوّد هي المرجع النهائي. لا تُحتسب الأدوار التي تتوقف قبل أي رد، ولا التي تفشل قبل أي رد دون الإبلاغ عن استخدام؛ أما الإجابة التي تُوقفها في منتصفها فتُحتسب، لأن المزوّد قد يحاسب عليها. النماذج ذات السعر غير المعروف، مثل AMD LLM Gateway، لا تضيف شيئًا إلى المجموع، لكنها تتوقف أيضًا عند بلوغ الحد.',
 
     // Settings > Model: the page itself
