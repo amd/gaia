@@ -397,10 +397,12 @@ def is_trusted(
     """True when the run's commit may run in a scheduled job here. Fails closed.
 
     This repository's own branches are trusted: pushing to one takes write
-    access. A fork pull request is trusted only when its author and the author
-    of every one of its commits can write here or is in ``trusted_authors``. Any
-    lookup that errors, a deleted (ghost) author or an unlinked commit author
-    makes it untrusted.
+    access. A fork pull request is trusted only when PR ``pr_number`` really is
+    this run's (same head repository, and the run's head commit is one of its
+    commits; the number comes from a log the PR's own workflow wrote), and its
+    author and the author of every one of its commits can write here or is in
+    ``trusted_authors``. Any lookup that errors, a deleted (ghost) author or an
+    unlinked commit author makes it untrusted.
     """
     seen = {} if seen is None else seen
     head = (run.get("head_repository") or {}).get("full_name", "")
@@ -416,6 +418,13 @@ def is_trusted(
             f"::warning::not re-running pull request #{pr_number}: {e}", file=sys.stderr
         )
         return False
+    pull_head = ((pull.get("head") or {}).get("repo") or {}).get("full_name")
+    if pull_head != head or run.get("head_sha") not in {c.get("sha") for c in commits}:
+        print(
+            f"::warning::pull request #{pr_number} is not run {run.get('id')}'s",
+            file=sys.stderr,
+        )
+        return False
     logins = [(pull.get("user") or {}).get("login", "")]
     logins += [(c.get("author") or {}).get("login", "") for c in commits]
     if not commits or "ghost" in logins:
@@ -423,6 +432,25 @@ def is_trusted(
     return all(
         _can_write(login, repo, fetch, trusted_authors, seen) for login in logins
     )
+
+
+def merge_commit_ok(run: dict, repo: str, fetch: Fetch, sha: str) -> bool:
+    """True when ``sha`` is a merge of the run's head commit into main.
+
+    The SHA comes from a log the pull request's own workflow wrote, so it is
+    checked here: two parents, the second the run's head commit, the first a
+    commit on main. Any lookup error means no.
+    """
+    try:
+        commit = json.loads(fetch(f"repos/{repo}/commits/{sha}"))
+        parents = [p.get("sha") for p in commit.get("parents") or []]
+        if len(parents) != 2 or parents[1] != run.get("head_sha"):
+            return False
+        compare = json.loads(fetch(f"repos/{repo}/compare/{parents[0]}...main"))
+    except (ApiError, ValueError, AttributeError) as e:
+        print(f"::warning::could not verify merge commit {sha}: {e}", file=sys.stderr)
+        return False
+    return compare.get("status") in ("ahead", "identical")
 
 
 _MERGE_SHA = re.compile(r"\+([0-9a-f]{40}):refs/remotes/pull/(\d+)/merge")
@@ -467,7 +495,7 @@ def collect(
     groups: dict[str, dict] = {}
     ignored = 0
     log_errors: list[str] = []
-    trust_cache: dict[int, bool] = {}
+    trust_cache: dict[tuple[int, int], bool] = {}
     permissions: dict[str, bool] = {}
     for workflow in WORKFLOWS:
         runs = _pages(
@@ -530,8 +558,8 @@ def collect(
                         records.append(Record(test_id="", reason=reason, **base))
                         continue
                     runner = runner_for(job.get("labels", []))
-                    if run["id"] not in trust_cache:
-                        trust_cache[run["id"]] = is_trusted(
+                    if (run["id"], pr_number) not in trust_cache:
+                        trust_cache[(run["id"], pr_number)] = is_trusted(
                             run, repo, fetch, trusted_authors, pr_number, permissions
                         )
                     group_key = f"{framework}-{runner}-{sha[:12]}"
@@ -540,7 +568,11 @@ def collect(
                         why_not = "self-hosted runner: not re-run"
                     elif not sha:
                         why_not = "merge commit not in the log: not re-run"
-                    elif not trust_cache[run["id"]]:
+                    elif run["event"] == "pull_request" and not merge_commit_ok(
+                        run, repo, fetch, sha
+                    ):
+                        why_not = "merge commit not verified: not re-run"
+                    elif not trust_cache[(run["id"], pr_number)]:
                         why_not = "fork pull request: not re-run"
                     elif len(tests) > MAX_TESTS_PER_JOB:
                         why_not = f"{len(tests)} tests failed in one job: a real break, not re-run"

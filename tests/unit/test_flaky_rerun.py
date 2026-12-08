@@ -163,6 +163,10 @@ class FakeApi:
                 return body if isinstance(body, str) else json.dumps(body)
         if "/runs?" in path:
             return json.dumps({"workflow_runs": []})
+        if path == f"repos/amd/gaia/commits/{MERGE}":
+            return json.dumps({"parents": [{"sha": MAIN_TIP}, {"sha": HEAD}]})
+        if path == f"repos/amd/gaia/compare/{MAIN_TIP}...main":
+            return json.dumps({"status": "identical"})
         raise AssertionError(f"unexpected API call {path}")
 
 
@@ -197,6 +201,8 @@ def _job(
 SINCE = datetime(2026, 12, 7, tzinfo=timezone.utc)
 UNIT_RUNS = "repos/amd/gaia/actions/workflows/test_unit.yml/runs"
 MERGE = "c" * 40
+HEAD = "a" * 40  # every _run()'s head_sha
+MAIN_TIP = "d" * 40
 FAIL_LOG = _log(
     f"git fetch --depth=1 origin +{MERGE}:refs/remotes/pull/7/merge",
     "FAILED tests/unit/test_a.py::test_one - boom",
@@ -557,12 +563,24 @@ class Raw(str):
     """A permission response body sent as-is, not wrapped in JSON."""
 
 
-def _trust_api(author="dev", commit_authors=("dev",), perms=None, failing=()):
+def _trust_api(
+    author="dev",
+    commit_authors=("dev",),
+    perms=None,
+    failing=(),
+    pr_head_repo="dev/gaia",
+    pr_commit_shas=(HEAD,),
+):
+    shas = list(pr_commit_shas) + [f"{i:040x}" for i in range(len(commit_authors))]
     routes = {
         f"{PULL}/commits": [
-            {"author": None if a is None else {"login": a}} for a in commit_authors
+            {"sha": sha, "author": None if a is None else {"login": a}}
+            for sha, a in zip(shas, commit_authors)
         ],
-        PULL: {"user": None if author is None else {"login": author}},
+        PULL: {
+            "user": None if author is None else {"login": author},
+            "head": {"repo": {"full_name": pr_head_repo}},
+        },
     }
     for login, perm in (perms or {}).items():
         routes[f"repos/amd/gaia/collaborators/{login}/permission"] = (
@@ -778,3 +796,117 @@ def test_tested_checkout_names_its_trust_gate(job):
             "is_trusted"
             in block.rsplit("- uses: actions/checkout", 1)[0].rstrip().splitlines()[-1]
         )
+
+
+# --- the log is written by the PR's own workflow: never trust it alone -------
+
+
+def test_a_log_naming_another_prs_number_is_untrusted():
+    """A fork's workflow echoes a trusted PR's merge ref; that PR isn't this run's."""
+    api = _trust_api(pr_head_repo="trusted-dev/gaia", perms={"dev": "write"})
+    assert not _trusted(api)
+
+
+def test_a_pr_that_does_not_contain_the_runs_head_commit_is_untrusted():
+    api = _trust_api(pr_commit_shas=("e" * 40,), perms={"dev": "write"})
+    assert not _trusted(api)
+
+
+def test_a_pr_whose_head_repo_is_missing_is_untrusted():
+    api = _trust_api(pr_head_repo=None, perms={"dev": "write"})
+    assert not _trusted(api)
+
+
+def _merge_api(commit=None, compare=None, failing=()):
+    routes = {}
+    if commit is not None:
+        routes[f"repos/amd/gaia/commits/{MERGE}"] = commit
+    if compare is not None:
+        routes[f"repos/amd/gaia/compare/{MAIN_TIP}...main"] = compare
+    return _Raising(routes, failing)
+
+
+def test_the_genuine_merge_commit_is_verified():
+    assert fr.merge_commit_ok(_run(), "amd/gaia", FakeApi({}), MERGE)
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        _merge_api(commit={"parents": [{"sha": MAIN_TIP}, {"sha": "e" * 40}]}),
+        _merge_api(commit={"parents": [{"sha": HEAD}]}),
+        _merge_api(commit={"parents": []}),
+        _merge_api(
+            commit={"parents": [{"sha": MAIN_TIP}, {"sha": HEAD}, {"sha": "f" * 40}]}
+        ),
+        _merge_api(compare={"status": "diverged"}),
+        _merge_api(compare={"status": "behind"}),
+        _merge_api(compare={}),
+        _merge_api(failing=(f"repos/amd/gaia/commits/{MERGE}",)),
+        _merge_api(failing=("repos/amd/gaia/compare/",)),
+        _merge_api(commit=Raw("not json")),
+        _merge_api(commit=Raw("[]")),
+    ],
+    ids=[
+        "second-parent-is-not-the-head",
+        "one-parent",
+        "no-parents",
+        "three-parents",
+        "first-parent-off-main",
+        "first-parent-ahead-of-main",
+        "compare-says-nothing",
+        "commit-lookup-errors",
+        "compare-lookup-errors",
+        "garbled-commit",
+        "non-object-commit",
+    ],
+)
+def test_a_merge_commit_that_does_not_check_out_is_rejected(api):
+    assert not fr.merge_commit_ok(_run(), "amd/gaia", api, MERGE)
+
+
+def _forged_collect(api_routes, log):
+    api = _trust_api(perms={"dev": "write"})
+    api.routes = {
+        UNIT_RUNS: {"workflow_runs": [FORK_RUN]},
+        "repos/amd/gaia/actions/runs/900/attempts/1/jobs": {
+            "jobs": [_job(1, "failure")]
+        },
+        "repos/amd/gaia/actions/jobs/1/logs": log,
+        **api_routes,
+        **api.routes,
+    }
+    return fr.collect("amd/gaia", SINCE, api, max_groups=5)
+
+
+def test_collect_never_reruns_a_forged_merge_sha():
+    attacker = "9" * 40
+    log = _log(
+        f"git fetch origin +{attacker}:refs/remotes/pull/7/merge",
+        "FAILED tests/unit/test_a.py::test_one - boom",
+    )
+    forged = {
+        f"repos/amd/gaia/commits/{attacker}": {"parents": [{"sha": attacker}]},
+    }
+    plan = _forged_collect(forged, log)
+    assert plan["groups"] == []
+    assert plan["records"][0]["reason"] == "merge commit not verified: not re-run"
+
+
+def test_collect_never_reruns_when_the_log_names_another_pr():
+    log = _log(
+        f"git fetch origin +{MERGE}:refs/remotes/pull/8/merge",
+        "FAILED tests/unit/test_a.py::test_one - boom",
+    )
+    other = {
+        "repos/amd/gaia/pulls/8/commits": [
+            {"sha": "e" * 40, "author": {"login": "dev"}}
+        ],
+        "repos/amd/gaia/pulls/8": {
+            "user": {"login": "dev"},
+            "head": {"repo": {"full_name": "trusted/gaia"}},
+        },
+    }
+    plan = _forged_collect(other, log)
+    assert plan["groups"] == []
+    assert plan["records"][0]["reason"] == "fork pull request: not re-run"
