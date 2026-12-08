@@ -1683,8 +1683,10 @@ json WebTools::doWebSearch(const json& args) {
 
                 HttpClientConfig cfg;
                 cfg.baseUrl = origin;
-                cfg.timeoutSec = 30;
-                cfg.connectTimeoutSec = 15;
+                // Keep per-endpoint search timeouts short so a tarpitted DuckDuckGo endpoint
+                // fails fast instead of stalling for the full 30s web-tool budget.
+                cfg.timeoutSec = 8;
+                cfg.connectTimeoutSec = 5;
                 cfg.cancelCheck = clock.check();
                 if (!checkedAddress.empty()) cfg.hostAddresses[host] = checkedAddress;
                 cfg.defaultHeaders = {
@@ -1710,6 +1712,11 @@ json WebTools::doWebSearch(const json& args) {
                             hintedRetrySec = hasHint ? std::max(hintedRetrySec, *after) : *after;
                             hasHint = true;
                         }
+                        continue;
+                    }
+                    // A stalled secondary endpoint after an earlier DDG rate-limit block is the
+                    // same tarpit: keep the block reason so cooldown arms and rate_limited is set.
+                    if (status == 0 && !lastBlockReason.empty()) {
                         continue;
                     }
                     if (status >= 500) {
