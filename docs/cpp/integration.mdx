@@ -285,7 +285,7 @@ target_link_libraries(time_agent PRIVATE gaia::gaia_core)
 
 ## Using Alternative LLM Backends
 
-The GAIA C++ agent framework is **not tied to [Lemonade](https://lemonade-server.ai) or any specific LLM provider**. It talks to a standard HTTP endpoint that implements the OpenAI chat completions API. Endpoints that require a bearer token are supported through `AgentConfig::apiKey`, `AgentConfig::apiKeyEnv`, or `GAIA_API_KEY`. Switch backends by changing two fields:
+The GAIA C++ agent framework is **not tied to [Lemonade](https://lemonade-server.ai) or any specific LLM provider**. It talks to a standard HTTP endpoint that implements the OpenAI chat completions API. Endpoints that require a bearer token are supported through `AgentConfig::apiKey`, `AgentConfig::apiKeyEnv`, or `GAIA_API_KEY`; set `AgentConfig::apiKeyHeader` for one that takes its key in a named header such as `api-key`. Switch backends by changing two fields:
 
 ```cpp
 gaia::AgentConfig cfg;

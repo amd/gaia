@@ -113,6 +113,11 @@ struct GAIA_API HttpClientConfig {
     /// (matched case-insensitively).
     HttpHeaders defaultHeaders;
 
+    /// Send a base URL's user:password@ as `Authorization: Basic`, unless an
+    /// Authorization header is set. Off when the endpoint key travels in a named
+    /// header, so a request never carries two credentials.
+    bool urlSignIn = true;
+
     /// https only: verify the server certificate.
     bool verifyTls = true;
 
@@ -233,6 +238,8 @@ public:
     /// Add or replace a header sent on every request.
     void setDefaultHeader(const std::string& name, const std::string& value);
     void removeDefaultHeader(const std::string& name);
+    /// See HttpClientConfig::urlSignIn.
+    void setUrlSignIn(bool enabled);
 
     bool debug() const;
     void setDebug(bool enabled);

@@ -54,7 +54,8 @@ EXTRA_INVOCATIONS = [
     ["download", "--list"],
     ["prompt", "Reply with one word."],
     ["llm", "Reply with one word."],
-    ["-p", "Reply with one word."],
+    # Plain `gaia -p` runs gaiacpp, which this lane doesn't build.
+    ["-p", "Reply with one word.", "--harness", "gaiapy"],
 ]
 
 #: Commands whose job is to report whether the model server is up: saying
