@@ -5372,6 +5372,114 @@ TEST_F(GaiacppSidecar, ARequestWithTheTokenStillHasItsBodyRead) {
     EXPECT_EQ(mock().requestCount(), 1);
 }
 
+#ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+TEST_F(GaiacppSidecar, CleanHomeListsBundledSkillsAndRunsResearch) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto listed = send("GET", "/v1/gaia/skills", bearer());
+    ASSERT_TRUE(listed && listed->status == 200) << (listed ? listed->body : "no response");
+    const json skillsBody = json::parse(listed->body);
+    ASSERT_TRUE(skillsBody["skills"].is_array()) << listed->body;
+    int bundledCount = 0;
+    bool hasResearchReport = false;
+    for (const auto& s : skillsBody["skills"]) {
+        if (s.value("source", "") == "agent-bundled") {
+            ++bundledCount;
+            if (s.value("name", "") == "research-report") hasResearchReport = true;
+        }
+    }
+    EXPECT_GE(bundledCount, 10) << listed->body;
+    EXPECT_TRUE(hasResearchReport) << "research-report missing from agent-bundled skills";
+    EXPECT_TRUE(skillsBody["invalid"].is_object() && skillsBody["invalid"].empty()) << listed->body;
+
+    mock().pushResponse(answerReply("Cited report on lighthouses."));
+    Turn t(port_, queryBody("r-research", "/research history of lighthouses", {{"session_id", "chat-research"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    ASSERT_FALSE(t.events().empty());
+    const json finalEv = t.events().back();
+    EXPECT_FALSE(finalEv.value("failed", false)) << t.describe();
+    EXPECT_EQ(finalEv.value("answer", ""), "Cited report on lighthouses.");
+
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    EXPECT_NE(bodies[0].find("## Research mode"), std::string::npos);
+    EXPECT_NE(bodies[0].find("# Research Report"), std::string::npos);
+}
+#endif
+
+TEST_F(GaiacppSidecar, HybridModelInQueryResolvesAndEmitsRoute) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    // 1. No hybrid_cheap_model configured: falls back to GAIA's default hybrid cheap model.
+    mock().pushResponse(answerReply("From default hybrid."));
+    Turn t1(port_, queryBody("r-hyb-1", "hello", {{"session_id", "s-hyb"}, {"model", "hybrid"}}));
+    ASSERT_TRUE(t1.waitDone()) << t1.describe();
+    ASSERT_EQ(t1.status(), 200) << t1.describe();
+    expectSingleTerminal(t1.events(), "final");
+    const json f1 = t1.events().back();
+    EXPECT_EQ(f1.value("answer", ""), "From default hybrid.");
+    ASSERT_TRUE(f1.contains("route") && f1["route"].is_object()) << f1.dump();
+    EXPECT_EQ(f1["route"].value("model", ""), "amd.DeepSeek-V4.1-Flash");
+    ASSERT_EQ(mock().receivedBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock().receivedBodies()[0]).value("model", ""), "amd.DeepSeek-V4.1-Flash");
+    for (const auto& body : mock().receivedLoadBodies()) {
+        EXPECT_NE(json::parse(body).value("model_name", ""), "hybrid");
+    }
+
+    // 2. Custom hybrid_cheap_model in config.json (case/whitespace insensitive " Hybrid ").
+    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "fireworks.glm-5p3-flash"}}.dump();
+    mock().pushResponse(reply("From custom hybrid."));
+    Turn t2(port_, queryBody("r-hyb-2", "second turn", {{"session_id", "s-hyb"}, {"model", " Hybrid "}}));
+    ASSERT_TRUE(t2.waitDone()) << t2.describe();
+    ASSERT_EQ(t2.status(), 200) << t2.describe();
+    expectSingleTerminal(t2.events(), "final");
+    const json f2 = t2.events().back();
+    EXPECT_EQ(f2.value("answer", ""), "From custom hybrid.");
+    ASSERT_TRUE(f2.contains("route") && f2["route"].is_object()) << f2.dump();
+    EXPECT_EQ(f2["route"].value("model", ""), "fireworks.glm-5p3-flash");
+    ASSERT_EQ(mock().receivedBodies().size(), 2u);
+    EXPECT_EQ(json::parse(mock().receivedBodies()[1]).value("model", ""), "fireworks.glm-5p3-flash");
+
+    // 3. Switching back to a concrete model on the same session must not leak a stale route.
+    mock().pushResponse(answerReply("Concrete model."));
+    Turn t3(port_, queryBody("r-hyb-3", "third turn", {{"session_id", "s-hyb"}, {"model", "mock-model"}}));
+    ASSERT_TRUE(t3.waitDone()) << t3.describe();
+    ASSERT_EQ(t3.status(), 200) << t3.describe();
+    expectSingleTerminal(t3.events(), "final");
+    EXPECT_FALSE(t3.events().back().contains("route")) << t3.events().back().dump();
+
+    // 4. Self-referential hybrid_cheap_model fails loudly without calling Lemonade.
+    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "hybrid"}}.dump();
+    Turn t4(port_, queryBody("r-hyb-4", "bad config", {{"session_id", "s-hyb"}, {"model", "hybrid"}}));
+    ASSERT_TRUE(t4.waitDone()) << t4.describe();
+    expectSingleTerminal(t4.events(), "error");
+    EXPECT_NE(t4.events().back().value("detail", "").find("hybrid_cheap_model"), std::string::npos)
+        << t4.events().back().dump();
+    EXPECT_EQ(mock().receivedBodies().size(), 3u);
+}
+
+TEST_F(GaiacppSidecar, HybridLaunchModelResolvesInInitAndQuery) {
+    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("hybrid")}}));
+
+    const auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    ASSERT_EQ(init->status, 200) << init->body;
+    const json initJson = json::parse(init->body);
+    EXPECT_EQ(initJson["model"].value("id", ""), "amd.CustomCheap");
+
+    mock().pushResponse(answerReply("From launch hybrid."));
+    Turn t(port_, queryBody("r-hyb-launch", "hi"));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    expectSingleTerminal(t.events(), "final");
+    ASSERT_TRUE(t.events().back().contains("route")) << t.events().back().dump();
+    EXPECT_EQ(t.events().back()["route"].value("model", ""), "amd.CustomCheap");
+    ASSERT_EQ(mock().receivedBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock().receivedBodies()[0]).value("model", ""), "amd.CustomCheap");
+}
+
 // Full access means no card: deleting a memory and opening a link run unasked. A loopback link gets
 // past the approval and is then refused by the address screen, so no browser opens here.
 TEST_F(GaiacppSidecar, FullAccessForgetsAndOpensLinksWithoutACard) {
