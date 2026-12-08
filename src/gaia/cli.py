@@ -10513,7 +10513,7 @@ def handle_mcp_start(args):
 
     try:
         # Import and start the HTTP-native MCP bridge
-        from gaia.mcp.mcp_bridge import BridgeBindError, resolve_bind_host
+        from gaia.mcp.bind import BridgeBindError, resolve_bind_host
         from gaia.mcp.mcp_bridge import start_server as start_mcp_http
 
         allow_remote = getattr(args, "allow_remote", False)
