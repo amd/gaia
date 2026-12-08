@@ -141,15 +141,18 @@ jobs:
           "$VENV/bin/python" -m pytest tests/hardware/test_linux_halo_user_issues.py \
             -v -s -rA --timeout=3600 -p no:cacheprovider
 
-      # gaiacpp as main last built it for Linux: this job has no C++ toolchain
-      # step, and a tag's own build is not finished when this starts.
-      - name: Fetch main's gaiacpp
+      # This job has no C++ toolchain step. A tag tests the gaiacpp build_agents.yml
+      # built from that tag, waiting for it; a dispatch takes main's newest.
+      - name: Fetch the gaiacpp under test
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_SHA: ${{ github.ref_type == 'tag' && github.sha || '' }}
         run: |
           set -euo pipefail
-          binary="$("$VENV/bin/python" util/fetch_ci_gaiacpp.py --out "$RUNNER_TEMP/linux-halo-gaiacpp")"
+          from=()
+          if [ -n "$TAG_SHA" ]; then from=(--sha "$TAG_SHA" --wait-minutes 120); fi
+          binary="$("$VENV/bin/python" util/fetch_ci_gaiacpp.py --out "$RUNNER_TEMP/linux-halo-gaiacpp" "${from[@]}")"
           "$binary" --version
           echo "GAIA_TEST_GAIACPP=$binary" >> "$GITHUB_ENV"
 
