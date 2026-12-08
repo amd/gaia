@@ -465,6 +465,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
+        agents/gaiacpp/result_schema.cpp
     )
     # The environment-path helper is shared with gaia_core but stays internal.
     target_include_directories(gaiacpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -577,6 +578,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         tests/test_cli_setup.cpp
+        agents/gaiacpp/result_schema.cpp
+        tests/test_result_schema.cpp
         tests/test_console.cpp
         tests/test_console_and_card_text.cpp
         tests/test_http_client.cpp

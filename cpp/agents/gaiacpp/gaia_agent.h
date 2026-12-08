@@ -79,6 +79,8 @@ public:
         // Instructions from the program that started the run, put after everything else in the
         // system prompt. Empty = the prompt is exactly the agent's own.
         std::string appendSystemPrompt;
+        // A JSON Schema the final answer must meet, as JSON text; empty = a free-text answer.
+        std::string answerSchema;
     };
 
     /// Have a host ask the user before a tool is refused a path outside the

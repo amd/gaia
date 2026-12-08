@@ -895,6 +895,107 @@ TEST_F(GaiacppCli, AnUnknownSessionOrAnEmptyFolderIsAnErrorNeverAFreshStart) {
     EXPECT_NE(stdio.stderr_output.find("go with -p"), std::string::npos) << stdio.stderr_output;
 }
 
+namespace {
+const json kTodoSchema = {{"type", "object"},
+                          {"required", json::array({"todos"})},
+                          {"properties", {{"todos", {{"type", "array"}, {"items", {{"type", "string"}}}}}}}};
+}  // namespace
+
+TEST_F(GaiacppCli, AnAnswerThatMeetsTheSchemaComesBackAsStructuredResult) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("```json\n{\"todos\": []}\n```"), 50, 0, 5));
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    const gaia::ProcessResult r = run(mock, "", " --json-schema \"" + schema.string() + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["structured_result"], json({{"todos", json::array({"fix the parser"})}}));
+    EXPECT_EQ(out["result"], R"({"todos": ["fix the parser"]})") << "the answer as written stays in result";
+    EXPECT_EQ(out["num_llm_calls"], 1) << "no repair was needed";
+    EXPECT_FALSE(out.contains("schema_errors"));
+    const SentPrompt sent = sentPrompt(mock.receivedBodies()[0]);
+    EXPECT_NE(sent.system.find("## Answer format"), std::string::npos);
+    EXPECT_NE(sent.system.find("\"todos\""), std::string::npos) << "the model was not shown the schema";
+
+    // Inline schema; one ```json fence is read as the answer; text output prints the JSON alone.
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const gaia::ProcessResult text = gaia::ProcessRunner::run(
+        bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+            " --native-tools always --no-memory --no-skills --no-web --json-schema \"{\\\"type\\\":\\\"object\\\"}\"",
+        60000, (dir_ / "work").string(), isolated());
+    ASSERT_EQ(text.exitCode, 0) << text.stderr_output;
+    EXPECT_EQ(text.stdout_output.substr(0, text.stdout_output.find_last_not_of("\r\n") + 1), R"({"todos":[]})");
+}
+
+TEST_F(GaiacppCli, AnAnswerThatMissesTheSchemaGetsOneRepairWithoutTools) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("The TODOs are: fix the parser."), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 30, 0, 7));
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    const gaia::ProcessResult r = run(mock, "", " --json-schema \"" + schema.string() + "\"");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["structured_result"], json({{"todos", json::array({"fix the parser"})}}));
+    EXPECT_EQ(out["num_llm_calls"], 2);
+    EXPECT_EQ(out["input_tokens"], 80) << "the repair request is counted";
+    EXPECT_EQ(out["output_tokens"], 12);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const json repair = json::parse(bodies[1]);
+    EXPECT_FALSE(repair.contains("tools")) << "the repair request offers no tools";
+    const std::string asked = repair["messages"].back()["content"].get<std::string>();
+    EXPECT_NE(asked.find("The TODOs are: fix the parser."), std::string::npos) << asked;
+    EXPECT_NE(asked.find("not a JSON value"), std::string::npos) << asked;
+}
+
+TEST_F(GaiacppCli, AnAnswerStillOffTheSchemaAfterTheRepairFailsTheRunNeverFreeText) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer(R"({"todos": "fix the parser"})"), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer(R"({"todo": ["fix the parser"]})"), 30, 0, 7));
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    const gaia::ProcessResult r = run(mock, "", " --json-schema \"" + schema.string() + "\"");
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["status"], "error");
+    EXPECT_EQ(out["is_error"], true);
+    EXPECT_FALSE(out.contains("structured_result"));
+    EXPECT_EQ(out["schema_errors"], json::array({"$.todos: required, but missing"})) << out.dump();
+    EXPECT_EQ(mock.requestCount(), 2) << "exactly one repair attempt";
+    EXPECT_NE(r.stderr_output.find("after one repair attempt"), std::string::npos) << r.stderr_output;
+}
+
+TEST_F(GaiacppCli, ASchemaThatCantBeCheckedStopsBeforeTheModelIsAsked) {
+    bench::MockLlmServer mock;
+    const auto record = [&](const std::string& args, const std::string& says) {
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 1) << args << ": " << r.stderr_output;
+        const json out = json::parse(r.stdout_output, nullptr, false);
+        ASSERT_TRUE(out.is_object()) << r.stdout_output;
+        EXPECT_EQ(out.value("status", ""), "error");
+        EXPECT_NE(out.value("result", "").find(says), std::string::npos) << out.dump();
+    };
+    const fs::path unsupported = dir_ / "if.schema.json";
+    std::ofstream(unsupported) << json{{"if", {{"type", "string"}}}, {"then", true}}.dump();
+    record(" --json-schema \"" + unsupported.string() + "\"", "\"if\" is not a keyword gaiacpp checks");
+    const fs::path broken = dir_ / "broken.schema.json";
+    std::ofstream(broken) << "{ \"type\": ";
+    record(" --json-schema \"" + broken.string() + "\"", "is not valid JSON");
+    record(" --json-schema \"" + (dir_ / "missing.json").string() + "\"", "Cannot read --json-schema");
+    EXPECT_EQ(mock.requestCount(), 0);
+
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const gaia::ProcessResult stdio = gaia::ProcessRunner::run(
+        bin + " --stdio --json-schema x.json -m mock-model --base-url " + mock.baseUrl(), 30000,
+        (dir_ / "work").string(), isolated());
+    EXPECT_EQ(stdio.exitCode, 2) << stdio.stderr_output;
+    EXPECT_NE(stdio.stderr_output.find("--json-schema goes with -p"), std::string::npos) << stdio.stderr_output;
+}
+
 TEST_F(GaiacppCli, ServeWithoutAKeyDoesNotStart) {
     bench::MockLlmServer mock;
     std::string bin = GAIACPP_BIN;
