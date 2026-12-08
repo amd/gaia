@@ -475,6 +475,7 @@ def _git(cwd, *args):
         cwd=cwd,
         check=True,
         capture_output=True,
+        timeout=60,
     )
 
 
@@ -575,3 +576,14 @@ def test_diff_coverage_bad_base_fails_loudly(repo, capsys):
         == 2
     )
     assert "::error" in capsys.readouterr().out
+
+
+def test_diff_coverage_git_timeout_fails_loudly(repo, capsys, monkeypatch):
+    def hang(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(dc.subprocess, "run", hang)
+    assert (
+        dc.main(["--base", "HEAD^1", "--coverage", "x.xml", "--root", str(repo)]) == 2
+    )
+    assert "did not finish in 120s" in capsys.readouterr().out

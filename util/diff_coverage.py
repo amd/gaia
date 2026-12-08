@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from coverage_areas import read_cobertura  # noqa: E402
 
 ROOTS = ("src/gaia", "hub/agents")
+GIT_TIMEOUT_SECONDS = 120
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -44,9 +45,21 @@ def changed_lines(base: str, root: Path) -> dict[str, set[int]]:
         "--",
         *ROOTS,
     ]
-    proc = subprocess.run(
-        cmd, cwd=root, capture_output=True, text=True, encoding="utf-8", check=False
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=GIT_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(
+            f"`{' '.join(cmd)}` did not finish in {GIT_TIMEOUT_SECONDS}s; "
+            "re-run the job, and check the runner if it repeats"
+        ) from e
     if proc.returncode != 0:
         raise RuntimeError(f"`{' '.join(cmd)}` failed: {proc.stderr.strip()}")
     return parse_diff(proc.stdout)
