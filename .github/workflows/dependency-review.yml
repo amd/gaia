@@ -61,4 +61,7 @@ jobs:
           # Intel Macs only: cryptography <49 is the last with an x86_64 wheel (#5529).
           # GHSA-g6cj-pr64-35w5 is PKCS#7 decryption, which GAIA never calls.
           allow-ghsas: GHSA-jwv3-5hgf-82ww, GHSA-g6cj-pr64-35w5
+          # patchelf is a Linux build tool in the gaiapy freeze lock, never bundled;
+          # check_bundle_licenses.py fails a binary that carries GPL code.
+          allow-dependencies-licenses: pkg:pypi/patchelf
           comment-summary-in-pr: on-failure
