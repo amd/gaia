@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -49,7 +50,7 @@ std::string executableDir() {
     wchar_t buf[MAX_PATH];
     const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
     if (n == 0 || n == MAX_PATH) return "";
-    return fs::path(std::wstring(buf, n)).parent_path().string();
+    return fs::path(std::wstring(buf, n)).parent_path().u8string();
 #elif defined(__APPLE__)
     char buf[PATH_MAX];
     uint32_t size = sizeof(buf);
@@ -93,7 +94,7 @@ void removeStaleInstallLeftovers(const fs::path& root, const std::string& name) 
     const auto cutoff = fs::file_time_type::clock::now() - std::chrono::hours(24);
     std::vector<fs::path> stale;
     for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string leaf = it->path().filename().string();
+        const std::string leaf = it->path().filename().u8string();
         if (!isInstallLeftover(leaf) || leaf.rfind("." + name + ".", 0) != 0) continue;
         std::error_code timeEc;
         const auto written = fs::last_write_time(it->path(), timeEc);
@@ -107,19 +108,107 @@ bool isClaudeRoot(const std::string& label) { return label.rfind("claude-", 0) =
 
 } // namespace
 
+namespace {
+// Where gaiapy keeps project_trust.json: beside config.json.
+fs::path projectTrustStore() {
+    const std::string configFile = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
+    if (!configFile.empty()) return fs::u8path(configFile).parent_path() / "project_trust.json";
+    const std::string configDir = paths::normalize(paths::envValue("GAIA_CONFIG_DIR"));
+    const std::string dir = configDir.empty() ? paths::gaiaHome() : configDir;
+    return dir.empty() ? fs::path() : fs::u8path(dir) / "project_trust.json";
+}
+
+// A folder as the store compares it: absolute, links resolved, no trailing separator, and on
+// Windows lower case with backslashes (Python's normcase).
+std::string trustKey(const fs::path& folder) {
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::absolute(folder, ec), ec);
+    if (ec) p = fs::absolute(folder, ec).lexically_normal();
+    std::string key = p.make_preferred().u8string();
+    while (key.size() > 1 && (key.back() == '/' || key.back() == '\\') && key[key.size() - 2] != ':') key.pop_back();
+#ifdef _WIN32
+    for (auto& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#endif
+    return key;
+}
+
+bool isCodeRepository(const fs::path& dir) {
+    static const char* const vcs[] = {".git", ".hg", ".svn"};
+    static const char* const manifests[] = {"pyproject.toml", "setup.py", "setup.cfg", "requirements.txt",
+                                            "package.json", "Cargo.toml", "go.mod", "pom.xml", "build.gradle",
+                                            "build.gradle.kts", "CMakeLists.txt", "Makefile", "Gemfile",
+                                            "composer.json"};
+    std::error_code ec;
+    for (const char* d : vcs) {
+        if (fs::is_directory(dir / d, ec)) return true;
+    }
+    for (const char* f : manifests) {
+        if (fs::is_regular_file(dir / f, ec)) return true;
+    }
+    return false;
+}
+}  // namespace
+
+std::string SkillLibrary::projectFolder(const std::string& cwd) {
+    std::error_code ec;
+    const fs::path target = fs::weakly_canonical(fs::absolute(fs::u8path(cwd), ec), ec);
+    const std::string home = paths::homeDir();
+    const std::string homeKey = home.empty() ? "" : trustKey(fs::u8path(home));
+    for (fs::path at = target;; at = at.parent_path()) {
+        if (!homeKey.empty() && trustKey(at) == homeKey) break;
+        if (at == at.parent_path()) break;
+        if (isCodeRepository(at)) return at.u8string();
+    }
+    return target.u8string();
+}
+
+bool SkillLibrary::projectTrusted(const std::string& folder) {
+    const fs::path store = projectTrustStore();
+    if (store.empty()) return false;
+    std::ifstream in(store, std::ios::binary);
+    if (!in) return false;
+    std::stringstream buf;
+    buf << in.rdbuf();
+    const json doc = json::parse(buf.str(), nullptr, /*allow_exceptions=*/false);
+    if (doc.is_discarded() || !doc.is_object()) {
+        std::cerr << "gaiacpp: ignoring " << store.u8string() << ": it is not a JSON object.\n";
+        return false;
+    }
+    const std::string wanted = trustKey(fs::u8path(folder));
+    for (auto it = doc.begin(); it != doc.end(); ++it) {
+        if (trustKey(fs::u8path(it.key())) != wanted || !it.value().is_object()) continue;
+        const auto decision = it.value().find("decision");
+        return decision != it.value().end() && decision->is_string() && decision->get<std::string>() == "trusted";
+    }
+    return false;
+}
+
 std::vector<SkillRoot> SkillLibrary::defaultRoots() {
     std::vector<SkillRoot> roots;
     const std::string exe = executableDir();
-    if (!exe.empty()) roots.push_back({"agent-bundled", (fs::path(exe) / "skills").string(), true, false});
+    if (!exe.empty()) roots.push_back({"agent-bundled", (fs::u8path(exe) / "skills").u8string(), true, false});
     const std::string home = paths::homeDir();
     const std::string userSkills = paths::userSkills();
     if (!userSkills.empty()) {
         roots.push_back({"user", userSkills, true, false});
     }
     std::error_code ec;
-    roots.push_back({"claude-project", (fs::current_path(ec) / ".claude" / "skills").string(), false, true});
+    const fs::path cwd = fs::current_path(ec);
+    const fs::path projectSkills = cwd / ".claude" / "skills";
+    // A cloned repository's skills are its author's instructions: they load once the user trusts it.
+    const std::string project = ec ? "" : projectFolder(cwd.u8string());
+    if (!project.empty() && projectTrusted(project)) {
+        roots.push_back({"claude-project", projectSkills.u8string(), false, true});
+    } else if (fs::is_directory(projectSkills, ec)) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) {
+            std::cerr << "gaiacpp: not loading the skills in " << projectSkills.u8string()
+                      << ": this project folder isn't trusted. To load them, run: gaia trust add \"" << project
+                      << "\"\n";
+        }
+    }
     if (!home.empty()) {
-        roots.push_back({"claude-import", (fs::path(home) / ".claude" / "skills").string(), false, true});
+        roots.push_back({"claude-import", (fs::u8path(home) / ".claude" / "skills").u8string(), false, true});
     }
     return roots;
 }
@@ -132,10 +221,11 @@ void SkillLibrary::refresh() {
     shadowed_.clear();
     for (const auto& root : roots_) {
         std::error_code ec;
-        if (!fs::is_directory(root.path, ec)) continue;
+        const fs::path rootPath = fs::u8path(root.path);
+        if (!fs::is_directory(rootPath, ec)) continue;
         std::vector<fs::path> dirs;
-        for (const auto& entry : fs::directory_iterator(root.path, ec)) {
-            if (isInstallLeftover(entry.path().filename().string())) continue;
+        for (const auto& entry : fs::directory_iterator(rootPath, ec)) {
+            if (isInstallLeftover(entry.path().filename().u8string())) continue;
             if (entry.is_directory(ec) && fs::is_regular_file(entry.path() / "SKILL.md", ec)) {
                 dirs.push_back(entry.path());
             }
@@ -144,8 +234,8 @@ void SkillLibrary::refresh() {
         for (const auto& dir : dirs) {
             try {
                 Skill s = isClaudeRoot(root.label)
-                              ? parseProjectSkillMetadata(dir.string(), root.label, root.readOnly)
-                              : parseSkillMetadata(dir.string(), root.label, root.readOnly);
+                              ? parseProjectSkillMetadata(dir.u8string(), root.label, root.readOnly)
+                              : parseSkillMetadata(dir.u8string(), root.label, root.readOnly);
                 auto it = skills_.find(s.name);
                 if (it != skills_.end()) {
                     shadowed_.push_back(s.name + " (" + root.label + ") shadowed by " + it->second.root);
@@ -153,7 +243,7 @@ void SkillLibrary::refresh() {
                 }
                 skills_.emplace(s.name, std::move(s));
             } catch (const std::exception& e) {
-                failures_.push_back(dir.string() + ": " + e.what());
+                failures_.push_back(dir.u8string() + ": " + e.what());
             }
         }
     }
@@ -286,17 +376,17 @@ std::string SkillLibrary::userRoot() {
 std::string SkillLibrary::installFromFolder(const std::string& source, const std::string& destRoot,
                                             bool allowExperimental, std::string* tierOut) {
     std::error_code ec;
-    fs::path src = fs::absolute(source, ec);
+    fs::path src = fs::absolute(fs::u8path(source), ec);
     if (fs::is_regular_file(src, ec) && src.filename() == "SKILL.md") src = src.parent_path();
     if (!fs::is_regular_file(src / "SKILL.md", ec)) {
-        throw SkillError("No SKILL.md in " + src.string() + ". Point at the skill's folder.");
+        throw SkillError("No SKILL.md in " + src.u8string() + ". Point at the skill's folder.");
     }
     // Validates the frontmatter and that the folder is named after the skill.
-    const Skill skill = parseSkillFile(src.string(), "user", false, true);
-    validateSkill(skill, (src / "SKILL.md").string());
-    requirePlainSkillBundle(src.string());
+    const Skill skill = parseSkillFile(src.u8string(), "user", false, true);
+    validateSkill(skill, (src / "SKILL.md").u8string());
+    requirePlainSkillBundle(src.u8string());
     const SkillSignature sig =
-        verifySkillBundle(src.string(), skill.name, skill.version.value_or(""), destRoot);
+        verifySkillBundle(src.u8string(), skill.name, skill.version.value_or(""), destRoot);
     if (tierOut) *tierOut = sig.tier();
     if (sig.tier() == "experimental" && !allowExperimental) {
         throw SkillError(
@@ -307,11 +397,11 @@ std::string SkillLibrary::installFromFolder(const std::string& source, const std
             "rerun with --allow-experimental.");
     }
 
-    const fs::path root(destRoot);
+    const fs::path root = fs::u8path(destRoot);
     fs::create_directories(root, ec);
-    if (ec) throw SkillError("Can't create " + root.string() + ": " + ec.message());
+    if (ec) throw SkillError("Can't create " + root.u8string() + ": " + ec.message());
     const fs::path target = root / skill.name;
-    if (fs::equivalent(src, target, ec)) return target.string();  // already in place
+    if (fs::equivalent(src, target, ec)) return target.u8string();  // already in place
     removeStaleInstallLeftovers(root, skill.name);
     const std::string suffix = installSuffix();
     const fs::path staging = root / ("." + skill.name + ".installing-" + suffix);
@@ -319,7 +409,7 @@ std::string SkillLibrary::installFromFolder(const std::string& source, const std
     if (ec) {
         std::error_code ignore;
         fs::remove_all(staging, ignore);
-        throw SkillError("Copying " + src.string() + " failed: " + ec.message());
+        throw SkillError("Copying " + src.u8string() + " failed: " + ec.message());
     }
     const fs::path retired = root / ("." + skill.name + ".old-" + suffix);
     // Another install of this skill may put its copy in place between the two renames.
@@ -340,11 +430,11 @@ std::string SkillLibrary::installFromFolder(const std::string& source, const std
         }
         if (fs::exists(target, ignore)) fs::remove_all(retired, ignore);
         fs::remove_all(staging, ignore);
-        throw SkillError("Installing into " + target.string() + " failed: " + why +
+        throw SkillError("Installing into " + target.u8string() + " failed: " + why +
                          ". Close anything using that folder and install again.");
     }
     fs::remove_all(retired, ec);
-    return target.string();
+    return target.u8string();
 }
 
 std::string SkillLibrary::hubUrl() {
@@ -424,9 +514,9 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
     // cmd.exe would run a tar.bat in the working folder first.
     const std::string tar = systemProgramPath("tar.exe");
     // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-    const std::string cmd = "\"\"" + tar + "\" -xf \"" + zip.string() + "\" -C \"" + (work / "x").string() + "\"\"";
+    const std::string cmd = "\"\"" + tar + "\" -xf \"" + zip.u8string() + "\" -C \"" + (work / "x").u8string() + "\"\"";
 #else
-    const std::string cmd = "unzip -q -o '" + zip.string() + "' -d '" + (work / "x").string() + "'";
+    const std::string cmd = "unzip -q -o '" + zip.u8string() + "' -d '" + (work / "x").u8string() + "'";
 #endif
     const ProcessResult r = ProcessRunner::run(cmd, 60000);
     if (r.exitCode != 0) {
@@ -438,7 +528,7 @@ std::string SkillLibrary::installFromHub(const std::string& name, const std::str
     fs::path skillDir = work / "x" / name;
     if (!fs::is_regular_file(skillDir / "SKILL.md", ec)) skillDir = work / "x";
     try {
-        const std::string where = installFromFolder(skillDir.string(), destRoot, allowExperimental, tierOut);
+        const std::string where = installFromFolder(skillDir.u8string(), destRoot, allowExperimental, tierOut);
         fs::remove_all(work, ec);
         return where;
     } catch (...) {
@@ -451,11 +541,11 @@ bool SkillLibrary::removeInstalled(const std::string& name, const std::string& r
     if (name.empty() || name.find_first_of("/\\") != std::string::npos || name[0] == '.') {
         throw SkillError("Not a skill name: '" + name + "'");
     }
-    const fs::path target = fs::path(root) / name;
+    const fs::path target = fs::u8path(root) / fs::u8path(name);
     std::error_code ec;
     if (!fs::is_regular_file(target / "SKILL.md", ec)) return false;
     fs::remove_all(target, ec);
-    if (ec) throw SkillError("Removing " + target.string() + " failed: " + ec.message());
+    if (ec) throw SkillError("Removing " + target.u8string() + " failed: " + ec.message());
     return true;
 }
 

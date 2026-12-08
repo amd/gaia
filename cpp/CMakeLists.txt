@@ -51,7 +51,7 @@ endif()
 
 # Integration tests require a running Lemonade server -- always OFF by default.
 option(GAIA_BUILD_INTEGRATION_TESTS
-    "Build LLM integration tests (requires lemonade-server with Qwen3-4B-Instruct-2507-GGUF loaded)" OFF)
+    "Build LLM integration tests (requires Qwen and Gemma models available in Lemonade)" OFF)
 
 # Performance benchmarks -- always OFF by default.
 option(GAIA_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
@@ -115,16 +115,14 @@ endif()
 # A request or response may carry at most 100 header lines of 8 KiB each.
 # EXPECT_100_THRESHOLD=0: the client sends a request body at once, with no
 # "Expect: 100-continue" round trip (and up to a second's wait) before each model call.
-# The two DISABLE switches keep HTTPS trust where it was, in OpenSSL's own store,
-# instead of this release's new defaults (Schannel on Windows; the Keychain on
-# macOS, which also needs the Security and CoreFoundation frameworks linked).
+# HTTPS trust uses cpp-httplib's platform defaults (macOS Keychain via Security +
+# CoreFoundation; Windows Schannel via crypt32; OpenSSL default verify paths on Linux)
+# so static OpenSSL builds trust the same roots as the host OS.
 add_compile_definitions(
     CPPHTTPLIB_LISTEN_BACKLOG=128
     CPPHTTPLIB_HEADER_MAX_LENGTH=8192
     CPPHTTPLIB_HEADER_MAX_COUNT=100
     CPPHTTPLIB_EXPECT_100_THRESHOLD=0
-    CPPHTTPLIB_DISABLE_WINDOWS_AUTOMATIC_ROOT_CERTIFICATES_UPDATE
-    CPPHTTPLIB_DISABLE_MACOSX_AUTOMATIC_ROOT_CERTIFICATES
 )
 
 # yaml-cpp (private dependency -- SKILL.md frontmatter parsing).
@@ -276,6 +274,8 @@ add_library(gaia_core
     src/json_utils.cpp
     src/http_client.cpp
     src/lemonade_client.cpp
+    src/local_only.cpp
+    src/planted_instructions.cpp
     src/agent.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
@@ -299,12 +299,14 @@ add_library(gaia_core
     src/skill_signing.cpp
     src/database.cpp
     src/api_server.cpp
+    src/egress.cpp
     src/web_tools.cpp
     src/workspace.cpp
     src/shell_guard.cpp
     src/document_index.cpp
     src/memory_store.cpp
     src/automation_store.cpp
+    src/replace_file.cpp
     src/media_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
@@ -417,13 +419,33 @@ if(OpenSSL_FOUND AND OPENSSL_VERSION VERSION_LESS 3.0)
         "-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON.")
 endif()
 if(OpenSSL_FOUND)
+    # Platform trust-store libraries used by cpp-httplib's OpenSSL client
+    # (Keychain on macOS, CryptoAPI/Schannel on Windows).
+    set(GAIA_SSL_PLATFORM_LIBS)
+    if(APPLE)
+        list(APPEND GAIA_SSL_PLATFORM_LIBS "-framework CoreFoundation" "-framework Security")
+    elseif(WIN32)
+        list(APPEND GAIA_SSL_PLATFORM_LIBS crypt32)
+    endif()
     target_compile_definitions(gaia_core PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-    target_link_libraries(gaia_core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_link_libraries(gaia_core PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
     set(GAIA_REQUIRE_FIND_OPENSSL TRUE)
     message(STATUS "GAIA SSL: enabled")
 else()
     set(GAIA_REQUIRE_FIND_OPENSSL FALSE)
     message(STATUS "GAIA SSL: not available (HTTP only)")
+endif()
+
+# gzip Content-Encoding support — auto-detected so web_fetch can decode compressed pages.
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+    target_compile_definitions(gaia_core PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+    target_link_libraries(gaia_core PRIVATE ZLIB::ZLIB)
+    set(GAIA_REQUIRE_FIND_ZLIB TRUE)
+    message(STATUS "GAIA ZLIB: enabled")
+else()
+    set(GAIA_REQUIRE_FIND_ZLIB FALSE)
+    message(STATUS "GAIA ZLIB: not available (gzip responses unsupported)")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -460,7 +482,11 @@ if(GAIA_BUILD_GAIA_AGENT)
     # httplib's classes must match gaia_core's build of them (ODR).
     if(OpenSSL_FOUND)
         target_compile_definitions(gaiacpp PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(gaiacpp PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(gaiacpp PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(gaiacpp PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(gaiacpp PRIVATE ZLIB::ZLIB)
     endif()
     if(WIN32)
         target_link_libraries(gaiacpp PRIVATE psapi ws2_32)
@@ -521,9 +547,11 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp
         tests/test_secrets.cpp
+        tests/test_windows_file_names.cpp
         tests/test_mcp_http.cpp
         tests/test_agent_resilience.cpp
         tests/test_web_text.cpp
+        tests/test_egress.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
         tests/test_skill_overlay.cpp
@@ -574,6 +602,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_database.cpp
         tests/test_api_server.cpp
         tests/test_web_fetch_limits.cpp
+        tests/test_parity_guards.cpp
     )
 
     target_link_libraries(tests_mock PRIVATE
@@ -591,7 +620,11 @@ if(GAIA_BUILD_TESTS)
     endif()
     if(OpenSSL_FOUND)
         target_compile_definitions(tests_mock PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(tests_mock PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(tests_mock PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(tests_mock PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(tests_mock PRIVATE ZLIB::ZLIB)
     endif()
 
     target_compile_definitions(tests_mock PRIVATE
@@ -642,7 +675,8 @@ if(GAIA_BUILD_TESTS)
 endif()
 
 # ---------------------------------------------------------------------------
-# Integration tests  (require a running lemonade-server with Qwen3-4B-Instruct-2507-GGUF)
+# Integration tests require a running Lemonade server with both models available:
+#   Qwen3-4B-Instruct-2507-GGUF and Gemma-4-E4B-it-GGUF
 # Enable with:  cmake ... -DGAIA_BUILD_INTEGRATION_TESTS=ON
 # ---------------------------------------------------------------------------
 if(GAIA_BUILD_INTEGRATION_TESTS)
@@ -705,10 +739,14 @@ if(GAIA_BUILD_BENCHMARKS)
             $<TARGET_PROPERTY:httplib::httplib,INTERFACE_INCLUDE_DIRECTORIES>)
     endif()
 
-    # OpenSSL defines must match gaia_core for httplib header consistency
+    # OpenSSL / ZLIB defines must match gaia_core for httplib header consistency
     if(OpenSSL_FOUND)
         target_compile_definitions(gaia_benchmarks PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(gaia_benchmarks PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(gaia_benchmarks PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(gaia_benchmarks PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(gaia_benchmarks PRIVATE ZLIB::ZLIB)
     endif()
 
     # Windows: psapi for GetProcessMemoryInfo

@@ -13,7 +13,8 @@ the next release candidate. It then halves the fixed load, budgets every call, a
 **one** reducer that moves old tool results behind handles when the next call would not
 fit. Single oversized items are handled separately. When nothing fits, the run rolls over
 automatically into a fresh context, at most twice, and then stops loudly with a resumable
-state note. Anything more elaborate is built only if an experiment shows it beats this.
+state note. Across turns of a chat, older turns are folded into one summary in rare
+batches, off the user's wait where possible, instead of being dropped (§6).
 
 ## Background you need
 
@@ -112,7 +113,7 @@ for #5062), never a new route into `_shrink_messages_for_overflow`, which phase 
 
 ## Design
 
-Five parts, in the order they act. Every constant below (caps, margins, stub depth) is
+Six parts: five act inside one run, in the order they act, and §6 acts between turns of a chat. Every constant below (caps, margins, stub depth) is
 set in Phase 0 by replaying real long-run traces at 16K, 32K and 64K.
 
 ### 1. Stay small
@@ -212,6 +213,207 @@ call marked "outcome unknown". The note is written atomically to
   calls go through the existing tool confirmation prompt before re-running. Resume does
   **not** promise to never repeat a side effect; it promises to ask.
 
+### 6. Summarize older turns between turns (conversation compaction)
+
+§2–§5 act **inside one run**. Across turns of a chat, GAIA today replays whole
+turns and, once they pass the history budget, drops the oldest down to half of it
+(`fit_turns`): the model sees a one-line "earlier turns are hidden" note and loses
+what they said. Memory extraction keeps durable facts about the user, not the
+working content of a chat (the file being edited, the number found three turns
+ago, what the user ruled out). §6 replaces that drop with a summary, built so the
+prompt prefix stays byte-stable between rare, batched rewrites.
+
+**What changes for the user:** a long chat keeps going with its early turns
+condensed instead of forgotten. Between folds it keeps the same cached-prefix speed
+as today.
+
+- **When (rare, batched).** A fold fires when the replayed history would pass 90% of
+  the history budget, leaving room for the memory context and tools the agent adds
+  once the turn starts; eviction fires at 100% today. It folds the oldest whole
+  turns into the summary until the view is at most half the budget, so the next fold
+  is many turns away: on a 64K window, roughly every 14K tokens of new conversation.
+  Between folds, turns are only appended. This is batched with hysteresis, not a
+  rolling per-turn summary.
+- **Only where it pays.** A history budget under 4K tokens (a window under about
+  8K) keeps today's eviction, with one warning: the summary and a turn or two would
+  already fill it, so a fold would recur every turn. The trigger is the history
+  budget every caller computes from the effective context window, so a user-set cap
+  on that window moves the fold point with it.
+- **Off the user's clock (sidecar).** In the sidecar, when the Agent UI sends the
+  whole chat, the fold can run after a turn ends: if the next turn's view would pass
+  80% of the budget, it folds then, in the background, and the next message finds it
+  ready and announces it once.
+  - A turn that starts while a background fold is running waits for it on a
+    per-chat lock, so the two never race. That lock is not the session's run lock,
+    so the next message is never refused with a 409.
+  - A turn that arrives over budget with nothing prepared folds first,
+    synchronously. That is always the case in the Agent UI's in-process path and
+    the TUI's `SessionHistory`, which have no background fold.
+  - Stop ends a summary call the turn is waiting for, and a wait behind a
+    background fold: the turn ends quietly and the next one summarizes. A
+    background fold still running after 5 minutes fails the wait loudly, so a
+    hung summary call can't hang every later turn.
+- **One summary block, chained.** The new summary is written from the previous
+  summary plus the newly folded turns, so it stays bounded, at
+  `clamp(budget/8, 512, 2048)` tokens. It has two parts:
+  - **The user's requests, written by code:** each folded turn's question in the
+    user's own words (memory blocks and GAIA's own nudges left out), cut to ~300
+    characters, the newest kept when they don't all fit. Instructions are never
+    paraphrased, which avoids the failure #686 was written against.
+  - **What happened, written by the model:** facts found, decisions, file names,
+    numbers, results, and what is still open.
+  - A large backlog is folded in several calls that each fit the window, each
+    reading the notes the previous one wrote. Turns are split before messages are
+    shortened.
+- **Where it sits.** The block opens the oldest turn still replayed, between fixed
+  markers. Per-request session context stays outside it, ahead of it. Its text is
+  fixed when it is written, so it doesn't change with the budget, the query or the
+  tool list. Turns after it are never clipped unless one alone is bigger than the
+  budget. So there is one full re-read per fold, then cached turns again.
+- **Who folds.** Only the process that holds the chat's whole transcript writes a
+  summary: the TUI's `SessionHistory`, the Agent UI's in-process path, and the
+  sidecar when the Agent UI sends every turn with `turns_complete` (contract 2.34).
+  With compaction on, the Agent UI sends every turn instead of a window of them, so
+  the turns the summary covers always reach the sidecar.
+  - Every later re-fit of that view (the agent's own, once the turn's memory and tools
+    are known, or a pushed `context`) keeps the summary turn and can drop only
+    turns after it. It never folds. The agent splits a flat history into turns
+    differently from the transport, so it can't recompute the transport's hashes.
+- **Keyed so a stale summary never applies.** Records live in
+  `~/.gaia/history_summaries/`, one file per chat scope (the Agent UI or sidecar
+  `session_id`, or the TUI transcript path).
+  - A record stores the chained hash of the last turn it covers. Each turn's hash
+    covers every turn before it, and a record applies only at that exact position.
+  - An edit, Resend or delete anywhere in the covered turns retires it, and so does
+    a model switch that renders turns differently. The chat is then re-summarized
+    when it next overflows. Repeated identical turns bind to their own position.
+  - Deleting a chat, or clearing a TUI session, deletes its summaries. Others are
+    pruned after 30 days.
+  - A chat with no id while compaction is on warns once and drops old turns as
+    today.
+- **Which slot.** The summary call runs on the chat's own slot. With
+  `--kv-unified`, the side slot shares the chat's KV pool, which is fullest exactly
+  when a fold fires. The fold re-reads the chat's prompt anyway, so its cache is no
+  loss. This also keeps it off memory extraction's slot.
+- **Failure is loud.** If the summary call raises, returns nothing (a reasoning model
+  that spent its cap thinking), or the summary file is damaged, GAIA logs a WARNING,
+  tells the user ("Couldn't summarize earlier messages (reason), so N older turns are
+  out of the model's view"), and drops the oldest turns as today. There is no retry
+  loop; the next overflow tries again.
+- **Visible.** The chat shows "Summarized N earlier turns so this conversation can
+  keep going; the full messages are still saved". The context panel fills its
+  existing `summarized` field (`context_state()`: turns folded, tokens before and
+  after).
+- **On by default, except in Light mode.** It replaces dropping old turns. The
+  user turns it off under Settings › Memory (**Summarize long chats**), saved as
+  `history_compaction` in `~/.gaia/config.json`, which the Agent UI, the sidecar and
+  the TUI all read. Light mode (`harness_mode`) never summarizes, so a small PC
+  makes no extra model calls; the switch says so. `GAIA_HISTORY_COMPACTION`
+  (`on`/`off`) overrides both, for evals and debugging.
+  - Merging needs the flagship eval in CI with no regression in
+    `context_retention`, `memory` or `gaia_memory`. Those scenarios are 3–5 short
+    turns and rarely reach a fold, so a long-chat recall scenario is still owed to
+    show it beats eviction.
+  - Agents that don't advertise contract 2.34 never get the whole chat, so nothing
+    changes for them.
+- **Not covered yet:**
+  - gaiacpp, the native C++ agent, still evicts. It never advertises contract 2.34,
+    so the Agent UI never sends it the whole chat; porting it is its own C++ change.
+  - A single oversized message in a retained turn keeps today's stub-and-clip;
+    summarizing it in place is a later tier, measured first.
+
+**Why not summarize every turn, or each message as it ages?** Each rewrite before
+the end of the prompt makes Gemma-4 and Qwen3.6 re-read from token 0 (Background). A
+rolling summary would pay a full re-read on every turn. Batching with hysteresis pays
+it once per ~14K tokens of conversation, and the idle-time path moves the summary call
+itself off the user's wait.
+
+**Review (round 1, architecture).** An independent review found eight problems in the
+first draft of this section; each is fixed above.
+- **Critical:** per-turn hashes didn't survive the agent's own re-split of history,
+  and set-membership matching let a stale summary survive a deleted message. Fixed by
+  having only the owner fold, everyone else pin, and chained hashes.
+- **High:** the UI's relay could drop the turns a summary covers (now every turn is
+  sent); 32K windows would recompact nearly every turn (now a 16K floor); the bytes
+  moved with the budget (now fixed at the fold).
+- **Medium:** the side slot doesn't fit (now the chat's own slot); concurrency (now
+  a per-chat lock, not the run lock).
+- **Low:** what is quoted as a request, a config key for an unproven option, and the
+  "rolling" wording.
+
+**Review (round 2, code).** A code review of the implementation found six defects;
+each is fixed and has a test.
+- **High:** Resending the newest turn could leave the model no history at all; a
+  record now applies only with a turn after it to carry it. A summary with no
+  question left to carry it crashed the turn; it now falls back loudly.
+- **Medium:**
+  - Summary calls were counted in the user's turn stats; they now run as side
+    requests.
+  - A background fold was never announced; the next turn now announces it once.
+  - The context meter measured eviction that wasn't happening; it now measures the
+    view the model gets.
+  - The agent's re-fit could drop half the turns after the summary; a fold now fires
+    at 90% of the budget, and the re-fit trims only what doesn't fit, with a notice.
+- **Low:** a reused agent kept another transcript's scope; `turns_complete` without
+  `turns` or a `session_id` is now a 422; finished background folds are forgotten.
+- **Left as known limits:** the per-chat lock table isn't pruned (one small entry
+  per chat for the process's life).
+
+**Review (round 3, plan against code).** A final check of this section and the
+package docs against the finished code found one defect and five stale statements;
+each is fixed.
+- **Defect:** in the Agent UI's streaming path, the previous turn's Stop, already
+  set, was still on the agent when the next turn fitted its history, so from the
+  second turn on every summary "stopped" at once and old turns dropped silently.
+  Stop is now passed in by each turn, never read from the agent, and a test starts
+  from a Stop left set by the previous turn.
+- **Smaller fixes:**
+  - A summary is announced only once it is placed.
+  - A damaged summary file is moved aside so the chat can be summarized again.
+  - Turns trimmed beside a summary count as hidden for the cut notices.
+- **Docs:**
+  - The background fold is sidecar-only.
+  - Stop now ends a summary call.
+  - The meter limit was already fixed.
+  - Requests are trimmed, not verbatim.
+  - `turns_complete` needs a `session_id` too.
+
+**Review (round 4, merge readiness).** Rebased onto the cloud-window budgets
+(#9907) and reviewed again; each finding is fixed and has a test.
+- **Defaults:** the switch became a setting, on by default and off in Light mode
+  (above). The floor moved from a 16K to a 4K history budget, so a capped or small
+  window still summarizes.
+- **Defects:**
+  - A lone surrogate in a pasted message crashed the turn while hashing it; turns
+    and stored summaries now use ASCII escapes.
+  - A turn waiting behind a background fold ignored Stop and could wait forever.
+  - After the window shrank, a summary written for the larger one could crowd out
+    every later turn; it is now cut to the new size, once.
+  - The summary turn alone larger than the budget was replayed whole; it is now
+    shortened like any other oversized turn.
+  - Two finishing turns could start two background folds for one chat.
+- **Prompt injection:** the turns being summarized are fenced and named as a
+  record, not instructions, and a forged fence is broken up, so a fetched page
+  can't tell the summarizer to drop or invent notes. The user's requests are still
+  quoted by code.
+
+**Real-model check (Qwen3.6-35B, Strix Halo).**
+- **Through the sidecar.** A long chat went through `/query` exactly as the Agent UI
+  sends it, with facts planted in the first turn. It folded once it crossed the
+  trigger, and the user was told.
+- **In the background.** When a finished turn left the next one past the background
+  trigger, the fold ran before the next message arrived. That message was told
+  about the fold and didn't wait for a summary call; it paid only the one re-read.
+- **Reuse.** Later turns reused the summary without folding again, and consecutive
+  turns after the fold were served from the server's prompt cache.
+- **Recall, two independent chats.** One planted facts in the first turn, the other
+  in the middle of what was later folded. Both times the model answered from the
+  summary and named every fact. The same chat sent through the same sidecar without
+  `turns_complete` (today's eviction) said it could no longer see those turns.
+- **Where the cache breaks.** A full re-read happened only after a fold (the summary
+  call shares the chat's slot) and after a request outside the chat's own history,
+  as designed.
+
 ### What the user sees
 
 | Surface | Reduction | Extraction | Rollover / exhausted |
@@ -240,6 +442,7 @@ call marked "outcome unknown". The note is written atomically to
 | Run archive | `~/.gaia/runs/<run_id>/` | Originals + `task_state.json`; replaces the in-memory 1 h store; serves MCP handles; missing handle raises |
 | `ActiveContext` | new `agents/base/active_context.py` | `build(agent, budget) -> message`; capped term |
 | `ResultExtractor` | new `agents/base/result_extractor.py` | `extract(raw, sub_goal, kind) -> Extract(lines, refs, handle)`; side slot + pool check; raises `ExtractionFailed`, which the tool-result path catches and falls back as in §4 |
+| `compact_turns` / `pin_turns` | new `agents/base/history_compaction.py` | `compact_turns(agent, turns, budget, on_cut, reporter)`: owner only, `turns` is the whole chat; applies the matching stored summary, folds on overflow, else `fit_turns`. `pin_turns(...)`: any later re-fit; keeps a placed summary, never folds. `precompact(agent, turns, budget)`: idle-time fold. `SummaryStore(scope)`: atomic JSON records keyed by chained turn hashes; `forget_chat(scope)` on delete |
 | `ContextExhausted` | `agents/base/errors.py` | Typed error carrying `oversized_part`, `state_path`, `resume_id` |
 | `turn_metrics` | `turn_metrics.py` (exists) | Always records fixed load, budget line items, `cache_n`/`prompt_n`, reductions, extractions, rollovers |
 
@@ -289,6 +492,19 @@ the core set listed; skill load/unload, MCP connect, memory forget/update, first
 and `load_tools` leave system prompt and `tools=` byte-equal; budget math 16K–256K,
 local and cloud; content-hash handles stable across processes; missing original raises.
 
+**Conversation compaction (§6)**, unit tier with a mocked summary call: the view is
+byte-equal across turns between folds and across budgets; one fold per crossing,
+leaving ≤60% of the budget; restart reuses the record; an edit, a Resend or one deleted
+early message retires it; repeated identical turns bind to their position; a window
+that doesn't start at turn one never matches; a different chat never sees it; requests
+are quoted without memory blocks or nudges; a large backlog folds in several calls; a
+failed or empty summary call warns, notifies and evicts; a damaged store is named; the
+agent-side re-fit keeps the summary and never folds; the idle-time fold is reused by
+the next turn, which waits for a running one; deleting a chat deletes its summaries.
+Real-model tier: a 40-turn chat at a 16K window on the local default model with a
+planted fact in turn 2, asked for in turn 40; reports server `cache_n` per turn and
+the seconds each event costs.
+
 **Eval and the three-arm decision.** New scenario **`long_run_context`**: 40 steps under
 a 32K cap, read ~12 files of ~4K tokens, run a check twice, fix two planted bugs, answer
 a question only file 2 answers. A 16K variant must end `context_exhausted` with a valid
@@ -322,7 +538,8 @@ agent, ~10× faster). Calendar items that don't shrink are listed separately.
 | 4 Large items | `ResultExtractor` for results and pastes, side-slot + pool check, `extract_document_items` to side slot, sub-tasks | No extraction of code/diffs/configs; quotes verified; no parent eviction in HW tier | 3.5 wk | 2 d |
 | 5 Loud stop | `ContextExhausted`, code-written state note, atomic write, resume as new run, ≤2 rollovers, delete `_shrink_messages_for_overflow`, `/query` SSE schema bump, plugin, docs | 16K variant ends loud with state; kill-mid-tool resume asks before re-run | 2.5 wk | 1.5 d |
 | 6 Decide + cloud | Three-arm harness, arm (c) prototype, E4B gates; Claude rolling breakpoint; Fireworks affinity | Arm results reported; (b) passes E4B gates; cloud cached-token share recorded | 2.5 wk | 1.5 d |
-| **Total** | | | **~22.5 wk** | **~12 d** |
+| 7 Conversation compaction (§6) | `history_compaction.py`, all four transports, idle-time event, UI notice and `summarized` field, off by default; long-chat recall scenario | Unit and real-model tiers pass; long-chat recall beats eviction on E4B before the default flips | 2 wk | 1 d |
+| **Total** | | | **~24.5 wk** | **~13 d** |
 
 Conditional: productionising arm (c) if it wins, ~2 wk / ~1 d, not in the total. Each
 phase updates the docs it touches: gaia npm README/SPEC/SKILL/CHANGELOG +
@@ -366,8 +583,10 @@ phase updates the docs it touches: gaia npm README/SPEC/SKILL/CHANGELOG +
    > - No rolling context compaction — memory + RAG remain the retrieval path for long
    >   conversations. Agent runs stay append-only, move old tool results behind
    >   retrievable handles, and at each rollover (at most 2 per run) and at exhaustion
-   >   write one bounded, code-written state note. LLM summarization only if an experiment
-   >   proves it beats this.
+   >   write one bounded, code-written state note. Across turns of a chat, older turns
+   >   are folded into one summary in rare batches (each user request quoted in the
+   >   user's own words, trimmed; the rest model-written), off by default until a
+   >   long-chat eval shows it beats dropping them.
 
    Rejecting it drops rollover and goes straight from reduction to `context_exhausted`.
 4. **Replace the reactive shrink** with `context_exhausted` plus resume as a new run,
@@ -381,7 +600,9 @@ phase updates the docs it touches: gaia npm README/SPEC/SKILL/CHANGELOG +
    the trace replays, or one K for all?
 2. Handoff note: code-only, or code plus ≤500 model-written findings (E4B A/B decides)?
 3. State note across Agent UI chat turns, or (proposed) within one run only?
-4. Recall of dropped turns: a new `recall_turn` tool, or through memory?
+4. Recall of dropped turns: a new `recall_turn` tool, or through memory? With §6, a
+   summarized turn is still in the session database, so a `recall_turn` tool could
+   fetch it whole when the summary isn't enough.
 5. Run-archive retention (the resume window) and its disk cap.
 6. Also cap the TUI's `/query` `context` transcript (bug #5059), or is the server trim enough?
 7. Extraction for cloud endpoints: on by default (no shared pool), or only past the cap?

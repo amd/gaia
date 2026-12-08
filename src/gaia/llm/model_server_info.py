@@ -22,7 +22,9 @@ LLAMACPP_BACKENDS = ("vulkan", "rocm", "metal", "cpu")
 
 #: ``/system-info`` backend states that a load can use: installed now, or
 #: fetched by Lemonade on first use. ``unsupported`` is never offered.
-_USABLE_STATES = frozenset({"installed", "installable", "update_required"})
+_USABLE_STATES = frozenset(
+    {"installed", "installable", "update_required", "update_available"}
+)
 
 #: Shown with the backend when GAIA keeps its embedder off a ROCm GPU.
 EMBEDDER_ON_CPU_WITH_ROCM = (

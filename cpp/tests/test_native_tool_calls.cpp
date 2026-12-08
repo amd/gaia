@@ -431,6 +431,86 @@ TEST(NativeToolCallsTest, KnownSamplingFollowsTheModeTheModelRunsIn) {
     EXPECT_FALSE(knownSampling("some-unknown-model").has_value());
 }
 
+TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", ""), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "off"), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", " OFF "), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "low"), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "high"), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "xhigh"), std::optional<bool>(true));
+
+    EXPECT_EQ(knownThinking("Qwen3.5-4B-GGUF", ""), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen3.5-4B-GGUF", "high"), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen3.5-4B-GGUF", "off"), std::optional<bool>(false));
+
+    for (const char* noSwitch : {"Gemma-4-E4B-it-GGUF", "gpt-oss-20b-GGUF", "Muse-Glimmer-30B-GGUF"}) {
+        EXPECT_EQ(knownThinking(noSwitch, "low"), std::nullopt) << noSwitch;
+        EXPECT_EQ(knownThinking(noSwitch, "off"), std::nullopt) << noSwitch;
+    }
+
+    const auto qwen4Off = knownSampling("Qwen4-35B-A3B-GGUF", false);
+    ASSERT_TRUE(qwen4Off.has_value());
+    EXPECT_DOUBLE_EQ((*qwen4Off)["temperature"].get<double>(), 0.7);
+    EXPECT_DOUBLE_EQ((*qwen4Off)["top_p"].get<double>(), 0.8);
+    EXPECT_DOUBLE_EQ((*qwen4Off)["presence_penalty"].get<double>(), 1.5);
+
+    const auto qwen4On = knownSampling("Qwen4-35B-A3B-GGUF", true);
+    ASSERT_TRUE(qwen4On.has_value());
+    EXPECT_DOUBLE_EQ((*qwen4On)["temperature"].get<double>(), 1.0);
+    EXPECT_DOUBLE_EQ((*qwen4On)["top_p"].get<double>(), 0.95);
+    EXPECT_DOUBLE_EQ((*qwen4On)["presence_penalty"].get<double>(), 0.0);
+}
+
+TEST(NativeToolCallsTest, Qwen4ThinkingAndSamplingAgreeWithReasoningEffort) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(kPlainAnswer);
+    mock.pushResponse(kPlainAnswer);
+    mock.pushResponse(kPlainAnswer);
+    mock.pushResponse(kPlainAnswer);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "Qwen4-35B-A3B-GGUF");
+    cfg.cardSampling = true;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+
+    auto runWithEffort = [&](const std::string& effort) {
+        AgentConfig c = agent.config();
+        c.reasoningEffort = effort;
+        agent.setConfig(c);
+        agent.processQuery("hello", 1);
+    };
+    runWithEffort("off");
+    runWithEffort("low");
+    runWithEffort("high");
+    runWithEffort("");
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+
+    const json off = json::parse(bodies[0]);
+    EXPECT_EQ(off.value("reasoning_effort", ""), "off");
+    EXPECT_EQ(off["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_DOUBLE_EQ(off["temperature"].get<double>(), 0.7);
+    EXPECT_DOUBLE_EQ(off["top_p"].get<double>(), 0.8);
+    EXPECT_DOUBLE_EQ(off["presence_penalty"].get<double>(), 1.5);
+
+    const json low = json::parse(bodies[1]);
+    EXPECT_EQ(low.value("reasoning_effort", ""), "low");
+    EXPECT_EQ(low["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_DOUBLE_EQ(low["temperature"].get<double>(), 1.0);
+    EXPECT_DOUBLE_EQ(low["presence_penalty"].get<double>(), 0.0);
+
+    const json high = json::parse(bodies[2]);
+    EXPECT_EQ(high.value("reasoning_effort", ""), "high");
+    EXPECT_EQ(high["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_DOUBLE_EQ(high["temperature"].get<double>(), 1.0);
+
+    const json unset = json::parse(bodies[3]);
+    EXPECT_FALSE(unset.contains("reasoning_effort"));
+    EXPECT_EQ(unset["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_DOUBLE_EQ(unset["temperature"].get<double>(), 1.0);
+}
+
 TEST(NativeToolCallsTest, SwitchingModelMidSessionSwitchesTheThinkingField) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);

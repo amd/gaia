@@ -4,6 +4,7 @@
 #include "gaia_setup.h"
 
 #include "gaia/keyring.h"
+#include "gaia/model_registry.h"
 #include "path_utils.h"
 
 #include <algorithm>
@@ -54,11 +55,7 @@ std::string lower(std::string s) {
 }
 
 fs::path userHome() {
-#ifdef _WIN32
-    const std::string home = getEnvVar("USERPROFILE");
-#else
-    const std::string home = getEnvVar("HOME");
-#endif
+    const std::string home = paths::homeDir();
     return home.empty() ? fs::path() : fs::u8path(home);
 }
 
@@ -266,21 +263,59 @@ std::string sizeText(const json& entry) {
 }  // namespace
 
 fs::path gaiaLemonadeDir() {
-    const std::string home = paths::normalize(getEnvVar("GAIA_HOME"));
-    if (!home.empty()) return fs::path(home) / "lemonade";
+    const std::string home = paths::normalize(paths::envValue("GAIA_HOME"));
+    if (!home.empty()) return fs::u8path(home) / "lemonade";
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "lemonade";
 }
 
 fs::path gaiaConfigFile() {
-    const std::string file = paths::normalize(getEnvVar("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return fs::path(file);
+    const std::string file = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
+    if (!file.empty()) return fs::u8path(file);
     for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
-        const std::string dir = paths::normalize(getEnvVar(var));
-        if (!dir.empty()) return fs::path(dir) / "config.json";
+        const std::string dir = paths::normalize(paths::envValue(var));
+        if (!dir.empty()) return fs::u8path(dir) / "config.json";
     }
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "config.json";
+}
+
+std::string savedThinkingLevel(const std::string& modelId) {
+    // Lemonade lists a user-added model with and without its "user." prefix.
+    const auto key = [](std::string id) {
+        id = trim(id);
+        std::transform(id.begin(), id.end(), id.begin(), [](unsigned char c) { return std::tolower(c); });
+        return id.rfind("user.", 0) == 0 ? id.substr(5) : id;
+    };
+    const fs::path path = gaiaConfigFile();
+    const json cfg = readJsonObject(path);
+    const auto levels = cfg.find("thinking_levels");
+    if (levels == cfg.end() || levels->is_null() || modelId.empty()) return "";
+    const std::string fix = " Choose a thinking level under Settings > Agent & model, or remove \"thinking_levels\" "
+                            "from the file.";
+    if (!levels->is_object()) {
+        throw std::runtime_error("GAIA's settings at " + path.u8string() +
+                                 ": \"thinking_levels\" must map model ids to a level." + fix);
+    }
+    for (const auto& [name, level] : levels->items()) {
+        if (key(name) != key(modelId)) continue;
+        if (!level.is_string() || trim(level.get<std::string>()).empty() ||
+            !validReasoningEffort(trim(level.get<std::string>()))) {
+            throw std::runtime_error("GAIA's settings at " + path.u8string() + ": the thinking level for " + name +
+                                     " must be one word such as low or high, got " + level.dump() + "." + fix);
+        }
+        const std::string chosen = trim(level.get<std::string>());
+        const auto& taken = knownThinkingLevels(modelId);
+        if (std::find(taken.begin(), taken.end(), chosen) == taken.end()) {
+            std::string list;
+            for (const auto& l : taken) list += (list.empty() ? "" : ", ") + l;
+            throw std::runtime_error("The thinking level saved for " + name + " (\"" + chosen +
+                                     "\") is not one it takes (" + (list.empty() ? "it offers no choice" : list) +
+                                     "). Reset it, or choose another level, in Settings > Agent & model.");
+        }
+        return chosen;
+    }
+    return "";
 }
 
 GaiaServer runningGaiaServer() {
@@ -358,16 +393,35 @@ GaiaServer resolveGaiaServer() {
     return s;
 }
 
+namespace {
+
+std::string resolveHybridInConfig(const json& cfg, const fs::path& path) {
+    const std::string cheap = trim(stringSetting(cfg, "hybrid_cheap_model", path));
+    if (isHybridModel(cheap)) {
+        throw std::runtime_error("GAIA's settings at " + path.u8string() +
+                                 ": \"hybrid_cheap_model\" is 'hybrid', which would route to itself. "
+                                 "Set it to another model id.");
+    }
+    return cheap.empty() ? std::string(kHybridCheapModel) : cheap;
+}
+
+}  // namespace
+
+bool isHybridModel(const std::string& modelId) { return lower(trim(modelId)) == "hybrid"; }
+
+std::string resolveHybridModel(const std::string& modelId) {
+    if (!isHybridModel(modelId)) return modelId;
+    const fs::path path = gaiaConfigFile();
+    return resolveHybridInConfig(readJsonObject(path), path);
+}
+
 std::string resolveGaiaModel(ModelOrder order) {
     const fs::path path = gaiaConfigFile();
     const json cfg = readJsonObject(path);
     const bool lastFirst = order == ModelOrder::LastPickFirst;
     for (const char* key : {lastFirst ? "last_model" : "default_model", lastFirst ? "default_model" : "last_model"}) {
         std::string model = stringSetting(cfg, key, path);
-        if (lower(model) == "hybrid") {
-            model = stringSetting(cfg, "hybrid_cheap_model", path);
-            if (model.empty()) model = kHybridCheapModel;
-        }
+        if (isHybridModel(model)) model = resolveHybridInConfig(cfg, path);
         // Lemonade can't run a Claude id (resolve_local_chat_model skips it too).
         if (model.empty() || model.rfind("claude-", 0) == 0) continue;
         return model;

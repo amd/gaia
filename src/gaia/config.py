@@ -217,6 +217,9 @@ def unsafe_gaia_home_reason(resolved: Path, user_home: Path) -> Optional[str]:
 
 
 #: Config keys naming a model for the ``hybrid`` router (see gaia.llm.hybrid).
+#: The longest chat retention a person can choose: about ten years.
+CHAT_RETENTION_MAX_DAYS = 3650
+
 HYBRID_MODEL_KEYS = (
     "hybrid_cheap_model",
     "hybrid_strong_model",
@@ -299,10 +302,16 @@ class GaiaConfig:
         context_sizes: Context window, in tokens, the user chose per local
             model in the Agent UI (model id -> tokens). Every load of that
             model uses it; a model not listed gets GAIA's automatic size.
+        thinking_levels: How hard a local model thinks before it answers, as
+            the user chose per model in the Agent UI (model id -> level). A
+            model not listed thinks as it does by default.
         undo_retention_days: Keep the copies that let a turn's file changes be
             undone for this many days.
         undo_max_mb: Keep at most this many megabytes of those copies; the
             oldest turns go first. The size limit never removes the newest turn.
+        chat_retention_days: Delete chats, TUI sessions and messaging
+            transcripts once they are older than this many days. 0, the
+            default, keeps everything.
         skipped_models: Models the user chose not to download. ``gaia init``
             and first-run setup leave them out until the user asks for one.
         vision_model: Model that reads scans and images, when the user chose
@@ -329,6 +338,12 @@ class GaiaConfig:
             form, and move to every tool at most once, so the first reply reads
             less and the prompt cache survives. Applies to new sessions.
             ``GAIA_DYNAMIC_TOOLS`` overrides it.
+        history_compaction: Summarize a chat's older turns into one note once
+            they outgrow the model's context window, instead of dropping them
+            from its view. Never applies in Light mode (``harness_mode``),
+            which keeps dropping them. ``GAIA_HISTORY_COMPACTION`` (``on`` or
+            ``off``) overrides both. See
+            :mod:`gaia.agents.base.history_compaction`.
         developer_mode: Let GAIA work on its own source: the flagship loads
             its engineering skill and tools. Runs only on a DeepSeek model
             served by Fireworks; see :mod:`gaia.developer_mode`.
@@ -385,8 +400,10 @@ class GaiaConfig:
     llamacpp_backend: Optional[str] = None
     cloud_reasoning_effort: str = "off"
     context_sizes: Dict[str, int] = field(default_factory=dict)
+    thinking_levels: Dict[str, str] = field(default_factory=dict)
     undo_retention_days: int = 7
     undo_max_mb: int = 500
+    chat_retention_days: int = 0
     skipped_models: List[str] = field(default_factory=list)
     project_context: Optional[str] = None
     image_model: Optional[str] = None
@@ -396,6 +413,7 @@ class GaiaConfig:
     read_aloud_speed: int = 100
     read_aloud_auto: bool = False
     dynamic_tools: bool = True
+    history_compaction: bool = True
     developer_mode: bool = False
     developer_coder: str = "gaia"
     developer_coder_model: Optional[str] = None
@@ -743,6 +761,18 @@ class GaiaConfig:
                 "hand, or delete the key to go back to automatic sizes."
             )
 
+    @staticmethod
+    def _check_thinking_levels(value: Any, config_file: Path) -> None:
+        if not isinstance(value, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and v.strip()
+            for k, v in value.items()
+        ):
+            raise GaiaConfigError(
+                f"GAIA config at {config_file}: 'thinking_levels' must map model ids "
+                f'to a level such as "low" or "high", but it is {value!r}. Fix it '
+                "by hand, or delete the key to go back to each model's default."
+            )
+
     @classmethod
     def field_names(cls) -> List[str]:
         """Return the configurable field names (drives the CLI ``config`` cmd)."""
@@ -853,6 +883,8 @@ class GaiaConfig:
             )
         if "context_sizes" in data:
             cls._check_context_sizes(data["context_sizes"], config_file)
+        if "thinking_levels" in data:
+            cls._check_thinking_levels(data["thinking_levels"], config_file)
         if "skipped_models" in data:
             skipped = data["skipped_models"]
             if not isinstance(skipped, list) or not all(
@@ -1137,9 +1169,23 @@ class GaiaConfig:
                     ) from e
             setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
             return
+        if key == "chat_retention_days":
+            days = self._whole_number(key, value)
+            if days > CHAT_RETENTION_MAX_DAYS:
+                raise GaiaConfigError(
+                    "gaia config: chat_retention_days takes 0 (keep everything) "
+                    f"or 1-{CHAT_RETENTION_MAX_DAYS} days, not {days}."
+                )
+            setattr(self, key, days)
+            return
         if key == "context_sizes":
             raise GaiaConfigError(
                 "context_sizes is set per model: choose a context size in the "
+                "Agent UI under Settings › Agent & model, or edit config.json by hand."
+            )
+        if key == "thinking_levels":
+            raise GaiaConfigError(
+                "thinking_levels is set per model: choose a thinking level in the "
                 "Agent UI under Settings › Agent & model, or edit config.json by hand."
             )
         setattr(self, key, self._coerce(key, value))

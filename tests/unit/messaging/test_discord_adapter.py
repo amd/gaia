@@ -1395,3 +1395,67 @@ def test_an_old_or_foreign_edit_gets_no_notice(late, author):
     clock.now += late
     ad.handle_edit(_edit(clock, first, "b", author=author))
     assert not [m for m in ad.transport.sent if m["text"] == da.EDIT_NOTICE]
+
+
+# ----------------------------------------------------------------------
+# "Always allow" lapses
+# ----------------------------------------------------------------------
+
+_GH = "run_shell_command:gh pr comment"
+
+
+def test_an_always_allow_lapses_after_its_lifetime(monkeypatch):
+    real = state.time.time()
+    state.remember_always(OWNER, [_GH], "gh pr comment")
+    assert state.always_keys(OWNER) == {_GH}
+
+    later = real + state.ALWAYS_TTL_SECONDS - 60
+    monkeypatch.setattr(state.time, "time", lambda: later)
+    assert state.always_keys(OWNER) == {_GH}
+
+    expired = real + state.ALWAYS_TTL_SECONDS + 1
+    monkeypatch.setattr(state.time, "time", lambda: expired)
+    assert state.always_keys(OWNER) == set()
+    assert state.always_labels() == []
+
+
+def test_a_lapsed_grant_asks_again():
+    ad, clock = make()
+    ad.on_ready()
+    state.remember_always(OWNER, [_GH], "gh pr comment")
+    data = state._always_data()
+    data["grants"][_GH]["at"] -= state.ALWAYS_TTL_SECONDS + 1
+    state.write_json(state.always_path(), data)
+
+    posted = _shell_prompt(ad, clock, "gh pr comment 1 --body hi")
+    assert _allow_buttons([posted])
+
+
+@pytest.mark.parametrize(
+    "grant",
+    [
+        "gh pr comment",  # saved before grants carried a time
+        {"label": "x"},
+        {"label": "x", "at": "yesterday"},
+        {"label": "x", "at": True},
+        {"label": "x", "at": None},
+        {"label": "x", "at": 10**12},  # from the future: a tampered clock
+    ],
+)
+def test_a_grant_without_a_sound_time_is_not_in_force(grant):
+    state.write_json(state.always_path(), {"owner_id": OWNER, "grants": {_GH: grant}})
+    assert state.always_keys(OWNER) == set()
+    assert state.always_labels() == []
+
+
+def test_choosing_always_again_renews_it_and_drops_lapsed_ones(monkeypatch):
+    state.write_json(
+        state.always_path(),
+        {"owner_id": OWNER, "grants": {"old:key": "legacy label"}},
+    )
+    state.remember_always(OWNER, [_GH], "gh pr comment")
+
+    grants = state._always_data()["grants"]
+    assert set(grants) == {_GH}
+    assert grants[_GH]["label"] == "gh pr comment"
+    assert abs(grants[_GH]["at"] - state.time.time()) < 5

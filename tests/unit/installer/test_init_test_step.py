@@ -134,7 +134,7 @@ def test_a_stuck_test_stops_at_its_limit():
 
 def test_a_bigger_model_gets_longer():
     assert _test_limit_s("no-such-model") == 300
-    assert _test_limit_s("Qwen3.6-35B-A3B-GGUF") >= 300
+    assert _test_limit_s("Qwen4-35B-A3B-GGUF") >= 300
     assert _test_limit_s("user.Qwen3.8-Flash-Next-GGUF") > 1000
 
 
@@ -382,6 +382,8 @@ def test_an_agent_turn_that_fails_says_so(outcome):
     "model, label",
     [
         ("Gemma-4-E4B-it-GGUF", "verified"),
+        ("Qwen4-35B-A3B-GGUF", "verified"),
+        # The previous large default stays an option GAIA's evals cover.
         ("Qwen3.6-35B-A3B-GGUF", "verified"),
         ("gemma4-it-e4b-FLM", "verified"),
         ("user.embeddinggemma-300m-GGUF", "verified"),
@@ -409,7 +411,7 @@ def test_optional_models_match_the_defaults_they_stand_for():
 def test_gemma_has_no_image_creation_and_qwen_does():
     assert model_choice.feature_tier("Gemma-4-E4B-it-GGUF") == "compact"
     assert model_choice.feature_tier("gemma4-it-e4b-FLM") == "compact"
-    assert model_choice.feature_tier("Qwen3.6-35B-A3B-GGUF") == "full"
+    assert model_choice.feature_tier("Qwen4-35B-A3B-GGUF") == "full"
 
 
 def test_the_saved_vision_model_is_the_one_scans_use(tmp_path, monkeypatch):
@@ -727,3 +729,44 @@ def test_a_retest_of_a_load_check_failure_repeats_the_load():
         None,
     )
     client.chat_completions.assert_not_called()
+
+
+def _vision_setup(monkeypatch, chat, skipped, vision_model=None):
+    import types
+
+    from gaia.config import GaiaConfig
+
+    cmd = _command()
+    monkeypatch.setattr(cmd, "_chat_model", lambda client: chat)
+    monkeypatch.setattr(
+        GaiaConfig, "load", lambda: types.SimpleNamespace(vision_model=vision_model)
+    )
+    monkeypatch.setattr(model_choice, "skipped_models", lambda: list(skipped))
+    return cmd
+
+
+def test_reading_images_skipped_at_setup_is_not_tested(monkeypatch):
+    cmd = _vision_setup(
+        monkeypatch, "user.ggml-gpt-oss-20b-MXFP4-GGUF", ["Gemma-4-E4B-it-GGUF"]
+    )
+    assert cmd._vision_test_model(MagicMock()) is None
+
+
+def test_skipping_gemma_does_not_hide_a_chat_model_that_reads_images(monkeypatch):
+    cmd = _vision_setup(monkeypatch, "Qwen3.5-4B-GGUF", ["Gemma-4-E4B-it-GGUF"])
+    assert cmd._vision_test_model(MagicMock()) == "Qwen3.5-4B-GGUF"
+
+
+def test_a_chosen_vision_model_is_tested_even_with_gemma_skipped(monkeypatch):
+    cmd = _vision_setup(
+        monkeypatch,
+        "user.ggml-gpt-oss-20b-MXFP4-GGUF",
+        ["Gemma-4-E4B-it-GGUF"],
+        vision_model="Qwen3-VL-4B-Instruct-GGUF",
+    )
+    assert cmd._vision_test_model(MagicMock()) == "Qwen3-VL-4B-Instruct-GGUF"
+
+
+def test_gemma_reads_images_when_nothing_was_skipped(monkeypatch):
+    cmd = _vision_setup(monkeypatch, "user.ggml-gpt-oss-20b-MXFP4-GGUF", [])
+    assert cmd._vision_test_model(MagicMock()) == "Gemma-4-E4B-it-GGUF"

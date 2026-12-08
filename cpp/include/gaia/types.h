@@ -475,8 +475,8 @@ struct AgentConfig {
     /// the model has one. gaiacpp turns it on unless the user chose a temperature.
     bool cardSampling = false;
 
-    /// Sent as ``reasoning_effort`` on every chat completion request (low, medium,
-    /// high, ...: whatever the endpoint accepts). Empty sends nothing, and the
+    /// Sent as ``reasoning_effort`` on every chat completion request (low, high,
+    /// ...: whichever levels the model takes). Empty sends nothing, and the
     /// server uses its own default. Also set by GAIA_REASONING_EFFORT.
     std::string reasoningEffort;
 

@@ -31,10 +31,13 @@
 #include <gaia/console.h>
 #include <gaia/http_client.h>
 #include <gaia/mcp_stdio_server.h>
+#include <gaia/model_registry.h>
 #include <gaia/repl.h>
 #include <gaia/security.h>
 #include <gaia/session.h>
 
+#include "auto_approve.h"
+#include "gaia/security.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "learning.h"
@@ -132,6 +135,7 @@ struct Cli {
     int maxHelpers = -1;  // -1 = not given
     std::optional<double> temperature;
     bool skipPermissions = false;
+    bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS, read at startup
     bool yes = false;
     bool noWeb = false;
     bool bareWeb = false;  // --bare: no web_search/web_fetch, shell fetches still allowed
@@ -185,9 +189,10 @@ void printUsage() {
         "                            window the model is loaded with)\n"
         "  --temperature T           Sampling temperature\n"
         "  --effort LEVEL            Reasoning effort sent with every agent request as\n"
-        "                            reasoning_effort: low, medium, high, or another\n"
-        "                            word the endpoint takes (env GAIA_REASONING_EFFORT;\n"
-        "                            default: not sent, the server decides)\n"
+        "                            reasoning_effort: a word the model takes, such as\n"
+        "                            low or high; the levels differ by model, and one\n"
+        "                            it refuses ends the run with the levels it takes\n"
+        "                            (env GAIA_REASONING_EFFORT; default: not sent)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
@@ -201,7 +206,8 @@ void printUsage() {
         "                            what the model serves (its slot count up to 4 locally,\n"
         "                            8 on a cloud model). 0 turns the tool off\n"
         "                            (env GAIA_MAX_HELPERS)\n"
-        "  --mcp-config FILE         Connect the MCP servers in FILE (mcp.json)\n"
+        "  --mcp-config FILE         Connect the MCP servers in FILE (mcp.json) instead\n"
+        "                            of the ones connected in GAIA\n"
         "  --vision-model ID         Model analyze_image uses (default: the main model)\n"
         "  --transcribe-model ID     Whisper model for transcribe_audio (e.g. Whisper-Base on Lemonade)\n"
         "  --image-model ID          Image model for generate_image (e.g. SDXL-Turbo on Lemonade)\n"
@@ -336,7 +342,7 @@ std::string trimmed(const std::string& s) {
 
 std::string toEffort(const std::string& flag, const std::string& v) {
     if (v.empty() || !gaia::validReasoningEffort(v)) {
-        usageError(flag + " needs one word such as low, medium or high, got '" + v + "'");
+        usageError(flag + " needs one word such as low or high, got '" + v + "'");
     }
     return v;
 }
@@ -536,7 +542,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     }
     if (j.contains("reasoningEffort") && j["reasoningEffort"].is_string() &&
         !gaia::validReasoningEffort(j["reasoningEffort"].get<std::string>())) {
-        fail("reasoningEffort", "one word such as low, medium or high");
+        fail("reasoningEffort", "one word such as low or high");
     }
     if (j.contains("temperature") &&
         !(j["temperature"].is_number() && validTemperature(j["temperature"].get<double>()))) {
@@ -577,6 +583,8 @@ struct Settings {
     std::string transcribeModel, audioBaseUrl, imageModel;
     int maxHelpers = -1;  // -1 = sized to the model
     gaia::ServerOrigin server;  // what chose cfg.baseUrl
+    // Effort chosen explicitly by --effort, GAIA_REASONING_EFFORT, or gaiacpp's settings file.
+    std::string launchEffort;
 };
 
 Settings buildSettings(const Cli& cli) {
@@ -686,6 +694,7 @@ Settings buildSettings(const Cli& cli) {
 
     // --mcp contacts no model, so it reads nothing of GAIA's.
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
+    const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
     const bool windowGiven = fileSetsWindow || !gaia::getEnvVar("GAIA_CONTEXT_SIZE").empty() || cli.ctxSize > 0 ||
                              !cli.provider.empty();
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
@@ -720,6 +729,8 @@ Settings buildSettings(const Cli& cli) {
         } else {
             merged["modelId"] = chosen;
         }
+    } else if (reachesModel && gaia::isHybridModel(merged.value("modelId", ""))) {
+        merged["modelId"] = gaia::resolveHybridModel(merged["modelId"].get<std::string>());
     }
     // GAIA's running server is read either way: an explicit URL may still be that server.
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
@@ -732,8 +743,22 @@ Settings buildSettings(const Cli& cli) {
 
     // A hosted model reached through Lemonade has the provider's window, not a local one.
     const std::string model = merged.value("modelId", "");
+    const std::string explicitEffort = merged.value("reasoningEffort", "");
+    // Stdio reads thinking_levels per turn and on /model switches so a stale entry surfaces as a turn error.
+    // When both model and server override GAIA's setup, only models with thinking_levels read config.json,
+    // so --model + --base-url still recovers from a broken config.json.
+    if (reachesModel && !appChild && explicitEffort.empty() &&
+        (!explicitTarget || !gaia::knownThinkingLevels(model).empty())) {
+        const std::string saved = gaia::savedThinkingLevel(model);
+        if (!saved.empty()) merged["reasoningEffort"] = saved;
+    }
     if (!windowGiven && (model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0)) {
         merged["contextSize"] = 131072;
+    } else if (!windowGiven) {
+        // A model GAIA lists is never loaded below the window GAIA guarantees it. This is the
+        // launch model; the sidecar applies the same floor to each turn's model. A --stdio
+        // /model switch keeps this launch window and is not floored again.
+        merged["contextSize"] = (std::max)(merged["contextSize"].get<int>(), gaia::knownMinContext(model));
     }
 
     Settings s;
@@ -766,6 +791,7 @@ Settings buildSettings(const Cli& cli) {
     s.cfg.debug = cli.debug;
     s.mcpConfig = mcpConfig;
     s.server = server;
+    s.launchEffort = explicitEffort;
     // A key the user chose wins; GAIA's own export (env.sh) may hold a key its restarted server dropped.
     gaia::dropForeignLemonadeKey(gaiaServer);
     bool gaiaKey = false;
@@ -846,6 +872,15 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
                   << ") could not be reached and is marked optional, so its tools are not "
                      "available in this session.\n";
     }
+}
+
+// An explicit MCP config replaces the servers the user set up in GAIA, as an explicit file does for the Python agent.
+void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings) {
+    if (!settings.mcpConfig.empty()) {
+        connectMcp(agent, settings.mcpConfig);
+        return;
+    }
+    agent.connectUserMcpServers();
 }
 
 std::string readAll(std::istream& in) {
@@ -950,6 +985,7 @@ int runMcp(const Cli& cli) {
     agent.setUnattendedRemedy(
         "Use your MCP client's own file tools, or, if you configured gaiacpp manually, "
         "add --dangerously-skip-permissions to that server's arguments.");
+    if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
     server.run();
@@ -997,17 +1033,19 @@ int runStdio(const Cli& cli) {
         options.fullAccess = false;
         gaia::GaiaAgent agent(cfg, options);
         pinConfig(agent, cfg);
-        if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+        connectMcpServers(agent, settings);
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
         so.acceptEdits = cli.acceptEdits;
+        so.preApproveTools = cli.preApproveTools;
         so.dev = cli.dev;
         so.agentVersion = GAIACPP_VERSION;
         // UTF-8, as the server reads it: workspaceRoots holds the code page's spelling.
         so.editRoots = {gaia::workingFolderUtf8()};
         so.memory = options.memory;
         so.nativeTools = launchMode;
+        so.launchEffort = settings.launchEffort;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
         gaia::StdioServer server(agent, std::cin, wire, so);
@@ -1058,9 +1096,10 @@ int runPrint(const Cli& cli) {
         return skip ? gaia::ToolConfirmResult::ALLOW_ONCE : gaia::ToolConfirmResult::UNATTENDED;
     });
     agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
-    if (!settings.mcpConfig.empty()) {
+    if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
+    {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
-        try { connectMcp(agent, settings.mcpConfig); } catch (...) { std::cout.rdbuf(saved); throw; }
+        try { connectMcpServers(agent, settings); } catch (...) { std::cout.rdbuf(saved); throw; }
         std::cout.rdbuf(saved);
     }
 
@@ -1222,8 +1261,10 @@ int runInteractive(const Cli& cli) {
         agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
             return gaia::ToolConfirmResult::ALLOW_ONCE;
         });
+    } else if (cli.preApproveTools) {
+        agent.setPreApproval([] { return true; });
     }
-    if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+    connectMcpServers(agent, settings);
     gaia::ReplRunner repl(agent);
     repl.setSessionStore(std::make_shared<gaia::SessionStore>());
     repl.run();
@@ -1389,6 +1430,14 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
+        // Chats, memory and logs readable by this account only, older installs included.
+        try {
+            gaia::hardenGaiaHome();
+        } catch (const std::exception& e) {
+            std::cerr << "[gaia] warning: " << e.what() << "\n";
+        }
+        // Before any tool runs: a command's environment must not be able to turn it on.
+        cli.preApproveTools = gaia::autoApproveToolsFromEnvironment();
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
         if (cli.mode == Cli::Mode::Interactive &&
             (!gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN_FILE").empty() || !gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN").empty())) {
@@ -1407,6 +1456,7 @@ int main(int argc, char** argv) {
             }
             so.featureTier = std::move(tier);
             so.noMemory = cli.noMemory;
+            so.preApproveTools = cli.preApproveTools;
             so.noWeb = cli.noWeb;
             so.noSkills = cli.noSkills;
             so.noLearnedSkills = cli.noLearnedSkills;

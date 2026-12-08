@@ -3,6 +3,7 @@
   "name": "gaia-cpp",
   "version": "0.1.0",
   "dependencies": [
-    "openssl"
+    "openssl",
+    "zlib"
   ]
 }
