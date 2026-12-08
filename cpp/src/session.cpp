@@ -314,6 +314,7 @@ std::vector<SessionInfo> SessionStore::list() const {
             SessionInfo info;
             info.id = j.value("id", entry.path().stem().u8string());
             info.timestamp = j.value("timestamp", "");
+            info.file = entry.path().u8string();
             if (j.contains("working_directory") && j["working_directory"].is_string()) {
                 info.workingDirectory = j["working_directory"].get<std::string>();
             }
@@ -344,6 +345,7 @@ std::vector<SessionInfo> SessionStore::list() const {
             SessionInfo broken;
             broken.id = entry.path().stem().u8string();
             broken.problem = e.what();
+            broken.file = entry.path().u8string();
             broken.preview = "[unreadable session file " + entry.path().filename().u8string() + "]";
             sessions.push_back(std::move(broken));
         }
