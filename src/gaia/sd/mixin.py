@@ -41,6 +41,7 @@ from gaia.llm.lemonade_client import (
 )
 from gaia.llm.lemonade_launcher import describe_client_hint, describe_start_hint
 from gaia.logger import get_logger
+from gaia.sd.settings import image_defaults
 
 logger = get_logger(__name__)
 
@@ -281,7 +282,7 @@ class SDToolsMixin:
                 entry = {
                     "name": name,
                     "recipe": model.get("recipe"),
-                    "image_defaults": model.get("image_defaults", {}),
+                    "image_defaults": image_defaults(model) or {},
                 }
                 if name in self.SD_MODELS:
                     defaults = LemonadeClient.SD_MODEL_DEFAULTS[name]
