@@ -4995,6 +4995,26 @@ TEST(GaiaAgentTest, TheReviewerStopsOnlyOnceItIsQuiet) {
 
 // A reviewer stopped before its answer (out of time or steps) still has something to say when its
 // own tests last failed: that run, which the agent hears instead of nothing.
+// Round 13: the reviewer's copy links the project's dependency folders (a virtualenv, node_modules):
+// an install there changes the project, and one elsewhere the user's environment. Refused.
+TEST(GaiaAgentTest, AReviewerInstallsNoPackages) {
+    for (const std::string command :
+         {"pip install six", ".venv/bin/pip install -q six", "pip3 install -e .", "python -m pip install pytest",
+          "python3 -I -m pip install x", "uv pip install x", "uv add x", "uv sync", "poetry add x", "poetry install",
+          "pipenv install x", "conda install x", "npm i -D vitest", "npm install", "npm ci", "yarn add x", "yarn",
+          "pnpm add x", "bun install", "gem install rspec", "bundle install", "bundle", "composer require x",
+          "cd /tmp/c/clean && npm install && npx vitest run", "npm --silent install x"}) {
+        EXPECT_FALSE(GaiaAgent::reviewerRefusal(command).empty()) << command;
+    }
+    for (const std::string command :
+         {"pytest -q tests/gaia_review_x.py", ".venv/bin/python -m pytest -q", "npm test", "npx vitest run",
+          "uv run pytest", "poetry run pytest", "bundle exec rspec", "pip list", "pip show six", "go test ./...",
+          "cargo test", "make check", "echo \"pip install six\"", "grep -r 'npm install' README.md",
+          "yarn test", "pnpm run test"}) {
+        EXPECT_EQ(GaiaAgent::reviewerRefusal(command), "") << command;
+    }
+}
+
 TEST(GaiaAgentTest, AStoppedReviewersFailingRunIsKept) {
     using C = GaiaAgent::CallSeen;
     const C wrote{"file_write", json{{"path", "/tmp/c/clean/tests/gaia_review_x.py"}, {"content", "x"}}, "{}", true};

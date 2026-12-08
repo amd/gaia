@@ -215,6 +215,9 @@ public:
     /// them after its last edit that failed, as the command and the end of its output; nullopt when
     /// none failed (or it wrote or ran none).
     static std::optional<std::string> reviewerOpenFailure(const std::vector<CallSeen>& calls);
+    /// Why the fresh reviewer may not run `command`, "" when it may: a package install, which would
+    /// change the project's dependencies (linked into its copy) or the user's environment.
+    static std::string reviewerRefusal(const std::string& command);
     /// The part of a passing test command to run again in a clean copy: the part that starts the
     /// runner, with the setup steps (`cd`, `export`, `source`) and known builds before it; what follows
     /// (`| tail`, `&& git commit`) and the steps before it known not to matter (a look around, an

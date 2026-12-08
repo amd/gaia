@@ -78,15 +78,29 @@ struct CleanCopy {
     std::vector<std::string> linked;     // what the copy links to in the project (ignored files and folders)
     std::vector<std::string> notLinked;  // ignored files or folders that could not be linked (relative)
     std::string partial;  // why the copy lacks part of the project (submodules, LFS files); "" when whole
-    // The ignored build folders a generator wrote (CMake, Ninja, configure, Meson), linked from the
-    // project ("." for the project itself), nested ones too (out/build/<preset>): their files name the
-    // project's paths, so a build run in the copy builds the project or fails.
+    // The ignored build folders a generator wrote (CMake, Ninja, configure, Meson) in the project ("."
+    // for the project itself), nested ones too (out/build/<preset>). Their files name the project's
+    // paths and a build rewrites them: the copy leaves them out (see makeCleanCopy).
     std::vector<std::string> generatedBuilds;
+    std::vector<std::string> leftOut;  // ignored entries a run writes, not in the copy (relative)
+    std::vector<std::string> copied;   // small ignored files copied rather than linked (relative)
 };
 
+/// Whether an ignored folder (relative, '/'-separated) holds what a run reads and only an install
+/// writes: dependencies (node_modules, a virtualenv, vendor). The copy links these.
+bool isDependencyPath(const std::string& relative);
+
+/// Whether an ignored folder is one a build or test run writes its output or state into: target,
+/// build, bin/obj, .gradle, .tox. The copy leaves these out; the run makes its own.
+bool isBuildOutput(const std::string& relative);
+
 /// A copy of `root` as git would hand it on: HEAD, then the changes not committed yet, then the
-/// untracked files git doesn't ignore. Each ignored file or folder is linked from `root`, except
-/// those in `leaveOut` (relative paths) and rebuilt caches (isRebuiltCache), which the copy doesn't have. Where a symbolic link can't be
+/// untracked files git doesn't ignore. What git ignores comes along only so that a run in the copy
+/// never writes into the project through a link: dependency folders are linked (a cache a runner keeps
+/// inside them, node_modules/.vite, is left out), small files are copied, other folders linked, and
+/// left out are build outputs (isBuildOutput), generated builds and, when the project itself is one
+/// (configure or CMake run in it), everything but dependencies; also those in `leaveOut` (relative
+/// paths) and rebuilt caches (isRebuiltCache). Where a symbolic link can't be
 /// made (Windows without the privilege), a folder is linked as a junction and a file as a hard link
 /// or a copy; remove the copy with removeTree, which leaves what a junction points to. The copy has
 /// no remote, and the change is applied to its index too (new files the agent staged are tracked). No copy (an error) for a repository

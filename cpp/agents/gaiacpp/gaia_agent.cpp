@@ -307,6 +307,7 @@ void GaiaAgent::registerTools() {
             const std::string asRun = !hasCommand                          ? ""
                                       : tool.name == "wait_for_condition" ? waitCommandAsRun(args)
                                                                           : args["command"].get<std::string>();
+            if (why.empty() && hasCommand && options_.reviewer) why = reviewerRefusal(asRun);
             if (why.empty() && hasCommand && !(readStaysInside && readStaysInside(asRun))) {
                 why = openOutside([&] {
                     return ws->judgeCommand(asRun, !BashTools::detectShell().empty(), shellFolder ? shellFolder() : "");
@@ -4116,6 +4117,24 @@ bool GaiaAgent::reviewSettled(const std::vector<CallSeen>& calls, size_t quietCa
         if (readsCode(calls[i])) from = i;
     }
     return calls.size() - 1 - from >= quietCalls;
+}
+
+std::string GaiaAgent::reviewerRefusal(const std::string& command) {
+    // Each piece of the command; a package manager's install, add or remove, or `pip install -e .`.
+    static const std::regex installs(
+        R"((?:^|[\s(/])(?:pip[0-9.]*|pipenv|pdm|poetry|uv|conda|mamba|micromamba|npm|yarn|pnpm|bun|gem|bundle|composer)(?:\.exe|\.cmd)?)"
+        R"((?:\s+-\S+)*\s+(?:pip\s+)?(?:install|i|add|ci|sync|require|uninstall|remove|rm|update|upgrade)\b)"
+        R"(|(?:^|[\s(/])(?:python[0-9.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s+pip\s+(?:install|uninstall)\b)"
+        R"(|(?:^|[\s(/])(?:yarn|bundle)\s*$)",
+        std::regex::icase);
+    for (const std::string& segment : shellSegments(withoutInertText(command))) {
+        if (std::regex_search(segment, installs)) {
+            return "Not run: a reviewer doesn't install or remove packages. The project's dependency folders are "
+                   "linked into this copy, so an install would change the project itself (or this user's "
+                   "environment). Test with what is installed; a missing package is not a finding about the change.";
+        }
+    }
+    return "";
 }
 
 std::optional<std::string> GaiaAgent::reviewerOpenFailure(const std::vector<CallSeen>& calls) {

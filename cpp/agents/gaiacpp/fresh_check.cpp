@@ -33,6 +33,8 @@ constexpr size_t kListBytes = 16 * 1024 * 1024;
 // Limits on what is copied: past them the copy would take too long, and the check is skipped.
 constexpr size_t kMaxTrackedFiles = 100000;
 constexpr std::uintmax_t kMaxNewFileBytes = 20ull * 1024 * 1024;
+// An ignored file at most this large is copied into the clean copy; a larger one is linked.
+constexpr std::uintmax_t kMaxCopiedIgnoredBytes = 1024 * 1024;
 constexpr std::uintmax_t kMaxNewFilesBytes = 200ull * 1024 * 1024;
 
 struct GitOut {
@@ -414,6 +416,27 @@ bool isScratchPath(const std::string& relative) {
     return relative.find("/.coverage") != std::string::npos || relative.rfind(".coverage", 0) == 0;
 }
 
+namespace {
+std::string lastPart(const std::string& relative) {
+    const size_t slash = relative.find_last_of('/');
+    return slash == std::string::npos ? relative : relative.substr(slash + 1);
+}
+}  // namespace
+
+bool isDependencyPath(const std::string& relative) {
+    static const std::set<std::string> folders = {"node_modules", ".venv",  "venv",  "env",   "site-packages",
+                                                  "vendor",       ".yarn",  ".pnpm-store", "bower_components",
+                                                  "Pods",         ".bundle", "jspm_packages"};
+    return folders.count(lastPart(relative)) > 0;
+}
+
+bool isBuildOutput(const std::string& relative) {
+    static const std::set<std::string> folders = {"target", "build", "_build", "builddir", "out",  "bin",
+                                                  "obj",    ".gradle", ".tox",   ".nox",     "CMakeFiles"};
+    const std::string name = lastPart(relative);
+    return folders.count(name) > 0 || name.rfind("cmake-build-", 0) == 0;
+}
+
 bool isRebuiltCache(const std::string& relative) {
     static const std::set<std::string> caches = {"__pycache__", ".pytest_cache", ".mypy_cache",  ".ruff_cache",
                                                   ".hypothesis", ".nyc_output",   ".ipynb_checkpoints", "htmlcov"};
@@ -542,10 +565,42 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         if (std::any_of(done.begin(), done.end(), [&](const std::string& d) { return within(rel, d); })) continue;
         done.push_back(rel);
         if (!isScratchPath(rel)) generatedBuildsIn(root, rel, copy.generatedBuilds);
-        if (!linkTree(fs::u8path(root) / fs::u8path(rel), fs::u8path(dest) / fs::u8path(rel), rel, leaveOut,
-                      copy.linked)) {
-            copy.notLinked.push_back(rel);
+    }
+    // A run in the copy must never write into the project through a link. What it writes is left out
+    // (it makes its own): build outputs, and generated builds, whose files name the project's paths
+    // (a build there builds the project; automake's rules rewrite config.status). With the project
+    // itself a generated build, its ignored files are all build output or state: only dependencies
+    // come along. Small files are copied, so a write lands in the copy. Dependencies are linked, but
+    // not the caches runners keep in them (vitest's node_modules/.vite).
+    const bool inTree = std::find(copy.generatedBuilds.begin(), copy.generatedBuilds.end(), ".") !=
+                        copy.generatedBuilds.end();
+    for (const auto& rel : done) {
+        const fs::path from = fs::u8path(root) / fs::u8path(rel);
+        const fs::path to = fs::u8path(dest) / fs::u8path(rel);
+        if (std::any_of(leaveOut.begin(), leaveOut.end(), [&](const std::string& o) { return within(rel, o); })) continue;
+        const bool dependency = isDependencyPath(rel);
+        const bool holdsBuild = std::any_of(copy.generatedBuilds.begin(), copy.generatedBuilds.end(),
+                                            [&](const std::string& b) { return b != "." && within(b, rel); });
+        if (!dependency && (inTree || holdsBuild || isBuildOutput(rel))) {
+            copy.leftOut.push_back(rel);
+            continue;
         }
+        const fs::file_status status = fs::symlink_status(from, ec);
+        if (!dependency && fs::is_regular_file(status) && fs::file_size(from, ec) <= kMaxCopiedIgnoredBytes && !ec) {
+            fs::create_directories(to.parent_path(), ec);
+            if (fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec)) {
+                copy.copied.push_back(rel);
+                continue;
+            }
+        }
+        ec.clear();
+        std::vector<std::string> out = leaveOut;
+        if (dependency) {
+            for (const char* cache : {".vite", ".cache"}) {
+                if (fs::exists(from / cache, ec)) out.push_back(rel + "/" + cache);
+            }
+        }
+        if (!linkTree(from, to, rel, out, copy.linked)) copy.notLinked.push_back(rel);
     }
     copy.dir = dest;
     return copy;

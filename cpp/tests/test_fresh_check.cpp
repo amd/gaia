@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <thread>
 
@@ -35,6 +36,22 @@ void write(const fs::path& p, const std::string& text) {
 std::string read(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
     return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// Every file under `root` but .git, by relative path, with its content: what a run must not change.
+std::map<std::string, std::string> ignoredState(const fs::path& root) {
+    std::map<std::string, std::string> state;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec)) {
+        const std::string rel = fs::relative(it->path(), root, ec).generic_u8string();
+        if (rel == ".git") {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (it->is_regular_file(ec)) state[rel] = read(it->path());
+    }
+    return state;
 }
 
 int git(const fs::path& repo, const std::string& args) {
@@ -553,6 +570,76 @@ TEST(FreshCheck, AConfigureBuildInTheProjectIsNotRebuiltThroughItsLinks) {
         if (part) ProcessRunner::run("cd " + fresh::shellQuoted(copy.dir) + " && " + *part, 30000);
         EXPECT_EQ(read(root / "config.status"), before) << "the rerun wrote into the project";
         EXPECT_FALSE(part.has_value());
+        // Round 13: the reviewer runs the project's runner itself (`make check`): the copy has no build
+        // of the project's to rerun configure into, so the project's files stay as they were.
+        const auto state = ignoredState(root);
+        ProcessRunner::run("cd " + fresh::shellQuoted(copy.dir) + " && make check; sh ./configure; make check", 30000);
+        EXPECT_EQ(ignoredState(root), state) << "the reviewer's make check wrote into the project";
+        fresh::removeTree(dest.u8string());
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+#endif
+}
+
+// Round 13: a run in the copy (a rerun, or the reviewer's commands) never writes into the project
+// through a link. Each command here writes where a real tool does: cargo's target/, a build folder
+// CMake generated, CMake's in-tree Makefiles (which name the project's paths), a header a rule writes
+// with `>`, vitest's cache in node_modules/.vite. The project's files are byte for byte as before.
+TEST(FreshCheck, ARunInTheCopyNeverWritesIntoTheProject) {
+#ifdef _WIN32
+    GTEST_SKIP() << "sh and symbolic links";
+#else
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_writes");
+    fs::remove_all(root);
+    write(root / ".gitignore", "target/\nrel/\ngen.h\nnode_modules/\n.venv/\nbig.bin\n");
+    write(root / "src" / "lib.rs", "pub fn a() {}\n");
+    git(root, "init -q");
+    git(root, "-c user.email=t@t -c user.name=t add -A");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    write(root / "target" / "debug" / "app", "old\n");
+    write(root / "rel" / "CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + root.u8string() + "\n");
+    write(root / "rel" / "Makefile", "all:\n\t@true\n");
+    write(root / "gen.h", "#define V 1\n");
+    write(root / "node_modules" / "pkg" / "index.js", "module.exports = 1;\n");
+    write(root / "node_modules" / ".vite" / "vitest" / "results.json", "{}\n");
+    write(root / ".venv" / "lib" / "site.py", "x = 1\n");
+    write(root / "big.bin", std::string(2 * 1024 * 1024, 'x'));
+    const auto state = ignoredState(root);
+    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
+    {
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
+        ASSERT_FALSE(copy.dir.empty()) << copy.error;
+        const fs::path c = fs::u8path(copy.dir);
+        // What a run reads is there: dependencies, the small file (copied), the large one (linked).
+        EXPECT_EQ(read(c / "node_modules" / "pkg" / "index.js"), "module.exports = 1;\n");
+        EXPECT_EQ(read(c / ".venv" / "lib" / "site.py"), "x = 1\n");
+        EXPECT_EQ(read(c / "gen.h"), "#define V 1\n");
+        EXPECT_EQ(read(c / "big.bin").size(), 2u * 1024 * 1024);
+        const ProcessResult r = ProcessRunner::run(
+            "cd " + fresh::shellQuoted(copy.dir) +
+                " && mkdir -p target/debug && echo new > target/debug/app"
+                " && mkdir -p rel && echo new > rel/CMakeCache.txt"
+                " && echo '#define V 2' > gen.h"
+                " && mkdir -p node_modules/.vite/vitest && echo new > node_modules/.vite/vitest/results.json",
+            30000);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_EQ(ignoredState(root), state) << "a run in the copy wrote into the project";
+        fresh::removeTree(dest.u8string());
+    }
+    // CMake run in the project itself: its Makefiles name the project's paths, so the copy has none.
+    write(root / ".gitignore", "target/\nrel/\ngen.h\nnode_modules/\n.venv/\nbig.bin\nCMakeCache.txt\nMakefile\n");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -am ignore");
+    write(root / "CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + root.u8string() + "\n");
+    write(root / "Makefile", "all:\n\tcd " + root.u8string() + " && echo rebuilt > gen.h\n");
+    const auto inTree = ignoredState(root);
+    {
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
+        ASSERT_FALSE(copy.dir.empty()) << copy.error;
+        EXPECT_EQ(read(fs::u8path(copy.dir) / "node_modules" / "pkg" / "index.js"), "module.exports = 1;\n");
+        ProcessRunner::run("cd " + fresh::shellQuoted(copy.dir) + " && make", 30000);
+        EXPECT_EQ(ignoredState(root), inTree) << "make in the copy built the project";
         fresh::removeTree(dest.u8string());
     }
     std::error_code ec;
