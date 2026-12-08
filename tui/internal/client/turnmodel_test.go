@@ -66,7 +66,7 @@ func TestAFlagshipBelowTheSwitchContractIsRefusedWithTheFix(t *testing.T) {
 	if err == nil {
 		t.Fatal("a 2.13 flagship, which keeps a session on its first model, was offered a switch")
 	}
-	for _, want := range []string{"2.13", "2.14", "gaia hub install gaia"} {
+	for _, want := range []string{"2.13", "2.14", "gaia init"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not name %q: %v", want, err)
 		}

@@ -190,7 +190,8 @@ export async function apiFetch<T>(
     // `undefined`, which turns every such backend regression into an opaque
     // "Cannot destructure ..." at the callsite (#983).
     const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
+    // A 204 has no body, whatever its content-type says.
+    if (res.status === 204 || !contentType.includes('application/json')) {
         const text = await res.text().catch(() => '');
         if (res.status === 204 || text.trim() === '') {
             log.api.timed(`${method} ${url} -> ${res.status} (no body)`, t);
