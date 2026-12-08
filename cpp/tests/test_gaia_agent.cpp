@@ -5021,12 +5021,18 @@ TEST(GaiaAgentTest, AReviewerInstallsNoPackages) {
           // Round 15: a Windows path to the program, and a shell flag that takes a word.
           ".venv\\Scripts\\pip.exe install six", ".venv\\Scripts\\pip install six", "venv\\Scripts\\pip3.exe install x",
           "C:\\p\\.venv\\Scripts\\python.exe -m pip install x", "bash -euxo pipefail -c 'pip install x'",
-          "bash -o pipefail -c \"npm i x\""}) {
+          "bash -o pipefail -c \"npm i x\"",
+          // Round 16: a quoted program, cmd /c, PowerShell, more shell flags.
+          "\"C:\\p\\.venv\\Scripts\\pip.exe\" install six", "'C:/Program Files/py/pip.exe' install x",
+          "cmd /c \"pip install six\"", "cmd.exe /C \"npm i x\"", "powershell -Command \"pip install six\"",
+          "pwsh -NoProfile -c 'uv add x'", "bash --norc -c 'pip install x'", "bash -O extglob -c 'pip install x'"}) {
         EXPECT_FALSE(GaiaAgent::reviewerRefusal(command).empty()) << command;
     }
     for (const std::string command :
          {"bash -c \"pytest -q\"", "sh -c 'npm test'", "eval \"echo hi\"", "uv run pytest -q", "python setup.py test",
-          "echo \"bash -c 'pip install x'\"", ".venv\\Scripts\\pytest.exe -q", "bash -o pipefail -c 'pytest -q'"}) {
+          "echo \"bash -c 'pip install x'\"", ".venv\\Scripts\\pytest.exe -q", "bash -o pipefail -c 'pytest -q'",
+          "\"C:\\p\\.venv\\Scripts\\pytest.exe\" -q", "cmd /c \"npm test\"", "powershell -Command \"pytest -q\"",
+          "echo \"pip install six\" > notes.txt"}) {
         EXPECT_EQ(GaiaAgent::reviewerRefusal(command), "") << command;
     }
 }
@@ -5343,6 +5349,94 @@ TEST(GaiaAgentTest, TheFreshReviewerSeesOnlyTheTaskAndTheDiff) {
 
 }
 
+// Round 16: a rerun failure is not rechecked only when what it ran names what the copy leaves out: a
+// folder by a path into it, a file by its name, a module by its quoted stem. A word that happens to be
+// a left-out folder's name is not that.
+TEST(GaiaAgentTest, ARerunFailureNamesWhatTheCopyLeavesOut) {
+    EXPECT_EQ(GaiaAgent::leftOutNamed("sh: 1: ./target/release/tool: not found", {"target"}), "target");
+    EXPECT_EQ(GaiaAgent::leftOutNamed("E  FileNotFoundError: C:\\app\\target\\debug\\x.exe", {"target"}), "target");
+    EXPECT_EQ(GaiaAgent::leftOutNamed("E   ModuleNotFoundError: No module named 'gen'", {"gen.py"}), "gen.py");
+    EXPECT_EQ(GaiaAgent::leftOutNamed("'.venv/Scripts/pytest.exe' is not recognized", {".venv/Scripts/pytest.exe"}),
+              ".venv/Scripts/pytest.exe");
+    EXPECT_EQ(GaiaAgent::leftOutNamed("assert target == 3\nE  settings.local: No such file", {"target", "_build"}), "");
+    EXPECT_EQ(GaiaAgent::leftOutNamed("mytarget/x and generic stuff", {"target", "gen.py"}), "");
+    EXPECT_EQ(GaiaAgent::leftOutNamed("anything", {}), "");
+}
+
+// Round 16: the rerun exists for a change that passes only because the run changed an ignored file.
+// That is said ("passed in your project, but", with the ignored files), whether or not the copy also
+// leaves out an unrelated folder (target/).
+TEST(GaiaAgentTest, AFailureFromAChangedIgnoredFileIsSaidWhateverElseIsLeftOut) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the fake runner is a POSIX shell script";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    for (const bool withTarget : {false, true}) {
+        const fs::path repo = fs::temp_directory_path() / testsupport::perProcess(withTarget ? "gaia_fresh_ign_t" : "gaia_fresh_ign");
+        fs::remove_all(repo);
+        fs::create_directories(repo / "bin");
+        std::ofstream(repo / ".gitignore") << "settings.local\ntarget/\n";
+        std::ofstream(repo / "calc.sh") << "x=1\n";
+        std::ofstream(repo / "settings.local") << "old\n";
+        if (withTarget) {
+            fs::create_directories(repo / "target");
+            std::ofstream(repo / "target" / "junk.o") << "o";
+        }
+        std::ofstream(repo / "bin" / "pytest")
+            << "#!/bin/sh\nif grep -q new settings.local; then echo '1 passed in 0.01s'; exit 0; fi\n"
+               "echo 'FAILED tests/test_x.py::test_x'; echo '1 failed in 0.01s'; exit 1\n";
+        fs::permissions(repo / "bin" / "pytest", fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read);
+        const std::string q = "'" + repo.u8string() + "'";
+        ASSERT_EQ(ProcessRunner::run("git -C " + q + " init -q && git -C " + q +
+                                         " -c user.email=t@t -c user.name=t add -A && git -C " + q +
+                                         " -c user.email=t@t -c user.name=t commit -q -m base",
+                                     30000)
+                      .exitCode,
+                  0);
+        fs::last_write_time(repo / "settings.local", fs::file_time_type::clock::now() - std::chrono::hours(1));
+        bench::MockLlmServer mock;
+        mock.pushResponse(shellCall("cd " + q + " && echo x=2 > calc.sh && printf new > settings.local"));
+        mock.pushResponse(shellCall("cd " + q + " && ./bin/pytest"));
+        for (const char* a : {"Done. All tests pass.", "Checked.", "Still checked.", "Last answer.", "Spare.", "Spare.",
+                              "Spare.", "Spare."}) {
+            mock.pushResponse(answer(a));
+        }
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.maxSteps = 40;
+        cfg.freshReview = true;
+        cfg.timeLimitSec = 250;
+        GaiaAgent::Options o;
+        o.skills = false;
+        o.webTools = false;
+        o.memoryPath = ":memory:";
+        o.fullAccess = true;
+        o.unattended = true;
+        o.shell = BashTools::newSession(repo.u8string());
+        const fs::path before = fs::current_path();
+        fs::current_path(repo);
+        {
+            GaiaAgent agent(cfg, o);
+            agent.toolRegistry().setConfirmCallback(
+                [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+            agent.processQuery("Make x 2 in calc.sh.");
+        }
+        fs::current_path(before);
+        bool failed = false, ignoredSaid = false, hidden = false;
+        for (const std::string& body : mock.receivedBodies()) {
+            failed |= body.find("passed in your project, but") != std::string::npos;
+            ignoredSaid |= body.find("These files are ignored by git and changed during this run") != std::string::npos;
+            hidden |= body.find("was not rechecked") != std::string::npos;
+        }
+        EXPECT_TRUE(failed) << "target/ present: " << withTarget;
+        EXPECT_TRUE(ignoredSaid) << "target/ present: " << withTarget;
+        EXPECT_FALSE(hidden) << "target/ present: " << withTarget;
+        std::error_code ec;
+        fs::remove_all(repo, ec);
+    }
+#endif
+}
+
 // Round 15: a rerun that fails in a copy without what it leaves out (build output an earlier command
 // made, which the rerun doesn't make) is not rechecked, and said in one line; never "passed in your
 // project, but".
@@ -5409,7 +5503,7 @@ TEST(GaiaAgentTest, ARerunThatFailsWithoutLeftOutBuildOutputIsNotRechecked) {
     bool told = false;
     for (const std::string& body : mock.receivedBodies()) {
         EXPECT_EQ(body.find("passed in your project, but"), std::string::npos) << "not a failure";
-        told |= body.find("was not rechecked: it failed in a clean copy, but it lacks the ignored target") !=
+        told |= body.find("was not rechecked: it failed in a clean copy, and what it ran names the ignored target") !=
                 std::string::npos;
     }
     EXPECT_TRUE(told) << "the agent is told in one line";

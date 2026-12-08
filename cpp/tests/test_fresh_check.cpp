@@ -20,6 +20,15 @@
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "support/unique_temp.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 using namespace gaia;
 using testsupport::perProcess;
 namespace fs = std::filesystem;
@@ -780,10 +789,13 @@ TEST(FreshCheck, IgnoredFilesTooLargeToCopyMakeNoCopy) {
     fs::remove_all(root, ec);
 }
 
-// Round 15: a virtualenv's launchers (Scripts\*.exe on Windows) name the interpreter they start inside
-// a binary: pip's in a `#!` line before the zip of the script, uv's at the end, before its length and
-// "UVSC". In the copy they name the copy's; one that names the project anywhere else is removed and
-// said (left out), so nothing run from the copy starts the project's Python.
+// Rounds 15-16: a virtualenv's launchers (Scripts\*.exe on Windows) name the interpreter they start
+// inside a binary, in whatever format made them: pip's in a `#!` line before the zip of the script,
+// uv's in a resource or before its length and "UVSC", ended by a NUL, a line end or the zip itself. The
+// project's part of each is written as the copy's place from the launcher's own folder, the same length,
+// so nothing in the binary moves and what follows is kept: `<launcher_dir>`
+// after a `#!` where the launcher knows the word, otherwise relative (uv reads it from its own folder).
+// A binary that names the project otherwise is removed and said (left out).
 TEST(FreshCheck, AVirtualenvsLaunchersStartTheCopysPython) {
     if (!haveGit()) GTEST_SKIP() << "git is not installed";
     const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_launch");
@@ -793,37 +805,92 @@ TEST(FreshCheck, AVirtualenvsLaunchersStartTheCopysPython) {
     git(root, "init -q");
     git(root, "-c user.email=t@t -c user.name=t add -A");
     git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    const std::string sep(1, static_cast<char>(fs::path::preferred_separator));
     const std::string r = root.u8string();
     const std::string stub("MZ\0\0stub", 8);
-    // A zip: a local header, a central directory of 8 bytes at offset 10, and the end record.
-    const std::string zip = std::string("PK\x03\x04local!", 10) + std::string("PK\x01\x02" "cdir", 8) +
-                            std::string("PK\x05\x06\0\0\0\0\0\0\0\0\x08\0\0\0\x0a\0\0\0\0\0", 22);
-    const std::string python = "/.venv/Scripts/python.exe";
-    const auto le32 = [](size_t n) {
-        std::string out;
-        for (int i = 0; i < 4; ++i) out += static_cast<char>((n >> (8 * i)) & 0xff);
-        return out;
+    std::string knows;  // "<launcher_dir>" in UTF-16, as pip's launcher holds it
+    for (const char ch : std::string("<launcher_dir>")) knows += std::string{ch, '\0'};
+    const std::string zip = std::string("PK\x03\x04" "local!", 10) + std::string("PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 22);
+    const std::string python = sep + ".venv" + sep + "Scripts" + sep + "python.exe";
+    // The copy's place from the launcher's folder (.venv/Scripts), padded to the project's length after
+    // `head`; what follows the project's part is kept.
+    const std::string up = ".." + sep + "..";
+    const auto padded = [&](const std::string& head) {
+        const size_t pad = r.size() - head.size() - up.size();
+        std::string fill;
+        for (size_t i = 0; i + 1 < pad; i += 2) fill += "." + sep;
+        return head + fill + up + (pad % 2 ? sep : "") + python;
     };
+    const std::string le32 = std::string("\x40\0\0\0", 4);
     write(root / ".venv" / "pyvenv.cfg", "home = /usr/bin\n");
-    write(root / ".venv" / "Scripts" / "pip.exe", stub + "#!" + r + python + "\r\n" + zip);
-    write(root / ".venv" / "Scripts" / "pytest.exe", stub + zip + r + python + le32((r + python).size()) + "UVSC");
-    write(root / ".venv" / "Scripts" / "other.exe", stub + r + python + std::string("\0tail", 5));
+    write(root / ".venv" / "Scripts" / "pip.exe", stub + knows + "#!" + r + python + "\r\n" + zip);
+    write(root / ".venv" / "Scripts" / "old-uv.exe", stub + zip + r + python + le32 + "UVSC");
+    write(root / ".venv" / "Scripts" / "uv.exe", stub + std::string(" \x05\0\0", 4) + r + python + std::string("\0\0", 2) + zip);
+    write(root / ".venv" / "Scripts" / "uv13.exe", stub + r + python + zip);  // uv 0.13.8: the zip right after
+    write(root / ".venv" / "Scripts" / "other.exe", stub + r + "2" + sep + "x" + std::string("\0tail", 5));
     write(root / ".venv" / "Scripts" / "plain.exe", stub + "no path here");
     const auto state = ignoredState(root);
     const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
     const fresh::CleanCopy copy = fresh::makeCleanCopy(r, dest.u8string(), {});
     ASSERT_FALSE(copy.dir.empty()) << copy.error;
-    const std::string d = copy.dir;
-    const fs::path s = fs::u8path(d) / ".venv" / "Scripts";
-    EXPECT_EQ(read(s / "pip.exe"), stub + "#!" + d + python + "\r\n" + zip);
-    EXPECT_EQ(read(s / "pytest.exe"), stub + zip + d + python + le32((d + python).size()) + "UVSC");
+    const fs::path s = fs::u8path(copy.dir) / ".venv" / "Scripts";
+    EXPECT_EQ(read(s / "pip.exe"), stub + knows + "#!" + padded("<launcher_dir>" + sep) + "\r\n" + zip);
+    EXPECT_EQ(read(s / "old-uv.exe"), stub + zip + padded("") + le32 + "UVSC");
+    EXPECT_EQ(read(s / "uv.exe"), stub + std::string(" \x05\0\0", 4) + padded("") + std::string("\0\0", 2) + zip);
+    EXPECT_EQ(read(s / "uv13.exe"), stub + padded("") + zip);
     EXPECT_FALSE(fs::exists(s / "other.exe"));
     EXPECT_EQ(read(s / "plain.exe"), stub + "no path here");
     EXPECT_NE(std::find(copy.leftOut.begin(), copy.leftOut.end(), ".venv/Scripts/other.exe"), copy.leftOut.end());
     EXPECT_EQ(ignoredState(root), state) << "the project's launchers changed";
+    fresh::removeTree(copy.dir);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// Round 16: a Python environment is known by what makes one (pyvenv.cfg, conda-meta), whatever its
+// folder is called (.venv311, direnv's .direnv/python-3.12, env.d), ignored or new: each is pointed at
+// the copy. A run through any of them in the copy leaves the project byte for byte as it was.
+TEST(FreshCheck, EveryPythonEnvironmentIsPointedAtTheCopyWhateverItsName) {
+#ifdef _WIN32
+    GTEST_SKIP() << "sh";
+#else
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_envs");
+    fs::remove_all(root);
+    write(root / ".gitignore", ".venv311/\n.direnv/\nenv.d/\nconda/\n");
+    write(root / "src" / "pkg.py", "x = 1\n");
+    git(root, "init -q");
+    git(root, "-c user.email=t@t -c user.name=t add -A");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    const std::string r = root.u8string();
+    for (const char* env : {".venv311", ".direnv/python-3.12", "env.d", "conda", "newenv"}) {
+        const fs::path e = root / fs::u8path(env);
+        if (std::string(env) == "conda") {
+            write(e / "conda-meta" / "history", "");
+        } else {
+            write(e / "pyvenv.cfg", "home = /usr/bin\n");
+        }
+        write(e / "bin" / "tool", "#!" + r + "/" + env + "/bin/python\n");
+        write(e / "lib" / "python3.12" / "site-packages" / "__editable__.pkg.pth", r + "/src\n");
+    }
+    const auto state = ignoredState(root);
+    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
+    const fresh::CleanCopy copy = fresh::makeCleanCopy(r, dest.u8string(), {});
+    ASSERT_FALSE(copy.dir.empty()) << copy.error;
+    const std::string d = copy.dir;
+    for (const char* env : {".venv311", ".direnv/python-3.12", "env.d", "conda", "newenv"}) {
+        const fs::path e = fs::u8path(d) / fs::u8path(env);
+        EXPECT_EQ(read(e / "bin" / "tool"), "#!" + d + "/" + env + "/bin/python\n") << env;
+        EXPECT_EQ(read(e / "lib" / "python3.12" / "site-packages" / "__editable__.pkg.pth"), d + "/src\n") << env;
+        const std::string pth = (e / "lib" / "python3.12" / "site-packages" / "__editable__.pkg.pth").u8string();
+        const ProcessResult w = ProcessRunner::run("echo new >> \"$(head -1 " + fresh::shellQuoted(pth) + ")/pkg.py\"", 30000);
+        EXPECT_EQ(w.exitCode, 0) << w.stderr_output;
+    }
+    EXPECT_EQ(ignoredState(root), state) << "a write through an environment in the copy reached the project";
     fresh::removeTree(d);
     std::error_code ec;
     fs::remove_all(root, ec);
+#endif
 }
 
 // Round 15: a run that was killed leaves its check folder (with a copy of up to 2 GB): those older than
@@ -842,9 +909,23 @@ TEST(FreshCheck, StaleCheckFoldersAreRemoved) {
         fs::remove_all(recent, ec);
         GTEST_SKIP() << "a folder's time can't be set here";
     }
+    // Round 16: an old folder whose owner still runs (a turn over 6 hours) is kept; one whose owner is
+    // gone is removed.
+    const fs::path live = temp / (prefix + "live");
+    const fs::path dead = temp / (prefix + "dead");
+#ifdef _WIN32
+    write(live / "owner.pid", std::to_string(GetCurrentProcessId()));
+#else
+    write(live / "owner.pid", std::to_string(getpid()));
+#endif
+    write(dead / "owner.pid", "999999999");
+    for (const fs::path& f : {live, dead}) fs::last_write_time(f, fs::file_time_type::clock::now() - std::chrono::hours(7), ec);
     fresh::removeStaleTempDirs(prefix, std::chrono::hours(6));
     EXPECT_FALSE(fs::exists(old));
     EXPECT_TRUE(fs::exists(recent / "checklist.md"));
+    EXPECT_TRUE(fs::exists(live / "owner.pid")) << "its owner still runs";
+    EXPECT_FALSE(fs::exists(dead));
+    fs::remove_all(live, ec);
     fs::remove_all(recent, ec);
     fs::remove_all(old, ec);
 }

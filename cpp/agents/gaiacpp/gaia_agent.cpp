@@ -4136,14 +4136,22 @@ std::string GaiaAgent::reviewerRefusal(const std::string& command) {
         R"(|(?:^|[\s(/\\])uv\s+run\b.*\s--with)",
         std::regex::icase);
     static const std::regex script(
-        R"((?:^|[\s;&|(`])(?:\S*[/\\])?(?:bash|sh|zsh|dash|ksh)(?:\s+[-+]\w*o\s+\w+|\s+[-+]\w+)*\s+-\w*c\w*\s+(['"])((?:(?!\1)[\s\S])*)\1)"
-        R"(|(?:^|[\s;&|(`])eval\s+(['"])((?:(?!\3)[\s\S])*)\3)");
+        R"((?:^|[\s;&|(`])(?:\S*[/\\])?(?:bash|sh|zsh|dash|ksh)(?:\s+[-+]\w*[oO]\s+\w+|\s+--?[\w-]+|\s+\+\w+)*?\s+-\w*c\w*\s+(['"])((?:(?!\1)[\s\S])*)\1)"
+        R"(|(?:^|[\s;&|(`])eval\s+(['"])((?:(?!\3)[\s\S])*)\3)"
+        R"(|(?:^|[\s;&|(`])(?:\S*[/\\])?cmd(?:\.exe)?\s+/[cCkK]\s+(['"])((?:(?!\5)[\s\S])*)\5)"
+        R"(|(?:^|[\s;&|(`])(?:\S*[/\\])?(?:powershell|pwsh)(?:\.exe)?(?:\s+-\w+)*?\s+-c(?:ommand)?\s+(['"])((?:(?!\7)[\s\S])*)\7)",
+        std::regex::icase);
     const std::string refusal =
         "Not run: a reviewer doesn't install or remove packages: an install can change this user's environment, "
         "and the project's own install would not have it. Test with what is installed; a missing package is not a "
         "finding about the change.";
+    // A program named by a quoted path (`"C:\\p\\.venv\\Scripts\\pip.exe" install`) is read without its quotes.
+    static const std::regex quotedProgram(R"((^|[;&|(\n]\s*)(["'])([^"'\s][^"']*)\2)");
     const std::string runs = withoutInertText(command);
     for (const std::string& segment : shellSegments(runs)) {
+        if (std::regex_search(segment, installs)) return refusal;
+    }
+    for (const std::string& segment : shellSegments(withoutInertText(std::regex_replace(command, quotedProgram, "$1$3")))) {
         if (std::regex_search(segment, installs)) return refusal;
     }
     // Read in the command as written (the script is quoted text), where the shell or eval itself runs.
@@ -4151,7 +4159,10 @@ std::string GaiaAgent::reviewerRefusal(const std::string& command) {
         size_t word = static_cast<size_t>(it->position(0));
         while (word < command.size() && std::string(" \t\n;&|(`").find(command[word]) != std::string::npos) ++word;
         if (runs.size() != command.size() || runs.compare(word, 2, command, word, 2) != 0) continue;
-        const std::string inner = (*it)[2].matched ? (*it)[2].str() : (*it)[4].str();
+        std::string inner;
+        for (const int group : {2, 4, 6, 8}) {
+            if ((*it)[group].matched) inner = (*it)[group].str();
+        }
         if (inner.size() < command.size() && !reviewerRefusal(inner).empty()) return refusal;
     }
     return "";
@@ -5631,6 +5642,35 @@ std::string GaiaAgent::copyLacks(const fresh::CleanCopy& copy) {
     return lacks;
 }
 
+std::string GaiaAgent::leftOutNamed(std::string text, const std::vector<std::string>& leftOut) {
+    std::replace(text.begin(), text.end(), '\\', '/');
+    const auto word = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-'; };
+    // `name` in `text` where it starts a word and what follows is one of `after` (or the end).
+    const auto mentions = [&](const std::string& name, const std::string& after) {
+        for (size_t at = text.find(name); at != std::string::npos; at = text.find(name, at + 1)) {
+            const size_t end = at + name.size();
+            if ((at == 0 || !word(text[at - 1])) && (end == text.size() || after.find(text[end]) != std::string::npos)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const std::string& entry : leftOut) {
+        const std::string name = fs::u8path(entry).filename().u8string();
+        const size_t dot = name.rfind('.');
+        const bool file = dot != std::string::npos && dot > 0;
+        // A folder by a path into it (`target/release/tool`); a file by its name, or a module by its
+        // quoted stem (`No module named 'gen'`).
+        const std::string after = file ? " \t\n'\":;,)" : "/";
+        if (mentions(entry, after) || mentions(name, after) ||
+            (file && (text.find("'" + name.substr(0, dot) + "'") != std::string::npos ||
+                      text.find("\"" + name.substr(0, dot) + "\"") != std::string::npos))) {
+            return entry;
+        }
+    }
+    return "";
+}
+
 bool GaiaAgent::rerunsInCopy(const fresh::CleanCopy& copy) {
     return copy.partial.empty();
 }
@@ -6055,12 +6095,12 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
                      {"passed", verdict == RunVerdict::Passed}, {"timed_out", r.timedOut}});
             // Out of time is not checked, not failed: the copy may just be slower to build from cold.
             if (verdict == RunVerdict::Passed || r.timedOut) continue;
-            // Without what the copy leaves out (build output the rerun doesn't make), the failure may be
-            // that: not rechecked, not failed.
-            if (!copy.leftOut.empty()) {
-                logStep({{"kind", "fresh_check"}, {"not_rechecked", headOf(moved, 200)}});
-                notRechecked.push_back("`" + headOf(command, 200) + "` was not rechecked: it failed in a clean copy, but " +
-                                       copyLacks(copy) + ", which it may need.");
+            // A failure whose command or output names what the copy leaves out (build output the rerun
+            // doesn't make) may be that: not rechecked. Any other is the change's.
+            if (const std::string lacking = leftOutNamed(moved + "\n" + run.text, copy.leftOut); !lacking.empty()) {
+                logStep({{"kind", "fresh_check"}, {"not_rechecked", headOf(moved, 200)}, {"names", lacking}});
+                notRechecked.push_back("`" + headOf(command, 200) + "` was not rechecked: it failed in a clean copy, and "
+                                       "what it ran names the ignored " + lacking + ", which the copy leaves out.");
                 continue;
             }
             if (!ignoredNote.empty()) parts.push_back(std::exchange(ignoredNote, std::string()));
@@ -6246,7 +6286,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
         if (notRechecked.empty()) return std::nullopt;
         std::string note = "[Fresh check]";
         for (const auto& line : notRechecked) note += " " + line;
-        return note + " Nothing to change for it; give your whole final answer again.";
+        return note + " Give your whole final answer again.";
     }
     std::string note = "[Check before finishing: fresh check] Your final change was checked apart from this "
                        "conversation, in a copy now removed.";

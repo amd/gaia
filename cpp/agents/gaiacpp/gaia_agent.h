@@ -205,6 +205,11 @@ public:
     /// Whether the passing tests may be run again in the copy: not without its submodules or LFS files,
     /// since a run would fail for that, not for the change.
     static bool rerunsInCopy(const fresh::CleanCopy& copy);
+    /// The entry of `leftOut` (the clean copy's left-out ignored entries) that `text` (a rerun's command
+    /// and output) names: a folder by a path into it (`target/release/tool`), a file by its name or a
+    /// module by its quoted stem (`No module named 'gen'`); "" when none. A rerun failure that names
+    /// one is not rechecked; any other is the change's.
+    static std::string leftOutNamed(std::string text, const std::vector<std::string>& leftOut);
     /// What a command run in the clean copy (a rerun, the reviewer's) gets in its environment: no `uv
     /// run` syncing the virtualenv, so a rerun runs with the dependencies the project had.
     static std::vector<std::pair<std::string, std::string>> cleanCopyEnvironment();

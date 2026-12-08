@@ -46,8 +46,9 @@ TreeState folderState(const std::string& folder, size_t maxFiles = 20000, int wa
 /// junction, is removed itself, and what it points to is left as it was.
 void removeTree(const std::string& path);
 
-/// Removes the folders in the temp folder named `prefix`… whose time is older than `age`: copies a
-/// run that was killed left behind (each up to kMaxIgnoredCopyBytes).
+/// Removes the folders in the temp folder named `prefix`… whose time is older than `age` and whose
+/// owner (privateTempDir's owner.pid) no longer runs: copies a run that was killed left behind (each up
+/// to kMaxIgnoredCopyBytes).
 void removeStaleTempDirs(const std::string& prefix, std::chrono::hours age);
 
 /// Whether a tree changed between two states; true when either is not known.
@@ -62,7 +63,7 @@ std::vector<std::string> untouchedSince(const TreeState& before, const TreeState
 std::string turnBase(const std::string& root, const TreeState& start);
 
 /// A new folder only this user can read, under the system temp folder, named `prefix` and a random
-/// part; "" when none could be made.
+/// part, holding owner.pid (this process) for removeStaleTempDirs; "" when none could be made.
 std::string privateTempDir(const std::string& prefix);
 
 /// Whether a path (relative, '/'-separated) is a dependency, cache or tool folder's, or a file
