@@ -5013,6 +5013,46 @@ TEST(GaiaAgentTest, AReviewerInstallsNoPackages) {
           "yarn test", "pnpm run test"}) {
         EXPECT_EQ(GaiaAgent::reviewerRefusal(command), "") << command;
     }
+    // Round 14: a script handed to a shell is read too, and setup.py, easy_install, `uv run --with`.
+    for (const std::string command :
+         {"bash -c \"pip install six\"", "sh -c 'npm i x'", "bash -lc 'cd /tmp/c && pip install -r req.txt'",
+          "/bin/bash -c \"npm ci\"", "eval \"pip install six\"", "python setup.py develop", "python3 setup.py -q install",
+          "easy_install six", "uv run --with requests pytest -q", "cd /tmp/c && bash -c 'yarn add x' && npm test"}) {
+        EXPECT_FALSE(GaiaAgent::reviewerRefusal(command).empty()) << command;
+    }
+    for (const std::string command :
+         {"bash -c \"pytest -q\"", "sh -c 'npm test'", "eval \"echo hi\"", "uv run pytest -q", "python setup.py test",
+          "echo \"bash -c 'pip install x'\""}) {
+        EXPECT_EQ(GaiaAgent::reviewerRefusal(command), "") << command;
+    }
+}
+
+// Round 14: what a run in the copy needs and the copy lacks. A large ignored file or folder a run doesn't
+// rebuild is left out and `missing`: no rerun (it would fail for that, not the change), and the brief
+// names what is left out. Commands in the copy write no Python bytecode and don't sync a virtualenv.
+TEST(GaiaAgentTest, ARerunNeedsWhatTheCopyLacks) {
+    fresh::CleanCopy copy;
+    EXPECT_TRUE(GaiaAgent::rerunsInCopy(copy));
+    EXPECT_EQ(GaiaAgent::copyLacks(copy), "");
+    copy.leftOut = {"target"};
+    EXPECT_TRUE(GaiaAgent::rerunsInCopy(copy)) << "cargo builds target/ again";
+    EXPECT_EQ(GaiaAgent::copyLacks(copy), "it lacks the ignored target");
+    copy.leftOut = {"target", "data"};
+    copy.missing = {"data"};
+    EXPECT_FALSE(GaiaAgent::rerunsInCopy(copy));
+    EXPECT_EQ(GaiaAgent::copyLacks(copy), "it lacks the ignored target, data");
+    copy.partial = "the repository has submodules";
+    EXPECT_EQ(GaiaAgent::copyLacks(copy), "the repository has submodules; it lacks the ignored target, data");
+    const std::string brief = GaiaAgent::freshReviewBrief("/tmp/c", "Fix it.", "diff", GaiaAgent::copyLacks(copy));
+    EXPECT_NE(brief.find("The copy is incomplete (the repository has submodules; it lacks the ignored target, data)"),
+              std::string::npos)
+        << brief;
+    const auto env = GaiaAgent::cleanCopyEnvironment();
+    const auto has = [&](const std::string& name, const std::string& value) {
+        return std::find(env.begin(), env.end(), std::make_pair(name, value)) != env.end();
+    };
+    EXPECT_TRUE(has("PYTHONDONTWRITEBYTECODE", "1"));
+    EXPECT_TRUE(has("UV_NO_SYNC", "1"));
 }
 
 TEST(GaiaAgentTest, AStoppedReviewersFailingRunIsKept) {

@@ -199,6 +199,17 @@ public:
     /// What the fresh reviewer is asked: the task, the diff, the copy it works in, and the tests to write.
     static std::string freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff,
                                         const std::string& missing = "");
+    /// What the clean copy lacks, for the reviewer's brief: "" when whole. Its submodules or LFS files,
+    /// and the ignored entries left out of it (builds, and what was too large to copy).
+    static std::string copyLacks(const fresh::CleanCopy& copy);
+    /// Whether the passing tests may be run again in the copy: not when it lacks something a run may
+    /// read and doesn't rebuild (a folder that could not be linked, a large ignored file, submodules),
+    /// since a run would fail for that, not for the change.
+    static bool rerunsInCopy(const fresh::CleanCopy& copy);
+    /// What a command run in the clean copy (a rerun, the reviewer's) gets in its environment, so that
+    /// it writes nothing into the dependency folders linked from the project: no Python bytecode, no
+    /// `uv run` syncing the virtualenv.
+    static std::vector<std::pair<std::string, std::string>> cleanCopyEnvironment();
 
     /// The latest run of each test command that passed after the last code change, as
     /// {command, folder it ran in}: what a clean copy of the change should pass too.

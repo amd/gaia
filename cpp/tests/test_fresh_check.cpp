@@ -593,7 +593,9 @@ TEST(FreshCheck, ARunInTheCopyNeverWritesIntoTheProject) {
     if (!haveGit()) GTEST_SKIP() << "git is not installed";
     const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_writes");
     fs::remove_all(root);
-    write(root / ".gitignore", "target/\nrel/\ngen.h\nnode_modules/\n.venv/\nbig.bin\n");
+    const std::string ignore = "target/\nrel/\ngen.h\nnode_modules/\n.venv/\napp.db\nlogs/\ntmp/\ndist/\ncoverage/\n"
+                               "instance/\nbin/\ndata.bin\n";
+    write(root / ".gitignore", ignore);
     write(root / "src" / "lib.rs", "pub fn a() {}\n");
     git(root, "init -q");
     git(root, "-c user.email=t@t -c user.name=t add -A");
@@ -602,34 +604,62 @@ TEST(FreshCheck, ARunInTheCopyNeverWritesIntoTheProject) {
     write(root / "rel" / "CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + root.u8string() + "\n");
     write(root / "rel" / "Makefile", "all:\n\t@true\n");
     write(root / "gen.h", "#define V 1\n");
-    write(root / "node_modules" / "pkg" / "index.js", "module.exports = 1;\n");
-    write(root / "node_modules" / ".vite" / "vitest" / "results.json", "{}\n");
-    write(root / ".venv" / "lib" / "site.py", "x = 1\n");
-    write(root / "big.bin", std::string(2 * 1024 * 1024, 'x'));
+    write(root / "node_modules" / "pkg" / "index.js", "module.exports = 1;\n");  // no .vite yet
+    write(root / ".venv" / "lib" / "gaia_mod.py", "x = 1\n");
+    write(root / "app.db", std::string(2 * 1024 * 1024, 'x'));
+    for (const char* folder : {"logs", "tmp", "dist", "coverage", "instance"}) write(root / folder / "keep", "old\n");
+    write(root / "bin" / "tool", "#!/bin/sh\necho tool ran\n");
+    fs::permissions(root / "bin" / "tool", fs::perms::owner_all);
+    write(root / "data.bin", std::string(21 * 1024 * 1024, 'd'));
+    write(root / "target" / "debug" / "deps" / "big.rlib", std::string(21 * 1024 * 1024, 'r'));
     const auto state = ignoredState(root);
     const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
     {
         const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
         ASSERT_FALSE(copy.dir.empty()) << copy.error;
         const fs::path c = fs::u8path(copy.dir);
-        // What a run reads is there: dependencies, the small file (copied), the large one (linked).
+        // What a run reads is there: dependencies (linked), the rest copied; what is too large to copy
+        // is left out and said, and no rerun counts on the copy then.
         EXPECT_EQ(read(c / "node_modules" / "pkg" / "index.js"), "module.exports = 1;\n");
-        EXPECT_EQ(read(c / ".venv" / "lib" / "site.py"), "x = 1\n");
+        EXPECT_EQ(read(c / ".venv" / "lib" / "gaia_mod.py"), "x = 1\n");
         EXPECT_EQ(read(c / "gen.h"), "#define V 1\n");
-        EXPECT_EQ(read(c / "big.bin").size(), 2u * 1024 * 1024);
+        EXPECT_EQ(read(c / "app.db").size(), 2u * 1024 * 1024);
+        EXPECT_FALSE(fs::exists(c / "data.bin"));
+        EXPECT_EQ(copy.missing, std::vector<std::string>{"data.bin"}) << "cargo builds target/ again";
+        EXPECT_NE(std::find(copy.leftOut.begin(), copy.leftOut.end(), "target"), copy.leftOut.end());
+        EXPECT_FALSE(GaiaAgent::rerunsInCopy(copy));
+        // A test that runs an ignored tool (bin/) runs it in the copy too: no false failure.
+        const ProcessResult tool = ProcessRunner::run("cd " + fresh::shellQuoted(copy.dir) + " && ./bin/tool", 30000);
+        EXPECT_EQ(tool.exitCode, 0) << tool.stderr_output;
+        EXPECT_NE(tool.stdout_output.find("tool ran"), std::string::npos);
+        // What real runs write, each where its tool does.
         const ProcessResult r = ProcessRunner::run(
             "cd " + fresh::shellQuoted(copy.dir) +
                 " && mkdir -p target/debug && echo new > target/debug/app"
                 " && mkdir -p rel && echo new > rel/CMakeCache.txt"
                 " && echo '#define V 2' > gen.h"
-                " && mkdir -p node_modules/.vite/vitest && echo new > node_modules/.vite/vitest/results.json",
+                " && mkdir -p node_modules/.vite/vitest && echo new > node_modules/.vite/vitest/results.json"
+                " && mkdir -p node_modules/.cache/babel && echo new > node_modules/.cache/babel/x.json"
+                " && for f in logs tmp dist coverage instance; do echo new > $f/keep; echo new > $f/added; done"
+                " && echo more >> app.db",
             30000);
         EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        if (ProcessRunner::run("python3 --version", 10000).exitCode == 0) {
+            // A test importing a module from the virtualenv, in the copy's environment: no bytecode
+            // written beside the module.
+            std::string env;
+            for (const auto& [name, value] : GaiaAgent::cleanCopyEnvironment()) env += name + "=" + value + " ";
+            const ProcessResult py = ProcessRunner::run(
+                "cd " + fresh::shellQuoted(copy.dir) + " && " + env +
+                    "python3 -c \"import sys; sys.path.insert(0, '.venv/lib'); import gaia_mod\"",
+                30000);
+            EXPECT_EQ(py.exitCode, 0) << py.stderr_output;
+        }
         EXPECT_EQ(ignoredState(root), state) << "a run in the copy wrote into the project";
         fresh::removeTree(dest.u8string());
     }
     // CMake run in the project itself: its Makefiles name the project's paths, so the copy has none.
-    write(root / ".gitignore", "target/\nrel/\ngen.h\nnode_modules/\n.venv/\nbig.bin\nCMakeCache.txt\nMakefile\n");
+    write(root / ".gitignore", ignore + "CMakeCache.txt\nMakefile\n");
     git(root, "-c user.email=t@t -c user.name=t commit -q -am ignore");
     write(root / "CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + root.u8string() + "\n");
     write(root / "Makefile", "all:\n\tcd " + root.u8string() + " && echo rebuilt > gen.h\n");

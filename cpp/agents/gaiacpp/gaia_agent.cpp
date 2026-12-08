@@ -4120,19 +4120,35 @@ bool GaiaAgent::reviewSettled(const std::vector<CallSeen>& calls, size_t quietCa
 }
 
 std::string GaiaAgent::reviewerRefusal(const std::string& command) {
-    // Each piece of the command; a package manager's install, add or remove, or `pip install -e .`.
+    // Each piece of the command; a package manager's install, add or remove, `pip install -e .`,
+    // `setup.py develop`, `uv run --with`. A script a shell is handed (`bash -c '…'`, `eval "…"`) is
+    // read the same way.
     static const std::regex installs(
         R"((?:^|[\s(/])(?:pip[0-9.]*|pipenv|pdm|poetry|uv|conda|mamba|micromamba|npm|yarn|pnpm|bun|gem|bundle|composer)(?:\.exe|\.cmd)?)"
         R"((?:\s+-\S+)*\s+(?:pip\s+)?(?:install|i|add|ci|sync|require|uninstall|remove|rm|update|upgrade)\b)"
         R"(|(?:^|[\s(/])(?:python[0-9.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s+pip\s+(?:install|uninstall)\b)"
-        R"(|(?:^|[\s(/])(?:yarn|bundle)\s*$)",
+        R"(|(?:^|[\s(/])(?:yarn|bundle)\s*$)"
+        R"(|(?:^|[\s(/])setup\.py\s+(?:\S+\s+)*(?:develop|install)\b|(?:^|[\s(/])(?:easy_install|pip-sync)\b)"
+        R"(|(?:^|[\s(/])uv\s+run\b.*\s--with)",
         std::regex::icase);
-    for (const std::string& segment : shellSegments(withoutInertText(command))) {
-        if (std::regex_search(segment, installs)) {
-            return "Not run: a reviewer doesn't install or remove packages. The project's dependency folders are "
-                   "linked into this copy, so an install would change the project itself (or this user's "
-                   "environment). Test with what is installed; a missing package is not a finding about the change.";
-        }
+    static const std::regex script(
+        R"((?:^|[\s;&|(`])(?:\S*/)?(?:bash|sh|zsh|dash|ksh)(?:\s+-\w+)*\s+-\w*c\w*\s+(['"])((?:(?!\1)[\s\S])*)\1)"
+        R"(|(?:^|[\s;&|(`])eval\s+(['"])((?:(?!\3)[\s\S])*)\3)");
+    const std::string refusal =
+        "Not run: a reviewer doesn't install or remove packages. The project's dependency folders are linked into "
+        "this copy, so an install would change the project itself (or this user's environment). Test with what is "
+        "installed; a missing package is not a finding about the change.";
+    const std::string runs = withoutInertText(command);
+    for (const std::string& segment : shellSegments(runs)) {
+        if (std::regex_search(segment, installs)) return refusal;
+    }
+    // Read in the command as written (the script is quoted text), where the shell or eval itself runs.
+    for (auto it = std::sregex_iterator(command.begin(), command.end(), script); it != std::sregex_iterator(); ++it) {
+        size_t word = static_cast<size_t>(it->position(0));
+        while (word < command.size() && std::string(" \t\n;&|(`").find(command[word]) != std::string::npos) ++word;
+        if (runs.size() != command.size() || runs.compare(word, 2, command, word, 2) != 0) continue;
+        const std::string inner = (*it)[2].matched ? (*it)[2].str() : (*it)[4].str();
+        if (inner.size() < command.size() && !reviewerRefusal(inner).empty()) return refusal;
     }
     return "";
 }
@@ -5600,6 +5616,25 @@ std::string statusPath(const std::string& line) {
 
 }  // namespace
 
+std::string GaiaAgent::copyLacks(const fresh::CleanCopy& copy) {
+    std::string lacks = copy.partial;
+    if (!copy.leftOut.empty()) {
+        std::string names;
+        for (size_t i = 0; i < copy.leftOut.size() && i < 4; ++i) names += (i ? ", " : "") + copy.leftOut[i];
+        if (copy.leftOut.size() > 4) names += ", …";
+        lacks += (lacks.empty() ? "" : "; ") + std::string("it lacks the ignored ") + names;
+    }
+    return lacks;
+}
+
+bool GaiaAgent::rerunsInCopy(const fresh::CleanCopy& copy) {
+    return copy.notLinked.empty() && copy.partial.empty() && copy.missing.empty();
+}
+
+std::vector<std::pair<std::string, std::string>> GaiaAgent::cleanCopyEnvironment() {
+    return {{"PYTHONDONTWRITEBYTECODE", "1"}, {"UV_NO_SYNC", "1"}};
+}
+
 std::string GaiaAgent::freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff,
                                         const std::string& missing) {
     return "You are reviewing a change another agent made to a project. A copy of the project with the change is "
@@ -5972,12 +6007,13 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
         ~RemoveCopy() { fresh::removeTree(dir); }  // links are removed, never what they point to
     } removeCopy{dest};
     logStep({{"kind", "fresh_check"}, {"copy", copy.dir}, {"error", copy.error}, {"ignored_changed", ignored.size()},
-             {"passing_runs", runs.size()}, {"not_linked", copy.notLinked.size()}});
+             {"passing_runs", runs.size()}, {"not_linked", copy.notLinked.size()},
+             {"left_out", copy.leftOut.size()}, {"missing", copy.missing.size()}, {"copied", copy.copied.size()}});
 
     if (!copy.dir.empty()) {
-        // 3. The tests that passed in the project, run again in the copy: not where an ignored file or
-        // folder could not be linked into it (a run would fail for that, not for the change).
-        for (const auto& [command, folder] : copy.notLinked.empty() && copy.partial.empty() ? runs : decltype(runs){}) {
+        // 3. The tests that passed in the project, run again in the copy: not where it lacks what a run may
+        // read (a run would fail for that, not for the change).
+        for (const auto& [command, folder] : rerunsInCopy(copy) ? runs : decltype(runs){}) {
             const int budget = (std::min)(600, secondsLeft() / 2);
             if (budget < 30 || isCancelled()) break;
             const std::string where = folder.empty() ? copy.dir : fresh::movedCommand(folder, root, copy.dir);
@@ -5989,6 +6025,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             for (const auto& [name, value] : agentShell.environment()) {
                 shell.setEnv(name, fresh::movedCommand(value, root, copy.dir));
             }
+            for (const auto& [name, value] : cleanCopyEnvironment()) shell.setEnv(name, value);
             const std::optional<std::string> part = rerunPart(command, root, copy.generatedBuilds);
             if (!part) {
                 logStep({{"kind", "fresh_check"}, {"rerun_skipped", headOf(command, 200)}});
@@ -6069,6 +6106,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             ro.workspaceRoots = {copy.dir};
             for (const std::string& linked : copy.linked) ro.workspaceRoots.push_back(linked);
             ro.shell = BashTools::newSession(copy.dir);
+            for (const auto& [name, value] : cleanCopyEnvironment()) ro.shell->setEnv(name, value);
             std::string answer;
             json result;
             // Stopped early once its own tests pass after its last edit and a few more calls turn up
@@ -6115,7 +6153,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
                     for (const auto& c : watched->turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
                     if (reviewSettled(seen, kReviewQuietCalls)) settled = true;
                 });
-                result = reviewer.processQuery(freshReviewBrief(copy.dir, turnRequest(), diff, copy.partial),
+                result = reviewer.processQuery(freshReviewBrief(copy.dir, turnRequest(), diff, copyLacks(copy)),
                                                rc.maxSteps);
                 answer = stripReasoning(result.value("result", ""));
                 for (const auto& c : reviewer.turnToolCalls()) reviewerCalls.push_back({c.name, c.args, c.output, c.succeeded});
