@@ -64,7 +64,8 @@ jobs:
           node-version: '22'
 
       - name: Install Railway CLI
-        run: npm install -g @railway/cli
+        # Pinned: this job holds RAILWAY_TOKEN. Its install script fetches the CLI binary.
+        run: npm install -g @railway/cli@5.78.0
 
       - name: Assert RAILWAY_TOKEN present
         env:

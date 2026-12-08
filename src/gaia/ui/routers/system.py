@@ -620,6 +620,9 @@ def _loaded_chat_entry(
 # Most the Lemonade probes in /api/system/status may take together.
 _STATUS_PROBE_BUDGET_S = 20.0
 
+# Addresses a model server answered at since this backend started.
+_answered_urls: set = set()
+
 # The daemon start of GAIA's own stopped server that a status poll asked for.
 _own_server_restart: Optional[threading.Thread] = None
 _own_server_restart_failed_at: Optional[float] = None
@@ -695,7 +698,12 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     # renders the same answer. Never fatal: a banner losing its hint is far
     # better than the status endpoint failing.
     try:
-        from gaia.llm.lemonade_launcher import describe_start_hint, gaia_runs_lemonade
+        from gaia.llm.lemonade_launcher import (
+            NOT_INSTALLED_START_HINT,
+            chosen_server_start_hint,
+            describe_start_hint,
+            gaia_runs_lemonade,
+        )
 
         # GAIA starts its own server by itself; the app has nothing to tell
         # the user to run, so its own "it starts on its own" line shows.
@@ -705,6 +713,14 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             hint = describe_start_hint(_MIN_CONTEXT_SIZE)
             status.start_instruction = hint.instruction
             status.start_command = hint.command
+            status_url = resolve_lemonade_base_url()
+            # A server that answered here before is installed, just stopped.
+            if (
+                hint.instruction == NOT_INSTALLED_START_HINT
+                and status_url in _answered_urls
+            ):
+                status.start_instruction = chosen_server_start_hint(status_url)
+                status.start_command = None
     except Exception as exc:  # noqa: BLE001
         logger.warning("system status: could not resolve the start hint: %s", exc)
 
@@ -748,6 +764,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             health_resp = await client.get(f"{base_url}/health", headers=_auth)
             if health_resp.status_code == 200:
                 status.lemonade_running = True
+                _answered_urls.add(base_url)
                 health_data = health_resp.json()
                 status.lemonade_version = health_data.get("version")
                 loaded_models = [

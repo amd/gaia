@@ -160,7 +160,9 @@ or use a model on this PC. The total is an estimate at list price, with cached
 input at its cached rate; it leaves out turns stopped before any reply, and
 turns that fail before any reply with no usage reported (an answer stopped
 partway still counts, since the provider may bill it), so your provider's bill
-is the final word.
+is the final word. From a phone over mobile access you can only lower the
+limit; raising or removing it, and allowing more for the month, happen on the
+PC running GAIA.
 
 While a chat runs on a priced cloud model, the composer shows what it has cost
 so far and what all your chats have cost today, such as "$0.04 · today $0.31".
@@ -354,5 +356,6 @@ policy version, and receipt ID remain attached to the assistant message.
 - **Where your data is kept.** **Settings → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see [Where things live](/guides/install#where-things-live).
 - **Private chats** aren't saved to memory; see [Private chat](/guides/agent-ui/chat#private-chat).
 - **Deleting chats.** **Settings → Privacy → Delete all chats** removes every chat; see [Delete a chat](/guides/agent-ui/documents#delete-a-chat) for what goes with them.
+- **Deleting old chats.** **Settings → Privacy → Delete chats older than** deletes chats with no activity in that many days (1–3650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions and the messaging adapters' transcripts follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).
 - **Undo history.** **Settings → Privacy → Undo history** sets how long the copies behind [Undo](/guides/agent-ui/documents#undo-a-turn) are kept.
 - **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see [Logs](/guides/agent-ui/settings#logs).

@@ -191,6 +191,12 @@ def test_markdown_becomes_headings_and_plain_sentences():
     ]
 
 
+def test_markdown_blocks_preserves_bang_before_adjacent_link():
+    assert markdown_blocks("[!](u)[x](v)") == [Block("!x")]
+    assert markdown_blocks("[!](u)![x](v)") == [Block("!x")]
+    assert markdown_blocks("![alt](p.png) [link](u)") == [Block("alt link")]
+
+
 # ── Saying it clearly ────────────────────────────────────────────────────────
 
 

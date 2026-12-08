@@ -602,7 +602,15 @@ function runCommand(cmd, args, { env, stageLabel, onLine, signal, timeoutMs } = 
 /** End `proc` and what it started: a Windows venv launcher runs Python as a child. */
 function killTree(proc) {
   if (IS_WINDOWS) {
-    const r = spawnSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], {
+    let exe;
+    try {
+      exe = require("./process-tree.cjs").taskkillExe();
+    } catch (e) {
+      logError(`Cannot end the process tree of ${proc.pid}: ${e.message}; ending the direct child only`);
+      proc.kill();
+      return;
+    }
+    const r = spawnSync(exe, ["/PID", String(proc.pid), "/T", "/F"], {
       windowsHide: true,
       timeout: 30 * 1000,
     });

@@ -5,6 +5,7 @@
 #include "gaia/process.h"
 #include "gaia/visible_text.h"
 #include "path_utils.h"
+#include "replace_file.h"
 
 #include <algorithm>
 #include <array>
@@ -226,26 +227,8 @@ void writeJsonAtomic(const fs::path& target, const json& data) {
         throw std::runtime_error("Failed writing " + target.u8string() + ": " + std::strerror(savedErr));
     }
 
-#ifdef _WIN32
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (!MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        const DWORD err = GetLastError();
-        if ((err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION) &&
-            std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            continue;
-        }
-        fs::remove(tmp, ec);
-        throw std::runtime_error("Cannot replace " + target.u8string() + " (Windows error " + std::to_string(err) +
-                                 ").");
-    }
-#else
-    if (::rename(tmp.c_str(), target.c_str()) != 0) {
-        const int renameErr = errno;
-        fs::remove(tmp, ec);
-        throw std::runtime_error("Cannot replace " + target.u8string() + ": " + std::strerror(renameErr));
-    }
-#endif
+    const std::string why = detail::replaceFile(tmp, target);
+    if (!why.empty()) throw std::runtime_error("Cannot replace " + target.u8string() + ": " + why + ".");
 }
 
 json automationToJson(const Automation& a) {

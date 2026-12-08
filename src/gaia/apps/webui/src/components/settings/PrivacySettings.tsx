@@ -10,6 +10,7 @@ import { useT } from '../../i18n/useT';
 import { TroubleshootingReport, type ReportClasses } from '../TroubleshootingReport';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { SettingsDisclosure } from './SettingsDisclosure';
+import { ChatRetentionSettings } from './ChatRetentionSettings';
 import { UndoHistorySettings } from './UndoHistorySettings';
 
 const REPORT_CLASSES: ReportClasses = {
@@ -184,6 +185,9 @@ export function PrivacySettings() {
             </section>
             <SettingsDisclosure title={t('settings.privacy.undo')}>
                 <UndoHistorySettings />
+            </SettingsDisclosure>
+            <SettingsDisclosure title={t('settings.privacy.retention')}>
+                <ChatRetentionSettings />
             </SettingsDisclosure>
             <section className="settings-card" aria-labelledby="privacy-delete-title">
                 <h3 className="settings-label" id="privacy-delete-title">{t('settings.privacy.deleteTitle')}</h3>
