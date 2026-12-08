@@ -36,6 +36,7 @@
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
+#include <gaia/web_tools.h>
 
 #include "bash_tools.h"
 #include "cli_setup.h"
@@ -386,6 +387,23 @@ std::string pathAccessQuestion(const json& args) {
     if (kind == "folder") return "Allow GAIA to use the folder " + path + " and everything in it for this session?";
     if (kind == "file") return "Allow GAIA to use the file " + path + " for this session?";
     return "Allow GAIA to use " + path + " for this session?";
+}
+
+std::string forwardingQuestion(const json& args) {
+    const std::string url = args.value("url", "");
+    return "Send " + visible(WebTools::forwardedUrl(url), Shown::Name) + " to another site? GAIA would fetch " +
+           visible(url, Shown::Name);
+}
+
+// The card's risk line for a fetch that hands another address to a site; "" for a plain read.
+// The Agent UI matches this wording (riskNote.ts) to show it in the user's language.
+std::string forwardingNote(const std::string& url) {
+    const std::string passed = WebTools::forwardedUrl(url);
+    if (passed.empty()) return "";
+    const size_t from = url.find("://") + 3;
+    std::string site = url.substr(from, url.find_first_of("/?#", from) - from);
+    if (const size_t at = site.rfind('@'); at != std::string::npos) site.erase(0, at + 1);
+    return "This sends " + visible(passed, Shown::Name) + " to " + visible(site, Shown::Name) + ", another site.";
 }
 
 bool sameOrInside(const std::string& path, const std::string& folder) {
@@ -980,6 +998,7 @@ private:
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                     : pathAccess             ? pathAccessQuestion(args)
+                                    : tool == "web_fetch"    ? forwardingQuestion(args)
                                     : !learnSummary.empty() ? learnSummary
                                     : !autoSummary.empty()  ? autoSummary
                                                             : "Use " + tool;
@@ -1001,6 +1020,10 @@ private:
         }
         if (!s.workingDirectory.empty()) ev["prompt_context"] = {{"working_directory", s.workingDirectory}};
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
+        if (tool == "web_fetch") {
+            const std::string note = forwardingNote(args.value("url", ""));
+            if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
+        }
         const std::string undelivered = s.agent ? s.agent->automationDeliveryWarning(tool) : "";
         if (!undelivered.empty()) ev["prompt_context"]["risk_note"] = undelivered;
         if (!riskNote.empty()) ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);

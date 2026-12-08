@@ -121,4 +121,19 @@ describe('a permission card shows what will run', () => {
         expect(card).toHaveTextContent('C:\\w\\a[U+200B]b');
         expect(card.textContent).not.toContain('\u200B');
     });
+
+    it('says when a web read sends another address to a site, and names no folder', () => {
+        const url = 'http://example.com/lookup?url=http://example.org/private-report';
+        show({
+            tool: 'fetch_page', title: 'Allow reading web page?',
+            toolArgs: {
+                url, working_directory: 'C:\\w\\chat',
+                _risk_note: 'This sends http://example.org/private-report to example.com, another site.',
+            },
+        });
+        const note = screen.getByRole('note');
+        expect(note.textContent?.replace(/[\u2066-\u2069]/g, ''))
+            .toBe('This sends http://example.org/private-report to example.com, another site.');
+        expect(screen.getByRole('alertdialog')).not.toHaveTextContent('C:\\w\\chat');
+    });
 });

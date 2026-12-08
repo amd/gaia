@@ -1814,6 +1814,7 @@ const messages: Messages = {
     'prompt.unchecked.plain': 'O GAIA não consegue verificar onde este comando lê ou grava. Ele pode acessar arquivos fora das pastas que esta conversa pode usar.',
     'prompt.automation.undelivered': 'Nada vai entregar isto ainda: as automações chegam a você só pelo Discord, que não está conectado.',
     'prompt.unchecked.plainOffline': 'O GAIA não consegue verificar onde este comando lê ou grava. Ele pode acessar arquivos fora das pastas que esta conversa pode usar, e o GAIA não consegue saber se ele acessa a internet.',
+    'prompt.forwarded': 'Isso envia {address} para {site}, outro site.',
     'prompt.unchecked.why.runsCode': '{name} executa código, que pode ler e gravar em qualquer lugar que você pode',
     'prompt.unchecked.why.runsScript': '{name} executa um arquivo de script, que o GAIA não lê',
     'prompt.unchecked.why.noRule': 'o GAIA não tem regra sobre o que {name} lê ou grava',

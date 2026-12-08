@@ -1856,6 +1856,7 @@ const messages: Messages = {
     'prompt.unchecked.plain': 'لا يستطيع GAIA التحقق من المواضع التي يقرأ منها هذا الأمر أو يكتب فيها. يمكنه الوصول إلى ملفات خارج المجلدات التي يُسمح لهذه المحادثة باستخدامها.',
     'prompt.automation.undelivered': 'لن يصلك هذا بعد: الأتمتة تصلك عبر Discord فقط، وهو غير متصل.',
     'prompt.unchecked.plainOffline': 'لا يستطيع GAIA التحقق من المواضع التي يقرأ منها هذا الأمر أو يكتب فيها. يمكنه الوصول إلى ملفات خارج المجلدات التي يُسمح لهذه المحادثة باستخدامها، ولا يستطيع GAIA معرفة ما إذا كان يتصل بالإنترنت.',
+    'prompt.forwarded': 'يرسل هذا {address} إلى {site}، وهو موقع آخر.',
     'prompt.unchecked.why.runsCode': '{name} يشغّل تعليمات برمجية يمكنها القراءة والكتابة في أي مكان يمكنك الوصول إليه',
     'prompt.unchecked.why.runsScript': '{name} يشغّل ملف نص برمجي لا يقرؤه GAIA',
     'prompt.unchecked.why.noRule': 'ليس لدى GAIA قاعدة لما يقرؤه {name} أو يكتبه',

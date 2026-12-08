@@ -24,6 +24,7 @@
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/shell_guard.h>
+#include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
 #include "cli_setup.h"
@@ -241,7 +242,11 @@ std::string promptSummary(const std::string& tool, const json& args) {
         return one("path") + "\n\nBefore:\n" + shownBlock(argOf(args, "old_string")) + "\n\nAfter:\n" +
                shownBlock(argOf(args, "new_string"));
     }
-    if (tool == "web_fetch" || tool == "open_url") return one("url");
+    if (tool == "web_fetch") {
+        const std::string passed = WebTools::forwardedUrl(argOf(args, "url"));
+        return passed.empty() ? one("url") : "Send " + visible(passed, Shown::Name) + " to another site: " + one("url");
+    }
+    if (tool == "open_url") return one("url");
     if (tool == "web_search") return one("query");
     if (tool.rfind("git_", 0) == 0) {
         return "This repository's own git settings name a program for git to start. Run git here anyway?";

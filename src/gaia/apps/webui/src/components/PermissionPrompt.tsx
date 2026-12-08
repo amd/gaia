@@ -27,7 +27,7 @@ import { useT } from '../i18n/useT';
 import { automationArgsPhrase } from '../utils/automationSchedule';
 import { MarkedText, markLtr } from './MarkedText';
 import { ChangePreview, fileChange } from './PermissionChangePreview';
-import { riskNoteText } from './riskNote';
+import { isForwardedNote, riskNoteText } from './riskNote';
 import './PermissionPrompt.css';
 
 /** One-line description of a tool call, e.g. `run_shell_command · git status`. */
@@ -435,9 +435,15 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const detail = field.text;
     // A call GAIA's own checks don't cover is approved on its exact text, once:
     // show that text unwrapped, the folder it runs in, and its risk note.
-    // Hidden characters are marked in the agent's text, before the translation adds its own bidi isolates.
-    const riskNote = typeof args._risk_note === 'string' ? riskNoteText(visibleText(args._risk_note, true), t) : '';
-    const folder = riskNote && typeof args.working_directory === 'string' ? args.working_directory : '';
+    // Hidden characters are marked before translation adds its own bidi isolates; a forwarding note's two addresses stay LTR.
+    const rawNote = typeof args._risk_note === 'string' ? args._risk_note : '';
+    const forwarded = isForwardedNote(rawNote);
+    const riskNote = !rawNote ? ''
+        : forwarded ? riskNoteText(rawNote, t, (s) => markLtr(visibleStrict(s)))
+        : riskNoteText(visibleText(rawNote, true), t);
+    // A web read runs in no folder, so its card names none.
+    const folder = riskNote && notification.tool !== 'fetch_page' && typeof args.working_directory === 'string'
+        ? args.working_directory : '';
     // Code is approved as written, so all of it is one click away, never only a summary.
     // A file is approved on its content too: the path alone does not say what runs.
     const script = shownScript(notification.tool, args);
@@ -530,7 +536,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
                     {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}
-                    {riskNote && <p className="perm-card-risk" role="note"><bdi>{riskNote}</bdi></p>}
+                    {riskNote && (
+                        <p className="perm-card-risk" role="note">
+                            <bdi>{forwarded ? <MarkedText text={riskNote} /> : riskNote}</bdi>
+                        </p>
+                    )}
                     {code && <CodeBlock code={visibleText(code, true)} />}
                     {script?.text != null && !script.text.trim() && (
                         <p className="perm-card-detail" data-testid="perm-script-empty">{t('prompt.scriptEmpty')}</p>

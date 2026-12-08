@@ -1857,6 +1857,7 @@ export const enMessages = {
     'prompt.unchecked.plain': "GAIA can't check where this command reads or writes. It can reach files outside the folders this chat may use.",
     'prompt.automation.undelivered': "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.",
     'prompt.unchecked.plainOffline': "GAIA can't check where this command reads or writes. It can reach files outside the folders this chat may use, and GAIA can't tell whether it goes online.",
+    'prompt.forwarded': 'This sends {address} to {site}, another site.',
     'prompt.unchecked.why.runsCode': '{name} runs code, which can read and write anywhere you can',
     'prompt.unchecked.why.runsScript': '{name} runs a script file, which GAIA does not read',
     'prompt.unchecked.why.noRule': 'GAIA has no rule for what {name} reads or writes',
