@@ -22,6 +22,10 @@ on:
     branches: [ main ]
     paths:
       - 'tui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'src/gaia/daemon/**'
       # The shared TUI <-> flagship stdio wire fixture both languages test against.
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
@@ -83,6 +87,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'tui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'src/gaia/daemon/**'
       # The shared TUI <-> flagship stdio wire fixture both languages test against.
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'

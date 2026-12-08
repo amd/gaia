@@ -8,6 +8,10 @@ on:
     branches: ["main"]
     paths:
       - 'src/gaia/apps/webui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'tests/electron/**'
       # Repo files the Electron and Agent UI tests read outside their own trees.
       - 'tests/fixtures/browser_pane/**'
@@ -28,6 +32,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'src/gaia/apps/webui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'tests/electron/**'
       - 'tests/fixtures/browser_pane/**'
       - 'src/gaia/ui/__init__.py'
