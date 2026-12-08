@@ -55,6 +55,7 @@ setup(
         "gaia",
         "gaia.llm",
         "gaia.llm.providers",
+        "gaia.accounts",
         "gaia.audio",
         "gaia.automations",
         "gaia.chat",

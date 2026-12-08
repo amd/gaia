@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { RestrictedArea } from '../accounts/Restricted';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, Loader2 } from 'lucide-react';
 import * as api from '../../services/api';
@@ -118,7 +119,7 @@ export function SkillsSettings({ onUseSkill }: { onUseSkill: (name: string) => v
                 <summary><ChevronDown size={13} className="settings-disclosure-chevron" aria-hidden="true" /> {t('settings.model.howItWorks')}</summary>
                 <p className="settings-hint">{t('settings.skills.how', SKILLS_DIR)}</p>
             </details>
-            <AddSkillsFromLink onAdded={load} />
+            <RestrictedArea restriction="skill_installs"><AddSkillsFromLink onAdded={load} /></RestrictedArea>
             {error && <p className="settings-error" role="alert">{error}</p>}
             {removeError && <p className="settings-error" role="alert">{removeError}</p>}
             {!skills && !error && <p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.loading')}</p>}

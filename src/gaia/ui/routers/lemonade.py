@@ -29,7 +29,12 @@ from gaia.llm.lemonade_choice import (
 from gaia.logger import get_logger
 
 from ..models import WireModel
-from ..security import refuse_on_device_listener, require_ui_header, via_tunnel
+from ..security import (
+    refuse_on_device_listener,
+    require_admin,
+    require_ui_header,
+    via_tunnel,
+)
 
 logger = get_logger(__name__)
 
@@ -141,7 +146,11 @@ class TargetRequest(BaseModel):
 
 @router.post(
     "/api/lemonade/target",
-    dependencies=[Depends(require_ui_header), Depends(refuse_on_device_listener)],
+    dependencies=[
+        Depends(require_ui_header),
+        Depends(refuse_on_device_listener),
+        Depends(require_admin),
+    ],
     response_model=LemonadeTargetSwitched,
     response_model_exclude_unset=True,
 )

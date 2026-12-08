@@ -70,9 +70,7 @@ from gaia.connectors.store import (
     keyring_read_refusal,
 )
 from gaia.connectors.store import list_connections as _store_list
-from gaia.connectors.store import (
-    peek_connection,
-)
+from gaia.connectors.store import peek_connection
 from gaia.connectors.tokens import get_or_refresh, load_current_connection
 
 logger = logging.getLogger(__name__)
@@ -1076,6 +1074,9 @@ def activate(
     grants. Calling this for an OAuth connector raises ``ConfigurationError``.
     See ``docs/sdk/infrastructure/connectors.mdx`` for the two-axis model.
     """
+    from gaia.accounts import restrictions
+
+    restrictions.require(restrictions.CONNECTORS)
     _require_mcp_server_for_activation(connector_id)
     from gaia.connectors.registry import REGISTRY
 

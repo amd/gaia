@@ -62,12 +62,25 @@ DEFAULT_MODES = (MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS)
 CONFIRM_TIMEOUT_SECONDS = 600
 
 
+def full_access_allowed() -> bool:
+    """False for a guest whose administrator turned Full access off."""
+    from gaia.accounts import restrictions
+
+    return restrictions.allowed(restrictions.FULL_ACCESS)
+
+
+def _require_full_access_allowed() -> None:
+    from gaia.accounts import restrictions
+
+    restrictions.require(restrictions.FULL_ACCESS)
+
+
 def default_mode() -> str:
     """The mode a new chat starts in: ``full_access``, else ``auto_mode``, in the config."""
     from gaia.config import GaiaConfig
 
     config = GaiaConfig.load()
-    if config.full_access:
+    if config.full_access and full_access_allowed():
         return MODE_FULL_ACCESS
     return MODE_AUTO if config.auto_mode else MODE_ASK
 
@@ -100,6 +113,8 @@ class SessionPermissions:
 
     def set_mode(self, mode: str) -> None:
         _check_mode(mode)
+        if mode == MODE_FULL_ACCESS:
+            _require_full_access_allowed()
         with self._lock:
             self._mode = mode
             if self._handler is not None:
@@ -237,6 +252,8 @@ def for_session(session_id: str) -> SessionPermissions:
 
 def seed_new_session(session_id: str, mode: str) -> SessionPermissions:
     """Start a chat created just now in *mode*, normally :func:`default_mode`."""
+    if mode == MODE_FULL_ACCESS:
+        _require_full_access_allowed()
     perms = SessionPermissions(mode=mode)
     with _registry_lock:
         _registry[session_id] = perms

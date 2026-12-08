@@ -1,0 +1,454 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+/* Accounts (#10108): the switcher, lock screen, settings and dialogs. */
+
+.acct-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    border-radius: 50%;
+    color: var(--text-inverse);
+    font-weight: 600;
+    line-height: 1;
+    user-select: none;
+}
+
+.acct-switcher {
+    position: relative;
+    padding: 4px 8px 6px;
+}
+
+.acct-switcher-btn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 8px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.acct-switcher-btn:hover,
+.acct-switcher-btn[aria-expanded="true"] {
+    background: var(--bg-hover);
+}
+
+.acct-switcher-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.acct-switcher.is-collapsed .acct-switcher-btn {
+    justify-content: center;
+    padding: 4px;
+}
+
+.acct-switcher-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    font-weight: 600;
+}
+
+.acct-switcher-badge {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--danger);
+    color: var(--text-inverse);
+    font-size: 11px;
+    line-height: 16px;
+    text-align: center;
+}
+
+.acct-switcher.is-collapsed .acct-switcher-badge {
+    position: absolute;
+    inset-block-start: 2px;
+    inset-inline-end: 6px;
+}
+
+.acct-switcher-badge.is-busy {
+    min-width: 8px;
+    width: 8px;
+    height: 8px;
+    padding: 0;
+    background: var(--accent);
+}
+
+.acct-menu {
+    min-width: 260px;
+    max-width: min(360px, 90vw);
+}
+
+.acct-menu ul {
+    margin: 0;
+    padding: 4px;
+    list-style: none;
+}
+
+.acct-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.acct-menu-item:hover,
+.acct-menu-item:focus-visible {
+    background: var(--bg-hover);
+    outline: none;
+}
+
+.acct-menu-item.is-current {
+    font-weight: 600;
+}
+
+.acct-menu-item:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.acct-menu-text {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+}
+
+/* dir="auto" gives each name its own text order, so the fade lands at the end of
+ * its own letters. The row, not the name, decides the side it sits on. */
+.acct-switcher:dir(rtl) .acct-switcher-name,
+.acct-menu-text:dir(rtl) .acct-menu-name {
+    text-align: right;
+}
+.acct-switcher:dir(ltr) .acct-switcher-name,
+.acct-menu-text:dir(ltr) .acct-menu-name {
+    text-align: left;
+}
+
+.acct-menu-name {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+
+.acct-menu-role,
+.acct-menu-status {
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 400;
+}
+
+.acct-menu-status {
+    color: var(--accent);
+}
+
+.acct-menu-key {
+    color: var(--text-muted);
+    font-size: 11px;
+}
+
+.acct-menu-sep {
+    height: 1px;
+    margin: 4px 0;
+    background: var(--border);
+}
+
+.acct-menu-note {
+    margin: 0;
+    padding: 6px 12px 8px;
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+
+.acct-menu-note.is-error,
+.acct-error {
+    color: var(--danger);
+}
+
+.acct-loading {
+    min-height: 100vh;
+}
+
+.acct-lock {
+    display: flex;
+    min-height: 100vh;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: var(--bg-primary);
+}
+
+.acct-lock-card {
+    display: flex;
+    width: min(360px, 100%);
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 28px 24px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--bg-secondary);
+}
+
+.acct-lock-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: 18px;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.acct-lock-field {
+    display: flex;
+    width: 100%;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.acct-lock-field input,
+.acct-field input,
+.acct-field select,
+.acct-field textarea {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font: inherit;
+}
+
+.acct-lock-error {
+    margin: 0;
+    color: var(--danger);
+    text-align: center;
+}
+
+.acct-lock-hint {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    text-align: center;
+}
+
+.acct-lock-others {
+    display: flex;
+    width: 100%;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.acct-lock-other {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+}
+
+.acct-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 12px 0;
+    padding: 0;
+    list-style: none;
+}
+
+.acct-card-head,
+.acct-me-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.acct-me-row {
+    align-items: flex-end;
+    margin-block: 8px;
+}
+
+.acct-card-text {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+}
+
+.acct-card-text strong {
+    overflow-wrap: anywhere;
+}
+
+.acct-card-order {
+    display: flex;
+    gap: 2px;
+}
+
+.acct-grow {
+    flex: 1;
+    min-width: 0;
+}
+
+.acct-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-block: 6px;
+}
+
+.acct-field.acct-inline {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.acct-field.acct-inline select {
+    width: auto;
+}
+
+.acct-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-block: 6px;
+}
+
+.acct-check.is-restricted {
+    opacity: 0.7;
+}
+
+.acct-colors {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-block: 8px;
+}
+
+.acct-color {
+    display: inline-flex;
+    width: 26px;
+    height: 26px;
+    align-items: center;
+    justify-content: center;
+    border: 2px solid transparent;
+    border-radius: 50%;
+    color: var(--text-inverse);
+    cursor: pointer;
+}
+
+.acct-color.is-on {
+    border-color: var(--text-primary);
+}
+
+.acct-color:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.acct-restrictions {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.acct-fieldset {
+    margin: 10px 0;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+
+.acct-fieldset.is-notice {
+    border-color: var(--accent);
+}
+
+.acct-fieldset legend {
+    padding: 0 4px;
+    font-weight: 600;
+}
+
+.acct-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-block-start: 12px;
+}
+
+.acct-actions.is-start {
+    justify-content: flex-start;
+}
+
+.acct-dialog,
+.acct-welcome {
+    width: min(520px, 94vw);
+    max-height: 90vh;
+    overflow: auto;
+    padding: 20px 24px;
+}
+
+.acct-dialog h2,
+.acct-welcome h2 {
+    margin: 0 0 8px;
+    font-size: 18px;
+    overflow-wrap: anywhere;
+}
+
+.acct-welcome-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+/* What a guest may not change: shown, unavailable, with the reason. */
+.acct-held {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    opacity: 0.6;
+}
+
+.acct-held-note {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 0 8px;
+    color: var(--text-secondary);
+    font-size: 13px;
+}

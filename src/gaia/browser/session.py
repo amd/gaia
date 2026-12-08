@@ -52,8 +52,10 @@ _HOSTNAME_RE = re.compile(
 
 
 def _sessions_path() -> Path:
-    """``~/.gaia/browser/sessions``, without creating it."""
-    return Path.home() / ".gaia" / "browser" / "sessions"
+    """``<gaia_home>/browser/sessions``, without creating it."""
+    from gaia.home import gaia_home
+
+    return gaia_home() / "browser" / "sessions"
 
 
 def sessions_dir() -> Path:

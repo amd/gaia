@@ -29,12 +29,16 @@ from gaia.llm.gpu_memory_http import (
 )
 
 from ..models import WireModel
-from ..security import require_local_pc, require_ui_header
+from ..security import require_admin, require_local_pc, require_ui_header
 
 router = APIRouter(tags=["gpu-memory"])
 
 # Starts a root step on this PC, so only someone at this PC may ask for it.
-_AT_THIS_PC = [Depends(require_ui_header), Depends(require_local_pc)]
+_AT_THIS_PC = [
+    Depends(require_ui_header),
+    Depends(require_local_pc),
+    Depends(require_admin),
+]
 
 
 _Number = Union[int, float]
@@ -146,7 +150,7 @@ def revert_gpu_memory(body: GpuMemoryRevertRequest) -> Dict[str, Any]:
 
 @router.post(
     "/api/gpu-memory/pending",
-    dependencies=[Depends(require_ui_header)],
+    dependencies=[Depends(require_ui_header), Depends(require_admin)],
     response_model=GpuMemoryStatusResponse,
     response_model_exclude_unset=True,
 )
@@ -157,7 +161,7 @@ def record_gpu_memory_pending(body: GpuMemoryPendingRequest) -> Dict[str, Any]:
 
 @router.delete(
     "/api/gpu-memory/pending",
-    dependencies=[Depends(require_ui_header)],
+    dependencies=[Depends(require_ui_header), Depends(require_admin)],
     response_model=GpuMemoryStatusResponse,
     response_model_exclude_unset=True,
 )

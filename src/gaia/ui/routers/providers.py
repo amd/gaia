@@ -30,6 +30,7 @@ import requests
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from gaia.accounts.restrictions import CLOUD_MODELS
 from gaia.llm.hybrid import HybridConfigError, is_hybrid_model
 from gaia.llm.local_only import (
     blocked_reason,
@@ -53,6 +54,8 @@ from ..models import DownloadProgress, WireModel
 from ..security import (
     on_device_listener,
     refuse_on_device_listener,
+    require_admin,
+    require_allowed,
     require_ui_header,
     via_tunnel,
 )
@@ -1709,6 +1712,7 @@ class ConnectRequest(BaseModel):
 
 @router.post(
     "/api/providers/{provider}/connect",
+    dependencies=[Depends(require_allowed(CLOUD_MODELS))],
     response_model=ProviderConnectResponse,
     response_model_exclude_unset=True,
 )
@@ -2001,7 +2005,13 @@ class AddProviderRequest(BaseModel):
     auth_header_prefix: Optional[str] = None
 
 
-@router.post("/api/providers", dependencies=[Depends(require_ui_header)])
+@router.post(
+    "/api/providers",
+    dependencies=[
+        Depends(require_ui_header),
+        Depends(require_allowed(CLOUD_MODELS)),
+    ],
+)
 def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
     """Save, register and connect an OpenAI-compatible provider.
 
@@ -2720,6 +2730,7 @@ class ContextRequest(BaseModel):
 
 @router.put(
     "/api/providers/local/context",
+    dependencies=[Depends(require_admin)],
     response_model=LocalContextResponse,
     response_model_exclude_unset=True,
 )
@@ -3037,6 +3048,7 @@ def check_custom_model(body: CustomModelRequest) -> Dict[str, Any]:
 
 @router.post(
     "/api/providers/local/custom",
+    dependencies=[Depends(require_admin)],
     response_model=CustomModelAdded,
     response_model_exclude_unset=True,
 )
@@ -3079,6 +3091,7 @@ def _delete_from_lemonade(entry: Dict[str, Any]) -> None:
 
 @router.delete(
     "/api/providers/local/custom/{model_id}",
+    dependencies=[Depends(require_admin)],
     response_model=CustomModelRemoved,
     response_model_exclude_unset=True,
 )
@@ -3386,6 +3399,7 @@ class RestartRequest(BaseModel):
 @router.post(
     "/api/providers/local/restart",
     status_code=202,
+    dependencies=[Depends(require_admin)],
     response_model=LocalRestartResponse,
     response_model_exclude_unset=True,
 )

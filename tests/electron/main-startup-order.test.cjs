@@ -148,9 +148,11 @@ describe("the window opens before anything slow", () => {
 
   test("the app page carries the real port once the backend has one", () => {
     const body = functionBody("loadApp");
-    expect(body).toContain(
-      "showingInstallScreen ? INSTALL_SCREEN_QUERY : buildIndexQuery(backendPort)"
-    );
+    expect(body).toContain("...buildIndexQuery(port)");
+    // The port defaults to the window's backend: the app's own, until the
+    // window moved to another account's (#10108).
+    expect(MAIN).toContain("port = accountShell.windowPort(),");
+    expect(MAIN).toContain("primaryPort: () => backendPort,");
     expect(position("trayManager.setBackendPort(backendPort)")).toBeGreaterThan(
       position("backendProcess = await backendStarting;")
     );

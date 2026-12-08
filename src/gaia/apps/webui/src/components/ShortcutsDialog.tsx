@@ -8,6 +8,7 @@ import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import type { MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
+import { useAccountStore } from '../stores/accountStore';
 import { browserPaneApi } from '../stores/browserPaneStore';
 import { formatShortcut, isDesktopApp } from '../utils/platform';
 import './ShortcutsDialog.css';
@@ -31,6 +32,7 @@ export const SHORTCUTS: ReadonlyArray<ShortcutEntry> = [
     { label: 'shortcuts.settings', keys: 'Mod+,' },
     { label: 'shortcuts.sheet', keys: 'Mod+/' },
     { label: 'shortcuts.browserPane', keys: 'Mod+Shift+B', desktopOnly: true },
+    { label: 'shortcuts.accounts', keys: 'Mod+Shift+A', accountsOnly: true },
     { label: 'shortcuts.send', keys: 'Enter' },
     { label: 'shortcuts.newLine', keys: 'Shift+Enter' },
     { label: 'shortcuts.editLast', keys: '↑' },
@@ -44,8 +46,10 @@ export function newChatShortcut(desktop: boolean = isDesktopApp()): string {
 export function visibleShortcuts() {
     const desktop = isDesktopApp();
     const hasPane = !!browserPaneApi();
+    // The account switcher answers only on a PC with more than one account.
+    const accounts = useAccountStore.getState().accounts.length > 1;
     return SHORTCUTS
-        .filter((s) => hasPane || !s.desktopOnly)
+        .filter((s) => (hasPane || !s.desktopOnly) && (accounts || !s.accountsOnly))
         .map((s) => ({ label: s.label, keys: desktop && s.desktopKeys ? s.desktopKeys : s.keys }));
 }
 

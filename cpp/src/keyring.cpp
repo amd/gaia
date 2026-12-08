@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "accounts.h"
 #include "gaia/keyring.h"
 #include "gaia/json_utils.h"
 
@@ -123,11 +124,13 @@ std::filesystem::path vaultPath() {
         return std::filesystem::u8path(expanded);
     }
     if (home.empty()) return {};
-    return std::filesystem::u8path(home) / ".gaia" / "connectors" / "vault.enc";
+    // Each account keeps its own vault (#10108), below ~/.gaia whatever GAIA_HOME says.
+    const std::string gaia = (std::filesystem::u8path(home) / ".gaia").u8string();
+    return std::filesystem::u8path(accounts::homeUnder(gaia)) / "connectors" / "vault.enc";
 }
 
 std::vector<unsigned char> masterKey(const std::filesystem::path& vault) {
-    const std::optional<std::string> raw = readKeyringSecret(kService, kMasterKeyUser);
+    const std::optional<std::string> raw = readKeyringSecret(kService, accounts::keyringPrefix() + kMasterKeyUser);
     if (!raw) {
         throw std::runtime_error("GAIA's saved keys at " + vault.u8string() +
                                  " can't be opened: their master key (" + std::string(kMasterKeyUser) +
@@ -260,7 +263,7 @@ std::optional<std::string> readGaiaSecret(const std::string& slot) {
         if (it != entries->end() && it->is_string()) return it->get<std::string>();
     }
     // Saved before the vault existed, and not yet moved into it by GAIA.
-    std::optional<std::string> legacy = readKeyringSecret(kService, slot);
+    std::optional<std::string> legacy = readKeyringSecret(kService, accounts::keyringPrefix() + slot);
     if (legacy && (legacy->rfind("gaia-chunked-v2:", 0) == 0 || legacy->rfind(std::string("\0gaia-chunked\0", 14), 0) == 0)) {
         throw std::runtime_error("GAIA saved " + slot + " in pieces, which gaiacpp doesn't read. Open GAIA once "
                                  "so it moves the key into its vault, then try again.");

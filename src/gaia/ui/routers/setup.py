@@ -31,7 +31,12 @@ from .. import setup_plan as plan_api
 from ..database import ChatDatabase
 from ..dependencies import get_db
 from ..models import WireModel
-from ..security import refuse_on_device_listener, require_local_pc, require_ui_header
+from ..security import (
+    refuse_on_device_listener,
+    require_admin,
+    require_local_pc,
+    require_ui_header,
+)
 from ..setup_plan import (
     CantRunHere,
     ServerNotRunning,
@@ -496,7 +501,11 @@ def setup_npu_recheck() -> Dict[str, Any]:
 # Starts a root step on this PC, so only someone at this PC may ask for it.
 @router.post(
     "/api/setup/npu/memlock-fix",
-    dependencies=[Depends(require_ui_header), Depends(require_local_pc)],
+    dependencies=[
+        Depends(require_ui_header),
+        Depends(require_local_pc),
+        Depends(require_admin),
+    ],
     response_model=SetupPlanResponse,
     response_model_exclude_unset=True,
 )
@@ -637,9 +646,9 @@ def setup_report() -> Dict[str, Any]:
 )
 def setup_report_file(name: str) -> FileResponse:
     """A troubleshooting report written by ``POST /api/setup/report``."""
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
-    path = gaia_home() / name
+    path = machine_home() / name
     if not REPORT_NAME_RE.fullmatch(name) or not path.is_file():
         raise HTTPException(status_code=404, detail=f"No report named {name}.")
     return FileResponse(path, media_type="application/gzip", filename=name)
@@ -673,7 +682,7 @@ class SkipModelRequest(BaseModel):
 
 @router.post(
     "/api/setup/models/skip",
-    dependencies=[Depends(require_ui_header)],
+    dependencies=[Depends(require_ui_header), Depends(require_admin)],
     response_model=SetupPlanResponse,
     response_model_exclude_unset=True,
 )
@@ -703,7 +712,7 @@ class DownloadModelRequest(BaseModel):
 @router.post(
     "/api/setup/models/download",
     status_code=202,
-    dependencies=[Depends(require_ui_header)],
+    dependencies=[Depends(require_ui_header), Depends(require_admin)],
     response_model=SetupRunStatus,
     response_model_exclude_unset=True,
 )
@@ -736,7 +745,7 @@ class RemoveModelRequest(BaseModel):
 
 @router.post(
     "/api/setup/models/remove",
-    dependencies=[Depends(require_ui_header)],
+    dependencies=[Depends(require_ui_header), Depends(require_admin)],
     response_model=SetupRemoveModelResponse,
     response_model_exclude_unset=True,
 )
@@ -784,6 +793,7 @@ class SetupRunRequest(BaseModel):
 
 @router.post(
     "/api/setup/run",
+    dependencies=[Depends(require_admin)],
     response_model=SetupRunStatus,
     response_model_exclude_unset=True,
 )
@@ -871,6 +881,7 @@ class CancelRequest(BaseModel):
 
 @router.post(
     "/api/setup/cancel",
+    dependencies=[Depends(require_admin)],
     response_model=SetupCancelResponse,
     response_model_exclude_unset=True,
 )

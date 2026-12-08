@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
+	"github.com/amd/gaia/tui/internal/accounts"
 	"github.com/amd/gaia/tui/internal/filelock"
 )
 
@@ -128,15 +130,49 @@ func editConfigDoc(edit func(doc map[string]any) error) (string, error) {
 		// A file holding just `null` decodes to no map at all.
 		doc = map[string]any{}
 	}
-	if err := edit(doc); err != nil {
+	// With accounts, the account's own keys are written to its own file (#10108).
+	accountPath := accounts.ConfigPathFor(path)
+	if accountPath == "" {
+		if err := edit(doc); err != nil {
+			return path, err
+		}
+		return path, writeConfigDoc(path, doc)
+	}
+	if err := os.MkdirAll(filepath.Dir(accountPath), 0o700); err != nil {
+		return accountPath, fmt.Errorf("cannot create %s: %w", filepath.Dir(accountPath), err)
+	}
+	accountLock, err := filelock.Acquire(accountPath, filelock.Timeout)
+	if err != nil {
+		return accountPath, err
+	}
+	defer accountLock.Release()
+	account := map[string]any{}
+	if raw, err := os.ReadFile(accountPath); err == nil {
+		if err := json.Unmarshal(raw, &account); err != nil {
+			return accountPath, fmt.Errorf(
+				"%s is not valid JSON (%v) — fix or delete it, then try again", accountPath, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return accountPath, fmt.Errorf("cannot read %s: %w", accountPath, err)
+	}
+	merged := accounts.Merge(doc, account)
+	if err := edit(merged); err != nil {
 		return path, err
 	}
+	machineDoc, accountDoc := accounts.Split(merged)
+	if err := writeConfigDoc(path, machineDoc); err != nil {
+		return path, err
+	}
+	return accountPath, writeConfigDoc(accountPath, accountDoc)
+}
+
+func writeConfigDoc(path string, doc map[string]any) error {
 	body, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return path, fmt.Errorf("cannot encode %s: %w", path, err)
+		return fmt.Errorf("cannot encode %s: %w", path, err)
 	}
 	if err := filelock.WriteAtomic(path, append(body, '\n'), 0o600); err != nil {
-		return path, fmt.Errorf("cannot write %s: %w", path, err)
+		return fmt.Errorf("cannot write %s: %w", path, err)
 	}
-	return path, nil
+	return nil
 }

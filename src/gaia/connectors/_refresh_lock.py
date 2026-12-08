@@ -22,9 +22,9 @@ from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Iterator, Optional, TypeVar
 
-from gaia.config import default_gaia_home
 from gaia.connectors.errors import ConnectorsError
 from gaia.daemon.lock import try_lock, unlock
+from gaia.home import default_account_home
 
 _T = TypeVar("_T")
 
@@ -35,18 +35,23 @@ LOCK_TIMEOUT_SECONDS = 15.0
 _POLL_SECONDS = 0.05
 
 
+def connectors_home() -> Path:
+    """The account's connector folder below ``~/.gaia``, whatever ``GAIA_HOME`` says."""
+    return default_account_home() / "connectors"
+
+
 def lock_path(provider_id: str) -> Path:
     """The provider lock: held by writes that touch more than one account, such
     as adding or removing an account or replacing the OAuth client."""
     # Scoped like the keyring it guards: per user (not per GAIA_HOME).
-    return default_gaia_home() / "connectors" / f"{provider_id}.refresh.lock"
+    return connectors_home() / f"{provider_id}.refresh.lock"
 
 
 def account_lock_path(provider_id: str, slot: str) -> Path:
     """The lock for one stored account. Taken after the provider lock, never
     before it, so a refresh of one account never waits on another."""
     digest = hashlib.sha256(slot.encode("utf-8")).hexdigest()[:16]
-    return default_gaia_home() / "connectors" / f"{provider_id}.account-{digest}.lock"
+    return connectors_home() / f"{provider_id}.account-{digest}.lock"
 
 
 def _open(path: Path) -> int:

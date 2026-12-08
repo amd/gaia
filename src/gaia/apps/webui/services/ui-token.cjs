@@ -68,9 +68,14 @@ function authHeaders(reader = defaultReader) {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-/** True when `url` is on the backend this app spawned, and nowhere else. */
+/**
+ * True when `url` is on a backend of this app, and nowhere else: the one it
+ * spawned, or another account's that the window was moved to (`port` may be a
+ * list).
+ */
 function isBackendUrl(url, port) {
-  if (!port) return false;
+  const ports = (Array.isArray(port) ? port : [port]).filter(Boolean).map(String);
+  if (ports.length === 0) return false;
   let parsed;
   try {
     parsed = new URL(url);
@@ -80,7 +85,7 @@ function isBackendUrl(url, port) {
   return (
     parsed.protocol === "http:" &&
     (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") &&
-    parsed.port === String(port)
+    ports.includes(parsed.port)
   );
 }
 

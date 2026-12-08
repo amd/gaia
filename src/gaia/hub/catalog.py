@@ -95,9 +95,9 @@ def get_hub_base_url() -> str:
 
 def default_cache_path() -> Path:
     """Path of the on-disk offline catalog cache, in GAIA's home."""
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
-    return gaia_home() / "catalog-cache.json"
+    return machine_home() / "catalog-cache.json"
 
 
 def index_url(base_url: Optional[str] = None) -> str:

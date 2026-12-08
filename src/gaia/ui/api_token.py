@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Dict, Optional
 
-from gaia.home import gaia_home
+from gaia.home import machine_home
 
 ENV_TOKEN_FILE = "GAIA_UI_TOKEN_FILE"
 TOKEN_FILE_NAME = "agent-ui-token"
@@ -54,7 +54,7 @@ def token_path() -> Path:
     override = os.environ.get(ENV_TOKEN_FILE, "").strip()
     if override:
         return Path(os.path.expandvars(os.path.expanduser(override)))
-    return gaia_home() / TOKEN_FILE_NAME
+    return machine_home() / TOKEN_FILE_NAME
 
 
 def _read(path: Path) -> str:

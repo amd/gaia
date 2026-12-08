@@ -3,6 +3,7 @@
 
 import { Globe, WifiOff } from 'lucide-react';
 import { useT } from '../i18n/useT';
+import { useAllowed } from '../stores/accountStore';
 import { useChatStore } from '../stores/chatStore';
 
 /**
@@ -11,7 +12,8 @@ import { useChatStore } from '../stores/chatStore';
  */
 export function InternetChip({ disabled }: { disabled?: boolean }) {
     const t = useT();
-    const on = useChatStore((s) => s.draftInternet);
+    const allowed = useAllowed('internet');
+    const on = useChatStore((s) => s.draftInternet) && allowed;
     const setOn = useChatStore((s) => s.setDraftInternet);
     const state = t.compose((say) => `${say('env.internet')}: ${say(on ? 'env.on' : 'env.off')}`);
     return (
@@ -19,10 +21,10 @@ export function InternetChip({ disabled }: { disabled?: boolean }) {
             type="button"
             className={`composer-chip composer-chip-internet${on ? '' : ' is-on'}`}
             onClick={() => setOn(!on)}
-            disabled={disabled}
+            disabled={disabled || !allowed}
             aria-pressed={on}
-            aria-label={t('env.internetFor')}
-            title={on ? undefined : t('env.blocked')}
+            aria-label={allowed ? t('env.internetFor') : `${t('env.internetFor')}: ${t('accounts.restricted')}`}
+            title={allowed ? (on ? undefined : t('env.blocked')) : t('accounts.restricted')}
         >
             {on ? <Globe size={13} aria-hidden="true" /> : <WifiOff size={13} aria-hidden="true" />}
             <span className="composer-chip-label" dir="auto">{state}</span>

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect } from 'react';
+import { useAccountStore } from '../stores/accountStore';
 import { useChatStore } from '../stores/chatStore';
 import { useT } from '../i18n/useT';
 import { shownTitle } from '../utils/sessionTitle';
@@ -15,8 +16,11 @@ export function useWindowTitle(): void {
     const session = useChatStore((s) => s.sessions.find((x) => x.id === s.currentSessionId));
     const title = session?.title;
     const kind = session?.kind;
+    // With several accounts, the title always says whose GAIA it is: "GAIA — Work".
+    const account = useAccountStore((s) => (s.accounts.length > 1 ? s.me?.name : undefined));
     useEffect(() => {
         const shown = title?.trim() ? shownTitle(t, { title: title.trim(), kind }) : '';
-        document.title = shown ? `${shown} - GAIA` : APP_TITLE;
-    }, [title, kind, t]);
+        const app = account ? `GAIA — ${account}` : 'GAIA';
+        document.title = shown ? `${shown} - ${app}` : account ? app : APP_TITLE;
+    }, [title, kind, t, account]);
 }

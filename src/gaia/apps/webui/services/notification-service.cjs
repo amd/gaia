@@ -31,6 +31,14 @@ const os = require("os");
 
 const GAIA_DIR = path.join(os.homedir(), ".gaia");
 const NOTIFICATIONS_PATH = path.join(GAIA_DIR, "notifications.json");
+const ACCOUNT_ID_RE = /^[a-z0-9]{6,32}$/;
+
+/** Each account keeps its own notifications (#10108); before accounts, the old file. */
+function notificationsPath(accountId) {
+  return accountId && ACCOUNT_ID_RE.test(accountId)
+    ? path.join(GAIA_DIR, "accounts", accountId, "notifications.json")
+    : NOTIFICATIONS_PATH;
+}
 
 /** Max persisted notifications */
 const MAX_PERSISTED = 200;
@@ -328,13 +336,18 @@ class NotificationService extends EventEmitter {
     if (!payload || typeof payload.title !== "string" || typeof payload.sessionId !== "string") {
       throw new TypeError("notification:show expects {title, body, sessionId}");
     }
+    // Another account's news names the account and nothing else: the person
+    // in front of the PC may not own it.
+    const other = payload.account && ACCOUNT_ID_RE.test(String(payload.account.id))
+      && (!this.account || payload.account.id !== this.account.id)
+      ? payload.account.id : null;
     if (!Notification.isSupported()) {
       console.warn("[notif] OS notifications not supported on this platform");
       return false;
     }
     const osNotif = new Notification({
       title: payload.title,
-      body: typeof payload.body === "string" ? payload.body : "",
+      body: other ? "" : typeof payload.body === "string" ? payload.body : "",
       icon: notificationIconPath(),
       silent: true,
     });
@@ -343,6 +356,10 @@ class NotificationService extends EventEmitter {
       if (this.mainWindow.isMinimized()) this.mainWindow.restore();
       this.mainWindow.show();
       this.mainWindow.focus();
+      if (other) {
+        this._sendToRenderer("tray:command", { type: "open-account", accountId: other });
+        return;
+      }
       this._sendToRenderer("tray:navigate", `session:${payload.sessionId}`);
     });
     osNotif.show();
@@ -434,10 +451,28 @@ class NotificationService extends EventEmitter {
 
   // ── Private: Persistence ─────────────────────────────────────────────
 
+  /**
+   * The account the window shows now: notifications are kept and tagged per
+   * account, and the list switches with the window.
+   *
+   * @param {{id: string, name: string}|null} account
+   */
+  setAccount(account) {
+    const id = account && account.id;
+    if (this.account && this.account.id === id) {
+      this.account = account;
+      return;
+    }
+    if (this.account) this._saveNotifications();
+    this.account = account;
+    this.notifications = this._loadNotifications();
+  }
+
   _loadNotifications() {
+    const file = notificationsPath(this.account && this.account.id);
     try {
-      if (fs.existsSync(NOTIFICATIONS_PATH)) {
-        const raw = fs.readFileSync(NOTIFICATIONS_PATH, "utf8");
+      if (fs.existsSync(file)) {
+        const raw = fs.readFileSync(file, "utf8");
         return JSON.parse(raw);
       }
     } catch (err) {
@@ -454,11 +489,9 @@ class NotificationService extends EventEmitter {
 
       // Only persist the last MAX_PERSISTED entries
       const toSave = this.notifications.slice(-MAX_PERSISTED);
-      fs.writeFileSync(
-        NOTIFICATIONS_PATH,
-        JSON.stringify(toSave, null, 2),
-        "utf8"
-      );
+      const file = notificationsPath(this.account && this.account.id);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(toSave, null, 2), "utf8");
     } catch (err) {
       console.warn("[notif] Could not save notifications:", err.message);
     }

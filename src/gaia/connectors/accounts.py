@@ -114,7 +114,7 @@ def slot_for(account_id: str) -> str:
 
 def index_path() -> Path:
     # Beside the account locks: per OS user like the keyring, not per GAIA_HOME.
-    return _refresh_lock.default_gaia_home() / "connectors" / "accounts.json"
+    return _refresh_lock.connectors_home() / "accounts.json"
 
 
 def _lock_path() -> Path:

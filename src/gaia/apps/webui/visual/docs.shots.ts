@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, NOW, mockApi, useLocale, useTheme } from './fixtures';
+import { ANSWER_SESSION, NOW, mockApi, useLocale, useTheme, appShown } from './fixtures';
 import { SETUP_SCENES, withSetup } from './setup-scenes';
 import { withDocument } from './document-scenes';
 
@@ -23,6 +23,7 @@ async function open(page: Page, hash = '', before?: (page: Page) => Promise<unkn
     await before?.(page);
     await useTheme(page, 'light');
     await page.goto(`/${hash}`);
+    await appShown(page);
     await page.evaluate(() => document.fonts.ready);
 }
 
@@ -91,6 +92,7 @@ for (const scene of SETUP_SCENES.filter((s) => s.name in SETUP_SHOTS)) {
         await useTheme(page, 'light');
         await useLocale(page, 'en');
         await page.goto('/');
+        await appShown(page);
         await page.evaluate(() => document.fonts.ready);
         await scene.reach(page);
         await shot(page, SETUP_SHOTS[scene.name]);

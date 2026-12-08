@@ -604,6 +604,9 @@ def add_from_link(
         SkillLinkError: *pin* is missing or malformed — preview the link first.
         SkillLinkChangedError: the link no longer serves what was previewed.
     """
+    from gaia.accounts import restrictions
+
+    restrictions.require(restrictions.SKILL_INSTALLS)
     from gaia.skills.capture import import_bundle
 
     if not _PIN.fullmatch(pin or ""):
