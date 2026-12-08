@@ -483,8 +483,7 @@ void GaiaAgent::registerTools() {
             [this] {
                 std::lock_guard<std::mutex> lock(toolMaterialMu_);
                 std::string all;
-                for (const auto& m : toolMaterial_) all += m + "
-";
+                for (const auto& m : toolMaterial_) all += m + "\n";
                 return all;
             },
             [this] { return !memoryOff() && !memoryPrivate(); });
