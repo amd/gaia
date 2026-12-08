@@ -35,7 +35,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -284,14 +284,31 @@ _TRANSIENT = re.compile(
 )
 
 
+@cache
+def _gh_allows_escapes() -> bool:
+    """True when this gh has ``api --allow-escape-sequences``."""
+    done = subprocess.run(
+        ["gh", "api", "--help"],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    )
+    return "--allow-escape-sequences" in done.stdout
+
+
 def gh_api(path: str, retries: int = 0) -> str:
     """GET one GitHub API path through ``gh`` (it follows the log redirect).
 
     ``retries`` re-tries a 5xx, rate-limit or timeout error that many times.
     """
+    argv = ["gh", "api", "-H", "Accept: application/vnd.github+json", path]
+    if _gh_allows_escapes():
+        # Job logs carry colour codes; newer gh refuses to print them without this.
+        argv.insert(2, "--allow-escape-sequences")
     for attempt in range(retries + 1):
         done = subprocess.run(
-            ["gh", "api", "-H", "Accept: application/vnd.github+json", path],
+            argv,
             capture_output=True,
             encoding="utf-8",
             errors="replace",
