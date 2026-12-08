@@ -785,7 +785,14 @@ bool StdioServer::askForPath(const std::string& path) {
     return granted;
 }
 
-ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args) {
+ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& asked) {
+    // The registry's risk note goes under the summary, not in the arguments shown.
+    json args = asked;
+    std::string riskNote;
+    if (args.is_object() && args.contains("_risk_note")) {
+        if (args["_risk_note"].is_string()) riskNote = args["_risk_note"].get<std::string>();
+        args.erase("_risk_note");
+    }
     const bool pathAccess = tool == kPathAccessPrompt;
     // "Always" is only offered where the grant is narrower than the tool: a
     // write's grant covers the one folder it lands in, never every later write.
@@ -796,7 +803,8 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
     const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                          judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-    const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
+    // A note's grant could not cover what a later call carries, so "always" isn't offered.
+    const std::string key = info && !chained && riskNote.empty() ? grantKeyOf(*info, args) : "";
     // Read off the lock: it looks at the files the command names.
     const std::string unchecked = shell ? agent_.shellApprovalNote(argOf(args, "command")) : "";
     const bool edit = tool == "file_write" || tool == "file_edit";
@@ -821,7 +829,8 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     // The terminal UI shows the summary as the card's body, so the warning goes under the command.
     const std::string undelivered = agent_.automationDeliveryWarning(tool);
     const std::string notes = (unchecked.empty() ? "" : "\n\n" + visible(unchecked, Shown::Line)) +
-                              (undelivered.empty() ? "" : "\n\n" + undelivered);
+                              (undelivered.empty() ? "" : "\n\n" + undelivered) +
+                              (riskNote.empty() ? "" : "\n\n" + visible(riskNote, Shown::Line));
     const std::string body = promptSummary(tool, args);
     std::string uncut;
     {

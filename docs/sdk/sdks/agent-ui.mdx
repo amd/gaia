@@ -1116,6 +1116,19 @@ Deleting a chat deletes its copies.
     a remote.
   </Accordion>
 
+  <Accordion title="GET /api/settings/chat-retention">
+    `{"days": 0}`: chats with no activity in this many days are deleted; `0`
+    keeps everything. Stored as `chat_retention_days` in `~/.gaia/config.json`.
+  </Accordion>
+
+  <Accordion title="PUT /api/settings/chat-retention">
+    Set `days` (0–3650), then delete what is already past it:
+    `{"days": 30, "deleted": 4}`. Pinned chats and a chat with a turn running are
+    kept; each chat goes as `DELETE /api/sessions/{id}` would remove it, and the
+    TUI's and messaging adapters' transcripts follow. **422** for a value out of
+    range; **500** when the setting was saved but something could not be deleted.
+  </Accordion>
+
   <Accordion title="GET /api/settings/undo">
     The retention limits and current use:
     `{"retention_days": 7, "max_mb": 500, "used_bytes": 18233, "turns": 3, "path": "..."}`.
