@@ -237,7 +237,7 @@ class TestLinuxGpuMemory:
         assert gpu["memory_source"] is None
 
     def test_memory_is_named_after_the_gpu_lemonade_measured(self):
-        """lspci lists the discrete card first; Lemonade's memory is the iGPU's."""
+        """Fit is checked on the discrete card llama.cpp loads on, not the iGPU."""
         result = self._hardware(
             {
                 "amd_gpu": [
@@ -258,15 +258,15 @@ class TestLinuxGpuMemory:
             }
         )
         gpu = result["amd_igpu"]
-        assert gpu["name"] == "AMD Radeon 8060S Graphics"
-        assert gpu["memory_gb"] == 63.0
+        assert gpu["name"] == "AMD Radeon RX 7900 XTX"
+        assert gpu["memory_gb"] == 24.0
         assert [(g["name"], g["memory_gb"]) for g in result["gpus"]] == [
             ("AMD Radeon 8060S Graphics", 63.0),
             ("AMD Radeon RX 7900 XTX", 24.0),
         ]
         assert result["gpu_error"] is None
 
-    def test_an_unnamed_igpu_beside_a_named_card_leaves_memory_unknown(self):
+    def test_an_unnamed_igpu_beside_a_named_card_shows_the_cards_memory(self):
         """The iGPU's 63 GB must not be shown under lspci's 7900 XTX name."""
         result = self._hardware(
             {
@@ -288,8 +288,8 @@ class TestLinuxGpuMemory:
         )
         gpu = result["amd_igpu"]
         assert gpu["name"] == "AMD Radeon RX 7900 XTX"
-        assert gpu["memory_mb"] == 0
-        assert gpu["memory_source"] is None
+        assert gpu["memory_mb"] == 24 * 1024
+        assert gpu["memory_source"] == "AMD GPU"
         assert [(g["name"], g["memory_gb"]) for g in result["gpus"]] == [
             ("AMD GPU", 63.0),
             ("AMD Radeon RX 7900 XTX", 24.0),
