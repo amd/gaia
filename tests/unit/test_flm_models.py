@@ -391,19 +391,27 @@ def test_any_other_saved_id_is_refused(model_id, tmp_path):
 
 
 class _Lemonade(LemonadeClient):
-    """Lemonade as GAIA sees it: ``/install`` leaves the backend in
-    *after_install* (``installed`` unless a test says the install didn't take),
-    and a pull for an FLM model it doesn't list 400s as the real one does."""
+    """Lemonade 2026.50.3's FLM backend as GAIA sees it.
 
-    def __init__(self, info, after_install="installed"):
+    A plain ``/install`` leaves the backend in *after_install*: the real one
+    can answer success and keep an older FLM. A forced one leaves it in
+    *after_force*, or fails with *force_error*. A pull for an FLM model while
+    the backend isn't ``installed`` 400s as the real one does.
+    """
+
+    def __init__(
+        self, info, after_install="installed", after_force="installed", force_error=None
+    ):
         # pylint: disable=super-init-not-called
         self.info, self.sent = info, []
-        self.after_install = after_install
+        self.after_install, self.after_force = after_install, after_force
+        self.force_error = force_error
+        self.install_timeouts = []
         self.log = lc.get_logger(__name__)
         self.base_url = "http://localhost:1/api/v1"
 
-    def _flm_state(self):
-        return self.info["recipes"]["flm"]["backends"]["npu"]["state"]
+    def _flm(self):
+        return self.info["recipes"]["flm"]["backends"]["npu"]
 
     def get_system_info(self, *a, **k):
         self.sent.append(("GET", "system-info", None))
@@ -413,8 +421,14 @@ class _Lemonade(LemonadeClient):
         verb = url.rsplit("/", 1)[-1]
         self.sent.append((method, verb, data))
         if verb == "install":
-            self.info["recipes"]["flm"]["backends"]["npu"]["state"] = self.after_install
-        if verb == "pull" and self._flm_state() != "installed":
+            self.install_timeouts.append(timeout)
+            if data.get("force"):
+                if self.force_error:
+                    raise LemonadeClientError(self.force_error)
+                self._flm()["state"] = self.after_force
+            else:
+                self._flm()["state"] = self.after_install
+        if verb == "pull" and self._flm()["state"] != "installed":
             raise LemonadeClientError(
                 "When registering a new model, the model name must include the "
                 f"`user` namespace. Received: {data['model_name']}"
@@ -445,32 +459,80 @@ def _pulls(client):
     return [c for c in client.sent if c[1] == "pull"]
 
 
-@pytest.mark.parametrize("stuck", ["update_required", "update_available"])
-def test_an_update_that_does_not_take_says_why_instead_of_pulling(stuck):
-    # #10105: Lemonade 2026.50.3 wants FLM v1.0.14 and kept v1.0.7, hid its FLM
-    # models, and the pull came back as a "user namespace" error.
-    info = _system_info(state="update_required", version="v1.0.7")
+def _installs(client):
+    return [c[2] for c in client.sent if c[1] == "install"]
+
+
+def _stale(version="v1.0.7"):
+    """An upgraded PC: GAIA's Lemonade wants FLM v1.0.14, an older one is on disk."""
+    info = _system_info(state="update_required", version=version)
     info["recipes"]["flm"]["backends"]["npu"][
         "release_url"
     ] = "https://github.com/ROCm/FastFlowLM/releases/tag/v1.0.14"
-    client = _Lemonade(info, after_install=stuck)
+    return info
+
+
+@pytest.mark.parametrize(
+    "stale", ["installable", "update_required", "update_available"]
+)
+def test_a_deferred_update_is_forced_so_the_npu_model_downloads(stale):
+    # Lemonade kept the old FLM after a successful install; force updates it.
+    info = _stale()
+    info["recipes"]["flm"]["backends"]["npu"]["state"] = stale
+    client = _Lemonade(info, after_install=stale)
+    client.pull_model("gemma4-it-e4b-FLM")
+    assert _installs(client) == [
+        {"recipe": "flm", "backend": "npu"},
+        {"recipe": "flm", "backend": "npu", "force": True},
+    ]
+    assert len(_pulls(client)) == 1
+    # Each install is judged on a fresh read, and the pull waits for both.
+    verbs = [c[1] for c in client.sent]
+    assert verbs[-1] == "pull"
+    assert verbs.count("system-info") >= 3
+
+
+def test_an_update_that_takes_is_not_forced():
+    client = _Lemonade(_stale())
+    client.pull_model("gemma4-it-e4b-FLM")
+    assert _installs(client) == [{"recipe": "flm", "backend": "npu"}]
+    assert len(_pulls(client)) == 1
+
+
+def test_a_forced_update_that_cannot_download_reports_the_real_error():
+    # Lemonade's own error for a forced install with GitHub unreachable.
+    error = (
+        "Failed to download flm.exe from: https://github.com/ROCm/FastFlowLM/"
+        "releases/download/v1.0.14/fastflowlm_1.0.14_windows_amd64.zip - "
+        "Couldn't connect to server (CURL code: 7)"
+    )
+    client = _Lemonade(_stale(), after_install="update_required", force_error=error)
+    with pytest.raises(LemonadeClientError) as raised:
+        client.pull_model("gemma4-it-e4b-FLM")
+    assert "Couldn't connect to server" in str(raised.value)
+    assert "namespace" not in str(raised.value)
+    assert _pulls(client) == []
+
+
+@pytest.mark.parametrize("stuck", ["update_required", "update_available"])
+def test_a_backend_still_stale_after_forcing_says_why_instead_of_pulling(stuck):
+    client = _Lemonade(_stale(), after_install=stuck, after_force=stuck)
     with pytest.raises(LemonadeClientError) as raised:
         client.pull_model("gemma4-it-e4b-FLM")
     said = str(raised.value)
     assert "FastFlowLM v1.0.7" in said and stuck in said
-    assert "Install the FastFlowLM release Lemonade needs" in said
-    assert "releases/tag/v1.0.14" in said
+    assert "couldn't update it to the release Lemonade needs" in said
+    assert "releases/tag/v1.0.14" in said and "github.com" in said
     assert "namespace" not in said
     assert "https://amd-gaia.ai/docs/guides/npu" in said
     assert _pulls(client) == []
-    # Judged on a fresh read after the install, not the one before it.
-    verbs = [c[1] for c in client.sent]
-    assert verbs.index("install") < len(verbs) - 1 - verbs[::-1].index("system-info")
+    # Forced once, never in a loop.
+    assert len(_installs(client)) == 2
 
 
 def test_a_cold_download_with_a_stuck_backend_fails_loudly_without_pulling():
     client = _Lemonade(
-        _system_info(state="update_required"), after_install="update_required"
+        _stale(), after_install="update_required", after_force="update_required"
     )
     seen = []
     with pytest.raises(LemonadeClientError):
@@ -479,6 +541,83 @@ def test_a_cold_download_with_a_stuck_backend_fails_loudly_without_pulling():
         )
     assert _pulls(client) == []
     assert "isn't ready" in seen[-1]["error"]
+
+
+def test_install_backend_current_forces_only_a_stale_backend():
+    # A llama.cpp spec goes through the same check, on its own recipe.
+    info = _system_info()
+    info["recipes"]["llamacpp"] = {
+        "backends": {"vulkan": {"state": "installed", "version": "b12973"}}
+    }
+    client = _Lemonade(info)
+    status = client.install_backend_current("llamacpp:vulkan")
+    assert status["state"] == "installed"
+    assert _installs(client) == [{"recipe": "llamacpp", "backend": "vulkan"}]
+
+
+# ── Setup installs the NPU runtime the model needs ─────────────────────────
+
+
+def _setup(monkeypatch, client):
+    from gaia.installer.init_command import InitCommand
+
+    monkeypatch.setattr("gaia.llm.lemonade_client.LemonadeClient", lambda **kw: client)
+    cmd = InitCommand(profile="npu", yes=True)
+    errors = []
+    monkeypatch.setattr(cmd, "_print_error", errors.append)
+    return cmd, errors
+
+
+def test_setup_forces_a_deferred_npu_runtime_update(monkeypatch):
+    # An older FLM left by an earlier GAIA, kept by Lemonade.
+    client = _Lemonade(_stale(), after_install="update_required")
+    cmd, errors = _setup(monkeypatch, client)
+    assert cmd._install_backend("flm:npu", "flm") is True
+    assert errors == []
+    assert _installs(client)[-1] == {"recipe": "flm", "backend": "npu", "force": True}
+    # A real FLM download, so the same budget as the model-download path.
+    assert set(client.install_timeouts) == {lc.NPU_BACKEND_INSTALL_TIMEOUT}
+    # And the model it was for now downloads.
+    client.pull_model("gemma4-it-e4b-FLM")
+    assert len(_pulls(client)) == 1
+
+
+def test_setup_says_why_when_the_npu_runtime_will_not_update(monkeypatch):
+    client = _Lemonade(
+        _stale(), after_install="update_required", after_force="update_required"
+    )
+    cmd, errors = _setup(monkeypatch, client)
+    assert cmd._install_backend("flm:npu", "flm") is False
+    assert len(errors) == 1
+    assert "couldn't update it" in errors[0] and "github.com" in errors[0]
+
+
+def test_setup_reports_a_forced_download_failure(monkeypatch):
+    client = _Lemonade(
+        _stale(), after_install="update_required", force_error="CURL code: 7"
+    )
+    cmd, errors = _setup(monkeypatch, client)
+    assert cmd._install_backend("flm:npu", "flm") is False
+    assert "CURL code: 7" in errors[0]
+
+
+def test_setup_leaves_an_installed_npu_runtime_alone(monkeypatch):
+    client = _Lemonade(_system_info(state="installed", version="v1.0.14"))
+    cmd, errors = _setup(monkeypatch, client)
+    assert cmd._install_backend("flm:npu", "flm") is True
+    assert _installs(client) == []
+
+
+def test_setup_installs_a_stale_llamacpp_once_as_before(monkeypatch):
+    # A stale llama.cpp still loads models, so an offline re-run must not fail.
+    info = _system_info()
+    info["recipes"]["llamacpp"] = {
+        "backends": {"vulkan": {"state": "update_required", "version": "b11393"}}
+    }
+    client = _Lemonade(info)
+    cmd, errors = _setup(monkeypatch, client)
+    assert cmd._install_backend("llamacpp:vulkan", "llamacpp") is True
+    assert _installs(client) == [{"recipe": "llamacpp", "backend": "vulkan"}]
 
 
 @pytest.mark.parametrize(

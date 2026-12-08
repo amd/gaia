@@ -2638,8 +2638,10 @@ class InitCommand:
             return True
 
         from gaia.llm.lemonade_client import (
+            NPU_BACKEND_INSTALL_TIMEOUT,
             LemonadeClient,
             LemonadeClientError,
+            npu_runtime_not_ready,
             split_backend_spec,
         )
 
@@ -2662,7 +2664,16 @@ class InitCommand:
 
             # Install the backend
             self._print(f"   Installing backend: {backend_spec}...")
-            client.install_backend(backend_spec)
+            if spec_recipe == "flm":
+                # A stale FLM backend hides every NPU model, so check it updated.
+                status = client.install_backend_current(
+                    backend_spec, timeout=NPU_BACKEND_INSTALL_TIMEOUT
+                )
+                if status.get("state") != "installed":
+                    self._print_error(npu_runtime_not_ready(status))
+                    return False
+            else:
+                client.install_backend(backend_spec)
             self._print_success(f"Backend '{backend_spec}' installed")
             return True
 
