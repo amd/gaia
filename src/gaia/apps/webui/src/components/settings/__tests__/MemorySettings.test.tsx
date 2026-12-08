@@ -13,6 +13,8 @@ vi.mock('../../../services/memoryApi');
 vi.mock('../../../services/api', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../services/api')>()),
     getHarness: vi.fn(),
+    // The chat summary card has its own tests.
+    getSettings: vi.fn(() => new Promise(() => {})),
 }));
 
 const mockedApi = vi.mocked(memoryApi);
@@ -89,12 +91,12 @@ describe('MemorySettings', () => {
         expect(mockedApi.updateMemorySettings).toHaveBeenCalledExactlyOnceWith({ memory_enabled: false });
     });
 
-    it('explains Fast and light separate memory, omits the embedder card, and links to Agent & model', async () => {
+    it('explains Fast and light searches by words, omits the embedder card, and links to Agent & model', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<MemorySettings />);
         const notice = screen.getByRole('status');
-        expect(notice.textContent).toMatch(/Fast and light/i);
-        expect(notice.textContent).toMatch(/Full-featured/i);
+        expect(notice).toHaveTextContent('Fast and light searches memory by words rather than vectors, so embedding model settings only apply to Full-featured.');
+        expect(notice.textContent).not.toMatch(/separate memory/i);
         expect(mockedApi.getEmbedder).not.toHaveBeenCalled();
         expect(screen.queryByRole('region', { name: 'Embedding model' })).toBeNull();
         expect(await screen.findByRole('checkbox', { name: REMEMBER })).toBeEnabled();

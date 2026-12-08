@@ -133,13 +133,21 @@ fails until you run that command again.
 | `dev` | Test + lint tooling (pytest, black, isort, mypy, pylint, …) |
 | `ui` | Agent UI backend (FastAPI + uvicorn + SSE); **required for `gaia --ui`** |
 | `api` | OpenAI-compatible API server (`gaia api start`) |
-| `rag` | RAG document Q&A (FAISS, pypdf, pypdfium2, Office formats; embeddings come from Lemonade) |
+| `rag` | RAG document Q&A (pypdf, pypdfium2, Office formats; embeddings come from Lemonade, vector search is numpy) |
 | `talk` | Microphone and speaker I/O for `gaia talk` (sounddevice); Whisper and Kokoro run in Lemonade |
 | `mcp` | MCP client/server bridge (`gaia mcp start`) |
 | `image` | Terminal image rendering (`term-image`) |
 | `eval` | Evaluation framework (ground-truth generation, batch experiments) |
 | `youtube` | `gaia youtube --download-transcript` |
 | `lint` | Standalone lint dependency bundle |
+
+<Note>
+The frozen release binaries and the publish jobs install from hashed lock files,
+not from `setup.py`'s ranges. After changing a dependency in `setup.py` or
+`hub/agents/gaia/python/pyproject.toml`, run `python util/freeze_lock.py` and
+commit the updated `requirements-freeze.txt` files; lint fails while a lock is
+stale. `python util/freeze_lock.py --upgrade` moves every pin to the newest release.
+</Note>
 
 ### Step 6: Claude Code Plugins (Optional)
 
@@ -150,6 +158,14 @@ It builds the editable dev install for [Claude Code cloud sessions](https://code
 where the environment's own setup script runs before the repo is cloned and so
 cannot do it. On a local machine and in CI it exits immediately without output —
 it is gated on `CLAUDE_CODE_REMOTE` and `CI`.
+</Note>
+
+<Note>
+It also denies a short list of actions to Claude Code in this repo: `git reset --hard` and
+`git clean -fdx`, which throw away uncommitted work, and reads of credential files
+(`~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gh`, `~/.git-credentials`,
+`~/.docker/config.json`, `~/.kube`, `~/.npmrc`, `~/.pypirc` and GAIA's own connector vault).
+Your own `~/.claude/settings.json` can add to the list but cannot remove from it.
 </Note>
 
 

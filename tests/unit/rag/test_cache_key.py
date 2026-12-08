@@ -20,7 +20,6 @@ from gaia.rag.sdk import _CACHE_OWNED_FILE, RAGSDK, RAGConfig
 
 
 def _make(tmp_path, **overrides):
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     config = RAGConfig(
         cache_dir=str(tmp_path / "cache"),
         allowed_paths=[str(tmp_path)],

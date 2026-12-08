@@ -29,6 +29,7 @@ on:
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/harness_contract/**'
+      - 'tests/fixtures/gaia/mcp_stub/**'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -39,6 +40,7 @@ on:
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/harness_contract/**'
+      - 'tests/fixtures/gaia/mcp_stub/**'
   merge_group:
   workflow_dispatch:
   # publish.yml builds the release's gaiacpp here and attaches it to the GitHub

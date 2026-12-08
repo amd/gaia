@@ -10,8 +10,8 @@ import { useT } from '../../i18n/useT';
 /**
  * Inline base64 raster images, or an image GAIA generated
  * (`/api/media/image/<name>`) — SVG is deliberately excluded (it can carry
- * script), and remote/other schemes are rejected outright. There is no CSP in
- * this app, so this allowlist is the actual security boundary.
+ * script), and remote/other schemes are rejected outright. This allowlist is the
+ * security boundary; the page's CSP is only a backstop.
  */
 const DATA_IMAGE_RE = /^data:image\/(png|jpe?g|gif|webp);base64,/;
 

@@ -3,10 +3,13 @@
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
 import type { Components, Options as MarkdownOptions } from 'react-markdown';
-import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings } from 'lucide-react';
+import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Image as ImageIcon } from 'lucide-react';
+import { useTerminalStore } from '../stores/terminalStore';
+import { offerCommand } from '../terminal/terminalActions';
+import { runnableCommand } from '../utils/shellCommand';
 import ReactMarkdown from 'react-markdown';
 import { flushSync } from 'react-dom';
-import { SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
+import { REMOTE_IMAGE_CLASS, SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, rehypeRemoteImageLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
 import { getApiBase } from '../utils/apiBase';
 import { AttachmentLink } from './AttachmentLink';
 import remarkGfm from 'remark-gfm';
@@ -14,6 +17,7 @@ import remarkMath from 'remark-math';
 import temml from 'temml';
 import 'temml/dist/Temml-Local.css';
 import remarkWindowsPaths from '../utils/remarkWindowsPaths';
+import remarkDunderNames from '../utils/remarkDunderNames';
 import { remarkDocumentBreaks, remarkSoftBreaks } from '../utils/remarkSoftBreaks';
 import { remarkKeepIndent } from '../utils/remarkKeepIndent';
 import { remarkSkillCommand } from '../utils/remarkSkillCommand';
@@ -710,6 +714,13 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     // Decided once, so nothing appears or moves when the reply finishes.
     const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent), [echo.steps, cleanedContent]);
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
+    // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
+    const stoppedNotes = useMemo(
+        () => (stopState && !hasAnswerText && !isStreaming
+            ? (echo.steps ?? []).filter((s) => s.type === 'commentary').map((s) => s.detail?.trim() ?? '').filter(Boolean).join('\n\n')
+            : ''),
+        [stopState, hasAnswerText, isStreaming, echo.steps],
+    );
     const summaryFiles = message.turnSummary?.files;
     const writtenFiles = useMemo(() => summaryFiles?.map((f) => f.path) ?? [], [summaryFiles]);
     const readAloudId = `${message.session_id}:${message.id}`;
@@ -741,8 +752,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     }, []);
 
     const handleCopy = useCallback(() => {
-        copy(message.role === 'assistant' ? plainAnswerText(cleanedContent) : message.content);
-    }, [copy, cleanedContent, message.content, message.role]);
+        copy(message.role === 'assistant' ? plainAnswerText(hasAnswerText ? cleanedContent : stoppedNotes) : message.content);
+    }, [copy, cleanedContent, hasAnswerText, stoppedNotes, message.content, message.role]);
 
     const handleDelete = useCallback(() => {
         if (!confirmDelete) {
@@ -827,7 +838,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {message.role === 'assistant' && !isError && hasAnswerText && (
                                 <ReadAloudButton messageId={readAloudId} content={cleanedContent} />
                             )}
-                            {hasAnswerText && (
+                            {(hasAnswerText || stoppedNotes) && (
                                 <button
                                     className={`msg-copy ${copyState === 'idle' ? '' : copyState}`}
                                     onClick={handleCopy}
@@ -1071,21 +1082,36 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
     // While streaming, cap as soon as the preview fills so the block never grows and then shrinks.
     const collapsible = lines > (streaming ? CODE_PREVIEW_LINES : CODE_COLLAPSE_LINES);
     const collapsed = collapsible && !expanded;
+    const terminalAvailable = useTerminalStore((s) => s.available);
+    // Offered once the answer has finished, so a half-streamed command is never typed.
+    const command = terminalAvailable && !streaming ? runnableCommand(lang, code) : null;
 
     return (
         // Code reads left to right even inside an Arabic answer.
         <div className={`code-block${collapsed ? ' is-collapsed' : ''}`} dir="ltr">
             <div className="code-header">
                 <span className="code-lang">{lang || 'code'}</span>
-                <button
-                    className={`code-copy ${copyState === 'idle' ? '' : copyState}`}
-                    onClick={() => copy(code)}
-                    title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}
-                    aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copyAria')}
-                >
-                    {copyState === 'copied' ? <Check size={13} /> : copyState === 'failed' ? <AlertCircle size={13} /> : <Copy size={13} />}
-                    <span>{copyState === 'copied' ? t('code.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}</span>
-                </button>
+                <div className="code-actions">
+                    <button
+                        className={`code-copy ${copyState === 'idle' ? '' : copyState}`}
+                        onClick={() => copy(code)}
+                        title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}
+                        aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copyAria')}
+                    >
+                        {copyState === 'copied' ? <Check size={13} /> : copyState === 'failed' ? <AlertCircle size={13} /> : <Copy size={13} />}
+                        <span>{copyState === 'copied' ? t('code.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('code.copy')}</span>
+                    </button>
+                    {command && (
+                        <button
+                            className="code-copy code-run"
+                            onClick={() => offerCommand(command)}
+                            title={t('terminal.runTitle')}
+                        >
+                            <SquareTerminal size={13} aria-hidden="true" />
+                            <span>{t('terminal.run')}</span>
+                        </button>
+                    )}
+                </div>
             </div>
             <pre id={bodyId}><code>{code}</code></pre>
             {collapsible && (
@@ -1384,6 +1410,17 @@ function InlineCode({ className, children, node: _node, ...props }: React.Compon
     );
 }
 
+/** A remote image from the reply, as a link: it loads only in the user's browser, on a click. */
+function RemoteImageLink({ href, children }: { href?: string; children?: React.ReactNode }) {
+    const t = useT();
+    return (
+        <a href={href} target="_blank" rel="noopener noreferrer" className={`md-link ${REMOTE_IMAGE_CLASS}`} title={t('md.remoteImage')}>
+            <ImageIcon size={14} aria-hidden="true" />
+            {children}
+        </a>
+    );
+}
+
 // Module-level so each element type is stable: an inline object remounts every
 // CodeBlock on each render, which would reset its expand state mid-stream.
 const MARKDOWN_COMPONENTS: Components = {
@@ -1426,8 +1463,9 @@ const MARKDOWN_COMPONENTS: Components = {
         );
     },
     // Links open in new tab
-    a({ href, children }) {
+    a({ href, children, className }) {
         if (isUploadUrl(href)) return <AttachmentLink href={href}>{children}</AttachmentLink>;
+        if (className?.split(' ').includes(REMOTE_IMAGE_CLASS)) return <RemoteImageLink href={href}>{children}</RemoteImageLink>;
         return (
             <a
                 href={href}
@@ -1438,6 +1476,11 @@ const MARKDOWN_COMPONENTS: Components = {
                 {children}
             </a>
         );
+    },
+    // Only the app's own uploads reach here with a source; see safeUrlTransform.
+    img({ src, alt }) {
+        if (!src) return alt ? <span>{alt}</span> : null;
+        return <img className="md-image" src={src} alt={alt ?? ''} />;
     },
     // Paragraphs — linkify file paths in text children
     p({ children }) {
@@ -1496,6 +1539,8 @@ const USER_MARKDOWN_COMPONENTS = {
 
 const NO_WRITTEN_FILES: readonly string[] = [];
 
+const REHYPE_PLUGINS: PluggableList = [rehypeRemoteImageLinks];
+
 // Single dollars are money ("$5 and $10"); normalizeMathDelimiters turns real maths into `$$`.
 const REMARK_MATH: [typeof remarkMath, { singleDollarTextMath: boolean }] = [remarkMath, { singleDollarTextMath: false }];
 
@@ -1537,7 +1582,7 @@ export function RenderedContent({ content, showCursor, isStreaming = false, writ
     const citations = useMemo(() => buildCitationIndex(documents), [documents]);
     const markdown = useMemo(() => normalizeMathDelimiters(content), [content]);
     const remarkPlugins = useMemo(() => {
-        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkWindowsPaths, ...(keepIndent ? [remarkKeepIndent] : []), file ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
+        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkDunderNames, remarkWindowsPaths, ...(keepIndent ? [remarkKeepIndent] : []), file ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
         return skills ? [...base, [remarkSkillCommand, { skills }]] as PluggableList : base;
     }, [skills, file, keepIndent]);
     // A streaming reply changes every frame and a skill map is per-chat, so neither is kept.
@@ -1546,6 +1591,7 @@ export function RenderedContent({ content, showCursor, isStreaming = false, writ
     const tree = useMemo(() => parseMarkdown({
         remarkPlugins,
         disallowedElements: DISALLOWED,
+        rehypePlugins: REHYPE_PLUGINS,
         urlTransform: safeUrlTransform,
         components: skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS,
         children: markdown,

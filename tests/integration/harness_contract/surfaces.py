@@ -7,6 +7,9 @@
   and the turn goes through GAIA's background service.
 - ``stdio``: the agent as the terminal UI's child, one JSON event per line.
 
+Plus ``print``: the agent's own one-shot run with no service in between
+(``gaiacpp -p``, or ``gaia -p`` with the Python agent in the same process).
+
 Each returns a :class:`Turn`, so one test body covers every surface.
 """
 
@@ -22,7 +25,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from .world import World, gaiacpp_binary, sse_events
+from .world import World, _kill_pid, gaiacpp_binary, sse_events
 
 SURFACES = ("ui", "cli", "stdio")
 
@@ -39,6 +42,18 @@ INSTALLED_GAIA = [
 WRITE_TOOL = {"gaiapy": ("write_file", "file_path"), "gaiacpp": ("file_write", "path")}
 #: The tool each harness withholds for ``--no-web``.
 WEB_TOOL = {"gaiapy": "search_web", "gaiacpp": "web_fetch"}
+#: The tool each harness reads one web page with.
+FETCH_TOOL = {"gaiapy": "fetch_page", "gaiacpp": "web_fetch"}
+#: The tool each harness runs a shell command with.
+SHELL_TOOL = {"gaiapy": "run_shell_command", "gaiacpp": "bash_execute"}
+
+#: `gaia -p` with the Python agent importable, so the turn runs in this process.
+OWN_GAIA = [
+    sys.executable,
+    "-c",
+    "import sys; sys.argv = ['gaia', *sys.argv[1:]]; "
+    "from gaia.cli import main; sys.exit(main())",
+]
 
 #: How long one turn may take against a model server that answers at once.
 TURN_TIMEOUT_S = 60
@@ -70,6 +85,24 @@ def write_call(harness: str, path: os.PathLike, content: str) -> Dict[str, Any]:
     """The model's tool call that writes *content* to *path* on this harness."""
     tool, argument = WRITE_TOOL[harness]
     return {"name": tool, "arguments": {argument: str(path), "content": content}}
+
+
+def fetch_call(harness: str, url: str) -> Dict[str, Any]:
+    """The model's tool call that reads the page at *url* on this harness."""
+    return {"name": FETCH_TOOL[harness], "arguments": {"url": url}}
+
+
+def shell_call(harness: str, command: str) -> Dict[str, Any]:
+    """The model's tool call that runs *command* in the shell on this harness."""
+    return {"name": SHELL_TOOL[harness], "arguments": {"command": command}}
+
+
+def source_agent_path(world: World) -> str:
+    """The PYTHONPATH that runs the Python agent from *world*'s checkout."""
+    src = world.src
+    return os.pathsep.join(
+        [str(src / "src"), str(src / "hub" / "agents" / "gaia" / "python")]
+    )
 
 
 def is_folder_request(prompt: Dict[str, Any], path: os.PathLike) -> bool:
@@ -143,11 +176,36 @@ def ask_cli(
         [*INSTALLED_GAIA, "-p", text, "--output-format", "json", *flags],
         timeout=timeout,
     )
+    return _printed_turn(done, "gaia -p")
+
+
+def ask_print(
+    world: World, text: str, *flags: str, timeout: float = TURN_TIMEOUT_S, **env: str
+) -> Turn:
+    """One ``-p`` run of *world*'s agent itself, with *env* added to its environment.
+
+    gaiacpp runs as its own program; the Python agent through ``gaia -p``,
+    which runs it in the same process when it is importable.
+    """
+    if world.harness == "gaiacpp":
+        binary = gaiacpp_binary()
+        assert binary is not None
+        argv, program = [str(binary)], "gaiacpp -p"
+    else:
+        argv, program = list(OWN_GAIA), "gaia -p"
+        env = {"PYTHONPATH": source_agent_path(world), **env}
+    done = world.run(
+        [*argv, "-p", text, "--output-format", "json", *flags], timeout=timeout, **env
+    )
+    return _printed_turn(done, program)
+
+
+def _printed_turn(done: subprocess.CompletedProcess, program: str) -> Turn:
     turn = Turn(exit_code=done.returncode)
     printed = [out for out in done.stdout.splitlines() if out.startswith("{")]
     assert (
         printed
-    ), f"gaia -p printed no JSON record (exit {done.returncode}):\n{done.stderr}"
+    ), f"{program} printed no JSON record (exit {done.returncode}):\n{done.stderr}"
     turn.record = json.loads(printed[-1])
     turn.answer = turn.record.get("result") or ""
     turn.error = turn.record.get("error") or ""
@@ -160,9 +218,9 @@ def ask_cli(
 class StdioAgent:
     """The agent as gaia-cli starts it: a child that reads lines and writes events."""
 
-    def __init__(self, world: World, harness: str) -> None:
+    def __init__(self, world: World, harness: str, **env: str) -> None:
+        """*env* is added to the world's environment, as a parent would set it."""
         self.world = world
-        env: Dict[str, str] = {}
         if harness == "gaiacpp":
             binary = gaiacpp_binary()
             assert binary is not None
@@ -170,10 +228,7 @@ class StdioAgent:
         else:
             # gaia-agent is this module; from source it needs the package on the path.
             argv = [sys.executable, "-m", "gaiapy.entry"]
-            src = world.src
-            env["PYTHONPATH"] = os.pathsep.join(
-                [str(src / "src"), str(src / "hub" / "agents" / "gaia" / "python")]
-            )
+            env = {"PYTHONPATH": source_agent_path(world), **env}
         self.child: subprocess.Popen = world.spawn(argv, **env)
         self.events: "queue.Queue[Dict[str, Any]]" = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
@@ -189,6 +244,12 @@ class StdioAgent:
             except ValueError:
                 continue
         self.events.put({"type": "exited"})
+
+    def close(self) -> None:
+        """End the child; its reader sees the pipe close and stops."""
+        if self.child.poll() is None:
+            _kill_pid(self.child.pid)
+        self.child.wait(timeout=10)
 
     def _send(self, line: str) -> None:
         assert self.child.stdin is not None

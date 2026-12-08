@@ -9,6 +9,7 @@
 #include <gaia/security.h>
 #include <gaia/tool_registry.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -232,6 +233,34 @@ TEST(MCPClientTest, MCPClientFromConfig) {
 TEST(MCPClientTest, MCPClientFromConfigMissingCommand) {
     json config = {{"args", {"hello"}}};
     EXPECT_THROW(MCPClient::fromConfig("test", config), std::invalid_argument);
+}
+
+TEST(MCPClientTest, MCPClientFromConfigRejectsABadTimeout) {
+    for (const json& timeout : {json(0), json(-5), json(601), json("30"), json(true),
+                                json::array()}) {
+        json config = {{"command", "echo"}, {"timeout", timeout}};
+        EXPECT_THROW(MCPClient::fromConfig("test", config), std::invalid_argument)
+            << config.dump();
+    }
+    for (const json& timeout : {json(1), json(0.5), json(600), json(nullptr)}) {
+        json config = {{"command", "echo"}, {"timeout", timeout}};
+        EXPECT_NO_THROW(MCPClient::fromConfig("test", config)) << config.dump();
+    }
+}
+
+TEST(MCPClientTest, MCPClientFromConfigUsesTheServerTimeoutOverTheArgument) {
+#ifdef _WIN32
+    json config = {{"command", "powershell"},
+                   {"args", {"-NoProfile", "-Command", "Start-Sleep 20"}},
+                   {"timeout", 1}};
+#else
+    json config = {{"command", "sleep"}, {"args", {"20"}}, {"timeout", 1}};
+#endif
+    // The agent passes 30 on connect and reconnect; the config's 1 must win.
+    MCPClient client = MCPClient::fromConfig("silent", config, 30, false);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(client.connect());
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
 }
 
 TEST(MCPClientTest, MCPClientFromCommand) {
@@ -694,9 +723,8 @@ TEST(MCPConfirmationTest, UnprefixedToolNameStillHitsTheGate) {
     EXPECT_EQ(result["status"], "denied");
 }
 
-TEST(MCPConfirmationTest, AlwaysAllowStoreKeysOnThePrefixedName) {
-    // security.mdx tells users to pre-approve "mcp_<server>_<tool>" — verify
-    // that is in fact the key the registry checks.
+TEST(MCPConfirmationTest, ASavedGrantNeverPreApprovesAnMcpTool) {
+    // An MCP call can do something different every time, so a stored grant for its name still asks.
     const std::string dir =
         (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_mcp_gate_test")).string();
     std::filesystem::remove_all(dir);
@@ -715,9 +743,9 @@ TEST(MCPConfirmationTest, AlwaysAllowStoreKeysOnThePrefixedName) {
 
     json result = registry.executeTool("mcp_srv_delete_file", json::object());
 
-    EXPECT_TRUE(executed);
-    EXPECT_EQ(prompts, 0) << "pre-approved MCP tool should not prompt";
-    EXPECT_EQ(result["status"], "success");
+    EXPECT_FALSE(executed);
+    EXPECT_EQ(prompts, 1) << "a saved grant must not skip the MCP tool's approval";
+    EXPECT_NE(result["status"], "success");
 
     std::filesystem::remove_all(dir);
 }

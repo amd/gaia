@@ -89,8 +89,8 @@ class _Host(MemoryMixin):
         self._memory_context = "global"
         self._memory_session_id = "s1"
         self._session_lessons = []
-        self._faiss_index = None
-        self._faiss_id_map = []
+        self._vector_index = None
+        self._vector_id_map = []
 
     def _embed_text(self, text):
         raise RuntimeError("no embedder in unit tests")

@@ -39,8 +39,8 @@ class _Host(MemoryMixin):
         self._memory_session_id = "s-now"
         self._auto_extract_enabled = True
         self._original_user_input = None
-        self._faiss_index = None  # no embedder, so no vector index
-        self._faiss_id_map = []
+        self._vector_index = None  # no embedder, so no vector index
+        self._vector_id_map = []
         self.prompts: List[str] = []
         replies_iter = iter(replies)
 

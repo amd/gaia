@@ -15,6 +15,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -28,6 +29,7 @@
 
 #include <gaia/security.h>
 #include <gaia/types.h>
+#include <gaia/visible_text.h>
 
 namespace gaia {
 
@@ -36,6 +38,7 @@ class GaiaAgent;
 struct StdioOptions {
     bool fullAccess = false;   // approval prompts off
     bool acceptEdits = false;  // file edits inside editRoots run without asking
+    bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
     bool dev = false;          // step-by-step status lines
     std::string agentVersion;
     std::vector<std::string> editRoots;  // empty = the working directory
@@ -43,6 +46,8 @@ struct StdioOptions {
     std::string memoryPath;              // empty = MemoryStore::defaultPath()
     // What --native-tools asked for; a model switch falls back to it.
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
+    // Effort set explicitly at launch; empty means read config.json's thinking_levels per model.
+    std::string launchEffort;
     std::ostream* log = nullptr;  // diagnostics; null = std::cerr
     // Whether anyone can still read stdout. Asked once stdin has closed, so a
     // host that left stops the work at once; unset = stdout is trusted until a
@@ -51,26 +56,16 @@ struct StdioOptions {
     // Leave the process the moment the host is known to be gone, without
     // waiting for a model call or a tool that cannot be interrupted.
     bool exitWhenHostGone = false;
+    // The terminal UI answers within its own 10 minutes; this only fires when nobody can.
+    std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
 };
-
-/// How visible() writes a field. Prose keeps its line breaks; Line codes them.
-/// Name (a path, URL, id, program or "always allow" label) codes every character
-/// kept in prose and every variation selector too, CR included, as Python's
-/// visible_strict does; Command does the same to a command's words but keeps
-/// its tabs and line breaks.
-enum class Shown { Prose, Line, Name, Command };
-
-/// Characters that hide or reorder text written as [U+XXXX], as the Python agent's
-/// approval cards show them, so the card reads as the call. Bytes that aren't
-/// UTF-8 pass through unchanged. Both transports' approval prompts go through it.
-std::string visible(const std::string& raw, Shown how = Shown::Prose);
 
 /// "fireworks" or "amd" for a cloud model Lemonade routes to, "" for a local one.
 std::string cloudProviderOf(const std::string& modelId);
 
 /// Point `cfg` at `modelId` the way this transport runs it: cloud models call
 /// tools natively, and the answer streams only when tool calls are native.
-void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode);
+void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud = false);
 
 /// The working directory in UTF-8, the spelling editIsInside() reads.
 std::string workingFolderUtf8();

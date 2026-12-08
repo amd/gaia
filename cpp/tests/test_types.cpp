@@ -143,6 +143,25 @@ TEST(TypesTest, AgentConfigFromJsonPartial) {
     EXPECT_DOUBLE_EQ(config.temperature, 0.7); // default
 }
 
+TEST(TypesTest, ReasoningEffortRoundTripsAndDefaultsToUnset) {
+    EXPECT_EQ(AgentConfig{}.reasoningEffort, "") << "unset: no reasoning_effort is sent";
+    AgentConfig config;
+    config.reasoningEffort = "high";
+    EXPECT_EQ(config.toJson()["reasoningEffort"], "high");
+    EXPECT_EQ(AgentConfig::fromJson(config.toJson()).reasoningEffort, "high");
+}
+
+TEST(TypesTest, ReasoningEffortMustBeOneWord) {
+    for (const char* ok : {"", "low", "medium", "high", "xhigh", "max", "very_high", "level-2"}) {
+        EXPECT_TRUE(validReasoningEffort(ok)) << ok;
+    }
+    for (const char* bad : {"High", "very high", "low;", "\"high\"", "lowwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+                            "-", "_", "---", "5", "-high", " high", "high\n", "h\xc3\xa9"}) {
+        EXPECT_FALSE(validReasoningEffort(bad)) << bad;
+    }
+    EXPECT_THROW(AgentConfig::fromJson(json{{"reasoningEffort", "very high"}}), std::invalid_argument);
+}
+
 TEST(TypesTest, AgentConfigNeverSerializesApiKey) {
     AgentConfig config;
     config.apiKey = "sk-secret";
@@ -419,4 +438,12 @@ TEST(TypesTest, AToolResultWithNoCallIdIsSentAsAUserMessage) {
 
     msg.name.reset();
     EXPECT_EQ(msg.toJson()["content"], "[Result from tool]: {\"ok\":true}");
+}
+
+TEST(IsLoopbackUrlTest, AnAddressWithASignInPartIsNeverTreatedAsLoopback) {
+    EXPECT_TRUE(isLoopbackUrl("http://127.0.0.1:13305/api/v1"));
+    EXPECT_TRUE(isLoopbackUrl("http://localhost:13305/api/v1"));
+    EXPECT_FALSE(isLoopbackUrl("http://user:pw-example@127.0.0.1:13305/api/v1"));
+    EXPECT_FALSE(isLoopbackUrl("http://localhost:1@example.com/api/v1"));
+    EXPECT_FALSE(isLoopbackUrl("http://127.0.0.1@example.com/"));
 }

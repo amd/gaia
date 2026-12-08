@@ -17,6 +17,7 @@ from gaia.agents.base.readiness import (
     resolve_probe_base,
     start_advice,
 )
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.llm import create_client
 from gaia.llm.lemonade_client import (
     LemonadeClient,
@@ -77,15 +78,18 @@ def _lemonade_models(base_url: Optional[str]) -> Dict[str, Dict[str, Any]]:
         catalog = client.list_models(show_all=True)
     except LemonadeClientError as exc:
         raise RuntimeError(
-            f"Lemonade Server is not reachable at {client.base_url} ({exc}). "
+            f"Lemonade Server is not reachable at "
+            f"{redact_url_userinfo(client.base_url)} ({exc}). "
             f"{start_advice()}"
         ) from exc
+    from gaia.llm.cloud_keys import known_providers
+
     switchable = {
         m["id"]: m
         for m in catalog.get("data", [])
         if m.get("id")
         and (m.get("downloaded") or cloud_model_provider(m["id"], m))
-        and cloud_model_provider(m["id"], m) in {None, "fireworks", "amd"}
+        and cloud_model_provider(m["id"], m) in {None, *known_providers()}
         and _is_chat_target(m)
     }
     return {model_id: switchable[model_id] for model_id in sorted(switchable)}

@@ -54,8 +54,8 @@
     {
       "name": "cpp-httplib",
       "SPDXID": "SPDXRef-Package-cpp-httplib",
-      "versionInfo": "0.15.3",
-      "downloadLocation": "https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.15.3.tar.gz",
+      "versionInfo": "0.67.0",
+      "downloadLocation": "https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.67.0.tar.gz",
       "filesAnalyzed": false,
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT",
@@ -63,14 +63,14 @@
       "checksums": [
         {
           "algorithm": "SHA256",
-          "checksumValue": "2121bbf38871bb2aafb5f7f2b9b94705366170909f434428352187cb0216124e"
+          "checksumValue": "be711ddaf7a3655d8f23aa5655709250b24d247aedd4b2629989d18b6164e5be"
         }
       ],
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:github/yhirose/cpp-httplib@v0.15.3"
+          "referenceLocator": "pkg:github/yhirose/cpp-httplib@v0.67.0"
         }
       ],
       "comment": "FetchContent 'httplib'. HTTP/HTTPS client."
@@ -180,7 +180,25 @@
           "referenceLocator": "pkg:generic/openssl"
         }
       ],
-      "comment": "Optional HTTPS support. Not pinned: vcpkg (cpp/vcpkg.json) on Windows, the system package on Linux/macOS. The license depends on the version found: Apache-2.0 for OpenSSL 3.x, OpenSSL AND SSLeay for 1.1.x."
+      "comment": "Optional HTTPS support. Not pinned: vcpkg (cpp/vcpkg.json) on Windows, the system package on Linux/macOS. OpenSSL 3.0 or newer is required (Apache-2.0); configure stops on an older one."
+    },
+    {
+      "name": "zlib",
+      "SPDXID": "SPDXRef-Package-zlib",
+      "versionInfo": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/zlib"
+        }
+      ],
+      "comment": "Optional HTTP gzip decompression for cpp-httplib. Not pinned: vcpkg (cpp/vcpkg.json) on Windows, the system package on Linux/macOS (Zlib license)."
     }
   ],
   "relationships": [
@@ -221,6 +239,11 @@
     },
     {
       "spdxElementId": "SPDXRef-Package-openssl",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-Package-gaia-cpp"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-zlib",
       "relationshipType": "OPTIONAL_DEPENDENCY_OF",
       "relatedSpdxElement": "SPDXRef-Package-gaia-cpp"
     }

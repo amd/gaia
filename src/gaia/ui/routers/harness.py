@@ -22,7 +22,7 @@ from gaia.logger import get_logger
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
-from ..security import require_ui_header
+from ..security import require_local_pc, require_ui_header
 
 logger = get_logger(__name__)
 
@@ -60,7 +60,7 @@ def _display_name(model: Optional[str]) -> Optional[str]:
     return mr.display_name if mr else model
 
 
-def _view(setup: hm.HarnessSetup) -> Dict[str, Any]:
+def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
     from gaia.ui.run_manager import run_manager
 
     harness = _harness_in_use()
@@ -75,8 +75,8 @@ def _view(setup: hm.HarnessSetup) -> Dict[str, Any]:
         "auto_reason": setup.auto_reason,
         "recommended": recommended,
         "recommended_reason": recommended_reason,
-        # Told once: GAIA chose less than everything for this PC.
-        "notice": setup.auto and setup.mode != "full" and not cfg.features_notice_seen,
+        # Told once: GAIA now runs less than the Full an earlier launch ran.
+        "notice": notice,
         "ram_gb": round(ram, 1) if ram is not None else None,
         "chat_model": _display_name(model),
         "image_reading_available": bool(
@@ -278,17 +278,76 @@ def _reload_chat_model(db) -> None:
         warmup.request_warm_up("features change", fresh=True, model=model)
 
 
+# Whether the notice is due for this server process, worked out on the first
+# call and kept: None until then. /api/harness is read by several parts of the
+# app, not only the notice (Settings, the Memory pane, the document library and
+# the search-model check), so the launch is recorded once per process rather
+# than on every read, or whichever screen reads first would use the notice up
+# without showing it. POST /api/harness/notice and a /features change still
+# clear it, through features_notice_seen.
+_launch_due: Optional[bool] = None
+
+
+def _record_launch(setup: hm.HarnessSetup) -> bool:
+    """Record the mode this launch runs; return whether the notice is due.
+
+    The notice tells someone whose features dropped: an earlier launch ran
+    Full, and GAIA now picks less for this PC. A first launch ran nothing
+    earlier, so it is not told; one already below Full counts as told, and
+    one that runs Full keeps the notice for a later drop.
+
+    Runs once per server process, on the first call; later calls return the
+    answer the first one worked out, so the record is written once and GET
+    stays a read.
+    """
+    global _launch_due
+    if _launch_due is None:
+        cfg = GaiaConfig.load()
+        ran_before = cfg.harness_last_mode is not None
+        below_full = setup.mode != "full"
+        _launch_due = (
+            ran_before
+            and cfg.harness_last_mode == "full"
+            and setup.auto
+            and below_full
+            and not cfg.features_notice_seen
+        )
+        save: Dict[str, Any] = {"harness_last_mode": setup.mode}
+        # A first launch already below Full has nothing earlier to have dropped
+        # from, so it counts as told. One that runs Full keeps the notice for a
+        # later drop.
+        if not ran_before and below_full:
+            save["features_notice_seen"] = True
+        GaiaConfig.save_keys(save)
+    return _launch_due
+
+
+def _notice_due(setup: hm.HarnessSetup) -> bool:
+    """Whether this read of /api/harness carries the notice.
+
+    Due for the launch, and not yet cleared by the user. Reading the config
+    here is what lets POST /api/harness/notice and a /features change clear
+    the notice for the next read.
+    """
+    return _record_launch(setup) and not GaiaConfig.load().features_notice_seen
+
+
 @router.get("/api/harness")
 def get_features() -> Dict[str, Any]:
     try:
-        return _view(hm.current())
+        setup = hm.current()
+        return _view(setup, _notice_due(setup))
     except (GaiaConfigError, ValueError) as e:
         raise HTTPException(
             status_code=500, detail={"status": "features_unreadable", "message": str(e)}
         ) from e
 
 
-@router.put("/api/harness", dependencies=[Depends(require_ui_header)])
+# Changes which tools the agent on this PC gets, like feature_tier.
+@router.put(
+    "/api/harness",
+    dependencies=[Depends(require_ui_header), Depends(require_local_pc)],
+)
 def update_features(
     body: FeaturesUpdate, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:

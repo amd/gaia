@@ -3,6 +3,9 @@
 
 #include "gaia/automation_store.h"
 #include "gaia/process.h"
+#include "gaia/visible_text.h"
+#include "path_utils.h"
+#include "replace_file.h"
 
 #include <algorithm>
 #include <array>
@@ -24,6 +27,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -70,26 +74,6 @@ std::string toLower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
-}
-
-fs::path userHomeDir() {
-#ifdef _WIN32
-    const wchar_t* profile = _wgetenv(L"USERPROFILE");
-    if (profile && *profile) return fs::path(profile);
-    const std::string fallback = getEnvVar("USERPROFILE");
-    return fallback.empty() ? fs::path() : fs::u8path(fallback);
-#else
-    const std::string home = getEnvVar("HOME");
-    return home.empty() ? fs::path() : fs::u8path(home);
-#endif
-}
-
-fs::path expandUserPath(const std::string& raw) {
-    if (raw == "~" || raw.rfind("~/", 0) == 0 || raw.rfind("~\\", 0) == 0) {
-        const fs::path home = userHomeDir();
-        if (!home.empty()) return raw.size() <= 2 ? home : home / fs::u8path(raw.substr(2));
-    }
-    return fs::u8path(raw);
 }
 
 std::string randomHex(size_t chars) {
@@ -243,26 +227,8 @@ void writeJsonAtomic(const fs::path& target, const json& data) {
         throw std::runtime_error("Failed writing " + target.u8string() + ": " + std::strerror(savedErr));
     }
 
-#ifdef _WIN32
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (!MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        const DWORD err = GetLastError();
-        if ((err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION) &&
-            std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            continue;
-        }
-        fs::remove(tmp, ec);
-        throw std::runtime_error("Cannot replace " + target.u8string() + " (Windows error " + std::to_string(err) +
-                                 ").");
-    }
-#else
-    if (::rename(tmp.c_str(), target.c_str()) != 0) {
-        const int renameErr = errno;
-        fs::remove(tmp, ec);
-        throw std::runtime_error("Cannot replace " + target.u8string() + ": " + std::strerror(renameErr));
-    }
-#endif
+    const std::string why = detail::replaceFile(tmp, target);
+    if (!why.empty()) throw std::runtime_error("Cannot replace " + target.u8string() + ": " + why + ".");
 }
 
 json automationToJson(const Automation& a) {
@@ -298,21 +264,34 @@ Automation automationFromJson(const json& j, const fs::path& path) {
     a.id = j["id"].get<std::string>();
     a.name = j["name"].get<std::string>();
     a.kind = j["kind"].get<std::string>();
-    a.prompt = j.value("prompt", std::string());
-    a.say = j.value("say", std::string());
-    a.everySeconds = j.value("every_seconds", static_cast<std::int64_t>(0));
-    a.nextAt = j.value("next_at", 0.0);
-    a.check = j.value("check", std::string());
-    a.quiet = j.value("quiet", std::string());
-    a.days = j.value("days", std::string());
-    a.paused = j.value("paused", false);
-    a.createdAt = j.value("created_at", 0.0);
-    a.lastRunAt = j.value("last_run_at", 0.0);
-    a.runs = j.value("runs", static_cast<std::int64_t>(0));
-    a.lastOutput = j.value("last_output", std::string());
-    a.checked = j.value("checked", false);
-    a.failures = j.value("failures", static_cast<std::int64_t>(0));
-    a.lastAlert = j.value("last_alert", std::string());
+    const auto field = [&](const char* key, auto fallback) {
+        const auto it = j.find(key);
+        if (it == j.end()) return fallback;
+        try {
+            return it->template get<decltype(fallback)>();
+        } catch (const json::exception&) {
+            using T = decltype(fallback);
+            const char* want = std::is_same_v<T, std::string> ? "text" : std::is_same_v<T, bool> ? "true or false" : "a number";
+            throw std::runtime_error(path.u8string() + " is not usable: automation '" + a.id + "' has a '" + key +
+                                     "' that is not " + want +
+                                     ". Delete it to clear your automations.");
+        }
+    };
+    a.prompt = field("prompt", std::string());
+    a.say = field("say", std::string());
+    a.everySeconds = field("every_seconds", static_cast<std::int64_t>(0));
+    a.nextAt = field("next_at", 0.0);
+    a.check = field("check", std::string());
+    a.quiet = field("quiet", std::string());
+    a.days = field("days", std::string());
+    a.paused = field("paused", false);
+    a.createdAt = field("created_at", 0.0);
+    a.lastRunAt = field("last_run_at", 0.0);
+    a.runs = field("runs", static_cast<std::int64_t>(0));
+    a.lastOutput = field("last_output", std::string());
+    a.checked = field("checked", false);
+    a.failures = field("failures", static_cast<std::int64_t>(0));
+    a.lastAlert = field("last_alert", std::string());
     return a;
 }
 
@@ -389,7 +368,11 @@ std::optional<std::int64_t> parseDurationSeconds(const std::string& raw) {
 
     std::int64_t total = 0;
     for (std::sregex_iterator it(body.begin(), body.end(), kPartRe), end; it != end; ++it) {
-        const std::int64_t n = std::stoll((*it)[1].str());
+        const std::string digits = (*it)[1].str();
+        const size_t first = digits.find_first_not_of('0');
+        // Past 12 digits the count is far beyond a year in any unit, and past 18 it would not fit.
+        if (first != std::string::npos && digits.size() - first > 12) return AutomationStore::kMaxDelaySeconds + 1;
+        const std::int64_t n = std::stoll(digits);
         const char unit = static_cast<char>(std::tolower(static_cast<unsigned char>((*it)[2].str()[0])));
         std::int64_t mul = 60;
         if (unit == 'h') mul = 3600;
@@ -480,14 +463,16 @@ AutomationStore::AutomationStore(std::string path) : path_(std::move(path)) {}
 
 std::string AutomationStore::defaultPath() {
     for (const char* var : {"GAIA_HOME", "GAIA_CONFIG_DIR"}) {
-        const std::string raw = trim(getEnvVar(var));
-        if (!raw.empty()) return (expandUserPath(raw) / "automations" / "automations.json").u8string();
+        const std::string resolved = paths::normalize(paths::envValue(var));
+        if (!resolved.empty()) {
+            return (fs::u8path(resolved) / "automations" / "automations.json").u8string();
+        }
     }
-    const fs::path home = userHomeDir();
+    const std::string home = paths::homeDir();
     if (home.empty()) {
         throw std::runtime_error("Can't locate automations store: neither GAIA_HOME nor HOME is set.");
     }
-    return (home / ".gaia" / "automations" / "automations.json").u8string();
+    return (fs::u8path(home) / ".gaia" / "automations" / "automations.json").u8string();
 }
 
 std::string AutomationStore::resolvePath() const { return path_.empty() ? defaultPath() : path_; }
@@ -502,6 +487,9 @@ std::int64_t AutomationStore::parseInterval(const std::string& text) {
     }
     if (*secs < kMinIntervalSeconds) {
         throw std::invalid_argument("The shortest interval is 5 minutes.");
+    }
+    if (*secs > kMaxDelaySeconds) {
+        throw std::invalid_argument("'" + text + "' is longer than the longest interval, 366 days. Use one like 1d or 7d.");
     }
     return *secs;
 }
@@ -715,6 +703,12 @@ std::string clipCheckOutput(const std::string& text) {
            std::to_string(text.size() - AutomationStore::kMaxCheckOutputChars) + " more chars)";
 }
 
+AutomationStore::CheckResult checkTimedOut(const std::string& command, std::chrono::milliseconds timeout) {
+    const long long ms = timeout.count();
+    const std::string wait = ms % 1000 == 0 ? std::to_string(ms / 1000) + "s" : std::to_string(ms) + "ms";
+    return {false, "`" + command + "` did not finish within " + wait + "."};
+}
+
 bool flagMatchesDenied(const std::string& token, const std::set<std::string>& denied) {
     if (denied.count(token) > 0) return true;
     const size_t eq = token.find('=');
@@ -899,7 +893,8 @@ std::string readWinPipe(HANDLE h, size_t maxBytes) {
     return out;
 }
 
-AutomationStore::CheckResult runCheckArgv(const std::string& command, const std::vector<std::string>& argv) {
+AutomationStore::CheckResult runCheckArgv(const std::string& command, const std::vector<std::string>& argv,
+                                          std::chrono::milliseconds timeout) {
     const std::string program = findProgramOnPath(argv[0]);
     const std::string lowered = toLower(program);
     if (program.empty() || lowered.size() < 4 || lowered.substr(lowered.size() - 4) != ".exe") {
@@ -987,7 +982,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     std::thread tOut([&]() { outBuf = readWinPipe(outR, kCap); });
     std::thread tErr([&]() { errBuf = readWinPipe(errR, kCap); });
 
-    const DWORD waitRes = WaitForSingleObject(pi.hProcess, AutomationStore::kCheckTimeoutSeconds * 1000);
+    const DWORD waitRes = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(timeout.count()));
     bool timedOut = false;
     int exitCode = -1;
     if (waitRes == WAIT_TIMEOUT) {
@@ -1008,8 +1003,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     CloseHandle(pi.hThread);
 
     if (timedOut) {
-        return {false, "`" + command + "` did not finish within " +
-                           std::to_string(AutomationStore::kCheckTimeoutSeconds) + "s."};
+        return checkTimedOut(command, timeout);
     }
     const std::string output = trim(outBuf);
     if (exitCode != 0 && output.empty()) {
@@ -1041,7 +1035,8 @@ std::string findExecutableOnPath(const std::string& bin) {
     return "";
 }
 
-AutomationStore::CheckResult runCheckArgv(const std::string& command, const std::vector<std::string>& argv) {
+AutomationStore::CheckResult runCheckArgv(const std::string& command, const std::vector<std::string>& argv,
+                                          std::chrono::milliseconds timeout) {
     const std::string program = findExecutableOnPath(argv[0]);
     if (program.empty()) {
         return {false, "`" + argv[0] + "` is not installed on this PC as a program."};
@@ -1120,7 +1115,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
         return any;
     };
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(AutomationStore::kCheckTimeoutSeconds);
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
     bool finished = false;
     bool timedOut = false;
     int status = 0;
@@ -1148,8 +1143,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     ::close(errPipe[0]);
 
     if (timedOut) {
-        return {false, "`" + command + "` did not finish within " +
-                           std::to_string(AutomationStore::kCheckTimeoutSeconds) + "s."};
+        return checkTimedOut(command, timeout);
     }
     const int exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     const std::string output = trim(outBuf);
@@ -1166,10 +1160,13 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
 
 void AutomationStore::validateCheckCommand(const std::string& raw) { (void)parseAndValidateCheckArgv(raw); }
 
-AutomationStore::CheckResult AutomationStore::runCheck(const std::string& raw) {
+AutomationStore::CheckResult AutomationStore::runCheck(const std::string& raw, std::chrono::milliseconds timeout) {
+    if (timeout.count() <= 0) {
+        throw std::invalid_argument("check timeout must be above 0 ms, got " + std::to_string(timeout.count()));
+    }
     try {
         const std::vector<std::string> argv = parseAndValidateCheckArgv(raw);
-        return runCheckArgv(trim(raw), argv);
+        return runCheckArgv(trim(raw), argv, timeout);
     } catch (const std::invalid_argument& e) {
         return {false, e.what()};
     }
@@ -1180,7 +1177,7 @@ void AutomationStore::setCheckRunner(CheckRunner runner) { checkRunner_ = std::m
 AutomationStore::CheckResult AutomationStore::executeTrialCheck(const std::string& raw) const {
     const std::vector<std::string> argv = parseAndValidateCheckArgv(raw);
     if (checkRunner_) return checkRunner_(trim(raw), argv);
-    return runCheckArgv(trim(raw), argv);
+    return runCheckArgv(trim(raw), argv, std::chrono::seconds(kCheckTimeoutSeconds));
 }
 
 std::string AutomationStore::formatInterval(std::int64_t seconds) {
@@ -1217,18 +1214,49 @@ std::string AutomationStore::formatShortWhen(double epoch, double nowEpoch) {
     return std::string(day) + hm;
 }
 
+namespace {
+
+// A model-supplied field as the card shows it: trimmed, cut to `limit` bytes on a character
+// boundary, and every hidden or reordering character written as [U+XXXX].
+std::string shownArg(const json& args, const char* key, Shown how, size_t limit = std::string::npos) {
+    const auto it = args.find(key);
+    if (it == args.end() || !it->is_string()) return "";
+    std::string text = trim(it->get<std::string>());
+    std::string more;
+    if (text.size() > limit) {
+        size_t cut = limit;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
+        more = "... [+" + std::to_string(text.size() - cut) + " bytes not shown]";
+        text.resize(cut);
+    }
+    return visible(text, how) + more;
+}
+
+// What the automation will run, so the card shows it before it is approved.
+std::string runsPart(const json& args) {
+    std::string out;
+    const std::string prompt = shownArg(args, "prompt", Shown::Line, AutomationStore::kConfirmShownBytes);
+    const std::string check = shownArg(args, "check", Shown::Name, AutomationStore::kConfirmShownBytes);
+    if (!prompt.empty()) out += "; runs: \"" + prompt + "\"";
+    if (!check.empty()) out += "; checks: `" + check + "`";
+    return out;
+}
+
+}  // namespace
+
 std::string AutomationStore::confirmSummary(const std::string& tool, const json& args) {
     if (!args.is_object()) return "";
     if (tool == "create_automation") {
-        const std::string name = trim(args.value("name", std::string()));
-        const std::string at = trim(args.value("at", std::string()));
-        const std::string every = trim(args.value("every", std::string()));
-        const std::string say = trim(args.value("say", std::string()));
-        const std::string check = trim(args.value("check", std::string()));
-        const bool alert = args.value("alert", false);
+        const std::string name = shownArg(args, "name", Shown::Name);
+        const std::string at = shownArg(args, "at", Shown::Name);
+        const std::string every = shownArg(args, "every", Shown::Name);
+        const std::string say = shownArg(args, "say", Shown::Line);
+        const bool hasCheck = !shownArg(args, "check", Shown::Name).empty();
+        const auto alertIt = args.find("alert");
+        const bool alert = alertIt != args.end() && alertIt->is_boolean() && alertIt->get<bool>();
         std::string kind = "automation";
         if (every.empty() && !at.empty()) kind = "reminder";
-        else if (!check.empty()) kind = "trigger";
+        else if (hasCheck) kind = "trigger";
         else if (alert) kind = "alert";
         else if (!every.empty()) kind = "summary";
 
@@ -1238,24 +1266,16 @@ std::string AutomationStore::confirmSummary(const std::string& tool, const json&
         else if (!every.empty()) out += " (every " + every + ")";
         else if (!at.empty()) out += " (at " + at + ")";
         if (!say.empty()) out += ": " + say;
-        return out;
+        return out + runsPart(args);
     }
-    if (tool == "edit_automation") {
-        const std::string ref = trim(args.value("ref", std::string()));
-        return ref.empty() ? "Edit automation" : "Edit automation \"" + ref + "\"";
-    }
-    if (tool == "pause_automation") {
-        const std::string ref = trim(args.value("ref", std::string()));
-        return ref.empty() ? "Pause automation" : "Pause automation \"" + ref + "\"";
-    }
-    if (tool == "resume_automation") {
-        const std::string ref = trim(args.value("ref", std::string()));
-        return ref.empty() ? "Resume automation" : "Resume automation \"" + ref + "\"";
-    }
-    if (tool == "remove_automation") {
-        const std::string ref = trim(args.value("ref", std::string()));
-        return ref.empty() ? "Remove automation" : "Remove automation \"" + ref + "\"";
-    }
+    const std::string ref = shownArg(args, "ref", Shown::Name);
+    const auto named = [&ref](const char* verb) {
+        return ref.empty() ? std::string(verb) + " automation" : std::string(verb) + " automation \"" + ref + "\"";
+    };
+    if (tool == "edit_automation") return named("Edit") + runsPart(args);
+    if (tool == "pause_automation") return named("Pause");
+    if (tool == "resume_automation") return named("Resume");
+    if (tool == "remove_automation") return named("Remove");
     return "";
 }
 
@@ -1272,6 +1292,8 @@ std::string AutomationStore::confirmSummaryNamed(const std::string& tool, const 
     }
     return confirmSummary(tool, shown);
 }
+
+bool AutomationStore::delivers() const { return discordPaired(resolvePath()); }
 
 bool AutomationStore::discordPaired(const std::string& storePath) const {
     const fs::path bridge = fs::u8path(storePath).parent_path().parent_path() / "discord" / "bridge.json";

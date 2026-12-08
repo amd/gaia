@@ -117,7 +117,7 @@ run_fake() {
 # init_command.py) and the larger default a big machine picks, as downloaded.
 start_fake() {
   run_fake --model Gemma-4-E4B-it-GGUF --model user.embeddinggemma-300m-GGUF \
-    --model Qwen3.6-35B-A3B-GGUF
+    --model Qwen4-35B-A3B-GGUF
 }
 stop_fake() { kill "$(cat "${WORK}/fake.pid" 2>/dev/null)" 2>/dev/null || true; }
 

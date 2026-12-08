@@ -4,6 +4,7 @@
 #include "gaia/session.h"
 
 #include "gaia/security.h"
+#include "replace_file.h"
 
 #include <algorithm>
 #include <atomic>
@@ -78,7 +79,7 @@ std::string SessionStore::defaultDir() {
         throw std::runtime_error("Neither GAIA_HOME nor the home folder variable is set, so there is no private "
                                  "folder for saved sessions. Set GAIA_HOME, or pass a folder to SessionStore.");
     }
-    return (fs::path(home) / "sessions").string();
+    return (fs::u8path(home) / "sessions").u8string();
 }
 
 SessionStore::SessionStore()
@@ -109,8 +110,8 @@ void SessionStore::validateId(const std::string& id) {
 // ---------------------------------------------------------------------------
 
 std::string SessionStore::pathForId(const std::string& id) const {
-    fs::path p = fs::path(dir_) / (id + ".json");
-    return p.string();
+    fs::path p = fs::u8path(dir_) / (id + ".json");
+    return p.u8string();
 }
 
 // ---------------------------------------------------------------------------
@@ -188,13 +189,9 @@ Message SessionStore::messageFromJson(const json& j) {
 void SessionStore::save(const std::string& id, const std::vector<Message>& history) {
     validateId(id);
 
-    // Ensure directory exists
+    // Owner-only: saved chats are the user's own words.
     std::error_code ec;
-    fs::create_directories(dir_, ec);
-    if (ec) {
-        throw std::runtime_error(
-            "Failed to create session directory '" + dir_ + "': " + ec.message());
-    }
+    makePrivateDir(dir_);
 
     // Build JSON envelope
     json j;
@@ -215,23 +212,21 @@ void SessionStore::save(const std::string& id, const std::vector<Message>& histo
     static std::atomic<unsigned long long> saves{0};
     const std::string tmp =
         path + ".tmp-" + std::to_string(processTag) + "-" + std::to_string(saves.fetch_add(1));
+    makePrivateFile(tmp);
     {
-        std::ofstream f(tmp);
+        std::ofstream f(fs::u8path(tmp));
         if (!f.is_open()) {
             throw std::runtime_error("Failed to open session file for writing: " + tmp);
         }
         f << j.dump(2, ' ', false, json::error_handler_t::replace) << "\n";
         f.close();
         if (f.fail()) {
-            fs::remove(tmp, ec);
+            fs::remove(fs::u8path(tmp), ec);
             throw std::runtime_error("Failed to write session file: " + tmp);
         }
     }
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        const std::string why = ec.message();
-        std::error_code cleanup;
-        fs::remove(tmp, cleanup);
+    const std::string why = detail::replaceFile(fs::u8path(tmp), fs::u8path(path));
+    if (!why.empty()) {
         throw std::runtime_error("Failed to move the saved session into place at '" + path + "': " + why);
     }
 }
@@ -244,7 +239,7 @@ std::vector<Message> SessionStore::load(const std::string& id) const {
     validateId(id);
 
     std::string path = pathForId(id);
-    std::ifstream f(path);
+    std::ifstream f(fs::u8path(path));
     if (!f.is_open()) {
         throw std::runtime_error("Session not found: " + id);
     }
@@ -276,7 +271,7 @@ std::vector<Message> SessionStore::load(const std::string& id) const {
 
 bool SessionStore::exists(const std::string& id) const {
     validateId(id);
-    return fs::exists(pathForId(id));
+    return fs::exists(fs::u8path(pathForId(id)));
 }
 
 // ---------------------------------------------------------------------------
@@ -286,7 +281,7 @@ bool SessionStore::exists(const std::string& id) const {
 bool SessionStore::remove(const std::string& id) {
     validateId(id);
     std::error_code ec;
-    return fs::remove(pathForId(id), ec);
+    return fs::remove(fs::u8path(pathForId(id)), ec);
 }
 
 // ---------------------------------------------------------------------------
@@ -296,11 +291,11 @@ bool SessionStore::remove(const std::string& id) {
 std::vector<SessionInfo> SessionStore::list() const {
     std::vector<SessionInfo> sessions;
 
-    if (!fs::exists(dir_) || !fs::is_directory(dir_)) {
+    if (!fs::exists(fs::u8path(dir_)) || !fs::is_directory(fs::u8path(dir_))) {
         return sessions;
     }
 
-    for (const auto& entry : fs::directory_iterator(dir_)) {
+    for (const auto& entry : fs::directory_iterator(fs::u8path(dir_))) {
         if (!entry.is_regular_file()) continue;
         if (entry.path().extension() != ".json") continue;
 
@@ -311,7 +306,7 @@ std::vector<SessionInfo> SessionStore::list() const {
             json j = json::parse(f);
 
             SessionInfo info;
-            info.id = j.value("id", entry.path().stem().string());
+            info.id = j.value("id", entry.path().stem().u8string());
             info.timestamp = j.value("timestamp", "");
 
             // Message count
@@ -338,9 +333,9 @@ std::vector<SessionInfo> SessionStore::list() const {
         } catch (const std::exception& e) {
             // Listed, not skipped: a session that vanished from the list looks deleted.
             SessionInfo broken;
-            broken.id = entry.path().stem().string();
+            broken.id = entry.path().stem().u8string();
             broken.problem = e.what();
-            broken.preview = "[unreadable session file " + entry.path().filename().string() + "]";
+            broken.preview = "[unreadable session file " + entry.path().filename().u8string() + "]";
             sessions.push_back(std::move(broken));
         }
     }

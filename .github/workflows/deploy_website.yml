@@ -16,13 +16,13 @@
 #   scopes only if the build starts hitting rate limits.
 #
 # The service is built by Railway from website/railway.json, served by `serve
-# dist` from website/dependencies. Nixpacks runs `npm ci` itself as its install
+# dist` from website/dependencies. Railpack runs `npm ci` itself as its install
 # phase (auto-detected from package-lock.json), so buildCommand is only
-# `npm run build` — do NOT re-add an install there: Nixpacks mounts a BuildKit
+# `npm run build` — do NOT re-add an install there: the builder mounts a BuildKit
 # cache at /app/node_modules/.cache for the build phase, and `npm ci` wipes
 # node_modules, which fails with EBUSY on that mountpoint.
 #
-# Nixpacks picks the build Node from website/package.json `engines.node`; keep it
+# Railpack picks the build Node from website/package.json `engines.node`; keep it
 # and website-ci.yml's node-version in step, or CI and production diverge.
 #
 # This workflow is also dispatched by release_agent_gaia.yml after a successful
@@ -64,7 +64,8 @@ jobs:
           node-version: '22'
 
       - name: Install Railway CLI
-        run: npm install -g @railway/cli
+        # Pinned: this job holds RAILWAY_TOKEN. Its install script fetches the CLI binary.
+        run: npm install -g @railway/cli@5.78.0
 
       - name: Assert RAILWAY_TOKEN present
         env:
@@ -86,7 +87,7 @@ jobs:
 
       # `railway up --ci` cuts its build-log stream off mid-build, so a failed
       # deploy otherwise ends at a bare "Deploy failed" with no error anywhere in
-      # this log. Pull the real Nixpacks log for the deployment that just failed.
+      # this log. Pull the real build log for the deployment that just failed.
       - name: Surface the Railway build log on failure
         if: steps.deploy.outcome == 'failure'
         working-directory: website
@@ -96,5 +97,5 @@ jobs:
           echo "----- Railway build log (latest deployment) -----"
           railway logs --latest --build --service website -n 300 || true
           echo "------------------------------------------------"
-          echo "::error::Railway deploy failed — see the Nixpacks build log above."
+          echo "::error::Railway deploy failed — see the Railway build log above."
           exit 1

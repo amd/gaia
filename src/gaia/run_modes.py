@@ -14,7 +14,7 @@ is Cloud. ``run_mode`` in ``~/.gaia/config.json`` records the last choice, and
 remembers what it was set to::
 
     "run_mode": "cloud",
-    "run_profiles": {"local": {"chat": "Qwen3.6-35B-A3B-GGUF"},
+    "run_profiles": {"local": {"chat": "Qwen4-35B-A3B-GGUF"},
                      "cloud": {"chat": "fireworks.glm-5p3-flash"}}
 
 Switching a mode picks that mode's chat model, which writes ``last_model``, the

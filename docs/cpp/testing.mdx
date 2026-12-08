@@ -165,7 +165,7 @@ This produces the `tests_integration` binary alongside the unit test binary.
 
 ### Running Integration Tests
 
-1. Start an LLM server with a model loaded. `gaia daemon` starts and supervises it in the background, so the same terminal stays free for the test run:
+1. Start an LLM server with the Qwen model loaded. Gemma must also be downloaded for the native tool-calling tests; those tests load it as needed. `gaia daemon` starts and supervises the server in the background, so the same terminal stays free for the test run:
    ```bat
    gaia daemon start
    ```
@@ -177,6 +177,9 @@ This produces the `tests_integration` binary alongside the unit test binary.
    ```bat
    set GAIA_CPP_TEST_MODEL=Qwen3-4B-Instruct-2507-GGUF
    ```
+    ```bat
+    set GAIA_CPP_TOOL_MODEL=Gemma-4-E4B-it-GGUF
+    ```
 
 3. Run the tests:
    ```bat
@@ -206,7 +209,7 @@ The integration test job runs on AMD STX hardware with a real Lemonade Server an
 
 ### Chaos test
 
-`cpp/tests/chaos/chaos_gaiacpp.py` runs the built `gaiacpp` binary against a local model server that misbehaves on purpose: HTTP errors, dropped connections, truncated and non-JSON bodies, malformed and oversized tool calls, unknown tools and slow replies, in a different seeded order each run. Whatever it is sent, the binary must exit in time with code 0 or 1, end its output with a JSON record, report success only with an answer, stay within its memory bound, and write nothing outside its working folder.
+`cpp/tests/chaos/chaos_gaiacpp.py` runs the built `gaiacpp` binary against a local model server that misbehaves on purpose: HTTP errors, dropped connections, truncated and non-JSON bodies, malformed and oversized tool calls, unknown tools and slow replies, in a different seeded order each run. Whatever it is sent, the binary must exit in time with code 0 or 1, end its output with a JSON record, report success only with an answer, use no more than 128 MB of memory, and write nothing outside its working folder. A batch of 100 runs or more also fails when the median run passes 30 MB, so a rise on ordinary runs is caught as well as a runaway. Each batch prints its median and highest peak with the seed that reproduces it; CI's 200 seeds sit at 9 to 15 MB at the median and under 90 MB at worst.
 
 ```bash
 python cpp/tests/chaos/chaos_gaiacpp.py --binary cpp/build/gaiacpp --runs 200

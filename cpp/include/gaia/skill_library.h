@@ -9,7 +9,8 @@
 // later one, and the shadowing is reported, never silent):
 //   1. agent-bundled  <exe dir>/skills/<name>/
 //   2. user           ~/.gaia/skills/<name>/   ($GAIA_HOME/skills when set)
-//   3. claude-project ./.claude/skills/<name>/ (loadable, not listed)
+//   3. claude-project ./.claude/skills/<name>/ (loadable, not listed; only once the user
+//      trusts the project folder, as `gaia trust add` records it)
 //   4. claude-import  ~/.claude/skills/<name>/ (loadable, not listed)
 //
 // Skills that ship their own tools (tools.py) need the Python runtime; here
@@ -17,6 +18,7 @@
 
 #pragma once
 
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -25,6 +27,7 @@
 
 #include "gaia/export.h"
 #include "gaia/skill.h"
+#include "gaia/skill_overlay.h"
 #include "gaia/skill_sets.h"
 #include "gaia/tool_registry.h"
 
@@ -41,6 +44,13 @@ class GAIA_API SkillLibrary : public SkillLoader {
 public:
     /// The default roots for this process (see the file comment).
     static std::vector<SkillRoot> defaultRoots();
+
+    /// The project folder `cwd` belongs to: the nearest folder below the home folder that holds a
+    /// .git/.hg/.svn folder or a project manifest, else `cwd` itself. gaiapy's resolve_project_folder.
+    static std::string projectFolder(const std::string& cwd);
+    /// Whether project_trust.json (beside GAIA's config.json) marks `folder` "trusted". A missing,
+    /// unreadable or declined entry is not: a cloned repository's skills never load unasked.
+    static bool projectTrusted(const std::string& folder);
 
     explicit SkillLibrary(std::vector<SkillRoot> roots = defaultRoots());
 
@@ -64,6 +74,16 @@ public:
     /// Full instructions for `name`, parsed from disk. Throws SkillError when
     /// no such skill exists or it no longer parses.
     Skill loadFull(const std::string& name) const;
+
+    /// Learned changes for a skill, composed over its authored body. Must not
+    /// throw; a resolver that does leaves the authored text in place.
+    using BodyResolver = std::function<ResolvedSkill(const Skill& authored)>;
+    void setBodyResolver(BodyResolver resolver) { resolver_ = std::move(resolver); }
+
+    /// loadFull with the learned changes applied: what the model is given. A
+    /// skill held in the prompt is resolved again each time the prompt is built.
+    /// `applied` receives how many changes took effect.
+    Skill loadEffective(const std::string& name, size_t* applied = nullptr) const;
 
     /// list_skills and load_skill.
     void registerTools(ToolRegistry& registry);
@@ -111,6 +131,8 @@ private:
     std::map<std::string, Skill> skills_;
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
+    BodyResolver resolver_;
+    std::string learnedBody(const Skill& authored, size_t* applied) const;
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam

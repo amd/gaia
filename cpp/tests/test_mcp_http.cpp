@@ -487,6 +487,74 @@ TEST(MCPHttpTransportTest, ConnectionRefusedFailsConnect) {
 }
 
 // ---------------------------------------------------------------------------
+// A URL's sign-in part never reaches a message
+// ---------------------------------------------------------------------------
+
+namespace {
+const std::string kSignInSecret = "s3cr3t-Pa55";
+
+std::string withSignIn(const std::string& url) {
+    return "http://alice:" + kSignInSecret + "@" + url.substr(std::string("http://").size());
+}
+}  // namespace
+
+TEST(MCPHttpSignInTest, SignInIsSentAndNeverShown) {
+    MockMcpHttpServer server;
+    server.requireAuthorization("Basic YWxpY2U6czNjcjN0LVBhNTU=");  // alice:s3cr3t-Pa55
+    MCPClient client = MCPClient::fromConfig("auth", httpConfig(withSignIn(server.url())), 10);
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    server.failToolCalls(true);
+    try {
+        client.callTool("get_weather", {{"city", "Austin"}});
+        FAIL() << "expected std::runtime_error";
+    } catch (const std::runtime_error& e) {
+        EXPECT_TRUE(contains(e.what(), "500"));
+        EXPECT_FALSE(contains(e.what(), kSignInSecret)) << e.what();
+    }
+}
+
+TEST(MCPHttpSignInTest, EveryFailureHidesTheSignIn) {
+    using Reply = MockMcpHttpServer::Reply;
+    for (Reply reply : {Reply::InvalidJson, Reply::HtmlContentType, Reply::SseNoReply}) {
+        MockMcpHttpServer server;
+        server.setReply(reply);
+        MCPClient client = MCPClient::fromConfig("weather", httpConfig(withSignIn(server.url())), 10);
+        EXPECT_FALSE(client.connect());
+        EXPECT_FALSE(client.lastError().empty());
+        EXPECT_FALSE(contains(client.lastError(), kSignInSecret)) << client.lastError();
+    }
+    MockMcpHttpServer server;
+    MCPClient wrongPath =
+        MCPClient::fromConfig("weather", httpConfig(withSignIn(server.url("/nope"))), 10);
+    EXPECT_FALSE(wrongPath.connect());
+    EXPECT_TRUE(contains(wrongPath.lastError(), "404"));
+    EXPECT_FALSE(contains(wrongPath.lastError(), kSignInSecret)) << wrongPath.lastError();
+}
+
+TEST(MCPHttpSignInTest, UnreachableServerHidesSignInAndSecretQuery) {
+    for (const std::string& url : {"http://alice:" + kSignInSecret + "@127.0.0.1:1/mcp",
+                                   "http://" + kSignInSecret + "@127.0.0.1:1/mcp",
+                                   "http://al@ice:" + kSignInSecret + "@127.0.0.1:1/mcp",
+                                   "http://127.0.0.1:1/mcp?token=" + kSignInSecret,
+                                   "http://127.0.0.1:1/mcp?a=1&API_KEY=" + kSignInSecret}) {
+        MCPClient client = MCPClient::fromConfig("gone", httpConfig(url), 2);
+        EXPECT_FALSE(client.connect());
+        EXPECT_TRUE(contains(client.lastError(), "127.0.0.1:1")) << client.lastError();
+        EXPECT_FALSE(contains(client.lastError(), kSignInSecret)) << client.lastError();
+    }
+}
+
+TEST(MCPHttpSignInTest, BadSchemeErrorHidesTheSignIn) {
+    try {
+        HttpTransport transport("ftp://alice:" + kSignInSecret + "@example.com/mcp");
+        FAIL() << "expected std::invalid_argument";
+    } catch (const std::invalid_argument& e) {
+        EXPECT_TRUE(contains(e.what(), "example.com"));
+        EXPECT_FALSE(contains(e.what(), kSignInSecret)) << e.what();
+    }
+}
+
+// ---------------------------------------------------------------------------
 // fromConfig shapes
 // ---------------------------------------------------------------------------
 
@@ -657,4 +725,85 @@ TEST(MCPHttpAgentTest, AToolCallThatFailedAfterItWasSentIsNotSentAgain) {
     for (const auto& seen : server.seen()) calls += seen.body.value("method", "") == "tools/call" ? 1 : 0;
     EXPECT_EQ(calls, 1u) << "the server may have run the first call, so a second one could repeat its effect";
     EXPECT_NE(result.dump().find("not sent again"), std::string::npos) << result.dump();
+}
+
+// One server that won't start leaves the others connected, and is named with its reason.
+TEST(MCPHttpAgentTest, AServerThatFailsDoesNotStopTheOthers) {
+    MockMcpHttpServer server;
+    const fs::path file = fs::temp_directory_path() / testsupport::perProcess("gaia_mcp_connect_many.json");
+    {
+        std::ofstream out(file);
+        out << json{{"mcpServers",
+                     {{"weather", httpConfig(server.url())},
+                      {"ghost", {{"command", "gaia-no-such-mcp-server-binary"}}}}}}
+                   .dump();
+    }
+    AgentConfig cfg;
+    cfg.baseUrl = "http://127.0.0.1:9";
+    cfg.silentMode = true;
+    McpCallingAgent agent(cfg);
+    agent.initForTest();
+    const MCPRegistry registry(std::vector<std::string>{file.string()});
+
+    const auto failed = agent.connectMcpServers(registry, [](const std::string&) { return true; });
+    std::error_code ec;
+    fs::remove(file, ec);
+
+    ASSERT_EQ(failed.size(), 1u);
+    EXPECT_EQ(failed.begin()->first, "ghost");
+    EXPECT_TRUE(agent.toolRegistry().hasTool("mcp_weather_get_weather"));
+}
+
+// ---------------------------------------------------------------------------
+// The server's own "timeout" from mcp_servers.json, over HTTP
+// ---------------------------------------------------------------------------
+
+// The per-server timeout bounds an HTTP server's calls too, not only a stdio one's, and half a
+// second is rounded up to one, never down to "no wait".
+TEST(MCPHttpConfigTest, TheServersOwnTimeoutBoundsAnHttpCall) {
+    httplib::Server slow;
+    std::atomic<bool> release{false};
+    slow.Post("/mcp", [&](const httplib::Request&, httplib::Response& res) {
+        for (int i = 0; i < 100 && !release.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        res.status = 503;
+        res.set_content("too late", "text/plain");
+    });
+    const int port = slow.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread runner([&] { slow.listen_after_bind(); });
+    struct Stop {
+        httplib::Server& s;
+        std::thread& t;
+        std::atomic<bool>& r;
+        ~Stop() {
+            r = true;
+            s.stop();
+            if (t.joinable()) t.join();
+        }
+    } stop{slow, runner, release};
+    while (!slow.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+    const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/mcp";
+    for (const json& timeout : {json(1), json(0.5)}) {
+        json config = httpConfig(url);
+        config["timeout"] = timeout;
+        MCPClient client = MCPClient::fromConfig("slow-http", config, 30);  // the agent passes 30
+        const auto start = std::chrono::steady_clock::now();
+        EXPECT_FALSE(client.connect()) << timeout.dump();
+        const auto took = std::chrono::steady_clock::now() - start;
+        EXPECT_LT(took, std::chrono::seconds(6)) << "timeout " << timeout.dump() << " was not used";
+        EXPECT_GE(took, std::chrono::milliseconds(500)) << "timeout " << timeout.dump() << " waited for nothing";
+    }
+}
+
+TEST(MCPHttpConfigTest, ABadTimeoutNamesTheServerAndTheFile) {
+    try {
+        (void)MCPClient::fromConfig("weather-http", {{"type", "http"}, {"url", "http://127.0.0.1:1/mcp"}, {"timeout", 0}});
+        FAIL() << "a zero timeout was accepted";
+    } catch (const std::invalid_argument& e) {
+        const std::string why = e.what();
+        EXPECT_NE(why.find("weather-http"), std::string::npos) << why;
+        EXPECT_NE(why.find("mcp_servers.json"), std::string::npos) << why;
+        EXPECT_NE(why.find("600"), std::string::npos) << why;
+    }
 }

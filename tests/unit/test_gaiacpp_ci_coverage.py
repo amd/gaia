@@ -28,6 +28,7 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CHAOS = REPO_ROOT / "cpp" / "tests" / "chaos" / "chaos_gaiacpp.py"
 CONTRACT_SUITE = "tests/integration/test_harness_surface_contract.py"
 HARDWARE_SUITE = "tests/hardware/test_halo_harness_surfaces.py"
+STRESS_SUITE = "tests/hardware/test_halo_gaiacpp_stress.py"
 FETCH = "util/fetch_ci_gaiacpp.py"
 FIND_BUILT_GAIACPP = "find cpp/build -type f"
 
@@ -275,6 +276,18 @@ def test_the_hardware_lane_runs_both_agents_on_a_real_model():
     assert "LEMONADE_BASE_URL" not in suite
 
 
+def test_the_hardware_lane_puts_gaiacpp_under_load_on_a_real_model():
+    job = _workflow("test_linux_strix_halo.yml")["jobs"]["user-issues"]
+    index = _running(job, STRESS_SUITE)
+    step = job["steps"][index]
+    assert _running(job, HARDWARE_SUITE) < index
+    assert "--junitxml=" in step["run"]
+    assert step["timeout-minutes"] <= 45
+    _loud(job, step)
+    suite = (REPO_ROOT / STRESS_SUITE).read_text(encoding="utf-8")
+    assert "strict=True" in suite, "a case that is expected to fail must say so"
+
+
 def test_the_fetched_gaiacpp_is_the_one_build_agents_packages(fetch):
     """The fetch helper and build_agents.yml agree on platforms and file names."""
     job = _job("build_agents.yml", "build")
@@ -319,3 +332,15 @@ def test_an_expired_artifact_on_the_newest_run_falls_back_to_an_older_run(
     listings[1] = []
     with pytest.raises(fetch.FetchError, match="none of the last 3 green"):
         fetch.newest_with_artifact("amd/gaia", "main", "cpp-agents-linux-x64", "t")
+
+
+def test_the_hardware_lane_makes_a_real_image_with_a_thenoise_model():
+    """TheNoise runs only on Linux, so this lane is the one place it is proven."""
+    job = _workflow("test_linux_strix_halo.yml")["jobs"]["user-issues"]
+    step = job["steps"][_running(job, "tests/hardware/test_halo_thenoise.py")]
+    assert "--junitxml=" in step["run"]
+    _loud(job, step)
+    # The step's own limit fits inside the job's, with the other steps' too.
+    assert step["timeout-minutes"] < job["timeout-minutes"]
+    suite = (REPO_ROOT / "tests/hardware/test_halo_thenoise.py").read_text("utf-8")
+    assert "LEMONADE_BASE_URL" not in suite

@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { SAFE_DISALLOWED_ELEMENTS, safeUrlTransform } from '../utils/markdown';
+import { SAFE_DISALLOWED_ELEMENTS, rehypeRemoteImageLinks, safeUrlTransform } from '../utils/markdown';
 import type { AgentStep, CommandOutput, RetrievalChunk } from '../types';
 import * as api from '../services/api';
 import { CodeBlock } from './PermissionPrompt';
@@ -81,6 +81,9 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     analyze_data_file: BarChart3,
     // Shell & code
     run_shell_command: Terminal,
+    read_terminal: Terminal,
+    send_terminal_input: Terminal,
+    stop_terminal_command: Terminal,
     run_python: Terminal,
     execute_python_file: Terminal,
     // Images
@@ -640,6 +643,12 @@ export function timelineShowsFinalGlyph(steps: AgentStep[], answer = ''): boolea
     return spot.rowId !== undefined || !!spot.summary;
 }
 
+/** Every call in the group failed, so its summary must not wear a done check. */
+function allCallsFailed(rows: ActivityRow[]): boolean {
+    const calls = rows.filter((r) => r.type === 'tool');
+    return calls.length > 0 && calls.every((r) => r.type === 'tool' && r.success === false);
+}
+
 function isTurnError(row: ActivityRow): boolean {
     return row.type === 'error' || row.type === 'policy_alert';
 }
@@ -846,6 +855,8 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                                 >
                                     {failed
                                         ? <AlertCircle size={13} className="agent-icon-error" />
+                                        : allCallsFailed(visible)
+                                            ? <AlertCircle size={13} className="flow-tool-icon is-error" />
                                         : visible.some((r) => r.type === 'tool' && (r.declined || r.refused || r.autoDeclined || r.skipped))
                                             ? <Ban size={13} className="flow-steps-done" />
                                             : hostsMood || typeof done === 'string'
@@ -930,6 +941,7 @@ function FlowNote({ text }: { text: string }) {
         <div className="flow-note md-content">
             <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
+                rehypePlugins={[rehypeRemoteImageLinks]}
                 disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}
                 urlTransform={safeUrlTransform}
             >

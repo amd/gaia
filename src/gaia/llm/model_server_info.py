@@ -15,12 +15,16 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
+from gaia.credential_shapes import redact_url_userinfo
+
 #: llama.cpp backends Lemonade's ``/load`` accepts as ``llamacpp_backend``.
 LLAMACPP_BACKENDS = ("vulkan", "rocm", "metal", "cpu")
 
 #: ``/system-info`` backend states that a load can use: installed now, or
 #: fetched by Lemonade on first use. ``unsupported`` is never offered.
-_USABLE_STATES = frozenset({"installed", "installable", "update_required"})
+_USABLE_STATES = frozenset(
+    {"installed", "installable", "update_required", "update_available"}
+)
 
 #: Shown with the backend when GAIA keeps its embedder off a ROCm GPU.
 EMBEDDER_ON_CPU_WITH_ROCM = (
@@ -260,7 +264,7 @@ def describe_model_server(
     return {
         "reachable": True,
         "error": None,
-        "base_url": base_url,
+        "base_url": redact_url_userinfo(base_url),
         "port": parsed.port,
         "owner": owner,
         "version": version if isinstance(version, str) and version else None,

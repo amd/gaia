@@ -68,6 +68,14 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
+
 jobs:
 
   # ── Stage 1: Validate ──────────────────────────────────────────────
@@ -250,16 +258,15 @@ jobs:
       - name: Build distributions
         run: |
           rm -rf dist/ build/ *.egg-info
-          python -m pip install build
-          python -m build
+          # Hash-pinned tools and build backend: these bytes are what PyPI gets.
+          python -m pip install --require-hashes -r util/requirements-release-tools.txt
+          python -m build --no-isolation
       - name: Verify wheel ships frontend assets
         run: |
           WHL=$(ls dist/*.whl | head -1)
           python util/verify_wheel_dist.py --wheel "$WHL"
       - name: Verify with twine
-        run: |
-          python -m pip install twine
-          twine check dist/*
+        run: twine check dist/*
       - name: Upload distributions
         uses: actions/upload-artifact@v7
         with:
@@ -292,7 +299,14 @@ jobs:
         # build to fail loudly here rather than ship a wheel with an
         # unexpected dependency tree (see CLAUDE.md "No Silent Fallbacks").
         # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
-        run: npx -y npm@11 ci
+        run: |
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
 
       - name: Build frontend
         working-directory: src/gaia/apps/webui
@@ -549,7 +563,7 @@ jobs:
           name: python-package-distributions
           path: dist/
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
         with:
           # Make re-runs idempotent: if this version is already on PyPI
           # (e.g. a later stage failed and the workflow is re-run), skip the
@@ -593,7 +607,15 @@ jobs:
         working-directory: src/gaia/apps/webui
         # No silent fallback (see CLAUDE.md "No Silent Fallbacks"). If the
         # lockfile is stale, fail here rather than publish a divergent tree.
-        run: npm ci --omit=dev
+        run: |
+          # npm does not retry a download that stalls mid-response, so retry the install.
+          # --ignore-scripts: node_modules is not published, and this job can publish.
+          for attempt in 1 2 3; do
+            npm ci --omit=dev --ignore-scripts && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
       # util/npm_publish_once.py, not a bare `npm publish`: a re-run skips a
       # version already on npm with the same bytes and fails on different ones.
       # --ignore-scripts: skip prepublishOnly (which runs tsc && vite build)
@@ -950,7 +972,7 @@ jobs:
           path: dist/
 
       - name: Sign with Sigstore
-        uses: sigstore/gh-action-sigstore-python@v3.5.0
+        uses: sigstore/gh-action-sigstore-python@790bc6befb9d733738f18d8f895854b453640ec9  # v3.5.0
         with:
           inputs: >-
             ./dist/*.tar.gz
@@ -1180,6 +1202,17 @@ jobs:
             --bundle gaiacpp-bundle/lemonade --tag "${TAG_NAME}" \
             --version "${NPM_VERSION}" --out release-assets
 
+      # The three binaries above as one MCP bundle, and the MCP Registry entry
+      # that names it; a maintainer publishes that entry with mcp-publisher.
+      - name: Pack gaiacpp as an MCP bundle
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+          NPM_VERSION: ${{ needs.validate.outputs.npm_version }}
+        run: |
+          python3 util/gaiacpp_mcpb.py \
+            --assets release-assets --tag "${TAG_NAME}" \
+            --version "${NPM_VERSION}" --out release-assets
+
       # After the checksum step, which covers the terminal binaries only.
       - name: Download the combined Windows setup
         if: needs.windows-setup.outputs.ok == 'true'
@@ -1270,7 +1303,7 @@ jobs:
       - name: Check the update manifests name only attached files
         run: |
           set -euo pipefail
-          python -m pip install --quiet pyyaml
+          python -m pip install --quiet --require-hashes -r util/requirements-release-tools.txt
           python util/check_release_assets.py --dir release-assets
 
       # Create the release as a draft, upload assets idempotently, then publish
@@ -1378,6 +1411,11 @@ jobs:
             echo "::error::installer/tui/artifacts.py named no terminal installers to attach. Nothing was attached."
             exit 1
           fi
+          # The one-line installers are release assets now: the updater checks
+          # them against this checksum file before running them, so they must be
+          # published here, checksummed, with the packages they fetch.
+          cp installer/scripts/install.sh installer/scripts/install.ps1 dist/
+          printf '%s\n' install.sh install.ps1 >> files.txt
           cp files.txt summed.txt
           if [ "${WINDOWS_SETUP_OK}" = "true" ]; then
             python3 installer/tui/artifacts.py names --version "${VERSION}" --platform win-x64 >> summed.txt

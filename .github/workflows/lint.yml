@@ -21,6 +21,8 @@ on:
       - 'util/**'
       # util/release_versions.py --check reads the docs.json navbar label.
       - 'docs/docs.json'
+      # ...and turns the release notes into the Agent UI's What's new list.
+      - 'docs/releases/**'
       - '.security-suppressions.json'
       - '.github/dependabot.yml'
       # `util/check_workflow_triggers.py` validates these, same as
@@ -46,6 +48,8 @@ on:
       - 'util/**'
       # util/release_versions.py --check reads the docs.json navbar label.
       - 'docs/docs.json'
+      # ...and turns the release notes into the Agent UI's What's new list.
+      - 'docs/releases/**'
       - '.security-suppressions.json'
       - '.github/dependabot.yml'
       # `util/check_workflow_triggers.py` validates these, same as
@@ -102,6 +106,10 @@ jobs:
           GAIA_REQUIRE_HUB_AGENTS: '1'
         run: |
           python util/lint.py --all
+
+      # The frozen builds and publish jobs install only from these hashed locks.
+      - name: Check the dependency locks are current
+        run: python util/freeze_lock.py --check
 
       - name: Check added lines
         if: github.event_name == 'pull_request'

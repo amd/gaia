@@ -73,13 +73,15 @@ def _choices() -> List[Dict[str, Any]]:
     client = LemonadeClient(verbose=False)
     try:
         catalog = client.list_models(show_all=True)
+        # Leaves out an engine this server's machine can't run (TheNoise on Windows).
+        system_info = client.get_system_info(timeout=15)
     except LemonadeClientError as e:
         raise HTTPException(
             status_code=503,
             detail=f"Could not read the image models from Lemonade at "
             f"{client.base_url}: {e}",
         ) from e
-    return image_model_choices(catalog.get("data", []))
+    return image_model_choices(catalog.get("data", []), system_info)
 
 
 def _chat_model(db: ChatDatabase) -> str:

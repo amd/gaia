@@ -189,6 +189,7 @@ private:
     [[noreturn]] void rethrowHttpError(const HttpError& e, const std::string& method);
 
     std::string url_;
+    std::string displayUrl_;  // url_ with its sign-in part and secret query values redacted
     int timeout_;
     bool debug_;
     int requestId_ = 0;
@@ -226,9 +227,12 @@ public:
     ///          "headers": {"Authorization": "Bearer ${LEMONADE_API_KEY}"}}`;
     ///        `type` may be omitted when the entry has a `url` and no
     ///        `command`. Header values expand `${VAR}` (see expandMcpEnvVars()).
+    /// Either form may set `"timeout"` (seconds, at most 600, rounded up to a
+    /// whole second); it replaces the `timeout` argument, as in the Python client.
     /// @throws std::invalid_argument on an unknown `type`, a missing `command`
     ///         or `url`, an entry carrying both without a `type`, non-string
-    ///         headers, or an unset `${VAR}`.
+    ///         headers, an unset `${VAR}`, or a `timeout` that is not a number
+    ///         in (0, 600].
     static MCPClient fromConfig(const std::string& name, const json& config,
                                 int timeout = 30, bool debug = false);
 

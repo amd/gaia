@@ -50,7 +50,11 @@ labelled vision accepts an image. Environment:
     FAKE_LEMONADE_PULL_FAIL        disk_full | network | lemonade: pulls stop partway
     FAKE_LEMONADE_PULL_FAIL_TIMES  how many pulls fail before they work (default 1)
     FAKE_LEMONADE_LOAD_SECONDS     how long each /load takes (default 0)
-    FAKE_LEMONADE_GPU              discrete (default) | igpu, what /system-info reports
+    FAKE_LEMONADE_LOAD_FAIL        comma-separated model ids whose /load fails
+    FAKE_LEMONADE_GPU              discrete (default) | igpu | igpu+dgpu, what
+                                   /system-info reports; with two GPUs a load naming
+                                   Vulkan0 fails, as llama-server can on such a PC
+    FAKE_LEMONADE_LLAMACPP_BACKEND llama.cpp's default backend (default cpu)
     FAKE_LEMONADE_DISK_FREE_GB     free space in the model store (default 500)
     FAKE_LEMONADE_MAX_LLM          chat models kept loaded; a load past it unloads
                                    the oldest, as Lemonade's one chat slot does
@@ -106,10 +110,10 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "labels": ["chat", "tool-calling", "vision", "llamacpp"],
         "checkpoint": "unsloth/gemma-4-E4B-it-GGUF:Q4_K_M",
     },
-    "Qwen3.6-35B-A3B-GGUF": {
-        "size": 21.7,
+    "Qwen4-35B-A3B-GGUF": {
+        "size": 37.1,
         "labels": ["chat", "vision", "tool-calling"],
-        "checkpoint": "unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+        "checkpoint": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL",
     },
     "Qwen3.5-4B-GGUF": {
         "size": 3.58,
@@ -148,11 +152,26 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "recipe": "kokoro",
         "checkpoint": "mikkoph/kokoro-onnx",
     },
+    # Lemonade's Loom engine, which GAIA hasn't tested: setup must not offer it.
+    "Qwen4-35B-A3B-Loom": {
+        "size": 4.0,
+        "labels": ["chat", "vision", "tool-calling"],
+        "recipe": "loom",
+        "checkpoint": "loom-fun/Qwen-Qwen4-35B-A3B-loom:chat",
+    },
     "SDXL-Turbo": {
         "size": 6.46,
         "labels": ["image"],
         "recipe": "sd-cpp",
         "checkpoint": "stabilityai/sdxl-turbo:sd_xl_turbo_1.0_fp16.safetensors",
+    },
+    # An image model on a user's own server, from Lemonade's TheNoise engine.
+    "TheNoise-Flux-Schnell": {
+        "size": 8.0,
+        "labels": ["image"],
+        "recipe": "thenoise",
+        "checkpoint": "thenoise/flux-schnell",
+        "image_defaults": {"width": 1024, "height": 1024, "steps": 4},
     },
 }
 
@@ -210,11 +229,20 @@ def _model_entry(model_id: str) -> Dict[str, Any]:
         ),
         "size": known.get("size", 0.1),
     }
+    if "image_defaults" in known:
+        entry["image_defaults"] = known["image_defaults"]
     if _catalog:
         with _lock:
             ctx = _loaded.get(_listed_id(model_id))
         entry["recipe_options"] = {"ctx_size": ctx} if ctx else {}
     return entry
+
+
+def _load_fails(model_id: Optional[str]) -> bool:
+    """Whether FAKE_LEMONADE_LOAD_FAIL names *model_id*."""
+    failing = os.environ.get("FAKE_LEMONADE_LOAD_FAIL") or ""
+    names = {m.strip() for m in failing.split(",") if m.strip()}
+    return _listed_id(model_id) in names
 
 
 def _is_downloaded(model_id: Optional[str]) -> bool:
@@ -263,7 +291,25 @@ def _has_image(body: Dict[str, Any]) -> bool:
     return False
 
 
+_IGPU = {
+    "available": True,
+    "family": "gfx1151",
+    "integrated": True,
+    "name": "Fake Radeon 8060S Graphics",
+    "vram_gb": 8.0,
+}
+_DGPU = {
+    "available": True,
+    "family": "gfx1201",
+    "integrated": False,
+    "name": "Fake Radeon AI PRO R9700",
+    "vram_gb": 32.0,
+}
+
+
 def _gpu_devices() -> Dict[str, Any]:
+    if os.environ.get("FAKE_LEMONADE_GPU") == "igpu+dgpu":
+        return {"amd_gpu": [_IGPU, _DGPU]}
     if os.environ.get("FAKE_LEMONADE_GPU") == "igpu":
         return {
             "amd_gpu": [
@@ -315,7 +361,9 @@ def _system_info() -> Dict[str, Any]:
             "used_bytes": free,
         },
         "recipes": {
-            "llamacpp": recipe("llamacpp", "cpu"),
+            "llamacpp": recipe(
+                "llamacpp", os.environ.get("FAKE_LEMONADE_LLAMACPP_BACKEND") or "cpu"
+            ),
             "whispercpp": recipe("whispercpp", "cpu"),
             "kokoro": recipe("kokoro", "cpu"),
             "sd-cpp": recipe("sd-cpp", "cpu"),
@@ -591,6 +639,11 @@ class Handler(BaseHTTPRequestHandler):
                 "body_keys": sorted(body) if body else [],
                 "model": (body or {}).get("model") or (body or {}).get("model_name"),
                 **({"auth": self._auth()} if _api_key else {}),
+                **(
+                    {"llamacpp_args": body["llamacpp_args"]}
+                    if body and body.get("llamacpp_args")
+                    else {}
+                ),
             }
         )
 
@@ -679,6 +732,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/load":
             time.sleep(_env_float("FAKE_LEMONADE_LOAD_SECONDS", 0))
+        if (
+            path == "/load"
+            and os.environ.get("FAKE_LEMONADE_GPU") == "igpu+dgpu"
+            and "token_embd=Vulkan0" in str(body.get("llamacpp_args") or "")
+        ):
+            self._refuse(500, f"llama-server failed to start for {model}", body)
+            return
+        if path in ("/load", "/chat/completions") and _load_fails(model):
+            # A chat request loads its model first, as Lemonade's does.
+            self._refuse(500, f"llama-server failed to start for {model}", body)
+            return
         if path in ("/load", "/pull"):
             _remember(_catalog_id(model), body.get("ctx_size"))
             self._json(200, {"status": "success", "message": f"{path[1:]}ed {model}"})

@@ -36,7 +36,7 @@ CASES = [
         ".github/workflows/build-installers.yml",
         "build",
         "22",
-        "npx -y npm@11 ci",
+        "npx -y npm@11.21.3 ci",
         CACHE_PATH,
     ),
     (
@@ -47,7 +47,13 @@ CASES = [
         CACHE_PATH,
     ),
     (".github/workflows/publish.yml", "build-npm", "22", "npx -y npm@11 ci", None),
-    (".github/workflows/publish.yml", "publish-npm", "24", "npm ci --omit=dev", None),
+    (
+        ".github/workflows/publish.yml",
+        "publish-npm",
+        "24",
+        "npm ci --omit=dev --ignore-scripts",
+        None,
+    ),
     (
         ".github/workflows/pypi.yml",
         "build",
@@ -127,7 +133,12 @@ def _setup_node(job):
 def _npm_ci_lines(text):
     if not isinstance(text, str):
         return []
-    return [line.strip() for line in text.splitlines() if NPM_CI.search(line)]
+    return [
+        # A retry loop runs `<install> && break`; the install is what is pinned.
+        line.strip().removesuffix(" && break")
+        for line in text.splitlines()
+        if NPM_CI.search(line)
+    ]
 
 
 def _installing_jobs(workflow):

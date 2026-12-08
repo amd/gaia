@@ -37,7 +37,7 @@ class _Host(MemoryMixin):
     def _embed_text(self, text):
         return np.ones(_DIM, dtype=np.float32)
 
-    def _faiss_search(self, query_vec, top_k):
+    def _vector_search(self, query_vec, top_k):
         return [(kid, 0.9) for kid in self._hits[:top_k]]
 
 

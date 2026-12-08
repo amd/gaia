@@ -65,6 +65,15 @@ const PLAN = {
     },
 };
 
+// A desktop APU plus a Radeon card: setup sizes models on the iGPU, which Lemonade lists second here.
+const IGPU_NAME = 'AMD Radeon(TM) 8060S Graphics';
+const DGPU_NAME = 'AMD Radeon RX 7900 XTX';
+const PLAN_TWO_GPUS = {
+    ...PLAN,
+    gpu_name: IGPU_NAME,
+    system: { ...PLAN.system, devices: [{ kind: 'amd_gpu', name: DGPU_NAME, family: 'gfx1100', available: true, integrated: false }, ...PLAN.system.devices] },
+};
+
 export const PLAN_COLD = { ...PLAN, lemonade: { mode: 'gaia', url: null, reachable: false }, decided_after_server: true, catalog: [] };
 // Everything setup would recommend is already on the PC.
 const PLAN_PRESENT = {
@@ -165,6 +174,13 @@ const RUN_AGENT_COMPONENT_FAILED = {
     component_kinds: { agent: 'transient' },
     error: "`gaia init --profile gaia` failed (exit 1): GAIA 0.25.4rc11 is release candidate v0.25.4-rc11, which installs the GAIA agent built from its own commit. Could not read https://github.com/amd/gaia/releases/download/v0.25.4-rc11/gaia-agent-release.json (tried 3 times): HTTPSConnectionPool(host='github.com', port=443): Read timed out. (read timeout=30)",
     models: [row(EMBED_ID, ['embedding'], 'ready', 330e6, 330e6), row(GEMMA_ID, ['chat', 'vision'], 'ready', 5.97e9, 5.97e9)],
+    overall: { bytes_done: 6.3e9, bytes_total: 6.3e9, speed_bps: 0, eta_s: null, percent: 100, failed: 0 },
+};
+// Every model is down; the GAIA assistant, which reports no bytes, is still coming.
+const RUN_AGENT_COMING = {
+    ...RUN,
+    components: { server: 'done', backend: 'done', agent: 'active' },
+    models: [row(EMBED_ID, ['embedding'], 'verifying', 330e6, 330e6), row(GEMMA_ID, ['chat', 'vision'], 'verifying', 5.97e9, 5.97e9)],
     overall: { bytes_done: 6.3e9, bytes_total: 6.3e9, speed_bps: 0, eta_s: null, percent: 100, failed: 0 },
 };
 const RUN_LONG = {
@@ -269,6 +285,7 @@ const SERVER_FAILED = {
 
 const HARDWARE = { compatible: true, blockers: [], warnings: [], ram_gb: 128, gpu_name: 'AMD Radeon 8060S', npu_detected: true, disk_free_gb: 25, lemonade_running: true };
 /** No model server answered, so the GPU, NPU and model memory are unknown (#9584). */
+const HARDWARE_TWO_GPUS = { ...HARDWARE, gpu_name: DGPU_NAME, gpu_names: [DGPU_NAME, 'AMD Radeon 8060S'] };
 const HARDWARE_NO_SERVER = { ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false };
 const HARDWARE_BLOCKED ={ ...HARDWARE, compatible: false, blockers: ['Needs 30 GB of disk; 4 GB free.'], warnings: ['Low memory: close other apps before you start.'] };
 
@@ -337,7 +354,7 @@ export async function withSetup(page: Page, { status = { state: 'idle' }, plan =
         'GET /spending/prices/amd': { provider: 'amd', models: [], source: null, note: 'Prices are set by the organization that runs the gateway.' },
         'GET /memory/settings': { enabled: true },
         'GET /settings': SETTINGS,
-        'GET /spending': { month: '2026-10', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price' },
+        'GET /spending': { month: '2026-10', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price', may_raise: true },
     };
     await page.route('**/api/**', async (route) => {
         const url = new URL(route.request().url());
@@ -537,6 +554,26 @@ export const SETUP_SCENES: SetupScene[] = [
             await page.locator('.found-more').click();
             await expect(page.locator('.setup-checks-done .setup-rows')).toBeVisible();
             await expect(page.locator('.found-table').last()).toBeVisible();
+        },
+    },
+    {
+        // Two GPUs: the checks name both, and "Runs models on" names the one setup sized models for.
+        name: 'check-two-gpus',
+        answers: { plan: PLAN_TWO_GPUS, hardware: HARDWARE_TWO_GPUS },
+        reach: async (page) => {
+            await page.locator('.setup-checks-toggle').click();
+            await expect(page.locator('.setup-checks-done .setup-rows')).toContainText(`${DGPU_NAME} · AMD Radeon 8060S`);
+            await expect(page.locator('.found-glance > div').first()).toContainText(IGPU_NAME);
+            await expect(page.locator('.found-glance > div').first()).not.toContainText(DGPU_NAME);
+        },
+    },
+    {
+        name: 'plan-two-gpus',
+        answers: { plan: PLAN_TWO_GPUS, hardware: HARDWARE_TWO_GPUS },
+        reach: async (page) => {
+            await toPlan(page);
+            await expect(page.locator('.setup-where-card.is-active .setup-facts')).toContainText(IGPU_NAME);
+            await expect(page.locator('.setup-where-card.is-active .setup-facts')).not.toContainText(DGPU_NAME);
         },
     },
     {
@@ -855,6 +892,11 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'download-agent-failed',
         answers: { status: RUN_AGENT_COMPONENT_FAILED },
         reach: (page) => expect(page.locator('.setup-content.is-failed .setup-content-failure button')).toBeVisible(),
+    },
+    {
+        name: 'download-agent-coming',
+        answers: { status: RUN_AGENT_COMING },
+        reach: (page) => expect(page.locator('.dl-overall-line')).toContainText(/GAIA/),
     },
     {
         name: 'download-long',

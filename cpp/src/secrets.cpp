@@ -3,10 +3,14 @@
 
 #include "gaia/secrets.h"
 
+#include "path_utils.h"
+#include "windows_name.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <regex>
 #include <set>
 #include <vector>
@@ -564,6 +568,7 @@ const std::set<std::string>& credentialFileNames() {
         "id_ecdsa",    "id_dsa",       "authorized_keys", "known_hosts",      "shadow",
         "passwd",      "sudoers",      "htpasswd",        ".netrc",           ".pgpass",
         ".my.cnf",     "wallet.dat",   "keystore.jks",    ".npmrc",           ".pypirc",
+        "agent-ui-token",  // the Agent UI's API token
     };
     return names;
 }
@@ -662,7 +667,43 @@ std::size_t credentialPrefixEnd(const std::string& line) {
     return std::string::npos;
 }
 
-std::string maskCommandOutput(const std::string& text) { return redactCredentials(maskCredentialFileLines(text)); }
+// A .netrc line ("machine host login me password VALUE") names its secret with a space, not a separator.
+std::string maskNetrcPasswords(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t lineStart = 0; lineStart < text.size();) {
+        std::size_t lineEnd = text.find('\n', lineStart);
+        lineEnd = lineEnd == std::string::npos ? text.size() : lineEnd + 1;
+        std::vector<std::pair<std::size_t, std::size_t>> words;
+        for (std::size_t i = lineStart; i < lineEnd;) {
+            while (i < lineEnd && isSpace(text[i])) ++i;
+            const std::size_t from = i;
+            while (i < lineEnd && !isSpace(text[i])) ++i;
+            if (i > from) words.push_back({from, i});
+        }
+        const auto is = [&](std::size_t w, const char* word) {
+            const std::size_t len = std::strlen(word);
+            return words[w].second - words[w].first == len && startsWithNoCase(text, words[w].first, word, len);
+        };
+        bool netrc = !words.empty() && (is(0, "machine") || is(0, "default") || is(0, "login") ||
+                                        is(0, "password") || is(0, "account"));
+        std::size_t copied = lineStart;
+        for (std::size_t w = 0; netrc && w + 1 < words.size(); ++w) {
+            if (!is(w, "password") && !is(w, "account")) continue;
+            out.append(text, copied, words[w + 1].first - copied);
+            out += kRedacted;
+            copied = words[w + 1].second;
+            ++w;
+        }
+        out.append(text, copied, lineEnd - copied);
+        lineStart = lineEnd;
+    }
+    return out;
+}
+
+std::string maskCommandOutput(const std::string& text) {
+    return redactCredentials(maskNetrcPasswords(maskCredentialFileLines(text)));
+}
 
 void mapStrings(json& value, std::string (*mask)(const std::string&)) {
     if (value.is_string()) {
@@ -698,8 +739,75 @@ std::string redactFileText(const std::string& text) {
 bool holdsCredentials(const std::string& text) { return !text.empty() && redactFileText(text) != text; }
 
 bool isCredentialFileName(const std::string& name) {
+#ifdef _WIN32
+    const std::string lowered = lowerCopy(detail::windowsOpenedName(name));
+#else
     const std::string lowered = lowerCopy(name);
+#endif
     return credentialFileNames().count(lowered) > 0 || credentialFileExtensions().count(extensionOf(lowered)) > 0;
+}
+
+namespace {
+// A path as compared with a folder: absolute, `.` and `..` resolved, '/' separators, and on
+// Windows and macOS (case-insensitive file systems) in lower case.
+std::string comparablePath(const std::filesystem::path& p) {
+    std::string s = p.lexically_normal().generic_u8string();
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+#if defined(_WIN32) || defined(__APPLE__)
+    s = lowerCopy(s);
+#endif
+    return s;
+}
+
+bool isWithin(const std::string& path, const std::string& folder) {
+    return path == folder || (path.size() > folder.size() && path.compare(0, folder.size(), folder) == 0 &&
+                              path[folder.size()] == '/');
+}
+}  // namespace
+
+std::string credentialFolderOf(const std::string& path) {
+    namespace fs = std::filesystem;
+    const std::string home = paths::homeDir();
+    if (home.empty() || path.empty()) return "";
+    std::error_code ec;
+    const fs::path given = fs::absolute(fs::u8path(paths::expandUser(path)), ec);
+    if (ec) return "";
+    std::vector<std::string> forms = {comparablePath(given)};
+    const fs::path real = fs::weakly_canonical(given, ec);
+    if (!ec) forms.push_back(comparablePath(real));
+    // Python's list in gaia.security._secret_directories.
+    static const std::vector<std::vector<const char*>> folders = {
+        {".ssh"}, {".gnupg"}, {".aws"}, {".azure"}, {".kube"}, {".docker"},
+        {".config", "gcloud"}, {"AppData", "Roaming", "gcloud"}};
+    for (const auto& parts : folders) {
+        fs::path folder = fs::u8path(home);
+        for (const char* part : parts) folder /= fs::u8path(part);
+        std::vector<std::string> folderForms = {comparablePath(folder)};
+        const fs::path realFolder = fs::weakly_canonical(folder, ec);
+        if (!ec) folderForms.push_back(comparablePath(realFolder));
+        for (const auto& f : folderForms) {
+            for (const auto& p : forms) {
+                if (isWithin(p, f)) return folder.u8string();
+            }
+        }
+    }
+    return "";
+}
+
+std::string credentialFileReason(const std::string& path) {
+    namespace fs = std::filesystem;
+    const fs::path given = fs::u8path(path);
+    std::error_code ec;
+    const fs::path real = fs::weakly_canonical(given, ec);
+    const std::string name = (ec ? given : real).filename().u8string();
+    if (isCredentialFileName(name)) {
+        return "'" + name + "' holds credentials, keys or secrets, so the agent may not read or change it. "
+               "Open it yourself if you need its contents.";
+    }
+    const std::string folder = credentialFolderOf(path);
+    if (folder.empty()) return "";
+    return "'" + path + "' is inside " + folder + ", which holds credentials and tool configuration, so the agent "
+           "may not read or change it. Open it yourself if you need its contents.";
 }
 
 std::string maskCredentialFileLines(const std::string& text) {

@@ -35,6 +35,7 @@ from gaia.messaging.telegram_api import (
 TOKEN = "123456789:AAH-secret_token_value_XYZ0123456789"
 ALLOWED = 111
 STRANGER = 999
+NO_PREVIEW = {"is_disabled": True}
 _REAL_SLEEP = asyncio.sleep
 
 
@@ -195,7 +196,11 @@ async def test_send_message_posts_chat_id_and_text_to_the_token_path(fake):
     assert request.url.host == "api.telegram.org"
     assert request.url.path == f"/bot{TOKEN}/sendMessage"
     assert request.headers["content-type"] == "application/json"
-    assert json.loads(request.content) == {"chat_id": 42, "text": "hello"}
+    assert json.loads(request.content) == {
+        "chat_id": 42,
+        "text": "hello",
+        "link_preview_options": NO_PREVIEW,
+    }
 
 
 async def test_reply_in_a_group_quotes_the_original_and_private_does_not(adapter, fake):
@@ -208,8 +213,13 @@ async def test_reply_in_a_group_quotes_the_original_and_private_does_not(adapter
     await private.message.reply_text("b")
 
     assert fake.of("sendMessage") == [
-        {"chat_id": ALLOWED, "text": "a", "reply_parameters": {"message_id": 101}},
-        {"chat_id": ALLOWED, "text": "b"},
+        {
+            "chat_id": ALLOWED,
+            "text": "a",
+            "link_preview_options": NO_PREVIEW,
+            "reply_parameters": {"message_id": 101},
+        },
+        {"chat_id": ALLOWED, "text": "b", "link_preview_options": NO_PREVIEW},
     ]
 
 
@@ -235,11 +245,22 @@ async def test_plain_text_streams_into_the_thinking_placeholder(
     await _poll_until_idle(adapter, fake)
 
     assert stub_session == ["what time is it"]
-    assert fake.of("sendMessage") == [{"chat_id": ALLOWED, "text": "Thinking..."}]
+    assert fake.of("sendMessage") == [
+        {"chat_id": ALLOWED, "text": "Thinking...", "link_preview_options": NO_PREVIEW}
+    ]
     edits = fake.of("editMessageText")
     assert [e["text"] for e in edits] == ["Hi", "Hi there"]
+    assert all(e["link_preview_options"] == NO_PREVIEW for e in edits)
     # Edits target the placeholder the bot sent, in the user's chat.
     assert {(e["chat_id"], e["message_id"]) for e in edits} == {(ALLOWED, 5001)}
+
+
+def _assert_private_temp(path, tmp_path, suffix):
+    """A fresh, unguessable name in the temp folder, never the Telegram file id."""
+    name = os.path.basename(path)
+    assert os.path.dirname(path) == str(tmp_path)
+    assert name.startswith("gaia_telegram_") and name.endswith(suffix)
+    assert "large" not in name and "doc-1" not in name
 
 
 async def test_photo_downloads_the_largest_size_to_the_same_tmp_path(
@@ -268,8 +289,9 @@ async def test_photo_downloads_the_largest_size_to_the_same_tmp_path(
 
     assert fake.of("getFile") == [{"file_id": "large"}]
     assert fake.downloads == ["photos/file_7.jpg"]
-    expected = os.path.join(str(tmp_path), "gaia_telegram_large.jpg")
-    assert ingested == [(expected, b"\xff\xd8jpeg-bytes")]
+    [(path, data)] = ingested
+    assert data == b"\xff\xd8jpeg-bytes"
+    _assert_private_temp(path, tmp_path, ".jpg")
     assert stub_session == ["what is this [photo uploaded and processed] - A cat"]
 
 
@@ -294,8 +316,9 @@ async def test_document_downloads_and_is_indexed(
 
     assert fake.of("getFile") == [{"file_id": "doc-1"}]
     assert fake.downloads == ["documents/file_3.pdf"]
-    expected = os.path.join(str(tmp_path), "gaia_telegram_doc-1.pdf")
-    assert ingested == [(expected, b"%PDF-1.7")]
+    [(path, data)] = ingested
+    assert data == b"%PDF-1.7"
+    _assert_private_temp(path, tmp_path, ".pdf")
     assert stub_session == ["[file indexed: notes.pdf]"]
 
 
@@ -311,8 +334,56 @@ async def test_unauthorized_user_is_refused_without_a_session(
 
     await _poll_until_idle(adapter, fake)
 
-    assert fake.of("sendMessage") == [{"chat_id": STRANGER, "text": UNAUTHORIZED_REPLY}]
+    assert fake.of("sendMessage") == [
+        {
+            "chat_id": STRANGER,
+            "text": UNAUTHORIZED_REPLY,
+            "link_preview_options": NO_PREVIEW,
+        }
+    ]
     assert fake.of("getFile") == []
+
+
+@pytest.mark.parametrize("chat_type", ["group", "supergroup", "channel", None])
+@pytest.mark.parametrize("text", ["what do you remember about me?", "/start"])
+async def test_an_allowed_user_outside_a_private_chat_is_refused(
+    adapter, fake, monkeypatch, chat_type, text
+):
+    def fail(uid):
+        raise AssertionError(f"session created for {uid}")
+
+    monkeypatch.setattr(telegram, "get_or_create_session", fail)
+    update = _message(1, ALLOWED, text, chat_type=chat_type)
+    if chat_type is None:
+        del update["message"]["chat"]["type"]
+    fake.updates = [update]
+
+    await _poll_until_idle(adapter, fake)
+
+    [refusal] = fake.of("sendMessage")
+    assert refusal["text"] == telegram.PRIVATE_CHAT_ONLY_REPLY
+    assert fake.of("editMessageText") == []
+    assert fake.of("getFile") == []
+
+
+async def test_a_group_document_is_not_downloaded(adapter, fake, monkeypatch):
+    def fail(*_args):
+        raise AssertionError("indexed a file sent in a group")
+
+    monkeypatch.setattr(telegram, "ingest_document_to_rag", fail)
+    fake.files["doc-1"] = ("documents/file_3.pdf", b"%PDF-1.7")
+    fake.updates = [
+        _message(
+            1,
+            ALLOWED,
+            chat_type="group",
+            document={"file_id": "doc-1", "file_name": "notes.pdf"},
+        )
+    ]
+
+    await _poll_until_idle(adapter, fake)
+
+    assert fake.downloads == []
 
 
 async def test_other_commands_and_commands_for_other_bots_are_ignored(
