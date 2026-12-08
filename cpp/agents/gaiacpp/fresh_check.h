@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -45,6 +46,10 @@ TreeState folderState(const std::string& folder, size_t maxFiles = 20000, int wa
 /// junction, is removed itself, and what it points to is left as it was.
 void removeTree(const std::string& path);
 
+/// Removes the folders in the temp folder named `prefix`… whose time is older than `age`: copies a
+/// run that was killed left behind (each up to kMaxIgnoredCopyBytes).
+void removeStaleTempDirs(const std::string& prefix, std::chrono::hours age);
+
 /// Whether a tree changed between two states; true when either is not known.
 bool treeChanged(const TreeState& before, const TreeState& after);
 
@@ -82,7 +87,9 @@ struct CleanCopy {
     // for the project itself), nested ones too (out/build/<preset>). Their files name the project's
     // paths and a build rewrites them: the copy leaves them out (see makeCleanCopy).
     std::vector<std::string> generatedBuilds;
-    std::vector<std::string> leftOut;  // ignored entries not in the copy: builds a run makes again (relative)
+    // Ignored entries not in the copy (relative): build output, and virtualenv launchers that would
+    // start the project's Python. A rerun that fails without them is not rechecked, not failed.
+    std::vector<std::string> leftOut;
     std::vector<std::string> copied;   // ignored files and folders copied (relative)
     std::uintmax_t copiedBytes = 0;    // their size
 };
@@ -105,10 +112,9 @@ constexpr size_t kMaxIgnoredCopyFiles = 100000;
 
 /// A copy of `root` as git would hand it on: HEAD, then the changes not committed yet, then the
 /// untracked files git doesn't ignore, then what git ignores (dependencies, data), copied: nothing in
-/// the copy is a link into the project, so nothing run there writes into the project. On Linux and
-/// macOS each ignored entry is copied with `cp -a` (a reflink where the file system has them); a
-/// symbolic link that points into the project is pointed at the same place in the copy, as are a
-/// virtualenv's scripts and editable-install .pth files. Left out: build output (isBuildOutput),
+/// the copy is a link into the project, so nothing run there writes into the project. Each file keeps
+/// its time; a symbolic link that points into the project is pointed at the same place in the copy,
+/// as are a virtualenv's scripts, launchers and editable-install .pth files. Left out: build output (isBuildOutput),
 /// generated builds and, when the project itself is one (configure or CMake run in it), everything
 /// ignored but dependencies; also those in `leaveOut` (relative paths) and rebuilt caches
 /// (isRebuiltCache). The copy has no remote, and the change is applied to its index too (new files the

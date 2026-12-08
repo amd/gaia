@@ -5017,19 +5017,23 @@ TEST(GaiaAgentTest, AReviewerInstallsNoPackages) {
     for (const std::string command :
          {"bash -c \"pip install six\"", "sh -c 'npm i x'", "bash -lc 'cd /tmp/c && pip install -r req.txt'",
           "/bin/bash -c \"npm ci\"", "eval \"pip install six\"", "python setup.py develop", "python3 setup.py -q install",
-          "easy_install six", "uv run --with requests pytest -q", "cd /tmp/c && bash -c 'yarn add x' && npm test"}) {
+          "easy_install six", "uv run --with requests pytest -q", "cd /tmp/c && bash -c 'yarn add x' && npm test",
+          // Round 15: a Windows path to the program, and a shell flag that takes a word.
+          ".venv\\Scripts\\pip.exe install six", ".venv\\Scripts\\pip install six", "venv\\Scripts\\pip3.exe install x",
+          "C:\\p\\.venv\\Scripts\\python.exe -m pip install x", "bash -euxo pipefail -c 'pip install x'",
+          "bash -o pipefail -c \"npm i x\""}) {
         EXPECT_FALSE(GaiaAgent::reviewerRefusal(command).empty()) << command;
     }
     for (const std::string command :
          {"bash -c \"pytest -q\"", "sh -c 'npm test'", "eval \"echo hi\"", "uv run pytest -q", "python setup.py test",
-          "echo \"bash -c 'pip install x'\""}) {
+          "echo \"bash -c 'pip install x'\"", ".venv\\Scripts\\pytest.exe -q", "bash -o pipefail -c 'pytest -q'"}) {
         EXPECT_EQ(GaiaAgent::reviewerRefusal(command), "") << command;
     }
 }
 
 // Round 14: what the copy lacks. Build output a run makes again is left out and the tests still rerun;
 // without its submodules or LFS files a run may fail for that, not the change: no rerun. The brief names
-// what is left out. Commands in the copy write no Python bytecode and don't sync a virtualenv.
+// what is left out. Commands in the copy don't sync a virtualenv.
 TEST(GaiaAgentTest, ARerunNeedsWhatTheCopyLacks) {
     fresh::CleanCopy copy;
     EXPECT_TRUE(GaiaAgent::rerunsInCopy(copy));
@@ -5050,7 +5054,7 @@ TEST(GaiaAgentTest, ARerunNeedsWhatTheCopyLacks) {
     const auto has = [&](const std::string& name, const std::string& value) {
         return std::find(env.begin(), env.end(), std::make_pair(name, value)) != env.end();
     };
-    EXPECT_TRUE(has("PYTHONDONTWRITEBYTECODE", "1"));
+    EXPECT_FALSE(has("PYTHONDONTWRITEBYTECODE", "1")) << "the copy is a copy: its bytecode is its own";
     EXPECT_TRUE(has("UV_NO_SYNC", "1"));
 }
 
@@ -5337,6 +5341,132 @@ TEST(GaiaAgentTest, TheFreshReviewerSeesOnlyTheTaskAndTheDiff) {
     // Short: the old brief was about 3,300 characters around the task and the diff.
     EXPECT_LT(brief.size(), 1500u) << brief.size();
 
+}
+
+// Round 15: a rerun that fails in a copy without what it leaves out (build output an earlier command
+// made, which the rerun doesn't make) is not rechecked, and said in one line; never "passed in your
+// project, but".
+TEST(GaiaAgentTest, ARerunThatFailsWithoutLeftOutBuildOutputIsNotRechecked) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the fake runner is a POSIX shell script";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    const fs::path repo = fs::temp_directory_path() / testsupport::perProcess("gaia_fresh_leftout");
+    fs::remove_all(repo);
+    fs::create_directories(repo / "bin");
+    fs::create_directories(repo / "target" / "release");
+    std::ofstream(repo / ".gitignore") << "target/\n";
+    std::ofstream(repo / "calc.sh") << "x=1\n";
+    // The test runs the tool cargo built: in target/, which the copy leaves out.
+    std::ofstream(repo / "target" / "release" / "tool") << "#!/bin/sh\nexit 0\n";
+    std::ofstream(repo / "bin" / "pytest")
+        << "#!/bin/sh\nif ./target/release/tool; then echo '1 passed in 0.01s'; exit 0; fi\n"
+           "echo 'FAILED tests/test_cli.py::test_tool'; echo '1 failed in 0.01s'; exit 1\n";
+    for (const fs::path& f : {repo / "bin" / "pytest", repo / "target" / "release" / "tool"}) {
+        fs::permissions(f, fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read);
+    }
+    const std::string q = "'" + repo.u8string() + "'";
+    ASSERT_EQ(ProcessRunner::run("git -C " + q + " init -q && git -C " + q +
+                                     " -c user.email=t@t -c user.name=t add -A && git -C " + q +
+                                     " -c user.email=t@t -c user.name=t commit -q -m base",
+                                 30000)
+                  .exitCode,
+              0);
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(shellCall("cd " + q + " && echo x=2 > calc.sh"));
+    mock.pushResponse(shellCall("cd " + q + " && ./bin/pytest"));
+    for (const char* a : {"Done. All tests pass.", "Checked.", "Still checked.", "Last answer.", "Spare.", "Spare.",
+                          "Spare.", "Spare."}) {
+        mock.pushResponse(answer(a));
+    }
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 40;
+    cfg.freshReview = true;
+    cfg.timeLimitSec = 250;
+    GaiaAgent::Options o;
+    o.skills = false;
+    o.webTools = false;
+    o.memoryPath = ":memory:";
+    o.fullAccess = true;
+    o.unattended = true;
+    o.shell = BashTools::newSession(repo.u8string());
+    std::vector<json> steps;
+    const fs::path before = fs::current_path();
+    fs::current_path(repo);
+    {
+        GaiaAgent agent(cfg, o);
+        agent.toolRegistry().setConfirmCallback(
+            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        agent.setStepLogger([&steps](const json& step) { steps.push_back(step); });
+        agent.processQuery("Make x 2 in calc.sh.");
+    }
+    fs::current_path(before);
+    bool notRechecked = false;
+    for (const json& step : steps) notRechecked |= step.contains("not_rechecked");
+    EXPECT_TRUE(notRechecked) << "the rerun failed without target/ and was logged as not rechecked";
+    bool told = false;
+    for (const std::string& body : mock.receivedBodies()) {
+        EXPECT_EQ(body.find("passed in your project, but"), std::string::npos) << "not a failure";
+        told |= body.find("was not rechecked: it failed in a clean copy, but it lacks the ignored target") !=
+                std::string::npos;
+    }
+    EXPECT_TRUE(told) << "the agent is told in one line";
+    std::error_code ec;
+    fs::remove_all(repo, ec);
+#endif
+}
+
+// Round 15: a fresh check that could not run (no copy: here, a repository with no commit) is said to
+// the agent in one line, not only in the log.
+TEST(GaiaAgentTest, AFreshCheckThatCouldNotRunIsSaid) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the fake runner is a POSIX shell script";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    const fs::path repo = fs::temp_directory_path() / testsupport::perProcess("gaia_fresh_notrun");
+    fs::remove_all(repo);
+    fs::create_directories(repo);
+    std::ofstream(repo / "calc.sh") << "x=1\n";
+    const std::string q = "'" + repo.u8string() + "'";
+    ASSERT_EQ(ProcessRunner::run("git -C " + q + " init -q", 30000).exitCode, 0);
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(shellCall("cd " + q + " && echo x=2 > calc.sh"));
+    for (const char* a : {"Done.", "Checked.", "Still checked.", "Last answer.", "Spare.", "Spare."}) {
+        mock.pushResponse(answer(a));
+    }
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    cfg.maxSteps = 40;
+    cfg.freshReview = true;
+    cfg.timeLimitSec = 250;
+    GaiaAgent::Options o;
+    o.skills = false;
+    o.webTools = false;
+    o.memoryPath = ":memory:";
+    o.fullAccess = true;
+    o.unattended = true;
+    o.shell = BashTools::newSession(repo.u8string());
+    const fs::path before = fs::current_path();
+    fs::current_path(repo);
+    {
+        GaiaAgent agent(cfg, o);
+        agent.toolRegistry().setConfirmCallback(
+            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        agent.processQuery("Make x 2 in calc.sh.");
+    }
+    fs::current_path(before);
+    bool told = false;
+    for (const std::string& body : mock.receivedBodies()) {
+        told |= body.find("[Fresh check] The fresh check did not run: the repository has no commit to start from.") !=
+                std::string::npos;
+    }
+    EXPECT_TRUE(told);
+    std::error_code ec;
+    fs::remove_all(repo, ec);
+#endif
 }
 
 // A rerun in the clean copy that runs out of time is not checked, not failed: a cold copy may only be

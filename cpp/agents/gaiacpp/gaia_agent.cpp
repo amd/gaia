@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -86,7 +87,7 @@ GaiaAgent::~GaiaAgent() { removeTurnCheckDir(); }
 
 void GaiaAgent::removeTurnCheckDir() {
     if (turnCheckDir_.empty()) return;
-    fresh::removeTree(turnCheckDir_);  // links are removed, never what they point to
+    fresh::removeTree(turnCheckDir_);
     turnCheckDir_.clear();
 }
 
@@ -1099,6 +1100,9 @@ void GaiaAgent::onTurnStart() {
     removeTurnCheckDir();
     turnTree_ = {};
     if (config().headless && config().finalCheck) {
+        // A run that was killed leaves its check folder, with a copy of up to 2 GB: removed when old.
+        static std::once_flag swept;
+        std::call_once(swept, [] { fresh::removeStaleTempDirs("gaia-check-", std::chrono::hours(6)); });
         turnCheckDir_ = fresh::privateTempDir("gaia-check-");
         const fs::path list = fs::u8path(turnCheckDir_) / "checklist.md";
         if (!turnCheckDir_.empty() && (!workspace_ || workspace_->checkPath(list.u8string()).empty())) {
@@ -4124,15 +4128,15 @@ std::string GaiaAgent::reviewerRefusal(const std::string& command) {
     // `setup.py develop`, `uv run --with`. A script a shell is handed (`bash -c '…'`, `eval "…"`) is
     // read the same way.
     static const std::regex installs(
-        R"((?:^|[\s(/])(?:pip[0-9.]*|pipenv|pdm|poetry|uv|conda|mamba|micromamba|npm|yarn|pnpm|bun|gem|bundle|composer)(?:\.exe|\.cmd)?)"
+        R"((?:^|[\s(/\\])(?:pip[0-9.]*|pipenv|pdm|poetry|uv|conda|mamba|micromamba|npm|yarn|pnpm|bun|gem|bundle|composer)(?:\.exe|\.cmd)?)"
         R"((?:\s+-\S+)*\s+(?:pip\s+)?(?:install|i|add|ci|sync|require|uninstall|remove|rm|update|upgrade)\b)"
-        R"(|(?:^|[\s(/])(?:python[0-9.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s+pip\s+(?:install|uninstall)\b)"
-        R"(|(?:^|[\s(/])(?:yarn|bundle)\s*$)"
-        R"(|(?:^|[\s(/])setup\.py\s+(?:\S+\s+)*(?:develop|install)\b|(?:^|[\s(/])(?:easy_install|pip-sync)\b)"
-        R"(|(?:^|[\s(/])uv\s+run\b.*\s--with)",
+        R"(|(?:^|[\s(/\\])(?:python[0-9.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s+pip\s+(?:install|uninstall)\b)"
+        R"(|(?:^|[\s(/\\])(?:yarn|bundle)\s*$)"
+        R"(|(?:^|[\s(/\\])setup\.py\s+(?:\S+\s+)*(?:develop|install)\b|(?:^|[\s(/\\])(?:easy_install|pip-sync)\b)"
+        R"(|(?:^|[\s(/\\])uv\s+run\b.*\s--with)",
         std::regex::icase);
     static const std::regex script(
-        R"((?:^|[\s;&|(`])(?:\S*/)?(?:bash|sh|zsh|dash|ksh)(?:\s+-\w+)*\s+-\w*c\w*\s+(['"])((?:(?!\1)[\s\S])*)\1)"
+        R"((?:^|[\s;&|(`])(?:\S*[/\\])?(?:bash|sh|zsh|dash|ksh)(?:\s+[-+]\w*o\s+\w+|\s+[-+]\w+)*\s+-\w*c\w*\s+(['"])((?:(?!\1)[\s\S])*)\1)"
         R"(|(?:^|[\s;&|(`])eval\s+(['"])((?:(?!\3)[\s\S])*)\3)");
     const std::string refusal =
         "Not run: a reviewer doesn't install or remove packages: an install can change this user's environment, "
@@ -5632,7 +5636,7 @@ bool GaiaAgent::rerunsInCopy(const fresh::CleanCopy& copy) {
 }
 
 std::vector<std::pair<std::string, std::string>> GaiaAgent::cleanCopyEnvironment() {
-    return {{"PYTHONDONTWRITEBYTECODE", "1"}, {"UV_NO_SYNC", "1"}};
+    return {{"UV_NO_SYNC", "1"}};
 }
 
 std::string GaiaAgent::freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff,
@@ -6008,9 +6012,13 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
     logStep({{"kind", "fresh_check"}, {"copy", copy.dir}, {"error", copy.error}, {"ignored_changed", ignored.size()},
              {"passing_runs", runs.size()}, {"left_out", copy.leftOut.size()}, {"copied", copy.copied.size()},
              {"copied_mb", copy.copiedBytes >> 20}});
-    // Not rechecked: no copy (the project's ignored files too large to copy, say). Said in the log, not
-    // to the agent: the change may be fine, and the agent can't make the project smaller.
-    if (copy.dir.empty()) logStep({{"kind", "fresh_check"}, {"not_rechecked", copy.error}});
+    // What could not be checked, a line each: no copy (the project's ignored files too large to copy, say),
+    // or a rerun that failed in a copy without what it leaves out.
+    std::vector<std::string> notRechecked;
+    if (copy.dir.empty()) {
+        logStep({{"kind", "fresh_check"}, {"not_rechecked", copy.error}});
+        notRechecked.push_back("The fresh check did not run: " + copy.error + ".");
+    }
 
     if (!copy.dir.empty()) {
         // 3. The tests that passed in the project, run again in the copy: not where it lacks what a run may
@@ -6047,6 +6055,14 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
                      {"passed", verdict == RunVerdict::Passed}, {"timed_out", r.timedOut}});
             // Out of time is not checked, not failed: the copy may just be slower to build from cold.
             if (verdict == RunVerdict::Passed || r.timedOut) continue;
+            // Without what the copy leaves out (build output the rerun doesn't make), the failure may be
+            // that: not rechecked, not failed.
+            if (!copy.leftOut.empty()) {
+                logStep({{"kind", "fresh_check"}, {"not_rechecked", headOf(moved, 200)}});
+                notRechecked.push_back("`" + headOf(command, 200) + "` was not rechecked: it failed in a clean copy, but " +
+                                       copyLacks(copy) + ", which it may need.");
+                continue;
+            }
             if (!ignoredNote.empty()) parts.push_back(std::exchange(ignoredNote, std::string()));
             parts.push_back("`" + headOf(command, 200) +
                             "` passed in your project, but run again in a clean copy of your change (what git "
@@ -6226,10 +6242,16 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             }
         }
     }
-    if (parts.empty()) return std::nullopt;
+    if (parts.empty()) {
+        if (notRechecked.empty()) return std::nullopt;
+        std::string note = "[Fresh check]";
+        for (const auto& line : notRechecked) note += " " + line;
+        return note + " Nothing to change for it; give your whole final answer again.";
+    }
     std::string note = "[Check before finishing: fresh check] Your final change was checked apart from this "
                        "conversation, in a copy now removed.";
     for (const auto& part : parts) note += "\n\n" + part;
+    for (const auto& line : notRechecked) note += "\n\n" + line;
     note += "\n\nFix what is real and test it, then give your whole final answer again.";
     return note;
 }

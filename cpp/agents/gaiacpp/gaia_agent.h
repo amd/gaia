@@ -202,13 +202,11 @@ public:
     /// What the clean copy lacks, for the reviewer's brief: "" when whole. Its submodules or LFS files,
     /// and the ignored entries left out of it (build output).
     static std::string copyLacks(const fresh::CleanCopy& copy);
-    /// Whether the passing tests may be run again in the copy: not when it lacks something a run may
-    /// read and doesn't rebuild (submodules, LFS files),
+    /// Whether the passing tests may be run again in the copy: not without its submodules or LFS files,
     /// since a run would fail for that, not for the change.
     static bool rerunsInCopy(const fresh::CleanCopy& copy);
-    /// What a command run in the clean copy (a rerun, the reviewer's) gets in its environment, so that
-    /// it leaves the copied dependencies as they were: no Python bytecode, no `uv run` syncing the
-    /// virtualenv.
+    /// What a command run in the clean copy (a rerun, the reviewer's) gets in its environment: no `uv
+    /// run` syncing the virtualenv, so a rerun runs with the dependencies the project had.
     static std::vector<std::pair<std::string, std::string>> cleanCopyEnvironment();
 
     /// The latest run of each test command that passed after the last code change, as

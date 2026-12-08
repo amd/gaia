@@ -482,6 +482,10 @@ TEST(FreshCheck, RebuiltCachesAreLeftOut) {
     const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
     ASSERT_FALSE(copy.dir.empty()) << copy.error;
     EXPECT_EQ(copy.copied, std::vector<std::string>{"node_modules"});
+    // Round 15: each file keeps its time, so a make in the copy rebuilds what it would in the project.
+    std::error_code tec;
+    EXPECT_EQ(fs::last_write_time(dest / "node_modules" / "dep" / "index.js", tec),
+              fs::last_write_time(root / "node_modules" / "dep" / "index.js", tec));
     EXPECT_FALSE(fs::exists(dest / "pkg0" / "__pycache__"));
     EXPECT_TRUE(fs::exists(dest / "node_modules" / "dep" / "index.js"));
     fresh::removeTree(dest.u8string());
@@ -707,6 +711,8 @@ TEST(FreshCheck, WhatTheCopiedDependenciesNameIsTheCopy) {
     fs::create_symlink(root / "node_modules" / "pkg" / "cli.js", root / "node_modules" / ".bin" / "abs", ec);
     fs::create_symlink("../pkg/cli.js", root / "node_modules" / ".bin" / "rel", ec);
     fs::create_directory_symlink(root / "src", root / "node_modules" / "src-link", ec);
+    // Round 15: a new file (untracked, not ignored) that is a link into the project, too.
+    fs::create_directory_symlink(root / "src", root / "new-link", ec);
     ASSERT_FALSE(ec) << ec.message();
     const auto state = ignoredState(root);
     const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
@@ -723,10 +729,11 @@ TEST(FreshCheck, WhatTheCopiedDependenciesNameIsTheCopy) {
     EXPECT_EQ(fs::read_symlink(c / "node_modules" / ".bin" / "abs", ec), c / "node_modules" / "pkg" / "cli.js");
     EXPECT_EQ(fs::read_symlink(c / "node_modules" / ".bin" / "rel", ec), fs::path("../pkg/cli.js"));
     EXPECT_EQ(fs::read_symlink(c / "node_modules" / "src-link", ec), c / "src");
+    EXPECT_EQ(fs::read_symlink(c / "new-link", ec), c / "src");
     const ProcessResult w = ProcessRunner::run(
         "cd " + fresh::shellQuoted(d) +
             " && echo new >> node_modules/.bin/abs && echo new >> node_modules/.bin/rel"
-            " && echo new >> node_modules/src-link/pkg.py && echo new >> .venv/bin/activate",
+            " && echo new >> node_modules/src-link/pkg.py && echo new >> new-link/pkg.py && echo new >> .venv/bin/activate",
         30000);
     EXPECT_EQ(w.exitCode, 0) << w.stderr_output;
     EXPECT_EQ(ignoredState(root), state) << "a write in the copy reached the project";
@@ -754,7 +761,7 @@ TEST(FreshCheck, IgnoredFilesTooLargeToCopyMakeNoCopy) {
         const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {}, 4000);
         EXPECT_TRUE(copy.dir.empty());
         EXPECT_NE(copy.error.find("too large to copy"), std::string::npos) << copy.error;
-        EXPECT_FALSE(fs::exists(dest / "node_modules"));
+        EXPECT_FALSE(fs::exists(dest)) << "sized before the clone: nothing made";
     }
     {
         const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {}, 1u << 20, 6);
@@ -771,6 +778,88 @@ TEST(FreshCheck, IgnoredFilesTooLargeToCopyMakeNoCopy) {
     std::error_code ec;
     fs::remove_all(dest, ec);
     fs::remove_all(root, ec);
+}
+
+// Round 15: a virtualenv's launchers (Scripts\*.exe on Windows) name the interpreter they start inside
+// a binary: pip's in a `#!` line before the zip of the script, uv's at the end, before its length and
+// "UVSC". In the copy they name the copy's; one that names the project anywhere else is removed and
+// said (left out), so nothing run from the copy starts the project's Python.
+TEST(FreshCheck, AVirtualenvsLaunchersStartTheCopysPython) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_launch");
+    fs::remove_all(root);
+    write(root / ".gitignore", ".venv/\n");
+    write(root / "a.py", "x = 1\n");
+    git(root, "init -q");
+    git(root, "-c user.email=t@t -c user.name=t add -A");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    const std::string r = root.u8string();
+    const std::string stub("MZ\0\0stub", 8);
+    // A zip: a local header, a central directory of 8 bytes at offset 10, and the end record.
+    const std::string zip = std::string("PK\x03\x04local!", 10) + std::string("PK\x01\x02" "cdir", 8) +
+                            std::string("PK\x05\x06\0\0\0\0\0\0\0\0\x08\0\0\0\x0a\0\0\0\0\0", 22);
+    const std::string python = "/.venv/Scripts/python.exe";
+    const auto le32 = [](size_t n) {
+        std::string out;
+        for (int i = 0; i < 4; ++i) out += static_cast<char>((n >> (8 * i)) & 0xff);
+        return out;
+    };
+    write(root / ".venv" / "pyvenv.cfg", "home = /usr/bin\n");
+    write(root / ".venv" / "Scripts" / "pip.exe", stub + "#!" + r + python + "\r\n" + zip);
+    write(root / ".venv" / "Scripts" / "pytest.exe", stub + zip + r + python + le32((r + python).size()) + "UVSC");
+    write(root / ".venv" / "Scripts" / "other.exe", stub + r + python + std::string("\0tail", 5));
+    write(root / ".venv" / "Scripts" / "plain.exe", stub + "no path here");
+    const auto state = ignoredState(root);
+    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
+    const fresh::CleanCopy copy = fresh::makeCleanCopy(r, dest.u8string(), {});
+    ASSERT_FALSE(copy.dir.empty()) << copy.error;
+    const std::string d = copy.dir;
+    const fs::path s = fs::u8path(d) / ".venv" / "Scripts";
+    EXPECT_EQ(read(s / "pip.exe"), stub + "#!" + d + python + "\r\n" + zip);
+    EXPECT_EQ(read(s / "pytest.exe"), stub + zip + d + python + le32((d + python).size()) + "UVSC");
+    EXPECT_FALSE(fs::exists(s / "other.exe"));
+    EXPECT_EQ(read(s / "plain.exe"), stub + "no path here");
+    EXPECT_NE(std::find(copy.leftOut.begin(), copy.leftOut.end(), ".venv/Scripts/other.exe"), copy.leftOut.end());
+    EXPECT_EQ(ignoredState(root), state) << "the project's launchers changed";
+    fresh::removeTree(d);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// Round 15: a run that was killed leaves its check folder (with a copy of up to 2 GB): those older than
+// the age given are removed at the next start; a newer one (another run's) is kept.
+TEST(FreshCheck, StaleCheckFoldersAreRemoved) {
+    const std::string prefix = perProcess("gaia-stale-test-") + "-";
+    const fs::path temp = fs::temp_directory_path();
+    const fs::path old = temp / (prefix + "old");
+    const fs::path recent = temp / (prefix + "new");
+    write(old / "clean" / "node_modules" / "x.js", "x");
+    write(recent / "checklist.md", "x");
+    std::error_code ec;
+    fs::last_write_time(old, fs::file_time_type::clock::now() - std::chrono::hours(7), ec);
+    if (ec) {
+        fs::remove_all(old, ec);
+        fs::remove_all(recent, ec);
+        GTEST_SKIP() << "a folder's time can't be set here";
+    }
+    fresh::removeStaleTempDirs(prefix, std::chrono::hours(6));
+    EXPECT_FALSE(fs::exists(old));
+    EXPECT_TRUE(fs::exists(recent / "checklist.md"));
+    fs::remove_all(recent, ec);
+    fs::remove_all(old, ec);
+}
+
+// Round 15: read-only files (git's objects in the copy) are removed too; on Windows they were left
+// behind after every check.
+TEST(FreshCheck, RemoveTreeRemovesReadOnlyFiles) {
+    const fs::path dir = fs::temp_directory_path() / perProcess("gaia_fresh_readonly");
+    fs::remove_all(dir);
+    write(dir / ".git" / "objects" / "ab" / "cdef", "blob");
+    fs::permissions(dir / ".git" / "objects" / "ab" / "cdef", fs::perms::owner_read | fs::perms::group_read);
+    fresh::removeTree(dir.u8string());
+    EXPECT_FALSE(fs::exists(dir));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }
 
 // The copy is a clone whose `origin` was the project: removed, so a command run in the copy (a
