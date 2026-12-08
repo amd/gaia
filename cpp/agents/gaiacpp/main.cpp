@@ -15,6 +15,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -116,7 +117,9 @@ struct Cli {
     std::optional<std::string> appendSystemPrompt;  // --append-system-prompt
     std::string appendSystemPromptFile;              // --append-system-prompt-file
     std::string resume;                              // --resume ID
+    bool resumeGiven = false;                        // --resume was passed, even empty
     bool continueLast = false;                       // --continue
+    bool noSessionPersistence = false;               // --no-session-persistence
     std::string outputFormat = "text";
     std::string model;
     std::string baseUrl;
@@ -214,6 +217,7 @@ void printUsage() {
         "                            first. Every -p run saves one; --output-format json\n"
         "                            reports it as session_id\n"
         "  --continue                Carry on the last session saved in this folder\n"
+        "  --no-session-persistence  Don't save this run's session (no session_id)\n"
         "  --output-format FMT       text (default) or json\n"
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
@@ -441,8 +445,11 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--prompt-file") { setMode(Cli::Mode::Print, a); cli.promptFile = need(i, a); }
         else if (a == "--append-system-prompt") cli.appendSystemPrompt = need(i, a);
         else if (a == "--append-system-prompt-file") cli.appendSystemPromptFile = need(i, a);
-        else if (a == "--resume") cli.resume = need(i, a);
-        else if (a == "--continue") cli.continueLast = true;
+        else if (a == "--resume") {
+            cli.resume = need(i, a);
+            cli.resumeGiven = true;
+        } else if (a == "--continue") cli.continueLast = true;
+        else if (a == "--no-session-persistence") cli.noSessionPersistence = true;
         else if (a == "--output-format") cli.outputFormat = need(i, a);
         else if (a == "-m" || a == "--model") cli.model = need(i, a);
         else if (a == "--base-url") cli.baseUrl = need(i, a);
@@ -501,11 +508,16 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.mode != Cli::Mode::Print && (cli.appendSystemPrompt || !cli.appendSystemPromptFile.empty())) {
         usageError("--append-system-prompt and --append-system-prompt-file go with -p");
     }
-    if (!cli.resume.empty() && cli.continueLast) {
+    // An empty id (an unset shell variable) must never turn into a fresh session.
+    if (cli.resumeGiven && cli.resume.empty()) {
+        usageError("--resume needs a session id, got an empty value. Pass the session_id an earlier "
+                   "--output-format json run reported, or drop --resume to start a new session");
+    }
+    if (cli.resumeGiven && cli.continueLast) {
         usageError("pass --resume ID or --continue, not both");
     }
-    if (cli.mode != Cli::Mode::Print && (!cli.resume.empty() || cli.continueLast)) {
-        usageError("--resume and --continue go with -p");
+    if (cli.mode != Cli::Mode::Print && (cli.resumeGiven || cli.continueLast || cli.noSessionPersistence)) {
+        usageError("--resume, --continue and --no-session-persistence go with -p");
     }
     for (const char c : cli.resume) {
         if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
@@ -1134,9 +1146,26 @@ struct PrintSession {
     std::vector<gaia::Message> history;  // empty for a new session
 };
 
+// Whether two working folders are the same one: full, normalized paths, on Windows regardless of case.
+bool sameFolder(const std::string& a, const std::string& b) {
+    if (a.empty() || b.empty()) return false;
+    const auto normal = [](const std::string& p) {
+        std::error_code ec;
+        fs::path full = fs::weakly_canonical(fs::u8path(p), ec);
+        if (ec) full = fs::u8path(p).lexically_normal();
+        std::wstring w = full.wstring();
+        while (w.size() > 1 && (w.back() == L'/' || w.back() == L'\\')) w.pop_back();
+#ifdef _WIN32
+        for (auto& c : w) c = static_cast<wchar_t>(std::towlower(c));
+#endif
+        return w;
+    };
+    return normal(a) == normal(b);
+}
+
 // --resume's session, the folder's latest for --continue, else a new one. Never a quiet fresh start.
 PrintSession openPrintSession(const Cli& cli, const gaia::SessionStore& store, const std::string& folder) {
-    if (!cli.resume.empty()) {
+    if (cli.resumeGiven) {
         if (!store.exists(cli.resume)) {
             throw std::runtime_error("No saved session '" + cli.resume + "' in " + store.directory() +
                                      ". Pass a session_id an earlier --output-format json run reported, or "
@@ -1145,24 +1174,36 @@ PrintSession openPrintSession(const Cli& cli, const gaia::SessionStore& store, c
         return {cli.resume, store.load(cli.resume)};
     }
     if (!cli.continueLast) return {newPrintSessionId(), {}};
-    std::string latest;
+    // The newest file that is this folder's, or that can't be read and so might be.
+    const std::vector<gaia::SessionInfo> saved = store.list();
+    const gaia::SessionInfo* latest = nullptr;
     fs::file_time_type latestTime{};
-    for (const auto& info : store.list()) {
-        if (!info.problem.empty() || info.workingDirectory != folder) continue;
+    for (const auto& info : saved) {
+        if (info.problem.empty() && !sameFolder(info.workingDirectory, folder)) continue;
         std::error_code ec;
-        const auto saved = fs::last_write_time(fs::u8path(store.directory()) / (info.id + ".json"), ec);
-        if (ec) continue;
-        if (latest.empty() || saved > latestTime) {
-            latest = info.id;
-            latestTime = saved;
+        const auto written = fs::last_write_time(fs::u8path(info.file), ec);
+        if (ec) {
+            throw std::runtime_error("Cannot read when session file " + info.file + " was saved (" + ec.message() +
+                                     "), so --continue can't tell which session is the latest. Pass --resume ID "
+                                     "instead.");
+        }
+        if (!latest || written > latestTime) {
+            latest = &info;
+            latestTime = written;
         }
     }
-    if (latest.empty()) {
+    if (!latest) {
         throw std::runtime_error("No gaiacpp -p session was saved in " + folder +
                                  ", so --continue has nothing to carry on. Drop --continue to start one "
                                  "here, or pass --resume ID for a session saved in another folder.");
     }
-    return {latest, store.load(latest)};
+    if (!latest->problem.empty()) {
+        throw std::runtime_error("The newest saved session file, " + latest->file + ", can't be read (" +
+                                 latest->problem + "), so --continue can't tell whether it is this folder's "
+                                 "last session. Repair or remove that file, or pass --resume ID.");
+    }
+    const std::string id = fs::u8path(latest->file).stem().u8string();
+    return {id, store.load(id)};
 }
 
 int runPrint(const Cli& cli) {
@@ -1194,9 +1235,11 @@ int runPrint(const Cli& cli) {
         }
     }
     // The interactive session's store (<GAIA home>/sessions), so a -p session is a saved chat too.
-    gaia::SessionStore sessions;
+    // Not opened for a run that neither saves nor carries on a session.
+    std::optional<gaia::SessionStore> sessions;
+    if (!cli.noSessionPersistence || cli.resumeGiven || cli.continueLast) sessions.emplace();
     const std::string folder = gaia::workingFolderUtf8();
-    PrintSession session = openPrintSession(cli, sessions, folder);
+    PrintSession session = sessions ? openPrintSession(cli, *sessions, folder) : PrintSession{};
     checkModelOnDisk(cli, settings);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;  // stdout carries only the answer
@@ -1262,12 +1305,18 @@ int runPrint(const Cli& cli) {
     const double secs =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     g_agent = nullptr;
-    // Whatever the turn's status, so a follow-up can pick up from where it stopped.
-    try {
-        sessions.save(session.id, agent.history(), folder);
-    } catch (const std::exception& e) {
-        throw std::runtime_error("The run ended, but its session " + session.id + " could not be saved, so "
-                                 "--resume and --continue can't carry it on: " + e.what());
+    // Whatever the turn's status, so a follow-up can pick up from where it stopped. The agent has
+    // already acted, so a failed save still reports the turn, just without a session_id.
+    std::string sessionSaveError;
+    if (!cli.noSessionPersistence) {
+        try {
+            sessions->save(session.id, agent.history(), folder);
+        } catch (const std::exception& e) {
+            sessionSaveError = e.what();
+            std::cerr << "gaiacpp: warning: the run ended, but its session " << session.id
+                      << " could not be saved, so --resume and --continue can't carry it on: " << e.what()
+                      << "\n";
+        }
     }
 
     const std::string status = result.value("status", "success");
@@ -1279,7 +1328,6 @@ int runPrint(const Cli& cli) {
                       {"steps", result.value("steps_taken", 0)},
                       {"tool_errors", result.value("tool_errors", 0)},
                       {"model", cfg.modelId},
-                      {"session_id", session.id},
                       {"duration_s", std::round(secs * 10) / 10},
                       {"peak_rss_mb", std::round(selfPeakRssMb() * 10) / 10},
                       {"cpu_s", std::round(selfCpuSeconds() * 100) / 100},
@@ -1296,6 +1344,14 @@ int runPrint(const Cli& cli) {
         const int stepsLimit = result["steps_limit"].get<int>();
         out["max_steps"] = stepsLimit == (std::numeric_limits<int>::max)() ? gaia::json(nullptr) : gaia::json(stepsLimit);
         out["step_limit_reached"] = status != "success" && result.value("steps_taken", 0) >= stepsLimit;
+    }
+    if (!cli.noSessionPersistence) {
+        if (sessionSaveError.empty()) {
+            out["session_id"] = session.id;
+        } else {
+            out["session_saved"] = false;
+            out["session_error"] = sessionSaveError;
+        }
     }
     if (result.contains("usage")) out["usage"] = usage;
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;

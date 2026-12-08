@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cctype>
 #include <chrono>
 #include <deque>
 #include <filesystem>
@@ -886,6 +887,8 @@ TEST_F(GaiacppCli, AnUnknownSessionOrAnEmptyFolderIsAnErrorNeverAFreshStart) {
     };
     usage(" --resume ../../etc/passwd", "--resume needs a session id");
     usage(" --resume x --continue", "not both");
+    usage(" --resume \"\"", "got an empty value");
+    usage(" --resume \"\" --continue", "got an empty value");
     std::string bin = GAIACPP_BIN;
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
     const gaia::ProcessResult stdio = gaia::ProcessRunner::run(
@@ -893,6 +896,124 @@ TEST_F(GaiacppCli, AnUnknownSessionOrAnEmptyFolderIsAnErrorNeverAFreshStart) {
         isolated());
     EXPECT_EQ(stdio.exitCode, 2) << stdio.stderr_output;
     EXPECT_NE(stdio.stderr_output.find("go with -p"), std::string::npos) << stdio.stderr_output;
+}
+
+TEST_F(GaiacppCli, ContinueMatchesTheFolderHoweverItIsWrittenAndUsesTheFileName) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("Saved here."), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Continued."), 50, 0, 5));
+    const gaia::ProcessResult first = run(mock, "");
+    ASSERT_EQ(first.exitCode, 0) << first.stderr_output;
+    const fs::path sessions = dir_ / "gaia-home" / "sessions";
+    const fs::path saved = sessions / (json::parse(first.stdout_output).value("session_id", "") + ".json");
+    json file = json::parse(std::ifstream(saved));
+    // The same folder written another way, and a file whose name is not the id inside it.
+    std::string folder = file["working_directory"].get<std::string>() + "/./";
+#ifdef _WIN32
+    for (auto& c : folder) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+#endif
+    file["working_directory"] = folder;
+    std::ofstream(sessions / "renamed-session.json") << file.dump();
+    fs::remove(saved);
+
+    const gaia::ProcessResult cont = run(mock, "", " --continue");
+    ASSERT_EQ(cont.exitCode, 0) << cont.stderr_output;
+    EXPECT_EQ(json::parse(cont.stdout_output).value("session_id", ""), "renamed-session");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_TRUE(carriesAnswer(bodies[1], "Saved here.")) << bodies[1];
+}
+
+TEST_F(GaiacppCli, ContinueStopsAtANewerSessionFileItCannotRead) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("Saved here."), 50, 0, 5));
+    ASSERT_EQ(run(mock, "").exitCode, 0);
+    const fs::path broken = dir_ / "gaia-home" / "sessions" / "newer.json";
+    std::ofstream(broken) << "{ not json";
+    fs::last_write_time(broken, fs::file_time_type::clock::now() + std::chrono::hours(1));
+
+    const gaia::ProcessResult r = run(mock, "", " --continue");
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    const json out = json::parse(r.stdout_output, nullptr, false);
+    ASSERT_TRUE(out.is_object()) << r.stdout_output;
+    EXPECT_EQ(out.value("status", ""), "error");
+    EXPECT_NE(out.value("result", "").find("newer.json"), std::string::npos) << out.dump();
+    EXPECT_NE(out.value("result", "").find("can't be read"), std::string::npos) << out.dump();
+    EXPECT_EQ(mock.requestCount(), 1) << "an older session was carried on instead";
+}
+
+TEST_F(GaiacppCli, ASessionThatCantBeSavedStillReportsTheTurn) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("First."), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Done anyway."), 50, 0, 5));
+    const gaia::ProcessResult first = run(mock, "");
+    ASSERT_EQ(first.exitCode, 0) << first.stderr_output;
+    const std::string id = json::parse(first.stdout_output).value("session_id", "");
+    const fs::path sessions = dir_ / "gaia-home" / "sessions";
+    const fs::path saved = sessions / (id + ".json");
+
+    // Read-only file and folder: the session still loads, but saving over it fails.
+    const auto readOnly = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write;
+    fs::permissions(saved, readOnly, fs::perm_options::remove);
+    fs::permissions(sessions, readOnly, fs::perm_options::remove);
+    bool canStillSave = false;
+    {
+        const fs::path probe = sessions / "probe.tmp";
+        std::ofstream out(probe);
+        if (out.is_open()) {
+            out << "x";
+            out.close();
+            std::error_code ec;
+            fs::rename(probe, sessions / "probe-target.json", ec);
+            canStillSave = true;  // a new file could be written in the folder
+            fs::remove(probe, ec);
+            fs::remove(sessions / "probe-target.json", ec);
+        }
+    }
+#ifdef _WIN32
+    {
+        // Windows ignores a folder's read-only flag; what fails is replacing the read-only file.
+        std::ofstream(sessions / "probe.tmp") << "x";
+        std::error_code ec;
+        fs::copy_file(saved, sessions / "probe-target.json", ec);
+        fs::permissions(sessions / "probe-target.json", readOnly, fs::perm_options::remove, ec);
+        fs::rename(sessions / "probe.tmp", sessions / "probe-target.json", ec);
+        canStillSave = !ec;
+        fs::permissions(sessions / "probe-target.json", readOnly, fs::perm_options::add, ec);
+        fs::remove(sessions / "probe.tmp", ec);
+        fs::remove(sessions / "probe-target.json", ec);
+    }
+#endif
+    if (canStillSave) {
+        fs::permissions(sessions, readOnly, fs::perm_options::add);
+        fs::permissions(saved, readOnly, fs::perm_options::add);
+        GTEST_SKIP() << "this account can still write read-only files, so a failed save can't be staged";
+    }
+
+    const gaia::ProcessResult r = run(mock, "", " --resume " + id);
+    fs::permissions(sessions, readOnly, fs::perm_options::add);
+    fs::permissions(saved, readOnly, fs::perm_options::add);
+    EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+    const json out = json::parse(r.stdout_output, nullptr, false);
+    ASSERT_TRUE(out.is_object()) << r.stdout_output;
+    EXPECT_EQ(out.value("status", ""), "success");
+    EXPECT_EQ(out.value("result", ""), "Done anyway.");
+    EXPECT_FALSE(out.contains("session_id")) << "no id to resume when nothing was saved";
+    EXPECT_EQ(out.value("session_saved", true), false);
+    EXPECT_FALSE(out.value("session_error", "").empty());
+    EXPECT_NE(r.stderr_output.find("could not be saved"), std::string::npos) << r.stderr_output;
+}
+
+TEST_F(GaiacppCli, NoSessionPersistenceSavesNothingAndReportsNoId) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("Not kept."), 50, 0, 5));
+    const gaia::ProcessResult r = run(mock, "", " --no-session-persistence");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    const json out = json::parse(r.stdout_output);
+    EXPECT_FALSE(out.contains("session_id"));
+    EXPECT_FALSE(out.contains("session_saved"));
+    const fs::path sessions = dir_ / "gaia-home" / "sessions";
+    EXPECT_TRUE(!fs::exists(sessions) || fs::is_empty(sessions)) << "a session file was written";
 }
 
 TEST_F(GaiacppCli, ServeWithoutAKeyDoesNotStart) {
