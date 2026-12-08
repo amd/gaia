@@ -24,10 +24,12 @@
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/shell_guard.h>
+#include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
 #include "cli_setup.h"
 #include "gaia_agent.h"
+#include "gaia_setup.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -241,7 +243,11 @@ std::string promptSummary(const std::string& tool, const json& args) {
         return one("path") + "\n\nBefore:\n" + shownBlock(argOf(args, "old_string")) + "\n\nAfter:\n" +
                shownBlock(argOf(args, "new_string"));
     }
-    if (tool == "web_fetch" || tool == "open_url") return one("url");
+    if (tool == "web_fetch") {
+        const std::string passed = WebTools::forwardedUrl(argOf(args, "url"));
+        return passed.empty() ? one("url") : "Send " + visible(passed, Shown::Name) + " to another site: " + one("url");
+    }
+    if (tool == "open_url") return one("url");
     if (tool == "web_search") return one("query");
     if (tool.rfind("git_", 0) == 0) {
         return "This repository's own git settings name a program for git to start. Run git here anyway?";
@@ -947,8 +953,17 @@ json StdioServer::runModelCommand(const std::string& arg) {
                 {"detail", "Unknown model '" + arg + "'. Models this server can run now: " +
                                (names.empty() ? std::string("(none downloaded)") : names) + "."}};
     }
+    std::string nextEffort = options_.launchEffort;
+    if (nextEffort.empty()) {
+        try {
+            nextEffort = savedThinkingLevel(target);
+        } catch (const std::exception& e) {
+            return {{"type", "error"}, {"detail", e.what()}};
+        }
+    }
     AgentConfig cfg = current;
     cfg.modelId = target;
+    cfg.reasoningEffort = nextEffort;
     const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
                                                                   : agent_.resolveCloudProvider(cfg);
     applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
@@ -1013,6 +1028,14 @@ json StdioServer::memoryDump() {
 }
 
 json StdioServer::runTurn(const std::string& query) {
+    if (options_.launchEffort.empty()) {
+        AgentConfig cfg = agent_.config();
+        const std::string saved = savedThinkingLevel(cfg.modelId);
+        if (cfg.reasoningEffort != saved) {
+            cfg.reasoningEffort = saved;
+            agent_.setConfig(cfg);
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         runId_ = "run-" + std::to_string(++turnCounter_);

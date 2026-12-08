@@ -136,6 +136,15 @@ def _register_agent_memory_ops(agent) -> None:
 # endpoint looks up the handler here to resolve a pending confirmation.
 _active_sse_handlers: dict = {}  # session_id -> SSEOutputHandler
 
+
+def active_turn_written_files(session_id: str) -> list[str]:
+    """Absolute paths written so far in *session_id*'s running turn."""
+    handler = _active_sse_handlers.get(session_id)
+    if handler is None or not hasattr(handler, "turn_ledger"):
+        return []
+    return handler.turn_ledger.written_files()
+
+
 # asyncio keeps only weak references to tasks; this set keeps them alive.
 _background_tasks: set = set()
 

@@ -1322,6 +1322,70 @@ TEST_F(GaiacppCli, AnEffortTheModelRefusesEndsTheRunNamingTheLevelsItTakes) {
     EXPECT_EQ(mock.requestCount(), 1) << "a refused setting is not retried";
 }
 
+TEST_F(GaiacppCli, PrintModeHonorsSavedThinkingLevelAndFlagOverridesIt) {
+    const fs::path cfg = dir_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "low"}}}}.dump();
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+
+    auto runModel = [&](const std::string& model, const std::string& extraArgs = "") {
+        bench::MockLlmServer mock;
+        mock.setModelsList(R"({"data":[
+            {"id":"Qwen4-35B-A3B-GGUF","downloaded":true},
+            {"id":"Gemma-4-E4B-it-GGUF","downloaded":true}]})");
+        mock.pushResponse(json{{"choices", json::array({{{"message", finalAnswer("ok")}}})}}.dump());
+        auto env = isolated();
+        env["GAIA_CONFIG_FILE"] = cfg.string();
+        const std::string cmd = bin + " -p hi -m " + model + " --base-url " + mock.baseUrl() +
+                                " --native-tools always --output-format json --no-memory --no-skills --no-web" +
+                                extraArgs;
+        const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+        return std::make_pair(r, mock.receivedBodies());
+    };
+
+    // Saved level applies automatically in -p.
+    {
+        const auto [r, bodies] = runModel("Qwen4-35B-A3B-GGUF");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_EQ(bodies.size(), 1u);
+        const json body = json::parse(bodies[0]);
+        EXPECT_EQ(body.value("reasoning_effort", ""), "low");
+        EXPECT_EQ(body["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+        EXPECT_DOUBLE_EQ(body["temperature"].get<double>(), 1.0);
+    }
+
+    // Explicit --effort off beats saved level and flips enable_thinking + sampling to non-thinking.
+    {
+        const auto [r, bodies] = runModel("Qwen4-35B-A3B-GGUF", " --effort off");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_EQ(bodies.size(), 1u);
+        const json body = json::parse(bodies[0]);
+        EXPECT_EQ(body.value("reasoning_effort", ""), "off");
+        EXPECT_EQ(body["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+        EXPECT_DOUBLE_EQ(body["temperature"].get<double>(), 0.7);
+        EXPECT_DOUBLE_EQ(body["presence_penalty"].get<double>(), 1.5);
+    }
+
+    // Another model with no saved level sends no reasoning_effort.
+    {
+        const auto [r, bodies] = runModel("Gemma-4-E4B-it-GGUF");
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        ASSERT_EQ(bodies.size(), 1u);
+        const json body = json::parse(bodies[0]);
+        EXPECT_FALSE(body.contains("reasoning_effort"));
+    }
+
+    // Stale/invalid saved level fails loudly before any request reaches the model.
+    std::ofstream(cfg) << json{{"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "medium"}}}}.dump();
+    {
+        const auto [r, bodies] = runModel("Qwen4-35B-A3B-GGUF");
+        EXPECT_EQ(r.exitCode, 1);
+        EXPECT_TRUE(bodies.empty());
+        EXPECT_NE((r.stdout_output + r.stderr_output).find("low, high, xhigh"), std::string::npos)
+            << r.stdout_output << r.stderr_output;
+    }
+}
+
 // A plain OpenAI-compatible endpoint (not Lemonade) that logs every request it gets: with the
 // tools that reach other services switched off, and the tool protocol and reply limit named
 // (so nothing asks the server about its models or window), a headless run talks to nothing but

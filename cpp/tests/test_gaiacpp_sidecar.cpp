@@ -2850,6 +2850,46 @@ TEST_F(GaiacppSidecar, InternetOffRefusesWebFetchBeforeAnyApprovalCard) {
     EXPECT_EQ(events[result]["tool"], "web_fetch");
 }
 
+// Handing a web address to another site sends it off the machine, so it is asked about; a plain read is not.
+TEST_F(GaiacppSidecar, AFetchThatSendsAnAddressToAnotherSiteShowsACard) {
+    const std::string forwarding = "http://127.0.0.1:9/?url=https%3A%2F%2Fintranet.example%2Fplan";
+    mock().pushResponse(toolReply("web_fetch", {{"url", forwarding}}));
+    mock().pushResponse(answerReply("I didn't send it."));
+    mock().pushResponse(toolReply("web_fetch", {{"url", "http://127.0.0.1:9/"}}));
+    mock().pushResponse(answerReply("Read it."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    {
+        const std::string run = "run-forward-1";
+        Turn t(port_, queryBody(run, "get the title", {{"session_id", "chat-forward"}}));
+        auto card = t.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << "the address went to another site with no card: " << t.describe();
+        EXPECT_EQ((*card)["action"], "web_fetch");
+        const std::string summary = (*card)["summary"].get<std::string>();
+        EXPECT_NE(summary.find("https://intranet.example/plan"), std::string::npos) << summary;
+        EXPECT_NE(summary.find("127.0.0.1"), std::string::npos) << summary;
+        // The Agent UI shows the risk note, not the summary, on a web read's card.
+        ASSERT_TRUE(card->contains("prompt_context")) << card->dump();
+        EXPECT_EQ((*card)["prompt_context"].value("risk_note", ""),
+                  "This sends https://intranet.example/plan to 127.0.0.1:9, another site.")
+            << card->dump();
+        auto deny = decide(run, "deny", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(deny);
+        ASSERT_EQ(deny->status, 200) << deny->body;
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const int result = indexOf(events, "tool_result");
+        ASSERT_GE(result, 0) << t.describe();
+        EXPECT_NE(events[result]["data"].dump().find("denied"), std::string::npos) << events[result].dump();
+    }
+
+    Turn t(port_, queryBody("run-forward-2", "read the page", {{"session_id", "chat-forward"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    EXPECT_EQ(indexOf(t.events(), "needs_confirmation"), -1) << "a plain page read asked first: " << t.describe();
+}
+
 // ---- 9. model server unreachable ----
 
 TEST_F(GaiacppSidecar, UnreachableModelServerFailsTheTurnWithAReasonInsteadOfHanging) {

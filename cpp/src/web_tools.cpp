@@ -706,8 +706,77 @@ json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, 
                 spans.emplace_back(start, end);
             }
         }
+        bool keywordFallback = false;
+        if (spans.empty() && needle.find_first_of(" \t\r\n") != std::string::npos) {
+            // Small models often pass a bag of keywords to `find` instead of an exact substring.
+            // Fall back to passages matching distinctive words rather than dropping the whole page.
+            static const std::set<std::string> kStopWords = {
+                "the", "and", "for", "per", "with", "from", "that", "this", "into", "about",
+                "are", "was", "were", "have", "has", "not", "all", "can", "will", "how", "what",
+            };
+            std::vector<std::string> terms;
+            for (size_t i = 0; i < needle.size();) {
+                while (i < needle.size() && !std::isalnum(static_cast<unsigned char>(needle[i]))) ++i;
+                const size_t start = i;
+                while (i < needle.size() && (std::isalnum(static_cast<unsigned char>(needle[i])) ||
+                                             needle[i] == '.' || needle[i] == '-' || needle[i] == '_')) {
+                    ++i;
+                }
+                if (i > start) {
+                    std::string tok = needle.substr(start, i - start);
+                    while (!tok.empty() && (tok.back() == '.' || tok.back() == '-' || tok.back() == '_')) {
+                        tok.pop_back();
+                    }
+                    if (tok.size() >= 3 && kStopWords.find(tok) == kStopWords.end() &&
+                        std::find(terms.begin(), terms.end(), tok) == terms.end()) {
+                        terms.push_back(std::move(tok));
+                    }
+                }
+            }
+            if (terms.size() >= 2) {
+                std::vector<std::pair<size_t, size_t>> rawSpans;
+                for (const auto& term : terms) {
+                    for (size_t at = hay.find(term, offset); at != std::string::npos; at = hay.find(term, at + term.size())) {
+                        const size_t start =
+                            utf8Start(text, (std::max)(offset, at >= kFindContextChars ? at - kFindContextChars : 0));
+                        const size_t end = utf8Start(text, (std::min)(total, at + term.size() + kFindContextChars));
+                        rawSpans.emplace_back(start, end);
+                    }
+                }
+                if (!rawSpans.empty()) {
+                    std::sort(rawSpans.begin(), rawSpans.end());
+                    std::vector<std::pair<size_t, size_t>> merged;
+                    for (const auto& sp : rawSpans) {
+                        if (!merged.empty() && sp.first <= merged.back().second) {
+                            merged.back().second = (std::max)(merged.back().second, sp.second);
+                        } else {
+                            merged.push_back(sp);
+                        }
+                    }
+                    std::vector<std::pair<size_t, std::pair<size_t, size_t>>> scored;
+                    scored.reserve(merged.size());
+                    for (const auto& sp : merged) {
+                        const std::string_view slice(hay.data() + sp.first, sp.second - sp.first);
+                        size_t distinct = 0;
+                        for (const auto& term : terms) {
+                            if (slice.find(term) != std::string_view::npos) ++distinct;
+                        }
+                        scored.push_back({distinct, sp});
+                    }
+                    std::stable_sort(scored.begin(), scored.end(), [](const auto& a, const auto& b) {
+                        return a.first > b.first;
+                    });
+                    for (const auto& [score, sp] : scored) {
+                        (void)score;
+                        spans.push_back(sp);
+                    }
+                    keywordFallback = true;
+                }
+            }
+        }
         out["find"] = find;
         out["matches"] = spans.size();
+        if (keywordFallback) out["find_fallback"] = "keywords";
         if (spans.empty()) {
             out["text"] = "";
             out["note"] = "No occurrence of '" + find + "' " +
@@ -742,6 +811,9 @@ json pageWindow(const WebPageCache::Page& page, size_t offset, size_t maxChars, 
             }
         }
         out["text"] = body;
+        if (keywordFallback && !out.contains("note")) {
+            out["note"] = "Exact phrase '" + find + "' was not found; showing passages matching its keywords." + again;
+        }
         return out;
     }
     const size_t end = utf8Start(text, (std::min)(total, offset + maxChars));
@@ -1233,8 +1305,255 @@ ToolInfo WebTools::webFetch(std::shared_ptr<WebPageCache> cache) {
     };
     info.callback = [cache](const json& args) { return doWebFetch(args, cache); };
     // Reading a page asks nothing, as on Full-featured; internet off refuses it before it runs.
-    info.policy = ToolPolicy::ALLOW;
+    // Handing another address to a site sends it to a third party, so that asks, every time.
+    info.policy = ToolPolicy::CONFIRM;
+    info.needsConfirm = [](const json& args) {
+        return args.contains("url") && args["url"].is_string() && !forwardedUrl(args["url"].get<std::string>()).empty();
+    };
+    info.allowAlways = false;
     return info;
+}
+
+namespace {
+
+// More passes than any real page address needs; one that still decodes after them asks.
+constexpr int kMaxForwardDecodes = 8;
+
+bool asciiAlpha(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+bool asciiDigit(unsigned char c) { return c >= '0' && c <= '9'; }
+bool hostByte(unsigned char c) { return asciiAlpha(c) || asciiDigit(c) || c == '-' || c == '_' || c >= 0x80; }
+bool schemeByte(unsigned char c) { return asciiAlpha(c) || asciiDigit(c) || c == '+' || c == '-' || c == '.'; }
+
+enum class HostKind { None, Single, Dotted, Ip };
+
+struct Authority {
+    HostKind kind = HostKind::None;
+    std::string host;
+    bool port = false;
+    bool userinfo = false;
+    size_t end = 0;
+};
+
+bool ipv4(const std::string& h) {
+    int parts = 0;
+    size_t i = 0;
+    while (i <= h.size()) {
+        const size_t dot = (std::min)(h.find('.', i), h.size());
+        const std::string part = h.substr(i, dot - i);
+        if (part.empty() || part.size() > 3 ||
+            !std::all_of(part.begin(), part.end(), [](unsigned char c) { return asciiDigit(c); }) ||
+            std::stoi(part) > 255) {
+            return false;
+        }
+        ++parts;
+        i = dot + 1;
+    }
+    return parts == 4;
+}
+
+bool ipv6(const std::string& h, bool bracketed) {
+    const auto colons = std::count(h.begin(), h.end(), ':');
+    if (colons < 2) return false;
+    // In brackets it is an address, zone and all; bare, only the forms a time or a ratio can't take.
+    if (bracketed) return true;
+    if (colons != 7 && h.find("::") == std::string::npos) return false;
+    return std::all_of(h.begin(), h.end(), [](unsigned char c) {
+               return asciiDigit(c) || (c >= 'a' && c <= 'f') || c == ':' || c == '.';
+           });
+}
+
+// What the host-and-port text starting at `from` in lower-case `s` names, read as a URL authority.
+Authority authorityAt(const std::string& s, size_t from) {
+    Authority a;
+    a.end = (std::min)(s.find_first_of("/?#&=;,+ \f\v", from), s.size());
+    std::string text = s.substr(from, a.end - from);
+    if (const size_t at = text.rfind('@'); at != std::string::npos) {
+        a.userinfo = true;
+        text.erase(0, at + 1);
+    }
+    std::string portText;
+    if (!text.empty() && text[0] == '[') {
+        const size_t close = text.find(']');
+        a.host = text.substr(1, close == std::string::npos ? std::string::npos : close - 1);
+        if (close != std::string::npos && close + 1 < text.size()) {
+            if (text[close + 1] != ':') return a;
+            portText = text.substr(close + 2);
+        }
+        if (ipv6(a.host, true)) a.kind = HostKind::Ip;
+    } else if (ipv6(text, false)) {
+        a.host = text;
+        a.kind = HostKind::Ip;
+        return a;
+    } else {
+        const size_t colon = text.find(':');
+        a.host = text.substr(0, colon);
+        if (colon != std::string::npos) portText = text.substr(colon + 1);
+    }
+    if (!portText.empty()) {
+        if (portText.size() > 5 ||
+            !std::all_of(portText.begin(), portText.end(), [](unsigned char c) { return asciiDigit(c); })) {
+            a.kind = HostKind::None;
+            return a;
+        }
+        a.port = true;
+    }
+    if (a.kind == HostKind::Ip) return a;
+    while (!a.host.empty() && a.host.back() == '.') a.host.pop_back();
+    if (a.host.empty() || a.host[0] == '.' || a.host.find("..") != std::string::npos) return a;
+    if (ipv4(a.host)) {
+        a.kind = HostKind::Ip;
+    } else if (std::all_of(a.host.begin(), a.host.end(), [](unsigned char c) { return hostByte(c) || c == '.'; })) {
+        const size_t dot = a.host.rfind('.');
+        const unsigned char tld = dot == std::string::npos ? 0 : static_cast<unsigned char>(a.host[dot + 1]);
+        const unsigned char first = static_cast<unsigned char>(a.host[0]);
+        if (dot == std::string::npos) {
+            if (asciiAlpha(first) || first >= 0x80) a.kind = HostKind::Single;
+        } else if (asciiAlpha(tld) || tld >= 0x80) {
+            a.kind = HostKind::Dotted;
+        }
+    }
+    return a;
+}
+
+// File types a page's own path or query names; a bare `name.ext` ending a value is a file, not a site.
+bool fileName(const std::string& host) {
+    static const std::set<std::string> kExtensions = {
+        "7z", "action", "asp", "aspx", "bat", "bmp", "bz2", "c", "cc", "cfg", "cfm", "cgi", "cjs", "cpp", "css",
+        "csv", "deb", "dll", "dmg", "do", "doc", "docx", "exe", "gif", "go", "gz", "h", "hpp", "htm", "html",
+        "ico", "ini", "ipynb", "java", "jpeg", "jpg", "js", "json", "jsp", "jsx", "kt", "log", "md", "mjs",
+        "mp3", "mp4", "msi", "pdf", "php", "phtml", "pl", "png", "ppt", "pptx", "ps1", "py", "rar", "rb", "rpm",
+        "rs", "rst", "scss", "sh", "shtml", "svg", "tar", "tgz", "toml", "ts", "tsv", "tsx", "txt", "wav",
+        "webm", "webp", "whl", "xhtml", "xls", "xlsx", "xml", "xz", "yaml", "yml", "zip"};
+    return kExtensions.count(host.substr(host.rfind('.') + 1)) > 0;
+}
+
+bool sameSite(const std::string& host, const std::string& site) {
+    auto under = [](const std::string& sub, const std::string& parent) {
+        return sub.size() > parent.size() + 1 && sub.compare(sub.size() - parent.size(), parent.size(), parent) == 0 &&
+               sub[sub.size() - parent.size() - 1] == '.';
+    };
+    return !host.empty() &&
+           (host == site || under(host, site) || (host.find('.') != std::string::npos && under(site, host)));
+}
+
+// Length of the UTF-8 space or BOM at `i`, which a server may trim like an ASCII space; 0 if none.
+size_t unicodeSpaceAt(const std::string& s, size_t i) {
+    auto at = [&s, i](size_t k) { return i + k < s.size() ? static_cast<unsigned char>(s[i + k]) : 0u; };
+    const unsigned char b0 = at(0), b1 = at(1), b2 = at(2);
+    if (b0 == 0xC2 && (b1 == 0x85 || b1 == 0xA0)) return 2;
+    if (b0 == 0xE1 && b1 == 0x9A && b2 == 0x80) return 3;
+    if (b0 == 0xE2 && b1 == 0x80 && ((b2 >= 0x80 && b2 <= 0x8A) || b2 == 0xA8 || b2 == 0xA9 || b2 == 0xAF)) return 3;
+    if (b0 == 0xE2 && b1 == 0x81 && b2 == 0x9F) return 3;
+    if (b0 == 0xE3 && b1 == 0x80 && b2 == 0x80) return 3;
+    if (b0 == 0xEF && b1 == 0xBB && b2 == 0xBF) return 3;
+    return 0;
+}
+
+// One decode pass, with what a lenient URL parser ignores, trims or reads as a slash made plain.
+std::string decodeOnce(const std::string& s) {
+    const std::string decoded = urlDecode(s, false);
+    std::string out;
+    for (size_t i = 0; i < decoded.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(decoded[i]);
+        if (c == '\t' || c == '\r' || c == '\n') continue;
+        if (c < 0x20 || c == 0x7F) {
+            out.push_back(' ');
+        } else if (const size_t len = unicodeSpaceAt(decoded, i)) {
+            out.push_back(' ');
+            i += len - 1;
+        } else {
+            out.push_back(c == '\\' ? '/' : static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+std::string WebTools::forwardedUrl(const std::string& url) {
+    std::string origin, path;
+    if (!splitUrl(url, origin, path)) return "";
+    std::string site = hostOf(origin);
+    while (!site.empty() && site.back() == '.') site.pop_back();
+    // `path` holds the path and query; the fragment never reaches the server.
+    std::string rest = path;
+    bool converged = false;
+    for (int i = 0; i < kMaxForwardDecodes && !converged; ++i) {
+        std::string once = decodeOnce(rest);
+        converged = once == rest;
+        rest = std::move(once);
+    }
+    auto shown = [&rest](size_t from) {
+        const size_t end = rest.find_first_of("& \f\v", from);
+        const std::string s = rest.substr(from, end == std::string::npos ? std::string::npos : end - from);
+        return s.empty() ? rest : s;
+    };
+    // Still encoded after every pass: what it decodes to can't be checked, so it asks.
+    if (!converged && decodeOnce(rest) != rest) return shown(0);
+
+    const std::string lower = detail::lowerAscii(rest);
+    const size_t n = lower.size();
+    auto elsewhere = [&site](const Authority& a) { return !sameSite(a.host, site); };
+
+    // An address with a scheme: `https://host`, any `scheme://`, and the lenient `https:/host` and `https:host`.
+    for (size_t i = 0; i + 1 < n; ++i) {
+        if (lower[i] != ':' || (i > 0 && !schemeByte(lower[i - 1]))) continue;
+        size_t j = i;
+        while (j > 0 && schemeByte(lower[j - 1]) && lower[j - 1] != '+') --j;
+        // A scheme starts at a letter; `+`, `.`, `-` or digits in front of it are a space or noise to a server.
+        while (j < i && !asciiAlpha(lower[j])) ++j;
+        if (j == i) continue;
+        const std::string scheme = lower.substr(j, i - j);
+        if (lower.compare(i, 3, "://") == 0) {
+            const Authority a = authorityAt(lower, i + 3);
+            if (a.kind == HostKind::None || elsewhere(a)) return shown(j);
+        } else if (scheme == "http" || scheme == "https") {
+            const Authority a = authorityAt(lower, lower[i + 1] == '/' ? i + 2 : i + 1);
+            if (a.kind != HostKind::None && elsewhere(a)) return shown(j);
+        }
+    }
+    // A scheme-relative address, `//host/path`.
+    for (size_t i = 0; i + 2 < n; ++i) {
+        if (lower.compare(i, 2, "//") != 0) continue;
+        size_t p = i + 2;
+        while (p < n && lower[p] == '/') ++p;
+        const Authority a = authorityAt(lower, p);
+        const bool value = i > 0 && std::string("=?&;,").find(lower[i - 1]) != std::string::npos;
+        const bool hostLike = a.kind == HostKind::Dotted || a.kind == HostKind::Ip || a.port ||
+                              (a.kind == HostKind::Single && value);
+        if (hostLike && elsewhere(a)) return shown(i);
+        i = p - 1;
+    }
+    // An IP address, or a host with a port or a user name, anywhere in the path or query.
+    for (size_t i = 0; i < n; ++i) {
+        if (i > 0 && std::string("/?&=;,+ ").find(lower[i - 1]) == std::string::npos) continue;
+        const Authority a = authorityAt(lower, i);
+        const bool named = a.kind == HostKind::Dotted || a.kind == HostKind::Ip;
+        if ((a.kind == HostKind::Ip || ((a.port || a.userinfo) && named)) && elsewhere(a)) return shown(i);
+    }
+    // A bare host where a reader or proxy takes one: the first path segment, and each query key and value.
+    std::vector<size_t> starts;
+    const size_t query = lower.find('?');
+    if (!lower.empty() && lower[0] == '/') {
+        size_t first = 1;
+        while (first < lower.size() && (lower[first] == '+' || lower[first] == ' ')) ++first;
+        starts.push_back(first);
+    }
+    if (query != std::string::npos) {
+        for (size_t p = query + 1; p <= n; ++p) {
+            // A query reads `+` as a space, and a list of hosts may be split by commas.
+            if (p == query + 1 || std::string("&;=,+ ").find(lower[p - 1]) != std::string::npos) starts.push_back(p);
+        }
+    }
+    for (size_t from : starts) {
+        if (from >= n) continue;
+        const Authority a = authorityAt(lower, from);
+        const bool ends = !a.port && !a.userinfo && (a.end >= n || lower[a.end] != '/');
+        const bool hostLike = (a.kind == HostKind::Dotted && !(ends && fileName(a.host))) ||
+                              a.kind == HostKind::Ip || (a.kind == HostKind::Single && a.port);
+        if (hostLike && elsewhere(a)) return shown(from);
+    }
+    return "";
 }
 
 json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache) {

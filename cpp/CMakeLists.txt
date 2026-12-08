@@ -430,6 +430,18 @@ else()
     message(STATUS "GAIA SSL: not available (HTTP only)")
 endif()
 
+# gzip Content-Encoding support — auto-detected so web_fetch can decode compressed pages.
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+    target_compile_definitions(gaia_core PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+    target_link_libraries(gaia_core PRIVATE ZLIB::ZLIB)
+    set(GAIA_REQUIRE_FIND_ZLIB TRUE)
+    message(STATUS "GAIA ZLIB: enabled")
+else()
+    set(GAIA_REQUIRE_FIND_ZLIB FALSE)
+    message(STATUS "GAIA ZLIB: not available (gzip responses unsupported)")
+endif()
+
 # ---------------------------------------------------------------------------
 # gaiacpp: the general-purpose GAIA agent (headless, serve, interactive)
 # ---------------------------------------------------------------------------
@@ -465,6 +477,10 @@ if(GAIA_BUILD_GAIA_AGENT)
     if(OpenSSL_FOUND)
         target_compile_definitions(gaiacpp PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
         target_link_libraries(gaiacpp PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(gaiacpp PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(gaiacpp PRIVATE ZLIB::ZLIB)
     endif()
     if(WIN32)
         target_link_libraries(gaiacpp PRIVATE psapi ws2_32)
@@ -600,6 +616,10 @@ if(GAIA_BUILD_TESTS)
         target_compile_definitions(tests_mock PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
         target_link_libraries(tests_mock PRIVATE OpenSSL::SSL OpenSSL::Crypto)
     endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(tests_mock PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(tests_mock PRIVATE ZLIB::ZLIB)
+    endif()
 
     target_compile_definitions(tests_mock PRIVATE
         GAIA_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
@@ -713,10 +733,14 @@ if(GAIA_BUILD_BENCHMARKS)
             $<TARGET_PROPERTY:httplib::httplib,INTERFACE_INCLUDE_DIRECTORIES>)
     endif()
 
-    # OpenSSL defines must match gaia_core for httplib header consistency
+    # OpenSSL / ZLIB defines must match gaia_core for httplib header consistency
     if(OpenSSL_FOUND)
         target_compile_definitions(gaia_benchmarks PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
         target_link_libraries(gaia_benchmarks PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(gaia_benchmarks PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(gaia_benchmarks PRIVATE ZLIB::ZLIB)
     endif()
 
     # Windows: psapi for GetProcessMemoryInfo

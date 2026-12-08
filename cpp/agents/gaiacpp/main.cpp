@@ -583,6 +583,8 @@ struct Settings {
     std::string transcribeModel, audioBaseUrl, imageModel;
     int maxHelpers = -1;  // -1 = sized to the model
     gaia::ServerOrigin server;  // what chose cfg.baseUrl
+    // Effort chosen explicitly by --effort, GAIA_REASONING_EFFORT, or gaiacpp's settings file.
+    std::string launchEffort;
 };
 
 Settings buildSettings(const Cli& cli) {
@@ -692,6 +694,7 @@ Settings buildSettings(const Cli& cli) {
 
     // --mcp contacts no model, so it reads nothing of GAIA's.
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
+    const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
     const bool windowGiven = fileSetsWindow || !gaia::getEnvVar("GAIA_CONTEXT_SIZE").empty() || cli.ctxSize > 0 ||
                              !cli.provider.empty();
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
@@ -738,6 +741,15 @@ Settings buildSettings(const Cli& cli) {
 
     // A hosted model reached through Lemonade has the provider's window, not a local one.
     const std::string model = merged.value("modelId", "");
+    const std::string explicitEffort = merged.value("reasoningEffort", "");
+    // Stdio reads thinking_levels per turn and on /model switches so a stale entry surfaces as a turn error.
+    // When both model and server override GAIA's setup, only models with thinking_levels read config.json,
+    // so --model + --base-url still recovers from a broken config.json.
+    if (reachesModel && !appChild && explicitEffort.empty() &&
+        (!explicitTarget || !gaia::knownThinkingLevels(model).empty())) {
+        const std::string saved = gaia::savedThinkingLevel(model);
+        if (!saved.empty()) merged["reasoningEffort"] = saved;
+    }
     if (!windowGiven && (model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0)) {
         merged["contextSize"] = 131072;
     } else if (!windowGiven) {
@@ -777,6 +789,7 @@ Settings buildSettings(const Cli& cli) {
     s.cfg.debug = cli.debug;
     s.mcpConfig = mcpConfig;
     s.server = server;
+    s.launchEffort = explicitEffort;
     // A key the user chose wins; GAIA's own export (env.sh) may hold a key its restarted server dropped.
     gaia::dropForeignLemonadeKey(gaiaServer);
     bool gaiaKey = false;
@@ -1030,6 +1043,7 @@ int runStdio(const Cli& cli) {
         so.editRoots = {gaia::workingFolderUtf8()};
         so.memory = options.memory;
         so.nativeTools = launchMode;
+        so.launchEffort = settings.launchEffort;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
         gaia::StdioServer server(agent, std::cin, wire, so);
