@@ -2578,16 +2578,22 @@ class EmbeddedLemonade:
 
     # -- backends ---------------------------------------------------------
 
-    def install_backend(self, spec: str, timeout: float = 1800.0) -> None:
+    def install_backend(self, spec: str, timeout: float = 1800.0) -> Dict:
         """Download an inference backend into the private cache.
 
         Backends are not part of the embeddable artifact. ``llamacpp:cpu`` and
         ``llamacpp:vulkan`` together are ~141 MB and cover GAIA's default
         models; ``llamacpp:rocm`` pulls a ~4.3 GB per-GPU ROCm runtime.
+        Lemonade can report success yet keep an older build, so one still
+        short of ``installed`` is installed once more with ``--force``.
 
         Args:
             spec: ``recipe:backend``, e.g. ``llamacpp:vulkan``.
             timeout: Seconds to allow the download.
+
+        Returns:
+            The backend's ``/system-info`` entry after installing, or ``{}``
+            when Lemonade doesn't report it.
 
         Raises:
             EmbeddedLemonadeError: No instance is running, or the install
@@ -2606,18 +2612,53 @@ class EmbeddedLemonade:
                 f"API key. Run `gaia lemonade embedded stop` then `start` to "
                 f"re-record it."
             )
+        self._run_backend_install(spec, status.port, api_key, timeout, force=False)
+        entry = self._backend_entry(spec, status.port, api_key)
+        if entry.get("state") in ("installable", "update_required", "update_available"):
+            log.warning(
+                "Lemonade kept %s at %s (%s); installing again with --force",
+                spec,
+                entry.get("version") or "no version",
+                entry.get("state"),
+            )
+            self._run_backend_install(spec, status.port, api_key, timeout, force=True)
+            entry = self._backend_entry(spec, status.port, api_key)
+        log.info("Installed backend %s: %s", spec, entry.get("state"))
+        return entry
 
+    def _backend_entry(self, spec: str, port: int, api_key: str) -> Dict:
+        """``recipes.<recipe>.backends.<backend>`` from ``/system-info``, or ``{}``."""
+        recipe, _, backend = spec.partition(":")
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/v1/system-info",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                info = json.loads(response.read().decode("utf-8"))
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise EmbeddedLemonadeError(
+                f"Installed backend '{spec}', but GAIA's Lemonade Server on port "
+                f"{port} didn't report it afterwards: {e}. Read {self.log_path}."
+            ) from e
+        recipes = info.get("recipes") if isinstance(info, dict) else None
+        entry = recipes.get(recipe) if isinstance(recipes, dict) else None
+        backends = entry.get("backends") if isinstance(entry, dict) else None
+        found = backends.get(backend) if isinstance(backends, dict) else None
+        return found if isinstance(found, dict) else {}
+
+    def _run_backend_install(
+        self, spec: str, port: int, api_key: str, timeout: float, force: bool
+    ) -> None:
+        """Run ``lemonade backends install`` for *spec* against *port*."""
+        argv = [str(self.client_path), "--port", str(port), "backends", "install"]
+        if force:
+            argv.append("--force")
+        argv.append(spec)
         env = child_env({"LEMONADE_API_KEY": api_key})
         try:
             result = subprocess.run(
-                [
-                    str(self.client_path),
-                    "--port",
-                    str(status.port),
-                    "backends",
-                    "install",
-                    spec,
-                ],
+                argv,
                 env=env,
                 capture_output=True,
                 text=True,
@@ -2636,7 +2677,6 @@ class EmbeddedLemonade:
             raise EmbeddedLemonadeError(
                 f"Installing backend '{spec}' failed (exit "
                 f"{result.returncode}): {(result.stderr or result.stdout).strip()}. "
-                f"Run `{self.client_path} --port {status.port} backends` to see "
+                f"Run `{self.client_path} --port {port} backends` to see "
                 f"which specs this machine supports."
             )
-        log.info("Installed backend %s", spec)

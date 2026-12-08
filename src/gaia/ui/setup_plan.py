@@ -60,10 +60,12 @@ def _lemonade() -> Dict[str, Any]:
     except (choice.LemonadeChoiceError, GaiaConfigError) as e:
         raise SetupPlanError(str(e)) from e
     external = info["mode"] == choice.MODE_EXTERNAL
-    return {
+    lemonade = {
         "mode": info["mode"],
         "url": info["base_url"] if external else running_embedded_lemonade_url(),
     }
+    lemonade["remote"] = not _is_local(lemonade)
+    return lemonade
 
 
 def _client(url: Optional[str]):
@@ -417,7 +419,7 @@ def _catalog(
         is_cloud_model_entry,
         runs_on_npu,
     )
-    from gaia.sd.settings import image_model_choices
+    from gaia.sd.settings import DEFAULT_IMAGE_MODEL, image_model_choices
 
     same = model_choice.ids_match
     lemonade_list = (
@@ -439,7 +441,9 @@ def _catalog(
     ]
     # Listed so Settings can remove them; setup never offers to download one.
     image_models = [
-        c["id"] for c in image_model_choices(lemonade_list) if c["downloaded"]
+        c["id"]
+        for c in image_model_choices(lemonade_list, system_info)
+        if c["downloaded"]
     ]
     known = [*planned, *_known_chat_models(capacity), *offered, *image_models]
     # GAIA's own models: a Lemonade-only model the user made the chat model is
@@ -537,6 +541,13 @@ def _catalog(
                 and (entry is None or model_choice.is_chat_catalog_entry(entry)),
                 "support": None if is_image else model_choice.support_label(model_id),
                 "reads_images": model_choice.reads_images(model_id),
+                # Lemonade's own label: describes the model, never picks it for a job.
+                # An image model already on the server, offered beside SDXL-Turbo.
+                "image_choice": is_image
+                and downloaded
+                and not same(model_id, DEFAULT_IMAGE_MODEL),
+                "vision_label": "vision"
+                in {str(label).lower() for label in (entry or {}).get("labels") or []},
                 "feature_tier": model_choice.feature_tier(model_id),
                 "source": _model_source(entry),
                 # Only what runs here, never config-only Flash; the user's own stays.
@@ -693,6 +704,7 @@ def build_plan(
         "npu": _npu_status(capacity),
         "system": _system_summary(system_info, client),
         "vision_model": _saved_vision_model(),
+        "image_model": _saved_image_model(),
     }
 
 
@@ -911,6 +923,16 @@ def choose_chat_model(
         raise SetupPlanError(str(e)) from e
 
 
+def _saved_image_model() -> Optional[str]:
+    """The image-creation model Settings saved; None is SDXL-Turbo, GAIA's own."""
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    try:
+        return GaiaConfig.load().image_model
+    except GaiaConfigError as e:
+        raise SetupPlanError(str(e)) from e
+
+
 def _saved_vision_model() -> Optional[str]:
     from gaia.config import GaiaConfig, GaiaConfigError
 
@@ -1029,11 +1051,17 @@ def set_model_skipped(
         _refuse_withheld(model_id)
     if skipped:
         plan = build_plan(profile, skip_chat_model)
-        planned = [e["id"] for e in plan["catalog"] if e["planned"]]
-        if not any(model_choice.ids_match(model_id, m) for m in planned):
+        # A vision model already on disk is skippable too: setup would test it.
+        skippable = [
+            e["id"]
+            for e in plan["catalog"]
+            if e["planned"]
+            or (model_choice.ROLE_VISION in e["roles"] and e["downloaded"])
+        ]
+        if not any(model_choice.ids_match(model_id, m) for m in skippable):
             raise UnknownModel(
                 f"{model_id} is not one of the models setup downloads "
-                f"({', '.join(planned)}), so there is nothing to skip."
+                f"({', '.join(skippable)}), so there is nothing to skip."
             )
     try:
         model_choice.set_skipped(model_id, skipped)

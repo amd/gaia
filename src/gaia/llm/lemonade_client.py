@@ -3262,41 +3262,41 @@ OPTIONAL_CHAT_MODELS = (
 
 NPU_BACKEND_SPEC = "flm:npu"
 
-#: FLM backend states Lemonade fixes itself through ``/install``.
-_NPU_BACKEND_FIXABLE_STATES = frozenset(
+#: Backend states Lemonade fixes itself through ``/install``.
+_BACKEND_FIXABLE_STATES = frozenset(
     {"installable", "update_required", "update_available"}
 )
 
 
-def _flm_npu_backend(system_info: Any) -> Dict[str, Any]:
-    """``recipes.flm.backends.npu`` from ``/system-info``, or ``{}``."""
+def _backend_entry(system_info: Any, recipe: str, backend: str) -> Dict[str, Any]:
+    """``recipes.<recipe>.backends.<backend>`` from ``/system-info``, or ``{}``."""
     recipes = system_info.get("recipes") if isinstance(system_info, dict) else None
-    recipe = (recipes or {}).get("flm") if isinstance(recipes, dict) else None
-    backends = recipe.get("backends") if isinstance(recipe, dict) else None
-    backend = backends.get("npu") if isinstance(backends, dict) else None
-    return backend if isinstance(backend, dict) else {}
+    entry = recipes.get(recipe) if isinstance(recipes, dict) else None
+    backends = entry.get("backends") if isinstance(entry, dict) else None
+    found = backends.get(backend) if isinstance(backends, dict) else None
+    return found if isinstance(found, dict) else {}
 
 
-def _npu_backend_not_ready(model_name: str, backend: Dict[str, Any]) -> str:
-    """Why *model_name* can't download while Lemonade's FLM backend isn't ready."""
+def npu_runtime_not_ready(backend: Dict[str, Any]) -> str:
+    """Why Lemonade's FLM backend *backend* can't run NPU models, and what to do."""
     version = str(backend.get("version") or "").strip()
     runtime = f"FastFlowLM {version}" if version else "FastFlowLM"
     state = str(backend.get("state") or "not reported")
     detail = str(backend.get("message") or "").strip().rstrip(".")
     said = f"{state}: {detail}" if detail else state
     release = str(backend.get("release_url") or "").strip()
-    if state in _NPU_BACKEND_FIXABLE_STATES:
+    if state in _BACKEND_FIXABLE_STATES:
         todo = (
-            f"Install the FastFlowLM release Lemonade needs ({release}), then "
-            if release
-            else "Update FastFlowLM to the release Lemonade needs, then "
-        ) + "restart Lemonade and try again"
+            "GAIA couldn't update it to the release Lemonade needs"
+            + (f" ({release})" if release else "")
+            + ". Check that this PC can reach github.com, then try again"
+        )
     else:
         todo = "Restart Lemonade and try again"
     return (
-        f"{model_name} can't download: Lemonade's NPU runtime ({runtime}) isn't "
-        f"ready ({said}). {todo}; if it still fails, Lemonade's log names the "
-        "reason, and https://amd-gaia.ai/docs/guides/npu has the setup steps."
+        f"Lemonade's NPU runtime ({runtime}) isn't ready ({said}). {todo}; if it "
+        "still fails, Lemonade's log names the reason, and "
+        "https://amd-gaia.ai/docs/guides/npu has the setup steps."
     )
 
 
@@ -7118,11 +7118,14 @@ class LemonadeClient:
     def _token_tables_go_on_gpu(self, backend: Optional[str]) -> bool:
         """Whether a load on *backend* (None: Lemonade's default) has a GPU for its tables.
 
-        Without a GPU, Lemonade's Vulkan build runs on the CPU and naming
-        ``Vulkan0`` stops llama-server from starting.
+        ``Vulkan0`` must name the one GPU there is, or llama-server won't start:
+        so not with no GPU, not with several, and not on a server GAIA doesn't
+        run here, whose devices and driver limits it can't vouch for.
         """
-        from gaia.llm.model_fit import gpu_available
+        from gaia.llm.model_fit import gpu_count
 
+        if self.is_users_server() or not _is_local_url(self.base_url):
+            return False
         try:
             info = self.get_system_info(timeout=15)
         except LemonadeAuthError:
@@ -7136,7 +7139,7 @@ class LemonadeClient:
         if backend is None:
             llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
             backend = llamacpp.get("default_backend")
-        return backend == "vulkan" and gpu_available(info.get("devices") or {})
+        return backend == "vulkan" and gpu_count(info.get("devices") or {}) == 1
 
     def _post_embedder_load(
         self,
@@ -9445,7 +9448,8 @@ class LemonadeClient:
         Args:
             spec: Backend specification in recipe:backend format
                 (e.g. 'flm:npu', 'llamacpp:vulkan')
-            force: Bypass hardware filtering checks
+            force: Bypass hardware filtering checks, and download even when
+                Lemonade would keep an installed older version
             timeout: Request timeout in seconds (backend installation can be slow)
 
         Returns:
@@ -9475,13 +9479,34 @@ class LemonadeClient:
                 explain_tls_failure(f"Failed to install backend {spec}: {e}")
             ) from e
 
+    def install_backend_current(self, spec: str, timeout: int = 300) -> Dict[str, Any]:
+        """Install or update *spec*, and return its ``/system-info`` status after.
+
+        Lemonade can report success yet keep an older backend, so one still
+        short of ``installed`` is installed once more with ``force``.
+        """
+        recipe, backend = split_backend_spec(spec)
+        self.install_backend(spec, timeout=timeout)
+        status = _backend_entry(self.get_system_info(), recipe, backend)
+        if status.get("state") in _BACKEND_FIXABLE_STATES:
+            self.log.warning(
+                "Lemonade kept %s at %s (%s) after installing it; installing "
+                "again with force",
+                spec,
+                status.get("version") or "no version",
+                status.get("state"),
+            )
+            self.install_backend(spec, force=True, timeout=timeout)
+            status = _backend_entry(self.get_system_info(), recipe, backend)
+        return status
+
     def ensure_npu_backend(self, model_name: str) -> None:
         """Make the FLM backend *model_name* needs ready, if it is an FLM model.
 
         Lemonade lists FLM models only while its backend state is exactly
         ``installed``, and answers a pull for an unlisted one with a misleading
-        ``user`` namespace error. So the backend is installed or updated when
-        Lemonade can do that, then checked again. Raises
+        ``user`` namespace error. So the backend is installed or updated
+        (:meth:`install_backend_current`) and checked again. Raises
         :class:`LemonadeClientError` on a PC that cannot run the backend, or
         when it is still not ready.
         """
@@ -9493,12 +9518,15 @@ class LemonadeClient:
         reason = recipe_unavailable_reason("flm", info)
         if reason:
             raise LemonadeClientError(f"{model_name} {reason}.")
-        backend = _flm_npu_backend(info)
-        if backend.get("state") in _NPU_BACKEND_FIXABLE_STATES:
-            self.install_backend(NPU_BACKEND_SPEC, timeout=NPU_BACKEND_INSTALL_TIMEOUT)
-            backend = _flm_npu_backend(self.get_system_info())
+        backend = _backend_entry(info, "flm", "npu")
+        if backend.get("state") in _BACKEND_FIXABLE_STATES:
+            backend = self.install_backend_current(
+                NPU_BACKEND_SPEC, timeout=NPU_BACKEND_INSTALL_TIMEOUT
+            )
         if backend.get("state") != "installed":
-            raise LemonadeClientError(_npu_backend_not_ready(model_name, backend))
+            raise LemonadeClientError(
+                f"{model_name} can't download: {npu_runtime_not_ready(backend)}"
+            )
 
     def get_recipe_status(self, recipe: str) -> Optional[Dict[str, Any]]:
         """Get the status of a specific recipe from system-info.
@@ -12064,8 +12092,8 @@ class LemonadeClient:
             raise LemonadeClientError(
                 f"The Lemonade address {redact_url_userinfo(self.base_url)} has no "
                 "http:// or https://. Give the full address, for example "
-                "http://localhost:13305, wherever it was set (LEMONADE_BASE_URL, "
-                "--lemonade-url or `gaia lemonade connect`)."
+                "http://localhost:13305, wherever it was set (for example "
+                "LEMONADE_BASE_URL or --lemonade-url)."
             ) from e
 
         except requests.exceptions.ReadTimeout as e:

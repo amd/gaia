@@ -562,6 +562,25 @@ def lemonade_target(monkeypatch):
     return use
 
 
+@pytest.mark.parametrize(
+    "url, remote",
+    [
+        ("http://192.168.1.50:13305", True),
+        ("http://gpu-box.lan:13305", True),
+        ("http://127.0.0.1:13305", False),
+        ("http://localhost:13305", False),
+    ],
+)
+def test_the_plan_says_when_the_users_server_is_on_another_pc(
+    lemonade_target, url, remote
+):
+    """Setup's "this PC" lines are wrong for a server on another PC (#10107)."""
+    from gaia.llm import lemonade_choice
+
+    lemonade_target(lemonade_choice.MODE_EXTERNAL, base_url=url)
+    assert sp._lemonade()["remote"] is remote
+
+
 def test_gaias_own_not_running_never_asks_the_default_port(
     lemonade_target, monkeypatch
 ):
@@ -573,7 +592,12 @@ def test_gaias_own_not_running_never_asks_the_default_port(
         lambda self: pytest.fail(f"asked {self.base_url}, not GAIA's own server"),
     )
     plan = sp.build_plan()
-    assert plan["lemonade"] == {"mode": "gaia", "url": None, "reachable": False}
+    assert plan["lemonade"] == {
+        "mode": "gaia",
+        "url": None,
+        "reachable": False,
+        "remote": False,
+    }
     assert plan["chat_model"]["downloaded"] is None
     assert plan["decided_after_server"] is True
     assert plan["download_gb"] and plan["download_gb"] > 5
@@ -985,6 +1009,20 @@ def test_catalog_lists_every_downloaded_image_model_for_settings(image_box):
     assert "SD-1.5" not in ids and "RealESRGAN" not in ids
 
 
+def test_setup_offers_the_image_models_on_the_server_and_the_saved_choice(
+    image_box, config_file
+):
+    """Setup offers them beside SDXL-Turbo, and starts on the one Settings saved."""
+    config_file.write_text(json.dumps({"image_model": "SD-Turbo"}))
+    plan = sp.build_plan()
+    assert plan["image_model"] == "SD-Turbo"
+    for model_id in ("SD-Turbo", "SDXL-Base-1.0"):
+        assert _entry(plan, model_id)["image_choice"] is True
+    sdxl = next((e for e in plan["catalog"] if e["id"] == "SDXL-Turbo"), None)
+    assert sdxl is None or sdxl["image_choice"] is False
+    assert not any(e["image_choice"] for e in plan["catalog"] if not e["downloaded"])
+
+
 def test_a_listed_image_model_is_removed_like_any_other_model(
     client, image_box, config_file
 ):
@@ -1002,6 +1040,20 @@ def test_a_listed_image_model_is_removed_like_any_other_model(
         ({"id": "fireworks.glm-5p3-flash", "labels": ["chat"]}, False),
         ({"id": "openrouter.some-model", "labels": ["chat", "cloud"]}, False),
         ({"id": "user.My-Local-GGUF", "labels": ["chat"], "device": "none"}, True),
+        # Engines GAIA hasn't evaluated chat on are not offered (#10110).
+        (
+            {
+                "id": "Qwen4-35B-A3B-Loom",
+                "labels": ["chat", "vision"],
+                "recipe": "loom",
+            },
+            False,
+        ),
+        (
+            {"id": "Some-Model-Hybrid", "labels": ["chat"], "recipe": "ryzenai-llm"},
+            False,
+        ),
+        ({"id": "Some-Model-LLAMACPP", "labels": ["chat"], "recipe": "LlamaCpp"}, True),
     ],
 )
 def test_catalog_tells_a_local_model_from_a_cloud_one(
@@ -1079,6 +1131,26 @@ def test_a_skipped_model_leaves_the_download_and_says_what_stops(flm_box):
     assert DEFAULT_MODEL_NAME not in [m["id"] for m in plan["models"]]
     assert _entry(plan, DEFAULT_MODEL_NAME)["skipped"]
     assert plan["download_gb"] == pytest.approx(0.3)
+
+
+def test_skip_for_now_records_gemma_on_disk_that_setup_no_longer_plans(
+    flm_box, config_file
+):
+    """The user's own chat model drops Gemma from the plan, but it is on disk and
+    setup would test it; Skip for now must be able to say no (#10110)."""
+    flm_box(downloaded=(FLM, DEFAULT_MODEL_NAME))
+    config_file.write_text(json.dumps({"default_model": FLM}))
+    assert not _entry(sp.build_plan(), DEFAULT_MODEL_NAME)["planned"]
+    sp.set_model_skipped(DEFAULT_MODEL_NAME, True)
+    assert json.loads(config_file.read_text())["skipped_models"] == [DEFAULT_MODEL_NAME]
+    assert _entry(sp.build_plan(), DEFAULT_MODEL_NAME)["skipped"]
+
+
+def test_a_vision_model_not_on_disk_or_planned_is_not_skippable(flm_box, config_file):
+    flm_box(downloaded=(FLM,))
+    config_file.write_text(json.dumps({"default_model": FLM}))
+    with pytest.raises(sp.UnknownModel):
+        sp.set_model_skipped(DEFAULT_MODEL_NAME, True)
 
 
 def test_picking_a_skipped_model_takes_it_off_the_skip_list(flm_box, config_file):
@@ -1747,3 +1819,22 @@ def test_a_download_asked_for_by_name_that_may_not_fit_is_warned_about(running):
     assert "may not fit this PC" in warnings[0]
     assert "asked for it by name" in warnings[0]
     assert sp.extra_model_fit_warnings([]) == []
+
+
+def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
+    """A model Lemonade labels vision is described as such, never used for images."""
+    fake = flm_box()
+    listed = fake.list_models
+
+    def with_vision_label(show_all=False):
+        data = listed(show_all)["data"]
+        for e in data:
+            if e["id"] == FLM:
+                e["labels"] = ["chat", "vision"]
+        return {"data": data}
+
+    fake.list_models = with_vision_label
+    plan = sp.build_plan()
+    flm = _entry(plan, FLM)
+    assert flm["vision_label"] is True and flm["reads_images"] is False
+    assert _entry(plan, DEFAULT_EMBEDDING_MODEL)["vision_label"] is False

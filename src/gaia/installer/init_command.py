@@ -2818,8 +2818,10 @@ class InitCommand:
             return True
 
         from gaia.llm.lemonade_client import (
+            NPU_BACKEND_INSTALL_TIMEOUT,
             LemonadeClient,
             LemonadeClientError,
+            npu_runtime_not_ready,
             split_backend_spec,
         )
 
@@ -2832,6 +2834,7 @@ class InitCommand:
             recipe_name = recipe or profile_config.get("recipe", spec_recipe)
             recipe_status = client.get_recipe_status(recipe_name)
 
+            backend_info = {}
             if recipe_status:
                 backends = recipe_status.get("backends", {})
                 backend_info = backends.get(backend_key, {})
@@ -2842,7 +2845,39 @@ class InitCommand:
 
             # Install the backend
             self._print(f"   Installing backend: {backend_spec}...")
-            client.install_backend(backend_spec)
+            if spec_recipe == "flm":
+                # A stale FLM backend hides every NPU model, so check it updated.
+                status = client.install_backend_current(
+                    backend_spec, timeout=NPU_BACKEND_INSTALL_TIMEOUT
+                )
+                if status.get("state") != "installed":
+                    self._print_error(npu_runtime_not_ready(status))
+                    return False
+            else:
+                # An older llama.cpp still runs models, so a failed update warns.
+                had_build = backend_info.get("state") in (
+                    "update_required",
+                    "update_available",
+                )
+                try:
+                    status = client.install_backend_current(backend_spec)
+                except LemonadeClientError as e:
+                    if not had_build:
+                        raise
+                    self._warn_kept_backend(backend_spec, backend_info, e)
+                    return True
+                # A Lemonade that reports no state is taken at its word, as before.
+                state = status.get("state") if isinstance(status, dict) else None
+                if state not in (None, "installed"):
+                    if not had_build:
+                        self._print_error(
+                            f"Backend '{backend_spec}' isn't ready after installing "
+                            f"it ({state}). "
+                            f"{self._server_problem_hint()}"
+                        )
+                        return False
+                    self._warn_kept_backend(backend_spec, status, None)
+                    return True
             self._print_success(f"Backend '{backend_spec}' installed")
             return True
 
@@ -2850,6 +2885,18 @@ class InitCommand:
             self._print_error(f"Failed to install backend '{backend_spec}': {e}")
             self._print_error(self._server_problem_hint())
             return False
+
+    def _warn_kept_backend(self, backend_spec, backend_info, error) -> None:
+        """Say Lemonade kept an older build of *backend_spec*, and why."""
+        version = str(backend_info.get("version") or "").strip()
+        build = f"its older build {version}" if version else "its older build"
+        why = f": {error}" if error else ""
+        self._print_warning(
+            f"Backend '{backend_spec}' wasn't updated, so Lemonade keeps {build} "
+            f"({backend_info.get('state')}){why}. Models still run on it. Check "
+            "that this PC can reach github.com, then run `gaia init` again to "
+            "update it."
+        )
 
     def _apply_profile_to(self, config) -> None:
         """Record this profile, its device and the chat model setup chose."""
@@ -3737,8 +3784,8 @@ class InitCommand:
         return roles[0]
 
     def _vision_test_model(self, client) -> Optional[str]:
-        """The model setup leaves reading images; None on a cloud chat setup, or on
-        an NPU chat model that reads no images."""
+        """The model setup leaves reading images; None on a cloud chat setup, on
+        an NPU chat model that reads no images, or when the user skipped it."""
         from gaia.config import GaiaConfig
         from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, runs_on_npu
 
@@ -3750,7 +3797,11 @@ class InitCommand:
         chosen = GaiaConfig.load().vision_model
         if chosen:
             return chosen
-        return chat if model_choice.reads_images(chat) else DEFAULT_MODEL_NAME
+        if model_choice.reads_images(chat):
+            return chat
+        if model_choice.is_skipped(DEFAULT_MODEL_NAME, model_choice.skipped_models()):
+            return None
+        return DEFAULT_MODEL_NAME
 
     def _verify_setup(self) -> bool:
         """

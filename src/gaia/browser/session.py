@@ -51,9 +51,14 @@ _HOSTNAME_RE = re.compile(
 )
 
 
+def _sessions_path() -> Path:
+    """``~/.gaia/browser/sessions``, without creating it."""
+    return Path.home() / ".gaia" / "browser" / "sessions"
+
+
 def sessions_dir() -> Path:
     """``~/.gaia/browser/sessions``, created 0700 on first use."""
-    d = Path.home() / ".gaia" / "browser" / "sessions"
+    d = _sessions_path()
     d.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
         try:
@@ -222,6 +227,12 @@ def load(url: str) -> Optional[Dict[str, Any]]:
             f"{path} and sign in again."
         ) from e
     return json.loads(plaintext.decode("utf-8"))
+
+
+def has_saved(url: str) -> bool:
+    """Whether a sign-in is saved for ``url``'s origin. Decrypts and creates nothing."""
+    origin = origin_of(url)
+    return (_sessions_path() / f"{_slug(origin)}.enc").is_file()
 
 
 def forget(url: str) -> bool:

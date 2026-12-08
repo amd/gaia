@@ -1320,7 +1320,7 @@ TEST_F(GaiacppStdio, ADecisionForAnotherApprovalIsDropped) {
 
 TEST_F(GaiacppStdio, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
     const fs::path source = work_ / "src" / "a.py", sibling = work_ / "src" / "b.py",
-                   above = work_ / "c.py", hook = work_ / ".git" / "hooks" / "pre-commit";
+                   above = work_ / "c.py", hook = work_ / ".vscode" / "tasks.json";
     mock_.pushResponse(toolCall("file_write", {{"path", source.string()}, {"content", "1"}}));
     mock_.pushResponse(answer("One."));
     mock_.pushResponse(toolCall("file_edit", {{"path", source.string()}, {"old_string", "1"}, {"new_string", "2"}}));
@@ -1353,7 +1353,7 @@ TEST_F(GaiacppStdio, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
 
     ask("write the hook");
     const json hooked = waitFor("needs_confirmation", 3);
-    ASSERT_TRUE(hooked.is_object()) << "a .git file still asks";
+    ASSERT_TRUE(hooked.is_object()) << "a dot-folder file still asks";
     EXPECT_FALSE(hooked.contains("always_scope")) << "no folder grant where a write can run code: " << hooked.dump();
     decide("always", hooked["confirm_id"]);  // a host that sends it anyway
     ASSERT_TRUE(waitTerminal(4).is_object());

@@ -737,8 +737,14 @@ class OutputHandler(ABC):
         return bool(self.auto_approve_gated_tools) or auto_approve_env_enabled()
 
     def edit_is_auto_accepted(self, tool_name: str, tool_args: Any) -> bool:
-        """True when "accept edits" covers this call: a file edit in the workspace."""
+        """True when "accept edits" covers this call: a file edit in the workspace.
+
+        Never one carrying a risk note, such as a file a skill's command grant
+        would then run (``Agent._note_grant_runs_edit``).
+        """
         if not self.accept_edits or tool_name not in PATH_TOOLS:
+            return False
+        if isinstance(tool_args, dict) and tool_args.get(RISK_NOTE_ARG):
             return False
         target = edit_target(tool_args)
         return bool(target) and edit_is_inside(target, self.edit_roots)

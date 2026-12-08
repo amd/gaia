@@ -17,6 +17,7 @@
 #include <gaia/agent.h>
 #include <gaia/automation_store.h>
 #include <gaia/document_index.h>
+#include <gaia/egress.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/process.h>
@@ -194,6 +195,8 @@ protected:
     std::string turnContext() const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
+    /// Keeps the result for remember's source check and flags instructions planted in it.
+    void onToolResult(const std::string& name, const json& args, json& result) override;
 
     UsageStats sideUsage() const override;
 
@@ -383,6 +386,8 @@ private:
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
     mutable std::mutex shownCardsMu_;
+    mutable std::mutex toolMaterialMu_;
+    std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded
     mutable std::map<std::string, std::string> shownCards_;  // suggestion id -> the approval card last built for it
     mutable std::mutex learnedNotesMu_;
     mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged
@@ -421,6 +426,11 @@ private:
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
+    std::mutex egressMu_;     // guards the two below
+    EgressGuard egress_;      // this turn's private reads and what web tools sent; reset each turn
+    size_t egressNoted_ = 0;  // turnToolCalls() already given to egress_
+    /// Ask before a web or MCP call carries text this turn read from a private source.
+    void installEgressGate(std::shared_ptr<const Workspace> startRoots);
     std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
