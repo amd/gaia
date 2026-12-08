@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 """The image model, size and steps a user can pick, read off Lemonade's catalog.
 
-Each Lemonade image model publishes ``image_defaults``: its default width,
-height and steps, and a ``soft_pixel_cap`` past which it degrades. The sizes
-offered here stay under that cap, so a saved setting is one the model can run.
+Each Lemonade image model publishes its default width, height and steps, and a
+``soft_pixel_cap`` past which it degrades: as ``image_defaults`` up to Lemonade
+11.8, as ``recipe_options`` from 2026.50. The sizes offered here stay under that
+cap, so a saved setting is one the model can run.
 """
 
 from __future__ import annotations
@@ -36,10 +37,19 @@ CANDIDATE_SIZES = (
 IMAGE_RECIPES = frozenset({"sd-cpp", "thenoise"})
 
 
+def image_defaults(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """An image model's defaults, under either name Lemonade has given them."""
+    defaults = entry.get("image_defaults")
+    if isinstance(defaults, dict):
+        return defaults
+    options = entry.get("recipe_options")
+    return options if isinstance(options, dict) and options else None
+
+
 def _model_choice(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     from gaia.llm.lemonade_client import LemonadeClient
 
-    defaults = entry.get("image_defaults")
+    defaults = image_defaults(entry)
     labels = entry.get("labels") or []
     if not isinstance(defaults, dict) or "image" not in labels:
         return None

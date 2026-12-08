@@ -5272,6 +5272,8 @@ TEST_F(GaiacppSidecar, HybridModelInQueryResolvesAndEmitsRoute) {
 
 TEST_F(GaiacppSidecar, HybridLaunchModelResolvesInInitAndQuery) {
     std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
+    // init checks the server's catalog for the model it resolves to, so the server must list it.
+    mock().setModelsList(R"({"data":[{"id":"amd.CustomCheap"}]})");
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("hybrid")}}));
 
     const auto init = send("GET", "/v1/gaia/init", bearer());
