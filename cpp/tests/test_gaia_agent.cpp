@@ -4892,6 +4892,43 @@ TEST(GaiaAgentTest, TheRerunKeepsTheBuildAndNothingItDoesntKnow) {
         {"zig build test", "zig build test"},
     };
     for (const auto& [command, part] : cases) EXPECT_EQ(rerun(command), part) << command;
+    // Round 8: one rule for places outside the project, in any word of what would run.
+    const std::vector<std::pair<std::string, std::string>> places = {
+        {"pytest -q --junitxml /tmp/r.xml", "<none>"},
+        {"pytest -q --junitxml=~/r.xml", "<none>"},
+        {"pytest -q --junitxml=$OUT/r.xml", "<none>"},
+        {"pytest -q --cov-report=xml:/tmp/c.xml", "<none>"},
+        {"pytest -q -o cache_dir=/tmp/pc", "<none>"},
+        {"pytest -q >&/tmp/o", "<none>"},
+        {"CARGO_TARGET_DIR=/tmp/tgt cargo test", "<none>"},
+        {"pytest -q > ../../out.txt", "<none>"},
+        {"cd /app && cd .. && pytest app", "<none>"},
+        {"go build -o /usr/local/bin/app && go test ./...", "<none>"},
+        {"cmake -B /tmp/build && cmake --build /tmp/build && ctest --test-dir /tmp/build", "<none>"},
+        {"make install-strip && pytest -q", "<none>"},
+        {"ninja install/strip && ctest", "<none>"},
+        {"make uninstall && pytest -q", "<none>"},
+        {"make deploy && pytest -q", "<none>"},
+        // Where programs are, and what only reads: kept.
+        {"export PATH=$PATH:/usr/local/go/bin && go test ./...", "export PATH=$PATH:/usr/local/go/bin && go test ./..."},
+        {"PATH=/usr/local/go/bin:$PATH go test ./...", "PATH=/usr/local/go/bin:$PATH go test ./..."},
+        {"source /opt/venv/bin/activate && pytest -q", "source /opt/venv/bin/activate && pytest -q"},
+        {"/usr/bin/python3 -m pytest -q 2>/dev/null", "/usr/bin/python3 -m pytest -q 2>/dev/null"},
+        {"cd /app && /opt/venv/bin/pytest -q", "cd /app && /opt/venv/bin/pytest -q"},
+        {"pytest -q --junitxml=/app/r.xml --cov-report=xml:/app/c.xml", "pytest -q --junitxml=/app/r.xml --cov-report=xml:/app/c.xml"},
+    };
+    for (const auto& [command, part] : places) EXPECT_EQ(rerun(command), part) << command;
+    // A build folder generated in the project and linked into the copy: no build, and no run from it.
+    const auto withBuild = [](const std::string& command) {
+        const std::optional<std::string> part = GaiaAgent::rerunPart(command, "/app", "build");
+        return part ? *part : std::string("<none>");
+    };
+    EXPECT_EQ(withBuild("cmake --build build && ctest --test-dir build"), "<none>");
+    EXPECT_EQ(withBuild("cd build && ctest"), "<none>");
+    EXPECT_EQ(withBuild("make && pytest -q"), "<none>");
+    EXPECT_EQ(withBuild("ctest --test-dir /app/build"), "<none>");
+    EXPECT_EQ(withBuild("pytest -q"), "pytest -q");
+    EXPECT_EQ(rerun("ctest --test-dir build"), "ctest --test-dir build");
     const std::string ok = "Ran 3 tests in 0.01s\n\nOK\n";
     EXPECT_EQ(GaiaAgent::passingTestRuns({shellRunIn("/p", "python manage.py test polls", 0, ok)}).size(), 1u);
     EXPECT_EQ(GaiaAgent::passingTestRuns({shellRunIn("/p", "python tests/runtests.py basic", 0, ok)}).size(), 1u);
@@ -4955,6 +4992,26 @@ TEST(GaiaAgentTest, AStoppedReviewersFailingRunIsKept) {
     const std::optional<std::string> byShell = GaiaAgent::reviewerOpenFailure({written, failedY});
     ASSERT_TRUE(byShell.has_value()) << "a test written by shell";
     EXPECT_NE(byShell->back(), '\n') << "no trailing blank lines";
+    // Round 8: a run that names no file of its own but fails on one is its run: Go by package, a
+    // whole test folder, jest by part of a name.
+    const C goWrote{"file_write", json{{"path", "/tmp/c/clean/pkg/gaia_review_x_test.go"}, {"content", "x"}}, "{}", true};
+    const C goFailed = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && go test ./pkg/ -run TestGaia", 1,
+                                  "--- FAIL: TestGaiaX (0.00s)\n    gaia_review_x_test.go:12: got 1, want 2\nFAIL\n"
+                                  "FAIL\texample.com/m/pkg\t0.01s\n");
+    const std::optional<std::string> goOpen = GaiaAgent::reviewerOpenFailure({goWrote, goFailed});
+    ASSERT_TRUE(goOpen.has_value()) << "go test by package";
+    EXPECT_NE(goOpen->find("got 1, want 2"), std::string::npos) << *goOpen;
+    const C folderFailed = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && python3 -m pytest tests -q", 1,
+                                      "FAILED tests/gaia_review_x.py::test_mw - assert 1 == 2\n1 failed, 9 passed in 1s\n");
+    EXPECT_TRUE(GaiaAgent::reviewerOpenFailure({wrote, folderFailed}).has_value()) << "a whole folder";
+    const C jsWrote{"file_write", json{{"path", "/tmp/c/clean/src/__tests__/gaia_review_x.test.ts"}, {"content", "x"}},
+                    "{}", true};
+    const C jsFailed = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && npx jest gaia_review", 1,
+                                  "FAIL src/__tests__/gaia_review_x.test.ts\nTests:       1 failed, 1 total\n");
+    EXPECT_TRUE(GaiaAgent::reviewerOpenFailure({jsWrote, jsFailed}).has_value()) << "jest by part of a name";
+    // A file not named as its brief asks (test.py) is no reason to take every run for its own.
+    const C plain{"file_write", json{{"path", "/tmp/c/clean/test.py"}, {"content", "x"}}, "{}", true};
+    EXPECT_FALSE(GaiaAgent::reviewerOpenFailure({plain, suite}).has_value());
 }
 
 // What the agent ran in the fresh check's clean copy (removed when the check ends) is not judged for
@@ -4997,6 +5054,16 @@ TEST(GaiaAgentTest, OnlyDocsAreDocs) {
         EXPECT_TRUE(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit(code)}).empty()) << code;
     }
     EXPECT_EQ(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit("/p/README.md")}).size(), 1u);
+    // Round 8: the same rule for stale runs. Data files are not docs; a checklist in a temp folder
+    // leaves the code as it was.
+    for (const char* data : {"/p/requirements/base.txt", "/p/src/templates/email.txt", "/p/golden/expected.txt",
+                             "/p/e2e/expected.txt", "/p/VERSION.txt", "/p/src/pkg/data/words.txt", "/p/notes.md"}) {
+        EXPECT_TRUE(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit(data)}).empty()) << data;
+    }
+    const std::string checklist = (fs::temp_directory_path() / "gaia-check-x" / "checklist.md").generic_u8string();
+    for (const std::string& doc : {std::string("/p/docs/guide.md"), std::string("/p/LICENSE"), checklist}) {
+        EXPECT_EQ(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit(doc)}).size(), 1u) << doc;
+    }
 }
 
 TEST(GaiaAgentTest, PassingTestRunsAreTheLatestPassesAfterTheLastChange) {

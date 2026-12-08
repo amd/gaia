@@ -538,6 +538,20 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         if (rel.empty() || isRebuiltCache(rel)) continue;
         if (std::any_of(done.begin(), done.end(), [&](const std::string& d) { return within(rel, d); })) continue;
         done.push_back(rel);
+        if (copy.generatedBuild.empty()) {
+            const fs::path at = fs::u8path(root) / fs::u8path(rel);
+            for (const char* marker : {"CMakeCache.txt", "build.ninja", "config.status", "meson-private"}) {
+                if (at.filename() == marker) {
+                    const std::string folder = fs::u8path(rel).parent_path().generic_u8string();
+                    copy.generatedBuild = folder.empty() ? "." : folder;
+                    break;
+                }
+                if (fs::exists(at / marker, ec)) {
+                    copy.generatedBuild = rel;
+                    break;
+                }
+            }
+        }
         if (!linkTree(fs::u8path(root) / fs::u8path(rel), fs::u8path(dest) / fs::u8path(rel), rel, leaveOut,
                       copy.linked)) {
             copy.notLinked.push_back(rel);

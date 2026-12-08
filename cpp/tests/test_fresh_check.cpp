@@ -473,6 +473,36 @@ TEST(FreshCheck, RebuiltCachesAreNotLinked) {
     fs::remove_all(root, ec);
 }
 
+// Round 8: an ignored build folder a generator wrote (CMake's cache, Ninja's build file) is named:
+// its files hold the project's paths, so a build in the copy would build the project or fail.
+TEST(FreshCheck, AGeneratedBuildFolderIsNamed) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_cmake");
+    fs::remove_all(root);
+    write(root / ".gitignore", "build/\nnode_modules/\n");
+    write(root / "lib.c", "int f(void) { return 1; }\n");
+    git(root, "init -q");
+    git(root, "-c user.email=t@t -c user.name=t add -A");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    write(root / "node_modules" / "dep" / "index.js", "module.exports = 1;\n");
+    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
+    {
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
+        ASSERT_FALSE(copy.dir.empty()) << copy.error;
+        EXPECT_EQ(copy.generatedBuild, "") << "a dependency folder is no build";
+        fresh::removeTree(dest.u8string());
+    }
+    write(root / "build" / "CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + root.u8string() + "\n");
+    {
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
+        ASSERT_FALSE(copy.dir.empty()) << copy.error;
+        EXPECT_EQ(copy.generatedBuild, "build");
+        fresh::removeTree(dest.u8string());
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 // The copy is a clone whose `origin` was the project: removed, so a command run in the copy (a
 // replayed `git push`, `git fetch`) can't reach the project through it. What changeDiff staged is
 // listed by path.

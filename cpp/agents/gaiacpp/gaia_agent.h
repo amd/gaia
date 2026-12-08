@@ -216,17 +216,21 @@ public:
     /// none failed (or it wrote or ran none).
     static std::optional<std::string> reviewerOpenFailure(const std::vector<CallSeen>& calls);
     /// The part of a passing test command to run again in a clean copy: the part that starts the
-    /// runner, with the `cd`, `export` or `source` lines before it; what follows (`| tail`, `&& git
-    /// commit`) and other steps before it (edits, installs, git) left out. nullopt when no runner starts
-    /// it, or what would run uses git, edits source files, runs a fixer or writes to an absolute path
-    /// outside `root`: a rerun must not change the project or anything outside the copy.
-    static std::optional<std::string> rerunPart(const std::string& command, const std::string& root);
+    /// runner, with the setup steps (`cd`, `export`, `source`) and known builds before it; what follows
+    /// (`| tail`, `&& git commit`) and the steps before it known not to matter (a look around, an
+    /// install, an edit, a linter) left out. nullopt when no runner starts it, a step before it is
+    /// none of these, what would run uses git or edits files, names a place outside `root` (an
+    /// absolute, `~`, `$` or `..` path), or builds with `linkedBuild` (the copy's generated build
+    /// folder, see fresh::CleanCopy) or runs from it: a rerun must change nothing outside the copy.
+    static std::optional<std::string> rerunPart(const std::string& command, const std::string& root,
+                                                const std::string& linkedBuild = "");
     /// The calls a claim is judged on: not those run in `copyDir` (the fresh check's clean copy, gone
     /// once the check ends), whatever they printed.
     static std::vector<CallSeen> callsOutside(const std::vector<CallSeen>& calls, const std::string& copyDir);
     /// Whether every path is documentation only: a README, CHANGELOG, LICENSE (and the like) with no
     /// extension or a doc one, or a .md, .mdx, .rst, .adoc or .txt file in a docs folder. Never a build
-    /// or dependency file (CMakeLists.txt, requirements.txt) or a file under a tests folder.
+    /// or dependency file (CMakeLists.txt, requirements.txt) or a file under a tests folder. The same
+    /// rule says which edits leave an earlier test run current.
     static bool onlyDocs(const std::vector<std::string>& paths);
     static constexpr size_t kReviewQuietCalls = 6;
     /// The fresh reviewer's limits: steps, the least time worth starting it with, and the diff it is

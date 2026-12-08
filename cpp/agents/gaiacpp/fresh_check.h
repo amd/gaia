@@ -78,6 +78,10 @@ struct CleanCopy {
     std::vector<std::string> linked;     // what the copy links to in the project (ignored files and folders)
     std::vector<std::string> notLinked;  // ignored files or folders that could not be linked (relative)
     std::string partial;  // why the copy lacks part of the project (submodules, LFS files); "" when whole
+    // An ignored build folder a generator wrote (CMake, Ninja, configure, Meson), linked from the
+    // project ("." for the project itself): its files name the project's paths, so a build run in the
+    // copy builds the project or fails. "" when none.
+    std::string generatedBuild;
 };
 
 /// A copy of `root` as git would hand it on: HEAD, then the changes not committed yet, then the
