@@ -1,8 +1,9 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 # A new user's first run of the Agent UI on real AMD hardware: the setup
-# screens, clicked in Chromium, from an empty home on a fresh Strix Halo, with a
-# real Lemonade and real model downloads, until every Test row passes.
+# screens, clicked in Chromium, from an empty home and an empty model cache on
+# a fresh Strix Halo, with a real Lemonade and real model downloads, until every
+# Test row passes.
 #
 # Every other run of these screens (test_setup_journey.yml,
 # test_installers_headless.yml) talks to installer/headless/fake_model_server.py,
@@ -95,6 +96,8 @@ jobs:
         timeout-minutes: 160
         env:
           GAIA_HOME: ${{ runner.temp }}\gaia_home
+          # An empty model cache, so the download is real: the pool shares one.
+          HF_HOME: ${{ runner.temp }}\hf_home
           HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
           HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
           NO_PROXY: "localhost,127.0.0.1"
@@ -104,7 +107,9 @@ jobs:
           GAIA_E2E_TIMEOUT_MINUTES: '150'
           GAIA_E2E_STEP_MINUTES: '120'
         run: |
-          if (Test-Path $env:GAIA_HOME) { throw "GAIA_HOME $env:GAIA_HOME already exists - this run would not start cold." }
+          foreach ($cold in @($env:GAIA_HOME, $env:HF_HOME)) {
+              if (Test-Path $cold) { throw "$cold already exists - this run would not start cold." }
+          }
           $logs = Join-Path $env:RUNNER_TEMP 'agent-ui-setup'
           New-Item -ItemType Directory -Force -Path $logs | Out-Null
           $ui = Join-Path $env:GITHUB_WORKSPACE 'src\gaia\apps\webui'
@@ -132,6 +137,7 @@ jobs:
           # Only what this step started: the backend, then GAIA's own Lemonade.
           Stop-Process -Id $backend.Id -Force -ErrorAction SilentlyContinue
           & gaia lemonade embedded stop
+          Remove-Item -Recurse -Force $env:HF_HOME -ErrorAction SilentlyContinue
           if ($code -ne 0) { throw "Setup did not finish through the Agent UI on real hardware; the Playwright output above names the screen, and the screenshots, trace and backend log are uploaded." }
 
       - name: Upload screens, trace and logs
