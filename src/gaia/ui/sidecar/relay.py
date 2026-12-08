@@ -308,6 +308,38 @@ def _user_wait(event: Dict[str, Any], answers_confirmations: bool) -> Optional[s
     return None
 
 
+def _with_relayed_failure_record(
+    content: str,
+    failure: Optional[str],
+    *,
+    model_id: Optional[str] = None,
+    agent: Optional[str] = None,
+) -> str:
+    """Append a local GF-* failure record note when the sidecar did not write one."""
+    from gaia.llm.failure_record import (
+        RECORD_ID_RE,
+        record_local_failure,
+        record_note,
+    )
+
+    if RECORD_ID_RE.search(content) or (failure and RECORD_ID_RE.search(failure)):
+        return content
+    reason = content or failure or ""
+    if not reason:
+        return content
+    note = record_note(
+        record_local_failure(
+            RuntimeError(reason),
+            where="ui_chat",
+            model=model_id,
+            agent=agent,
+        )
+    )
+    if not note:
+        return content
+    return f"{content}\n\n{note}" if content else note
+
+
 def _dispatch_one(
     handler: Any,
     event: Dict[str, Any],
@@ -317,6 +349,7 @@ def _dispatch_one(
     session_id: Optional[str] = None,
     approved_before: Optional[List[str]] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
+    model_id: Optional[str] = None,
 ) -> bool:
     """Emit one canonical event as a UI event. Returns True if terminal.
 
@@ -624,8 +657,18 @@ def _dispatch_one(
         if event.get("failed") is True:
             # The sidecar's turn ended on a model failure; the answer says so.
             out["failed"] = True
-            if isinstance(event.get("failure"), str):
-                out["failure"] = event["failure"]
+            failure_text = (
+                event["failure"] if isinstance(event.get("failure"), str) else None
+            )
+            if failure_text is not None:
+                out["failure"] = failure_text
+            # A native sidecar writes no GF-* fault record of its own.
+            out["content"] = _with_relayed_failure_record(
+                cleaned,
+                failure_text,
+                model_id=model_id,
+                agent=profile.agent_id,
+            )
             # A live pre-answer estimate is not this failed turn's usage, and
             # ``final`` carries none: do not leave the meter showing the guess.
             handler.relay_context = None
@@ -1099,6 +1142,7 @@ def relay_query(
                 session_id,
                 approved_before,
                 on_followup_taken=on_followup_taken,
+                model_id=model_id,
             ):
                 terminated = True
                 break

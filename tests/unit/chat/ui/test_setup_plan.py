@@ -1791,6 +1791,73 @@ def test_every_plan_field_is_declared_in_the_agent_ui_and_tui(running):
         assert key in entry and key in ts_keys and key in go_keys, key
 
 
+def test_plan_names_the_gpu_whose_memory_it_counts(running):
+    """With an iGPU and a discrete card, llama.cpp loads on the card, so the plan
+    counts the card's memory and names the card (#9934, #10116)."""
+    fake = running(BIG_GPU, ram_gb=64)
+    real = fake.get_system_info
+
+    def mixed(timeout=None):
+        info = real(timeout)
+        info["devices"] = {
+            "amd_gpu": [
+                {
+                    "available": True,
+                    "integrated": True,
+                    "name": "AMD Radeon 8060S Graphics",
+                    "vram_gb": 0.5,
+                    "virtual_mem_gb": 62.5,
+                },
+                {
+                    "available": True,
+                    "integrated": False,
+                    "name": "AMD Radeon RX 7900 XTX",
+                    "vram_gb": 24.0,
+                },
+            ]
+        }
+        return info
+
+    fake.get_system_info = mixed
+    plan = sp.build_plan()
+    assert plan["memory_source"] == "AMD GPU"
+    assert plan["gpu_name"] == "AMD Radeon RX 7900 XTX"
+
+
+def test_plan_on_system_ram_names_no_gpu(no_server):
+    assert sp.build_plan()["gpu_name"] is None
+
+
+def test_choosing_an_npu_model_on_a_pc_without_one_says_it_needs_an_npu(running):
+    """`gaia init --use-model <FLM>` on a GPU-only PC named no NPU before."""
+    from gaia.llm.lemonade_client import NPU_DEFAULT_MODEL_NAME
+
+    fake = running(SMALL_GPU)
+    report = fake.get_system_info
+
+    def no_npu(timeout=None):
+        out = report(timeout)
+        out["devices"]["amd_npu"] = {"available": False}
+        return out
+
+    fake.get_system_info = no_npu
+    with pytest.raises(sp.CantRunHere) as raised:
+        sp.choose_chat_model(NPU_DEFAULT_MODEL_NAME, acknowledge_no_fit=True)
+    assert "Ryzen AI NPU" in str(raised.value)
+    assert "not a chat model GAIA knows" not in str(raised.value)
+
+
+def test_a_download_asked_for_by_name_that_may_not_fit_is_warned_about(running):
+    running(SMALL_GPU)
+    warnings = sp.extra_model_fit_warnings(
+        [LARGE_DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME]
+    )
+    assert len(warnings) == 1
+    assert "may not fit this PC" in warnings[0]
+    assert "asked for it by name" in warnings[0]
+    assert sp.extra_model_fit_warnings([]) == []
+
+
 def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
     """A model Lemonade labels vision is described as such, never used for images."""
     fake = flm_box()

@@ -36,10 +36,12 @@
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
+#include <gaia/web_tools.h>
 
 #include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
+#include "embedded_skills.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "stdio_server.h"
@@ -386,6 +388,23 @@ std::string pathAccessQuestion(const json& args) {
     if (kind == "folder") return "Allow GAIA to use the folder " + path + " and everything in it for this session?";
     if (kind == "file") return "Allow GAIA to use the file " + path + " for this session?";
     return "Allow GAIA to use " + path + " for this session?";
+}
+
+std::string forwardingQuestion(const json& args) {
+    const std::string url = args.value("url", "");
+    return "Send " + visible(WebTools::forwardedUrl(url), Shown::Name) + " to another site? GAIA would fetch " +
+           visible(url, Shown::Name);
+}
+
+// The card's risk line for a fetch that hands another address to a site; "" for a plain read.
+// The Agent UI matches this wording (riskNote.ts) to show it in the user's language.
+std::string forwardingNote(const std::string& url) {
+    const std::string passed = WebTools::forwardedUrl(url);
+    if (passed.empty()) return "";
+    const size_t from = url.find("://") + 3;
+    std::string site = url.substr(from, url.find_first_of("/?#", from) - from);
+    if (const size_t at = site.rfind('@'); at != std::string::npos) site.erase(0, at + 1);
+    return "This sends " + visible(passed, Shown::Name) + " to " + visible(site, Shown::Name) + ", another site.";
 }
 
 bool sameOrInside(const std::string& path, const std::string& folder) {
@@ -775,7 +794,8 @@ private:
     }
 
     std::string defaultModel() const {
-        return opts_.defaultModel.empty() ? resolveGaiaModel(ModelOrder::SavedDefaultFirst) : opts_.defaultModel;
+        return opts_.defaultModel.empty() ? resolveGaiaModel(ModelOrder::SavedDefaultFirst)
+                                          : resolveHybridModel(opts_.defaultModel);
     }
 
     // Build (or rebuild, when the chat's folders or attached documents changed) the session's agent.
@@ -844,6 +864,7 @@ private:
         o.shell = s.shell;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
+        agent->setMemorySessionId(s.temporary ? "" : s.id);
         s.launchEffort = agent->config().reasoningEffort;  // GAIA_REASONING_EFFORT, read by the constructor
         // The constructor applies GAIA_CONTEXT_SIZE; the launch flag beats it.
         if (opts_.ctxSize > 0 && agent->config().contextSize != opts_.ctxSize) {
@@ -980,6 +1001,7 @@ private:
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                     : pathAccess             ? pathAccessQuestion(args)
+                                    : tool == "web_fetch"    ? forwardingQuestion(args)
                                     : !learnSummary.empty() ? learnSummary
                                     : !autoSummary.empty()  ? autoSummary
                                                             : "Use " + tool;
@@ -1001,6 +1023,10 @@ private:
         }
         if (!s.workingDirectory.empty()) ev["prompt_context"] = {{"working_directory", s.workingDirectory}};
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
+        if (tool == "web_fetch") {
+            const std::string note = forwardingNote(args.value("url", ""));
+            if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
+        }
         const std::string undelivered = s.agent ? s.agent->automationDeliveryWarning(tool) : "";
         if (!undelivered.empty()) ev["prompt_context"]["risk_note"] = undelivered;
         if (!riskNote.empty()) ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
@@ -1101,25 +1127,27 @@ private:
         });
         server_.Get("/v1/gaia/init", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
-            std::string baseUrl, model, down;
+            InitProbeResult r;
+            r.minVersion = minLemonadeVersion();
             try {
                 const ModelServer server = modelServer();
                 LemonadeClient lc(server.baseUrl);
                 lc.setApiKey(server.apiKey);
-                baseUrl = lc.displayUrl();
-                model = defaultModel();
-                down = serverDownReason(lc, server.origin);
+                r = probeInitReadiness(lc, server.origin, defaultModel());
             } catch (const std::exception& e) {
-                down = e.what();  // GAIA's settings can't be read
+                r.hint = e.what();  // GAIA's settings can't be read
             }
-            const bool up = down.empty();
-            json body = {{"ready", up},
-                         {"lemonade", {{"reachable", up}, {"base_url", baseUrl}, {"version", nullptr},
-                                       {"min_version", nullptr}, {"compatible", up ? json(true) : json(nullptr)}}},
-                         {"model", {{"id", model}, {"present", up}, {"loadable", up ? json(true) : json(nullptr)},
-                                    {"ctx_size", nullptr}}},
-                         {"hint", up ? json(nullptr) : json(down)}};
-            sendJson(res, up ? 200 : 503, body);
+            json body = {
+                {"ready", r.ready},
+                {"lemonade", {{"reachable", r.reachable}, {"base_url", r.baseUrl},
+                              {"version", r.version ? json(*r.version) : json(nullptr)},
+                              {"min_version", r.minVersion.empty() ? json(nullptr) : json(r.minVersion)},
+                              {"compatible", r.compatible ? json(*r.compatible) : json(nullptr)}}},
+                {"model", {{"id", r.modelId}, {"present", r.modelPresent},
+                           {"loadable", r.modelLoadable ? json(*r.modelLoadable) : json(nullptr)},
+                           {"ctx_size", r.ctxSize ? json(*r.ctxSize) : json(nullptr)}}},
+                {"hint", r.hint ? json(*r.hint) : json(nullptr)}};
+            sendJson(res, r.ready ? 200 : 503, body);
         });
         server_.Get("/v1/gaia/memory", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
@@ -1518,7 +1546,7 @@ private:
 
     void skillsList(httplib::Response& res) {
         try {
-            SkillLibrary lib;
+            SkillLibrary lib(gaiacppSkillRoots());
             json skills = json::array();
             for (const auto& [name, s] : lib.skills()) {
                 skills.push_back({{"name", s.name}, {"description", s.description},
@@ -1811,6 +1839,7 @@ private:
             const auto t0 = std::chrono::steady_clock::now();
             json terminal;
             std::vector<std::string> withheld;
+            std::string routedModel;
             if (!started) {
                 terminal = {{"type", "final"}, {"answer", ""}};
             } else try {
@@ -1832,7 +1861,8 @@ private:
                 if (s->temporary) {
                     // A launch flag withholds as much as the run's own.
                     if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
-                    if ((s->noSkills || opts_.noSkills) && !SkillLibrary().skills().empty()) {
+                    if ((s->noSkills || opts_.noSkills) &&
+                        (hasEmbeddedSkills() || !SkillLibrary().skills().empty())) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }
                     if (opts_.noMemory) withheld.insert(withheld.end(), {"forget", "recall", "remember", "update_memory"});
@@ -1887,7 +1917,14 @@ private:
                 const std::string unreadable = indexDocuments(*s, documents, hasDocuments);
                 if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
                 AgentConfig cfg = s->agent->config();
-                if (!model.empty()) cfg.modelId = model;
+                const bool requestedHybrid =
+                    isHybridModel(model) || (model.empty() && isHybridModel(opts_.defaultModel));
+                if (requestedHybrid) {
+                    cfg.modelId = resolveHybridModel(model.empty() ? opts_.defaultModel : model);
+                    routedModel = cfg.modelId;
+                } else if (!model.empty()) {
+                    cfg.modelId = model;
+                }
                 // One turn's choice never carries into the next. With none, and none at launch,
                 // the level saved for this model in Settings.
                 cfg.reasoningEffort = !effort.empty()            ? effort
@@ -2061,6 +2098,14 @@ private:
                 terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}, {"status", 500}};
             }
             if (!run->refusedAction.empty()) terminal = unattendedRefusal(*run);
+            if (!routedModel.empty() && terminal.value("type", "") == "final") {
+                terminal["route"] = {{"model", routedModel},
+                                     {"reason", "Uses the fast hybrid model."},
+                                     {"classified", false},
+                                     {"sticky", false},
+                                     {"degraded", false},
+                                     {"notice", ""}};
+            }
             if (!withheld.empty() && terminal.value("type", "") == "final") terminal["withheld_tools"] = withheld;
             if (s->console) s->console->detach();
             {

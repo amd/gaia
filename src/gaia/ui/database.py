@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from gaia.config import GaiaConfig, gaia_home
+from gaia.home import make_private_dir, make_private_sqlite
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.utils.process_owner import current_owner, owner_is_gone
 from gaia.utils.sqlite_wal import enable_wal
@@ -456,7 +457,8 @@ class ChatDatabase:
         self._lock = threading.RLock()
 
         if db_path != ":memory:":
-            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+            make_private_dir(Path(db_path).parent)
+            make_private_sqlite(db_path)
 
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -1219,7 +1221,23 @@ class ChatDatabase:
                 "DELETE FROM sessions WHERE id = ?", (session_id,)
             )
             deleted = cursor.rowcount > 0
+        if deleted:
+            self._truncate_wal()
         return deleted
+
+    def _truncate_wal(self) -> None:
+        """Drop the write-ahead log, which still holds the deleted rows' old pages."""
+        if self._db_path == ":memory:":
+            return
+        with self._lock:
+            busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            # Another connection is reading; the log is cleared at its next checkpoint.
+            logger.warning(
+                "Deleted chat data may stay in %s-wal until GAIA's next checkpoint: "
+                "another connection kept the log from being cleared.",
+                self._db_path,
+            )
 
     def expired_sessions(self, days: int) -> List[Dict[str, Any]]:
         """Unpinned chats with no activity in the last *days* days, oldest first."""
@@ -2131,6 +2149,8 @@ class ChatDatabase:
         with self._transaction():
             cursor = self._conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
             deleted = cursor.rowcount > 0
+        if deleted:
+            self._truncate_wal()
         return deleted
 
     # ── Session-Document Attachments ────────────────────────────────────
@@ -2179,6 +2199,29 @@ class ChatDatabase:
                 (session_id,),
             ).fetchall()
         return {row["upload_path"] for row in rows}
+
+    def session_upload_hashes(self, session_id: str) -> Set[str]:
+        """Content hashes of the chat's uploads that went into the library."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT file_hash FROM session_uploads WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
+        return {row["file_hash"] for row in rows}
+
+    def unreferenced_hashes(self, hashes: Set[str]) -> Set[str]:
+        """Those of *hashes* no library document or chat upload still has."""
+        left = set()
+        with self._lock:
+            for file_hash in hashes:
+                held = self._conn.execute(
+                    "SELECT 1 FROM documents WHERE file_hash = ? UNION ALL "
+                    "SELECT 1 FROM session_uploads WHERE file_hash = ? LIMIT 1",
+                    (file_hash, file_hash),
+                ).fetchone()
+                if held is None:
+                    left.add(file_hash)
+        return left
 
     def removed_session_uploads(self, session_id: str) -> Set[str]:
         """The chat's uploads whose document the user took off the chat.

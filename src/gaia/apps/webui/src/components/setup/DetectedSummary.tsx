@@ -76,7 +76,8 @@ function facts(plan: SetupPlan, hardware: PreflightReport | null) {
         // Apple Silicon reports no separate GPU device; the chip is the GPU.
         graphics: gpus.length ? gpus.map(deviceText).join('; ') : hardware?.gpu_name ?? null,
         npus,
-        runsOn: gpus[0]?.name ?? hardware?.gpu_name ?? null,
+        // The GPU setup sized models for, not just the first one Lemonade lists.
+        runsOn: plan.gpu_name ?? gpus[0]?.name ?? hardware?.gpu_name ?? null,
         npu: npus[0] ?? null,
         runtimes,
         // The versions that decide whether chat works: GAIA, its model server, and what runs chat on it.

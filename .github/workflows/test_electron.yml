@@ -9,6 +9,19 @@ on:
     paths:
       - 'src/gaia/apps/webui/**'
       - 'tests/electron/**'
+      # Repo files the Electron and Agent UI tests read outside their own trees.
+      - 'tests/fixtures/browser_pane/**'
+      - 'src/gaia/ui/__init__.py'
+      - 'src/gaia/ui/server.py'
+      - 'src/gaia/ui/database.py'
+      - 'src/gaia/ui/models.py'
+      - 'src/gaia/ui/routers/**'
+      - 'src/gaia/ui/csp.py'
+      - 'src/gaia/ports.py'
+      - 'src/gaia/cli.py'
+      - 'installer/headless/windows-journey.ps1'
+      - 'installer/headless/posix-journey.sh'
+      - '.github/workflows/build-installers.yml'
       - '.github/workflows/test_electron.yml'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
@@ -16,6 +29,18 @@ on:
     paths:
       - 'src/gaia/apps/webui/**'
       - 'tests/electron/**'
+      - 'tests/fixtures/browser_pane/**'
+      - 'src/gaia/ui/__init__.py'
+      - 'src/gaia/ui/server.py'
+      - 'src/gaia/ui/database.py'
+      - 'src/gaia/ui/models.py'
+      - 'src/gaia/ui/routers/**'
+      - 'src/gaia/ui/csp.py'
+      - 'src/gaia/ports.py'
+      - 'src/gaia/cli.py'
+      - 'installer/headless/windows-journey.ps1'
+      - 'installer/headless/posix-journey.sh'
+      - '.github/workflows/build-installers.yml'
       - '.github/workflows/test_electron.yml'
   merge_group:
   workflow_dispatch:
