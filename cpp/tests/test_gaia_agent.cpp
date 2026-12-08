@@ -5536,9 +5536,10 @@ TEST(GaiaAgentTest, AFailureInACompleteCopyIsTheChanges) {
 #endif
 }
 
-// Round 17: a failure is not rechecked only where the copy can't hold what the project has: here the
+// Rounds 17-18: a failure is not rechecked only where the copy can't hold what the project has: here the
 // project is itself a generated build (CMake run in it), whose ignored files name the project and are
-// never copied, and the run changed no ignored file.
+// never copied. The run regenerated one of them (gen.py, as make does): that is build output, not an
+// ignored file the copy holds as it was, so still not a failure.
 TEST(GaiaAgentTest, AFailureInACopyThatCantHoldAGeneratedBuildIsNotRechecked) {
 #ifdef _WIN32
     GTEST_SKIP() << "the fake runner is a POSIX shell script";
@@ -5546,13 +5547,14 @@ TEST(GaiaAgentTest, AFailureInACopyThatCantHoldAGeneratedBuildIsNotRechecked) {
     if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
     const RerunTurn turn = rerunTurn(
         fs::temp_directory_path() / testsupport::perProcess("gaia_fresh_ingen"),
-        {{".gitignore", "CMakeCache.txt\nbuilt.bin\n"},
+        {{".gitignore", "CMakeCache.txt\nbuilt.bin\ngen.py\n"},
          {"calc.sh", "x=1\n"},
+         {"gen.py", "v = 1\n"},
          {"CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=.\n"},
          {"built.bin", "b"},
          {"bin/pytest", "#!/bin/sh\nif [ -f built.bin ]; then echo '1 passed in 0.01s'; exit 0; fi\n"
                         "echo 'FAILED tests/test_x.py::test_x'; echo '1 failed in 0.01s'; exit 1\n"}},
-        "echo x=2 > calc.sh");
+        "echo x=2 > calc.sh && echo 'v = 2' > gen.py");
     EXPECT_TRUE(turn.said("was not rechecked: it failed in a clean copy, but it lacks the ignored"));
     EXPECT_FALSE(turn.said("passed in your project, but"));
 #endif

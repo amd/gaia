@@ -13,6 +13,7 @@
 #include <iterator>
 #include <set>
 #include <sstream>
+#include <utility>
 
 #include <gaia/process.h>
 
@@ -754,12 +755,22 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
     const bool inTree = std::count(copy.generatedBuilds.begin(), copy.generatedBuilds.end(), ".") > 0;
     std::vector<std::string> take;
     for (const auto& rel : done) {
-        if (std::any_of(leaveOut.begin(), leaveOut.end(), [&](const std::string& o) { return within(rel, o); })) continue;
         const bool holdsBuild = std::any_of(copy.generatedBuilds.begin(), copy.generatedBuilds.end(),
                                             [&](const std::string& b) { return b != "." && within(b, rel); });
         const bool out = !isDependencyPath(rel) && (inTree || holdsBuild || isBuildOutput(rel));
+        const bool changed = std::any_of(leaveOut.begin(), leaveOut.end(), [&](const std::string& o) { return within(rel, o); });
+        if (changed && !out) {
+            copy.withheld.push_back(rel);
+            continue;
+        }
         (out ? copy.leftOut : take).push_back(rel);
-        if (out && !inTree && !holdsBuild) copy.buildOutput.push_back(rel);
+        if (out && !changed && !inTree && !holdsBuild) copy.buildOutput.push_back(rel);
+    }
+    // What `leaveOut` names inside a folder copied: withheld too.
+    for (const auto& o : leaveOut) {
+        if (std::any_of(take.begin(), take.end(), [&](const std::string& t) { return o != t && within(o, t); })) {
+            copy.withheld.push_back(o);
+        }
     }
     // Sized first, counted only as far as the limits: past them, or past the free space, no copy (a rerun
     // in a copy without the dependencies would fail for that, not for the change).
@@ -831,15 +842,25 @@ bool addLeftOut(CleanCopy& copy, const std::string& root, const std::vector<std:
     std::error_code ec;
     const fs::space_info space = fs::space(fs::u8path(copy.dir), ec);
     if (!sizeUp(fs::u8path(root), copy.buildOutput, bytes, files, maxIgnoredBytes, maxIgnoredFiles) ||
-        (!ec && space.available < bytes - copy.copiedBytes + kFreeSpaceMargin) ||
-        !copyEntries(copy, root, copy.buildOutput, leaveOut, copy.copied).empty()) {
+        (!ec && space.available < bytes - copy.copiedBytes + kFreeSpaceMargin)) {
         return false;
     }
-    for (const auto& rel : copy.buildOutput) copy.leftOut.erase(std::find(copy.leftOut.begin(), copy.leftOut.end(), rel));
-    copy.buildOutput.clear();
+    // Each entry whole or not at all: what a rerun made there (its own .tox) is removed first, and an
+    // entry that can't be copied is removed again and stays left out.
+    bool added = false;
+    for (const auto& rel : std::exchange(copy.buildOutput, {})) {
+        const std::string at = (fs::u8path(copy.dir) / fs::u8path(rel)).u8string();
+        removeTree(at);
+        if (!copyEntries(copy, root, {rel}, leaveOut, copy.copied).empty()) {
+            removeTree(at);
+            continue;
+        }
+        copy.leftOut.erase(std::find(copy.leftOut.begin(), copy.leftOut.end(), rel));
+        added = true;
+    }
     copy.copiedBytes = bytes;
     copy.copiedFiles = files;
-    return true;
+    return added;
 }
 
 void generatedBuildsIn(const std::string& root, const std::string& rel, std::vector<std::string>& found) {

@@ -93,6 +93,9 @@ struct CleanCopy {
     std::vector<std::string> leftOut;
     // Those of leftOut that are build output alone, which addLeftOut can still copy in.
     std::vector<std::string> buildOutput;
+    // Of makeCleanCopy's `leaveOut` (ignored files the run changed), those the copy would hold otherwise
+    // (not build output, not a generated build): it holds them as they were, so it lacks the change to them.
+    std::vector<std::string> withheld;
     std::vector<std::string> copied;   // ignored files and folders copied (relative)
     std::uintmax_t copiedBytes = 0;    // their size
     size_t copiedFiles = 0;            // and how many files
@@ -132,7 +135,9 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
                         size_t maxIgnoredFiles = kMaxIgnoredCopyFiles);
 
 /// The copy's build output left out (CleanCopy::buildOutput), copied in after all, within the same
-/// limits and free space as makeCleanCopy (`leaveOut` under it still left out). True when it was.
+/// limits and free space as makeCleanCopy (`leaveOut` under it still left out), each entry replacing
+/// what is there (a rerun's own .tox) and whole or not at all: one that can't be copied stays left out.
+/// True when any was.
 bool addLeftOut(CleanCopy& copy, const std::string& root, const std::vector<std::string>& leaveOut,
                 std::uintmax_t maxIgnoredBytes = kMaxIgnoredCopyBytes, size_t maxIgnoredFiles = kMaxIgnoredCopyFiles);
 

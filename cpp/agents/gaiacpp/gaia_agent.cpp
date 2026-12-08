@@ -6115,18 +6115,18 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             };
             Rerun x = rerun();
             // A failure in a copy without the build output an earlier command made (a `target/release/tool`
-            // a pytest runs) is run again, once, with that put in. Not when the run changed ignored files:
-            // the failure is then what the check is for.
-            if (x.verdict != RunVerdict::Passed && !x.r.timedOut && !completed && ignored.empty()) {
+            // a pytest runs) is run again, once, with that put in. Not when the copy withholds ignored files
+            // the run changed (ones it would hold otherwise): the failure is then what the check is for.
+            if (x.verdict != RunVerdict::Passed && !x.r.timedOut && !completed && copy.withheld.empty()) {
                 completed = true;
                 if (fresh::addLeftOut(copy, root, ignored)) x = rerun();
             }
             // Out of time is not checked, not failed: the copy may just be slower to build from cold.
             if (x.verdict == RunVerdict::Passed || x.r.timedOut) continue;
-            // Not rechecked only when the run changed no ignored files and the copy still lacks what it
-            // can't hold (a generated build, a launcher it can't point at itself, build output over the
-            // limits). Any other failure is the change's.
-            if (ignored.empty() && !copy.leftOut.empty()) {
+            // Not rechecked only when the copy withholds no ignored file the run changed and still lacks
+            // what it can't hold (a generated build, a launcher it can't point at itself, build output over
+            // the limits). Any other failure is the change's.
+            if (copy.withheld.empty() && !copy.leftOut.empty()) {
                 logStep({{"kind", "fresh_check"}, {"not_rechecked", headOf(moved, 200)}});
                 notRechecked.push_back("`" + headOf(command, 200) + "` was not rechecked: it failed in a clean copy, but " +
                                        copyLacks(copy) + ".");
