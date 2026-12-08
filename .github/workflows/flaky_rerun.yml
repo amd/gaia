@@ -1,0 +1,320 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# Nightly flaky-test re-run (#10178).
+#
+# Reads the last day's failed jobs of Unit Tests, C++ Build & Test, TUI Build &
+# Test and the Electron / Agent UI (Vitest) workflows, on main and on pull
+# requests, including every re-run attempt. Approval-pending fork runs
+# (action_required) are skipped. Each failing test is re-run up to three times
+# on the same commit and runner OS, then classified. The logic is
+# util/flaky_rerun.py.
+#
+# It reports only: it never re-runs a CI job, retries a test inside CI, skips,
+# quarantines, edits or merges anything.
+#
+# Artifact `flaky-report` → flaky-report.json. Schema (version 1, stable; a
+# breaking change bumps schema_version):
+#
+#   {
+#     "schema_version": 1,
+#     "generated_at": "2026-12-08T06:30:00Z",
+#     "since": "2026-12-07T06:17:00Z",     # failures from runs created after this
+#     "ignored_jobs": 4,                    # failed jobs naming no test and no infra error
+#     "records": [{
+#       "day": "2026-12-07",                # UTC date the failing run was created
+#       "run_id": 123, "run_attempt": 1,    # the attempt that failed
+#       "workflow": "Unit Tests", "job": "Unit Tests (Linux, py3.12)",
+#       "test_id": "tests/unit/test_x.py::test_y",  # "" when the job named no test
+#       "outcome": "fail",                  # outcome in CI
+#       "attempts": ["fail", "pass", "pass"],       # our re-runs, in order; [] = not re-run
+#       "class": "flaky",                   # flaky | consistent | infrastructure | unverified
+#       "reason": "",                       # why unverified / the infra error line
+#       "framework": "pytest",              # pytest | ctest | gotest | vitest | jest
+#       "os": "ubuntu-latest", "sha": "…", "event": "pull_request", "branch": "…",
+#       "url": "https://github.com/…/job/…", "group": "pytest-ubuntu-latest-…",
+#       "rerun_by_hand": false              # a later attempt of the same job passed
+#     }]
+#   }
+#
+# test_id formats: pytest node id; CTest test name; Go "<package>.<TestName>";
+# Vitest/Jest "<file> > <describe> > <test>".
+
+name: Flaky Test Re-run
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: Look back this many hours
+        default: '24'
+      max_groups:
+        description: Re-run at most this many (framework, OS, commit) groups
+        default: '12'
+  # Self-test only: a change to this workflow or its script runs it on a small budget.
+  pull_request:
+    paths:
+      - .github/workflows/flaky_rerun.yml
+      - util/flaky_rerun.py
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  collect:
+    name: Find failed tests
+    if: github.repository == 'amd/gaia'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+      vitest_matrix: ${{ steps.plan.outputs.vitest_matrix }}
+      vitest_count: ${{ steps.plan.outputs.vitest_count }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Plan the re-runs
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOURS: ${{ inputs.hours || '24' }}
+          MAX_GROUPS: ${{ github.event_name == 'pull_request' && '3' || inputs.max_groups || '12' }}
+        run: |
+          python util/flaky_rerun.py collect --repo "$GITHUB_REPOSITORY" \
+            --hours "$HOURS" --max-groups "$MAX_GROUPS" --api-retries 3 \
+            --out plan.json --github-output "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flaky-plan
+          path: plan.json
+          if-no-files-found: error
+          retention-days: 7
+
+  rerun:
+    name: Re-run ${{ matrix.id }}
+    needs: collect
+    if: ${{ !cancelled() && needs.collect.result == 'success' && needs.collect.outputs.count != '0' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    # Only commits from this repository or a member's pull request reach here
+    # (util/flaky_rerun.py is_trusted); still, no write scope and no caches.
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include: ${{ fromJSON(needs.collect.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GAIA_MEMORY_DISABLED: "1"
+    steps:
+      # The re-run tool comes from this workflow's commit, the tests from the failing one.
+      - uses: actions/checkout@v7
+        with:
+          path: flaky-tool
+          sparse-checkout: util/flaky_rerun.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Keep the re-run tool outside the tested checkout
+        run: cp flaky-tool/util/flaky_rerun.py "$RUNNER_TEMP/flaky_rerun.py"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/plan
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install pytest dependencies
+        if: matrix.framework == 'pytest'
+        run: |
+          python -m pip install uv
+          uv pip install --system pytest pytest-asyncio pytest-mock pytest-timeout \
+            pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
+            pypdf python-docx python-pptx openpyxl reportlab slack-sdk
+          uv pip install --system -e ".[api]"
+
+      - uses: actions/setup-go@v7
+        if: matrix.framework == 'gotest'
+        with:
+          go-version-file: tui/go.mod
+          cache: false
+
+      - name: Fetch main's gaiacpp
+        if: matrix.framework == 'gotest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          binary="$(python util/fetch_ci_gaiacpp.py --out "${RUNNER_TEMP}/gaiacpp")"
+          echo "GAIA_TEST_GAIACPP=${binary}" >> "${GITHUB_ENV}"
+
+      - name: Build C++ tests
+        if: matrix.framework == 'ctest'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y libssl-dev; fi
+          if [ "$RUNNER_OS" = macOS ]; then export OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"; fi
+          cmake -B cpp/build -S cpp -DCMAKE_BUILD_TYPE=Release -DGAIA_BUILD_INTEGRATION_TESTS=OFF
+          cmake --build cpp/build --config Release --parallel 4
+
+      - uses: actions/setup-node@v7
+        if: matrix.framework == 'jest'
+        with:
+          node-version: '22'
+
+      - name: Install Electron test dependencies
+        if: matrix.framework == 'jest'
+        working-directory: tests/electron
+        run: npm ci
+
+      - name: Re-run the failed tests three times
+        env:
+          GROUP: ${{ matrix.id }}
+        run: |
+          mkdir -p flaky-results
+          python "$RUNNER_TEMP/flaky_rerun.py" rerun --plan "$RUNNER_TEMP/plan/plan.json" \
+            --group "$GROUP" --attempts 3 --out "flaky-results/$GROUP.json"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flaky-result-${{ matrix.id }}
+          path: flaky-results/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Its own job: one Agent UI install per job (tests/unit/test_agent_ui_npm_ci_versions.py).
+  rerun-vitest:
+    name: Re-run ${{ matrix.id }}
+    needs: collect
+    if: ${{ !cancelled() && needs.collect.result == 'success' && needs.collect.outputs.vitest_count != '0' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include: ${{ fromJSON(needs.collect.outputs.vitest_matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: flaky-tool
+          sparse-checkout: util/flaky_rerun.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Keep the re-run tool outside the tested checkout
+        run: cp flaky-tool/util/flaky_rerun.py "$RUNNER_TEMP/flaky_rerun.py"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: flaky-plan
+          path: ${{ runner.temp }}/plan
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Install Agent UI dependencies
+        working-directory: src/gaia/apps/webui
+        run: npx -y npm@11 ci
+
+      - name: Re-run the failed tests three times
+        env:
+          GROUP: ${{ matrix.id }}
+        run: |
+          mkdir -p flaky-results
+          python "$RUNNER_TEMP/flaky_rerun.py" rerun --plan "$RUNNER_TEMP/plan/plan.json" \
+            --group "$GROUP" --attempts 3 --out "flaky-results/$GROUP.json"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flaky-result-${{ matrix.id }}
+          path: flaky-results/
+          if-no-files-found: error
+          retention-days: 7
+
+  report:
+    name: Classify and report
+    needs: [collect, rerun, rerun-vitest]
+    if: ${{ !cancelled() && needs.collect.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: util/flaky_rerun.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: flaky-plan
+
+      # A re-run group that crashed leaves no file; its tests report as unverified.
+      - uses: actions/download-artifact@v7
+        if: needs.collect.outputs.count != '0' || needs.collect.outputs.vitest_count != '0'
+        with:
+          pattern: flaky-result-*
+          path: results
+          merge-multiple: true
+
+      - name: Classify
+        run: |
+          mkdir -p results
+          python util/flaky_rerun.py report --plan plan.json --results results \
+            --out flaky-report.json --summary "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flaky-report
+          path: flaky-report.json
+          if-no-files-found: error
+          retention-days: 90
