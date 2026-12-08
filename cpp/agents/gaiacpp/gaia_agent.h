@@ -132,6 +132,10 @@ public:
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
     void rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer);
 
+    /// Session id stamped on tool_history rows written during turns; empty disables logging
+    /// (e.g. for temporary one-shot runs).
+    void setMemorySessionId(std::string sessionId) { memorySessionId_ = std::move(sessionId); }
+
     /// The scopes learned skill changes are read from in memory: the Python
     /// flagship's own, so a correction it saved applies here too.
     static const std::vector<std::string>& learnedSkillScopes();
@@ -210,6 +214,7 @@ protected:
 
     /// Lists the working folder once, so every model call of the turn shows it as it began.
     void onTurnStart() override;
+    void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
@@ -419,6 +424,8 @@ private:
     void registerLoopControlTools();
     void registerLearningTools();
     std::unique_ptr<MemoryStore> memory_;
+    std::string memorySessionId_ = "gaiacpp";
+    std::optional<std::int64_t> turnEraseCount_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
     std::string turnVisionModel_;        // see setVisionReader

@@ -75,8 +75,8 @@ Which program a launch runs is decided by the first of these that is set
 | 3 | `flagship_agent` in `~/.gaia/config.json` | `gaiapy` (runs `gaia-agent`) or `gaiacpp`; any other value stops the launch with an error naming the file and the key | Free |
 | 4 | Nothing | `gaia-agent`, even when `gaiacpp` is installed | Free |
 
-It applies to the flagship only, so `gaia-cli run email` ignores it and never
-reads the saved choice. A named or saved program that is not found is an error
+It applies to the flagship only: an agent run by any other id ignores it and
+never reads the saved choice. A named or saved program that is not found is an error
 that lists where it looked; the other program is never run in its place.
 `--mock` replaces whichever was chosen, skips the saved choice, and pins the
 session.
@@ -395,7 +395,7 @@ and only then wait for it to go false — or poll `status` until it reports fals
 the TUI boots into one agent's chat behind the readiness gate.
 
 On `preflight`, `blocker` names the row refusing the launch: `binary`,
-`lemonade`, `model`, `daemon`, `sidecar`, `mailbox`. Wait on
+`claude-credential`, `lemonade`, `model`, `daemon`, `sidecar`, `chat`. Wait on
 `{"state": {"view": "chat"}}` rather than a screen substring.
 
 A `daemon` or `sidecar` row that is simply not running is started by the gate

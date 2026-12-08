@@ -1665,9 +1665,23 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
     if (output.size() > 20000) output.resize(utf8Boundary(output, 20000));
+    const auto failure = toolFailure(result);
+    const bool executed = [&result]() {
+        if (!result.is_object()) return true;
+        if (result.contains("executed") && result["executed"].is_boolean()) return result["executed"].get<bool>();
+        if (result.contains("status") && result["status"].is_string()) {
+            std::string s = result["status"].get<std::string>();
+            std::transform(s.begin(), s.end(), s.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (s == "denied") return false;
+        }
+        return true;
+    }();
     turnToolCalls_.push_back({resolved.empty() ? toolName : resolved, deepArgs ? json::object() : toolArgs,
-                              !toolFailure(result).has_value(), turnStep_, wall, startedOnDisk,
-                              std::move(output), std::min(toolApprovalWait_, wall)});
+                              !failure.has_value(), turnStep_, wall, startedOnDisk,
+                              std::move(output), std::min(toolApprovalWait_, wall),
+                              executed, failure.value_or("")});
+    onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
         stepLogger_({{"kind", "tool"},

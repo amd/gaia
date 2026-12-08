@@ -720,3 +720,116 @@ TEST(GaiaSetupDisplay, AModelCheckNamesTheServerWithoutItsSignInPart) {
         EXPECT_EQ(what.find("pw-example"), std::string::npos) << "the error shows the sign-in part";
     }
 }
+
+TEST(GaiaSetupInit, LemonadeVersionParsingMatchesCalVerAndSemVer) {
+    EXPECT_EQ(parseLemonadeVersion("2026.50.3"), (std::vector<int>{2026, 50, 3}));
+    EXPECT_EQ(parseLemonadeVersion("2026.44.1~12.abc1234"), (std::vector<int>{2026, 44, 1}));
+    EXPECT_EQ(parseLemonadeVersion("v2026.48.0+ppa1"), (std::vector<int>{2026, 48, 0}));
+    EXPECT_EQ(parseLemonadeVersion("11.9.0"), (std::vector<int>{11, 9, 0}));
+    EXPECT_EQ(parseLemonadeVersion(""), std::nullopt);
+    EXPECT_EQ(parseLemonadeVersion("not-a-version"), std::nullopt);
+
+    const std::string floor = minLemonadeVersion();
+    EXPECT_EQ(lemonadeVersionMeetsMin("2026.50.3", floor), std::optional<bool>(true));
+    EXPECT_EQ(lemonadeVersionMeetsMin(floor + "~12.abc1234", floor), std::optional<bool>(true));
+    EXPECT_EQ(lemonadeVersionMeetsMin("11.9.0", floor), std::optional<bool>(false));
+    EXPECT_EQ(lemonadeVersionMeetsMin("9.1.4", floor), std::optional<bool>(false));
+    EXPECT_EQ(lemonadeVersionMeetsMin("2026.40.0", "2026.44.1"), std::optional<bool>(false));
+    EXPECT_EQ(lemonadeVersionMeetsMin("", floor), std::nullopt);
+    EXPECT_EQ(lemonadeVersionMeetsMin("not-a-version", floor), std::nullopt);
+}
+
+TEST(GaiaSetupInit, ModelIdsMatchToleratesUserPrefixAndCase) {
+    EXPECT_TRUE(modelIdsMatch("Gemma-4-E4B-it-GGUF", "gemma-4-e4b-it-gguf"));
+    EXPECT_TRUE(modelIdsMatch("user.Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-GGUF"));
+    EXPECT_TRUE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "USER.qwen4-35b-a3b-gguf"));
+    EXPECT_FALSE(modelIdsMatch("", ""));
+    EXPECT_FALSE(modelIdsMatch("user.", "user."));
+    EXPECT_FALSE(modelIdsMatch("Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"));
+}
+
+TEST(GaiaSetupInit, ProbeInitReadinessChecksModelPresenceCloudModelsAndVersion) {
+    bench::MockLlmServer mock;
+    LemonadeClient client(LemonadeClientConfig{mock.baseUrl()});
+    const ServerOrigin origin{ServerSource::LemonadeEnv, "LEMONADE_BASE_URL"};
+
+    // 1. Empty catalog -> not ready, model.present=false, compatible=true.
+    mock.setHealth(R"({"status":"ok","version":"2026.50.3","all_models_loaded":[]})");
+    mock.setModelsList(R"({"data":[]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "Qwen4-35B-A3B-GGUF", "2026.44.1");
+        EXPECT_FALSE(r.ready);
+        EXPECT_TRUE(r.reachable);
+        EXPECT_EQ(r.version, std::optional<std::string>("2026.50.3"));
+        EXPECT_EQ(r.compatible, std::optional<bool>(true));
+        EXPECT_FALSE(r.modelPresent);
+        EXPECT_EQ(r.modelLoadable, std::nullopt);
+        ASSERT_TRUE(r.hint.has_value());
+        EXPECT_NE(r.hint->find("Qwen4-35B-A3B-GGUF"), std::string::npos) << *r.hint;
+    }
+
+    // 2. Local model present (matched across user. prefix + case) with context_length.
+    mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","downloaded":true,"context_length":65536}]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "user.qwen4-35b-a3b-gguf", "2026.44.1");
+        EXPECT_TRUE(r.ready);
+        EXPECT_TRUE(r.reachable);
+        EXPECT_EQ(r.compatible, std::optional<bool>(true));
+        EXPECT_TRUE(r.modelPresent);
+        EXPECT_EQ(r.modelLoadable, std::optional<bool>(true));
+        EXPECT_EQ(r.ctxSize, std::optional<int>(65536));
+        EXPECT_EQ(r.hint, std::nullopt);
+    }
+
+    // 3. Local model explicitly marked downloaded:false is treated as absent.
+    mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","downloaded":false,"recipe":"llamacpp"}]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "Qwen4-35B-A3B-GGUF", "2026.44.1");
+        EXPECT_FALSE(r.ready);
+        EXPECT_FALSE(r.modelPresent);
+    }
+
+    // 4. Cloud model present in /models (even with downloaded:false) -> ready; absent -> not ready.
+    mock.setModelsList(R"({"data":[{"id":"fireworks.deepseek-v4p1-flash","recipe":"cloud","downloaded":false}]})");
+    {
+        const InitProbeResult present =
+            probeInitReadiness(client, origin, "fireworks.deepseek-v4p1-flash", "2026.44.1");
+        EXPECT_TRUE(present.ready);
+        EXPECT_TRUE(present.modelPresent);
+        const InitProbeResult absent = probeInitReadiness(client, origin, "fireworks.other-model", "2026.44.1");
+        EXPECT_FALSE(absent.ready);
+        EXPECT_FALSE(absent.modelPresent);
+    }
+
+    // 5. Outdated Lemonade version takes precedence over missing model.
+    mock.setHealth(R"({"status":"ok","version":"2026.40.0","all_models_loaded":[]})");
+    mock.setModelsList(R"({"data":[]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "Qwen4-35B-A3B-GGUF", "2026.44.1");
+        EXPECT_FALSE(r.ready);
+        EXPECT_TRUE(r.reachable);
+        EXPECT_EQ(r.version, std::optional<std::string>("2026.40.0"));
+        EXPECT_EQ(r.compatible, std::optional<bool>(false));
+        EXPECT_FALSE(r.modelPresent);
+        ASSERT_TRUE(r.hint.has_value());
+        EXPECT_NE(r.hint->find("2026.40.0"), std::string::npos) << *r.hint;
+        EXPECT_NE(r.hint->find("2026.44.1"), std::string::npos) << *r.hint;
+    }
+
+    // 6. CalVer dev build clearing the floor is compatible; absent version is indeterminate (nullopt) and ready.
+    mock.setModelsList(R"({"data":[{"id":"mock-model"}]})");
+    mock.setHealth(R"({"status":"ok","version":"2026.44.1~12.abc1234","all_models_loaded":[]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "mock-model", "2026.44.1");
+        EXPECT_TRUE(r.ready);
+        EXPECT_EQ(r.compatible, std::optional<bool>(true));
+    }
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe_options":{"ctx_size":16384}}]})");
+    {
+        const InitProbeResult r = probeInitReadiness(client, origin, "mock-model", "2026.44.1");
+        EXPECT_TRUE(r.ready);
+        EXPECT_EQ(r.version, std::nullopt);
+        EXPECT_EQ(r.compatible, std::nullopt);
+        EXPECT_EQ(r.ctxSize, std::optional<int>(16384));
+    }
+}

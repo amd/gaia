@@ -836,6 +836,7 @@ private:
         o.shell = s.shell;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
+        agent->setMemorySessionId(s.temporary ? "" : s.id);
         s.launchEffort = agent->config().reasoningEffort;  // GAIA_REASONING_EFFORT, read by the constructor
         // The constructor applies GAIA_CONTEXT_SIZE; the launch flag beats it.
         if (opts_.ctxSize > 0 && agent->config().contextSize != opts_.ctxSize) {
@@ -1114,25 +1115,27 @@ private:
         });
         server_.Get("/v1/gaia/init", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
-            std::string baseUrl, model, down;
+            InitProbeResult r;
+            r.minVersion = minLemonadeVersion();
             try {
                 const ModelServer server = modelServer();
                 LemonadeClient lc(server.baseUrl);
                 lc.setApiKey(server.apiKey);
-                baseUrl = lc.displayUrl();
-                model = defaultModel();
-                down = serverDownReason(lc, server.origin);
+                r = probeInitReadiness(lc, server.origin, defaultModel());
             } catch (const std::exception& e) {
-                down = e.what();  // GAIA's settings can't be read
+                r.hint = e.what();  // GAIA's settings can't be read
             }
-            const bool up = down.empty();
-            json body = {{"ready", up},
-                         {"lemonade", {{"reachable", up}, {"base_url", baseUrl}, {"version", nullptr},
-                                       {"min_version", nullptr}, {"compatible", up ? json(true) : json(nullptr)}}},
-                         {"model", {{"id", model}, {"present", up}, {"loadable", up ? json(true) : json(nullptr)},
-                                    {"ctx_size", nullptr}}},
-                         {"hint", up ? json(nullptr) : json(down)}};
-            sendJson(res, up ? 200 : 503, body);
+            json body = {
+                {"ready", r.ready},
+                {"lemonade", {{"reachable", r.reachable}, {"base_url", r.baseUrl},
+                              {"version", r.version ? json(*r.version) : json(nullptr)},
+                              {"min_version", r.minVersion.empty() ? json(nullptr) : json(r.minVersion)},
+                              {"compatible", r.compatible ? json(*r.compatible) : json(nullptr)}}},
+                {"model", {{"id", r.modelId}, {"present", r.modelPresent},
+                           {"loadable", r.modelLoadable ? json(*r.modelLoadable) : json(nullptr)},
+                           {"ctx_size", r.ctxSize ? json(*r.ctxSize) : json(nullptr)}}},
+                {"hint", r.hint ? json(*r.hint) : json(nullptr)}};
+            sendJson(res, r.ready ? 200 : 503, body);
         });
         server_.Get("/v1/gaia/memory", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;

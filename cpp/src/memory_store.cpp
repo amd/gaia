@@ -75,6 +75,22 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE TABLE IF NOT EXISTS tool_history (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  TEXT NOT NULL,
+    tool_name   TEXT NOT NULL,
+    args        TEXT,
+    result_summary TEXT,
+    success     INTEGER NOT NULL,
+    executed    INTEGER NOT NULL DEFAULT 1,
+    error       TEXT,
+    duration_ms INTEGER,
+    timestamp   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tool_name ON tool_history(tool_name);
+CREATE INDEX IF NOT EXISTS idx_tool_session ON tool_history(session_id);
+CREATE INDEX IF NOT EXISTS idx_tool_success ON tool_history(success);
+CREATE INDEX IF NOT EXISTS idx_tool_ts ON tool_history(timestamp DESC);
 CREATE TABLE IF NOT EXISTS skill_deltas (
     id             TEXT PRIMARY KEY,
     base_name      TEXT NOT NULL,
@@ -127,6 +143,8 @@ constexpr int kSchemaVersion = 8;
 constexpr int kOldestShared = 2;
 constexpr size_t kMaxFact = 2000;  // MAX_CONTENT_LENGTH
 constexpr size_t kMaxTurn = 4000;  // MAX_TURN_LENGTH
+constexpr size_t kMaxToolField = 500;  // MAX_FTS_QUERY_LENGTH in Python
+constexpr double kConfidenceBumpPerRecall = 0.02;  // CONFIDENCE_BUMP_PER_RECALL in Python
 constexpr const char* kImportedKey = "gaiacpp_memory_cpp_imported";
 
 const std::vector<std::string>& privilegedCategories() {
@@ -332,7 +350,7 @@ void ensureSchema(Database& db) {
     }
     bool complete = true;
     for (const char* t : {"schema_version", "conversations", "conversations_fts", "knowledge", "knowledge_fts",
-                          "meta", "skill_deltas", "forgotten", "deleted_sessions"}) {
+                          "meta", "tool_history", "skill_deltas", "forgotten", "deleted_sessions"}) {
         complete = complete && db.tableExists(t);
     }
     if (complete) return;  // opening never takes the write lock once the tables are there
@@ -578,7 +596,7 @@ std::string MemoryStore::remember(const std::string& rawContent, const std::stri
 }
 
 std::vector<MemoryEntry> MemoryStore::recall(const std::string& query, const std::string& category,
-                                             int limit, bool includeSensitive) {
+                                             int limit, bool includeSensitive, bool countAsUse) {
     limit = std::clamp(limit, 1, 1000);
     std::lock_guard<std::mutex> lock(mutex_);
     std::string where = "k.superseded_by IS NULL";
@@ -596,14 +614,26 @@ std::vector<MemoryEntry> MemoryStore::recall(const std::string& query, const std
         if (!category.empty()) s.bindText(i++, category);
         s.bindInt64(i, limit);
         while (s.step()) out.push_back(rowToEntry(s));
-        return out;
+    } else {
+        auto s = db_->prepare(std::string("SELECT ") + kEntryCols + " FROM knowledge k WHERE " + where +
+                              " ORDER BY k.updated_at DESC LIMIT ?");
+        int i = 1;
+        if (!category.empty()) s.bindText(i++, category);
+        s.bindInt64(i, limit);
+        while (s.step()) out.push_back(rowToEntry(s));
     }
-    auto s = db_->prepare(std::string("SELECT ") + kEntryCols + " FROM knowledge k WHERE " + where +
-                          " ORDER BY k.updated_at DESC LIMIT ?");
-    int i = 1;
-    if (!category.empty()) s.bindText(i++, category);
-    s.bindInt64(i, limit);
-    while (s.step()) out.push_back(rowToEntry(s));
+    if (countAsUse && !out.empty()) {
+        Transaction txn(*db_, Transaction::Behavior::Immediate);
+        const std::string now = nowIso();
+        auto up = db_->prepare(
+            "UPDATE knowledge SET confidence = MIN(confidence + ?, 1.0), "
+            "last_used = ?, use_count = use_count + 1 WHERE id = ?");
+        for (const auto& e : out) {
+            up.reset();
+            up.bindDouble(1, kConfidenceBumpPerRecall).bindText(2, now).bindText(3, e.id).execute();
+        }
+        txn.commit();
+    }
     return out;
 }
 
@@ -684,6 +714,75 @@ void MemoryStore::storeTurn(const std::string& sessionId, const std::string& rol
            "SELECT ?, ?, ?, 'global', ? WHERE NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id = ?)")
         .bindAll(sessionId, role, firstChars(masked, kMaxTurn), nowIso(), sessionId)
         .execute();
+}
+
+namespace {
+
+// Tool args as valid JSON fitting kMaxToolField (mirrors Python's _bounded_args_json).
+std::string boundedArgsJson(const json& args) {
+    if (args.is_null() || (args.is_object() && args.empty())) return "";
+    const auto dumpSafe = [](const json& v) {
+        return redactCredentials(v.dump(-1, ' ', false, json::error_handler_t::replace));
+    };
+    std::string text = dumpSafe(args);
+    if (text.size() <= kMaxToolField) return text;
+    if (args.is_object()) {
+        for (const size_t limit : {size_t{200}, size_t{60}, size_t{0}}) {
+            json shrunk = json::object();
+            for (const auto& [k, v] : args.items()) {
+                const std::string vt =
+                    v.is_string() ? v.get<std::string>() : v.dump(-1, ' ', false, json::error_handler_t::replace);
+                shrunk[k] = vt.size() > limit ? firstChars(vt, limit) + "..." : vt;
+            }
+            shrunk["_truncated"] = true;
+            text = dumpSafe(shrunk);
+            if (text.size() <= kMaxToolField) return text;
+        }
+        json keys = json::array();
+        for (const auto& [k, _] : args.items()) {
+            json candidate = keys;
+            candidate.push_back(k);
+            if (dumpSafe(json{{"_truncated", true}, {"keys", candidate}}).size() > kMaxToolField) break;
+            keys = std::move(candidate);
+        }
+        return dumpSafe(json{{"_truncated", true}, {"keys", keys}});
+    }
+    return dumpSafe(json{{"_truncated", true}, {"value", firstChars(text, 200) + "..."}});
+}
+
+std::int64_t eraseCountOf(Database& db);
+
+}  // namespace
+
+void MemoryStore::logToolCall(const std::string& sessionId, const std::string& toolName, const json& args,
+                              const std::string& resultSummary, bool success, bool executed,
+                              const std::string& error, std::optional<int> durationMs,
+                              std::optional<std::int64_t> eraseCount) {
+    if (sessionId.empty() || toolName.empty()) return;
+    const std::string argsJson = boundedArgsJson(args);
+    const std::string summary =
+        resultSummary.empty() ? "" : firstChars(redactCredentials(resultSummary), kMaxToolField);
+    const std::string err = error.empty() ? "" : firstChars(redactCredentials(error), kMaxToolField);
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Acquire the write lock first when guarding against a concurrent full-memory erase.
+    Transaction txn(*db_, Transaction::Behavior::Immediate);
+    if (eraseCount.has_value() && eraseCountOf(*db_) != *eraseCount) return;
+    auto ins = db_->prepare(
+        "INSERT INTO tool_history "
+        "(session_id, tool_name, args, result_summary, success, executed, error, duration_ms, timestamp) "
+        "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? "
+        "WHERE NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id = ?)");
+    ins.bindText(1, sessionId).bindText(2, toolName);
+    bindTextOrNull(ins, 3, argsJson);
+    bindTextOrNull(ins, 4, summary);
+    ins.bindInt64(5, success ? 1 : 0).bindInt64(6, executed ? 1 : 0);
+    bindTextOrNull(ins, 7, err);
+    if (durationMs.has_value()) ins.bindInt64(8, *durationMs);
+    else ins.bindNull(8);
+    ins.bindText(9, nowIso()).bindText(10, sessionId);
+    ins.execute();
+    txn.commit();
 }
 
 std::vector<ConversationTurn> MemoryStore::searchConversations(const std::string& query, int days, int limit,
@@ -1090,7 +1189,7 @@ std::string MemoryStore::promptBlock(int limit) {
 }
 
 void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::string()> userText,
-                                std::function<std::string()> material) {
+                                 std::function<std::string()> material, std::function<bool()> writesAllowed) {
     ToolInfo remember;
     remember.name = "remember";
     remember.description =
@@ -1143,14 +1242,15 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
          "Include entries marked sensitive in a listing; a search always includes them."},
     };
     recall.policy = ToolPolicy::ALLOW;
-    recall.callback = [this](const json& a) -> json {
+    recall.callback = [this, writesAllowed = std::move(writesAllowed)](const json& a) -> json {
         json items = json::array();
         const std::string query = a.value("query", "");
         // Sensitive only keeps a fact out of listings; asked for by name, it is the user's own.
         const bool sensitive = !ftsQuery(query).empty() || a.value("include_sensitive", false);
         // The model's own recall stays small; the Memory page asks for more.
         const int limit = std::clamp(a.value("limit", 10), 1, 100);
-        for (const auto& e : this->recall(query, a.value("category", ""), limit, sensitive)) {
+        const bool countAsUse = !writesAllowed || writesAllowed();
+        for (const auto& e : this->recall(query, a.value("category", ""), limit, sensitive, countAsUse)) {
             items.push_back(entryJson(e));
         }
         return {{"status", "success"}, {"memories", items}, {"count", items.size()}};

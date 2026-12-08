@@ -2948,6 +2948,7 @@ TEST_F(GaiacppSidecar, AChatRunsOnGaiasOwnModelServerWithItsKeyAndChosenModel) {
 
 TEST_F(GaiacppSidecar, InitReportsGaiasOwnModelServer) {
     writeGaiaServer(mock().port(), "gaia-own-key");
+    mock().setModelsList(R"({"data":[{"id":"chosen-model"}]})");
     std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "chosen-model"}}.dump();
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
 
@@ -6013,4 +6014,132 @@ TEST_F(GaiacppSidecar, FullAccessForgetsAndOpensLinksWithoutACard) {
     ASSERT_GE(opened, 0) << t.describe();
     EXPECT_NE(events[opened].dump().find("local or private address"), std::string::npos)
         << "open_url didn't run: " << t.describe();
+}
+
+TEST_F(GaiacppSidecar, MemoryDashboardStatsRecordRecallsAndToolCalls) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    // Turn 1: remember a fact, read an existing file (success), read a missing file (error).
+    mock().pushResponse(toolReply("remember", {{"fact", "Favorite roaster is Velvet Bean"}, {"category", "fact"}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "missing.txt").string()}}));
+    mock().pushResponse(answerReply("Saved and checked files."));
+    Turn t1(port_, queryBody("r-ms-1", "save and read",
+                             {{"session_id", "s-ms-1"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t1.waitDone()) << t1.describe();
+    ASSERT_EQ(t1.status(), 200) << t1.describe();
+
+    // Turn 2 (new session): recall the fact -> increments use_count.
+    mock().pushResponse(toolReply("recall", {{"query", "Velvet"}}));
+    mock().pushResponse(answerReply("Velvet Bean."));
+    Turn t2(port_, queryBody("r-ms-2", "what roaster?", {{"session_id", "s-ms-2"}}));
+    ASSERT_TRUE(t2.waitDone()) << t2.describe();
+    ASSERT_EQ(t2.status(), 200) << t2.describe();
+
+    // Turn 3 (private chat): recall + file_read must NOT bump use_count or write tool_history.
+    mock().pushResponse(toolReply("recall", {{"query", "Velvet"}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    mock().pushResponse(answerReply("Private check done."));
+    Turn t3(port_, queryBody("r-ms-3", "private check",
+                             {{"session_id", "s-ms-priv"},
+                              {"memory", "private"},
+                              {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t3.waitDone()) << t3.describe();
+    ASSERT_EQ(t3.status(), 200) << t3.describe();
+
+    // Dashboard listing must NOT bump use_count.
+    const auto listed = send("GET", "/v1/gaia/memory", bearer());
+    ASSERT_TRUE(listed);
+    ASSERT_EQ(listed->status, 200) << listed->body;
+
+    gaia::Database raw((root_ / "home" / "memory.db").string());
+    {
+        auto s = raw.prepare("SELECT COALESCE(SUM(use_count), 0) FROM knowledge");
+        ASSERT_TRUE(s.step());
+        EXPECT_EQ(s.columnInt(0), 1) << "only the non-private recall tool call should count";
+    }
+    {
+        auto s = raw.prepare("SELECT COUNT(*), SUM(CASE WHEN success=1 THEN 1 ELSE 0 END), "
+                             "SUM(CASE WHEN success=0 THEN 1 ELSE 0 END) "
+                             "FROM tool_history WHERE executed = 1");
+        ASSERT_TRUE(s.step());
+        EXPECT_EQ(s.columnInt(0), 2) << "2 non-memory tool calls (file_read x2), excluding remember/recall & private chat";
+        EXPECT_EQ(s.columnInt(1), 1);
+        EXPECT_EQ(s.columnInt(2), 1);
+    }
+    {
+        auto s = raw.prepare("SELECT COUNT(*) FROM tool_history WHERE tool_name IN ('remember', 'recall')");
+        ASSERT_TRUE(s.step());
+        EXPECT_EQ(s.columnInt(0), 0);
+    }
+}
+
+TEST_F(GaiacppSidecar, InitReturns503WhenDefaultModelIsNotDownloaded) {
+    mock().setHealth(R"({"status":"ok","version":"2026.50.3","all_models_loaded":[]})");
+    mock().setModelsList(R"({"data":[]})");
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 503) << init->body;
+    const json ij = json::parse(init->body);
+    EXPECT_EQ(ij["ready"], false) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["reachable"], true) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["version"], "2026.50.3") << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["min_version"], GAIA_MIN_LEMONADE_VERSION) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["compatible"], true) << ij.dump();
+    EXPECT_EQ(ij["model"]["id"], "mock-model") << ij.dump();
+    EXPECT_EQ(ij["model"]["present"], false) << ij.dump();
+    EXPECT_TRUE(ij["model"]["loadable"].is_null()) << ij.dump();
+    EXPECT_NE(ij["hint"].get<std::string>().find("mock-model"), std::string::npos) << ij.dump();
+}
+
+TEST_F(GaiacppSidecar, InitReturns503WhenLemonadeVersionIsBelowMinimum) {
+    mock().setHealth(R"({"status":"ok","version":"11.9.0","all_models_loaded":[]})");
+    mock().setModelsList(R"({"data":[{"id":"mock-model"}]})");
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 503) << init->body;
+    const json ij = json::parse(init->body);
+    EXPECT_EQ(ij["ready"], false) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["reachable"], true) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["version"], "11.9.0") << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["min_version"], GAIA_MIN_LEMONADE_VERSION) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["compatible"], false) << ij.dump();
+    EXPECT_EQ(ij["model"]["present"], true) << ij.dump();
+    EXPECT_NE(ij["hint"].get<std::string>().find("11.9.0"), std::string::npos) << ij.dump();
+    EXPECT_NE(ij["hint"].get<std::string>().find(GAIA_MIN_LEMONADE_VERSION), std::string::npos) << ij.dump();
+}
+
+TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
+    mock().setHealth(R"({"status":"ok","version":"2026.50.3","all_models_loaded":[]})");
+    mock().setModelsList(
+        R"({"data":[{"id":"fireworks.deepseek-v4p1-flash","recipe":"cloud"},{"id":"Gemma-4-E4B-it-GGUF","context_length":65536}]})");
+    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "fireworks.deepseek-v4p1-flash"}}.dump();
+    writeGaiaServer(mock().port(), "gaia-own-key");
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 200) << init->body;
+    json ij = json::parse(init->body);
+    EXPECT_EQ(ij["ready"], true) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["version"], "2026.50.3") << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["compatible"], true) << ij.dump();
+    EXPECT_EQ(ij["model"]["id"], "fireworks.deepseek-v4p1-flash") << ij.dump();
+    EXPECT_EQ(ij["model"]["present"], true) << ij.dump();
+    EXPECT_EQ(ij["model"]["loadable"], true) << ij.dump();
+    EXPECT_TRUE(ij["hint"].is_null()) << ij.dump();
+
+    // Switching default_model to a downloaded local model picks up its ctx_size too.
+    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "user.gemma-4-e4b-it-gguf"}}.dump();
+    init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 200) << init->body;
+    ij = json::parse(init->body);
+    EXPECT_EQ(ij["ready"], true) << ij.dump();
+    EXPECT_EQ(ij["model"]["present"], true) << ij.dump();
+    EXPECT_EQ(ij["model"]["ctx_size"], 65536) << ij.dump();
 }
