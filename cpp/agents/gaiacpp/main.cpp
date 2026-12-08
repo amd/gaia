@@ -729,6 +729,8 @@ Settings buildSettings(const Cli& cli) {
         } else {
             merged["modelId"] = chosen;
         }
+    } else if (reachesModel && gaia::isHybridModel(merged.value("modelId", ""))) {
+        merged["modelId"] = gaia::resolveHybridModel(merged["modelId"].get<std::string>());
     }
     // GAIA's running server is read either way: an explicit URL may still be that server.
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
