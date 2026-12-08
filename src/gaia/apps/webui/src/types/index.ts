@@ -726,7 +726,6 @@ export interface SystemStatus {
     model_labels: string[] | null;
     gpu_name: string | null;
     gpu_vram_gb: number | null;
-    /** Every available GPU, the one gpu_name names first. */
     gpu_names?: string[];
     tokens_per_second: number | null;
     time_to_first_token: number | null;
@@ -779,7 +778,6 @@ export interface PreflightReport {
     npu_detected: boolean | null;
     gpu_name: string | null;
     gpu_vram_gb: number | null;
-    /** Every available GPU, the one gpu_name names first. */
     gpu_names?: string[];
     lemonade_running: boolean;
     /** Present when the Lemonade system-info query failed. */
