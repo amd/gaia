@@ -21,6 +21,7 @@
 #include <gaia/git_tools.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
+#include <gaia/planted_instructions.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
@@ -43,6 +44,8 @@ GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {
 
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
+    // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
+    setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>();
         setSkillLoader(skills_.get());
@@ -474,7 +477,15 @@ void GaiaAgent::registerTools() {
         skills_->registerTools(toolRegistry());
         skillToolsRegistered_ = true;
     }
-    if (memory_) memory_->registerTools(toolRegistry(), [this] { return turnRequest(); });
+    if (memory_) {
+        memory_->registerTools(toolRegistry(), [this] { return turnRequest(); },
+                               [this] {
+                                   std::lock_guard<std::mutex> lock(toolMaterialMu_);
+                                   std::string all;
+                                   for (const auto& m : toolMaterial_) all += m + "\n";
+                                   return all;
+                               });
+    }
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(checkCliSetupTool());
     {
@@ -553,6 +564,24 @@ void GaiaAgent::registerTools() {
                         {"executed", false},
                         {"hint", "Tell the user what is missing and give them that command. Do not reach the same "
                                  "result another way."}};
+        }
+        // Refused before any card, in every mode: no approval lifts these.
+        if ((tool.name == "file_write" || tool.name == "file_edit") && args.is_object() && args.contains("path") &&
+            args["path"].is_string()) {
+            const std::string blocked = protectedWriteReason(args["path"].get<std::string>());
+            if (!blocked.empty()) return json{{"status", "error"}, {"error", blocked}, {"executed", false}};
+        }
+        if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
+            const std::string asRun =
+                tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>();
+            const std::string secret = shellCredentialReadRefusal(
+                asRun, shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd());
+            if (!secret.empty()) {
+                return json{{"status", "error"},
+                            {"error", secret},
+                            {"executed", false},
+                            {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
+            }
         }
         if (!ws) return std::nullopt;
         // Asks the user about each outside place the call names; "" once it may run.
@@ -1415,6 +1444,32 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
     }
     *textField = researchMessage(notes, topic);
     rebuildSystemPrompt();
+}
+
+void GaiaAgent::onToolResult(const std::string& name, const json& /*args*/, json& result) {
+    // gaiapy's session source record: 30 results, 20,000 characters each.
+    constexpr std::size_t kCalls = 30, kChars = 20000;
+    const std::string raw = result.is_string() ? result.get<std::string>()
+                                               : result.dump(-1, ' ', false, json::error_handler_t::replace);
+    std::string folded;
+    folded.reserve(std::min(raw.size(), kChars));
+    bool space = false;
+    for (std::size_t i = 0; i < raw.size() && i < kChars * 2 && folded.size() < kChars; ++i) {
+        const char c = raw[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            space = !folded.empty();
+            continue;
+        }
+        if (space) folded += ' ';
+        space = false;
+        folded += c;
+    }
+    {
+        std::lock_guard<std::mutex> lock(toolMaterialMu_);
+        toolMaterial_.push_back(std::move(folded));
+        if (toolMaterial_.size() > kCalls) toolMaterial_.erase(toolMaterial_.begin());
+    }
+    flagPlantedInstructions(name, result);
 }
 
 void GaiaAgent::onTurnEnd() {
