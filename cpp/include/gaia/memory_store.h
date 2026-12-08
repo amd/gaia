@@ -136,10 +136,27 @@ public:
     /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none); one line per entry.
     std::string promptBlock(int limit = 10);
 
-    /// remember, recall, update_memory, forget, search_past_conversations.
-    /// When `writesAllowed` returns false (e.g. a private chat), `recall` still
-    /// reads memories without incrementing their retrieval counters.
-    void registerTools(ToolRegistry& registry, std::function<bool()> writesAllowed = {});
+    /// remember, recall, update_memory, forget, search_past_conversations. update_memory and
+    /// forget ask first, unless `userText` (the user's own message this turn) asked for them.
+    /// remember asks when the fact restates `material` (what this session's tools returned)
+    /// and the user's message asked to keep nothing; without both providers it never asks.
+    /// When `writesAllowed` returns false (e.g. a private chat), `recall` still reads
+    /// memories without incrementing their retrieval counters.
+    void registerTools(ToolRegistry& registry, std::function<std::string()> userText = {},
+                       std::function<std::string()> material = {},
+                       std::function<bool()> writesAllowed = {});
+
+    /// Whether the user's message asks to keep something ("remember that...", "note this down").
+    static bool asksToStore(const std::string& userText);
+    /// Whether `fact` restates `material` rather than what the user said: two or more of its
+    /// words come only from the material, and they outnumber the user's own two to one.
+    static bool copiedFromMaterial(const std::string& fact, const std::string& userText,
+                                   const std::string& material);
+
+    /// Whether the user's message asks to forget something ("forget my old address").
+    static bool asksToForget(const std::string& userText);
+    /// Whether the user's message asks to change something or states that it changed.
+    static bool asksToChangeMemory(const std::string& userText);
 
     /// `iso` as the Python store writes a due date: with a time and the local
     /// offset. Throws std::invalid_argument when it is not an ISO 8601 date.

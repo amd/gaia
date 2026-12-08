@@ -32,7 +32,7 @@ class _FakeNgrok:
         self._killed.append(self.pid)
 
 
-_GAIA_ARGS = ["http", "--log=stdout", "--log-format=logfmt", "4200"]
+_GAIA_ARGS = ["http", "--log=stdout", "--log-format=logfmt", "--inspect=false", "4200"]
 
 
 @pytest.fixture
@@ -94,6 +94,7 @@ def test_spawned_command_is_the_signature_the_sweep_matches():
         "http",
         "--log=stdout",
         "--log-format=logfmt",
+        "--inspect=false",
         "--domain",
         "me.ngrok.app",
         "4200",

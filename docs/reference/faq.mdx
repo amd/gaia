@@ -8,7 +8,7 @@ icon: "circle-question"
 
 <AccordionGroup>
   <Accordion title="Where are my chats stored?" icon="database">
-    Your chat database is at `~/.gaia/chat/gaia_chat.db` (a SQLite file). It is never sent off your machine. Documents you upload through the Document Library are at `~/.gaia/chat/documents/`; files you attach directly in a chat are at `~/.gaia/chat/uploads/`. GAIA's file tools let a chat read only the documents and files attached to it, never another chat's. If you set `GAIA_HOME`, those two folders live under it instead.
+    Your chat database is at `~/.gaia/chat/gaia_chat.db` (a SQLite file). It is never sent off your machine. On Linux and macOS, `~/.gaia` and GAIA's chat, memory and log files are readable by your account only, and GAIA tightens an older install the next time it starts. A deleted chat or document is overwritten inside the database file and its search cache is removed, so it can't be read back from disk. Documents you upload through the Document Library are at `~/.gaia/chat/documents/`; files you attach directly in a chat are at `~/.gaia/chat/uploads/`. GAIA's file tools let a chat read only the documents and files attached to it, never another chat's. If you set `GAIA_HOME`, those two folders live under it instead.
 
     See the [installation guide](/guides/install#where-things-live) for the full list of where GAIA stores data on your machine.
   </Accordion>
@@ -21,7 +21,7 @@ icon: "circle-question"
     - **Linux (Debian/Ubuntu):** `sudo apt remove gaia-desktop` (`apt purge` also preserves personal data; run `/opt/GAIA/resources/core/gaia uninstall --purge` first to delete it)
     - **Linux (AppImage):** Delete the `.AppImage` file
 
-    By default, uninstalling keeps your chats and documents. To remove your data — chats, documents, memory, settings and saved keys — run `gaia uninstall --purge` from a terminal before you uninstall the app, using the `gaia` inside it. It keeps your connector setup and your own skills:
+    By default, uninstalling keeps your chats and documents. To remove your data — chats, documents, memory, settings, saved keys and website sign-ins from GAIA's browsers — run `gaia uninstall --purge` from a terminal before you uninstall the app, using the `gaia` inside it. It keeps your connector setup and your own skills:
 
     <Tabs>
       <Tab title="Windows">

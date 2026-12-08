@@ -1762,7 +1762,18 @@ def build_parser():
     t_start = telegram_subparsers.add_parser(
         "start", help="Start the Telegram adapter (polling)"
     )
-    t_start.add_argument("--token", required=True, help="Telegram bot token")
+    t_start.add_argument(
+        "--token",
+        help=(
+            "Telegram bot token. Prefer --token-stdin or GAIA_TELEGRAM_TOKEN: "
+            "other accounts on this PC can read a token on the command line."
+        ),
+    )
+    t_start.add_argument(
+        "--token-stdin",
+        action="store_true",
+        help="Read the bot token from the first line of stdin",
+    )
     # Not argparse-required: the adapter's own refusal explains *why* an
     # allowlist is mandatory and how to build one, which "the following
     # arguments are required" does not.
@@ -3259,6 +3270,12 @@ afterwards (or `swebench <run_dir>` does, later).
         ),
     )
     mcp_start_parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Allow a non-loopback --host. Requires --auth-token or "
+        "$GAIA_MCP_AUTH_TOKEN",
+    )
+    mcp_start_parser.add_argument(
         "--no-streaming", action="store_true", help="Disable streaming responses"
     )
     mcp_start_parser.add_argument(
@@ -3391,7 +3408,9 @@ afterwards (or `swebench <run_dir>` does, later).
         help="Start TUI control MCP server (drives a running `gaia-cli --control`)",
     )
     mcp_tui_parser.add_argument(
-        "--host", default="localhost", help="Host to bind to (default: localhost)"
+        "--host",
+        default="localhost",
+        help="Loopback host to bind to (default: localhost); others are refused",
     )
     mcp_tui_parser.add_argument(
         "--port",
@@ -5060,6 +5079,9 @@ def _init_model_choices(args, profile: str):
             setup_plan.set_model_skipped(model_id, True, profile, False)
         for model_id in args.download_model:
             setup_plan.set_model_skipped(model_id, False, profile, False)
+        if not args.json:
+            for warning in setup_plan.extra_model_fit_warnings(args.download_model):
+                print(f"[!] {warning}", file=sys.stderr)
         if args.use_model:
             setup_plan.choose_chat_model(args.use_model, args.acknowledge_no_fit)
         if not args.plan:
@@ -5354,9 +5376,10 @@ def main():
                 # A bad GAIA_STREAM_TIMEOUT: the remedy, not a traceback.
                 print(f"❌ {e}", file=sys.stderr)
                 sys.exit(2)
+            token = _resolve_telegram_token(args)
             try:
                 run_telegram(
-                    token=args.token,
+                    token=token,
                     allowed_users=allowed,
                     background=getattr(args, "background", False),
                     health_port=getattr(args, "health_port", TELEGRAM_HEALTH_PORT),
@@ -7300,6 +7323,38 @@ def _report_unavailable_gateway_model(manager, model_id: str) -> None:
     if candidates:
         print(f"   For example: {', '.join(candidates)}", file=sys.stderr)
     print("   See every model with `gaia gateway models`.", file=sys.stderr)
+
+
+def _resolve_telegram_token(args) -> str:
+    """The bot token from ``--token-stdin``, ``--token`` or ``GAIA_TELEGRAM_TOKEN``.
+
+    Exits with a remedy when none is given. ``--token`` still works but is
+    warned about: argv is readable by every account through the process list.
+    """
+    if getattr(args, "token_stdin", False):
+        token = sys.stdin.readline().strip()
+        if not token:
+            print("❌ --token-stdin read an empty line.", file=sys.stderr)
+            sys.exit(2)
+        return token
+    token = getattr(args, "token", None)
+    if token:
+        print(
+            "⚠️  --token put the bot token in your shell history and the process "
+            "list.\n   Prefer --token-stdin or GAIA_TELEGRAM_TOKEN.",
+            file=sys.stderr,
+        )
+        return token
+    env_token = (os.environ.get("GAIA_TELEGRAM_TOKEN") or "").strip()
+    if env_token:
+        return env_token
+    print(
+        "❌ A Telegram bot token is required. Set GAIA_TELEGRAM_TOKEN, or pipe it in with "
+        "--token-stdin.\n   Get one from @BotFather; see "
+        "https://amd-gaia.ai/docs/guides/telegram-adapter",
+        file=sys.stderr,
+    )
+    sys.exit(2)
 
 
 def _resolve_gateway_token(args, *, prompt: str) -> str:
@@ -10430,8 +10485,26 @@ def handle_lemonade_embedded_command(args):
             print(f"✅ Embedded Lemonade {manager.version} installed at {path}")
         elif action == "install-backend":
             print(f"Installing backend {args.spec} (this can take several minutes)...")
-            manager.install_backend(args.spec)
-            print(f"✅ Backend {args.spec} installed into {manager.cache_dir / 'bin'}")
+            entry = manager.install_backend(args.spec)
+            state = entry.get("state")
+            if state in (None, "installed"):
+                print(
+                    f"✅ Backend {args.spec} installed into {manager.cache_dir / 'bin'}"
+                )
+            elif state in ("update_required", "update_available"):
+                version = f" {entry['version']}" if entry.get("version") else ""
+                print(
+                    f"⚠️  Backend {args.spec} wasn't updated, so Lemonade keeps its "
+                    f"older build{version} ({state}). Models "
+                    "still run on it. Check that this PC can reach github.com, "
+                    "then run this again."
+                )
+            else:
+                print(
+                    f"❌ Backend {args.spec} isn't ready after installing it "
+                    f"({state}). Read {manager.log_path}."
+                )
+                sys.exit(1)
         else:
             print(f"❌ Unknown embedded action: {action}")
             sys.exit(1)
@@ -10505,7 +10578,19 @@ def handle_mcp_start(args):
 
     try:
         # Import and start the HTTP-native MCP bridge
+        from gaia.mcp.bind import BridgeBindError, resolve_bind_host
         from gaia.mcp.mcp_bridge import start_server as start_mcp_http
+
+        allow_remote = getattr(args, "allow_remote", False)
+        auth_token = args.auth_token or os.environ.get(MCP_AUTH_TOKEN_ENV) or None
+        try:
+            # Refuse a network bind before starting Lemonade or a background child.
+            resolve_bind_host(
+                args.host, authenticated=bool(auth_token), allow_remote=allow_remote
+            )
+        except BridgeBindError as e:
+            print(f"❌ {e}", file=sys.stderr)
+            sys.exit(2)
 
         # Initialize Lemonade with mcp agent profile (unless --no-lemonade-check)
         if not getattr(args, "no_lemonade_check", False):
@@ -10560,11 +10645,13 @@ def handle_mcp_start(args):
                 cmd_args.append("--verbose")
             if getattr(args, "no_lemonade_check", False):
                 cmd_args.append("--no-lemonade-check")
+            if allow_remote:
+                cmd_args.append("--allow-remote")
 
             # Hand the token over the environment, not argv — argv is world
             # readable via `ps` on Linux/macOS.
             child_env = os.environ.copy()
-            bg_token = args.auth_token or os.environ.get(MCP_AUTH_TOKEN_ENV) or None
+            bg_token = auth_token
             if bg_token:
                 child_env[MCP_AUTH_TOKEN_ENV] = bg_token
 
@@ -10656,7 +10743,6 @@ def handle_mcp_start(args):
         log.info("Starting GAIA MCP Bridge on %s:%s", args.host, args.port)
         print(f"🚀 Starting GAIA MCP Bridge on {args.host}:{args.port}")
 
-        auth_token = args.auth_token or os.environ.get(MCP_AUTH_TOKEN_ENV) or None
         if auth_token:
             print("🔒 Authentication enabled (Bearer token required; /health public)")
         else:
@@ -10677,6 +10763,7 @@ def handle_mcp_start(args):
             base_url=args.base_url,
             verbose=verbose,
             auth_token=auth_token,
+            allow_remote=allow_remote,
         )
 
     except KeyboardInterrupt:
@@ -11175,13 +11262,16 @@ def handle_mcp_serve(args):
             RemoteBindError,
             create_agent_ui_mcp,
             http_bind_token,
+            print_token_hint,
             run_http,
         )
 
-        token = None
+        token = source = None
         if not args.stdio:
             try:
-                token = http_bind_token(args.host, getattr(args, "allow_remote", False))
+                token, source = http_bind_token(
+                    args.host, getattr(args, "allow_remote", False)
+                )
             except RemoteBindError as e:
                 print(f"❌ {e}", file=sys.stderr)
                 raise SystemExit(2) from e
@@ -11204,6 +11294,7 @@ def handle_mcp_serve(args):
             print("=" * 60)
             print(f"   Backend : {args.backend}")
             print(f"   MCP     : http://{args.host}:{args.port}/mcp")
+            print_token_hint(source)
             try:
                 tool_count = len(
                     mcp._tool_manager._tools
@@ -11230,7 +11321,22 @@ def handle_mcp_tui(args):
     log = get_logger(__name__)
 
     try:
-        from gaia.mcp.servers.tui_mcp import create_tui_mcp, route_logging_to_stderr
+        from gaia.mcp.servers.agent_ui_control import print_token_hint
+        from gaia.mcp.servers.tui_mcp import (
+            TUIBindError,
+            create_tui_mcp,
+            http_bind_token,
+            route_logging_to_stderr,
+            run_http,
+        )
+
+        token = source = None
+        if not args.stdio:
+            try:
+                token, source = http_bind_token(args.host)
+            except TUIBindError as e:
+                print(f"❌ {e}", file=sys.stderr)
+                raise SystemExit(2) from e
 
         mcp = create_tui_mcp()
 
@@ -11248,6 +11354,7 @@ def handle_mcp_tui(args):
             print("=" * 60)
             print("   Target  : the running `gaia-cli --control` session")
             print(f"   MCP     : http://{args.host}:{args.port}/mcp")
+            print_token_hint(source)
             try:
                 tool_count = len(
                     mcp._tool_manager._tools
@@ -11257,7 +11364,7 @@ def handle_mcp_tui(args):
                 log.debug("MCPServer tool registry layout changed; skipping tool count")
             print("\nPress Ctrl+C to stop")
             print("=" * 60)
-            mcp.run(transport="streamable-http", host=args.host, port=args.port)
+            run_http(mcp, args.host, args.port, token)
 
     except KeyboardInterrupt:
         print("\n✅ TUI control MCP server stopped")

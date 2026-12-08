@@ -447,6 +447,10 @@ protected:
     /// to clear any per-turn state installed by prepareTurnMessages().
     virtual void onTurnEnd() {}
 
+    /// Called with each tool result once secrets are masked and before anything reads it, so a
+    /// subclass can note or flag what the tool brought in. `name` is the resolved tool name.
+    virtual void onToolResult(const std::string& /*name*/, const json& /*args*/, json& /*result*/) {}
+
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
 

@@ -98,6 +98,19 @@ class NavigationBlocked(BrowserError):
         )
 
 
+class NavigationGuardFailed(BrowserError):
+    """The navigation check itself failed, so the page was not loaded."""
+
+    def __init__(self, requested: str, reason: str) -> None:
+        super().__init__(
+            f"Refused to load {requested}: GAIA could not check whether it is "
+            f"safe to open ({reason}), so nothing was loaded.\n"
+            "  Try again. If it keeps failing, report it at "
+            "https://github.com/amd/gaia/issues with the GAIA log "
+            "(gaia diagnostics bundles it)."
+        )
+
+
 class ElementNotFound(BrowserError):
     """A ref no longer resolves to an element on the page."""
 

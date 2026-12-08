@@ -125,6 +125,8 @@ std::string describeError(httplib::Error err, int connectTimeoutSec, int readTim
                    "self-signed test server)";
         case httplib::Error::Canceled:
             return "the transfer was canceled";
+        case httplib::Error::UnsupportedContentEncoding:
+            return "the server sent a Content-Encoding this client cannot decode";
         default:
             return std::string("transport error: ") + httplib::to_string(err);
     }
@@ -414,6 +416,14 @@ struct HttpClient::Impl {
         // An explicit Authorization header (an API key) wins over the URL's sign-in part.
         if (!t.basicAuth.empty() && findHeader(merged, "authorization") == merged.end()) {
             merged.emplace("Authorization", t.basicAuth);
+        }
+        // Advertise only the encodings this build can decode so servers don't reply with br/zstd.
+        if (findHeader(merged, "accept-encoding") == merged.end()) {
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+            merged.emplace("Accept-Encoding", "gzip, identity");
+#else
+            merged.emplace("Accept-Encoding", "identity");
+#endif
         }
 
         if (contentTypeOut != nullptr) {

@@ -9,6 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "gaia/local_only.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
 
@@ -580,7 +581,18 @@ std::pair<bool, std::string> LemonadeClient::validateContextSize(int tokens) {
 // Inference
 // ---------------------------------------------------------------------------
 
+void LemonadeClient::refuseCloudUnderLocalOnly(const json& requestBody) {
+    if (!localOnly()) return;
+    const auto named = requestBody.find("model");
+    const std::string model = named != requestBody.end() && named->is_string() ? named->get<std::string>() : model_;
+    const std::string why = localOnlyRefusal(model, baseUrl_, [this](const std::string& m) {
+        return recipesInCatalog(m, httpGet("/models?show_all=true", 10));
+    });
+    if (!why.empty()) throw CloudDisabledError(why);
+}
+
 std::string LemonadeClient::chatCompletions(const json& requestBody, int timeoutSec) {
+    refuseCloudUnderLocalOnly(requestBody);
     // Text from a tool or a file may hold invalid UTF-8, which a strict dump throws on.
     // The read timeout restarts with every byte, so the whole reply gets the limit too.
     HttpReplyLimits limits;
@@ -625,6 +637,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                                                       std::vector<ToolCall>& outToolCalls,
                                                       int timeoutSec) {
     outToolCalls.clear();
+    refuseCloudUnderLocalOnly(requestBody);
 
     json body = requestBody;
     body["stream"] = true;

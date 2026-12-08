@@ -10,7 +10,7 @@ import warnings
 from pathlib import Path
 from typing import Optional
 
-from gaia.home import gaia_home
+from gaia.home import gaia_home, harden_gaia_home
 from gaia.log_rotation import SharedRotatingFileHandler
 from gaia.tool_cancellation import AbandonedWorkerLogFilter
 
@@ -34,6 +34,15 @@ def _home_log_file():
         return gaia_home() / "gaia.log"
     except RuntimeError:
         return None
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    """Whether *a* and *b* name one file; a path that won't resolve (a symlink
+    loop) counts as the same, so the broken one isn't tried twice."""
+    try:
+        return a.resolve() == b.resolve()
+    except (OSError, RuntimeError):
+        return True
 
 
 def configure_console_encoding():
@@ -105,6 +114,14 @@ class GaiaLogger:
                 # the file-handler try/except below which falls back to
                 # a tempfile.
                 pass
+            try:
+                harden_gaia_home()
+            except OSError as e:
+                print(
+                    f"[gaia] Could not make GAIA's data private to your account: {e}. "
+                    "Run `chmod -R go-rwx ~/.gaia` to fix it by hand.",
+                    file=sys.stderr,
+                )
 
         self.log_file = Path(log_file)
         self.loggers = {}
@@ -155,9 +172,8 @@ class GaiaLogger:
             fallback_candidates = []
 
             home_fallback = _home_log_file()
-            if (
-                home_fallback is not None
-                and Path(self.log_file).resolve() != home_fallback.resolve()
+            if home_fallback is not None and not _same_path(
+                Path(self.log_file), home_fallback
             ):
                 fallback_candidates.append(home_fallback)
 

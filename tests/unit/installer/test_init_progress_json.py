@@ -387,6 +387,46 @@ def test_unreadable_partials_warn_instead_of_refusing(capsys, tmp_path, store):
     client.ensure_model_downloaded.assert_called_once()
 
 
+def test_a_failed_download_says_how_to_resume(capsys):
+    client = _client()
+    client.ensure_model_downloaded.side_effect = LemonadeClientError("disk full")
+    assert not _download(InitCommand(profile="minimal", yes=True), client)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "gaia init --profile minimal --yes` again to resume" in out
+    assert "--keep-trying" in out
+    # The server answered, so every model was still tried.
+    assert client.ensure_model_downloaded.call_count == len(MODELS)
+
+
+def test_a_server_that_stops_answering_ends_the_downloads(capsys):
+    client = _client()
+    client.ensure_model_downloaded.side_effect = LemonadeClientError("reset")
+    client.health_check.side_effect = LemonadeClientError("connection refused")
+    assert not _download(InitCommand(profile="minimal", yes=True), client)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Lemonade stopped answering (connection refused)" in out
+    assert client.ensure_model_downloaded.call_count == 1
+
+
+def test_a_local_store_not_created_yet_holds_nothing(capsys, tmp_path):
+    # A fresh PC: Lemonade makes its store on the first download, so the
+    # disk check must still refuse a download that can't fit.
+    client = _qwen_only(_client(free_gb=5.0 * MICRO, store=tmp_path / "hub"))
+    client.base_url = "http://127.0.0.1:13305/api/v1"
+    found = bytes_already_on_disk(client, ["Qwen4-35B-A3B-GGUF"], str(tmp_path / "hub"))
+    assert found == {"Qwen4-35B-A3B-GGUF": 0}
+    assert not _download_qwen(InitCommand(profile="minimal", yes=True), client)
+    assert "Not enough disk space" in capsys.readouterr().out
+    client.ensure_model_downloaded.assert_not_called()
+
+
+def test_a_remote_servers_missing_store_stays_unknown(tmp_path):
+    client = _client(store=tmp_path / "hub")
+    client.base_url = "http://192.168.1.20:13305/api/v1"
+    found = bytes_already_on_disk(client, ["Qwen4-35B-A3B-GGUF"], str(tmp_path / "hub"))
+    assert found == {"Qwen4-35B-A3B-GGUF": None}
+
+
 def _deny(monkeypatch, denied, method):
     """Make *method* on Path raise EACCES for *denied*, as Linux does for a
     store another user owns (#6856)."""
