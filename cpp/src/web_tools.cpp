@@ -1230,7 +1230,7 @@ bool ipv6(const std::string& h, bool bracketed) {
 // What the host-and-port text starting at `from` in lower-case `s` names, read as a URL authority.
 Authority authorityAt(const std::string& s, size_t from) {
     Authority a;
-    a.end = (std::min)(s.find_first_of("/?#&=;, \f\v", from), s.size());
+    a.end = (std::min)(s.find_first_of("/?#&=;,+ \f\v", from), s.size());
     std::string text = s.substr(from, a.end - from);
     if (const size_t at = text.rfind('@'); at != std::string::npos) {
         a.userinfo = true;
@@ -1342,8 +1342,10 @@ std::string WebTools::forwardedUrl(const std::string& url) {
     for (size_t i = 0; i + 1 < n; ++i) {
         if (lower[i] != ':' || (i > 0 && !schemeByte(lower[i - 1]))) continue;
         size_t j = i;
-        while (j > 0 && schemeByte(lower[j - 1])) --j;
-        if (j == i || !asciiAlpha(lower[j])) continue;
+        while (j > 0 && schemeByte(lower[j - 1]) && lower[j - 1] != '+') --j;
+        // A scheme starts at a letter; `+`, `.`, `-` or digits in front of it are a space or noise to a server.
+        while (j < i && !asciiAlpha(lower[j])) ++j;
+        if (j == i) continue;
         const std::string scheme = lower.substr(j, i - j);
         if (lower.compare(i, 3, "://") == 0) {
             const Authority a = authorityAt(lower, i + 3);
@@ -1355,7 +1357,7 @@ std::string WebTools::forwardedUrl(const std::string& url) {
     }
     // A scheme-relative address, `//host/path`.
     for (size_t i = 0; i + 2 < n; ++i) {
-        if (lower.compare(i, 2, "//") != 0 || (i > 0 && lower[i - 1] == ':')) continue;
+        if (lower.compare(i, 2, "//") != 0) continue;
         size_t p = i + 2;
         while (p < n && lower[p] == '/') ++p;
         const Authority a = authorityAt(lower, p);
@@ -1367,7 +1369,7 @@ std::string WebTools::forwardedUrl(const std::string& url) {
     }
     // An IP address, or a host with a port or a user name, anywhere in the path or query.
     for (size_t i = 0; i < n; ++i) {
-        if (i > 0 && std::string("/?&=;, ").find(lower[i - 1]) == std::string::npos) continue;
+        if (i > 0 && std::string("/?&=;,+ ").find(lower[i - 1]) == std::string::npos) continue;
         const Authority a = authorityAt(lower, i);
         const bool named = a.kind == HostKind::Dotted || a.kind == HostKind::Ip;
         if ((a.kind == HostKind::Ip || ((a.port || a.userinfo) && named)) && elsewhere(a)) return shown(i);
@@ -1375,10 +1377,15 @@ std::string WebTools::forwardedUrl(const std::string& url) {
     // A bare host where a reader or proxy takes one: the first path segment, and each query key and value.
     std::vector<size_t> starts;
     const size_t query = lower.find('?');
-    if (!lower.empty() && lower[0] == '/') starts.push_back(1);
+    if (!lower.empty() && lower[0] == '/') {
+        size_t first = 1;
+        while (first < lower.size() && (lower[first] == '+' || lower[first] == ' ')) ++first;
+        starts.push_back(first);
+    }
     if (query != std::string::npos) {
         for (size_t p = query + 1; p <= n; ++p) {
-            if (p == query + 1 || lower[p - 1] == '&' || lower[p - 1] == ';' || lower[p - 1] == '=') starts.push_back(p);
+            // A query reads `+` as a space, and a list of hosts may be split by commas.
+            if (p == query + 1 || std::string("&;=,+ ").find(lower[p - 1]) != std::string::npos) starts.push_back(p);
         }
     }
     for (size_t from : starts) {

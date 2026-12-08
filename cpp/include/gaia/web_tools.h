@@ -81,7 +81,8 @@ public:
     /// The address of another site that `url` passes on in its path or query, as
     /// a reader, proxy or metadata service takes one: a URL with any scheme, a
     /// scheme-relative `//host`, an IP literal, a host with a port or user name,
-    /// or a bare host name in the first path segment or a query key or value.
+    /// or a bare host name in the first path segment or a query key or value
+    /// (after a `+`, which a query reads as a space, or a comma).
     /// Read after percent-decoding until it stops changing; one still encoded
     /// after every pass is returned as it stands, so it asks. The same site or
     /// its subdomains, a file name such as `index.html`, and the fragment don't

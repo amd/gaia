@@ -2584,6 +2584,21 @@ TEST(GaiaAgentTest, EveryWayOfHandingASiteAnotherAddressAsks) {
         // Query and fragment positions: an encoded `#` reaches the server, so what follows it counts.
         {"https://api.example.com/page?a=1&u=https://intranet.corp", "https://intranet.corp"},
         {"https://api.example.com/a%23https://intranet.corp", "https://intranet.corp"},
+        // A `+` (a space to the server) or other noise in front of the address, and a comma-separated list.
+        {"https://api.example.com/?url=+https://intranet.corp/plan", "https://intranet.corp/plan"},
+        {"https://api.example.com/?url=%2Bhttps://intranet.corp/plan", "https://intranet.corp/plan"},
+        {"https://api.example.com/?url=+intranet.corp/plan", "intranet.corp/plan"},
+        {"https://api.example.com/?url=%2Bintranet.corp/plan", "intranet.corp/plan"},
+        {"https://api.example.com/?url=+10.0.0.5/admin", "10.0.0.5/admin"},
+        {"https://api.example.com/?url=+intranet:8080", "intranet:8080"},
+        {"https://api.example.com/?url=.https://intranet.corp", "https://intranet.corp"},
+        {"https://api.example.com/?url=-https://intranet.corp", "https://intranet.corp"},
+        {"https://api.example.com/?url=0https://intranet.corp", "https://intranet.corp"},
+        {"https://api.example.com/?url=a+https:/intranet/x", "https:/intranet/x"},
+        {"https://api.example.com/?url=+://intranet.corp", "//intranet.corp"},
+        {"https://r.jina.ai/+intranet.corp/plan", "intranet.corp/plan"},
+        {"https://r.jina.ai/%2Bintranet.corp/plan", "intranet.corp/plan"},
+        {"https://api.example.com/?u=example.com,intranet.corp", "intranet.corp"},
     };
     const ToolInfo fetch = WebTools::webFetch();
     EXPECT_FALSE(fetch.allowAlways) << "a grant would cover addresses the card never showed";
@@ -2630,6 +2645,11 @@ TEST(GaiaAgentTest, ReadingASitesOwnPagesAsksNothing) {
              "https://example.com/v?t=10:30:00",
              "https://example.com/a?q=std::min",
              "https://example.com/100%25",
+             "https://example.com/search?q=node.js+tutorial",
+             "https://example.com/search?q=react+vs+vue.js",
+             "https://example.com/s?q=c%2B%2B+templates",
+             "https://example.com/a?tags=a,b,c",
+             "https://example.com/svn+ssh",
              // The same site, or a subdomain of it, named in its own address.
              "https://example.com/login?next=https://example.com/home",
              "https://www.example.com/login?next=https://example.com/home",
