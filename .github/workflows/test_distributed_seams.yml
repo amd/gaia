@@ -52,6 +52,9 @@ on:
       - 'src/gaia/ui/routers/agent_programs.py'
       - 'src/gaia/ui/local_models.py'
       - 'src/gaia/version.py'
+      # The harness contract world reads account homes and the account config keys.
+      - 'src/gaia/home.py'
+      - 'src/gaia/accounts/keys.py'
       - 'docs/cpp/gaia-agent.mdx'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
@@ -90,6 +93,9 @@ on:
       - 'src/gaia/ui/routers/agent_programs.py'
       - 'src/gaia/ui/local_models.py'
       - 'src/gaia/version.py'
+      # The harness contract world reads account homes and the account config keys.
+      - 'src/gaia/home.py'
+      - 'src/gaia/accounts/keys.py'
       - 'docs/cpp/gaia-agent.mdx'
   merge_group:
   workflow_dispatch:

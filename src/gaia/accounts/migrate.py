@@ -64,6 +64,9 @@ MACHINE_ENTRIES = frozenset(
         "host",
         # Account backends the desktop app keeps running.
         "backends",
+        # The frozen core an AppImage copies out of its mount before it runs;
+        # moving it into an account would leave the copy the app spawns gone.
+        "app-core",
         # Machine settings, setup and updates.
         "gpu_memory.json",
         "setup-report.json",

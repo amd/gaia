@@ -68,6 +68,20 @@ def test_migration_moves_the_persons_data_and_keeps_the_pcs(machine):
     assert doc.admin().legacy_keyring
 
 
+def test_migration_keeps_the_appimages_frozen_core(machine):
+    """An AppImage copies its frozen `gaia` to <GAIA_HOME>/app-core and spawns
+    it from there; migrating it into an account would delete the file the app
+    is about to run (the AppImage smoke jobs' backend died with ENOENT)."""
+    (machine / "chat").mkdir()
+    core = machine / "app-core" / "0.28.0"
+    core.mkdir(parents=True)
+    (core / "gaia").write_text("frozen", encoding="utf-8")
+    migrate.ensure_accounts()
+    assert (machine / "app-core" / "0.28.0" / "gaia").exists()
+    for account_dir in (machine / "accounts").iterdir():
+        assert not (account_dir / "app-core").exists()
+
+
 def test_migration_splits_config_json(machine):
     _legacy_install(machine)
     admin_id = migrate.ensure_accounts()
