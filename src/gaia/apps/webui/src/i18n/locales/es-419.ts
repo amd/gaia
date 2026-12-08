@@ -3922,7 +3922,7 @@ const messages: Messages = {
     'mobile.stepScan': 'Escanea el código QR con la cámara de tu celular',
     'mobile.stepOpenUrl': 'Abre en tu celular la URL de arriba',
     'mobile.stepChat': 'Chatea con GAIA desde tu celular',
-    'mobile.thirdParty': 'Tu celular llega a esta PC a través de ngrok, un servicio de terceros. Cualquiera con este enlace puede usar GAIA hasta que lo desactives.',
+    'mobile.thirdParty': 'Tu celular llega a esta PC a través de ngrok, un servicio de terceros que puede ver tus chats mientras pasan por él. Cualquiera con este enlace puede usar GAIA hasta que lo desactives.',
     'mobile.stop': 'Detener el túnel',
     'mobile.stopTitle': 'Cerrar el túnel y revocar la URL para el celular',
     'permission.calendar.event': 'Evento',
