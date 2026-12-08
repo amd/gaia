@@ -695,6 +695,150 @@ TEST_F(GaiacppCli, SettingsFileYoloAndBareApplyToHeadlessRunsOnly) {
     EXPECT_NE(r.stderr_output.find("headless -p runs only"), std::string::npos) << r.stderr_output;
 }
 
+namespace {
+// The system prompt, the tools and the user's words of one /chat/completions request.
+struct SentPrompt {
+    std::string system;
+    json tools;
+    std::string user;
+};
+
+SentPrompt sentPrompt(const std::string& body) {
+    const json b = json::parse(body);
+    SentPrompt p;
+    p.tools = b.value("tools", json::array());
+    for (const auto& m : b["messages"]) {
+        if (m["role"] == "system") p.system += m["content"].get<std::string>();
+        if (m["role"] == "user" && m["content"].is_string()) p.user += m["content"].get<std::string>();
+    }
+    return p;
+}
+}  // namespace
+
+TEST_F(GaiacppCli, AppendSystemPromptGoesLastAndLeavesTheAgentsOwnPromptAndToolsAsTheyWere) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("plain"), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("added"), 50, 0, 5));
+    const gaia::ProcessResult plain = run(mock, "");
+    ASSERT_EQ(plain.exitCode, 0) << plain.stderr_output;
+    const gaia::ProcessResult added = run(mock, "", " --append-system-prompt \"Reply in one word.\"");
+    ASSERT_EQ(added.exitCode, 0) << added.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const SentPrompt before = sentPrompt(bodies[0]);
+    const SentPrompt after = sentPrompt(bodies[1]);
+
+    EXPECT_EQ(before.system.find("Instructions for this run"), std::string::npos) << "the stock prompt changed";
+    EXPECT_EQ(after.tools, before.tools) << "the tool schemas changed";
+    ASSERT_FALSE(before.system.empty());
+    // Everything the agent says itself comes first, unchanged, so a cached prefix still matches.
+    const std::string stock = before.system.substr(0, before.system.size() - 1);
+    EXPECT_EQ(after.system.compare(0, stock.size(), stock), 0) << after.system;
+    const std::string tail = after.system.substr(stock.size());
+    EXPECT_NE(tail.find("## Instructions for this run"), std::string::npos) << tail;
+    EXPECT_EQ(tail.substr(tail.size() - std::string("Reply in one word.\n\n").size()), "Reply in one word.\n\n") << tail;
+    EXPECT_NE(after.user.find("hi"), std::string::npos) << after.user;
+    EXPECT_EQ(after.user.find("Reply in one word."), std::string::npos) << "the instructions leaked into the task";
+}
+
+TEST_F(GaiacppCli, AppendSystemPromptFromAFileOrTheSettingsFileIsSentAsWritten) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    // A zero-width space and a line break reach the model as they reach it in a prompt: unchanged.
+    const std::string written = "Use only the files in this folder.\nNever\xE2\x80\x8B guess.";
+    const fs::path file = dir_ / "rules.md";
+    std::ofstream(file, std::ios::binary) << written;
+    const gaia::ProcessResult fromFile = run(mock, "", " --append-system-prompt-file \"" + file.string() + "\"");
+    ASSERT_EQ(fromFile.exitCode, 0) << fromFile.stderr_output;
+
+    const fs::path settings = dir_ / "settings.json";
+    std::ofstream(settings) << json{{"appendSystemPrompt", "From the settings file."}}.dump();
+    const gaia::ProcessResult fromSettings = run(mock, "", " --config \"" + settings.string() + "\"");
+    ASSERT_EQ(fromSettings.exitCode, 0) << fromSettings.stderr_output;
+    const gaia::ProcessResult flagWins =
+        run(mock, "", " --config \"" + settings.string() + "\" --append-system-prompt \"From the flag.\"");
+    ASSERT_EQ(flagWins.exitCode, 0) << flagWins.stderr_output;
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_NE(sentPrompt(bodies[0]).system.find(written + "\n"), std::string::npos) << sentPrompt(bodies[0]).system;
+    EXPECT_NE(sentPrompt(bodies[1]).system.find("From the settings file."), std::string::npos);
+    EXPECT_NE(sentPrompt(bodies[2]).system.find("From the flag."), std::string::npos);
+    EXPECT_EQ(sentPrompt(bodies[2]).system.find("From the settings file."), std::string::npos);
+}
+
+TEST_F(GaiacppCli, AppendSystemPromptMistakesStopBeforeTheModelIsAsked) {
+    bench::MockLlmServer mock;
+    const auto usage = [&](const std::string& args, const std::string& says) {
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 2) << args << ": " << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find(says), std::string::npos) << args << ": " << r.stderr_output;
+    };
+    const fs::path file = dir_ / "rules.md";
+    std::ofstream(file) << "rules";
+    usage(" --append-system-prompt x --append-system-prompt-file \"" + file.string() + "\"", "not both");
+    usage(" --append-system-prompt \"  \"", "needs text");
+    usage(" --append-system-prompt a --append-system-prompt b", "given twice");
+    usage(" --append-system-prompt-file \"" + file.string() + "\" --append-system-prompt-file \"" + file.string() +
+              "\"",
+          "given twice");
+
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const gaia::ProcessResult stdio = gaia::ProcessRunner::run(
+        bin + " --stdio --append-system-prompt x -m mock-model --base-url " + mock.baseUrl(), 30000,
+        (dir_ / "work").string(), isolated());
+    EXPECT_EQ(stdio.exitCode, 2) << stdio.stderr_output;
+    EXPECT_NE(stdio.stderr_output.find("go with -p"), std::string::npos) << stdio.stderr_output;
+
+    // Past parsing, a file that can't be used still ends stdout with one error record.
+    const auto record = [&](const std::string& args, const std::string& says) {
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 1) << args << ": " << r.stderr_output;
+        const json out = json::parse(r.stdout_output, nullptr, false);
+        ASSERT_TRUE(out.is_object()) << r.stdout_output;
+        EXPECT_EQ(out.value("status", ""), "error");
+        EXPECT_NE(out.value("result", "").find(says), std::string::npos) << out.dump();
+    };
+    record(" --append-system-prompt-file \"" + (dir_ / "missing.md").string() + "\"", "Cannot read");
+    const fs::path empty = dir_ / "empty.md";
+    std::ofstream(empty) << " \n";
+    record(" --append-system-prompt-file \"" + empty.string() + "\"", "is empty");
+    const fs::path typed = dir_ / "typed.json";
+    std::ofstream(typed) << json{{"appendSystemPrompt", json::array({"x"})}}.dump();
+    record(" --config \"" + typed.string() + "\"", "\"appendSystemPrompt\" must be a string");
+    for (const char* blank : {"", "  \n"}) {
+        const fs::path blankFile = dir_ / "blank.json";
+        std::ofstream(blankFile) << json{{"appendSystemPrompt", blank}}.dump();
+        record(" --config \"" + blankFile.string() + "\"", "not blank text");
+    }
+    EXPECT_EQ(mock.requestCount(), 0);
+
+    // A default settings file is read by every mode; only -p takes its instructions.
+    const fs::path settings = dir_ / "settings.json";
+    std::ofstream(settings) << json{{"appendSystemPrompt", "rules"}}.dump();
+    std::map<std::string, std::string> env = isolated();
+    env["GAIACPP_CONFIG"] = settings.string();
+    // No server key, so serve exits 2 straight after reading its settings.
+    const gaia::ProcessResult serve = gaia::ProcessRunner::run(
+        bin + " serve --host 127.0.0.1 --port 0 -m mock-model --base-url " + mock.baseUrl(), 30000,
+        (dir_ / "work").string(), env);
+    EXPECT_EQ(serve.exitCode, 2) << serve.stderr_output;
+
+    // A blank value is a mistake only for -p; the other modes still start and only note it.
+    std::ofstream(settings) << json{{"appendSystemPrompt", "  "}}.dump();
+    const gaia::ProcessResult blankServe = gaia::ProcessRunner::run(
+        bin + " serve --host 127.0.0.1 --port 0 -m mock-model --base-url " + mock.baseUrl(), 30000,
+        (dir_ / "work").string(), env);
+    EXPECT_EQ(blankServe.exitCode, 2) << blankServe.stderr_output;
+    EXPECT_NE(blankServe.stderr_output.find("--server-key-env"), std::string::npos)
+        << "serve stopped before its own key check: " << blankServe.stderr_output;
+    EXPECT_NE(blankServe.stderr_output.find("headless -p runs only"), std::string::npos) << blankServe.stderr_output;
+    EXPECT_EQ(blankServe.stderr_output.find("not blank text"), std::string::npos) << blankServe.stderr_output;
+    EXPECT_NE(serve.stderr_output.find("\"appendSystemPrompt\" in"), std::string::npos) << serve.stderr_output;
+    EXPECT_NE(serve.stderr_output.find("headless -p runs only"), std::string::npos) << serve.stderr_output;
+}
+
 TEST_F(GaiacppCli, ServeWithoutAKeyDoesNotStart) {
     bench::MockLlmServer mock;
     std::string bin = GAIACPP_BIN;

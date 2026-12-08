@@ -76,6 +76,9 @@ public:
         int maxHelpers = -1;
         int helperMaxSteps = 30;         // one helper's step budget
         int helperTimeoutSeconds = 600;  // one helper's wall-clock limit
+        // Instructions from the program that started the run, put after everything else in the
+        // system prompt. Empty = the prompt is exactly the agent's own.
+        std::string appendSystemPrompt;
     };
 
     /// Have a host ask the user before a tool is refused a path outside the

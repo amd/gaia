@@ -111,6 +111,8 @@ struct Cli {
     enum class Mode { Interactive, Print, Serve, Mcp, Stdio } mode = Mode::Interactive;
     std::optional<std::string> prompt;
     std::string promptFile;
+    std::optional<std::string> appendSystemPrompt;  // --append-system-prompt
+    std::string appendSystemPromptFile;              // --append-system-prompt-file
     std::string outputFormat = "text";
     std::string model;
     std::string baseUrl;
@@ -202,6 +204,12 @@ void printUsage() {
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
         "  --prompt-file FILE        Read the prompt from FILE (not with an inline PROMPT)\n"
+        "  --append-system-prompt TEXT\n"
+        "                            Add TEXT to the end of the agent's own instructions,\n"
+        "                            apart from the task (settings file\n"
+        "                            \"appendSystemPrompt\"; -p only)\n"
+        "  --append-system-prompt-file FILE\n"
+        "                            The same, read from FILE\n"
         "  --output-format FMT       text (default) or json\n"
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
@@ -427,6 +435,15 @@ Cli parseArgs(int argc, char** argv) {
                            "Python agent (gaia-agent) for Claude.");
         }
         else if (a == "--prompt-file") { setMode(Cli::Mode::Print, a); cli.promptFile = need(i, a); }
+        else if (a == "--append-system-prompt") {
+            if (cli.appendSystemPrompt) usageError("--append-system-prompt is given twice; pass it once");
+            cli.appendSystemPrompt = need(i, a);
+        } else if (a == "--append-system-prompt-file") {
+            if (!cli.appendSystemPromptFile.empty()) {
+                usageError("--append-system-prompt-file is given twice; pass it once");
+            }
+            cli.appendSystemPromptFile = need(i, a);
+        }
         else if (a == "--output-format") cli.outputFormat = need(i, a);
         else if (a == "-m" || a == "--model") cli.model = need(i, a);
         else if (a == "--base-url") cli.baseUrl = need(i, a);
@@ -476,6 +493,15 @@ Cli parseArgs(int argc, char** argv) {
     }
     if (cli.prompt && !cli.promptFile.empty()) {
         usageError("pass a prompt argument or --prompt-file, not both");
+    }
+    if (cli.appendSystemPrompt && !cli.appendSystemPromptFile.empty()) {
+        usageError("pass --append-system-prompt or --append-system-prompt-file, not both");
+    }
+    if (cli.appendSystemPrompt && trimmed(*cli.appendSystemPrompt).empty()) {
+        usageError("--append-system-prompt needs text: drop the flag to run with the agent's own instructions only");
+    }
+    if (cli.mode != Cli::Mode::Print && (cli.appendSystemPrompt || !cli.appendSystemPromptFile.empty())) {
+        usageError("--append-system-prompt and --append-system-prompt-file go with -p");
     }
     if (cli.apiKeyHeader && !cli.apiKeyHeader->empty() && !gaia::validApiKeyHeader(*cli.apiKeyHeader)) {
         usageError("--api-key-header must be an HTTP header name such as api-key");
@@ -528,7 +554,8 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     };
     for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "apiKeyHeader", "featureTier", "responseMode",
                             "nativeToolCalls", "embeddingModel", "transcribeModel", "audioBaseUrl",
-                            "imageModel", "mcpConfig", "provider", "reasoningEffort"}) {
+                            "imageModel", "mcpConfig", "provider", "reasoningEffort",
+                            "appendSystemPrompt"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
     }
     for (const char* key : {"contextSize", "maxTokens"}) {
@@ -582,6 +609,12 @@ void applySettingsFileSwitches(Cli& cli) {
         if (std::string(key) == "yolo") applyYolo(cli);
         else applyBare(cli);
     }
+    // The terminal UI, serve and the REPL keep the agent's own instructions.
+    const auto extra = j.find("appendSystemPrompt");
+    if (cli.mode != Cli::Mode::Print && extra != j.end() && extra->is_string()) {
+        std::cerr << "gaiacpp: \"appendSystemPrompt\" in " << file.string()
+                  << " applies to headless -p runs only; ignored here.\n";
+    }
 }
 
 // Settings precedence: built-in defaults < settings file < environment < flags.
@@ -594,6 +627,7 @@ struct Settings {
     gaia::ServerOrigin server;  // what chose cfg.baseUrl
     // Effort chosen explicitly by --effort, GAIA_REASONING_EFFORT, or gaiacpp's settings file.
     std::string launchEffort;
+    std::string appendSystemPrompt;  // the settings file's "appendSystemPrompt" (-p only)
 };
 
 Settings buildSettings(const Cli& cli) {
@@ -772,6 +806,18 @@ Settings buildSettings(const Cli& cli) {
     }
 
     Settings s;
+    if (merged.contains("appendSystemPrompt")) {
+        // Read by -p only; every other mode ignores the key with a note, blank or not.
+        if (cli.mode == Cli::Mode::Print) {
+            s.appendSystemPrompt = merged["appendSystemPrompt"].get<std::string>();
+            if (trimmed(s.appendSystemPrompt).empty()) {
+                throw std::runtime_error(settingsFrom + ": \"appendSystemPrompt\" must be instructions, not blank "
+                                         "text (remove the key to add none). Fix that value in the file and run "
+                                         "again.");
+            }
+        }
+        merged.erase("appendSystemPrompt");
+    }
     if (merged.contains("maxHelpers")) {
         s.maxHelpers = merged["maxHelpers"].get<int>();
         merged.erase("maxHelpers");
@@ -1104,10 +1150,25 @@ int runPrint(const Cli& cli) {
     }
 
     const Settings settings = buildSettings(cli);
+    // The flag beats the settings file. Passed on as written, as the prompt is.
+    std::string appendSystemPrompt = settings.appendSystemPrompt;
+    if (cli.appendSystemPrompt) {
+        appendSystemPrompt = *cli.appendSystemPrompt;
+    } else if (!cli.appendSystemPromptFile.empty()) {
+        std::ifstream in(cli.appendSystemPromptFile, std::ios::binary);
+        if (!in) throw std::runtime_error("Cannot read --append-system-prompt-file " + cli.appendSystemPromptFile);
+        appendSystemPrompt = readAll(in);
+        if (trimmed(appendSystemPrompt).empty()) {
+            throw std::runtime_error("--append-system-prompt-file " + cli.appendSystemPromptFile +
+                                     " is empty: put the instructions in it, or drop the flag.");
+        }
+    }
     checkModelOnDisk(cli, settings);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;  // stdout carries only the answer
-    gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
+    gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
+    if (!trimmed(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
+    gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
