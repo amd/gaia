@@ -282,9 +282,9 @@ def _gpu_entries(devices: Dict[str, Any]) -> List[Tuple[str, bool, Dict[str, Any
     return out
 
 
-def gpu_available(devices: Dict[str, Any]) -> bool:
-    """Lemonade's ``devices`` list at least one GPU it can use."""
-    return bool(_gpu_entries(devices))
+def gpu_count(devices: Dict[str, Any]) -> int:
+    """How many GPUs Lemonade's ``devices`` list as usable."""
+    return len(_gpu_entries(devices))
 
 
 _MEMORY_SIZE_VALUE = "HardwareInformation.qwMemorySize"

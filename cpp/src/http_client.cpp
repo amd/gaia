@@ -118,16 +118,27 @@ std::string describeError(httplib::Error err, int connectTimeoutSec, int readTim
         case httplib::Error::SSLConnection:
             return "TLS handshake failed";
         case httplib::Error::SSLLoadingCerts:
-            return "TLS certificates could not be loaded (set HttpClientConfig::caCertPath)";
+            return "TLS root certificates could not be loaded from the trust store";
         case httplib::Error::SSLServerVerification:
-            return "TLS server certificate verification failed (set "
-                   "HttpClientConfig::caCertPath, or verifyTls=false for a "
-                   "self-signed test server)";
+            return "TLS server certificate verification failed — the site's "
+                   "certificate is untrusted, expired, or self-signed";
+        case httplib::Error::SSLServerHostnameVerification:
+            return "TLS certificate verification failed — the certificate does "
+                   "not match the hostname";
         case httplib::Error::Canceled:
             return "the transfer was canceled";
+        case httplib::Error::UnsupportedContentEncoding:
+            return "the server sent a Content-Encoding this client cannot decode";
         default:
             return std::string("transport error: ") + httplib::to_string(err);
     }
+}
+
+bool isTlsError(httplib::Error err) {
+    return err == httplib::Error::SSLConnection ||
+           err == httplib::Error::SSLLoadingCerts ||
+           err == httplib::Error::SSLServerVerification ||
+           err == httplib::Error::SSLServerHostnameVerification;
 }
 
 template <typename ClientT>
@@ -415,6 +426,14 @@ struct HttpClient::Impl {
         if (!t.basicAuth.empty() && findHeader(merged, "authorization") == merged.end()) {
             merged.emplace("Authorization", t.basicAuth);
         }
+        // Advertise only the encodings this build can decode so servers don't reply with br/zstd.
+        if (findHeader(merged, "accept-encoding") == merged.end()) {
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+            merged.emplace("Accept-Encoding", "gzip, identity");
+#else
+            merged.emplace("Accept-Encoding", "identity");
+#endif
+        }
 
         if (contentTypeOut != nullptr) {
             auto ct = findHeader(merged, "content-type");
@@ -450,11 +469,13 @@ struct HttpClient::Impl {
     HttpResponse finish(const char* method, const Target& t, httplib::Result& result,
                         int connectTimeoutSec, int readTimeoutSec) const {
         if (!result) {
+            const char* tail = isTlsError(result.error())
+                                   ? "."
+                                   : ". Check that the service is running and that the URL is correct.";
             throw HttpError(std::string(method) + " " + t.url + " failed: " +
                                 describeError(result.error(), connectTimeoutSec,
                                               readTimeoutSec) +
-                                ". Check that the service is running and that the URL "
-                                "is correct.",
+                                tail,
                             t.url);
         }
 
@@ -764,10 +785,12 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
         !result && result.error() == httplib::Error::Canceled && stoppedByCb;
 
     if (!result && !canceledByUs) {
+        const char* tail = isTlsError(result.error())
+                               ? "."
+                               : ". Check that the service is running and that the URL is correct.";
         throw HttpError("POST " + t.url + " streaming failed: " +
                             describeError(result.error(), connectSec, readSec) +
-                            ". Check that the service is running and that the URL is "
-                            "correct.",
+                            tail,
                         t.url);
     }
 

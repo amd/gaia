@@ -17,6 +17,7 @@
 #include <ftxui/screen/screen.hpp>
 
 #include "gaia/agent.h"
+#include "gaia/console.h"
 
 namespace gaia {
 
@@ -192,7 +193,7 @@ TuiApp::TuiApp(Agent& agent, TuiAppOptions options)
     agent_.setToolConfirmCallback(
         [broker, tools](const std::string& toolName, const json& args) -> ToolConfirmResult {
             const ToolInfo* info = tools->findTool(toolName);
-            return broker->request(toolName, args, !info || info->allowAlways);
+            return broker->request(toolName, args, info && offersAlways(*info, args));
         });
     broker_->setNotifier([this] { postRedraw(TuiChange::STRUCTURAL); });
     broker_->setUiThread(std::this_thread::get_id());
@@ -579,7 +580,7 @@ Element TuiApp::buildModal() const {
         separatorCharacter("="),
         text("[!] tool confirmation required") | bold,
         separatorCharacter("-"),
-        paragraph("tool: " + request.toolName),
+        paragraph("tool: " + sanitizeTerminalText(request.toolName)),
     };
     for (std::size_t i = 0; i < lines.size(); ++i) {
         rows.push_back(text((i == 0 ? "args: " : "      ") + lines[i]));

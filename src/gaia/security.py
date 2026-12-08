@@ -1223,6 +1223,9 @@ class PathValidator:
         self.read_only_paths: Set[Path] = set()
         if self._env_scope is None:
             self.read_only_paths.add(Path(_scope_root(gaia_home() / "transcripts")))
+        # Readable folders whose scripts may also be run, e.g. a loaded skill's
+        # ``scripts/``. Never writable.
+        self.runnable_paths: Set[Path] = set()
         # Folders the user took away from this chat: refused, never prompted for.
         self.withheld_paths: Set[Path] = set()
         # Those that were files when withheld: a document taken off the chat.
@@ -1482,6 +1485,39 @@ class PathValidator:
             path: The path that was granted.
         """
         self.read_only_paths.discard(Path(_real_path(path)))
+
+    def add_runnable_path(self, path: str) -> None:
+        """Let scripts under *path* be run, and read, without widening writes.
+
+        Args:
+            path: The folder holding the scripts.
+
+        Raises:
+            ValueError: *path* resolves to a drive root or covers the home folder.
+        """
+        self.add_read_only_path(path)
+        self.runnable_paths.add(Path(_real_path(path)))
+        logger.debug("Added runnable path: %s", path)
+
+    def remove_runnable_path(self, path: str) -> None:
+        """Withdraw a grant made by :meth:`add_runnable_path`, its read included."""
+        real = Path(_real_path(path))
+        if real in self.runnable_paths:
+            self.runnable_paths.discard(real)
+            self.read_only_paths.discard(real)
+
+    def is_runnable(self, path: str) -> bool:
+        """Whether *path* is a script under a :meth:`add_runnable_path` grant.
+
+        ``..`` and links are resolved first; a withheld or secret file is not.
+        """
+        try:
+            real = Path(_real_path(path))
+        except UncheckablePathError:
+            return False
+        if not any(_path_is_within(real, root) for root in self.runnable_paths):
+            return False
+        return self.validate_read(path, prompt_user=False)[0]
 
     def withhold_path(self, path: str, *, document: Optional[bool] = None) -> None:
         """Refuse everything under *path* until :meth:`release_path`.
