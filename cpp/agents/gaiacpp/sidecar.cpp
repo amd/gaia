@@ -552,7 +552,11 @@ std::string plainIndexFailure(const std::string& name, const std::string& path, 
     const std::string prefix = "Can't index " + name + ": ";
     auto has = [&](const char* part) { return err.find(part) != std::string::npos; };
     std::string reason;
-    if (has("is not installed")) {
+    if (has("reading its scanned pages as images failed")) {
+        reason = has("pdftoppm is not installed")
+                     ? "its pages are scanned images, and reading them needs poppler, which is not installed on this PC"
+                     : "its pages are scanned images, and the image reader couldn't read them";
+    } else if (has("is not installed")) {
         reason = has("unzip") ? "this PC has no unzip program to open Word files; install unzip and add it again"
                               : "a program needed to read it is not installed on this PC";
     } else if (has("Can't read Word file")) {

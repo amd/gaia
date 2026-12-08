@@ -71,6 +71,36 @@ struct NoPdftotextOnPath {
 
 const fs::path kNorthwind =
     fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "northwind_annual_report.pdf";
+// One page that is only a picture of an invoice: no text layer.
+const fs::path kScannedInvoice =
+    fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "scanned_invoice.pdf";
+
+bool haveProgram(const std::string& versionCommand) {
+    return ProcessRunner::run(versionCommand, 5000).exitCode == 0;
+}
+
+// Scanned pages are drawn with poppler's pdftoppm, and found with its pdfimages.
+bool canDrawPages() {
+#ifdef _WIN32
+    return !findProgramOnPath("pdftoppm").empty() && !findProgramOnPath("pdftotext").empty();
+#else
+    return haveProgram("pdftoppm -v") && haveProgram("pdftotext -v");
+#endif
+}
+
+// Reads every page as a fixed text, and records what it was shown.
+struct FakePageReader {
+    std::vector<int> pages;
+    std::vector<std::string> mimeTypes;
+    std::string text = "INVOICE #88213\nTOTAL DUE: $4,317.60";
+    PageImageReader reader() {
+        return [this](const Image& image, int page) {
+            pages.push_back(page);
+            mimeTypes.push_back(image.mimeType());
+            return text;
+        };
+    }
+};
 
 }  // namespace
 
@@ -293,6 +323,123 @@ TEST(DocumentIndexTest, AMissingPdfReaderSaysWhatToInstallOrUseInstead) {
     }
     EXPECT_EQ(user.find("Tell the user"), std::string::npos);
     EXPECT_NE(std::string(missing.what()).find("Tell the user"), std::string::npos) << "the model must not improvise";
+}
+
+TEST(DocumentIndexTest, AScannedPdfWithNoPageReaderIsStillRefused) {
+    if (!havePdftotext()) GTEST_SKIP() << "pdftotext (poppler-utils) not installed";
+    ASSERT_TRUE(fs::exists(kScannedInvoice)) << kScannedInvoice;
+    DocumentIndex idx;
+    try {
+        idx.indexFile(kScannedInvoice.string());
+        FAIL() << "an image-only PDF was indexed with no way to read it";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("has no text layer"), std::string::npos) << e.what();
+    }
+}
+
+TEST(DocumentIndexTest, AScannedPdfPageIsReadThroughThePageReader) {
+    if (!canDrawPages()) GTEST_SKIP() << "pdftoppm and pdftotext (poppler-utils) not installed";
+    ASSERT_TRUE(fs::exists(kScannedInvoice)) << kScannedInvoice;
+    FakePageReader fake;
+    DocumentIndex idx;
+    idx.setPageImageReader(fake.reader());
+    IndexReport report;
+    EXPECT_GE(idx.indexFile(kScannedInvoice.string(), &report), 1u);
+    EXPECT_EQ(fake.pages, std::vector<int>{1});
+    EXPECT_EQ(fake.mimeTypes, std::vector<std::string>{"image/png"});
+    EXPECT_EQ(report.imagePages, std::vector<int>{1});
+    EXPECT_TRUE(report.warnings.empty());
+    const auto hits = idx.query("total due", 3);
+    ASSERT_FALSE(hits.empty());
+    EXPECT_EQ(hits[0].chunk.page, 1);
+    EXPECT_TRUE(hits[0].chunk.fromImage);
+    EXPECT_NE(hits[0].chunk.text.find("$4,317.60"), std::string::npos);
+    EXPECT_NE(hits[0].chunk.text.find("read from an image of the page"), std::string::npos) << hits[0].chunk.text;
+}
+
+TEST(DocumentIndexTest, APageFullOfTextIsNotSentToThePageReader) {
+    if (!canDrawPages()) GTEST_SKIP() << "pdftoppm and pdftotext (poppler-utils) not installed";
+    ASSERT_TRUE(fs::exists(kNorthwind)) << kNorthwind;
+    const size_t textPages = DocumentIndex::extractPages(kNorthwind.string()).size();
+    FakePageReader fake;
+    DocumentIndex idx;
+    idx.setPageImageReader(fake.reader());
+    IndexReport report;
+    idx.indexFile(kNorthwind.string(), &report);
+    EXPECT_LT(fake.pages.size(), textPages) << "pages with text of their own are read as text";
+    const auto hits = idx.query("Reservoir B usable storage capacity", 3);
+    ASSERT_FALSE(hits.empty());
+    EXPECT_EQ(hits[0].chunk.page, 7);
+    EXPECT_FALSE(hits[0].chunk.fromImage);
+}
+
+TEST(DocumentIndexTest, AMixedPdfKeepsItsTextPagesAndReadsItsScannedOne) {
+    if (!canDrawPages() || !haveProgram("pdfunite -v")) GTEST_SKIP() << "poppler-utils not installed";
+    TempDir d;
+    const fs::path mixed = d.path / "mixed.pdf";
+    const ProcessResult made = ProcessRunner::run("pdfunite \"" + kNorthwind.string() + "\" \"" +
+                                                      kScannedInvoice.string() + "\" \"" + mixed.string() + "\"",
+                                                  30000);
+    ASSERT_EQ(made.exitCode, 0) << made.stderr_output;
+    const auto textPages = DocumentIndex::extractPages(mixed.string());
+    const int scanPage = textPages.back().first + 1;
+    FakePageReader fake;
+    DocumentIndex idx;
+    idx.setPageImageReader(fake.reader());
+    IndexReport report;
+    idx.indexFile(mixed.string(), &report);
+    ASSERT_FALSE(report.imagePages.empty());
+    EXPECT_EQ(report.imagePages.back(), scanPage);
+    const auto scan = idx.query("Total due", 1);
+    ASSERT_FALSE(scan.empty());
+    EXPECT_EQ(scan[0].chunk.page, scanPage);
+    EXPECT_TRUE(scan[0].chunk.fromImage);
+    const auto text = idx.query("Reservoir B usable storage capacity", 1);
+    ASSERT_FALSE(text.empty());
+    EXPECT_FALSE(text[0].chunk.fromImage);
+}
+
+TEST(DocumentIndexTest, AScannedPageThatCantBeReadSaysWhy) {
+    if (!canDrawPages()) GTEST_SKIP() << "pdftoppm and pdftotext (poppler-utils) not installed";
+    DocumentIndex idx;
+    idx.setPageImageReader([](const Image&, int) -> std::string {
+        throw std::runtime_error("The model Text-Only-1B can't read images.");
+    });
+    try {
+        idx.indexFile(kScannedInvoice.string());
+        FAIL() << "a page nobody read was indexed";
+    } catch (const std::runtime_error& e) {
+        const std::string why = e.what();
+        for (const char* part : {"no text layer", "reading its scanned pages as images failed", "Page 1",
+                                 "can't read images"}) {
+            EXPECT_NE(why.find(part), std::string::npos) << part << " in: " << why;
+        }
+    }
+}
+
+TEST(DocumentIndexTest, AStoppedPageReadStopsTheFile) {
+    if (!canDrawPages()) GTEST_SKIP() << "pdftoppm and pdftotext (poppler-utils) not installed";
+    DocumentIndex idx;
+    idx.setPageImageReader([](const Image&, int) -> std::string { throw PageReadStopped("Stopped by the user."); });
+    EXPECT_THROW(idx.indexFile(kScannedInvoice.string()), PageReadStopped);
+    EXPECT_TRUE(idx.files().empty());
+}
+
+TEST(DocumentIndexTest, ToolsSayWhichPassagesWereReadFromAnImage) {
+    if (!canDrawPages()) GTEST_SKIP() << "pdftoppm and pdftotext (poppler-utils) not installed";
+    FakePageReader fake;
+    DocumentIndex idx;
+    idx.setPageImageReader(fake.reader());
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const json indexed = reg.executeTool("index_document", {{"path", kScannedInvoice.string()}});
+    ASSERT_EQ(indexed.value("status", ""), "success") << indexed.dump();
+    EXPECT_EQ(indexed["indexed"][0]["pages_read_from_images"], json::array({1})) << indexed.dump();
+    EXPECT_NE(indexed.value("note", "").find("scanned page"), std::string::npos) << indexed.dump();
+    const json q = reg.executeTool("query_documents", {{"query", "total due"}});
+    ASSERT_EQ(q.value("status", ""), "success") << q.dump();
+    EXPECT_TRUE(q["results"][0].value("read_from_image", false)) << q.dump();
+    EXPECT_NE(q.value("note", "").find("scanned page"), std::string::npos) << q.dump();
 }
 
 TEST(DocumentIndexTest, UnreadableFilesFailLoudly) {

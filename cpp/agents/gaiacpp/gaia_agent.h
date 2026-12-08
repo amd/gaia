@@ -450,6 +450,8 @@ private:
     HelperTotals helperTotals_;
 
     void registerVisionTool(std::shared_ptr<const Workspace> ws);
+    // One look at an image with the vision model, as analyze_image answers it.
+    json lookAtImage(const Image& img, const std::string& question);
 };
 
 } // namespace gaia
