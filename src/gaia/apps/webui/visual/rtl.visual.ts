@@ -4842,12 +4842,22 @@ for (const locale of ['ar', 'en']) {
             if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
         });
 
-        test('Document search on Fast and light: turning it off frees the search model, size kept whole', async ({ page }) => {
-            await openFeatures(page, locale, harness('balanced', {}, { harness: 'gaiacpp' }));
+        test('Document search with Memory off on Full-featured: turning it off frees the search model, size kept whole', async ({ page }) => {
+            await openFeatures(page, locale, harness('balanced', { memory: false }, { harness: 'gaiapy' }));
             const row = page.locator('.features-part[data-part="document_search"]');
             await expect(row.locator('bdi[dir="ltr"]')).toHaveText('0.8 GB');
             await row.scrollIntoViewIfNeeded();
             await shot(page, `features-${locale}-docs-frees`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
+        });
+
+        test('Document search on Fast and light: word search only, no search-model savings claim', async ({ page }) => {
+            await openFeatures(page, locale, harness('balanced', {}, { harness: 'gaiacpp' }));
+            const row = page.locator('.features-part[data-part="document_search"]');
+            await expect(row.locator('bdi[dir="ltr"]')).toHaveCount(0);
+            await row.scrollIntoViewIfNeeded();
+            await shot(page, `features-${locale}-docs-words`);
             expect(await audit(page)).toEqual([]);
             if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
         });
