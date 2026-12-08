@@ -503,6 +503,22 @@ TEST_F(GaiacppCli, ATestsPassClaimNoTestRunBacksIsCaveatedAndTheRunIsIncomplete)
     ASSERT_EQ(mock.requestCount(), 3) << "sent back once, then caveated";
 }
 
+// The Python agent's -p contract: nobody can approve, so the run stops there, fails and names the flag.
+TEST_F(GaiacppCli, AGatedToolWithNobodyToAskEndsTheRunFailedAndNamesTheFlag) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"made.txt","content":"x"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Done."), 120, 0, 9));
+    const gaia::ProcessResult r = run(mock, "");
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "made.txt"));
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["status"], "error") << out.dump();
+    EXPECT_EQ(out["is_error"], true);
+    EXPECT_NE(out.value("error", "").find("'file_write'"), std::string::npos) << out.dump();
+    EXPECT_NE(out.value("error", "").find("--dangerously-skip-permissions"), std::string::npos) << out.dump();
+    EXPECT_EQ(mock.requestCount(), 1) << "the model is not asked again after the refusal";
+}
+
 TEST_F(GaiacppCli, ALoopTheModelThenAnswersFromIsASuccessAndExitsZero) {
     bench::MockLlmServer mock;
     for (int i = 0; i < 8; ++i) {
@@ -1769,14 +1785,16 @@ TEST_F(GaiacppCli, PrintModeResolvesExplicitHybridModel) {
 
 // Opening a link, rewriting or deleting a memory, and running git in a repository whose settings name a
 // program all ask first. A headless run has nobody to ask, so without a skip flag the call never reaches
-// its tool; with --dangerously-skip-permissions, --yolo or "yolo": true it runs with no prompt at all.
+// its tool and the run ends there, failed; with --dangerously-skip-permissions, --yolo or "yolo": true it
+// runs with no prompt at all.
 TEST_F(GaiacppCli, ApprovalsHoldAHeadlessRunAndEverySkipFlagRunsThemUnasked) {
     // The work folder becomes a repository whose own settings name a (harmless) program.
     const fs::path work = dir_ / "work";
     ASSERT_EQ(gaia::ProcessRunner::run("git init -q", 10000, work.string()).exitCode, 0) << "git init failed";
     std::ofstream(work / ".git" / "config", std::ios::app) << "[core]\n\teditor = true\n";
 
-    const auto reply = [&](const std::string& tool, const json& args, const std::string& extraArgs) {
+    // What came of the call: the tool result the model was sent, or, for a run the refusal ended, its output.
+    const auto reply = [&](const std::string& tool, const json& args, const std::string& extraArgs, int exitCode) {
         bench::MockLlmServer mock;
         mock.pushResponse(withUsage(toolCall(tool, args.dump()), 100, 0, 5));
         mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
@@ -1785,8 +1803,12 @@ TEST_F(GaiacppCli, ApprovalsHoldAHeadlessRunAndEverySkipFlagRunsThemUnasked) {
         const std::string cmd = bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
                                 " --native-tools always --output-format json --no-skills" + extraArgs;
         const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, work.string(), isolated());
-        EXPECT_EQ(r.exitCode, 0) << tool << extraArgs << ": " << r.stderr_output;
+        EXPECT_EQ(r.exitCode, exitCode) << tool << extraArgs << ": " << r.stderr_output;
         const auto bodies = mock.receivedBodies();
+        if (exitCode != 0) {
+            EXPECT_EQ(bodies.size(), 1u) << tool << ": the model was asked again after the refusal";
+            return r.stderr_output + r.stdout_output;
+        }
         return bodies.size() == 2u ? bodies[1] : std::string();
     };
     // A loopback link: past the approval it is refused by the address screen, so no browser opens here.
@@ -1802,8 +1824,9 @@ TEST_F(GaiacppCli, ApprovalsHoldAHeadlessRunAndEverySkipFlagRunsThemUnasked) {
         {"git_status", json::object(), "?? note.txt"},
     };
     for (const auto& call : calls) {
-        const std::string body = reply(call.tool, call.args, "");
+        const std::string body = reply(call.tool, call.args, "", 1);
         EXPECT_NE(body.find("nobody could give it"), std::string::npos) << call.tool << " ran unasked: " << body;
+        EXPECT_NE(body.find("I stopped before running '" + call.tool + "'"), std::string::npos) << body;
         EXPECT_EQ(body.find(call.reachedTool), std::string::npos) << call.tool << " reached its tool: " << body;
     }
 
@@ -1812,7 +1835,7 @@ TEST_F(GaiacppCli, ApprovalsHoldAHeadlessRunAndEverySkipFlagRunsThemUnasked) {
     for (const std::string flag : {std::string(" --dangerously-skip-permissions"), std::string(" --yolo"),
                                    " --config \"" + yolo.string() + "\""}) {
         for (const auto& call : calls) {
-            const std::string body = reply(call.tool, call.args, flag);
+            const std::string body = reply(call.tool, call.args, flag, 0);
             EXPECT_EQ(body.find("nobody could give it"), std::string::npos) << call.tool << flag << ": " << body;
             EXPECT_NE(body.find(call.reachedTool), std::string::npos) << call.tool << flag << " didn't run: " << body;
         }
@@ -1821,7 +1844,7 @@ TEST_F(GaiacppCli, ApprovalsHoldAHeadlessRunAndEverySkipFlagRunsThemUnasked) {
 
 // `gaiacpp -p "forget ..."` needs no skip flag: the user's own request is the consent.
 TEST_F(GaiacppCli, AHeadlessRunChangesAMemoryTheUserAskedToChange) {
-    const auto reply = [&](const std::string& prompt, const std::string& tool, const json& args) {
+    const auto reply = [&](const std::string& prompt, const std::string& tool, const json& args, int exitCode) {
         bench::MockLlmServer mock;
         mock.pushResponse(withUsage(toolCall(tool, args.dump()), 100, 0, 5));
         mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
@@ -1830,15 +1853,18 @@ TEST_F(GaiacppCli, AHeadlessRunChangesAMemoryTheUserAskedToChange) {
         const std::string cmd = bin + " -p \"" + prompt + "\" -m mock-model --base-url " + mock.baseUrl() +
                                 " --native-tools always --output-format json --no-skills";
         const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, dir_.string(), isolated());
-        EXPECT_EQ(r.exitCode, 0) << prompt << ": " << r.stderr_output;
+        EXPECT_EQ(r.exitCode, exitCode) << prompt << ": " << r.stderr_output;
         const auto bodies = mock.receivedBodies();
+        // A run the refusal ended never sends the model a tool result; its own output says what happened.
+        if (exitCode != 0) return r.stderr_output + r.stdout_output;
         return bodies.size() == 2u ? bodies[1] : std::string();
     };
-    const std::string forgot = reply("Please forget my old address", "forget", {{"id", "mem-0001"}});
+    const std::string forgot = reply("Please forget my old address", "forget", {{"id", "mem-0001"}}, 0);
     EXPECT_NE(forgot.find("No memory with id"), std::string::npos) << "a requested forget was held: " << forgot;
     const std::string changed =
-        reply("Actually I moved to Austin", "update_memory", {{"id", "mem-0001"}, {"fact", "Lives in Austin"}});
+        reply("Actually I moved to Austin", "update_memory", {{"id", "mem-0001"}, {"fact", "Lives in Austin"}}, 0);
     EXPECT_NE(changed.find("No memory with id"), std::string::npos) << "a requested change was held: " << changed;
-    const std::string unasked = reply("Tell me a joke", "forget", {{"id", "mem-0001"}});
+    const std::string unasked = reply("Tell me a joke", "forget", {{"id", "mem-0001"}}, 1);
     EXPECT_NE(unasked.find("nobody could give it"), std::string::npos) << "an unasked forget ran: " << unasked;
+    EXPECT_EQ(unasked.find("No memory with id"), std::string::npos) << "an unasked forget ran: " << unasked;
 }
