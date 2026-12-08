@@ -779,7 +779,6 @@ export interface PreflightReport {
     npu_detected: boolean | null;
     gpu_name: string | null;
     gpu_vram_gb: number | null;
-    /** Every available GPU, the one gpu_name names first. */
     gpu_names?: string[];
     lemonade_running: boolean;
     /** Present when the Lemonade system-info query failed. */
