@@ -214,6 +214,80 @@ def test_a_flag_gaiacpp_cannot_honor_is_a_usage_error(
     python_run.assert_not_called()
 
 
+_GAIACPP_ONLY = [
+    ["--prompt-file", "task.md"],
+    ["--cwd", "project"],
+    ["--config", "settings.json"],
+    ["--mcp-config", "mcp.json"],
+    ["--api-key-env", "MY_KEY"],
+    ["--native-tools", "always"],
+]
+
+
+def test_p_passes_gaiacpp_its_own_switches(monkeypatch, gaiacpp, started):
+    flags = [word for flag in _GAIACPP_ONLY[1:] for word in flag]
+    assert _main(monkeypatch, ["-p", "hi", *flags]) == 0
+    assert started == [
+        [
+            str(gaiacpp),
+            "-p",
+            "--api-key-env",
+            "MY_KEY",
+            "--native-tools",
+            "always",
+            "--config",
+            "settings.json",
+            "--mcp-config",
+            "mcp.json",
+            "--cwd",
+            "project",
+            "--",
+            "hi",
+        ]
+    ]
+
+
+def test_a_prompt_file_reaches_gaiacpp_in_place_of_a_prompt(
+    monkeypatch, gaiacpp, started
+):
+    assert _main(monkeypatch, ["-p", "--prompt-file", "task.md"]) == 0
+    assert started == [[str(gaiacpp), "-p", "--prompt-file", "task.md"]]
+
+
+def test_a_prompt_file_with_a_prompt_is_a_usage_error(
+    monkeypatch, gaiacpp, started, capsys
+):
+    assert _main(monkeypatch, ["-p", "hi", "--prompt-file", "task.md"]) == 2
+    assert "--prompt-file can't be combined" in capsys.readouterr().err
+    assert started == []
+
+
+@pytest.mark.parametrize("flag", _GAIACPP_ONLY, ids=lambda flag: flag[0])
+def test_a_flag_only_gaiacpp_has_is_a_usage_error_on_the_python_agent(
+    monkeypatch, gaiacpp, started, python_run, capsys, flag
+):
+    prompt = [] if flag[0] == "--prompt-file" else ["hi"]
+    assert _main(monkeypatch, ["-p", *prompt, "--harness", "gaiapy", *flag]) == 2
+    err = capsys.readouterr().err
+    assert flag[0] in err
+    assert "the Python agent" in err and "`gaia -p` without --harness" in err
+    assert started == []
+    python_run.assert_not_called()
+
+
+@pytest.mark.parametrize("flag", _GAIACPP_ONLY, ids=lambda flag: flag[0])
+def test_a_gaiacpp_switch_without_p_is_a_usage_error(monkeypatch, capsys, flag):
+    assert _main(monkeypatch, [*flag, "chat"]) == 2
+    err = capsys.readouterr().err
+    assert flag[0] in err and "only applies to -p" in err
+
+
+def test_native_tools_takes_only_the_modes_gaiacpp_has(monkeypatch, started, capsys):
+    assert _main(monkeypatch, ["-p", "hi", "--native-tools", "sometimes"]) == 2
+    assert "--native-tools" in capsys.readouterr().err
+    assert started == []
+
+
 @pytest.mark.parametrize("setting", ["last_model", "default_model"])
 def test_a_saved_hybrid_model_is_refused_like_model_hybrid(
     monkeypatch, home, gaiacpp, started, python_run, capsys, setting

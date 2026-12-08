@@ -109,7 +109,10 @@ there is nothing to launch first.
 run the Python agent, with every flag below. On `gaiacpp`, `--attempts`,
 `--time-limit`, `--disallowed-tools`, `--verbose` and `--model hybrid` are a
 usage error (exit `2`) that names the Python agent, never a flag dropped
-quietly. When `gaiacpp` is missing, `gaia -p` exits `1` and says how to get it
+quietly. `--prompt-file`, `--cwd`, `--config`, `--mcp-config`, `--api-key-env`
+and `--native-tools` go the other way: `gaia -p` hands them to `gaiacpp`, and
+with `--harness gaiapy` or `gaiapy -p` they are a usage error that names the
+flag. When `gaiacpp` is missing, `gaia -p` exits `1` and says how to get it
 (`gaia agent-program download`, or Settings in the GAIA app); it never runs the
 Python agent instead. GAIA runs the same `gaiacpp` the apps run, by its path:
 `GAIA_GAIACPP_PATH`, then `~/.gaia/bin`, then, in an installed GAIA, beside
@@ -160,6 +163,7 @@ than ending on a question.
 gaia -p "Summarize README.md in three bullets"
 gaia -p "Reply with exactly: pong" --model amd.DeepSeek-V4.1-Flash
 echo "List the Python files here" | gaia -p --output-format json
+gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 ```
 
 | Flag | Description |
@@ -178,6 +182,12 @@ echo "List the Python files here" | gaia -p --output-format json
 | `--disallowed-tools <tools>` | Tools the agent may neither see nor call, comma- or space-separated, with `*` globs (`search_web,browser_*`). Repeatable. `search_tools` never finds a withheld tool, and a tool a skill adds mid-turn is withheld too when a pattern matches it. Each pattern must match a tool the agent has when the turn starts, or the run fails (exit 1) before it begins, so a typo can't leave a tool on |
 | `--no-web` | Withhold GAIA's tools that search, read, download or install from the internet: `search_web`, `fetch_page`, `fetch_webpage`, `download_file`, `open_url`, `browser_*`, `search_documentation`, `search_skill_hub`, `install_skill`, `install_cli` and `transcribe_media`. The shell and connector (MCP) tools stay available; withhold those with `--disallowed-tools`. The agent is also told not to search or fetch from the web through the shell or a script, and to say it can't look an answer up rather than search this PC for it. That is an instruction, not a block: cut the network to enforce it |
 | `--no-skills` | No skill catalogue or suggestions in the prompt, no learned skill changes, and no tools to find, load, install or learn skills. A prompt that names a skill as `/<skill-name>` does not load that skill either: the answer says skills are off. `--disallowed-tools load_skill` does the same. A skill the agent always loads stays loaded. The agent is told skills are off, so it doesn't search the disk for skills to load; files the user names are still read |
+| `--prompt-file <file>` | `gaiacpp` only. Read the prompt from `<file>`. Not with a prompt after `-p` (a usage error) |
+| `--cwd <dir>` | `gaiacpp` only. The folder the agent works in, and the one its file, git and shell tools are confined to. Default: the current folder |
+| `--config <file>` | `gaiacpp` only. The [`gaiacpp` settings file](/cpp/gaia-agent) to use in place of its default one |
+| `--mcp-config <file>` | `gaiacpp` only. Connect the MCP servers in `<file>` (an `mcp.json` with an `mcpServers` object) instead of the ones connected in GAIA |
+| `--api-key-env <var>` | `gaiacpp` only. The environment variable that holds the model endpoint's key. Default: `GAIA_API_KEY`, then `LEMONADE_API_KEY` |
+| `--native-tools auto\|always\|never` | `gaiacpp` only. Whether tools are sent as OpenAI tool calls. Default: `auto` |
 
 `-p` takes no subcommand: `gaia -p "hi" chat` is a usage error. The flags above
 apply only to `-p`; given before a subcommand without it (`gaia --model X chat`)

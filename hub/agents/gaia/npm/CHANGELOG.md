@@ -72,7 +72,8 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
   `GAIA_HISTORY_COMPACTION=on|off` overrides both.
 - **`gaiapy -p` runs one headless turn on the Python agent.** `gaia -p` now
   runs the native `gaiacpp`, so the Python agent's binary takes `-p` (or
-  `--print`) itself, with every `gaia -p` flag. It is the same as
+  `--print`) itself, with every `gaia -p` flag that isn't `gaiacpp`'s own
+  (`--mcp-config`, `--config`, `--cwd` and the like). It is the same as
   `gaia -p --harness gaiapy`. Any other argv selects the stdio or HTTP
   transport as before.
 

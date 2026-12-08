@@ -42,6 +42,19 @@ def unsupported_print_flags(args) -> List[str]:
     return [flag for flag, used in given if used]
 
 
+def native_only_print_flags(args) -> List[str]:
+    """The ``gaia -p`` flags only gaiacpp takes, as typed."""
+    given = (
+        ("--prompt-file", args.print_prompt_file is not None),
+        ("--cwd", args.print_cwd is not None),
+        ("--config", args.print_config is not None),
+        ("--mcp-config", args.print_mcp_config is not None),
+        ("--api-key-env", args.print_api_key_env is not None),
+        ("--native-tools", args.print_native_tools is not None),
+    )
+    return [flag for flag, used in given if used]
+
+
 def saved_hybrid_setting(args) -> Optional[str]:
     """The config key that makes an unflagged ``gaia -p`` run ``hybrid``, if one does."""
     if args.print_model or os.environ.get("GAIA_MODEL_ID"):
@@ -63,6 +76,18 @@ def print_argv(binary: Path, args) -> List[str]:
         argv += ["--model", args.print_model]
     if args.base_url:
         argv += ["--base-url", args.base_url]
+    if args.print_api_key_env:
+        argv += ["--api-key-env", args.print_api_key_env]
+    if args.print_native_tools:
+        argv += ["--native-tools", args.print_native_tools]
+    if args.print_config:
+        argv += ["--config", args.print_config]
+    if args.print_mcp_config:
+        argv += ["--mcp-config", args.print_mcp_config]
+    if args.print_cwd:
+        argv += ["--cwd", args.print_cwd]
+    if args.print_prompt_file:
+        argv += ["--prompt-file", args.print_prompt_file]
     if args.print_output_format:
         argv += ["--output-format", args.print_output_format]
     if args.print_max_steps is not None:

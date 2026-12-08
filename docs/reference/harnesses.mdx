@@ -63,13 +63,16 @@ and `gaia` is `gaiacpp`'s alias for agent runs:
 |---|---|
 | `gaia -p "<prompt>"`, `gaia --cli` | `gaiacpp`, the same binary the apps run, found by its path |
 | `gaiacpp -p "<prompt>"` | `gaiacpp` itself, the program on `PATH` |
-| `gaiapy -p "<prompt>"`, `gaia -p "<prompt>" --harness gaiapy` | The Python harness, with every `gaia -p` flag |
+| `gaiapy -p "<prompt>"`, `gaia -p "<prompt>" --harness gaiapy` | The Python harness, with every `gaia -p` flag but the `gaiacpp`-only ones |
 | `gaia -p "<prompt>" --harness gaiacode` | Nothing: refused until `gaiacode` ships |
 
 `gaia -p` never runs the other harness in place of `gaiacpp`: a missing
 `gaiacpp`, or a flag only the Python harness has (`--attempts`,
 `--time-limit`, `--disallowed-tools`, `--verbose`, `--model hybrid`), is an
-error that names the fix. Nor does `--harness gaiapy` ever run `gaiacpp`:
+error that names the fix. The flags only `gaiacpp` has (`--prompt-file`,
+`--cwd`, `--config`, `--mcp-config`, `--api-key-env`, `--native-tools`) pass
+through `gaia -p` to it, and are the same kind of error with `--harness gaiapy`.
+Nor does `--harness gaiapy` ever run `gaiacpp`:
 where the Python harness isn't in the same install as `gaia`, as in the
 desktop app, the run goes through GAIA's background service, and it is refused
 unless `flagship_agent` is `gaiapy` (Settings › Agent & model, or
