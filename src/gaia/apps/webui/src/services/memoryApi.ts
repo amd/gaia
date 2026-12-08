@@ -3,7 +3,7 @@
 
 /** API client for the GAIA memory dashboard endpoints. */
 
-import { apiFetch } from './api';
+import { apiFetch } from './apiFetch';
 import { getApiBase } from '../utils/apiBase';
 
 function toQuery(params: Record<string, unknown>): string {

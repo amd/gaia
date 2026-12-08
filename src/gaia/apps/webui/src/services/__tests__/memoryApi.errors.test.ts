@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError } from '../api';
+import { ApiError } from '../apiFetch';
 import { deleteKnowledge, getMemoryStats } from '../memoryApi';
 
 describe('memoryApi through the shared fetch helper', () => {
