@@ -104,6 +104,9 @@ class MachineCapacity:
     #: An AMD APU's BIOS carve-out: RAM reserved for the GPU that no other app
     #: can use; 0 without one.
     carve_out_gb: float = 0.0
+    #: Lemonade's name for the GPU whose memory ``memory_gb`` is, or ``None``
+    #: when the pool is system RAM or Lemonade named no device.
+    gpu_name: Optional[str] = None
 
     @property
     def on_gpu(self) -> bool:
@@ -282,9 +285,47 @@ def _gpu_entries(devices: Dict[str, Any]) -> List[Tuple[str, bool, Dict[str, Any
     return out
 
 
+def _device_name(gpu: Dict[str, Any]) -> Optional[str]:
+    name = gpu.get("name")
+    return (name.strip() or None) if isinstance(name, str) else None
+
+
 def gpu_count(devices: Dict[str, Any]) -> int:
     """How many GPUs Lemonade's ``devices`` list as usable."""
     return len(_gpu_entries(devices))
+
+
+@dataclass(frozen=True)
+class GpuDevice:
+    """One GPU Lemonade reports, with its own memory."""
+
+    #: Lemonade's name for it, or ``None`` when it gave none.
+    name: Optional[str]
+    vendor: str
+    integrated: bool
+    #: GB it can load into (an AMD iGPU's carve-out plus shared RAM), or
+    #: ``None`` when Lemonade did not report it.
+    memory_gb: Optional[float]
+
+
+def reported_gpus(info: Dict[str, Any]) -> List[GpuDevice]:
+    """Every available GPU in Lemonade's ``/system-info``, in report order.
+
+    Raises :class:`ModelFitError` where :func:`capacity_from_system_info`
+    would: an AMD iGPU reported with no ``Physical Memory`` to size it by.
+    """
+    if not isinstance(info, dict):
+        raise ModelFitError("Lemonade /system-info did not return an object")
+    physical = _physical_memory_gb(info)
+    gpus = []
+    for vendor, integrated, gpu in _gpu_entries(info.get("devices") or {}):
+        if vendor == "AMD" and integrated:
+            split = _igpu_memory(gpu, physical)
+            memory = split.carve_out_gb + split.shared_gb if split else None
+        else:
+            memory = _num(gpu.get("vram_gb")) or None
+        gpus.append(GpuDevice(_device_name(gpu), vendor, integrated, memory))
+    return gpus
 
 
 _MEMORY_SIZE_VALUE = "HardwareInformation.qwMemorySize"
@@ -367,8 +408,9 @@ def windows_shared_gb(physical_gb: float, carve_out_gb: float) -> float:
 
 def _gpu_pool(
     devices: Dict[str, Any], physical_gb: float
-) -> Optional[Tuple[float, str, float]]:
-    """The memory llama.cpp loads into, or ``None`` when no GPU is reported.
+) -> Optional[Tuple[float, str, float, Optional[str]]]:
+    """The memory llama.cpp loads into, as ``(GB, source, carve-out GB, GPU
+    name)``, or ``None`` when no GPU is reported.
 
     Raises :class:`ModelFitError` when a GPU is reported without its memory:
     judging such a PC on system RAM would call an 82 GB model a fit for a
@@ -380,10 +422,15 @@ def _gpu_pool(
             continue
         split = _igpu_memory(gpu, physical_gb)
         if split is not None:
-            return split.carve_out_gb + split.shared_gb, "AMD iGPU", split.carve_out_gb
+            return (
+                split.carve_out_gb + split.shared_gb,
+                "AMD iGPU",
+                split.carve_out_gb,
+                _device_name(gpu),
+            )
     for vendor, _, gpu in entries:
         if _num(gpu.get("vram_gb")):
-            return _num(gpu.get("vram_gb")), f"{vendor} GPU", 0.0
+            return _num(gpu.get("vram_gb")), f"{vendor} GPU", 0.0, _device_name(gpu)
     if entries:
         names = ", ".join(str(g.get("name") or vendor) for vendor, _, g in entries)
         raise ModelFitError(
@@ -411,7 +458,7 @@ def capacity_from_system_info(info: Dict[str, Any]) -> MachineCapacity:
                 "'Physical Memory', so GAIA cannot tell which models fit. "
                 "Update Lemonade (`gaia init`) and retry."
             )
-        pool = (ram, SYSTEM_RAM, 0.0)
+        pool = (ram, SYSTEM_RAM, 0.0, None)
     from gaia.llm import npu_linux
 
     disk, _ = model_store_free_gb(info)
@@ -426,6 +473,7 @@ def capacity_from_system_info(info: Dict[str, Any]) -> MachineCapacity:
         npu_setup_matters=bool(npu_gb) and npu_linux.applies_to(info),
         installed_ram_gb=_installed_ram_gb(info, ram),
         carve_out_gb=pool[2],
+        gpu_name=pool[3],
     )
 
 

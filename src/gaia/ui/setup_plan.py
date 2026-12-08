@@ -683,6 +683,8 @@ def build_plan(
             round(model_choice.to_decimal_gb(capacity.memory_gb)) if capacity else None
         ),
         "memory_source": capacity.memory_source if capacity else None,
+        # The GPU that memory is; None for system RAM or an unnamed GPU.
+        "gpu_name": capacity.gpu_name if capacity else None,
         "capacity_gb": (
             round(model_choice.to_decimal_gb(capacity.memory_gb), 1)
             if capacity
