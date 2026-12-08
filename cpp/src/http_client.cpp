@@ -199,12 +199,13 @@ std::string redactUrlCredentials(const std::string& url) {
 }
 
 HttpError::HttpError(const std::string& message, std::string url, int status, std::string body,
-                     bool certificateRejected)
+                     bool certificateRejected, std::string retryAfter)
     : std::runtime_error(message),
       url_(std::move(url)),
       status_(status),
       body_(std::move(body)),
-      certificateRejected_(certificateRejected) {}
+      certificateRejected_(certificateRejected),
+      retryAfter_(std::move(retryAfter)) {}
 
 // ---------------------------------------------------------------------------
 // Impl
@@ -498,7 +499,8 @@ struct HttpClient::Impl {
                                 (response.body.empty()
                                      ? std::string(" with an empty body")
                                      : ": " + truncateForError(response.body)),
-                            t.url, response.status, response.body);
+                            t.url, response.status, response.body, false,
+                            response.header("Retry-After"));
         }
         return response;
     }
@@ -630,7 +632,8 @@ HttpResponse HttpClient::Impl::doGet(const std::string& path, const HttpHeaders&
             if (!capped.ok() && !(redirect && config.returnRedirects)) {
                 throw HttpError("GET " + t.url + " returned HTTP " + std::to_string(capped.status) + ": " +
                                     truncateForError(capped.body),
-                                t.url, capped.status, capped.body);
+                                t.url, capped.status, capped.body, false,
+                                capped.header("Retry-After"));
             }
             return capped;
         }
@@ -804,10 +807,14 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
     }
 
     if (status < 200 || status >= 300) {
+        std::string retryAfter;
+        if (const auto it = findHeader(responseHeaders, "Retry-After"); it != responseHeaders.end()) {
+            retryAfter = it->second;
+        }
         throw HttpError("POST " + t.url + " returned HTTP " + std::to_string(status) +
                             (errorBody.empty() ? std::string(" with an empty body")
                                                : ": " + truncateForError(errorBody)),
-                        t.url, status, errorBody);
+                        t.url, status, errorBody, false, retryAfter);
     }
 
     HttpResponse response;
