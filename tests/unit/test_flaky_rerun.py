@@ -195,7 +195,11 @@ def _job(
 
 SINCE = datetime(2026, 12, 7, tzinfo=timezone.utc)
 UNIT_RUNS = "repos/amd/gaia/actions/workflows/test_unit.yml/runs"
-FAIL_LOG = _log("FAILED tests/unit/test_a.py::test_one - boom")
+MERGE = "c" * 40
+FAIL_LOG = _log(
+    f"git fetch --depth=1 origin +{MERGE}:refs/remotes/pull/7/merge",
+    "FAILED tests/unit/test_a.py::test_one - boom",
+)
 
 
 def test_collect_reads_every_attempt_and_spots_a_hand_rerun_pass():
@@ -250,9 +254,8 @@ def test_fork_pull_request_by_an_outsider_is_not_rerun():
                 "jobs": [_job(1, "failure")]
             },
             "repos/amd/gaia/actions/jobs/1/logs": FAIL_LOG,
-            "repos/amd/gaia/pulls?": [
-                {"head": {"sha": "a" * 40}, "author_association": "CONTRIBUTOR"}
-            ],
+            "repos/amd/gaia/pulls?": [{"user": {"login": "someone"}}],
+            "repos/amd/gaia/collaborators/someone/permission": {"permission": "read"},
         }
     )
     plan = fr.collect("amd/gaia", SINCE, api, max_groups=5)
@@ -272,20 +275,61 @@ def test_fork_pull_request_by_a_member_is_rerun():
                 "jobs": [_job(1, "failure")]
             },
             "repos/amd/gaia/actions/jobs/1/logs": FAIL_LOG,
-            "repos/amd/gaia/pulls?": [
-                {"head": {"sha": "a" * 40}, "author_association": "MEMBER"}
-            ],
+            "repos/amd/gaia/pulls?": [{"user": {"login": "member"}}],
+            "repos/amd/gaia/collaborators/member/permission": {"permission": "write"},
         }
     )
-    assert len(fr.collect("amd/gaia", SINCE, api, max_groups=5)["groups"]) == 1
+    [group] = fr.collect("amd/gaia", SINCE, api, max_groups=5)["groups"]
+    assert group["sha"] == MERGE  # the merge commit CI tested, not the PR head
+
+
+def test_fork_pull_request_by_a_trusted_author_is_rerun():
+    run = _run(
+        run_attempt=1,
+        head_repository={"full_name": "me/gaia", "owner": {"login": "me"}},
+    )
+    api = FakeApi(
+        {
+            UNIT_RUNS: {"workflow_runs": [run]},
+            "repos/amd/gaia/actions/runs/900/attempts/1/jobs": {
+                "jobs": [_job(1, "failure")]
+            },
+            "repos/amd/gaia/actions/jobs/1/logs": FAIL_LOG,
+            "repos/amd/gaia/pulls?": [{"user": {"login": "me"}}],
+        }
+    )
+    plan = fr.collect("amd/gaia", SINCE, api, 5, frozenset({"me"}))
+    assert len(plan["groups"]) == 1
+
+
+def test_pull_request_without_a_merge_commit_in_the_log_is_not_rerun():
+    api = FakeApi(
+        {
+            UNIT_RUNS: {"workflow_runs": [_run(run_attempt=1)]},
+            "repos/amd/gaia/actions/runs/900/attempts/1/jobs": {
+                "jobs": [_job(1, "failure")]
+            },
+            "repos/amd/gaia/actions/jobs/1/logs": _log("FAILED tests/a.py::t - x"),
+        }
+    )
+    plan = fr.collect("amd/gaia", SINCE, api, max_groups=5)
+    assert plan["groups"] == []
+    assert "merge commit" in plan["records"][0]["reason"]
+
+
+def test_push_run_reruns_its_own_commit():
+    run = _run(run_attempt=1, event="push", head_branch="main")
+    log = _log("FAILED tests/a.py::t - x")
+    assert fr.tested_sha(run, log) == "a" * 40
 
 
 def test_self_hosted_and_mass_failures_are_not_rerun():
     many = _log(
+        f"git fetch origin +{MERGE}:refs/remotes/pull/7/merge",
         *[
             f"FAILED tests/unit/test_a.py::test_{i} - x"
             for i in range(fr.MAX_TESTS_PER_JOB + 1)
-        ]
+        ],
     )
     api = FakeApi(
         {
@@ -312,7 +356,7 @@ def test_budget_caps_groups_and_build_errors_are_ignored():
         {
             UNIT_RUNS: {
                 "workflow_runs": [
-                    _run(id=1, run_attempt=1, head_sha="b" * 40),
+                    _run(id=1, run_attempt=1, event="push", head_branch="main"),
                     _run(id=2, run_attempt=1),
                 ]
             },

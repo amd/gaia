@@ -62,8 +62,6 @@ HOSTED_RUNNERS = {
     "macos-15": "macos-latest",
 }
 
-TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
-
 #: More failing tests than this in one job is a real break, not a flake.
 MAX_TESTS_PER_JOB = 25
 
@@ -346,8 +344,17 @@ def runner_for(labels: list[str]) -> str:
     return ""
 
 
-def is_trusted(run: dict, repo: str, fetch: Fetch) -> bool:
-    """True when the run's commit may run in a scheduled job here."""
+WRITE_PERMISSIONS = {"admin", "maintain", "write"}
+
+
+def is_trusted(
+    run: dict, repo: str, fetch: Fetch, trusted_authors: frozenset[str] = frozenset()
+) -> bool:
+    """True when the run's commit may run in a scheduled job here.
+
+    This repository's own branches are; a fork pull request is when its author
+    can write here or is listed in ``trusted_authors``.
+    """
     head = (run.get("head_repository") or {}).get("full_name", "")
     if head == repo:
         return True
@@ -357,11 +364,34 @@ def is_trusted(run: dict, repo: str, fetch: Fetch) -> bool:
     pulls = json.loads(
         fetch(f"repos/{repo}/pulls?state=all&head={owner}:{run.get('head_branch', '')}")
     )
-    return any(
-        p.get("head", {}).get("sha") == run.get("head_sha")
-        and p.get("author_association") in TRUSTED_ASSOCIATIONS
-        for p in pulls
-    )
+    for author in {p.get("user", {}).get("login", "") for p in pulls} - {""}:
+        if author in trusted_authors:
+            return True
+        try:
+            perm = json.loads(fetch(f"repos/{repo}/collaborators/{author}/permission"))
+        except ApiError as e:
+            print(
+                f"::warning::not re-running {author}'s pull request: {e}",
+                file=sys.stderr,
+            )
+            continue
+        if perm.get("permission") in WRITE_PERMISSIONS:
+            return True
+    return False
+
+
+_MERGE_SHA = re.compile(r"\+([0-9a-f]{40}):refs/remotes/pull/\d+/merge")
+
+
+def tested_sha(run: dict, log: str) -> str:
+    """The commit CI tested: a pull request's merge commit, else the run's head.
+
+    Returns ``""`` for a pull request whose checkout log names no merge commit.
+    """
+    if run.get("event") != "pull_request":
+        return run["head_sha"]
+    match = _MERGE_SHA.search(log)
+    return match.group(1) if match else ""
 
 
 def wanted(run: dict) -> bool:
@@ -379,7 +409,13 @@ def wanted(run: dict) -> bool:
     return run.get("head_branch") == "main"
 
 
-def collect(repo: str, since: datetime, fetch: Fetch, max_groups: int) -> dict:
+def collect(
+    repo: str,
+    since: datetime,
+    fetch: Fetch,
+    max_groups: int,
+    trusted_authors: frozenset[str] = frozenset(),
+) -> dict:
     """Build the re-run plan and one record per failure."""
     records: list[Record] = []
     groups: dict[str, dict] = {}
@@ -422,6 +458,7 @@ def collect(repo: str, since: datetime, fetch: Fetch, max_groups: int) -> dict:
                         print(f"::warning::{e}", file=sys.stderr)
                         continue
                     framework, tests = parse_failures(log, workflow, job["name"])
+                    sha = tested_sha(run, log)
                     infra = infra_signal(log)
                     if not tests and not infra and not later_pass:
                         ignored += 1
@@ -435,7 +472,7 @@ def collect(repo: str, since: datetime, fetch: Fetch, max_groups: int) -> dict:
                         outcome="fail",
                         framework=framework,
                         os=",".join(job.get("labels", [])),
-                        sha=run["head_sha"],
+                        sha=sha or run["head_sha"],
                         event=run["event"],
                         branch=run.get("head_branch") or "",
                         url=job.get("html_url", ""),
@@ -447,11 +484,15 @@ def collect(repo: str, since: datetime, fetch: Fetch, max_groups: int) -> dict:
                         continue
                     runner = runner_for(job.get("labels", []))
                     if run["id"] not in trust_cache:
-                        trust_cache[run["id"]] = is_trusted(run, repo, fetch)
-                    group_key = f"{framework}-{runner}-{run['head_sha'][:12]}"
+                        trust_cache[run["id"]] = is_trusted(
+                            run, repo, fetch, trusted_authors
+                        )
+                    group_key = f"{framework}-{runner}-{sha[:12]}"
                     why_not = ""
                     if not runner:
                         why_not = "self-hosted runner: not re-run"
+                    elif not sha:
+                        why_not = "merge commit not in the log: not re-run"
                     elif not trust_cache[run["id"]]:
                         why_not = "fork pull request: not re-run"
                     elif len(tests) > MAX_TESTS_PER_JOB:
@@ -465,7 +506,7 @@ def collect(repo: str, since: datetime, fetch: Fetch, max_groups: int) -> dict:
                                 "id": group_key,
                                 "framework": framework,
                                 "runner": runner,
-                                "sha": run["head_sha"],
+                                "sha": sha,
                                 "tests": [],
                             },
                         )
@@ -773,6 +814,11 @@ def main(argv: list[str] | None = None) -> int:
         default=0,
         help="re-try a 5xx, rate-limit or timeout API error this many times",
     )
+    c.add_argument(
+        "--trusted-authors",
+        default="",
+        help="comma-separated logins whose fork pull requests may be re-run",
+    )
     c.add_argument("--out", type=Path, required=True)
     c.add_argument("--github-output", type=Path)
     r = sub.add_parser("rerun")
@@ -788,11 +834,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
+    # Test output carries any character; a cp1252 console must not crash on it.
+    sys.stdout.reconfigure(errors="replace")
+    sys.stderr.reconfigure(errors="replace")
 
     if args.cmd == "collect":
         since = datetime.now(timezone.utc) - timedelta(hours=args.hours)
         fetch = partial(gh_api, retries=args.api_retries)
-        plan = collect(args.repo, since, fetch, args.max_groups)
+        trusted = frozenset(a for a in args.trusted_authors.split(",") if a)
+        plan = collect(args.repo, since, fetch, args.max_groups, trusted)
         failed = plan["unreadable_logs"]
         if failed and failed == failed + plan["ignored_jobs"] + len(plan["records"]):
             raise SystemExit(f"none of the {failed} failed job logs could be read")

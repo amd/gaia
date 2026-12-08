@@ -31,7 +31,8 @@
 #       "class": "flaky",                   # flaky | consistent | infrastructure | unverified
 #       "reason": "",                       # why unverified / the infra error line
 #       "framework": "pytest",              # pytest | ctest | gotest | vitest | jest
-#       "os": "ubuntu-latest", "sha": "…", "event": "pull_request", "branch": "…",
+#       "os": "ubuntu-latest", "event": "pull_request", "branch": "…",
+#       "sha": "…",                         # the commit CI tested: a PR's merge commit
 #       "url": "https://github.com/…/job/…", "group": "pytest-ubuntu-latest-…",
 #       "rerun_by_hand": false              # a later attempt of the same job passed
 #     }]
@@ -95,9 +96,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HOURS: ${{ inputs.hours || '24' }}
           MAX_GROUPS: ${{ github.event_name == 'pull_request' && '3' || inputs.max_groups || '12' }}
+          # Fork PRs by these logins are re-run too; otherwise only authors with write access.
+          TRUSTED_AUTHORS: kovtcharov
         run: |
           python util/flaky_rerun.py collect --repo "$GITHUB_REPOSITORY" \
             --hours "$HOURS" --max-groups "$MAX_GROUPS" --api-retries 3 \
+            --trusted-authors "$TRUSTED_AUTHORS" \
             --out plan.json --github-output "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
@@ -128,6 +132,7 @@ jobs:
         shell: bash
     env:
       GAIA_MEMORY_DISABLED: "1"
+      PYTHONUTF8: "1"
     steps:
       # The re-run tool comes from this workflow's commit, the tests from the failing one.
       - uses: actions/checkout@v7
@@ -227,6 +232,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v7
         with:
