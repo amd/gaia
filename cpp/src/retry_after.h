@@ -82,10 +82,12 @@ inline std::optional<int> retryAfterSeconds(const std::string& raw, std::time_t 
         std::tm back{};
         gmtimeUtc(at, &back);
         // get_time range-checks nothing: without this, 31 Feb would become 3 Mar.
+        // The weekday is checked too: "Fri, 01 Jan 2026" names a day that date is not.
         if (back.tm_year != when.tm_year || back.tm_mon != when.tm_mon ||
             back.tm_mday != when.tm_mday || back.tm_hour != when.tm_hour ||
             back.tm_min != when.tm_min ||
-            (back.tm_sec != when.tm_sec && when.tm_sec != 60)) {
+            (back.tm_sec != when.tm_sec && when.tm_sec != 60) ||
+            back.tm_wday != when.tm_wday) {
             continue;
         }
         const long long diff = static_cast<long long>(at) - static_cast<long long>(now);

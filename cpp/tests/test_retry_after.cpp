@@ -85,6 +85,14 @@ TEST(RetryAfter, ImpossibleDatesAreRejected) {
               std::nullopt);
 }
 
+TEST(RetryAfter, AWeekdayThatDoesNotMatchTheDateIsRejected) {
+    // 1 Jan 2026 is a Thursday.
+    EXPECT_EQ(retryAfterSeconds("Fri, 01 Jan 2026 00:00:30 GMT", fixedNow()),
+              std::nullopt);
+    EXPECT_EQ(retryAfterSeconds("Thu, 01 Jan 2026 00:00:30 GMT", fixedNow()), 30)
+        << "the right weekday still parses";
+}
+
 TEST(RetryAfter, TheLeapDayIsARealDate) {
     std::tm t{};
     t.tm_year = 2024 - 1900;
