@@ -1228,3 +1228,15 @@ button.flow-stage-head:focus-visible .flow-stage-text {
     font-size: 12px;
     color: var(--text-muted);
 }
+
+/* "3 steps done · 25s": the count sits before the turn's clock. */
+.flow-live-count {
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+.flow-live-row .flow-live-count + .flow-tool-latency::before {
+    content: '·';
+    margin-inline-end: 6px;
+}

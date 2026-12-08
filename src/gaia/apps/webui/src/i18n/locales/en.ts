@@ -973,6 +973,8 @@ export const enMessages = {
     'activity.stagesEarlier': 'Before the plan changed',
     'activity.stagesHidden.one': '1 more in the plan',
     'activity.stagesHidden.other': '{n} more in the plan',
+    'activity.stepsDone.one': '1 step done',
+    'activity.stepsDone.other': '{n} steps done',
     'activity.planDone': '{done} of {total} done',
     'activity.planItem': '{status}: {text}',
     'activity.planStatus.done': 'Done',

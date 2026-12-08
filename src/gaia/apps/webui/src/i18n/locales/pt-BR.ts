@@ -937,6 +937,8 @@ const messages: Messages = {
     'activity.stagesEarlier': 'Antes da mudança de plano',
     'activity.stagesHidden.one': 'mais 1 no plano',
     'activity.stagesHidden.other': 'mais {n} no plano',
+    'activity.stepsDone.one': '1 etapa concluída',
+    'activity.stepsDone.other': '{n} etapas concluídas',
     'activity.planDone': '{done} de {total} concluídas',
     'activity.planItem': '{status}: {text}',
     'activity.planStatus.done': 'Concluída',

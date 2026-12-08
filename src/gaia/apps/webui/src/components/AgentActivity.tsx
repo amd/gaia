@@ -1313,6 +1313,8 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     // Between steps the line says what the model is doing, so there is never a second live line.
     const between = pausing && pauseHeld ? liveLine : undefined;
     const anyOpen = groups.some((g) => g.cardOpen && !hidden(g));
+    // A merged row stands for each identical call in it; the one still running isn't done.
+    const doneSteps = groups.flatMap((g) => g.rows).filter((r) => r.type === 'tool').reduce((n, r) => n + (r.count ?? 1) - (r.active ? 1 : 0), 0);
 
     const renderGroup = ({ item, rows, live, folds, cardOpen }: (typeof groups)[number]) => {
         const cardId = `${cardIdBase}-${item.id}`;
@@ -1335,6 +1337,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
                         pausePhase={livePhase}
                         startedAt={startedAt}
                         writing={running && workingProp === false && !liveRow}
+                        doneSteps={doneSteps}
                         onToggle={() => {
                             // The run keeps the choice once it is no longer live.
                             if (openGroups.has(item.id) === liveOpen) toggleGroup(item.id);
@@ -1487,7 +1490,7 @@ function SummaryMark({ rows, stopped }: { rows: ActivityRow[]; stopped: boolean 
 }
 
 /** While the turn runs, one line: what it is doing now and for how long, opening to the steps so far. */
-function LiveRow({ rows, now, awaitingUser, status, open, controls, host, between, pausing = false, pausePhase = 'think', startedAt, writing = false, onToggle }: {
+function LiveRow({ rows, now, awaitingUser, status, open, controls, host, between, pausing = false, pausePhase = 'think', startedAt, writing = false, doneSteps = 0, onToggle }: {
     rows: ActivityRow[];
     now: number;
     awaitingUser: boolean;
@@ -1503,6 +1506,8 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
     startedAt?: number;
     /** No step runs and the model's words are streaming in, so the line says it is writing, not thinking. */
     writing?: boolean;
+    /** Steps the turn has finished, so a long stretch of "Thinking" still shows it is moving. */
+    doneSteps?: number;
     onToggle: () => void;
 }) {
     const t = useT();
@@ -1548,6 +1553,7 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
                     {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : <RowLine text={title} />}
                 </span>
                 <UnaskedMark mode={call?.autoApproved} />
+                {doneSteps > 0 && <span className="flow-live-count">{t.plural('activity.stepsDone', doneSteps)}</span>}
                 {ms >= 1000 && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed(ms / 1000)}</bdi>}
                 {rows.length > 0 && <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />}
             </button>
