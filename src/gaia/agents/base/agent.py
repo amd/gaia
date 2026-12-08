@@ -14664,8 +14664,8 @@ Do NOT wrap conversational replies in JSON.
 
         Records the error and either gives up or asks the model to try again.
         Returns ``(answer, markup_retries)``: ``answer`` is the reply to end the
-        turn with when the retries are used up, else None after the retry
-        prompt has been appended to ``messages``.
+        turn with when the retries are used up, else None: after the retry
+        prompt has been appended to ``messages``, or when the user pressed Stop.
         """
         logger.warning(
             "Tool-call parse failed (step %d): %s — recovering with retry prompt",
@@ -16100,6 +16100,9 @@ Do NOT wrap conversational replies in JSON.
                 if given_up is not None:
                     final_answer = given_up
                     break
+                if self._console_cancelled():
+                    cancelled_by_console = True
+                    break
                 steps_taken += 1
                 continue
             logger.debug(f"Parsed response: {parsed}")
@@ -16275,6 +16278,7 @@ Do NOT wrap conversational replies in JSON.
                             step_results,
                             steps_taken,
                         )
+                        cancelled_by_console = final_answer is None
                         break
                     messages.append(
                         {
@@ -16370,6 +16374,7 @@ Do NOT wrap conversational replies in JSON.
                             step_results,
                             steps_taken,
                         )
+                        cancelled_by_console = final_answer is None
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
@@ -16419,6 +16424,7 @@ Do NOT wrap conversational replies in JSON.
                             step_results,
                             steps_taken,
                         )
+                        cancelled_by_console = final_answer is None
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
@@ -18833,13 +18839,13 @@ Do NOT wrap conversational replies in JSON.
         conversation: List[Dict[str, Any]],
         step_results: List[Any],
         steps_taken: int,
-    ) -> str:
+    ) -> Optional[str]:
         """The reply for a turn that gave up on unreadable tool calls.
 
         With a tool result already in hand the model answers from it, so a
         document follow-up whose passages were found isn't thrown away for
         "please rephrase". With none, or when that answer fails, *canned*
-        says what went wrong.
+        says what went wrong. ``None`` when the user pressed Stop meanwhile.
         """
         if all(
             r is None or tool_result_failed(r, FAILED_STATUSES) for r in step_results
@@ -18857,7 +18863,7 @@ Do NOT wrap conversational replies in JSON.
             logger.warning("Could not answer after unreadable tool calls: %s", e)
             note = self._closing_failure_note(e, "An answer from what I found")
             return f"{canned}\n\n{note}"
-        return canned if answer is None else answer
+        return answer
 
     def _closing_failure_note(self, exc: BaseException, subject: str) -> str:
         """Why *subject* couldn't be written, in words the user can act on.
