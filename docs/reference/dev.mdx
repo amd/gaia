@@ -419,15 +419,15 @@ auto-skips integration tests when no Lemonade server is running.
 
 A nightly job, [`flaky_rerun.yml`](https://github.com/amd/gaia/blob/main/.github/workflows/flaky_rerun.yml),
 re-runs every test that failed in the last day of Unit Tests, C++, TUI, Electron and Agent
-UI (Vitest) runs, on `main` and on pull requests, up to three times on the same commit. Each
-failure is classified:
+UI (Vitest) runs, on `main` and on pull requests, up to three times on the commit CI tested
+(for a pull request, its merge with `main`). Each failure is classified:
 
 | Class | Meaning |
 |---|---|
 | `flaky` | It passed on a re-run of the same commit (the job's, or a person's re-run attempt) |
 | `consistent` | It failed every re-run: a real bug, usually in that PR |
 | `infrastructure` | Runner setup, network, apt or a model server failed, not a test |
-| `unverified` | Not re-run: a self-hosted runner, an outside fork, too many failures in one job, or the night's budget ran out |
+| `unverified` | Not re-run: a self-hosted runner, a fork pull request whose author can't write to the repo, too many failures in one job, or the night's budget ran out |
 
 **Reading the report:** open the latest run's summary for the table, or download the
 `flaky-report` artifact for `flaky-report.json`; its schema is documented at the top of the
