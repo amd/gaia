@@ -584,9 +584,6 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
                             "appendSystemPrompt"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
     }
-    if (j.contains("appendSystemPrompt") && trimmed(j["appendSystemPrompt"].get<std::string>()).empty()) {
-        fail("appendSystemPrompt", "instructions, not blank text (remove the key to add none)");
-    }
     for (const char* key : {"contextSize", "maxTokens"}) {
         if (!j.contains(key)) continue;
         const gaia::json& v = j[key];
@@ -835,7 +832,15 @@ Settings buildSettings(const Cli& cli) {
 
     Settings s;
     if (merged.contains("appendSystemPrompt")) {
-        if (cli.mode == Cli::Mode::Print) s.appendSystemPrompt = merged["appendSystemPrompt"].get<std::string>();
+        // Read by -p only; every other mode ignores the key with a note, blank or not.
+        if (cli.mode == Cli::Mode::Print) {
+            s.appendSystemPrompt = merged["appendSystemPrompt"].get<std::string>();
+            if (trimmed(s.appendSystemPrompt).empty()) {
+                throw std::runtime_error(settingsFrom + ": \"appendSystemPrompt\" must be instructions, not blank "
+                                         "text (remove the key to add none). Fix that value in the file and run "
+                                         "again.");
+            }
+        }
         merged.erase("appendSystemPrompt");
     }
     if (merged.contains("maxHelpers")) {

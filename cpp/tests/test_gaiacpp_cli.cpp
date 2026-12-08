@@ -809,6 +809,17 @@ TEST_F(GaiacppCli, AppendSystemPromptMistakesStopBeforeTheModelIsAsked) {
         bin + " serve --host 127.0.0.1 --port 0 -m mock-model --base-url " + mock.baseUrl(), 30000,
         (dir_ / "work").string(), env);
     EXPECT_EQ(serve.exitCode, 2) << serve.stderr_output;
+
+    // A blank value is a mistake only for -p; the other modes still start and only note it.
+    std::ofstream(settings) << json{{"appendSystemPrompt", "  "}}.dump();
+    const gaia::ProcessResult blankServe = gaia::ProcessRunner::run(
+        bin + " serve --host 127.0.0.1 --port 0 -m mock-model --base-url " + mock.baseUrl(), 30000,
+        (dir_ / "work").string(), env);
+    EXPECT_EQ(blankServe.exitCode, 2) << blankServe.stderr_output;
+    EXPECT_NE(blankServe.stderr_output.find("--server-key-env"), std::string::npos)
+        << "serve stopped before its own key check: " << blankServe.stderr_output;
+    EXPECT_NE(blankServe.stderr_output.find("headless -p runs only"), std::string::npos) << blankServe.stderr_output;
+    EXPECT_EQ(blankServe.stderr_output.find("not blank text"), std::string::npos) << blankServe.stderr_output;
     EXPECT_NE(serve.stderr_output.find("\"appendSystemPrompt\" in"), std::string::npos) << serve.stderr_output;
     EXPECT_NE(serve.stderr_output.find("headless -p runs only"), std::string::npos) << serve.stderr_output;
 }
