@@ -42,9 +42,17 @@ inline std::time_t timegmUtc(std::tm* t) {
 #endif
 }
 
+inline void gmtimeUtc(std::time_t at, std::tm* out) {
+#ifdef _WIN32
+    gmtime_s(out, &at);
+#else
+    gmtime_r(&at, out);
+#endif
+}
+
 //: Seconds a Retry-After value asks for, capped at kMaxWaitSec, or nullopt when
-//: it is neither delay-seconds nor an HTTP-date (RFC 7231 section 7.1.1.1).
-//: A date already past means retry now: 0.
+//: it is neither delay-seconds nor a whole, real HTTP-date (RFC 7231 section
+//: 7.1.1.1). A date already past means retry now: 0.
 inline std::optional<int> retryAfterSeconds(const std::string& raw, std::time_t now) {
     const std::string value = trim(raw);
     if (value.empty()) return std::nullopt;
@@ -62,8 +70,25 @@ inline std::optional<int> retryAfterSeconds(const std::string& raw, std::time_t 
         std::istringstream in(value);
         in >> std::get_time(&when, format);
         if (in.fail()) continue;
-        const long long diff =
-            static_cast<long long>(timegmUtc(&when)) - static_cast<long long>(now);
+        in >> std::ws;
+        if (!in.eof()) continue;  // trailing text: not a whole HTTP-date
+        if (when.tm_mon < 0 || when.tm_mon > 11 || when.tm_mday < 1 ||
+            when.tm_mday > 31 || when.tm_hour < 0 || when.tm_hour > 23 ||
+            when.tm_min < 0 || when.tm_min > 59 || when.tm_sec < 0 || when.tm_sec > 60) {
+            continue;
+        }
+        std::tm asked = when;  // timegm normalizes its argument in place
+        const std::time_t at = timegmUtc(&asked);
+        std::tm back{};
+        gmtimeUtc(at, &back);
+        // get_time range-checks nothing: without this, 31 Feb would become 3 Mar.
+        if (back.tm_year != when.tm_year || back.tm_mon != when.tm_mon ||
+            back.tm_mday != when.tm_mday || back.tm_hour != when.tm_hour ||
+            back.tm_min != when.tm_min ||
+            (back.tm_sec != when.tm_sec && when.tm_sec != 60)) {
+            continue;
+        }
+        const long long diff = static_cast<long long>(at) - static_cast<long long>(now);
         return diff <= 0 ? 0 : static_cast<int>(std::min<long long>(diff, kMaxWaitSec));
     }
     return std::nullopt;
@@ -79,8 +104,10 @@ inline int retryWaitMs(int retry, std::optional<int> retryAfter, double jitter01
                             : std::min(30, 2 << std::min(std::max(retry - 1, 0), 4));
     const int baseMs = baseSec * 1000;
     const int spreadMs = std::min(kMaxJitterMs, baseMs / 4);
-    return baseMs +
-           static_cast<int>(std::clamp(jitter01, 0.0, 1.0) * static_cast<double>(spreadMs));
+    const int waitMs =
+        baseMs + static_cast<int>(std::clamp(jitter01, 0.0, 1.0) * static_cast<double>(spreadMs));
+    // The cap holds after the jitter too, or a 60s Retry-After would wait 65.
+    return std::min(waitMs, kMaxWaitSec * 1000);
 }
 
 }  // namespace retry

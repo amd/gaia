@@ -69,6 +69,34 @@ TEST(RetryAfter, InvalidOrMissingIsIgnored) {
     EXPECT_EQ(retryAfterSeconds("Thu, 99 Jan 2026 00:00:00 GMT", now), std::nullopt);
 }
 
+TEST(RetryAfter, TrailingTextIsNotAWholeHttpDate) {
+    const std::time_t now = fixedNow();
+    EXPECT_EQ(retryAfterSeconds("Thu, 01 Jan 2026 00:00:30 GMT extra", now),
+              std::nullopt);
+    EXPECT_EQ(retryAfterSeconds("30s", now), std::nullopt)
+        << "delay-seconds is digits only";
+}
+
+TEST(RetryAfter, ImpossibleDatesAreRejected) {
+    const std::time_t now = fixedNow();
+    EXPECT_EQ(retryAfterSeconds("Thu, 31 Feb 2026 00:00:00 GMT", now),
+              std::nullopt) << "get_time accepts it; the calendar does not";
+    EXPECT_EQ(retryAfterSeconds("Thu, 01 Jan 2026 24:00:00 GMT", now),
+              std::nullopt);
+}
+
+TEST(RetryAfter, TheLeapDayIsARealDate) {
+    std::tm t{};
+    t.tm_year = 2024 - 1900;
+    t.tm_mon = 1;
+    t.tm_mday = 28;
+    t.tm_hour = 23;
+    t.tm_min = 59;
+    t.tm_sec = 40;
+    const std::time_t now = gaia::retry::timegmUtc(&t);
+    EXPECT_EQ(retryAfterSeconds("Thu, 29 Feb 2024 00:00:10 GMT", now), 30);
+}
+
 TEST(RetryAfter, MissingHeaderKeepsTheExponentialBackoff) {
     const std::optional<int> none;
     EXPECT_EQ(retryWaitMs(1, none, 0.0), 2000);
@@ -85,8 +113,13 @@ TEST(RetryAfter, TheServerAskWinsOverTheBackoff) {
     EXPECT_EQ(retryWaitMs(1, 0, 0.0), 0);
 }
 
-TEST(RetryAfter, TheWaitIsCapped) {
+TEST(RetryAfter, TheWaitIsCappedEvenWithFullJitter) {
+    // Regression: jitter was added after the cap, so the longest wait was 65s.
     EXPECT_EQ(retryWaitMs(1, gaia::retry::kMaxWaitSec, 0.0),
+              gaia::retry::kMaxWaitSec * 1000);
+    EXPECT_EQ(retryWaitMs(1, gaia::retry::kMaxWaitSec, 1.0),
+              gaia::retry::kMaxWaitSec * 1000);
+    EXPECT_EQ(retryWaitMs(9, gaia::retry::kMaxWaitSec, 0.5),
               gaia::retry::kMaxWaitSec * 1000);
 }
 
