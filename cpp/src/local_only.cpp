@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "accounts.h"
 #include "gaia/local_only.h"
 
 #include <algorithm>
@@ -199,7 +200,7 @@ bool endsWith(const std::string& s, const std::string& tail) {
 std::string policyPath() {
     const std::string file = paths::trim(paths::envValue("GAIA_POLICY_FILE"));
     if (!file.empty()) return paths::expandUser(file);
-    const std::string home = paths::gaiaHome();
+    const std::string home = accounts::home();
     return home.empty() ? "" : (fs::u8path(home) / "policy.json").u8string();
 }
 

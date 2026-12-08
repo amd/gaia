@@ -626,6 +626,14 @@ class AgentSidecarManager:
             spawn_env.get("GAIA_LEMONADE_EMBEDDED"),
         )
         self._apply_secret_delivery(spawn_env)
+        from gaia.home import ACCOUNT_ENV
+
+        # One copy of the agent per account: it reads and writes that
+        # account's data alone. The daemon itself serves every account.
+        if self.spec.account_id is not None:
+            spawn_env[ACCOUNT_ENV] = self.spec.account_id
+        else:
+            spawn_env.pop(ACCOUNT_ENV, None)
         # OAuth forward-out (#2154): when the spec declares a forwarded-mode
         # channel, boot the sidecar reading DAEMON-forwarded access tokens
         # instead of the machine keyring/grants store. The daemon forwards the

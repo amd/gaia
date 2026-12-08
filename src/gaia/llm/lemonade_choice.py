@@ -46,6 +46,22 @@ MODES = (MODE_GAIA, MODE_EXTERNAL)
 #: Credential-store slot for the user's Lemonade API key.
 API_KEY_SECRET_NAME = "lemonade_api_key"
 
+
+def machine_secrets():
+    """Read and write the PC's Lemonade key as the administrator's secret.
+
+    The external server is the PC's, so every account uses the one key the
+    administrator saved; a guest can't save or remove it (machine settings).
+    """
+    from contextlib import nullcontext
+
+    from gaia.accounts import registry
+    from gaia.home import use_account
+
+    doc = registry.load()
+    return nullcontext() if doc is None else use_account(doc.admin().id)
+
+
 #: Ports a locally installed Lemonade listens on. Same list as the TUI's
 #: lemonade.LocalPorts, pinned by tests/unit/test_default_model_drift.py.
 DETECT_PORTS = (13305,)
@@ -294,7 +310,8 @@ def external_api_key(base_url: Optional[str]) -> Optional[str]:
     try:
         from gaia.connectors.store import peek_secret
 
-        key = peek_secret(API_KEY_SECRET_NAME)
+        with machine_secrets():
+            key = peek_secret(API_KEY_SECRET_NAME)
     except ConnectorsError as e:
         raise LemonadeChoiceError(
             f"GAIA saved an API key for the Lemonade Server at {saved}, but the "
@@ -629,7 +646,8 @@ def _store_key(key: str) -> None:
     try:
         from gaia.connectors.store import save_secret
 
-        save_secret(API_KEY_SECRET_NAME, key)
+        with machine_secrets():
+            save_secret(API_KEY_SECRET_NAME, key)
     except ConnectorsError as e:
         raise LemonadeChoiceError(
             f"Could not keep the Lemonade API key in the OS credential store: "
@@ -644,7 +662,8 @@ def _forget_key() -> None:
     try:
         from gaia.connectors.store import delete_secret
 
-        delete_secret(API_KEY_SECRET_NAME)
+        with machine_secrets():
+            delete_secret(API_KEY_SECRET_NAME)
     except ConnectorsError as e:
         # lemonade_api_key_stored goes false with this, so no reader asks for it.
         log.warning("Could not remove the old Lemonade API key: %s", e)
@@ -889,7 +908,8 @@ def _stored_key(cfg) -> Optional[str]:
     try:
         from gaia.connectors.store import peek_secret
 
-        return peek_secret(API_KEY_SECRET_NAME)
+        with machine_secrets():
+            return peek_secret(API_KEY_SECRET_NAME)
     except ConnectorsError as e:
         raise LemonadeChoiceError(
             f"The OS credential store could not return the saved Lemonade API "

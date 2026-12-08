@@ -115,6 +115,9 @@ class AgentSidecarSpec:
     #: The agent class's ``CONSUMES_MCP_SERVERS``. The UI offers a per-agent
     #: switch on each MCP connector only for agents that set it.
     consumes_mcp_servers: bool = False
+    #: The account this copy of the agent works for (``gaia@<account id>``):
+    #: it runs with ``GAIA_ACCOUNT`` set, on that account's data alone.
+    account_id: Optional[str] = None
 
 
 # The flagship agent's caller-auth token channel, a cross-package literal
@@ -509,11 +512,22 @@ def builtin_specs() -> "dict[str, AgentSidecarSpec]":
 
 
 def spec_for(specs: "dict[str, AgentSidecarSpec]", agent_id: str) -> AgentSidecarSpec:
-    """The registered spec for ``agent_id``; an unknown id names the known ones."""
-    spec = specs.get(agent_id)
+    """The registered spec for ``agent_id``; an unknown id names the known ones.
+
+    ``<agent>@<account id>`` is that account's own copy of the agent.
+    """
+    from dataclasses import replace
+
+    from gaia.home import split_agent_id
+
+    try:
+        base, account_id = split_agent_id(agent_id)
+    except ValueError as e:
+        raise UnknownAgentError(f"unknown agent '{agent_id}': {e}") from e
+    spec = specs.get(base)
     if spec is None:
         raise UnknownAgentError(
             f"unknown agent '{agent_id}'; registered agents: "
             + ", ".join(sorted(specs))
         )
-    return spec
+    return spec if account_id is None else replace(spec, account_id=account_id)

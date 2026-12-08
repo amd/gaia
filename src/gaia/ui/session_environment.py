@@ -66,7 +66,13 @@ def within(child: str, parent: str) -> bool:
 
 
 def load(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
-    return db.get_session_environment(session_id)
+    env = db.get_session_environment(session_id)
+    from gaia.accounts import restrictions
+
+    if not restrictions.allowed(restrictions.INTERNET):
+        # The administrator turned the internet off for this account.
+        env = {**env, "internet_off": True}
+    return env
 
 
 _NOTE_OPENINGS = (
@@ -413,7 +419,14 @@ def describe(db: ChatDatabase, session: Dict[str, Any]) -> Dict[str, Any]:
         "internet": not env["internet_off"],
         "enforced": not relayed(session) and (validator is not None or agent is None),
         "internet_enforced": internet_enforceable(session),
+        "internet_restricted": not _internet_allowed(),
     }
+
+
+def _internet_allowed() -> bool:
+    from gaia.accounts import restrictions
+
+    return restrictions.allowed(restrictions.INTERNET)
 
 
 def check_folder(path: str) -> Path:
@@ -539,6 +552,10 @@ def held_internet_off(db: ChatDatabase, session_id: str) -> Iterator[bool]:
 
 def set_internet(db: ChatDatabase, session_id: str, on: bool) -> None:
     """Turn the chat's internet on or off; enforced from the agent's next step."""
+    if on:
+        from gaia.accounts import restrictions
+
+        restrictions.require(restrictions.INTERNET)
     _require_internet_enforceable(db, session_id)
     # Saving and telling the running turn as one step keeps two quick flips in order.
     with _switch_lock(session_id):

@@ -15,6 +15,7 @@ import (
 	"github.com/muesli/termenv"
 	xterm "golang.org/x/term"
 
+	"github.com/amd/gaia/tui/internal/accounts"
 	"github.com/amd/gaia/tui/internal/filelock"
 	"github.com/amd/gaia/tui/internal/lemonade"
 	"github.com/amd/gaia/tui/internal/ui/theme"
@@ -100,10 +101,15 @@ var realMotionProbe = motionProbe{
 		}
 		// Under the shared lock, like every other config.json reader.
 		raw, err := filelock.ReadFile(path)
+		if err != nil && !os.IsNotExist(err) {
+			return nil
+		}
+		// reduced_motion is the account's own setting (#10108).
+		merged, err := accounts.MergedConfig(path, raw, filelock.ReadFile)
 		if err != nil {
 			return nil
 		}
-		return raw
+		return merged
 	},
 }
 

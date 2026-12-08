@@ -3864,6 +3864,132 @@ these to install the GAIA agent when it is missing.
   </Accordion>
 </AccordionGroup>
 
+### Accounts
+
+Several people can share one PC, each with their own GAIA (see the
+[Accounts guide](/guides/accounts)). Every account runs its own Agent UI
+backend, so these routes always answer for the account the backend serves.
+On a PC without accounts yet, `GET /api/accounts` returns
+`{"enabled": false}` and the other routes answer **409**.
+
+While an account is locked, every other `/api/*` route answers **423** with
+`{"code": "account_locked"}`. A guest's restriction answers **403** with
+`{"code": "account_restricted", "restriction": "..."}`; a machine setting
+answers a guest **403** with `{"code": "admin_only"}`. Routes marked *this PC
+only* refuse a request from another device with **403**.
+
+<AccordionGroup>
+  <Accordion title="GET /api/accounts">
+    Every account's name and avatar, for the switcher and the lock screen:
+    `{"enabled", "current_id", "is_admin", "accounts": [{"id", "name", "color",
+    "role", "has_lock", "order", "last_used_at", "status"}], "colors",
+    "idle_lock_choices"}`. `status` holds counts only (`running`, `busy`,
+    `needs_approval`, `reminders`), never content. `?details=true` (the
+    administrator only) adds each account's `storage_bytes` and a guest's
+    `restrictions`.
+  </Accordion>
+
+  <Accordion title="GET /api/accounts/me">
+    The open account: its summary plus `locked`, `idle_lock_minutes`,
+    `lock_kind` (`pin`, `passphrase` or `null`), `restrictions`,
+    `pin_reset_notice`, `welcome_pending`, `has_guests`, `legacy_keyring` and
+    `ui_preferences`. Answers while locked.
+  </Accordion>
+
+  <Accordion title="GET /api/accounts/me/status">
+    This account's counts for other accounts' switchers: `running`, `busy`,
+    `needs_approval`, `reminders`. Answers while locked.
+  </Accordion>
+
+  <Accordion title="POST /api/accounts/unlock">
+    Body `{"secret"}`. Returns the account as `GET /api/accounts/me` does.
+    A wrong answer is **403**; after several in a row, **429** with
+    `{"code": "too_many_tries", "wait_s"}`.
+  </Accordion>
+
+  <Accordion title="POST /api/accounts/lock">
+    Lock this account now. Returns `{"locked"}` (false for an account with no
+    lock).
+  </Accordion>
+
+  <Accordion title="POST /api/accounts/activity">
+    The person is using this account: holds off the idle lock.
+  </Accordion>
+
+  <Accordion title="POST /api/accounts/open/{account_id}">
+    *This PC only.* Open another account: starts its backend if needed and
+    returns `{"account_id", "port", "url"}` for the window to load. This
+    account locks itself when the window leaves it.
+  </Accordion>
+
+  <Accordion title="POST /api/accounts">
+    *This PC only; administrator only.* Add a guest. Body `{"name", "color",
+    "restrictions", "lock": {"kind", "secret"}, "admin_lock",
+    "copy_preferences_from", "ui_preferences"}`; the first guest needs the
+    administrator's own lock, set with `admin_lock` when there is none yet.
+    Returns `{"account", "fallbacks"}`, where `fallbacks` names copied
+    preferences the guest's restrictions turned back to an allowed choice.
+  </Accordion>
+
+  <Accordion title="PATCH /api/accounts/{account_id}">
+    Body `{"name", "color", "restrictions", "idle_lock_minutes"}`, each
+    optional. A guest changes its own name, colour and idle time; only the
+    administrator changes another account or restrictions.
+  </Accordion>
+
+  <Accordion title="PUT /api/accounts/order">
+    *Administrator only.* Body `{"ids"}`: the switcher's order.
+  </Accordion>
+
+  <Accordion title="POST /api/accounts/{account_id}/reset-lock">
+    *This PC only; administrator only.* Clear a guest's forgotten PIN or
+    passphrase. The guest is told the next time it opens.
+  </Accordion>
+
+  <Accordion title="PUT /api/accounts/me/lock">
+    *This PC only.* Set or change this account's lock. Body `{"kind",
+    "secret", "current_secret"}`; changing an existing lock needs
+    `current_secret`. A PIN is 4 to 12 digits, a passphrase 6 to 128
+    characters (**422** otherwise).
+  </Accordion>
+
+  <Accordion title="POST /api/accounts/me/lock/remove">
+    *This PC only.* Body `{"secret"}`: the current PIN or passphrase. The
+    administrator keeps a lock while guests exist (**422**).
+  </Accordion>
+
+  <Accordion title="POST /api/accounts/me/pin-notice/dismiss">
+    Hide the notice that the administrator reset this account's lock.
+  </Accordion>
+
+  <Accordion title="POST /api/accounts/me/welcome/done">
+    Finish the first-open welcome of a new account.
+  </Accordion>
+
+  <Accordion title="PUT /api/accounts/me/ui-preferences">
+    Body `{"locale", "theme"}`: the language and theme this account's windows
+    start with. Returns the saved preferences.
+  </Accordion>
+
+  <Accordion title="GET /api/accounts/me/export">
+    *This PC only.* Everything in this account's folder (chats, memory,
+    documents, settings), as one zip download.
+  </Accordion>
+
+  <Accordion title="POST /api/accounts/me/remove">
+    *This PC only.* A guest deletes its own account. Body `{"confirm_name"}`:
+    the account's name, typed. Returns the administrator's
+    `{"account_id", "port", "url"}`; the administrator's backend stops the
+    guest's, revokes its sign-ins and deletes its folder.
+  </Accordion>
+
+  <Accordion title="POST /api/accounts/{account_id}/remove">
+    *This PC only; administrator only.* Remove a guest and everything it
+    keeps. Body `{"confirm_name"}`. Its backend stops and its sign-ins are
+    revoked first. The open account can't remove itself (**409**).
+  </Accordion>
+</AccordionGroup>
+
 ## Security
 
 <Note>

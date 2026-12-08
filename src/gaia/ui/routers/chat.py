@@ -538,6 +538,10 @@ async def set_default_permission_mode(body: PermissionModeRequest):
         raise HTTPException(
             status_code=422, detail=f"Unknown permission mode {body.mode!r}."
         )
+    if body.mode == session_permissions.MODE_FULL_ACCESS:
+        from gaia.accounts import restrictions
+
+        restrictions.require(restrictions.FULL_ACCESS)
     from gaia.config import GaiaConfig, GaiaConfigError
 
     try:

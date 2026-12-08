@@ -1883,6 +1883,20 @@ function wireAutoUpdaterEvents() {
   });
 }
 
+/** Who may change updates: the desktop app answers for the account in front (#10108). */
+let updateRights = () => true;
+
+/** Let only the administrator account install, revert or change updates. */
+function setUpdateRights(check) {
+  updateRights = check;
+}
+
+function requireUpdateRights() {
+  if (!updateRights()) {
+    throw new Error("Only the administrator can change updates. Switch to the administrator account.");
+  }
+}
+
 function registerIpcHandlers() {
   if (ipcHandlersRegistered || !electronApi || !electronApi.ipcMain) return;
   const ipcMain = {
@@ -1905,10 +1919,12 @@ function registerIpcHandlers() {
     return listReleases();
   });
   ipcMain.handle("gaia:update:install-version", async (_event, tag) => {
+    requireUpdateRights();
     await installVersion(tag);
     return getState();
   });
   ipcMain.handle("gaia:update:revert", async () => {
+    requireUpdateRights();
     await revertUpdate();
     return getState();
   });
@@ -1917,6 +1933,7 @@ function registerIpcHandlers() {
     return getState();
   });
   ipcMain.handle("gaia:update:revert-to-working", async () => {
+    requireUpdateRights();
     await revertToLastWorking();
     return getState();
   });
@@ -1925,6 +1942,7 @@ function registerIpcHandlers() {
     return getState();
   });
   ipcMain.handle("gaia:update:set-mode", async (_event, mode) => {
+    requireUpdateRights();
     await setUpdateMode(mode);
     // An update already on offer is left alone: a check would drop its download.
     const nothingOffered = state.status === STATES.IDLE || state.status === STATES.ERROR;
@@ -1932,19 +1950,23 @@ function registerIpcHandlers() {
     return getState();
   });
   ipcMain.handle("gaia:update:skip", async () => {
+    requireUpdateRights();
     await skipUpdate();
     return getState();
   });
   ipcMain.handle("gaia:update:set-include-prereleases", async (_event, enabled) => {
+    requireUpdateRights();
     await setIncludePrereleases(enabled);
     if (enabled) await checkForUpdates();
     return getState();
   });
   ipcMain.handle("gaia:update:download", async () => {
+    requireUpdateRights();
     await downloadUpdate();
     return getState();
   });
   ipcMain.handle("gaia:update:restart", async () => {
+    requireUpdateRights();
     await restartToInstall();
     return getState();
   });
@@ -2226,6 +2248,7 @@ function destroy() {
 }
 
 module.exports = {
+  setUpdateRights,
   init,
   destroy,
   checkForUpdates,

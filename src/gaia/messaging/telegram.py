@@ -728,7 +728,9 @@ class TelegramAdapter:
 
         pid_path = None
         if background:
-            pid_dir = os.path.expanduser("~/.gaia")
+            from gaia.home import gaia_home
+
+            pid_dir = str(gaia_home())
             os.makedirs(pid_dir, exist_ok=True)
             pid_path = os.path.join(pid_dir, "telegram.pid")
             try:

@@ -20,10 +20,14 @@ from pathlib import Path
 from typing import Any, Callable, ClassVar, Dict, Iterator, List, Optional, Tuple
 
 # Re-exported: the resolver lives in a leaf module so gaia.logger can use it.
+from gaia.accounts.keys import ACCOUNT_CONFIG_KEYS
 from gaia.harnesses import HARNESSES
 from gaia.home import (  # noqa: F401  pylint: disable=unused-import
+    account_home,
+    current_account_id,
     default_gaia_home,
     gaia_home,
+    machine_home,
 )
 from gaia.utils.file_lock import (
     FileLockError,
@@ -41,29 +45,47 @@ def mcp_servers_path() -> Path:
 
 
 def gaia_agents_dir() -> Path:
-    """Return the folder installed agents live in, ``<gaia_home>/agents``."""
-    return gaia_home() / "agents"
+    """Return the folder installed agents live in, ``<machine_home>/agents``.
+
+    Installed programs are the PC's, shared by every account.
+    """
+    return machine_home() / "agents"
 
 
 # Location is overridable for tests / non-standard installs. GAIA_CONFIG_FILE
-# wins outright, then GAIA_CONFIG_DIR; otherwise config.json lives in
-# ``gaia_home()``, so a run with its own GAIA_HOME never touches ~/.gaia/config.json.
+# wins outright, then GAIA_CONFIG_DIR; otherwise config.json lives in the
+# machine home, so a run with its own GAIA_HOME never touches ~/.gaia/config.json.
+# With accounts, the keys in ACCOUNT_CONFIG_KEYS live in the account's own
+# config.json instead (GaiaConfig.account_config_path).
 GAIA_CONFIG_DIR = (
     Path(os.path.expanduser(os.environ["GAIA_CONFIG_DIR"].strip()))
     if os.environ.get("GAIA_CONFIG_DIR", "").strip()
-    else gaia_home()
+    else machine_home()
 )
 GAIA_CONFIG_FILE = Path(
     os.getenv("GAIA_CONFIG_FILE", str(GAIA_CONFIG_DIR / "config.json"))
 )
+_CONFIG_DIR_AT_IMPORT = GAIA_CONFIG_DIR
+_CONFIG_FILE_AT_IMPORT = GAIA_CONFIG_FILE
 
-#: Where the image tool saves what it generates, below ``GAIA_CONFIG_DIR``.
+#: Where the image tool saves what it generates, below :func:`content_dir`.
 GENERATED_IMAGES_SUBDIR = Path("cache", "sd", "images")
+
+
+def content_dir() -> Path:
+    """Where the current account's generated files and caches go.
+
+    The account home, unless ``GAIA_CONFIG_DIR`` was moved while running
+    (tests point it at a temporary folder), which then wins.
+    """
+    if GAIA_CONFIG_DIR != _CONFIG_DIR_AT_IMPORT:
+        return GAIA_CONFIG_DIR
+    return gaia_home()
 
 
 def generated_images_dir() -> Path:
     """Return the folder the image tool saves into, read at call time."""
-    return GAIA_CONFIG_DIR / GENERATED_IMAGES_SUBDIR
+    return content_dir() / GENERATED_IMAGES_SUBDIR
 
 
 # Read-aloud speed, as a percentage of Kokoro's normal speed.
@@ -778,18 +800,69 @@ class GaiaConfig:
         """Return the configurable field names (drives the CLI ``config`` cmd)."""
         return [f.name for f in fields(cls)]
 
+    #: Keys kept in the account's own config.json once the PC has accounts.
+    ACCOUNT_KEYS: ClassVar[frozenset] = ACCOUNT_CONFIG_KEYS
+
     @staticmethod
     def config_path(path: Optional[Path] = None) -> Path:
         """Resolve the config file path.
 
         An explicit ``path`` (e.g. from ``--config``) wins; otherwise the
-        module default (``GAIA_CONFIG_FILE``, itself env-overridable).
+        module default (``GAIA_CONFIG_FILE``, itself env-overridable). With
+        accounts this is the machine's file; see :meth:`account_config_path`.
         """
         return Path(path) if path else GAIA_CONFIG_FILE
 
+    @staticmethod
+    def account_config_path(path: Optional[Path] = None) -> Optional[Path]:
+        """The current account's ``config.json``, or None for a single file.
+
+        None before the PC has accounts, and whenever one file was named
+        (``--config``, ``GAIA_CONFIG_FILE``): that file then holds every key.
+        """
+        if path is not None or os.environ.get("GAIA_CONFIG_FILE", "").strip():
+            return None
+        if GAIA_CONFIG_FILE != _CONFIG_FILE_AT_IMPORT:
+            return None
+        account_id = current_account_id()
+        if account_id is None:
+            return None
+        return account_home(account_id) / "config.json"
+
+    @classmethod
+    def _read_locked(cls, config_file: Path) -> Optional[str]:
+        try:
+            with file_lock(config_file):
+                return cls._read_text(config_file)
+        except FileLockError as e:
+            if not lock_dir_unwritable(e):
+                raise GaiaConfigError(str(e)) from e
+            # The directory is read-only to this user, so none of their GAIA
+            # processes can replace the file mid-read.
+            return cls._read_text(config_file)
+
+    @classmethod
+    def _merge(
+        cls,
+        machine_doc: dict,
+        account_doc: Optional[dict],
+    ) -> dict:
+        """One document: the PC's keys, then the account's own keys over them."""
+        if account_doc is None:
+            return machine_doc
+        merged = {k: v for k, v in machine_doc.items() if k not in cls.ACCOUNT_KEYS}
+        merged.update({k: v for k, v in account_doc.items() if k in cls.ACCOUNT_KEYS})
+        return merged
+
+    @classmethod
+    def _split(cls, doc: dict) -> Tuple[dict, dict]:
+        machine = {k: v for k, v in doc.items() if k not in cls.ACCOUNT_KEYS}
+        account = {k: v for k, v in doc.items() if k in cls.ACCOUNT_KEYS}
+        return machine, account
+
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "GaiaConfig":
-        """Load config from the resolved config file.
+        """Load config from the resolved config file(s).
 
         Returns defaults when the file does not exist (a fresh install is not
         an error). Raises :class:`GaiaConfigError` when the file exists but is
@@ -797,20 +870,67 @@ class GaiaConfig:
         an actionable message, not silently degrade to defaults.
         """
         config_file = cls.config_path(path)
-        if not config_file.parent.is_dir():
+        account_file = cls.account_config_path(path)
+        machine_text = (
+            cls._read_locked(config_file) if config_file.parent.is_dir() else None
+        )
+        account_text = (
+            cls._read_locked(account_file)
+            if account_file is not None and account_file.parent.is_dir()
+            else None
+        )
+        if machine_text is None and account_text is None:
             return cls()._snapshot()
-        try:
-            with file_lock(config_file):
-                text = cls._read_text(config_file)
-        except FileLockError as e:
-            if not lock_dir_unwritable(e):
-                raise GaiaConfigError(str(e)) from e
-            # The directory is read-only to this user, so none of their GAIA
-            # processes can replace the file mid-read.
-            text = cls._read_text(config_file)
-        if text is None:
-            return cls()._snapshot()
-        return cls._from_doc(cls._parse_doc(text, config_file), config_file)
+        machine_doc = (
+            {} if machine_text is None else cls._parse_doc(machine_text, config_file)
+        )
+        account_doc = None
+        if account_file is not None:
+            account_doc = (
+                {}
+                if account_text is None
+                else cls._parse_doc(account_text, account_file)
+            )
+        return cls._from_doc(cls._merge(machine_doc, account_doc), config_file)
+
+    @classmethod
+    @contextmanager
+    def _locked_files(
+        cls, path: Optional[Path]
+    ) -> Iterator[Tuple[Path, Optional[Path]]]:
+        """Hold the lock on the config file(s), the PC's first."""
+        config_file = cls.config_path(path)
+        account_file = cls.account_config_path(path)
+        with cls._locked(config_file):
+            if account_file is None:
+                yield config_file, None
+                return
+            account_file.parent.mkdir(parents=True, exist_ok=True)
+            with cls._locked(account_file):
+                yield config_file, account_file
+
+    @classmethod
+    def _read_docs(cls, config_file: Path, account_file: Optional[Path]) -> dict:
+        """The merged document of the locked file(s); raises GaiaConfigError."""
+        text = cls._read_text(config_file)
+        machine = {} if text is None else cls._parse_doc(text, config_file)
+        if account_file is None:
+            return machine
+        text = cls._read_text(account_file)
+        account = {} if text is None else cls._parse_doc(text, account_file)
+        return cls._merge(machine, account)
+
+    @classmethod
+    def _write_docs(
+        cls, config_file: Path, account_file: Optional[Path], doc: dict
+    ) -> None:
+        """Write *doc*: one file, or the PC's keys and the account's apart."""
+        if account_file is None:
+            cls._write_doc(config_file, doc)
+            return
+        machine, account = cls._split(doc)
+        cls._write_doc(config_file, machine)
+        cls._write_doc(account_file, account)
 
     @staticmethod
     @contextmanager
@@ -1001,11 +1121,9 @@ class GaiaConfig:
                 to it and replaced by defaults instead of raising. Only
                 ``gaia init``, the recovery path, passes it.
         """
-        config_file = cls.config_path(path)
-        with cls._locked(config_file):
+        with cls._locked_files(path) as (config_file, account_file):
             try:
-                text = cls._read_text(config_file)
-                doc = {} if text is None else cls._parse_doc(text, config_file)
+                doc = cls._read_docs(config_file, account_file)
                 config = cls._from_doc(doc, config_file)
             except GaiaConfigError as e:
                 if on_unreadable is None:
@@ -1014,7 +1132,7 @@ class GaiaConfig:
                 doc, config = {}, cls()
             mutate(config)
             doc.update({f.name: getattr(config, f.name) for f in fields(config)})
-            cls._write_doc(config_file, doc)
+            cls._write_docs(config_file, account_file, doc)
         log.info(f"Saved GAIA config to {config_file}")
         return config._snapshot()
 
@@ -1027,13 +1145,11 @@ class GaiaConfig:
         Unlike :meth:`update`, only the keys *mutate* touches change; the
         result is validated before it is written. Returns the new config.
         """
-        config_file = cls.config_path(path)
-        with cls._locked(config_file):
-            text = cls._read_text(config_file)
-            doc = {} if text is None else cls._parse_doc(text, config_file)
+        with cls._locked_files(path) as (config_file, account_file):
+            doc = cls._read_docs(config_file, account_file)
             mutate(doc)
             config = cls._from_doc(doc, config_file)
-            cls._write_doc(config_file, doc)
+            cls._write_docs(config_file, account_file, doc)
         log.info(f"Saved GAIA config to {config_file}")
         return config
 
@@ -1068,15 +1184,13 @@ class GaiaConfig:
     @classmethod
     def save_keys(cls, values: dict, path: Optional[Path] = None) -> "GaiaConfig":
         """Set several keys in one locked read-modify-write; see :meth:`save_key`."""
-        config_file = cls.config_path(path)
-        with cls._locked(config_file):
-            text = cls._read_text(config_file)
-            doc = {} if text is None else cls._parse_doc(text, config_file)
+        with cls._locked_files(path) as (config_file, account_file):
+            doc = cls._read_docs(config_file, account_file)
             config = cls._from_doc(doc, config_file)
             for key, value in values.items():
                 config.set(key, value)
                 doc[key] = getattr(config, key)
-            cls._write_doc(config_file, doc)
+            cls._write_docs(config_file, account_file, doc)
         log.info(f"Saved {', '.join(values)} to GAIA config at {config_file}")
         return config._snapshot()
 

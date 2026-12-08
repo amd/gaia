@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
+from gaia.home import scoped_agent_id
 from gaia.llm.lemonade_client import (
     DEFAULT_CONTEXT_SIZE,
     UnknownUserModelError,
@@ -1333,7 +1334,8 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
     GaiaConfig.save_key("flagship_agent", choice)
     logger.info("Flagship agent set: %s", choice)
     try:
-        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+        # This account's copy only: the setting is the account's.
+        daemon_client.stop_sidecar(scoped_agent_id(FLAGSHIP_AGENT_ID))
     except SidecarError as e:
         raise HTTPException(
             status_code=500,
@@ -1482,7 +1484,8 @@ def _stop_idle_flagship(saved: str) -> None:
         # saved value, and the chat that is answering keeps its own.
         return
     try:
-        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+        # This account's copy only: the setting is the account's.
+        daemon_client.stop_sidecar(scoped_agent_id(FLAGSHIP_AGENT_ID))
     except SidecarError as e:
         raise HTTPException(
             status_code=500,
@@ -1912,7 +1915,11 @@ async def model_server(db: ChatDatabase = Depends(get_db)):
         raise _config_http_error(exc) from exc
 
 
-@router.put("/api/system/model-server/backend", response_model=ModelServerInfo)
+@router.put(
+    "/api/system/model-server/backend",
+    response_model=ModelServerInfo,
+    dependencies=[Depends(security.require_admin)],
+)
 async def set_model_server_backend(
     body: ModelServerBackendRequest, db: ChatDatabase = Depends(get_db)
 ):
@@ -2214,7 +2221,11 @@ async def dismiss_download_failure(body: DismissDownloadRequest):
     }
 
 
-@router.post("/api/system/download-model", status_code=202)
+@router.post(
+    "/api/system/download-model",
+    status_code=202,
+    dependencies=[Depends(security.require_admin)],
+)
 async def download_model_endpoint(body: DownloadModelRequest):
     """Trigger downloading a model via Lemonade server (non-blocking).
 

@@ -278,6 +278,7 @@ add_library(gaia_core
     src/http_client.cpp
     src/lemonade_client.cpp
     src/local_only.cpp
+    src/accounts.cpp
     src/planted_instructions.cpp
     src/agent.cpp
     src/agent_events.cpp

@@ -20,12 +20,16 @@ from gaia.llm.gpu_memory_http import (
     answer,
 )
 
-from ..security import require_local_pc, require_ui_header
+from ..security import require_admin, require_local_pc, require_ui_header
 
 router = APIRouter(tags=["gpu-memory"])
 
 # Starts a root step on this PC, so only someone at this PC may ask for it.
-_AT_THIS_PC = [Depends(require_ui_header), Depends(require_local_pc)]
+_AT_THIS_PC = [
+    Depends(require_ui_header),
+    Depends(require_local_pc),
+    Depends(require_admin),
+]
 
 
 # Reads this PC's memory through Lemonade, so a cross-site GET must not reach it.
@@ -47,13 +51,19 @@ def revert_gpu_memory(body: GpuMemoryRevertRequest) -> Dict[str, Any]:
     return answer(lambda: gpu_memory.revert(body.confirm))
 
 
-@router.post("/api/gpu-memory/pending", dependencies=[Depends(require_ui_header)])
+@router.post(
+    "/api/gpu-memory/pending",
+    dependencies=[Depends(require_ui_header), Depends(require_admin)],
+)
 def record_gpu_memory_pending(body: GpuMemoryPendingRequest) -> Dict[str, Any]:
     """Remember a value the user sets by hand, to check it after the restart."""
     return answer(lambda: gpu_memory.record_pending(body.setting_gb))
 
 
-@router.delete("/api/gpu-memory/pending", dependencies=[Depends(require_ui_header)])
+@router.delete(
+    "/api/gpu-memory/pending",
+    dependencies=[Depends(require_ui_header), Depends(require_admin)],
+)
 def dismiss_gpu_memory_pending() -> Dict[str, Any]:
     """Stop reporting the pending change ("Keep current"). Changes nothing."""
     return answer(gpu_memory.dismiss_pending)

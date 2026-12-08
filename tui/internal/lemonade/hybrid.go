@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/amd/gaia/tui/internal/accounts"
 	"github.com/amd/gaia/tui/internal/filelock"
 )
 
@@ -105,11 +106,16 @@ func ReadHybridModels() (HybridModels, error) {
 		return resolveHybrid(nil, "")
 	}
 	raw, err := filelock.ReadFile(path)
-	if os.IsNotExist(err) {
-		return resolveHybrid(nil, path)
-	}
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return HybridModels{}, fmt.Errorf("cannot read %s for the hybrid models: %v", path, err)
+	}
+	// The hybrid models are the account's own choice (#10108).
+	raw, err = accounts.MergedConfig(path, raw, filelock.ReadFile)
+	if err != nil {
+		return HybridModels{}, err
+	}
+	if len(raw) == 0 {
+		return resolveHybrid(nil, path)
 	}
 	return parseHybridModels(raw, path)
 }

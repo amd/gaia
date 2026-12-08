@@ -608,11 +608,19 @@ describe('Chat App Integration', () => {
   // ── main.tsx Entry Point Validation ─────────────────────────────────
 
   describe('main.tsx entry point', () => {
+    // main.tsx finds the window's account first (#10108), then loads boot.tsx,
+    // which paints and mounts the app.
     let mainContent;
+    let entryContent;
 
     beforeAll(() => {
-      const mainPath = path.join(CHAT_APP_PATH, 'src/main.tsx');
-      mainContent = fs.readFileSync(mainPath, 'utf8');
+      entryContent = fs.readFileSync(path.join(CHAT_APP_PATH, 'src/main.tsx'), 'utf8');
+      mainContent = fs.readFileSync(path.join(CHAT_APP_PATH, 'src/boot.tsx'), 'utf8');
+    });
+
+    it('keeps the account apart before the app loads', () => {
+      expect(entryContent).toContain('installAccountStorage(');
+      expect(entryContent).toContain("import('./boot')");
     });
 
     it('should import React', () => {

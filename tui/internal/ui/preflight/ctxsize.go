@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/amd/gaia/tui/internal/accounts"
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/lemonade"
 )
@@ -107,12 +108,20 @@ func readSharedConfig(p hostProbe, path string) (raw []byte, ok bool, err error)
 	}
 	raw, err = read(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
+		raw, err = nil, nil
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("cannot read %s: %w", path, err)
 	}
-	return raw, true, nil
+	// With accounts, the account's own keys (model, modes) live beside the PC's.
+	merged, err := accounts.MergedConfig(path, raw, read)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(merged) == 0 {
+		return nil, false, nil
+	}
+	return merged, true, nil
 }
 
 // osReadFile is the real file reader for hostProbe.

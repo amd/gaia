@@ -336,7 +336,7 @@ def _devices(system_info: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def _system_summary(system_info: Optional[Dict[str, Any]], client) -> Dict[str, Any]:
     """What setup found across the stack, for the user to check: GAIA, the
     model server, this PC. None where nothing here could find out."""
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
     from gaia.hub import installer as hub_installer
     from gaia.llm.lemonade_client import lemonade_server_version
     from gaia.version import build_info
@@ -348,7 +348,7 @@ def _system_summary(system_info: Optional[Dict[str, Any]], client) -> Dict[str, 
         "gaia_build": build_info(),
         "gaia_version": build_info()["version"],
         # Settings, chats, logs and GAIA's own Lemonade all live here.
-        "gaia_home": str(gaia_home()),
+        "gaia_home": str(machine_home()),
         "agent_version": agent.version if agent else None,
         "lemonade_version": lemonade_server_version(client) if client else None,
         "os": info.get("OS Version"),

@@ -12,7 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, mockApi, useLocale, useTheme } from './fixtures';
+import { ANSWER_SESSION, mockApi, useLocale, useTheme, appShown } from './fixtures';
 
 test.use({
     viewport: { width: 1400, height: 900 },
@@ -71,6 +71,7 @@ async function streamingChat(page: Page, locale = 'en'): Promise<void> {
     await useTheme(page, 'light');
     await useLocale(page, locale);
     await page.goto(`/#${ANSWER_SESSION}`);
+    await appShown(page);
     await expect(page.locator('.flow-steps-summary').first()).toBeVisible();
     const box = page.getByRole('textbox').first();
     await box.fill('Write a long field report');

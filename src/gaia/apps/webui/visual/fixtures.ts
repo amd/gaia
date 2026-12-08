@@ -458,6 +458,8 @@ const ROUTES: Record<string, unknown> = {
         ],
     },
     'GET /lemonade/target': { mode: 'gaia', saved_mode: 'gaia', source: 'saved', base_url: 'http://127.0.0.1:13305', saved_base_url: null, api_key_stored: false, env_override: null },
+    // A PC without accounts yet (#10108); withAccounts turns them on.
+    'GET /accounts': { enabled: false, current_id: null, accounts: [] },
 };
 
 /**
@@ -487,6 +489,12 @@ export async function mockApi(page: Page): Promise<string[]> {
         const key = `${route.request().method()} ${path}`;
         if (STREAMS.has(key)) {
             await route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': no events\n\n' });
+            return;
+        }
+        if (key === 'GET /accounts/me') {
+            // A backend from before accounts (#10108): the window keeps unprefixed storage.
+            // Not the 409 of a PC without accounts yet, which some scenes count as a refusal.
+            await route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ detail: 'Not Found' }) });
             return;
         }
         if (key === 'POST /speech') {
@@ -702,6 +710,49 @@ export async function withSettingsPanes(page: Page, options: { networkPolicy?: '
     });
 }
 
+const RESTRICTIONS_ALL = { full_access: true, internet: true, cloud_models: true, connectors: true, skill_installs: true };
+const ACCOUNT_COLORS = ['#1a73e8', '#0b8043', '#d93025', '#9334e6', '#e37400', '#007b83', '#c5221f', '#5f6368'];
+
+/** The administrator, a guest with a PIN and limits, and a busy guest with a long name. */
+const ACCOUNTS = [
+    { id: '5a3c0d9e21', name: 'Samira', color: '#1a73e8', role: 'admin', has_lock: true, order: 0, last_used_at: 1_780_000_000, status: { running: true, busy: false, needs_approval: 0, reminders: 0 }, storage_bytes: 2_400_000_000, restrictions: RESTRICTIONS_ALL },
+    { id: '0b7e4f12c8', name: 'Omar', color: '#0b8043', role: 'guest', has_lock: true, order: 1, last_used_at: 1_779_900_000, status: { running: true, busy: false, needs_approval: 2, reminders: 1 }, storage_bytes: 310_000_000, restrictions: { full_access: false, internet: true, cloud_models: false, connectors: false, skill_installs: false } },
+    { id: '9d2e6a7b30', name: 'Maximiliane Alexandra von Hohenberg', color: '#9334e6', role: 'guest', has_lock: false, order: 2, last_used_at: null, status: { running: false, busy: true, needs_approval: 0, reminders: 0 }, storage_bytes: 0, restrictions: { ...RESTRICTIONS_ALL, internet: false } },
+];
+
+export interface AccountsOptions {
+    /** Open as the guest Omar rather than the administrator. */
+    guest?: boolean;
+    locked?: boolean;
+    welcome?: boolean;
+}
+
+/** Accounts on (#10108): Samira administers the PC, Omar and a long-named guest share it. */
+export async function withAccounts(page: Page, options: AccountsOptions = {}): Promise<void> {
+    const mine = options.guest ? ACCOUNTS[1] : ACCOUNTS[0];
+    const summaries = ACCOUNTS.map(({ storage_bytes: _s, restrictions: _r, ...a }) => a);
+    const me = {
+        ...summaries.find((a) => a.id === mine.id), locked: !!options.locked, idle_lock_minutes: 15,
+        pin_reset_notice: false, lock_kind: 'pin', restrictions: mine.restrictions, has_guests: true,
+        welcome_pending: !!options.welcome, legacy_keyring: false, ui_preferences: {},
+    };
+    const list = (details: boolean) => ({
+        enabled: true, current_id: mine.id, is_admin: !options.guest,
+        accounts: details ? ACCOUNTS : summaries, colors: ACCOUNT_COLORS, idle_lock_choices: [0, 5, 15, 30, 60],
+    });
+    await page.route('**/api/accounts**', async (route: Route) => {
+        const url = new URL(route.request().url());
+        const key = `${route.request().method()} ${url.pathname.replace(/^\/api/, '')}`;
+        if (key === 'GET /accounts') await route.fulfill({ json: list(url.searchParams.get('details') === 'true') });
+        else if (key === 'GET /accounts/me') await route.fulfill({ json: me });
+        else if (key === 'GET /accounts/me/status') await route.fulfill({ json: mine.status });
+        else if (key === 'POST /accounts/activity' || key === 'POST /accounts/me/welcome/done') await route.fulfill({ json: { ok: true } });
+        else if (key === 'PUT /accounts/me/ui-preferences') await route.fulfill({ json: route.request().postDataJSON() });
+        else if (key === 'POST /accounts/unlock') await route.fulfill({ status: 403, json: { detail: 'That PIN or passphrase is not right.' } });
+        else await route.fallback();
+    });
+}
+
 const connector = (id: string, display_name: string, type: string, over: Record<string, unknown> = {}) => ({
     id, display_name, type, icon: null, category: 'general', tier: 'core', description: `Lets GAIA work with ${display_name} on your behalf.`,
     product_url: 'https://example.com', docs_url: null, configured: false, configurable: true, enabled: true, account_id: null,
@@ -850,16 +901,28 @@ export async function withCrashedBackend(page: Page, status: 'restarting' | 'sto
 }
 
 /** Pick the theme before the app's first paint, the way a returning user would. */
+/**
+ * Wait for the app to show: it first asks the backend which account the window
+ * shows (#10108), so it appears a moment after the page loads.
+ */
+export async function appShown(page: Page): Promise<void> {
+    await page.locator('#root > :not(.acct-loading)').first().waitFor({ state: 'attached' });
+}
+
+/** Save *value* under *key* as a window without accounts would, and as each fixture account would. */
+async function saveForEveryAccount(page: Page, key: string, value: string): Promise<void> {
+    await page.addInitScript(([k, v, ids]) => {
+        window.localStorage.setItem(k, v);
+        for (const id of ids) window.localStorage.setItem(`gaia.acct.${id}:${k}`, v);
+    }, [key, value, ACCOUNTS.map((a) => a.id)] as const);
+}
+
 export async function useTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
-    await page.addInitScript((t) => {
-        window.localStorage.setItem('gaia-chat-theme', t);
-    }, theme);
+    await saveForEveryAccount(page, 'gaia-chat-theme', theme);
 }
 
 export async function useLocale(page: Page, locale: string): Promise<void> {
-    await page.addInitScript((code) => {
-        window.localStorage.setItem('gaia-chat-locale', code);
-    }, locale);
+    await saveForEveryAccount(page, 'gaia-chat-locale', locale);
 }
 
 /** A user who turned the resource usage strip on. */

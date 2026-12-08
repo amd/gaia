@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "accounts.h"
 #include "gaia/memory_store.h"
 
 #include <algorithm>
@@ -386,12 +387,13 @@ std::string MemoryStore::defaultPath() {
         return value;
     };
     if (const std::string db = override("GAIA_MEMORY_DB"); !db.empty()) return db;
+    // Each account keeps its own memory (#10108), below GAIA_HOME or ~/.gaia.
     if (const std::string home = override("GAIA_HOME"); !home.empty()) {
-        return (fs::u8path(home) / "memory.db").u8string();
+        return (fs::u8path(accounts::homeUnder(home)) / "memory.db").u8string();
     }
     // Python's resolve_memory_db_path() does not read GAIA_CONFIG_DIR, so the
     // fallback is ~/.gaia even when gaiaHome() would follow that override.
-    const std::string base = paths::defaultGaiaHome();
+    const std::string base = accounts::homeUnder(paths::defaultGaiaHome());
     if (base.empty()) throw std::runtime_error("Can't place the memory store: HOME is not set");
     return (fs::u8path(base) / "memory.db").u8string();
 }

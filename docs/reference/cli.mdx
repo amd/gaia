@@ -2283,6 +2283,26 @@ while `GAIA_HOME` selects the state home.
 
 ---
 
+## Accounts
+
+Several GAIAs on one PC, each with its own chats, memory, documents, sign-ins and settings ([Accounts guide](/guides/accounts)). Every `gaia` command takes `--account NAME` (a name or id) and runs for that account; without it, it runs for the account opened last.
+
+| Command | What it does |
+|---|---|
+| `gaia account list` | List the accounts on this PC (`--json` for scripts) |
+| `gaia account add NAME` | Add a guest. Asks for the administrator's PIN or passphrase, and asks the administrator to set one before the first guest. `--color #rrggbb`, `--pin` to lock the new account, and `--allow-full-access`, `--no-internet`, `--no-cloud-models`, `--no-connectors`, `--no-skill-installs` to set what it may do |
+| `gaia account remove NAME` | Remove a guest and everything it keeps, after the administrator's PIN and the name typed back (`--confirm NAME` without a terminal) |
+| `gaia account use NAME` | Make an account the default for `gaia` commands and the app (asks for its PIN when it is locked) |
+| `gaia account unlock NAME` | Check an account's PIN or passphrase; the terminal UI asks through it |
+| `gaia account reset-admin` | Clear the administrator's forgotten PIN or passphrase, from a terminal on this PC |
+
+```bash
+gaia account add Sam --no-internet --pin
+gaia -p "What's on my calendar?" --account Work
+```
+
+---
+
 ## Project Trust
 
 Manage whether GAIA is allowed to read project guidance (`CLAUDE.md`, `AGENTS.md` and `.claude/skills`) into the model's prompt, and to start the MCP servers in the folder's own `mcp_servers.json`. Answers are saved in `~/.gaia/project_trust.json`.
@@ -4628,7 +4648,7 @@ API keys and tokens in GAIA's state files (`lemonade/state.json`, `host/instance
 ## Global Options
 
 Most commands support these options. They come from a shared parent parser, so
-despite the name they are **not** accepted by `gaia agent`, `gaia cache`,
+despite the name they are **not** accepted by `gaia account`, `gaia agent`, `gaia cache`,
 `gaia config`, `gaia connectors`, `gaia daemon`, `gaia diagnostics`, `gaia engineering`,
 `gaia gateway`, `gaia hub`, `gaia init`, `gaia knowledge`, `gaia lemonade`, `gaia memory`, `gaia model`,
 `gaia project`, `gaia skill` or `gaia trust` — passing one there fails with `unrecognized arguments`.
@@ -4638,6 +4658,8 @@ despite the name they are **not** accepted by `gaia agent`, `gaia cache`,
 | `--logging-level` | string | INFO | Logging verbosity [DEBUG, INFO, WARNING, ERROR, CRITICAL] |
 | `-v, --version` | flag | - | Show program's version and exit |
 | `--no-lemonade-check` | flag | - | Skip the Lemonade server reachability check (CI/testing without Lemonade) |
+
+`--account NAME` is the exception: every command takes it, anywhere on the command line, and runs for that [account](/guides/accounts) instead of the one opened last.
 
 <Note>
   On commands with a nested subcommand, put these **before** the subcommand —

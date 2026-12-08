@@ -30,6 +30,7 @@ import requests
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from gaia.accounts.restrictions import CLOUD_MODELS
 from gaia.llm.hybrid import HybridConfigError, is_hybrid_model
 from gaia.llm.local_only import (
     blocked_reason,
@@ -48,7 +49,7 @@ from gaia.logger import get_logger
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
-from ..security import require_ui_header, via_tunnel
+from ..security import require_admin, require_allowed, require_ui_header, via_tunnel
 
 logger = get_logger(__name__)
 
@@ -1288,7 +1289,10 @@ class ConnectRequest(BaseModel):
     auth_header_prefix: Optional[str] = None
 
 
-@router.post("/api/providers/{provider}/connect")
+@router.post(
+    "/api/providers/{provider}/connect",
+    dependencies=[Depends(require_allowed(CLOUD_MODELS))],
+)
 def connect_provider(
     provider: str, body: ConnectRequest, request: Request
 ) -> Dict[str, Any]:
@@ -1567,7 +1571,13 @@ class AddProviderRequest(BaseModel):
     auth_header_prefix: Optional[str] = None
 
 
-@router.post("/api/providers", dependencies=[Depends(require_ui_header)])
+@router.post(
+    "/api/providers",
+    dependencies=[
+        Depends(require_ui_header),
+        Depends(require_allowed(CLOUD_MODELS)),
+    ],
+)
 def add_provider(body: AddProviderRequest, request: Request) -> Dict[str, Any]:
     """Save, register and connect an OpenAI-compatible provider.
 
@@ -2265,7 +2275,7 @@ class ContextRequest(BaseModel):
     ctx_size: Optional[int] = None
 
 
-@router.put("/api/providers/local/context")
+@router.put("/api/providers/local/context", dependencies=[Depends(require_admin)])
 def set_context(body: ContextRequest) -> Dict[str, Any]:
     """Remember a context size for a model; says whether the loaded model must reload."""
     from gaia.config import GaiaConfigError
@@ -2490,7 +2500,7 @@ def check_custom_model(body: CustomModelRequest) -> Dict[str, Any]:
     return _inspect_custom(body)
 
 
-@router.post("/api/providers/local/custom")
+@router.post("/api/providers/local/custom", dependencies=[Depends(require_admin)])
 def add_custom_model(body: CustomModelRequest) -> Dict[str, Any]:
     """Check a pasted link and, when it passes, add the model to the list."""
     from gaia.config import GaiaConfigError
@@ -2528,7 +2538,10 @@ def _delete_from_lemonade(entry: Dict[str, Any]) -> None:
         )
 
 
-@router.delete("/api/providers/local/custom/{model_id}")
+@router.delete(
+    "/api/providers/local/custom/{model_id}",
+    dependencies=[Depends(require_admin)],
+)
 def remove_custom_model(
     model_id: str, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:
@@ -2814,7 +2827,11 @@ class RestartRequest(BaseModel):
     confirm: bool = False
 
 
-@router.post("/api/providers/local/restart", status_code=202)
+@router.post(
+    "/api/providers/local/restart",
+    status_code=202,
+    dependencies=[Depends(require_admin)],
+)
 def restart_local(
     body: Optional[RestartRequest] = None, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:

@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/amd/gaia/tui/internal/accounts"
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/control"
@@ -3700,6 +3701,10 @@ func extractCommandFromArgs(raw json.RawMessage) string {
 // bare "GAIA │ GAIA" repeating the same word.
 func (m ChatModel) renderHeader() string {
 	prefix := headerStyle.Render("GAIA")
+	// Whose GAIA it is, when the PC has several accounts (#10108).
+	if name := accounts.Label(); name != "" {
+		prefix = headerStyle.Render("GAIA — " + clean(name))
+	}
 	identity := m.renderIdentityChip()
 
 	// Names the specific model in use (never a bare "claude") and colors it

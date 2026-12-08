@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { AdminArea } from '../accounts/Restricted';
 import { RadioGroup } from '../RadioGroup';
 import { ResourceChoices } from '../ResourceChoices';
 import { useChatStore } from '../../stores/chatStore';
@@ -151,7 +152,7 @@ export function GeneralSettings() {
                 )}
             </SettingsDisclosure>
             <DesktopAppSettings />
-            <UpdatesSection />
+            <AdminArea><UpdatesSection /></AdminArea>
             <SettingsDisclosure title={t('settings.shortcuts')}>
                 <dl className="shortcut-list">
                     {visibleShortcuts().map(({ label, keys }) => (

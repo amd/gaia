@@ -35,7 +35,9 @@ export type SettingsSection =
     | 'voice'
     | 'advanced'
     | 'developer'
-    | 'about';
+    | 'about'
+    | 'accounts'
+    | 'myAccount';
 
 export interface SettingsJump {
     section: SettingsSection;

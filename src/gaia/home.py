@@ -5,12 +5,28 @@
 A leaf module — standard library only — so :mod:`gaia.logger`, which every
 other module imports, can resolve the home without an import cycle.
 :mod:`gaia.config` re-exports :func:`gaia_home` and :func:`default_gaia_home`.
+
+GAIA's home has two levels once accounts exist (see :mod:`gaia.accounts`):
+
+- the **machine home** (:func:`machine_home`, ``~/.gaia``) keeps what the PC
+  shares: models, Lemonade, installed programs, machine settings and logs;
+- each **account home** (``<machine home>/accounts/<id>``) keeps one person's
+  chats, memory, documents, connectors, skills and schedules.
+
+:func:`gaia_home` is the account home of the account in use, so code that
+stores a person's data keeps calling it. Before the first account exists it
+is the machine home, exactly as before accounts.
 """
 
+import contextlib
+import json
 import os
+import re
 import stat
+import threading
+from contextvars import ContextVar
 from pathlib import Path
-from typing import List
+from typing import Dict, Iterator, List, Optional, Tuple
 
 #: The Agent UI's chat data below the GAIA home: every chat's database, the
 #: files attached to messages, and the copy of each document dragged into a
@@ -21,9 +37,30 @@ CHAT_DATA_SUBDIR = Path("chat")
 #: Where the Agent UI keeps its copy of each document dragged into a chat.
 DOCUMENT_COPIES_SUBDIR = CHAT_DATA_SUBDIR / "documents"
 
+#: The account a process works for. Set by whoever starts it (the Agent UI
+#: backend of that account, ``gaia --account``), inherited by its children.
+ACCOUNT_ENV = "GAIA_ACCOUNT"
 
-def gaia_home() -> Path:
-    """Return the directory that holds GAIA's on-disk state.
+#: Below the machine home: one folder per account, and the list of accounts.
+ACCOUNTS_SUBDIR = "accounts"
+ACCOUNTS_FILE_NAME = "accounts.json"
+
+#: Account ids are folder names and keyring prefixes, so they stay plain.
+ACCOUNT_ID_RE = re.compile(r"^[a-z0-9]{6,32}$")
+
+#: The account of the code running now, when it differs from the process's.
+#: ``""`` pins the machine home (no account).
+_ACCOUNT_OVERRIDE: ContextVar[Optional[str]] = ContextVar(
+    "gaia_account_override", default=None
+)
+
+
+class AccountsFileError(RuntimeError):
+    """``accounts.json`` exists but cannot be used."""
+
+
+def machine_home() -> Path:
+    """Return the directory that holds what the whole PC shares.
 
     Precedence:
 
@@ -48,6 +85,179 @@ def default_gaia_home() -> Path:
     return Path.home() / ".gaia"
 
 
+def accounts_file(home: Optional[Path] = None) -> Path:
+    """The machine's list of accounts, ``<machine home>/accounts.json``."""
+    return (home if home is not None else machine_home()) / ACCOUNTS_FILE_NAME
+
+
+def check_account_id(account_id: str) -> str:
+    """*account_id* if it is a valid account id; ``ValueError`` otherwise."""
+    if not isinstance(account_id, str) or not ACCOUNT_ID_RE.match(account_id):
+        raise ValueError(
+            f"{account_id!r} is not an account id: ids are 6-32 lowercase "
+            "letters and digits. `gaia account list` shows the accounts."
+        )
+    return account_id
+
+
+def account_home(account_id: str, home: Optional[Path] = None) -> Path:
+    """The folder that keeps *account_id*'s data."""
+    base = home if home is not None else machine_home()
+    return base / ACCOUNTS_SUBDIR / check_account_id(account_id)
+
+
+# accounts.json, cached by (size, mtime) so gaia_home() stays a stat per call.
+_cache_lock = threading.Lock()
+_cache: Dict[Path, Tuple[Tuple[int, int], dict]] = {}
+
+
+def read_accounts_doc(home: Optional[Path] = None) -> Optional[dict]:
+    """``accounts.json`` as a dict, or None when this PC has no accounts yet.
+
+    Raises:
+        AccountsFileError: The file exists but is unreadable or malformed.
+    """
+    path = accounts_file(home)
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise AccountsFileError(f"Cannot read GAIA's accounts at {path}: {e}") from e
+    key = (st.st_size, st.st_mtime_ns)
+    with _cache_lock:
+        cached = _cache.get(path)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise AccountsFileError(
+            f"GAIA's accounts at {path} can't be read: {e}. Restore the file "
+            "from a backup, or run `gaia account reset-admin` to rebuild it."
+        ) from e
+    if not isinstance(doc, dict) or not isinstance(doc.get("accounts"), list):
+        raise AccountsFileError(
+            f"GAIA's accounts at {path} are not in the expected shape. Restore "
+            "the file from a backup, or run `gaia account reset-admin` to "
+            "rebuild it."
+        )
+    with _cache_lock:
+        _cache[path] = (key, doc)
+    return doc
+
+
+def forget_accounts_cache() -> None:
+    """Drop the cached ``accounts.json`` (after this process rewrote it)."""
+    with _cache_lock:
+        _cache.clear()
+
+
+def _known_ids(doc: dict) -> List[str]:
+    return [
+        a["id"]
+        for a in doc["accounts"]
+        if isinstance(a, dict) and isinstance(a.get("id"), str)
+    ]
+
+
+def default_account_id(home: Optional[Path] = None) -> Optional[str]:
+    """The account a process with no account of its own works for.
+
+    The account opened last, else the administrator; None before the first
+    account exists.
+    """
+    doc = read_accounts_doc(home)
+    if doc is None:
+        return None
+    ids = _known_ids(doc)
+    last = doc.get("last_account_id")
+    if last in ids:
+        return last
+    for account in doc["accounts"]:
+        if isinstance(account, dict) and account.get("role") == "admin":
+            return account.get("id")
+    return ids[0] if ids else None
+
+
+def current_account_id() -> Optional[str]:
+    """The account the running code works for, or None before accounts exist.
+
+    An account set for this code (:func:`use_account`) wins, then the
+    process's own (``GAIA_ACCOUNT``), then :func:`default_account_id`.
+    """
+    override = _ACCOUNT_OVERRIDE.get()
+    if override is not None:
+        return override or None
+    raw = (os.environ.get(ACCOUNT_ENV) or "").strip()
+    if raw:
+        return check_account_id(raw)
+    return default_account_id()
+
+
+@contextlib.contextmanager
+def use_account(account_id: Optional[str]) -> Iterator[None]:
+    """Run the block for *account_id*; None runs it for the machine alone.
+
+    For machine-wide services (the daemon) that work for every account in
+    turn. Context-local, so concurrent tasks each keep their own.
+    """
+    token = _ACCOUNT_OVERRIDE.set(
+        "" if account_id is None else check_account_id(account_id)
+    )
+    try:
+        yield
+    finally:
+        _ACCOUNT_OVERRIDE.reset(token)
+
+
+def gaia_home() -> Path:
+    """Return the directory that holds the current account's data.
+
+    The machine home until this PC has accounts; see the module docstring.
+    """
+    account_id = current_account_id()
+    if account_id is None:
+        return machine_home()
+    return account_home(account_id)
+
+
+#: Joins an agent id and an account id into the id of that account's own
+#: sidecar of the agent, so the daemon runs one per account.
+AGENT_ACCOUNT_SEP = "@"
+
+
+def scoped_agent_id(agent_id: str, account_id: Optional[str] = None) -> str:
+    """*agent_id* as the daemon knows the current (or given) account's copy of it."""
+    account_id = account_id if account_id is not None else current_account_id()
+    if account_id is None:
+        return agent_id
+    return f"{agent_id}{AGENT_ACCOUNT_SEP}{check_account_id(account_id)}"
+
+
+def split_agent_id(scoped: str) -> Tuple[str, Optional[str]]:
+    """``(agent id, account id or None)`` of a daemon agent id."""
+    agent_id, sep, account_id = scoped.partition(AGENT_ACCOUNT_SEP)
+    if not sep:
+        return scoped, None
+    return agent_id, check_account_id(account_id)
+
+
+def default_account_home() -> Path:
+    """:func:`gaia_home` below ``~/.gaia`` whatever ``GAIA_HOME`` says.
+
+    For stores that deliberately ignore ``GAIA_HOME`` (the connector vault).
+    """
+    home = default_gaia_home()
+    if os.environ.get(ACCOUNT_ENV) or _ACCOUNT_OVERRIDE.get() is not None:
+        account_id = current_account_id()
+    else:
+        account_id = default_account_id(home)
+    return home if account_id is None else account_home(account_id, home)
+
+
 def chat_data_dirs() -> List[Path]:
     """Every folder the Agent UI may keep chat data in, read at call time.
 
@@ -57,7 +267,7 @@ def chat_data_dirs() -> List[Path]:
     """
     dirs = [gaia_home() / CHAT_DATA_SUBDIR]
     if not (os.environ.get("GAIA_HOME") or "").strip():
-        default = default_gaia_home() / CHAT_DATA_SUBDIR
+        default = default_account_home() / CHAT_DATA_SUBDIR
         if default not in dirs:
             dirs.append(default)
     return dirs
@@ -173,7 +383,7 @@ def harden_gaia_home() -> List[Path]:
         return []
     changed: List[Path] = []
     homes: List[Path] = []
-    for resolve in (gaia_home, default_gaia_home):
+    for resolve in (machine_home, default_gaia_home):
         try:
             home = resolve()
         except RuntimeError:
@@ -181,6 +391,15 @@ def harden_gaia_home() -> List[Path]:
             continue
         if home not in homes:
             homes.append(home)
+        accounts = home / ACCOUNTS_SUBDIR
+        if accounts.is_dir() and not accounts.is_symlink():
+            if _drop_group_and_other(accounts):
+                changed.append(accounts)
+            for entry in sorted(accounts.iterdir()):
+                if entry.is_dir() and not entry.is_symlink() and entry not in homes:
+                    homes.append(entry)
+        if accounts_file(home).is_file():
+            changed.extend(_tighten_tree(accounts_file(home)))
     for home in homes:
         try:
             st = os.lstat(home)

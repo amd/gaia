@@ -69,9 +69,9 @@ class NativeDownload:
 
 def install_target() -> Path:
     """Where a download is installed: GAIA's bin dir."""
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
-    return gaia_home() / "bin" / fetch.native_flagship_executable_name()
+    return machine_home() / "bin" / fetch.native_flagship_executable_name()
 
 
 #: ``(path, mtime_ns, size)`` -> the version that file printed, or the

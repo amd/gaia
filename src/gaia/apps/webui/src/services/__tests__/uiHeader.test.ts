@@ -14,6 +14,8 @@ import { AttachmentLink } from '../../components/AttachmentLink';
 import { apiFetch, sendMessageStream, uploadDocumentBlob, uploadFile, uploadMedia } from '../api';
 import { createKnowledge, deleteKnowledge, editKnowledge } from '../memoryApi';
 import { speak } from '../speechApi';
+import { lookupAccountId } from '../accountLookup';
+import { exportMyAccount } from '../accountsApi';
 
 const jsonResponse = (body: unknown) =>
     new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -39,6 +41,19 @@ describe('every mutating request carries x-gaia-ui', () => {
 
     it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('apiFetch %s', async (method) => {
         await apiFetch(method, '/anything', method === 'DELETE' ? undefined : {});
+        expect(uiHeaderOf(fetchMock)).toBe('1');
+    });
+
+    it('looking up the window\'s account before the app loads', async () => {
+        await lookupAccountId();
+        expect(fetchMock.mock.calls[0][0]).toMatch(/\/accounts\/me$/);
+        expect(uiHeaderOf(fetchMock)).toBe('1');
+    });
+
+    it('exporting the account\'s data', async () => {
+        fetchMock.mockImplementation(async () => new Response('zip', { status: 200 }));
+        await exportMyAccount();
+        expect(fetchMock.mock.calls[0][0]).toMatch(/\/accounts\/me\/export$/);
         expect(uiHeaderOf(fetchMock)).toBe('1');
     });
 
@@ -129,6 +144,8 @@ const SOURCES = import.meta.glob(['/src/**/*.{ts,tsx}', '!/src/**/__tests__/**',
 /** Every file that sends a request itself instead of through apiFetch, and how often. */
 const RAW_REQUESTS: Record<string, { fetch: number; xhr: number }> = {
     '/src/components/AttachmentLink.tsx': { fetch: 1, xhr: 0 },
+    '/src/services/accountLookup.ts': { fetch: 1, xhr: 0 },
+    '/src/services/accountsApi.ts': { fetch: 1, xhr: 0 },
     '/src/services/api.ts': { fetch: 4, xhr: 1 },
     '/src/services/apiFetch.ts': { fetch: 1, xhr: 0 },
     '/src/services/setupApi.ts': { fetch: 1, xhr: 0 },

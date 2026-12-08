@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "accounts.h"
 #include "gaia/automation_store.h"
 #include "gaia/json_utils.h"
 #include "gaia/process.h"
@@ -466,14 +467,15 @@ std::string AutomationStore::defaultPath() {
     for (const char* var : {"GAIA_HOME", "GAIA_CONFIG_DIR"}) {
         const std::string resolved = paths::normalize(paths::envValue(var));
         if (!resolved.empty()) {
-            return (fs::u8path(resolved) / "automations" / "automations.json").u8string();
+            return (fs::u8path(accounts::homeUnder(resolved)) / "automations" / "automations.json").u8string();
         }
     }
     const std::string home = paths::homeDir();
     if (home.empty()) {
         throw std::runtime_error("Can't locate automations store: neither GAIA_HOME nor HOME is set.");
     }
-    return (fs::u8path(home) / ".gaia" / "automations" / "automations.json").u8string();
+    const std::string gaia = (fs::u8path(home) / ".gaia").u8string();
+    return (fs::u8path(accounts::homeUnder(gaia)) / "automations" / "automations.json").u8string();
 }
 
 std::string AutomationStore::resolvePath() const { return path_.empty() ? defaultPath() : path_; }

@@ -363,6 +363,10 @@ func init() {
 	// that will not do what it says must fail as a command-line error, not as
 	// something the user has to notice inside a running TUI.
 	rootCmd.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		// Before anything reads a setting: every path below is the account's.
+		if err := chooseAccount(cmd, os.Stdin, os.Stdout, isInteractive(cmd)); err != nil {
+			return err
+		}
 		if rootCmd.PersistentFlags().Changed("bypass-permissions") {
 			return fmt.Errorf("--bypass-permissions was renamed to --full-access")
 		}

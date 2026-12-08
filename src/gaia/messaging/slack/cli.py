@@ -22,9 +22,14 @@ from gaia.messaging.slack import credentials, manifest, onboarding
 
 log = get_logger(__name__)
 
+
 #: Where a backgrounded bridge records its pid, matching the Telegram adapter's
 #: layout so one supervisor convention covers both.
-PID_PATH = Path.home() / ".gaia" / "slack.pid"
+def pid_path() -> Path:
+    """Where the running Slack bridge records its pid, in the account in use."""
+    from gaia.home import gaia_home
+
+    return gaia_home() / "slack.pid"
 
 
 def parse_allowed_users(raw: Optional[str]) -> Set[str]:
@@ -255,14 +260,14 @@ def _sleep_forever() -> None:
 
 
 def _write_pid() -> None:
-    PID_PATH.parent.mkdir(parents=True, exist_ok=True)
+    pid_path().parent.mkdir(parents=True, exist_ok=True)
     try:
-        PID_PATH.write_text(str(os.getpid()), encoding="utf-8")
+        pid_path().write_text(str(os.getpid()), encoding="utf-8")
     except OSError as e:
         # The pid file is load-bearing in background mode: without it nothing
         # can find or stop this process.
         raise RuntimeError(
-            f"Could not write the Slack pid file at {PID_PATH}: {e}. Ensure "
+            f"Could not write the Slack pid file at {pid_path()}: {e}. Ensure "
             f"~/.gaia is writable, or start without --background."
         ) from e
 
@@ -271,7 +276,7 @@ def _clear_pid(background: bool) -> None:
     if not background:
         return
     try:
-        PID_PATH.unlink(missing_ok=True)
+        pid_path().unlink(missing_ok=True)
     except OSError as e:
         log.warning("Could not remove the Slack pid file: %s", e)
 
@@ -279,23 +284,23 @@ def _clear_pid(background: bool) -> None:
 def run_stop(*, emit: Callable[[str], None] = print) -> int:
     """Stop a backgrounded bridge."""
     try:
-        pid = int(PID_PATH.read_text(encoding="utf-8").strip())
+        pid = int(pid_path().read_text(encoding="utf-8").strip())
     except FileNotFoundError:
         emit("No backgrounded Slack bridge is recorded as running.")
         return 0
     except (OSError, ValueError) as e:
-        emit(f"❌ Could not read the Slack pid file at {PID_PATH}: {e}")
+        emit(f"❌ Could not read the Slack pid file at {pid_path()}: {e}")
         return 1
     if not _is_bridge_process(pid):
         emit(f"No Slack bridge is running as pid {pid} — clearing the stale pid file.")
-        PID_PATH.unlink(missing_ok=True)
+        pid_path().unlink(missing_ok=True)
         return 0
     try:
         os.kill(pid, signal.SIGTERM)
     except OSError as e:
         emit(f"❌ Could not stop process {pid}: {e}")
         return 1
-    PID_PATH.unlink(missing_ok=True)
+    pid_path().unlink(missing_ok=True)
     emit(f"Stopped the Slack bridge (pid {pid}).")
     return 0
 
@@ -420,7 +425,7 @@ def status(detect: bool = True) -> dict:
 
 def _pid_alive() -> bool:
     try:
-        pid = int(PID_PATH.read_text(encoding="utf-8").strip())
+        pid = int(pid_path().read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return False
     return _is_bridge_process(pid)

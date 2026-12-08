@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from gaia.connectors.errors import ConnectorsError
 from gaia.daemon.custody.constants import HOST_API_PREFIX
 from gaia.daemon.custody.routes import _resolve_agent
+from gaia.home import split_agent_id, use_account
 
 # Mirrors gaia.connectors.store.SERVICE_NAME; a test pins them. Importing the
 # store needs ``keyring``, an optional extra the daemon must start without.
@@ -66,6 +67,11 @@ def _unavailable(action: str, e: Exception) -> HTTPException:
     )
 
 
+def _account_of(agent_id: str):
+    """The account whose copy of the agent is asking; None for an unscoped agent."""
+    return split_agent_id(agent_id)[1]
+
+
 def build_keychain_router(auth) -> APIRouter:
     router = APIRouter()
 
@@ -75,11 +81,12 @@ def build_keychain_router(auth) -> APIRouter:
     def keychain_get(
         slot: KeychainSlot, authorization: "str | None" = Header(default=None)
     ) -> dict:
-        _resolve_agent(auth, authorization)
+        account = _account_of(_resolve_agent(auth, authorization))
         _check_service(slot)
         keyring = _keyring()
         try:
-            return {"value": keyring.read(slot.service, slot.username)}
+            with use_account(account):
+                return {"value": keyring.read(slot.service, slot.username)}
         except ConnectorsError as e:
             raise _refused(e) from e
         except keyring.errors.KeyringError as e:
@@ -89,11 +96,12 @@ def build_keychain_router(auth) -> APIRouter:
     def keychain_set(
         write: KeychainWrite, authorization: "str | None" = Header(default=None)
     ) -> dict:
-        _resolve_agent(auth, authorization)
+        account = _account_of(_resolve_agent(auth, authorization))
         _check_service(write)
         keyring = _keyring()
         try:
-            keyring.write(write.service, write.username, write.value)
+            with use_account(account):
+                keyring.write(write.service, write.username, write.value)
         except ConnectorsError as e:
             raise _refused(e) from e
         except keyring.errors.KeyringError as e:
@@ -104,11 +112,12 @@ def build_keychain_router(auth) -> APIRouter:
     def keychain_delete(
         slot: KeychainSlot, authorization: "str | None" = Header(default=None)
     ) -> dict:
-        _resolve_agent(auth, authorization)
+        account = _account_of(_resolve_agent(auth, authorization))
         _check_service(slot)
         keyring = _keyring()
         try:
-            keyring.delete(slot.service, slot.username)
+            with use_account(account):
+                keyring.delete(slot.service, slot.username)
         except ConnectorsError as e:
             raise _refused(e) from e
         except keyring.errors.PasswordDeleteError as e:

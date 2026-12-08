@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from gaia.config import gaia_home
+from gaia.home import machine_home
 from gaia.hub.compatibility import check_compatibility
 from gaia.hub.manifest import Requirements
 from gaia.llm.lemonade_client import (
@@ -202,7 +202,7 @@ async def onboarding_preflight() -> PreflightReport:
     )
     report = check_compatibility(
         reqs,
-        install_dir=gaia_home(),
+        install_dir=machine_home(),
         detected_npu=npu_detected,
         detected_gpu_vram_gb=gpu_vram,
         npu_probe_error=devices.get("lemonade_error"),

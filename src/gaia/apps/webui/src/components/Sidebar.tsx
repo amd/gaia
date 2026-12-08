@@ -1,6 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { AccountSwitcher } from './accounts/AccountSwitcher';
+import { useAccountStore } from '../stores/accountStore';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
     BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
@@ -638,10 +640,15 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         { key: 'skills', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
     ];
 
+    const accountAccent = useAccountStore((st) => (st.accounts.length > 1 ? st.me?.color : undefined));
     return (
         <aside
             className={`sb${sidebarOpen ? ' is-open' : ''}${isCollapsed ? ' is-collapsed' : ''}${pane.resizing ? ' is-resizing' : ''}`}
-            style={resizable ? { width: pane.width, minWidth: pane.width } : undefined}
+            style={{
+                ...(resizable ? { width: pane.width, minWidth: pane.width } : {}),
+                // With several accounts, the open one's colour edges the sidebar (#10108).
+                ...(accountAccent ? { borderInlineStart: `3px solid ${accountAccent}` } : {}),
+            }}
             aria-label={t('sidebar.label')}
         >
             {resizable && pane.handle}
@@ -661,6 +668,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     {phone ? <X size={17} /> : <PanelLeft size={17} />}
                 </button>
             </div>
+
+            <AccountSwitcher collapsed={isCollapsed} />
 
             <div className="sb-actions">
                 {isCollapsed ? (

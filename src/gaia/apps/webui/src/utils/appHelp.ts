@@ -25,6 +25,7 @@ export const APP_PLACES: Record<string, AppPlace> = {
     'settings.messaging': { section: 'messaging' },
     'settings.automations': { section: 'automations' },
     'settings.memory': { section: 'memory' },
+    'settings.accounts': { section: 'accounts' },
     'settings.privacy': { section: 'privacy' },
     'settings.notifications': { section: 'notifications' },
     'settings.voice': { section: 'voice' },

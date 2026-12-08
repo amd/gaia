@@ -252,14 +252,14 @@ def native_flagship_candidates() -> "list[Path]":
     gaia and its PATH. A pip install's PATH is not trusted for it.
     """
     from gaia.frozen import is_frozen
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
     name = native_flagship_executable_name()
     candidates = []
     explicit = os.environ.get(NATIVE_FLAGSHIP_PATH_ENV, "").strip()
     if explicit:
         candidates.append(Path(explicit))
-    candidates.append(gaia_home() / "bin" / name)
+    candidates.append(machine_home() / "bin" / name)
     if is_frozen():
         candidates.append(Path(sys.executable).parent / name)
         on_path = shutil.which("gaiacpp")
@@ -404,10 +404,10 @@ def installer_placed_flagship() -> Optional[Path]:
     whether the copy is verified -- see :func:`installer_verified_binary`.
     """
     from gaia.frozen import is_frozen
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
     name = flagship_executable_name()
-    candidates = [gaia_home() / "bin" / name]
+    candidates = [machine_home() / "bin" / name]
     if is_frozen():
         candidates.append(Path(sys.executable).parent / name)
         on_path = shutil.which("gaia-agent")

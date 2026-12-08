@@ -44,6 +44,7 @@ from gaia.daemon.sidecars.spec import (
     resolve_caller_dev_src_dir,
     resolve_caller_mode,
 )
+from gaia.home import scoped_agent_id
 from gaia.llm.surface_hints import APP_RESTART_HINT
 from gaia.logger import get_logger
 
@@ -73,12 +74,16 @@ class SidecarHandle:
     pid: Optional[int]
     #: Which sidecar this handle is for.
     agent_id: str
+    #: The id requests are routed by: the account's copy (``gaia@<account>``)
+    #: when the handle goes through the daemon's relay.
+    route_id: Optional[str] = None
 
     def proxy(self, **kwargs):
         """Build the request proxy for THIS handle's agent."""
         from gaia.ui.sidecar.proxy import SidecarProxy
 
         kwargs.setdefault("auth_token", self.token)
+        kwargs.setdefault("route_id", self.route_id)
         return SidecarProxy(self.base_url, agent_id=self.agent_id, **kwargs)
 
 
@@ -157,12 +162,14 @@ def running_handle(agent_id: str) -> Optional[SidecarHandle]:
             f"the daemon could not list its agents: {error_detail(r)}",
             kind=r.headers.get(ERROR_KIND_HEADER, ""),
         )
-    entry = _running_entry(r, agent_id, inst.base_url)
+    route_id = scoped_agent_id(agent_id)
+    entry = _running_entry(r, route_id, inst.base_url)
     if entry is None:
         return None
     # The daemon token, not the sidecar's: the relay swaps in the sidecar bearer.
     return SidecarHandle(
         agent_id=agent_id,
+        route_id=route_id,
         base_url=inst.base_url,
         token=inst.token,
         api_version=entry.get("api_version"),
@@ -195,7 +202,8 @@ def _running_entry(response, agent_id: str, base_url: str) -> Optional[dict]:
 
 
 def _ensure(inst: DaemonInstance, agent_id: str) -> SidecarHandle:
-    url = f"{inst.base_url}/daemon/v1/agents/{agent_id}/ensure"
+    # This backend's account gets its own copy of the agent.
+    url = f"{inst.base_url}/daemon/v1/agents/{scoped_agent_id(agent_id)}/ensure"
     mode = resolve_caller_mode(agent_id)
     payload = {"mode": mode}
     if mode == "dev" and dev_mode_applies(agent_id):

@@ -105,10 +105,10 @@ def npx_package(argv: List[str]) -> Optional[str]:
 
 
 def _npx_lock_target(package: str) -> str:
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
     safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in package)
-    return str(gaia_home() / "mcp" / "npx" / safe)
+    return str(machine_home() / "mcp" / "npx" / safe)
 
 
 def tool_call_timeout() -> float:

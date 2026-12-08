@@ -3,6 +3,8 @@
 
 #include "learning.h"
 
+#include "accounts.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -605,7 +607,7 @@ long long thisProcess() {
 }
 
 fs::path markerFolder() {
-    const std::string home = gaiaHome();
+    const std::string home = accounts::homeUnder(gaiaHome());
     // Under cache/, which `gaia uninstall` already clears.
     return home.empty() ? fs::path() : fs::u8path(home) / "cache" / "gaiacpp-turns";
 }

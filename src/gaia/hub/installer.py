@@ -604,13 +604,13 @@ def _pip_timeout() -> float:
 
 def _known_uv_binaries() -> List[str]:
     """uv where its installers put it, for a GUI launch whose PATH lacks them."""
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
     name = "uv.exe" if os.name == "nt" else "uv"
     on_path = shutil.which("uv")
     found: List[str] = []
     for folder in (
-        gaia_home() / "bin",
+        machine_home() / "bin",
         Path.home() / ".local" / "bin",
         Path.home() / ".cargo" / "bin",
     ):
