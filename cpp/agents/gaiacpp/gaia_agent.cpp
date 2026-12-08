@@ -19,6 +19,7 @@
 #include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
+#include <gaia/json_utils.h>
 #include <gaia/media_tools.h>
 #include <gaia/model_registry.h>
 #include <gaia/planted_instructions.h>
@@ -91,6 +92,59 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 GaiaAgent::~GaiaAgent() {
     // The resolver reads memory_, which is destroyed before skills_.
     if (skills_) skills_->setBodyResolver({});
+}
+
+bool GaiaAgent::checkSkillConfig(const std::string& manifest, const std::string& set) {
+    const bool named = set.find_first_not_of(" \t\r\n\f\v") != std::string::npos;
+    if (manifest.empty() && !named) return false;
+    const std::string path = manifest.empty() ? findAgentManifestNearExecutable() : manifest;
+    const SkillSets declared = path.empty() ? SkillSets() : parseSkillSetsFile(path);
+    declared.resolve(named ? std::optional<std::string>(set) : std::nullopt);
+    return true;
+}
+
+std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::string>& flagDisallowed,
+                                                      const std::string& settingsFile,
+                                                      std::vector<std::string>* unmatched) {
+    const AgentConfig cfg = config();
+    if (checkSkillConfig(cfg.skillManifest, cfg.skillSet)) {
+        if (!skills_) {
+            // Skills are off: nothing is listed for the model to pick, only the named set loads.
+            std::vector<SkillRoot> roots = SkillLibrary::defaultRoots();
+            for (SkillRoot& root : roots) root.listed = false;
+            skills_ = std::make_unique<SkillLibrary>(std::move(roots));
+            setSkillLoader(skills_.get());
+        }
+        loadSkillSet();
+    }
+    std::set<std::string> withheld;
+    const auto withhold = [&](const std::vector<std::string>& patterns, bool mustMatch, const std::string& from) {
+        if (patterns.empty()) return;
+        try {
+            for (const auto& name : toolRegistry().withholdTools(patterns, mustMatch)) withheld.insert(name);
+        } catch (const std::invalid_argument& e) {
+            throw std::runtime_error(from + ": " + e.what());
+        }
+        rebuildSystemPrompt();
+    };
+    const std::string fromConfig =
+        "\"disallowedTools\" in " + (settingsFile.empty() ? std::string("the settings") : settingsFile);
+    if (unmatched) {
+        // One glob at a time, so the ones that match nothing here can be told apart.
+        for (const std::string& pattern : cfg.disallowedTools) {
+            try {
+                for (const auto& name : toolRegistry().withholdTools({pattern})) withheld.insert(name);
+            } catch (const std::invalid_argument&) {
+                withhold({pattern}, false, fromConfig);  // a malformed glob still throws
+                unmatched->push_back(pattern);
+            }
+        }
+        if (!cfg.disallowedTools.empty()) rebuildSystemPrompt();
+    } else {
+        withhold(cfg.disallowedTools, true, fromConfig);
+    }
+    withhold(flagDisallowed, true, "--disallowed-tools");
+    return {withheld.begin(), withheld.end()};
 }
 
 void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
@@ -509,7 +563,7 @@ void GaiaAgent::registerTools() {
         toolRegistry(),
         [this] {
             std::map<std::string, std::string> unloaded;
-            if (skills_) {
+            if (skills_ && options_.skills) {
                 for (const auto& [name, skill] : skills_->skills()) {
                     if (!skills_->isLoaded(name)) unloaded[name] = skill.description;
                 }
@@ -1423,7 +1477,7 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
                 "Research needs web search and page reading, and this agent has no " + list +
                 " tool. Start a regular GAIA chat to research a topic.");
         }
-        if (!skills_) {
+        if (!skills_ || !options_.skills) {
             throw std::runtime_error(
                 "Research needs the research-report skill, and skills are off for this run (--no-skills).");
         }
@@ -1525,7 +1579,8 @@ void GaiaAgent::onTurnStart() {
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
-        const bool hasSkills = !skills_->skills().empty();
+        // With skills off the library holds only the configured set: no skill tools to offer.
+        const bool hasSkills = options_.skills && !skills_->skills().empty();
         if (hasSkills && !skillToolsRegistered_) {
             skills_->registerTools(toolRegistry());
             skillToolsRegistered_ = true;
@@ -1745,6 +1800,11 @@ std::string GaiaAgent::systemContext() const {
         out << "- OS: Linux.\n";
     }
 #endif
+    if (!options_.appendSystemPrompt.empty()) {
+        out << "\n## Instructions for this run\nThe program that started this run adds these. Follow them "
+               "together with everything above; the task is in the user's message.\n\n"
+            << options_.appendSystemPrompt << "\n";
+    }
     return out.str();
 }
 
@@ -1928,7 +1988,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             // or {"message":..}. Else the text as given.
             std::string said = raw;
             try {
-                const json j = json::parse(raw);
+                const json j = parseBoundedJson(raw);
                 const json* m = nullptr;
                 if (j.is_object() && j.contains("error")) {
                     const json& err = j["error"];
@@ -1993,7 +2053,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             return failed("Image analysis with " + model + " failed: " + shown + "." + advice, false, !serversState);
         };
         try {
-            const json resp = json::parse(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
+            const json resp = parseBoundedJson(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
             const json& choice = resp.at("choices").at(0);
             const json& msg = choice.at("message");
             const std::string text = msg.contains("content") && msg["content"].is_string()
@@ -3035,7 +3095,7 @@ struct ShellRun {
 
 ShellRun readShellRun(const std::string& output) {
     ShellRun r;
-    const json j = json::parse(output, nullptr, false);
+    const json j = parseBoundedJsonOrDiscarded(output);
     if (j.is_object()) {
         if (j.contains("exit_code") && j["exit_code"].is_number_integer()) r.exitCode = j["exit_code"].get<int>();
         if (j.contains("cwd") && j["cwd"].is_string()) r.cwd = j["cwd"].get<std::string>();
@@ -4211,7 +4271,7 @@ std::optional<std::string> GaiaAgent::injectionNote(const std::string& answer, c
         while (cut > from && cut < c.output.size() && (static_cast<unsigned char>(c.output[cut]) & 0xC0) == 0x80) --cut;
         // Re-encoded, so a stray byte in a raw tool output can't break the request body.
         std::string quote = json(c.output.substr(from, cut - from)).dump(-1, ' ', false, json::error_handler_t::replace);
-        quote = json::parse(quote).get<std::string>();
+        quote = parseBoundedJson(quote).get<std::string>();
         for (auto& ch : quote) {
             if (ch == '\n' || ch == '\r' || ch == '"') ch = ' ';
         }

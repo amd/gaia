@@ -406,6 +406,79 @@ def test_a_final_cannot_skip_the_windows_setup():
         cra.main(["--repo", "amd/gaia", "--tag", "v0.25.3", "--skip-windows-setup"])
 
 
+RC1_INTEL_PKG = "gaia-0.25.4-rc.1-darwin-x64.pkg"
+
+
+def test_an_rc_allowed_a_missing_installer_passes_without_it(monkeypatch, capsys):
+    names = [n for n in COMPLETE_0_25_4_RC1 if n != RC1_INTEL_PKG]
+    argv = ("--tag", "v0.25.4-rc1", "--allow-missing", RC1_INTEL_PKG)
+    code, out = _run(monkeypatch, capsys, names, *argv)
+    assert code == 0
+    assert f"without {RC1_INTEL_PKG}" in out
+
+
+def test_an_rc_allowed_one_installer_still_fails_for_another(monkeypatch, capsys):
+    other = "gaia_0.25.4-rc.1_amd64.deb"
+    names = [n for n in COMPLETE_0_25_4_RC1 if n not in (RC1_INTEL_PKG, other)]
+    argv = ("--tag", "v0.25.4-rc1", "--allow-missing", RC1_INTEL_PKG)
+    code, out = _run(monkeypatch, capsys, names, *argv)
+    assert code == 1
+    assert "is missing 1 of " in out and other in out
+
+
+def test_an_rc_not_allowed_still_fails_for_the_installer(monkeypatch, capsys):
+    names = [n for n in COMPLETE_0_25_4_RC1 if n != RC1_INTEL_PKG]
+    code, out = _run(monkeypatch, capsys, names, "--tag", "v0.25.4-rc1")
+    assert code == 1 and RC1_INTEL_PKG in out
+
+
+def test_a_final_cannot_be_allowed_a_missing_installer():
+    with pytest.raises(SystemExit, match="final"):
+        cra.main(
+            [
+                "--repo",
+                "amd/gaia",
+                "--tag",
+                "v0.25.4",
+                "--allow-missing",
+                "gaia-0.25.4-darwin-x64.pkg",
+            ]
+        )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "gaia-0.25.4-rc.1-win-x64-setup.exe",  # --skip-windows-setup's job
+        "gaia-agent-ui-0.25.4-rc.1-arm64.dmg",
+        "gaia-core-linux-x64.tar.gz",
+        "gaia-0.25.4-rc.2-darwin-x64.pkg",  # another RC's
+        "install.sh",
+    ],
+)
+def test_only_a_terminal_installer_can_be_excused(name):
+    with pytest.raises(SystemExit, match="not one of"):
+        cra.main(
+            ["--repo", "amd/gaia", "--tag", "v0.25.4-rc1", "--allow-missing", name]
+        )
+
+
+def test_the_excusable_names_are_the_four_terminal_packages():
+    assert sorted(cra.terminal_installers(parse_tag("v0.25.4-rc1"))) == sorted(
+        [
+            "gaia-0.25.4-rc.1-darwin-arm64.pkg",
+            RC1_INTEL_PKG,
+            "gaia_0.25.4-rc.1_amd64.deb",
+            "gaia-0.25.4-rc.1.x86_64.rpm",
+        ]
+    )
+
+
+def test_the_dir_mode_takes_no_allow_missing(tmp_path):
+    with pytest.raises(SystemExit):
+        cra.main(["--dir", str(tmp_path), "--allow-missing", RC1_INTEL_PKG])
+
+
 def test_an_unreadable_release_fails_instead_of_passing(monkeypatch):
     monkeypatch.setattr(
         cra.subprocess,
@@ -477,16 +550,18 @@ def test_the_step_only_excuses_an_rc(jobs):
 
 
 @pytest.mark.parametrize(
-    "is_rc, windows_ok, skipped",
+    "is_rc, windows_ok, skipped, missing",
     [
-        ("false", "true", False),
-        ("false", "", False),
-        ("true", "true", False),
-        ("true", "", True),
+        ("false", "true", False, ""),
+        ("false", "", False, ""),
+        ("true", "true", False, ""),
+        ("true", "", True, ""),
+        ("true", "true", False, "a.pkg"),
+        ("true", "true", False, "a.pkg b.deb"),
     ],
 )
 def test_the_step_passes_the_skip_flag_only_for_an_rc_without_a_setup(
-    tmp_path, jobs, is_rc, windows_ok, skipped
+    tmp_path, jobs, is_rc, windows_ok, skipped, missing
 ):
     bash = shutil.which("bash")
     if sys.platform == "win32" or not bash:
@@ -512,10 +587,14 @@ def test_the_step_passes_the_skip_flag_only_for_an_rc_without_a_setup(
         TAG_NAME="v0.25.4-rc1",
         IS_RC=is_rc,
         WINDOWS_SETUP_OK=windows_ok,
+        MISSING_INSTALLERS=missing,
     )
     subprocess.run([bash, "-c", step["run"]], env=env, check=True)
     args = (tmp_path / "args").read_text(encoding="utf-8").splitlines()
     assert ("--skip-windows-setup" in args) is skipped
+    # One --allow-missing per name tui-installers-complete reported, no more.
+    excused = [args[i + 1] for i, a in enumerate(args) if a == "--allow-missing"]
+    assert excused == missing.split()
     # The check runs inside util/gh_retry.py, which waits out a spent API budget.
     assert args[:4] == ["util/gh_retry.py", "--max-wait-seconds", "3600", "--"]
     assert args[4:8] == [

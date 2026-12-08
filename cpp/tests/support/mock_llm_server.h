@@ -20,7 +20,13 @@
 
 #include <httplib.h>
 
-namespace bench {
+// gaia_testing compiles this under its own namespace, so the installed library
+// defines no bench:: symbols that could collide with an embedder's.
+#ifndef GAIA_MOCK_LLM_SERVER_NAMESPACE
+#define GAIA_MOCK_LLM_SERVER_NAMESPACE bench
+#endif
+
+namespace GAIA_MOCK_LLM_SERVER_NAMESPACE {
 
 // Default chat completion response — agent returns a final answer immediately.
 static const std::string kDefaultAnswer = R"({"choices":[{"message":{"content":"{\"thought\":\"done\",\"goal\":\"complete\",\"answer\":\"benchmark result\"}"}}]})";
@@ -433,4 +439,4 @@ private:
     std::atomic<bool> sseStreaming_{false};
 };
 
-} // namespace bench
+} // namespace GAIA_MOCK_LLM_SERVER_NAMESPACE

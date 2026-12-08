@@ -8,6 +8,10 @@ on:
     branches: ["main"]
     paths:
       - 'src/gaia/apps/webui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'tests/electron/**'
       # Repo files the Electron and Agent UI tests read outside their own trees.
       - 'tests/fixtures/browser_pane/**'
@@ -28,6 +32,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'src/gaia/apps/webui/**'
+      # The coverage-by-area scripts and bot-PR workflow these lanes run.
+      - 'util/coverage_areas.py'
+      - 'util/coverage_ratchet.py'
+      - '.github/workflows/coverage_raise.yml'
       - 'tests/electron/**'
       - 'tests/fixtures/browser_pane/**'
       - 'src/gaia/ui/__init__.py'
@@ -74,10 +82,34 @@ jobs:
         run: |
           npm ci
 
+      # test:ci measures coverage and holds package.json's coverageThreshold.
       - name: Run Electron framework unit tests
         working-directory: tests/electron
         run: |
-          npm test
+          npm run test:ci
+
+      # Main pushes hold each area at its baseline; a dispatch only reports.
+      - name: Check coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          python3 util/coverage_areas.py lcov tests/electron/coverage/lcov.info --lang jest \
+            --base-dir tests/electron --out coverage-areas-jest.json
+          mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
+            --current coverage-areas-jest.json --head "$GITHUB_SHA" "${mode[@]}"
+
+      - name: Upload coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-areas-jest
+          path: coverage-areas-jest.json
+          if-no-files-found: error
+          # The admin dashboard reads the latest one from main.
+          retention-days: 90
 
       # node:test files (`.mjs`) for modules that don't fit Jest's CJS
       # mocking model — port-manager and the index-query helper. Keep
@@ -131,10 +163,38 @@ jobs:
         run: |
           npx tsc --noEmit
 
+      # Main pushes and dispatches measure coverage; a PR skips the cost.
       - name: Run Vitest component tests
         working-directory: src/gaia/apps/webui
+        env:
+          COVERAGE: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
         run: |
-          npm test
+          if [ "$COVERAGE" = true ]; then
+            npx vitest run --coverage
+          else
+            npm test
+          fi
+
+      - name: Check coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          ENFORCE: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          python3 util/coverage_areas.py lcov src/gaia/apps/webui/coverage/lcov.info --lang vitest \
+            --base-dir src/gaia/apps/webui --out coverage-areas-vitest.json
+          mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
+            --current coverage-areas-vitest.json --head "$GITHUB_SHA" "${mode[@]}"
+
+      - name: Upload coverage by area
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-areas-vitest
+          path: coverage-areas-vitest.json
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Check right-to-left layout
         working-directory: src/gaia/apps/webui
@@ -221,6 +281,33 @@ jobs:
           else
             node --test tests/electron/sigterm-electron.test.mjs
           fi
+
+  # Open or update a bot PR when an area rose past the baseline.
+  coverage-raise-jest:
+    name: Raise the Electron coverage baseline
+    needs: test-electron-framework
+    if: >-
+      !cancelled() && needs.test-electron-framework.result == 'success' && github.ref == 'refs/heads/main' &&
+      github.repository == 'amd/gaia' && github.event_name == 'push'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/coverage_raise.yml
+    with:
+      lang: jest
+
+  coverage-raise-vitest:
+    name: Raise the Agent UI coverage baseline
+    needs: test-webui-vitest
+    if: >-
+      !cancelled() && needs.test-webui-vitest.result == 'success' && github.ref == 'refs/heads/main' &&
+      github.repository == 'amd/gaia' && github.event_name == 'push'
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/coverage_raise.yml
+    with:
+      lang: vitest
 
   test-summary:
     name: Test Summary

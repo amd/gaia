@@ -1,0 +1,144 @@
+---
+title: "How gaiacpp works"
+description: "The architecture of gaiacpp and the gaia_core library: the parts, one turn end to end, how a turn is stopped, how tools are approved, how the system prompt is built, and how the conversation is kept inside the model's window"
+icon: "diagram-project"
+---
+
+`gaiacpp` is a thin product layer on the `gaia_core` C++ library. The library runs the agent loop, talks to the model, holds the tools and approvals, and keeps the conversation inside the model's window; `gaiacpp` adds the system prompt, about 40 tools, folder confinement and checks on the model's answers. Everything here applies to an agent you build on the library too, except where it says gaiacpp.
+
+## The parts
+
+```
+  interactive · -p · --stdio · daemon sidecar · serve · --mcp
+                     (cpp/agents/gaiacpp/main.cpp)
+                                 |
+  GaiaAgent (cpp/agents/gaiacpp): system prompt, tools,
+  feature tier, folders, answer checks
+                                 | extends
+  gaia::Agent (gaia_core, cpp/src): loop, prompt assembly,
+  model client, tool registry, output handlers, event inbox,
+  run budget, security, MCP client, stores
+         |                   |                    |
+    model server        MCP servers         ~/.gaia on disk
+  (Lemonade or any     (stdio or HTTP)    (sessions, memory,
+  OpenAI-style server)                    skills, automations)
+```
+
+| Part | What it does | Where |
+|---|---|---|
+| `gaia::Agent` | The loop, prompt assembly, model calls, MCP connections, follow-ups and events | `include/gaia/agent.h`, `src/agent.cpp` |
+| Tool registry | The table of tools: argument checks, allow, ask or deny, approvals, declined calls, withholding, pre-approval | `tool_registry.h` |
+| Model client | Chat, streaming, model loading and the capability checks, for Lemonade or any OpenAI-compatible server | `lemonade_client.h`, `sse_parser.h` |
+| Output handlers | Where the agent reports what it does: a terminal, plain text, JSON events (with approvals), the full-screen UI | `console.h`, `clean_console.h`, `json_event_handler.h`, `tui_app.h` |
+| Event inbox | Messages a host posts from any thread, delivered at a step boundary or when idle | `agent_events.h` |
+| Run budget | A turn's token and time limits | `run_budget.h` |
+| Approval text | The wording of approval cards, tool narration and result previews, shared by `--stdio`, the sidecar and the library's JSON events | `approval_text.h` |
+| UTF-8 helpers | Cutting text to a length without splitting a character | `utf8.h` |
+| Security | Folder confinement, the shell command check, saved "always" answers, secret masking | `security.h`, `workspace.h`, `shell_guard.h`, `secrets.h` |
+| MCP client | Connects tool servers over stdio or HTTP, with timeouts, cancel and progress | `mcp_client.h`, `mcp_registry.h` |
+| Stores | Sessions, memory (shared with the Python agent), skills, the document and code index | `session.h`, `memory_store.h`, `skill_library.h`, `document_index.h` |
+| `GaiaAgent` | Registers gaiacpp's tools, picks the feature tier each turn, confines the tools to the folders, checks the answers | `cpp/agents/gaiacpp/gaia_agent.cpp` |
+| Helpers | Read-only agents `delegate_task` runs side by side | `cpp/agents/gaiacpp/delegation.cpp` |
+
+The six ways in differ only in how a request arrives, how events leave, and who answers approvals. See the [wire protocol spec](/spec/gaiacpp-wire-protocol).
+
+## One turn
+
+A **turn** is one request and everything done to answer it; a **step** is one model call and the tool calls its reply asks for.
+
+1. **Start.** `processQuery()` refuses empty input and a second turn on the same agent, clears the last Stop, takes a snapshot of the settings, resets the run budget, and decides once whether tools go to the model natively or as text.
+2. **Each step.** Check whether to stop. Add any follow-up the user typed and any event a host posted. Rebuild the system prompt. Add a notice when steps run low. Call the model, retrying a failure that may pass.
+3. **The reply** is tool calls or text. All of a reply's tool calls (at most 24) are decoded before any runs.
+4. **Loop guard.** The fourth identical call in a row, or the call that closes a cycle of two or three calls for the fourth time, is not run; the model is told to change course. A second trip ends the turn with `stop_reason: "loop"`.
+5. **Each tool call** goes through the [registry's checks](#tools-and-approvals), runs, and has secrets masked from its result before the model, the console or a log sees it.
+6. **The end.** Plain text is the answer. At the step limit, one call with tools switched off asks the model to sum up. The conversation is fitted to the window and the result returned with its [status and `stop_reason`](/spec/gaiacpp-wire-protocol#how-a-turn-ends).
+
+**What can go wrong, and what happens:**
+
+| Problem | What the loop does |
+|---|---|
+| The model server fails (no connection, HTTP 408, 409, 425, 429 or 5xx) | Tries again after 2, 4, 8, 16 and 30 s: `llmRetries` times (3; 6 in `-p`), at most 3 when nothing answers at all. A reply that had started streaming is never sent again |
+| A malformed tool call | The error goes back to the model to resend; three in a row end the turn |
+| An empty reply | Asked once more; a second ends the turn with `stop_reason: "empty"` |
+| A reply cut off at its limit | The turn ends saying so; the closing answer gets at most 4096 tokens |
+| A tool that fails | The model gets the error and a reminder of the task |
+
+## Stopping a turn
+
+There is one question, asked everywhere: should this turn stop? It is yes when any of these says so:
+
+- **Stop from the user:** `requestCancel()`, called on Ctrl+C, a `cancel` control, the Agent UI's Stop and a server client that disconnects.
+- **A host's own check:** `setCancelCheck(fn)` sets one; `addCancelCheck(fn, owner)` adds more. A check tied to an `owner` (a `std::weak_ptr`) never runs once the owner is destroyed, and adding again for the same owner replaces it. Unlike `requestCancel()`, a check isn't reset when a turn starts.
+- **The run budget:** `maxTurnTokens` (input plus output tokens over the turn's model calls, helpers' included, checked before each call) and `maxTurnSeconds` (from the turn's start; it also ends a model call or command in flight). The reply that crosses the token budget still has its tool calls run. Each turn starts with the whole budget.
+
+The model client, the shell, MCP calls, helpers, the embedding client, `wait_for_condition` and a wait at an approval card all ask that same question, so Stop reaches a model load, a streamed reply, a running command, an MCP call and an unanswered card alike; a card ended this way refuses its call, never approves it. `stopReason()` says which one fired, from any thread: `cancelled`, `token_limit_reached`, `time_limit_reached`, or empty. A budget stop ends the turn `incomplete` with that `stop_reason`; a user's Stop ends it `cancelled`. An MCP call or shell command a limit cut short carries `stop_reason` and `stopped_by` ("The turn reached its time limit; the user did not stop it.") in its result, so the model doesn't take it for the user's Stop.
+
+```cpp
+gaia::AgentConfig cfg;
+cfg.maxTurnTokens = 200000;  // stop the turn past 200k tokens
+cfg.maxTurnSeconds = 600;    // or past ten minutes
+```
+
+In gaiacpp, set them as `maxTurnTokens` and `maxTurnSeconds` in the [settings file](/cpp/gaiacpp-reference#settings-file). The daemon sidecar's one-shot `time_limit` field uses the same budget.
+
+## Tools and approvals
+
+Every tool call passes the registry's checks in this order. The first that fails refuses the call, and the model gets the reason:
+
+1. Is the tool switched off (`--no-documents`, `--no-vision`)? The reason says where to turn it on.
+2. Is it withheld (`withholdTools`, `--disallowed-tools`)? A withheld name is treated as unknown.
+3. Does it exist, is it enabled, and does it have a callback?
+4. Is its policy `DENY`?
+5. Are the arguments valid? Whole-number strings and `"true"`/`"false"` are converted to the declared type.
+6. The agent's own pre-check: in gaiacpp, folder confinement and the shell command check.
+7. If its policy is `CONFIRM` (it asks): pre-approved (`preApprove`, an MCP server's `alwaysAllow`) or covered by a saved "always" answer runs; with no approval callback it is refused; a call the user already declined in this turn is refused; otherwise the callback is asked, and answers `ALLOW_ONCE`, `ALWAYS_ALLOW` (saved), `DENY` or `UNATTENDED` (nobody to ask).
+
+Then it runs; an exception becomes an error result. Policies are per tool: `ALLOW`, `CONFIRM` or `DENY`. MCP tools default to `CONFIRM` unless the server marks them read-only. [Security](/cpp/security) covers policies and callbacks; the [reference](/cpp/gaiacpp-reference#built-in-tools) lists which gaiacpp tools ask.
+
+Who answers depends on the mode: a person in the interactive session, the terminal UI and the Agent UI; nobody in `-p` and `--mcp`, which deny unless `--dangerously-skip-permissions` is given; and the key holder in `serve`, where every tool runs.
+
+## The system prompt
+
+The library builds the system prompt from three parts (`Agent::composeSystemPromptFor`): the agent's own text, a list of the tools, and, only when tools aren't sent natively, a description of the reply format. It is rebuilt on every step from the turn's settings. A compact-tier model sent tools natively gets no prose tool list, since the tool definitions already carry it.
+
+gaiacpp's own text (`GaiaAgent::getSystemPrompt`) is these parts, in order:
+
+| Part | Included |
+|---|---|
+| Who it is | Always |
+| Where the chat is processed: this PC or a named provider | Always |
+| How to work; one rule changes when document search is off | Always |
+| Safety and honesty | Always |
+| How to write the final answer | Always |
+| How to use helpers | When `delegate_task` is on |
+| Automations and reminders | When the automation tools are on |
+| The environment: working folder and a two-level listing of it (60 names at most; none for the home folder or a drive root), how much text it holds, the date and time zone, the allowed folders, indexed documents (20 at most), what is switched off, the OS, shell and Python command | Always; each line when it applies |
+| The research brief | On a `/research` turn |
+| Installed skills (descriptions cut to 240 characters) and the full text of each loaded skill, including a [configured skill set](/cpp/gaiacpp-reference#giving-the-agent-a-role) | The catalog with skills on; a configured set always |
+| Up to 10 profile facts and 10 preferences, or a pointer to `recall` | With memory on |
+
+**What is kept out of it.** A local model server skips re-reading the part of a request that matches the last one, so anything that changes every turn stays out of the system prompt: the current time is put in front of the user's message, and follow-ups and host events are added as new messages, never by rewriting earlier ones. The prompt still changes when the folder listing, the indexed documents, the skills or the remembered facts change.
+
+**What makes it grow:** each loaded skill's full text, about 250 characters per installed skill in the catalog, and every tool, built-in or from an MCP server, which adds a line and a definition. `--disallowed-tools` trims tools; the compact tier and `--bare` leave out whole groups.
+
+## Keeping the conversation in the window
+
+GAIA does **not** summarize old conversation to make room. That is a design decision, not a gap: knowledge that should last goes in memory and document search, which the user can inspect, not in a summary that quietly loses detail. These four things keep a conversation inside the window instead:
+
+1. **Long tool output is clipped.** A result longer than the limit keeps its first 60% and last 40%, with a marker naming an id; the model reads any part of the full text with `read_tool_output`. The limit is `maxToolResultChars` (16000), and at most half the window in characters. The last 64 full results are kept.
+2. **The oldest turns are dropped.** At the end of each turn the conversation is measured (by the server's token counts when it reports them). The room for history is 90% of the window less the reply's share (a quarter of the window, or `maxTokens` if smaller). When the conversation is larger, whole turns go from the oldest end until it fills three quarters of that room, so the next turn doesn't drop again at once. The newest turn is never dropped. The first time, the session says: "This conversation has outgrown the model's context window, so the oldest turns are no longer sent to the model. Start a new chat for a new topic, or repeat what it should still know."
+3. **An overflow is retried smaller.** If the server still rejects a request as too large, the agent tries again in stages: older tool results over 400 characters become one-line stubs, keeping the two newest, then one, then none; then long replies (over 1500 characters, the newest kept whole) are cut to their first 600 and last 300 characters. Stubbed results stay readable with `read_tool_output`. If nothing frees room, the turn fails and says so.
+4. **The step limit asks for a summary of the work,** in one call without tools. That closes the turn; it doesn't shorten the history.
+
+The window is the one the server says the model is loaded with, when that is larger than `contextSize`. `maxHistoryMessages` caps the number of messages too; gaiacpp sets it to 0, no cap. Saved sessions keep the whole conversation unchanged.
+
+## Security model, and its limits
+
+- **Folders.** File, git and shell tools are confined to the working folder and `--allow-dir` folders. A link that leads outside counts as outside. See [Where the agent may work](/cpp/gaia-agent#where-the-agent-may-work).
+- **The shell check reads a command before it runs** and refuses one that names a place outside the folders, or goes online with `--no-web`. **It is not a sandbox.** A command whose effect can't be read from its words (`python`, a script, `make`, most `git`) is unchecked: it asks a person, and once approved it can do anything the user can. Headless modes refuse it unless `--full-access` is given.
+- **Secrets** in tool output are masked before the model or a log sees them, and credential files are refused by name. This is a backstop: a shell command that prints a credential file is not refused.
+- **`alwaysAllow` trusts the server** to name its tools honestly. A saved "always" for an MCP tool is kept under its server and the tool's own name (`mcpGrantKey`), so a second server can't inherit it through a colliding `mcp_<server>_<tool>` name.
+- **Outside JSON is depth-limited.** Model replies, tool arguments, MCP messages, requests to `serve`, `--mcp` and `--stdio`, session files, the automations outbox and stored skill corrections are refused past 256 levels of nesting (config files past 64) before anything recurses into them, so a hostile payload can't overflow the stack.
+- **`serve` runs every tool unasked,** so it requires a key, binds loopback and refuses other origins and hosts.
+
+OS-level isolation is tracked in [#4609](https://github.com/amd/gaia/issues/4609). [Security](/cpp/security) covers the library's policy API.

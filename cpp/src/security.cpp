@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/security.h"
+#include "gaia/json_utils.h"
 
 #include <algorithm>
 #include <cctype>
@@ -377,7 +378,7 @@ void AllowedToolsStore::load() {
         return; // File doesn't exist yet — start empty
     }
     try {
-        json j = json::parse(f);
+        json j = parseBoundedJson(f);
         if (j.contains("allowed_tools") && j["allowed_tools"].is_array()) {
             for (const auto& item : j["allowed_tools"]) {
                 if (item.is_string()) {

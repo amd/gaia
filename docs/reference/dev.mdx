@@ -466,6 +466,34 @@ Other frameworks:
   This is a convention only: `ctest -L QUARANTINE` lists them, nothing enforces the 14 days
   yet, and the test still blocks.
 
+### Coverage: what CI holds you to
+
+Coverage may never drop in an area, and new code must arrive tested.
+
+- **A pull request** gets a *Diff coverage* table in the Linux unit-test job's
+  summary: the share of changed Python lines under `src/gaia` and `hub/agents`
+  that the PR's selected tests run, with the uncovered line numbers. The
+  minimum is 80%. `DIFF_COVERAGE_ENFORCE` at the top of `test_unit.yml`
+  decides whether a shortfall warns or fails.
+- **Main pushes and the nightly** compare each area's line coverage with
+  [`tests/coverage-baseline.json`](https://github.com/amd/gaia/blob/main/tests/coverage-baseline.json):
+  Python per package, the TUI, the Electron shell and the Agent UI. A drop of
+  more than 0.1 point fails the job and names the area and the commits since
+  the baseline was measured. Fix it by adding tests; lower an area by hand only
+  when code left with its tests, and say so in the PR.
+- **A rise** opens a `bot/coverage-baseline-<lang>` pull request that raises
+  the floor. Merge it so the new level holds.
+
+To see the areas for a local run:
+
+```bash
+python -m pytest tests/unit/ --cov=src/gaia --cov=hub/agents/gaia/python --cov-report=xml:coverage.xml
+python util/coverage_areas.py cobertura coverage.xml --lang python --out areas.json
+python util/coverage_ratchet.py check --baseline tests/coverage-baseline.json --current areas.json --report-only
+```
+
+C++ is not measured yet.
+
 ### Verifying the download-server publish pipeline
 
 Publishing to the hub is **irreversible** — `hub.amd-gaia.ai` has no unpublish
@@ -571,7 +599,10 @@ approval, and keeps the result off every stable channel:
   setup (`gaia-X.Y.Z-rc.N-win-x64-setup.exe`), the desktop app installers, the
   terminal binaries, and the wheel attached. If the Windows setup fails to build
   or fails its smoke test, the pre-release still ships without it, its notes say
-  so, and the run fails.
+  so, and the run fails. A missing terminal package (`.pkg`, `.deb`, `.rpm`)
+  stops the candidate, unless its annotated tag message carries
+  `[allow missing installers]`: then it ships without the packages that did not
+  build and its notes name them. A final always needs every installer.
 - **GAIA agent** — the flagship `gaia-agent` binaries, frozen from the
   candidate's commit and attached to the pre-release with
   `gaia-agent-release.json`. The candidate's `gaia init`
