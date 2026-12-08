@@ -2345,6 +2345,31 @@ TEST_F(GaiacppStdio, ModelSwitchUsesTheServersSpellingOfAUserModel) {
     }
 }
 
+TEST_F(GaiacppStdio, ModelCommandResolvesHybrid) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
+    configGuard_.set(cfg.string());
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true},
+        {"id":"amd.CustomCheap","recipe":"cloud","labels":["cloud","chat"]}]})");
+    mock_.pushResponse(answer("from hybrid stdio"));
+    start();
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model hybrid");
+    const json switched = waitTerminal(queries_);
+    ASSERT_TRUE(switched.is_object());
+    ASSERT_EQ(switched["type"], "final") << switched.dump();
+    EXPECT_EQ(agent_->config().modelId, "amd.CustomCheap");
+
+    ask("who answers?");
+    const json final = waitTerminal(queries_);
+    ASSERT_TRUE(final.is_object());
+    ASSERT_EQ(final["type"], "final") << final.dump();
+    EXPECT_EQ(json::parse(mock_.receivedBodies().at(0))["model"], "amd.CustomCheap");
+    finish();
+}
+
 TEST_F(GaiacppStdio, HonorsSavedThinkingLevelsAcrossModelSwitches) {
     const fs::path cfg = work_ / "gaia-config.json";
     std::ofstream(cfg) << json{{"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "low"}}}}.dump();
