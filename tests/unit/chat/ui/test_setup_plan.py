@@ -1791,6 +1791,43 @@ def test_every_plan_field_is_declared_in_the_agent_ui_and_tui(running):
         assert key in entry and key in ts_keys and key in go_keys, key
 
 
+def test_plan_names_the_gpu_whose_memory_it_counts(running):
+    """With an iGPU and a discrete card, the plan's memory is the iGPU's, so the
+    plan names the iGPU, not the card the UI otherwise calls "your GPU" (#9934)."""
+    fake = running(BIG_GPU, ram_gb=64)
+    real = fake.get_system_info
+
+    def mixed(timeout=None):
+        info = real(timeout)
+        info["devices"] = {
+            "amd_gpu": [
+                {
+                    "available": True,
+                    "integrated": True,
+                    "name": "AMD Radeon 8060S Graphics",
+                    "vram_gb": 0.5,
+                    "virtual_mem_gb": 62.5,
+                },
+                {
+                    "available": True,
+                    "integrated": False,
+                    "name": "AMD Radeon RX 7900 XTX",
+                    "vram_gb": 24.0,
+                },
+            ]
+        }
+        return info
+
+    fake.get_system_info = mixed
+    plan = sp.build_plan()
+    assert plan["memory_source"] == "AMD iGPU"
+    assert plan["gpu_name"] == "AMD Radeon 8060S Graphics"
+
+
+def test_plan_on_system_ram_names_no_gpu(no_server):
+    assert sp.build_plan()["gpu_name"] is None
+
+
 def test_choosing_an_npu_model_on_a_pc_without_one_says_it_needs_an_npu(running):
     """`gaia init --use-model <FLM>` on a GPU-only PC named no NPU before."""
     from gaia.llm.lemonade_client import NPU_DEFAULT_MODEL_NAME

@@ -115,16 +115,14 @@ endif()
 # A request or response may carry at most 100 header lines of 8 KiB each.
 # EXPECT_100_THRESHOLD=0: the client sends a request body at once, with no
 # "Expect: 100-continue" round trip (and up to a second's wait) before each model call.
-# The two DISABLE switches keep HTTPS trust where it was, in OpenSSL's own store,
-# instead of this release's new defaults (Schannel on Windows; the Keychain on
-# macOS, which also needs the Security and CoreFoundation frameworks linked).
+# HTTPS trust uses cpp-httplib's platform defaults (macOS Keychain via Security +
+# CoreFoundation; Windows Schannel via crypt32; OpenSSL default verify paths on Linux)
+# so static OpenSSL builds trust the same roots as the host OS.
 add_compile_definitions(
     CPPHTTPLIB_LISTEN_BACKLOG=128
     CPPHTTPLIB_HEADER_MAX_LENGTH=8192
     CPPHTTPLIB_HEADER_MAX_COUNT=100
     CPPHTTPLIB_EXPECT_100_THRESHOLD=0
-    CPPHTTPLIB_DISABLE_WINDOWS_AUTOMATIC_ROOT_CERTIFICATES_UPDATE
-    CPPHTTPLIB_DISABLE_MACOSX_AUTOMATIC_ROOT_CERTIFICATES
 )
 
 # yaml-cpp (private dependency -- SKILL.md frontmatter parsing).
@@ -421,13 +419,33 @@ if(OpenSSL_FOUND AND OPENSSL_VERSION VERSION_LESS 3.0)
         "-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON.")
 endif()
 if(OpenSSL_FOUND)
+    # Platform trust-store libraries used by cpp-httplib's OpenSSL client
+    # (Keychain on macOS, CryptoAPI/Schannel on Windows).
+    set(GAIA_SSL_PLATFORM_LIBS)
+    if(APPLE)
+        list(APPEND GAIA_SSL_PLATFORM_LIBS "-framework CoreFoundation" "-framework Security")
+    elseif(WIN32)
+        list(APPEND GAIA_SSL_PLATFORM_LIBS crypt32)
+    endif()
     target_compile_definitions(gaia_core PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-    target_link_libraries(gaia_core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_link_libraries(gaia_core PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
     set(GAIA_REQUIRE_FIND_OPENSSL TRUE)
     message(STATUS "GAIA SSL: enabled")
 else()
     set(GAIA_REQUIRE_FIND_OPENSSL FALSE)
     message(STATUS "GAIA SSL: not available (HTTP only)")
+endif()
+
+# gzip Content-Encoding support — auto-detected so web_fetch can decode compressed pages.
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+    target_compile_definitions(gaia_core PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+    target_link_libraries(gaia_core PRIVATE ZLIB::ZLIB)
+    set(GAIA_REQUIRE_FIND_ZLIB TRUE)
+    message(STATUS "GAIA ZLIB: enabled")
+else()
+    set(GAIA_REQUIRE_FIND_ZLIB FALSE)
+    message(STATUS "GAIA ZLIB: not available (gzip responses unsupported)")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -483,7 +501,11 @@ if(GAIA_BUILD_GAIA_AGENT)
     # httplib's classes must match gaia_core's build of them (ODR).
     if(OpenSSL_FOUND)
         target_compile_definitions(gaiacpp PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(gaiacpp PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(gaiacpp PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(gaiacpp PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(gaiacpp PRIVATE ZLIB::ZLIB)
     endif()
     if(WIN32)
         target_link_libraries(gaiacpp PRIVATE psapi ws2_32)
@@ -619,7 +641,11 @@ if(GAIA_BUILD_TESTS)
     endif()
     if(OpenSSL_FOUND)
         target_compile_definitions(tests_mock PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(tests_mock PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(tests_mock PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(tests_mock PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(tests_mock PRIVATE ZLIB::ZLIB)
     endif()
 
     target_compile_definitions(tests_mock PRIVATE
@@ -737,10 +763,14 @@ if(GAIA_BUILD_BENCHMARKS)
             $<TARGET_PROPERTY:httplib::httplib,INTERFACE_INCLUDE_DIRECTORIES>)
     endif()
 
-    # OpenSSL defines must match gaia_core for httplib header consistency
+    # OpenSSL / ZLIB defines must match gaia_core for httplib header consistency
     if(OpenSSL_FOUND)
         target_compile_definitions(gaia_benchmarks PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(gaia_benchmarks PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(gaia_benchmarks PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(gaia_benchmarks PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(gaia_benchmarks PRIVATE ZLIB::ZLIB)
     endif()
 
     # Windows: psapi for GetProcessMemoryInfo

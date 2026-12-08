@@ -5949,6 +5949,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 event_type = event.get("type", "")
                 if event_type in ("answer", "agent_error") and event.get("content"):
                     event = {**event, "content": _agent_ui_wording(event["content"])}
+                if event_type in ("answer", "agent_error") and isinstance(
+                    event.get("failure"), str
+                ):
+                    event = {**event, "failure": _agent_ui_wording(event["failure"])}
                 if (
                     event_type == "agent_error"
                     and event.get("fatal")
