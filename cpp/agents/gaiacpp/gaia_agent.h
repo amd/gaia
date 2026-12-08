@@ -177,6 +177,8 @@ public:
     /// @param unmatched Null: a config glob matching no tool is an error, as a flag's always is.
     ///        Set (a host whose tools vary by chat): such a glob is kept and returned here instead.
     ///        An allowedTools glob matching nothing still narrows: the list fails closed.
+    ///        With `unmatched` null, lists that leave no tool at all are a warning on stderr;
+    ///        a host passing `unmatched` checks toolRegistry().size() and warns itself.
     /// @return The tools withheld, sorted.
     /// @throws SkillError, std::runtime_error naming the setting to fix; nothing is half-applied
     ///         by a failed skill load.
@@ -184,6 +186,9 @@ public:
                                                const std::string& settingsFile = "",
                                                std::vector<std::string>* unmatched = nullptr,
                                                const std::vector<std::string>& flagAllowed = {});
+
+    /// The warning for tool lists that leave the agent no tool; `where` names the settings file.
+    static std::string noToolsLeftWarning(const std::string& where);
 
     /// Whether `manifest` / `set` configure a skill set, after checking it can be chosen: the
     /// manifest parses and declares the set. Skills are found only when the set loads.

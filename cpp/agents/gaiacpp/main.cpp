@@ -1811,9 +1811,13 @@ int main(int argc, char** argv) {
                 usageError("--allowed-tools doesn't apply to the GAIA daemon's agent: set \"allowedTools\" "
                            "in its settings file, or send allowed_tools with each /query instead");
             }
-            if (cli.maxTurnSeconds || cli.maxTurnTokens) {
-                usageError("--max-turn-seconds and --max-turn-tokens don't apply to the GAIA daemon's agent: "
+            if (cli.maxTurnSeconds) {
+                usageError("--max-turn-seconds doesn't apply to the GAIA daemon's agent: "
                            "send time_limit with each /query instead");
+            }
+            if (cli.maxTurnTokens) {
+                usageError("--max-turn-tokens doesn't apply to the GAIA daemon's agent, which has no per-turn "
+                           "token limit; only a time limit (time_limit on each /query) is available there");
             }
             gaia::SidecarOptions so;
             so.host = cli.host;

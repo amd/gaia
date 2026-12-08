@@ -5099,9 +5099,30 @@ TEST_F(GaiacppSidecarRole, ConfigAllowedToolsApplyToEveryChatAndAQueryOnlyNarrow
     EXPECT_NE(bodies[2].find("- git_log("), std::string::npos) << "which lasts that one run";
     const std::string log = readFile(root_ / "sidecar.stderr");
     EXPECT_EQ(countOf(log, "\"allowedTools\" in settings file"), 1u) << log;
-    EXPECT_NE(log.find("names 'no_such_tool', which matches no tool of a chat's agent, so it allowed nothing"),
+    EXPECT_NE(log.find("names 'no_such_tool', which matches no tool of a chat's agent, so it lets no tool through"),
               std::string::npos)
         << log;
+}
+
+TEST_F(GaiacppSidecarRole, ToolListAndTurnLimitFlagsAreRefusedWithWhatToUseInstead) {
+    const auto refusal = [&](const std::vector<std::string>& args) {
+        spawn(baseEnv(mock().baseUrl()), args);
+        const bool exited = waitUntil([&] { return !child_->running(); }, seconds(30));
+        const std::string log = readFile(root_ / "sidecar.stderr");
+        EXPECT_TRUE(exited) << "the sidecar kept running: " << log;
+        if (exited) EXPECT_EQ(child_->exitCode(), 2) << log;
+        child_.reset();
+        return log;
+    };
+    EXPECT_NE(refusal({"--allowed-tools", "file_read"}).find("set \"allowedTools\" in its settings file"),
+              std::string::npos);
+    EXPECT_NE(refusal({"--max-turn-seconds", "5"}).find("send time_limit with each /query instead"),
+              std::string::npos);
+    const std::string tokens = refusal({"--max-turn-tokens", "100"});
+    EXPECT_NE(tokens.find("has no per-turn token limit"), std::string::npos) << tokens;
+    EXPECT_EQ(tokens.find("send time_limit with each /query instead"), std::string::npos)
+        << "a time limit is not a token limit: " << tokens;
+    EXPECT_EQ(mock().requestCount(), 0);
 }
 
 TEST_F(GaiacppSidecarRole, ASettingsFileThatCannotBeAppliedStopsTheLaunch) {

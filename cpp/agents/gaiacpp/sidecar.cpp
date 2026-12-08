@@ -861,17 +861,31 @@ private:
         // A chat's tools follow its own switches, so a config glob may match nothing here: said once.
         std::vector<std::string> unmatched;
         s.roleWithheld = agent->applyLaunchConfig({}, "settings file " + opts_.settingsFile, &unmatched);
+        const auto names = [](const std::vector<std::string>& list, const std::string& pattern) {
+            return std::find(list.begin(), list.end(), pattern) != list.end();
+        };
         for (const std::string& pattern : unmatched) {
             std::lock_guard<std::mutex> lock(unmatchedMu_);
             if (!unmatchedSaid_.insert(pattern).second) continue;
-            const bool allowed = std::find(opts_.allowedTools.begin(), opts_.allowedTools.end(), pattern) !=
-                                 opts_.allowedTools.end();
-            std::cerr << "gaiacpp: warning: \"" << (allowed ? "allowedTools" : "disallowedTools")
-                      << "\" in settings file " << opts_.settingsFile << " names '" << pattern
-                      << "', which matches no tool of a chat's agent, so it "
-                      << (allowed ? "allowed" : "withheld")
-                      << " nothing there. Fine when another switch already left those tools out; otherwise "
-                         "check the name.\n";
+            const auto warn = [&](const char* key, const char* outcome) {
+                std::cerr << "gaiacpp: warning: \"" << key << "\" in settings file " << opts_.settingsFile
+                          << " names '" << pattern << "', which matches no tool of a chat's agent, so it "
+                          << outcome << "\n";
+            };
+            if (names(opts_.allowedTools, pattern)) warn("allowedTools", "lets no tool through. Check the name.");
+            if (names(opts_.disallowedTools, pattern)) {
+                warn("disallowedTools",
+                     "withheld nothing there. Fine when another switch already left those tools out; otherwise "
+                     "check the name.");
+            }
+        }
+        if (agent->toolRegistry().size() == 0 &&
+            (!opts_.allowedTools.empty() || !opts_.disallowedTools.empty())) {
+            std::lock_guard<std::mutex> lock(unmatchedMu_);
+            if (unmatchedSaid_.insert(std::string(1, '\0')).second) {
+                std::cerr << "gaiacpp: warning: "
+                          << GaiaAgent::noToolsLeftWarning("settings file " + opts_.settingsFile) << "\n";
+            }
         }
         agent->setAllowedToolsStore(s.grants);
         agent->setToolConfirmCallback(

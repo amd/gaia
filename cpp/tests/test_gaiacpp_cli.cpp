@@ -2184,6 +2184,22 @@ TEST_F(GaiacppCliRole, AllowedToolsInTheSettingsFileAreNarrowedByTheFlagAndJoinT
     const RoleRun narrowed = roleRun(config + " --allowed-tools \"file_read,bash_execute\"");
     EXPECT_EQ(narrowed.result.exitCode, 0) << narrowed.result.stderr_output;
     EXPECT_EQ(narrowed.offered, std::set<std::string>{"file_read"});
+    const std::string noneLeft = "withhold every tool, so the agent can only answer in text";
+    EXPECT_EQ(narrowed.result.stderr_output.find(noneLeft), std::string::npos) << narrowed.result.stderr_output;
+
+    // Lists that share no tool still fail closed, but the launch says so rather than run tool-less unawares.
+    const RoleRun disjoint = roleRun(settings({{"allowedTools", {"file_*"}}}, "disjoint.json") +
+                                     " --allowed-tools bash_execute");
+    EXPECT_EQ(disjoint.result.exitCode, 0) << disjoint.result.stderr_output;
+    EXPECT_TRUE(disjoint.offered.empty()) << disjoint.offered.size();
+    EXPECT_EQ(disjoint.requests, 1);
+    EXPECT_EQ(disjoint.result.stderr_output.find(noneLeft), disjoint.result.stderr_output.rfind(noneLeft)) << disjoint.result.stderr_output;
+    EXPECT_NE(disjoint.result.stderr_output.find("disjoint.json withhold every tool"), std::string::npos)
+        << disjoint.result.stderr_output;
+    EXPECT_EQ(disjoint.result.stdout_output.find(noneLeft), std::string::npos) << "stdout is the answer";
+    const RoleRun allDenied = roleRun(" --allowed-tools \"file_read\" --disallowed-tools \"file_*\"");
+    EXPECT_TRUE(allDenied.offered.empty());
+    EXPECT_NE(allDenied.result.stderr_output.find(noneLeft), std::string::npos) << allDenied.result.stderr_output;
 
     const RoleRun denied =
         roleRun(settings({{"allowedTools", {"file_*"}}, {"disallowedTools", {"file_write"}}}, "both.json"));

@@ -103,6 +103,11 @@ bool GaiaAgent::checkSkillConfig(const std::string& manifest, const std::string&
     return true;
 }
 
+std::string GaiaAgent::noToolsLeftWarning(const std::string& where) {
+    return "together, --allowed-tools, --disallowed-tools and \"allowedTools\" / \"disallowedTools\" in " + where +
+           " withhold every tool, so the agent can only answer in text. Check the names in each list.";
+}
+
 std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::string>& flagDisallowed,
                                                       const std::string& settingsFile,
                                                       std::vector<std::string>* unmatched,
@@ -161,6 +166,12 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         withhold(cfg.disallowedTools, true, fromConfig);
     }
     withhold(flagDisallowed, true, "--disallowed-tools");
+    // Fails closed, but says so: lists that share no tool leave the agent nothing to call.
+    const bool listed = !cfg.allowedTools.empty() || !flagAllowed.empty() || !cfg.disallowedTools.empty() ||
+                        !flagDisallowed.empty();
+    if (listed && !unmatched && toolRegistry().size() == 0) {
+        std::cerr << "gaiacpp: warning: " << noToolsLeftWarning(where) << "\n";
+    }
     return {withheld.begin(), withheld.end()};
 }
 
