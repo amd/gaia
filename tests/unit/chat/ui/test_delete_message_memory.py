@@ -151,3 +151,80 @@ def test_a_memory_failure_keeps_the_message_and_says_so(client, store):
 
     assert client.delete(f"/api/sessions/{sid}/messages/{uid}").status_code == 200
     assert ("user", "delete me") not in _memory(store, sid)
+
+
+def _age_turns(store, sid, seconds):
+    """Move *sid*'s stored turns back in time, as if said long ago."""
+    from datetime import datetime, timedelta
+
+    old = (datetime.now().astimezone() - timedelta(seconds=seconds)).isoformat()
+    store._conn.execute(
+        "UPDATE conversations SET timestamp = ? WHERE session_id = ?", (old, sid)
+    )
+    store._conn.commit()
+
+
+def test_an_unstored_short_reply_never_takes_an_older_one(client, store):
+    """A "yes" from a memory-off turn must not delete an earlier stored "yes"."""
+    sid = client.post("/api/sessions", json={}).json()["id"]
+    _turn(client, store, sid, "yes", "Done, the meeting is booked.")
+    _age_turns(store, sid, 3600)
+    db = client.app.state.db
+    uid = db.add_message(sid, "user", "yes")  # memory was off for this turn
+    db.add_message(sid, "assistant", "Sent.")
+
+    assert client.delete(f"/api/sessions/{sid}/messages/{uid}").status_code == 200
+
+    assert _memory(store, sid) == [
+        ("user", "yes"),
+        ("assistant", "Done, the meeting is booked."),
+    ]
+
+
+def test_a_resend_of_unstored_turns_leaves_older_matching_turns(client, store):
+    sid = client.post("/api/sessions", json={}).json()["id"]
+    _turn(client, store, sid, "ok", "Okay.")
+    _age_turns(store, sid, 3600)
+    db = client.app.state.db
+    uid = db.add_message(sid, "user", "ok")
+    db.add_message(sid, "assistant", "Okay.")
+
+    client.delete(f"/api/sessions/{sid}/messages/{uid}/and-below")
+
+    assert len(_memory(store, sid)) == 2
+
+
+def test_a_question_with_no_saved_answer_deletes_nothing(client, store):
+    sid = client.post("/api/sessions", json={}).json()["id"]
+    _turn(client, store, sid, "hello", "Hi!")
+    uid = client.app.state.db.add_message(sid, "user", "hello")  # turn failed
+
+    client.delete(f"/api/sessions/{sid}/messages/{uid}")
+
+    assert len(_memory(store, sid)) == 2
+
+
+def test_a_longer_turn_sharing_the_prefix_outside_the_window_is_kept(client, store):
+    sid = client.post("/api/sessions", json={}).json()["id"]
+    _turn(client, store, sid, "yes please book the 3pm slot", "Booked.")
+    _age_turns(store, sid, 600)
+    uid, _ = _turn(client, store, sid, "yes", "Sure.")
+
+    client.delete(f"/api/sessions/{sid}/messages/{uid}")
+
+    users = [c for r, c in _memory(store, sid) if r == "user"]
+    assert users == ["yes please book the 3pm slot"]
+
+
+def test_a_question_sharing_the_prefix_in_the_same_window_is_kept(client, store):
+    """An unstored "yes" next to a stored "yes please…" leaves it alone."""
+    sid = client.post("/api/sessions", json={}).json()["id"]
+    _turn(client, store, sid, "yes please book the 3pm slot", "Booked.")
+    db = client.app.state.db
+    uid = db.add_message(sid, "user", "yes")  # memory was off for this turn
+    db.add_message(sid, "assistant", "Sure.")
+
+    client.delete(f"/api/sessions/{sid}/messages/{uid}")
+
+    users = [c for r, c in _memory(store, sid) if r == "user"]
+    assert users == ["yes please book the 3pm slot"]

@@ -606,11 +606,9 @@ async def get_messages(
     )
 
 
-def _said_at(created_at: str | None) -> datetime:
+def _stored_time(stamp: str) -> datetime:
     """A message's stored time; the database's own default is naive UTC."""
-    if not created_at:
-        return datetime.now(timezone.utc)
-    dt = datetime.fromisoformat(created_at)
+    dt = datetime.fromisoformat(stamp)
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
@@ -624,13 +622,15 @@ async def _forget_deleted_turns(
     """
     from gaia.agents.base.memory import MemoryMixin
 
+    # A question with no saved answer has no turn end to match against.
     turns = [
         (
             m["role"],
             [MemoryMixin._mask_credentials(m["content"] or ""), m["content"] or ""],
-            _said_at(m.get("created_at")),
+            _stored_time(m["turn_ended_at"]),
         )
         for m in db.get_conversation_messages(session_id, message_id, and_below)
+        if m["turn_ended_at"]
     ]
     if not turns:
         return

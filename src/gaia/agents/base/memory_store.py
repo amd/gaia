@@ -275,6 +275,9 @@ def check_memory_content(content: str) -> None:
 
 #: Maximum conversation turn length (chars) stored / injected into prompts.
 MAX_TURN_LENGTH: int = 4000
+
+#: How far from the end of its turn a deleted message's stored turn may be.
+TURN_MATCH_WINDOW_S: float = 120.0
 MAX_EXTRACTION_TURN_LENGTH: int = 256000
 
 #: Maximum FTS5 query length (chars).  Longer queries are pathological input.
@@ -5454,11 +5457,14 @@ class MemoryStore:
     ) -> int:
         """Delete the stored turns matching messages deleted from a chat.
 
-        Each of *turns* is ``(role, texts, said_at)``: a turn matches when its
-        content starts with one of *texts* (cut to the stored length). Of the
-        matches, the one stored closest to *said_at* goes, so a message said
-        twice in a chat takes only its own turn with it. Returns how many
-        turns were deleted.
+        Each of *turns* is ``(role, texts, ended_at)``, *ended_at* being when
+        that message's turn finished, which is when memory stored it. A turn
+        matches only when stored within ``TURN_MATCH_WINDOW_S`` of it and its
+        content is one of *texts* (cut to the stored length), or for an answer
+        starts with one, since an answer may carry an appended note; of the
+        matches the closest in time goes. A message whose turn was never
+        stored (a private or memory-off turn) matches nothing, so an earlier
+        "yes" is never taken in its place. Returns how many were deleted.
         """
         with self._locked():
             rows = self._conn.execute(
@@ -5467,23 +5473,25 @@ class MemoryStore:
                 (session_id,),
             ).fetchall()
             doomed: List[int] = []
-            for role, texts, said_at in turns:
+            for role, texts, ended_at in turns:
                 probes = [t[:MAX_TURN_LENGTH] for t in texts if t and t.strip()]
-                matches = [
-                    r
-                    for r in rows
-                    if r[0] not in doomed
-                    and r[1] == role
-                    and any(r[2].startswith(p) for p in probes)
-                ]
-                if matches:
-                    best = min(
-                        matches,
-                        key=lambda r, at=said_at: abs(
-                            (_as_datetime(r[3]) - at).total_seconds()
-                        ),
+                matches = []
+                for r in rows:
+                    if r[0] in doomed or r[1] != role:
+                        continue
+                    gap = abs((_as_datetime(r[3]) - ended_at).total_seconds())
+                    # An answer may carry an appended note; a question never does.
+                    same = (
+                        (lambda c, p: c.startswith(p))
+                        if role == "assistant"
+                        else (lambda c, p: c == p)
                     )
-                    doomed.append(best[0])
+                    if gap <= TURN_MATCH_WINDOW_S and any(
+                        same(r[2], p) for p in probes
+                    ):
+                        matches.append((gap, r[0]))
+                if matches:
+                    doomed.append(min(matches)[1])
             if not doomed:
                 return 0
             try:
