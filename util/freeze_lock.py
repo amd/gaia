@@ -97,7 +97,13 @@ def compile_lock(lock: Lock, output: Path, upgrade: bool = False) -> None:
         cmd += ["--no-emit-package", package]
     if upgrade:
         cmd.append("--upgrade")
-    result = subprocess.run(cmd, cwd=REPO_ROOT, check=False)
+    try:
+        result = subprocess.run(cmd, cwd=REPO_ROOT, check=False, timeout=600)
+    except subprocess.TimeoutExpired as e:
+        raise SystemExit(
+            f"uv pip compile for the {lock.name} lock did not finish in 10 minutes. "
+            "Check network access to PyPI and re-run."
+        ) from e
     if result.returncode != 0:
         raise SystemExit(
             f"uv pip compile failed for the {lock.name} lock ({lock.source}). "

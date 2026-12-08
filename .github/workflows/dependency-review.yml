@@ -59,5 +59,6 @@ jobs:
             LGPL-2.0, LGPL-2.0-only, LGPL-2.0-or-later, LGPL-2.1, LGPL-2.1-only, LGPL-2.1-or-later,
             LGPL-3.0, LGPL-3.0-only, LGPL-3.0-or-later, SSPL-1.0
           # Intel Macs only: cryptography <49 is the last with an x86_64 wheel (#5529).
-          allow-ghsas: GHSA-jwv3-5hgf-82ww
+          # GHSA-g6cj-pr64-35w5 is PKCS#7 decryption, which GAIA never calls.
+          allow-ghsas: GHSA-jwv3-5hgf-82ww, GHSA-g6cj-pr64-35w5
           comment-summary-in-pr: on-failure
