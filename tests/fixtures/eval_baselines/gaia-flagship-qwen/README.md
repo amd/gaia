@@ -7,7 +7,8 @@ pool (RC smoke, full sweep, weekly backlog) scores this model unless a dispatch 
 another.
 
 **It has no scorecards yet.** Until it does, every category is reported as NO
-Qwen4-35B-A3B-GGUF BASELINE YET and is not compared. That is not a pass.
+Qwen4-35B-A3B-GGUF BASELINE YET and is not compared. That is not a pass: a tag run or full
+sweep reports it, and any other dispatch fails.
 
 `meta.json` already names the model, the Claude driver and judge (`eval_model`) and the
 pool. A run must match them: the workflow refuses a baseline directory whose `model` is

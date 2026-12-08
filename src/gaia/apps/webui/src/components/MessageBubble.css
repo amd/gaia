@@ -446,6 +446,13 @@
 .md-link:hover {
     border-bottom-color: var(--accent);
 }
+.md-remote-image svg {
+    vertical-align: -2px;
+    margin-inline-end: 4px;
+}
+.md-image {
+    max-width: 100%;
+}
 
 /* ── File Path Links ─────────────────────────────────────────── */
 .file-path-link {

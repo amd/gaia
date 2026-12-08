@@ -109,6 +109,7 @@ from gaia.ports import (
     terminate_pid,
 )
 from gaia.utils import awake_clock, perf_trace
+from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import windows_hidden_popen_kwargs
 from gaia.version import base_version, parse_version
 
@@ -1640,7 +1641,8 @@ def fit_ctx_to_free_memory(
     Only for a model GAIA knows the size of, on a Lemonade on this machine, and
     never when ``GAIA_CTX_SIZE`` pins the window. The answer is kept for the
     process, so a loaded model is not reloaded as free memory moves; a load
-    refused for memory forgets it, so the next try measures again. When not
+    refused for memory forgets it, so the next try measures again. A model
+    already loaded at or above its floor keeps its window in a new process too. When not
     even ``MIN_CONTEXT_TOKENS`` fits, that floor is returned and the load
     decides (``LemonadeClient._check_free_memory``).
     """
@@ -1702,17 +1704,51 @@ def fit_ctx_to_free_memory(
         elif fitted < ctx:
             log.warning(
                 "Only %.1f GB of memory is free, so %s loads with a %d-token "
-                "window instead of %d. Close other apps and restart GAIA for "
-                "the full window.",
+                "window instead of %d. Close other apps for a larger window "
+                "the next time it loads.",
                 free.free_gb,
                 requirement.model_id,
                 fitted,
                 ctx,
             )
         ctx = fitted
+    kept = _resident_window_to_keep(resident, requirement, ctx)
+    if kept is not None:
+        log.info(
+            "%s is already loaded with a %d-token window; keeping it rather than "
+            "reloading for %d because more memory is free now.",
+            requirement.model_id,
+            kept,
+            ctx,
+        )
+        ctx = kept
     with _CAPACITY_LOCK:
         _FITTED_CTX_CACHE[key] = ctx
     return ctx
+
+
+def _resident_window_to_keep(
+    resident, requirement: "ModelRequirement", ctx: int
+) -> Optional[int]:
+    """The window *requirement*'s model is loaded with, when a reload would only grow it.
+
+    A loaded window at or above the model's guaranteed floor already serves
+    every turn; reloading only because memory freed up since it loaded (setup
+    sized it with other models still resident) costs a full reload and re-read
+    of the prompt. None when it is not loaded, below the floor, or not smaller.
+    """
+    floor = min(requirement.min_ctx_size, ctx)
+    loaded = [
+        window
+        for name, window in resident.items()
+        if window and _model_ids_match(name, requirement.model_id)
+    ]
+    if not loaded:
+        return None
+    window = max(loaded)
+    if floor <= window < ctx:
+        return window
+    return None
 
 
 #: Models GAIA keeps loaded beside the chat model in a normal session, so a
@@ -2879,6 +2915,10 @@ def requested_thinking(
     return mr.thinking
 
 
+#: Cloud providers known to accept ``chat_template_kwargs.enable_thinking``.
+_THINKING_SWITCH_PROVIDERS = frozenset({"fireworks", "amd"})
+
+
 def no_thinking_kwargs(model_id: Optional[str]) -> Dict[str, Any]:
     """Request fields that turn thinking off for a short, structured side call.
 
@@ -2887,13 +2927,17 @@ def no_thinking_kwargs(model_id: Optional[str]) -> Dict[str, Any]:
     returns nothing. Empty for local models whose template has no thinking switch
     (``requested_thinking`` is None). A cloud model gets ``reasoning_effort=None``
     so no configured effort is added and it runs in its provider's own mode;
-    DeepSeek also gets the thinking switch off, since it reasons hard by default
-    (7,274 of 8,192 tokens on one reply) and accepts the switch.
+    DeepSeek on Fireworks or the AMD gateway also gets the thinking switch off,
+    since it reasons hard by default (7,274 of 8,192 tokens on one reply) and
+    both accept the switch. Other providers, such as an added OpenAI-compatible one, may
+    reject the unknown ``chat_template_kwargs`` field (HTTP 400), so they never
+    get it.
     """
     if not isinstance(model_id, str):
         return {}
-    if cloud_model_provider(model_id):
-        if "deepseek" in model_id.lower():
+    provider = cloud_model_provider(model_id)
+    if provider:
+        if provider in _THINKING_SWITCH_PROVIDERS and "deepseek" in model_id.lower():
             return {
                 "chat_template_kwargs": {"enable_thinking": False},
                 "reasoning_effort": None,
@@ -3217,6 +3261,43 @@ OPTIONAL_CHAT_MODELS = (
 
 
 NPU_BACKEND_SPEC = "flm:npu"
+
+#: Backend states Lemonade fixes itself through ``/install``.
+_BACKEND_FIXABLE_STATES = frozenset(
+    {"installable", "update_required", "update_available"}
+)
+
+
+def _backend_entry(system_info: Any, recipe: str, backend: str) -> Dict[str, Any]:
+    """``recipes.<recipe>.backends.<backend>`` from ``/system-info``, or ``{}``."""
+    recipes = system_info.get("recipes") if isinstance(system_info, dict) else None
+    entry = recipes.get(recipe) if isinstance(recipes, dict) else None
+    backends = entry.get("backends") if isinstance(entry, dict) else None
+    found = backends.get(backend) if isinstance(backends, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def npu_runtime_not_ready(backend: Dict[str, Any]) -> str:
+    """Why Lemonade's FLM backend *backend* can't run NPU models, and what to do."""
+    version = str(backend.get("version") or "").strip()
+    runtime = f"FastFlowLM {version}" if version else "FastFlowLM"
+    state = str(backend.get("state") or "not reported")
+    detail = str(backend.get("message") or "").strip().rstrip(".")
+    said = f"{state}: {detail}" if detail else state
+    release = str(backend.get("release_url") or "").strip()
+    if state in _BACKEND_FIXABLE_STATES:
+        todo = (
+            "GAIA couldn't update it to the release Lemonade needs"
+            + (f" ({release})" if release else "")
+            + ". Check that this PC can reach github.com, then try again"
+        )
+    else:
+        todo = "Restart Lemonade and try again"
+    return (
+        f"Lemonade's NPU runtime ({runtime}) isn't ready ({said}). {todo}; if it "
+        "still fails, Lemonade's log names the reason, and "
+        "https://amd-gaia.ai/docs/guides/npu has the setup steps."
+    )
 
 
 def optional_chat_models_that_fit(capacity: Any) -> List[str]:
@@ -5333,7 +5414,7 @@ class OwnedServerProcess:
             return
         if sys.platform.startswith("win"):
             subprocess.run(
-                ["taskkill", "/F", "/PID", str(self.pid), "/T"],
+                [taskkill_exe(), "/F", "/PID", str(self.pid), "/T"],
                 shell=False,
                 check=False,
                 **windows_hidden_popen_kwargs(),
@@ -7037,11 +7118,14 @@ class LemonadeClient:
     def _token_tables_go_on_gpu(self, backend: Optional[str]) -> bool:
         """Whether a load on *backend* (None: Lemonade's default) has a GPU for its tables.
 
-        Without a GPU, Lemonade's Vulkan build runs on the CPU and naming
-        ``Vulkan0`` stops llama-server from starting.
+        ``Vulkan0`` must name the one GPU there is, or llama-server won't start:
+        so not with no GPU, not with several, and not on a server GAIA doesn't
+        run here, whose devices and driver limits it can't vouch for.
         """
-        from gaia.llm.model_fit import gpu_available
+        from gaia.llm.model_fit import gpu_count
 
+        if self.is_users_server() or not _is_local_url(self.base_url):
+            return False
         try:
             info = self.get_system_info(timeout=15)
         except LemonadeAuthError:
@@ -7055,7 +7139,7 @@ class LemonadeClient:
         if backend is None:
             llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
             backend = llamacpp.get("default_backend")
-        return backend == "vulkan" and gpu_available(info.get("devices") or {})
+        return backend == "vulkan" and gpu_count(info.get("devices") or {}) == 1
 
     def _post_embedder_load(
         self,
@@ -9364,7 +9448,8 @@ class LemonadeClient:
         Args:
             spec: Backend specification in recipe:backend format
                 (e.g. 'flm:npu', 'llamacpp:vulkan')
-            force: Bypass hardware filtering checks
+            force: Bypass hardware filtering checks, and download even when
+                Lemonade would keep an installed older version
             timeout: Request timeout in seconds (backend installation can be slow)
 
         Returns:
@@ -9394,12 +9479,36 @@ class LemonadeClient:
                 explain_tls_failure(f"Failed to install backend {spec}: {e}")
             ) from e
 
-    def ensure_npu_backend(self, model_name: str) -> None:
-        """Install the FLM backend *model_name* needs, if it is an FLM model.
+    def install_backend_current(self, spec: str, timeout: int = 300) -> Dict[str, Any]:
+        """Install or update *spec*, and return its ``/system-info`` status after.
 
-        Lemonade knows no FLM model until the backend is in, and answers a pull
-        for one with a misleading ``user`` namespace error. Raises
-        :class:`LemonadeClientError` on a PC that cannot run the backend.
+        Lemonade can report success yet keep an older backend, so one still
+        short of ``installed`` is installed once more with ``force``.
+        """
+        recipe, backend = split_backend_spec(spec)
+        self.install_backend(spec, timeout=timeout)
+        status = _backend_entry(self.get_system_info(), recipe, backend)
+        if status.get("state") in _BACKEND_FIXABLE_STATES:
+            self.log.warning(
+                "Lemonade kept %s at %s (%s) after installing it; installing "
+                "again with force",
+                spec,
+                status.get("version") or "no version",
+                status.get("state"),
+            )
+            self.install_backend(spec, force=True, timeout=timeout)
+            status = _backend_entry(self.get_system_info(), recipe, backend)
+        return status
+
+    def ensure_npu_backend(self, model_name: str) -> None:
+        """Make the FLM backend *model_name* needs ready, if it is an FLM model.
+
+        Lemonade lists FLM models only while its backend state is exactly
+        ``installed``, and answers a pull for an unlisted one with a misleading
+        ``user`` namespace error. So the backend is installed or updated
+        (:meth:`install_backend_current`) and checked again. Raises
+        :class:`LemonadeClientError` on a PC that cannot run the backend, or
+        when it is still not ready.
         """
         from gaia.llm.model_device import recipe_unavailable_reason
 
@@ -9409,10 +9518,15 @@ class LemonadeClient:
         reason = recipe_unavailable_reason("flm", info)
         if reason:
             raise LemonadeClientError(f"{model_name} {reason}.")
-        recipe = (info.get("recipes") or {}).get("flm") or {}
-        backend = (recipe.get("backends") or {}).get("npu") or {}
-        if backend.get("state") in ("installable", "update_required"):
-            self.install_backend(NPU_BACKEND_SPEC, timeout=NPU_BACKEND_INSTALL_TIMEOUT)
+        backend = _backend_entry(info, "flm", "npu")
+        if backend.get("state") in _BACKEND_FIXABLE_STATES:
+            backend = self.install_backend_current(
+                NPU_BACKEND_SPEC, timeout=NPU_BACKEND_INSTALL_TIMEOUT
+            )
+        if backend.get("state") != "installed":
+            raise LemonadeClientError(
+                f"{model_name} can't download: {npu_runtime_not_ready(backend)}"
+            )
 
     def get_recipe_status(self, recipe: str) -> Optional[Dict[str, Any]]:
         """Get the status of a specific recipe from system-info.
@@ -11965,10 +12079,22 @@ class LemonadeClient:
                 if _admin_key_required(response.status_code, body):
                     raise LemonadeAuthError(ADMIN_KEY_REQUIRED)
                 raise LemonadeClientError(
-                    f"Request failed with status {response.status_code}: {body}"
+                    f"Request failed with status {response.status_code}: "
+                    f"{_brief_body(body, self.base_url)}"
                 )
 
             return response.json()
+
+        except (
+            requests.exceptions.InvalidSchema,
+            requests.exceptions.MissingSchema,
+        ) as e:
+            raise LemonadeClientError(
+                f"The Lemonade address {redact_url_userinfo(self.base_url)} has no "
+                "http:// or https://. Give the full address, for example "
+                "http://localhost:13305, wherever it was set (for example "
+                "LEMONADE_BASE_URL or --lemonade-url)."
+            ) from e
 
         except requests.exceptions.ReadTimeout as e:
             if method.lower() != "get":
@@ -11984,8 +12110,22 @@ class LemonadeClient:
             raise LemonadeClientError(f"Request failed: {str(e)}") from e
         except json.JSONDecodeError as e:
             raise LemonadeClientError(
-                f"Failed to parse response as JSON: {http_body_text(response)}"
+                "Failed to parse response as JSON: "
+                f"{_brief_body(http_body_text(response), self.base_url)}"
             ) from e
+
+
+_HTML_BODY_RE = re.compile(r"^\s*<(!doctype\s+html|html)\b", re.IGNORECASE)
+
+
+def _brief_body(body: str, base_url: str) -> str:
+    """*body* for an error message; a web page is named, not dumped."""
+    if _HTML_BODY_RE.match(body or ""):
+        return (
+            f"{redact_url_userinfo(base_url)} answered with a web page, not "
+            "Lemonade's API. Check that the address points at a Lemonade Server."
+        )
+    return body
 
 
 def create_lemonade_client(

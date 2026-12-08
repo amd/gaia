@@ -32,11 +32,18 @@ RELEASE_WORKFLOW = (
 )
 
 
+LOCK_INPUT = (
+    Path(__file__).resolve().parents[1] / "packaging" / "requirements-freeze.in"
+)
+
+
 def _freeze_install_step() -> str:
+    """What the release freeze installs: its hashed lock's inputs."""
     text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
     start = text.index("- name: Install deps + PyInstaller (frozen-binary env)")
     end = text.index("- name:", start + 1)
-    return text[start:end]
+    assert '-r "${PACKAGING}/requirements-freeze.txt"' in text[start:end]
+    return LOCK_INPUT.read_text(encoding="utf-8")
 
 
 def test_claude_client_is_required():

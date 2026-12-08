@@ -221,6 +221,51 @@ class TestWindow:
         machine(CPU_16, _ram(16, 15))
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == first
 
+    def test_a_new_process_keeps_the_window_setup_loaded(self, machine):
+        """Setup loaded Qwen with less free; the first chat must not reload it (#9990)."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 524288, EMBEDDER: 2048})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 524288
+
+    def test_a_resident_window_at_the_floor_is_kept(self, machine):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: lc.GPU_CTX_SIZE})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == lc.GPU_CTX_SIZE
+
+    @pytest.mark.parametrize("window", [4096, 32768, lc.GPU_CTX_SIZE - 1])
+    def test_a_resident_window_below_the_floor_still_reloads(self, machine, window):
+        """Another client's small load is not the window GAIA guarantees."""
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: window})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_resident_window_with_no_ctx_reported_is_not_kept(self, machine):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 0})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_another_models_window_is_not_kept(self, machine):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={GEMMA: 65536})
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+
+    def test_a_resident_window_larger_than_asked_is_left_alone(self, machine):
+        """Gemma never grows past 64K; a bigger load already serves it."""
+        machine(CPU_64, _ram(64, 40), loaded={GEMMA: 131072})
+        assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
+
+    def test_a_kept_window_does_not_reload_on_the_next_turn(self, machine, client):
+        machine(STRIX_HALO_128, _ram(32, 20), loaded={QWEN: 524288, EMBEDDER: 2048})
+        client.get_status = lambda **_: lc.LemonadeStatus(
+            version=LEMONADE_VERSION,
+            running=True,
+            loaded_models=[
+                {
+                    "id": QWEN,
+                    "model_name": QWEN,
+                    "type": "llm",
+                    "recipe_options": {"ctx_size": 524288},
+                }
+            ],
+        )
+        client._ensure_model_loaded_locked(QWEN)
+        assert client.sent == []
+
     def test_gaia_ctx_size_still_pins_the_window(self, machine, monkeypatch):
         machine(CPU_16, _ram(16, 6))
         monkeypatch.setenv("GAIA_CTX_SIZE", "65536")
@@ -355,7 +400,8 @@ class TestStrixHaloUnchanged:
             _ram(32, 25, gpus=[card]),
             loaded={QWEN: 262144, EMBEDDER: 2048},
         )
-        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
+        # Loaded above its floor, so it keeps its window instead of reloading.
+        assert lc.resolve_ctx_size(QWEN, base_url=URL) == 262144
 
     def test_default_model_is_still_qwen(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20))

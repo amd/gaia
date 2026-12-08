@@ -38,6 +38,7 @@ class GaiaAgent;
 struct StdioOptions {
     bool fullAccess = false;   // approval prompts off
     bool acceptEdits = false;  // file edits inside editRoots run without asking
+    bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
     bool dev = false;          // step-by-step status lines
     std::string agentVersion;
     std::vector<std::string> editRoots;  // empty = the working directory
@@ -45,6 +46,8 @@ struct StdioOptions {
     std::string memoryPath;              // empty = MemoryStore::defaultPath()
     // What --native-tools asked for; a model switch falls back to it.
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
+    // Effort set explicitly at launch; empty means read config.json's thinking_levels per model.
+    std::string launchEffort;
     std::ostream* log = nullptr;  // diagnostics; null = std::cerr
     // Whether anyone can still read stdout. Asked once stdin has closed, so a
     // host that left stops the work at once; unset = stdout is trusted until a

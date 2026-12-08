@@ -475,6 +475,32 @@ def test_the_relay_puts_gaias_context_back_on_the_ui_prompt():
     }
 
 
+def test_a_web_read_that_sends_an_address_elsewhere_says_so_on_the_ui_prompt():
+    handler = SSEOutputHandler()
+    handler.set_relay_confirmation = lambda _cid, _scope=None, _path=None: None
+    url = "http://example.com/lookup?url=http://example.org/private-report"
+    note = "This sends http://example.org/private-report to example.com, another site."
+    relay._dispatch_one(
+        handler,
+        {
+            "type": "needs_confirmation",
+            "action": "web_fetch",
+            "summary": f"Send http://example.org/private-report to another site? GAIA would fetch {url}",
+            "confirm_id": "c-1",
+            "args": {"url": url},
+            "risk": "read",
+            "tool_label": "web_fetch",
+            "prompt_context": {"working_directory": "C:\\repo", "risk_note": note},
+        },
+        GAIA_PROFILE,
+        answers_confirmations=True,
+    )
+    (prompt,) = _drain(handler)
+    assert prompt["tool"] == "fetch_page"
+    assert prompt["args"]["url"] == url
+    assert prompt["args"][RISK_NOTE_ARG] == note
+
+
 def test_a_resolved_write_path_is_context_not_an_argument():
     """rc11: a relayed "Allow writing file?" still named a bare shop2.txt."""
     event = _permission(

@@ -2261,12 +2261,17 @@ jobs:
           # "no regression" when nothing was checked is the failure mode the
           # whole gate exists to avoid. The preflight already hard-failed the
           # enforce=true case, so reaching here with no baseline means report mode.
+          # A dispatch other than a full sweep was run to check a change, so with
+          # nothing compared it fails; tag runs and full sweeps capture baselines.
+          $mustCompare = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:EVAL_TIER -ne 'full'
+          $notChecked = "::error::NOT CHECKED: this dispatch scored $env:AGENT_MODEL but no baseline for it is committed at $env:BASELINE_DIR, so nothing was compared and this run cannot stand as evidence of no regression. Capture the baseline from a full sweep (dispatch with tier=full, then commit its scorecards unedited; see $env:BASELINE_DIR/README.md), or re-dispatch with a model that has one (eval/ci_tiers.json). The scorecards are in the 'eval-$env:EVAL_LANE' artifact."
           if (-not (Test-Path $env:BASELINE_DIR)) {
             Write-Host "::warning::NO REGRESSION VERDICT: no baseline at $env:BASELINE_DIR, so nothing was compared. The scorecards this lane produced are uploaded as the 'eval-$env:EVAL_LANE' artifact - they are the raw material for the first flagship baseline, not a pass."
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "### Regression check, lane ``$env:EVAL_LANE``: NOT PERFORMED" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "No flagship baseline is committed at ``$env:BASELINE_DIR``, so this run measured quality but compared it to nothing. A green check here does NOT mean no regression." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            if ($mustCompare) { Write-Host $notChecked; exit 1 }
             exit 0
           }
           # The model's baseline directory exists but holds no scorecards yet
@@ -2278,6 +2283,7 @@ jobs:
             "### Regression check, lane ``$env:EVAL_LANE``: NO $env:AGENT_MODEL BASELINE YET" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "``$env:BASELINE_DIR`` holds no scorecards, so this run compared nothing. It is not compared with another model's baseline. A green check here does NOT mean no regression." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            if ($mustCompare) { Write-Host $notChecked; exit 1 }
             exit 0
           }
 

@@ -376,7 +376,18 @@ def cmd_init(args) -> None:
     print(f"  cd {pkg_dir}")
     print("  gaia agent test --lint     # validate the scaffold")
     if args.language == "python":
-        print("  pip install -e .           # register via the gaia.agent entry point")
+        from gaia.frozen import is_frozen
+
+        if is_frozen():
+            # This GAIA has no Python to install a package into.
+            print(
+                "  Register it from a Python environment with GAIA installed: "
+                "https://amd-gaia.ai/docs/guides/custom-agent"
+            )
+        else:
+            print(
+                "  pip install -e .           # register via the gaia.agent entry point"
+            )
 
 
 def _scaffold_python(pkg_dir: Path, names: _Names) -> None:
