@@ -512,6 +512,14 @@ struct AgentConfig {
     /// start-up, joined with --disallowed-tools.
     std::vector<std::string> disallowedTools;
 
+    /// Experimental. The only tools this agent may see or call: names or globs,
+    /// as ToolRegistry::allowOnlyTools() takes. Empty: no allow-list. Fails
+    /// closed: a tool registered later (an MCP server, a skill) that matches
+    /// none is dropped too, and a tool disallowedTools also names stays
+    /// withheld. Applied by the host as disallowedTools is; gaiacpp applies it
+    /// at start-up, narrowed further by --allowed-tools.
+    std::vector<std::string> allowedTools;
+
     /// Value sent as ``tool_choice`` when native tool calling is active.
     /// "auto" lets the model decide; "required" forces a call. To disable
     /// native tool calling entirely, set nativeToolCalls = NativeToolCalls::Never.

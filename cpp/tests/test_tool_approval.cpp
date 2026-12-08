@@ -231,6 +231,193 @@ TEST(WithholdTools, StressManyToolsManyCalls) {
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(20));
 }
 
+// ---- allowOnlyTools ----
+
+TEST(AllowOnlyTools, KeepsOnlyTheMatchesAndReturnsTheRestSorted) {
+    ToolRegistry r;
+    int runs = 0;
+    for (const char* n : {"web_fetch", "web_search", "file_read", "file_write"}) r.registerTool(confirmTool(n));
+    r.registerTool(confirmTool("bash_execute", &runs));
+    r.preApprove("bash_execute");
+    EXPECT_EQ(r.allowOnlyTools({"file_read", "web_*"}),
+              (std::vector<std::string>{"bash_execute", "file_write"}));
+    EXPECT_EQ(names(r), (std::vector<std::string>{"file_read", "web_fetch", "web_search"}));
+    EXPECT_EQ(errorOf(r.executeTool("bash_execute", json::object())),
+              "Tool 'bash_execute' is not available in this session");
+    EXPECT_EQ(runs, 0);
+    EXPECT_TRUE(r.isWithheld("file_write"));
+    EXPECT_FALSE(r.isWithheld("web_anything"));
+}
+
+TEST(AllowOnlyTools, FailsClosedForToolsRegisteredLater) {
+    ToolRegistry r;
+    r.registerTool(confirmTool("mcp_db_query"));
+    r.allowOnlyTools({"mcp_db_query"});
+    // An MCP server gaining a tool, a second server, a skill: none of them is in the list.
+    EXPECT_NO_THROW(r.registerTool(confirmTool("mcp_db_drop_table")));
+    EXPECT_NO_THROW(r.registerTool(confirmTool("mcp_other_query")));
+    r.registerTool("run_skill_script", "convenience overload", [](const json&) { return json::object(); });
+    EXPECT_EQ(names(r), std::vector<std::string>{"mcp_db_query"});
+    r.clear();
+    r.registerTool(confirmTool("mcp_db_drop_table"));
+    r.registerTool(confirmTool("mcp_db_query"));
+    EXPECT_EQ(names(r), std::vector<std::string>{"mcp_db_query"}) << "clear() keeps the allow-list";
+}
+
+TEST(AllowOnlyTools, AGlobMatchingNothingFailsAndChangesNothing) {
+    ToolRegistry r;
+    r.registerTool(confirmTool("file_read"));
+    r.registerTool(confirmTool("file_write"));
+    try {
+        r.allowOnlyTools({"file_read", "no_such_tool*", "also_missing"});
+        FAIL() << "expected std::invalid_argument";
+    } catch (const std::invalid_argument& e) {
+        const std::string msg = e.what();
+        EXPECT_NE(msg.find("No tool matches no_such_tool*, also_missing."), std::string::npos) << msg;
+        EXPECT_NE(msg.find("This agent's tools: file_read, file_write."), std::string::npos) << msg;
+    }
+    EXPECT_TRUE(r.hasTool("file_write"));
+    EXPECT_TRUE(r.allowedPatternSets().empty());
+    r.registerTool(confirmTool("later"));
+    EXPECT_TRUE(r.hasTool("later")) << "a failed call records no list";
+    EXPECT_THROW(r.allowOnlyTools({}), std::invalid_argument) << "an empty allow-list would allow nothing";
+    EXPECT_THROW(r.allowOnlyTools({""}), std::invalid_argument);
+    EXPECT_THROW(r.allowOnlyTools({std::string(detail::kMaxToolGlob + 1, 'a')}), std::invalid_argument);
+    EXPECT_THROW(r.allowOnlyTools({"FILE_READ"}), std::invalid_argument) << "case-sensitive, as withholdTools";
+    EXPECT_THROW(r.allowOnlyTools({"read"}), std::invalid_argument) << "a glob is not a substring search";
+}
+
+TEST(AllowOnlyTools, EachListNarrowsAndNoneWidens) {
+    ToolRegistry r;
+    for (const char* n : {"web_fetch", "web_search", "file_read", "file_write"}) r.registerTool(confirmTool(n));
+    r.allowOnlyTools({"web_*", "file_read"});
+    EXPECT_EQ(r.allowOnlyTools({"web_search", "file_*"}), std::vector<std::string>{"web_fetch"});
+    EXPECT_EQ(names(r), (std::vector<std::string>{"file_read", "web_search"}));
+    // file_write passed the second list but not the first, so it stays out when registered again.
+    r.registerTool(confirmTool("file_write"));
+    r.registerTool(confirmTool("web_fetch"));
+    EXPECT_EQ(names(r), (std::vector<std::string>{"file_read", "web_search"}));
+    EXPECT_EQ(r.allowedPatternSets().size(), 2u);
+}
+
+TEST(AllowOnlyTools, AToolBothListsNameIsWithheldInEitherOrder) {
+    for (const bool allowFirst : {true, false}) {
+        ToolRegistry r;
+        for (const char* n : {"web_fetch", "web_search", "file_read"}) r.registerTool(confirmTool(n));
+        if (allowFirst) {
+            r.allowOnlyTools({"web_*"});
+            // file_read went with the allow-list; naming it again is not a typo.
+            EXPECT_NO_THROW(r.withholdTools({"web_fetch", "file_read"}));
+        } else {
+            r.withholdTools({"web_fetch"});
+            EXPECT_NO_THROW(r.allowOnlyTools({"web_fetch", "web_search"})) << "a withheld tool still exists";
+        }
+        EXPECT_EQ(names(r), std::vector<std::string>{"web_search"}) << allowFirst;
+        r.registerTool(confirmTool("web_fetch"));
+        EXPECT_FALSE(r.hasTool("web_fetch")) << allowFirst;
+        EXPECT_NE(errorOf(r.executeTool("web_fetch", json::object())).find("not available"), std::string::npos);
+    }
+}
+
+TEST(AllowOnlyTools, ACaseChangeOrBareNameReachesOnlyAnAllowedTool) {
+    ToolRegistry r;
+    int allowedRuns = 0, otherRuns = 0;
+    r.registerTool(confirmTool("mcp_srv_search", &allowedRuns));
+    r.registerTool(confirmTool("mcp_srv_delete", &otherRuns));
+    r.registerTool(confirmTool("web_fetch", &otherRuns));
+    r.preApprove("mcp_srv_search");
+    r.allowOnlyTools({"mcp_srv_search"});
+    // The unprefixed and case-folded names resolve to the allowed tool, as they always have.
+    EXPECT_EQ(r.executeTool("search", json::object())["status"], "success");
+    EXPECT_EQ(r.executeTool("MCP_SRV_SEARCH", json::object())["status"], "success");
+    EXPECT_EQ(allowedRuns, 2);
+    for (const char* name : {"delete", "mcp_srv_delete", "MCP_SRV_DELETE", "Web_Fetch", "web_fetch"}) {
+        EXPECT_NE(errorOf(r.executeTool(name, json::object())).find("not available"), std::string::npos) << name;
+    }
+    EXPECT_EQ(otherRuns, 0);
+    EXPECT_EQ(errorOf(r.executeTool(std::string(detail::kMaxToolName + 1, 'x'), json::object())),
+              "Tool '" + std::string(detail::kMaxToolName + 1, 'x') + "' not found")
+        << "a name no tool can have is not matched against the list";
+}
+
+TEST(AllowOnlyTools, AWithheldNameNeverResolvesToANearNamedAllowedTool) {
+    for (const bool registeredLater : {false, true}) {
+        ToolRegistry r;
+        int runs = 0;
+        if (!registeredLater) r.registerTool(confirmTool("web_fetch"));
+        r.registerTool(confirmTool("mcp_srv_web_fetch", &runs));
+        r.preApprove("mcp_srv_web_fetch");
+        r.allowOnlyTools({"mcp_srv_*"});
+        if (registeredLater) r.registerTool(confirmTool("web_fetch"));
+        for (const char* name : {"web_fetch", "Web_Fetch"}) {
+            EXPECT_NE(errorOf(r.executeTool(name, json::object())).find("not available"), std::string::npos)
+                << name << (registeredLater ? " (registered later)" : "");
+        }
+        EXPECT_EQ(runs, 0) << "the call for the withheld tool ran a different one";
+        EXPECT_EQ(r.executeTool("mcp_srv_web_fetch", json::object())["status"], "success");
+    }
+}
+
+TEST(AllowOnlyTools, InheritedListsNeedNotMatchAndReportTheMisses) {
+    ToolRegistry parent, helper;
+    parent.registerTool(confirmTool("mcp_db_query"));
+    parent.registerTool(confirmTool("file_read"));
+    parent.allowOnlyTools({"mcp_db_*"});
+    for (const auto& list : parent.allowedPatternSets()) {
+        std::vector<std::string> misses;
+        helper.allowOnlyTools(list, false, &misses);
+        EXPECT_EQ(misses, std::vector<std::string>{"mcp_db_*"});
+    }
+    helper.registerTool(confirmTool("file_read"));
+    helper.registerTool(confirmTool("file_search"));
+    EXPECT_EQ(helper.size(), 0u) << "a helper never has a tool its parent may not use";
+}
+
+// Whatever the lists, what is registered is exactly what both allow, now and for every later tool.
+TEST(AllowOnlyTools, RandomListsMatchAReferenceModel) {
+    std::mt19937 rng(20261208);
+    const std::vector<std::string> pool = {"web_fetch", "web_search", "file_read", "file_write", "bash_execute",
+                                           "mcp_a_x",   "mcp_a_y",    "mcp_b_x",   "git_log",    "git_diff"};
+    const std::vector<std::string> globs = {"web_*", "file_*", "*_x", "mcp_a_*", "git_?og", "bash_execute", "*",
+                                            "file_read", "mcp_*"};
+    for (int round = 0; round < 300; ++round) {
+        ToolRegistry r;
+        std::vector<std::vector<std::string>> allows;
+        std::vector<std::string> denies;
+        for (size_t i = 0; i < pool.size(); ++i) {
+            if (rng() % 3) r.registerTool(confirmTool(pool[i]));
+        }
+        for (int step = 0; step < 4; ++step) {
+            std::vector<std::string> list = {globs[rng() % globs.size()], globs[rng() % globs.size()]};
+            try {
+                if (rng() % 2) {
+                    r.allowOnlyTools(list, rng() % 2 == 0);
+                    allows.push_back(list);
+                } else {
+                    r.withholdTools(list, rng() % 2 == 0);
+                    denies.insert(denies.end(), list.begin(), list.end());
+                }
+            } catch (const std::invalid_argument&) {
+                // A list naming nothing here: refused whole, which the model below also leaves out.
+            }
+        }
+        for (const auto& name : pool) {
+            if (!r.hasTool(name)) r.registerTool(confirmTool(name));
+        }
+        for (const auto& name : pool) {
+            bool expected = std::none_of(denies.begin(), denies.end(), [&](const auto& g) { return globMatch(g, name); });
+            for (const auto& list : allows) {
+                expected = expected &&
+                           std::any_of(list.begin(), list.end(), [&](const auto& g) { return globMatch(g, name); });
+            }
+            ASSERT_EQ(r.hasTool(name), expected) << "round " << round << " tool " << name;
+            ASSERT_EQ(r.isWithheld(name), !expected) << "round " << round << " tool " << name;
+            const json out = r.executeTool(name, json::object());
+            if (!expected) ASSERT_NE(errorOf(out).find("not available"), std::string::npos) << name;
+        }
+    }
+}
+
 // globMatch is the matcher withholdTools() and "alwaysAllow" use. Compared to a
 // plain reference for `*`, `?` and literals, and run on raw random bytes.
 namespace {

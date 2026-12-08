@@ -365,6 +365,7 @@ Four fields cover keys, retries and large tool output:
 | `maxToolResultChars` | `16000` | Tool output longer than this is clipped in the conversation. The model reads the full text with the `read_tool_output` tool |
 | `maxTurnTokens`, `maxTurnSeconds` | `0` | A turn's token and wall-clock budget; 0 = no limit. See [Run budget](#run-budget) |
 | `disallowedTools` | empty | Experimental. Tool names or globs the agent may not see or call (JSON: an array of non-empty strings). The host applies it with `toolRegistry().withholdTools(config().disallowedTools)` once every tool is registered, because a glob matching no tool is an error; the base `Agent` does not. `gaiacpp` applies it at start-up |
+| `allowedTools` | empty | Experimental. The only tool names or globs the agent may see or call; empty means no allow-list. The host applies it with `toolRegistry().allowOnlyTools(config().allowedTools)`, as it does `disallowedTools`; the base `Agent` does not. Fails closed: a tool registered later that matches none is dropped, and one `disallowedTools` also names stays withheld. `gaiacpp` applies it at start-up |
 
 The key is resolved when the agent is constructed (`resolveApiKey()`): `apiKey`, else the variable `apiKeyEnv` names, else `GAIA_API_KEY`, else `LEMONADE_API_KEY` when `baseUrl` is a loopback address. `toJson()` never writes `apiKey`.
 
@@ -385,7 +386,7 @@ cmake -B build -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
 ## API Quick Reference
 
 <Note>
-New in this release and **Experimental** for it, whichever header they are in: events, the run budget, `withholdTools` / `preApprove`, `AgentConfig::disallowedTools`, the MCP progress, cancel and `alwaysAllow` hooks, `JsonEventOutputHandler`'s `Stdio` schema, and `gaia_testing`. Their names may still change; see [which headers are stable](/cpp/integration).
+New in this release and **Experimental** for it, whichever header they are in: events, the run budget, `withholdTools` / `allowOnlyTools` / `preApprove`, `AgentConfig::disallowedTools` / `allowedTools`, the MCP progress, cancel and `alwaysAllow` hooks, `JsonEventOutputHandler`'s `Stdio` schema, and `gaia_testing`. Their names may still change; see [which headers are stable](/cpp/integration).
 </Note>
 
 ### Agent
@@ -630,7 +631,16 @@ public:
     // requireMatch is false (a helper taking its parent's globs).
     std::vector<std::string> withholdTools(const std::vector<std::string>& patterns,
                                            bool requireMatch = true);
-    bool isWithheld(const std::string& name) const;
+
+    // Keep only the tools these globs match: remove the rest, and drop any tool
+    // registered later that matches none, so the list fails closed. Each call
+    // narrows (a tool must match every list); a withheld tool stays withheld.
+    // Throws as withholdTools does, and for an empty list. `unmatched`, when
+    // set, receives the globs that match nothing here.
+    std::vector<std::string> allowOnlyTools(const std::vector<std::string>& patterns,
+                                            bool requireMatch = true,
+                                            std::vector<std::string>* unmatched = nullptr);
+    bool isWithheld(const std::string& name) const;  // by either
 
     // Run this CONFIRM tool without asking (DENY and disabled still refuse).
     // Throws for a tool approved per command or folder.

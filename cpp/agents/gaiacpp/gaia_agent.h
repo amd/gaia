@@ -168,19 +168,22 @@ public:
     static std::vector<std::string> imageFiles(const std::vector<std::string>& paths);
 
     /// Apply the launch config's role, once, after the MCP servers connect (so their tools can be
-    /// named): load the skill set config().skillManifest / skillSet name, then withhold
-    /// config().disallowedTools and `flagDisallowed` (--disallowed-tools). Nothing set: no-op.
+    /// named): load the skill set config().skillManifest / skillSet name, then keep only the
+    /// tools config().allowedTools and `flagAllowed` (--allowed-tools) name (each narrows), then
+    /// withhold config().disallowedTools and `flagDisallowed` (--disallowed-tools). Nothing set: no-op.
     /// The skill set loads with Options::skills off too: that switch covers the skills the model
     /// picks for itself (the catalog, list_skills, load_skill), not the ones the user named.
-    /// @param settingsFile Names where disallowedTools came from in an error.
+    /// @param settingsFile Names where disallowedTools / allowedTools came from in an error.
     /// @param unmatched Null: a config glob matching no tool is an error, as a flag's always is.
     ///        Set (a host whose tools vary by chat): such a glob is kept and returned here instead.
+    ///        An allowedTools glob matching nothing still narrows: the list fails closed.
     /// @return The tools withheld, sorted.
     /// @throws SkillError, std::runtime_error naming the setting to fix; nothing is half-applied
     ///         by a failed skill load.
     std::vector<std::string> applyLaunchConfig(const std::vector<std::string>& flagDisallowed = {},
                                                const std::string& settingsFile = "",
-                                               std::vector<std::string>* unmatched = nullptr);
+                                               std::vector<std::string>* unmatched = nullptr,
+                                               const std::vector<std::string>& flagAllowed = {});
 
     /// Whether `manifest` / `set` configure a skill set, after checking it can be chosen: the
     /// manifest parses and declares the set. Skills are found only when the set loads.
