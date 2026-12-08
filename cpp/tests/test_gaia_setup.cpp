@@ -287,10 +287,23 @@ TEST_F(GaiaSetup, FireworksWithNoModelNeverAsksForALocalOne) {
 }
 
 TEST_F(GaiaSetup, HybridRunsOnItsCheapModel) {
+    EXPECT_TRUE(isHybridModel("hybrid"));
+    EXPECT_TRUE(isHybridModel("  Hybrid\n"));
+    EXPECT_FALSE(isHybridModel("hybrid-2"));
+    EXPECT_FALSE(isHybridModel(""));
+
+    EXPECT_EQ(resolveHybridModel("Gemma-4-E4B-it-GGUF"), "Gemma-4-E4B-it-GGUF");
+    EXPECT_EQ(resolveHybridModel("hybrid"), "amd.DeepSeek-V4.1-Flash");
+
     writeConfig({{"default_model", "hybrid"}});
     EXPECT_EQ(resolveGaiaModel(), "amd.DeepSeek-V4.1-Flash");
     writeConfig({{"default_model", "hybrid"}, {"hybrid_cheap_model", "amd.Other"}});
     EXPECT_EQ(resolveGaiaModel(), "amd.Other");
+    EXPECT_EQ(resolveHybridModel(" Hybrid "), "amd.Other");
+
+    writeConfig({{"default_model", "hybrid"}, {"hybrid_cheap_model", "hybrid"}});
+    EXPECT_THROW(resolveHybridModel("hybrid"), std::runtime_error);
+    EXPECT_THROW(resolveGaiaModel(), std::runtime_error);
 }
 
 TEST_F(GaiaSetup, ClaudeDefaultIsNotALemonadeModel) {

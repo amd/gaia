@@ -1406,6 +1406,7 @@ export interface PreflightReport {
   detected_platform?: string | null;
   disk_free_gb?: number | null;
   gpu_name?: string | null;
+  gpu_names?: string[];
   gpu_vram_gb?: number | null;
   lemonade_error?: string | null;
   lemonade_running?: boolean;
@@ -1810,6 +1811,7 @@ export interface SystemStatus {
   embedding_model_loaded?: boolean;
   expected_model_loaded?: boolean;
   gpu_name?: string | null;
+  gpu_names?: string[];
   gpu_vram_gb?: number | null;
   init_state?: string;
   init_tasks?: InitTaskInfo[];

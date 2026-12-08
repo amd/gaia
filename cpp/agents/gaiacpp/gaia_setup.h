@@ -87,6 +87,14 @@ enum class ModelOrder {
     SavedDefaultFirst,  // a child an app starts (--stdio, the daemon's sidecar): default_model
 };
 
+/// True when `modelId` selects the hybrid model ("hybrid", ignoring case and outer whitespace).
+bool isHybridModel(const std::string& modelId);
+
+/// Resolves "hybrid" to GAIA's configured `hybrid_cheap_model` (or its default when unset);
+/// returns any other model id unchanged. Throws if config.json is unreadable or sets
+/// `hybrid_cheap_model` to "hybrid".
+std::string resolveHybridModel(const std::string& modelId);
+
 /// The chat model a run uses when nothing chose one: config.json's last_model
 /// (the model last picked in the TUI or Agent UI) and default_model, in `order`,
 /// then kGaiaFallbackModel. "hybrid" runs on hybrid_cheap_model; a Claude id is
