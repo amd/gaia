@@ -14,6 +14,7 @@ formulas carry cached values the way an Excel-saved file does:
 from __future__ import annotations
 
 import shutil
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,6 +23,7 @@ import pytest
 
 openpyxl = pytest.importorskip("openpyxl")
 
+from gaia.rag import sdk  # noqa: E402
 from gaia.rag.sdk import RAGSDK, RAGConfig, SpreadsheetReadError  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "xlsx"
@@ -265,3 +267,114 @@ class TestIndexDocument:
         assert stats["success"] is False
         assert stats["xlsx_status"] == kind
         assert "labs.xlsx" in stats["error"]
+
+
+def _bomb(tmp_path: Path, unpacked: int) -> Path:
+    """A real workbook whose sheet XML is padded to *unpacked* bytes of zeros.
+
+    Deflate packs the padding a thousand to one, as a zip bomb does.
+    """
+    wb = openpyxl.Workbook()
+    wb.active.append(["Test", "Value"])
+    seed = tmp_path / "seed.xlsx"
+    wb.save(seed)
+    path = tmp_path / "bomb.xlsx"
+    with (
+        zipfile.ZipFile(seed) as src,
+        zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as dst,
+    ):
+        for item in src.infolist():
+            dst.writestr(item, src.read(item.filename))
+        dst.writestr("xl/media/padding.bin", b"\0" * unpacked)
+    return path
+
+
+class TestHostileWorkbooks:
+    """A workbook that would unpack past the caps fails before openpyxl loads it."""
+
+    def test_a_zip_bomb_is_refused_before_it_is_unpacked(
+        self, rag, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(sdk, "XLSX_MAX_UNCOMPRESSED_BYTES", 1024 * 1024)
+        path = _bomb(tmp_path, 4 * 1024 * 1024)
+        assert path.stat().st_size < 64 * 1024
+
+        with (
+            patch.object(
+                openpyxl, "load_workbook", side_effect=AssertionError("unpacked")
+            ),
+            pytest.raises(SpreadsheetReadError) as exc_info,
+        ):
+            rag._extract_text_from_xlsx(str(path))
+
+        assert exc_info.value.status == "workbook_too_large"
+        message = str(exc_info.value)
+        assert "bomb.xlsx" in message
+        assert "MB unpacked" in message
+        assert "Split it into smaller workbooks" in message
+
+    def test_too_many_rows_are_refused(self, rag, tmp_path, monkeypatch):
+        monkeypatch.setattr(sdk, "XLSX_MAX_ROWS", 50)
+        wb = openpyxl.Workbook()
+        for i in range(51):
+            wb.active.append([f"row {i}"])
+        path = tmp_path / "rows.xlsx"
+        wb.save(path)
+
+        with pytest.raises(SpreadsheetReadError) as exc_info:
+            rag._extract_text_from_xlsx(str(path))
+
+        assert exc_info.value.status == "workbook_too_large"
+        assert "over 50 rows" in str(exc_info.value)
+
+    def test_too_many_cells_are_refused(self, rag, tmp_path, monkeypatch):
+        monkeypatch.setattr(sdk, "XLSX_MAX_CELLS", 100)
+        wb = openpyxl.Workbook()
+        for i in range(11):
+            wb.active.append([f"r{i}c{j}" for j in range(10)])
+        path = tmp_path / "cells.xlsx"
+        wb.save(path)
+
+        with pytest.raises(SpreadsheetReadError) as exc_info:
+            rag._extract_text_from_xlsx(str(path))
+
+        assert exc_info.value.status == "workbook_too_large"
+        assert "over 100 cells" in str(exc_info.value)
+
+    def test_two_far_apart_cells_are_refused(self, rag, tmp_path, monkeypatch):
+        # Two stored cells, but reading walks every cell of the grid between them.
+        monkeypatch.setattr(sdk, "XLSX_MAX_CELLS", 10_000)
+        wb = openpyxl.Workbook()
+        wb.active["A1"] = "start"
+        wb.active["Z5000"] = "end"
+        path = tmp_path / "sparse.xlsx"
+        wb.save(path)
+
+        with pytest.raises(SpreadsheetReadError) as exc_info:
+            rag._extract_text_from_xlsx(str(path))
+
+        assert exc_info.value.status == "workbook_too_large"
+        assert "5,000 rows by 26 columns" in str(exc_info.value)
+
+    def test_a_workbook_at_the_caps_still_reads(self, rag, tmp_path, monkeypatch):
+        monkeypatch.setattr(sdk, "XLSX_MAX_ROWS", 3)
+        monkeypatch.setattr(sdk, "XLSX_MAX_CELLS", 6)
+        wb = openpyxl.Workbook()
+        for row in (["Test", "Value"], ["LDL", 131], ["HDL", 48]):
+            wb.active.append(row)
+        path = tmp_path / "fits.xlsx"
+        wb.save(path)
+
+        assert "Test: HDL | Value: 48" in rag._extract_text_from_xlsx(str(path))
+
+    def test_indexing_reports_it_as_a_permanent_failure(
+        self, rag, tmp_path, monkeypatch
+    ):
+        from gaia.ui._chat_helpers import PERMANENT_INDEX_FAILURES
+
+        monkeypatch.setattr(sdk, "XLSX_MAX_UNCOMPRESSED_BYTES", 1024 * 1024)
+        stats = rag.index_document(str(_bomb(tmp_path, 4 * 1024 * 1024)))
+
+        assert stats["success"] is False
+        assert stats["xlsx_status"] == "workbook_too_large"
+        assert "workbook_too_large" in PERMANENT_INDEX_FAILURES
