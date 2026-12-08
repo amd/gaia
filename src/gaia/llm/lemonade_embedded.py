@@ -189,6 +189,10 @@ class EmbeddedLemonadeNotAnswering(EmbeddedLemonadeError):
     or stopped, so asking again later may find it back."""
 
 
+class EmbeddedLemonadeExitedError(EmbeddedLemonadeError):
+    """lemond quit during start, not over its port: often damaged files."""
+
+
 class _PortTaken(Exception):
     """lemond exited because another program holds the port it was given."""
 
@@ -2285,7 +2289,9 @@ class EmbeddedLemonade:
                     taken = False
                 if taken:
                     raise _PortTaken(port)
-                raise EmbeddedLemonadeError(self._exit_message(process, port, api_key))
+                raise EmbeddedLemonadeExitedError(
+                    self._exit_message(process, port, api_key)
+                )
             if self._health(port, api_key) is not None:
                 return
             time.sleep(0.25)
