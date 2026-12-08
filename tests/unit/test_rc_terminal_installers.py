@@ -480,6 +480,136 @@ def test_the_prepublish_gate_fails_short_of_any_package(tmp_path, publish, drop)
         assert gone in done.stdout and "::error::" in done.stdout
 
 
+# ── An RC whose tag allowed missing installers ([allow missing installers]) ──
+
+
+def _run_gate(bash: str, ws: Path, env: dict, publish: dict, allow: str):
+    out, summary = ws / "gh_output", ws / "summary"
+    env = dict(
+        env,
+        ALLOW_MISSING=allow,
+        GITHUB_OUTPUT=str(out),
+        GITHUB_STEP_SUMMARY=str(summary),
+    )
+    run = _step(
+        publish["tui-installers-complete"], "Every terminal installer is present"
+    )["run"]
+    done = subprocess.run(
+        [bash, "-c", run], cwd=ws, env=env, capture_output=True, text=True
+    )
+    output = out.read_text(encoding="utf-8") if out.exists() else ""
+    return done, output
+
+
+@pytest.mark.parametrize("drop", [[1], [0, 1], [2, 3]])
+def test_an_allowed_rc_passes_short_and_names_what_is_missing(tmp_path, publish, drop):
+    bash = _bash()
+    packages = _package_names(RC_VERSION)
+    gone = [packages[i] for i in drop]
+    ws, env = _workspace(tmp_path, [p for p in packages if p not in gone])
+    done, output = _run_gate(bash, ws, env, publish, allow="true")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "::warning::" in done.stdout and "::error::" not in done.stdout
+    assert output == f"missing={' '.join(gone)}\n"
+
+
+def test_an_allowed_rc_with_every_package_reports_nothing_missing(tmp_path, publish):
+    bash = _bash()
+    ws, env = _workspace(tmp_path, _package_names(RC_VERSION))
+    done, output = _run_gate(bash, ws, env, publish, allow="true")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert output == "" and "::warning::" not in done.stdout
+
+
+@pytest.mark.parametrize("allow", ["false", ""])
+def test_an_rc_that_did_not_ask_still_publishes_nothing(tmp_path, publish, allow):
+    bash = _bash()
+    packages = _package_names(RC_VERSION)
+    gone = packages.pop(1)
+    ws, env = _workspace(tmp_path, packages)
+    done, output = _run_gate(bash, ws, env, publish, allow=allow)
+    assert done.returncode != 0
+    assert gone in done.stdout and "::error::" in done.stdout
+    assert "[allow missing installers]" in done.stdout
+    assert output == ""
+
+
+def test_a_final_is_never_let_through_by_the_override(tmp_path, publish):
+    # validate never sets it for a final; the gate does not consult it either.
+    bash = _bash()
+    packages = _final_packages()
+    packages.pop(1)
+    ws, env = _workspace(tmp_path, packages, version=FINAL_VERSION)
+    done, output = _run_gate(bash, ws, env, publish, allow="true")
+    assert done.returncode != 0
+    assert output == ""
+
+
+def test_an_allowed_rc_attaches_the_rest(tmp_path, publish):
+    bash = _bash()
+    packages = _package_names(RC_VERSION)
+    gone = packages.pop(1)
+    ws, env = _workspace(tmp_path, packages)
+    env["MISSING_INSTALLERS"] = gone
+    done = _run_attach(bash, ws, env, publish, windows_ok="")
+    assert done.returncode == 0, done.stdout + done.stderr
+    args = (tmp_path / "gh.args").read_text(encoding="utf-8").splitlines()
+    uploaded = sorted(a for a in args if a.startswith("dist/") and "SHA256" not in a)
+    assert uploaded == sorted(
+        f"dist/{n}" for n in [*packages, "install.sh", "install.ps1"]
+    )
+    sums = _summed(ws / "dist" / "gaia-installers-SHA256SUMS.txt")
+    assert gone not in sums
+
+
+def test_an_allowed_rc_still_attaches_nothing_short_of_another(tmp_path, publish):
+    bash = _bash()
+    packages = _package_names(RC_VERSION)
+    allowed = packages.pop(1)
+    other = packages.pop(0)
+    ws, env = _workspace(tmp_path, packages)
+    env["MISSING_INSTALLERS"] = allowed
+    done = _run_attach(bash, ws, env, publish, windows_ok="")
+    assert done.returncode != 0
+    assert other in done.stdout
+    assert not (tmp_path / "gh.args").exists()
+
+
+def test_rc_notes_name_each_missing_installer(publish):
+    run = _step(publish["github-release"], "Extract release notes (release candidate)")[
+        "run"
+    ]
+    assert 'if [ -n "${MISSING_INSTALLERS}" ]; then' in run
+    assert "**Not attached:**" in run
+
+
+def test_rc_notes_render_the_missing_line(tmp_path, publish):
+    bash = _bash()
+    run = _step(publish["github-release"], "Extract release notes (release candidate)")[
+        "run"
+    ]
+    # Just the lines that write it, against a body the earlier lines started.
+    start = run.index("# Set only when the tag allowed")
+    end = run.index("fi", start) + 2
+    snippet = run[start:end]
+    for missing, expected in [
+        ("", None),
+        ("a.pkg", "- **Not attached:** `a.pkg`. "),
+        ("a.pkg b.deb", "- **Not attached:** `a.pkg`, `b.deb`. "),
+    ]:
+        body = tmp_path / "RELEASE_BODY.md"
+        body.write_text("", encoding="utf-8")
+        env = dict(os.environ, MISSING_INSTALLERS=missing)
+        subprocess.run(
+            [bash, "-c", snippet], cwd=tmp_path, env=env, check=True, text=True
+        )
+        text = body.read_text(encoding="utf-8")
+        if expected is None:
+            assert text == ""
+        else:
+            assert text.startswith(expected), text
+
+
 # ── A final: the platforms its flagship lock has an agent for ───────────────
 
 
