@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from gaia.llm.lemonade_client import DEFAULT_EMBEDDING_MODEL, LemonadeClientError
 from gaia.llm.lemonade_launcher import describe_client_hint, describe_start_hint
 from gaia.logger import get_logger
-from gaia.security import PathValidator
+from gaia.security import PathValidator, is_credential_file_name
 from gaia.tool_cancellation import raise_if_cancelled
 from gaia.utils.hashing import sha256_file as _file_sha256
 from gaia.utils.vector_index import METRIC_L2, FlatIndex, read_faiss_flat_index
@@ -62,9 +62,14 @@ _SENSITIVE_EXTENSIONS = {".pem", ".key", ".pfx", ".p12", ".jks", ".keystore"}
 
 
 def _is_sensitive_file(filename: str) -> bool:
-    """Return True if *filename* matches a sensitive file pattern."""
+    """Return True if *filename* matches a sensitive file pattern.
+
+    Covers every name and extension the file tools refuse to read
+    (:func:`gaia.security.is_credential_file_name`), plus the ``.env.*``
+    family and key stores.
+    """
     name = filename.lower()
-    if name in _SENSITIVE_EXACT:
+    if name in _SENSITIVE_EXACT or is_credential_file_name(name):
         return True
     if any(name.startswith(p) for p in _SENSITIVE_PREFIXES):
         return True
@@ -577,6 +582,9 @@ class CodeIndexSDK:
             chunk = chunks[idx]
             if scope not in ("all", "code"):
                 continue
+            # An index built before a name was excluded must not return it.
+            if _is_sensitive_file(os.path.basename(chunk.file_path or "")):
+                continue
             # Convert L2 distance to a similarity score in [0, 1]
             score = float(1.0 / (1.0 + dist))
             results.append(SearchResult(chunk=chunk, score=score, result_type="code"))
@@ -772,6 +780,11 @@ class CodeIndexSDK:
                     self.log.debug(f"Skipping sensitive file: {rel_path}")
                     continue
 
+                # A link that leads out of the repository is not the repo's file.
+                if os.path.islink(abs_path) and not self._inside_repo(abs_path):
+                    self.log.debug(f"Skipping link out of the repository: {rel_path}")
+                    continue
+
                 # Check gitignore patterns
                 if _gitignored((rel_root / fname).as_posix(), False, ignore_patterns):
                     continue
@@ -823,11 +836,23 @@ class CodeIndexSDK:
                     patterns.append(line)
         return patterns
 
+    def _inside_repo(self, path: str) -> bool:
+        """Whether *path*, links followed, is in the repository being indexed."""
+        real = Path(os.path.realpath(path))
+        return real == self._repo_root or self._repo_root in real.parents
+
     def _read_file_safe(self, file_path: str) -> Optional[str]:
         """Read text; return None for absent/policy-skipped files, raise I/O errors."""
         # Validate the path is within the repo root
         if not self._path_validator.is_path_allowed(file_path, prompt_user=False):
             self.log.warning(f"Path outside allowed scope: {file_path}")
+            return None
+        # Checked again at read time: a link can be swapped after discovery.
+        if not self._inside_repo(file_path):
+            self.log.warning(f"Skipping link out of the repository: {file_path}")
+            return None
+        if _is_sensitive_file(Path(os.path.realpath(file_path)).name):
+            self.log.warning(f"Skipping sensitive file: {file_path}")
             return None
 
         try:

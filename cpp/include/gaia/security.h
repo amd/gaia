@@ -99,6 +99,22 @@ GAIA_API std::string webFetchRefusal(const ToolInfo& tool, const json& args,
 /// Empty when neither is set. Every per-user default path starts here.
 GAIA_API std::string gaiaHome();
 
+/// Creates *dir* and its parents, then makes *dir* readable by this account
+/// only (0700). The mode is left alone on Windows, whose profiles are
+/// private. Throws std::runtime_error when it cannot.
+GAIA_API void makePrivateDir(const std::string& dir);
+
+/// Creates *path* empty and owner-only (0600) when missing, else clears its
+/// group and other bits. A symlink is left alone. No-op on Windows. Throws
+/// std::runtime_error when it cannot.
+GAIA_API void makePrivateFile(const std::string& path);
+
+/// Makes GAIA's homes and their chat, session, memory and log stores
+/// owner-only, so an install from before GAIA did this is fixed at startup.
+/// A home another account owns is skipped. Returns the homes it checked;
+/// empty on Windows. Throws std::runtime_error when a mode can't be changed.
+GAIA_API std::vector<std::string> hardenGaiaHome();
+
 /// The folders GAIA_ALLOWED_PATHS narrows every agent's file scope to, as
 /// absolute UTF-8 paths with links followed; nullopt when it is unset. Entries
 /// are separated by ';' on Windows and ':' elsewhere. The setting only narrows:

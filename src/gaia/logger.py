@@ -10,7 +10,7 @@ import warnings
 from pathlib import Path
 from typing import Optional
 
-from gaia.home import gaia_home
+from gaia.home import gaia_home, harden_gaia_home
 from gaia.log_rotation import SharedRotatingFileHandler
 from gaia.tool_cancellation import AbandonedWorkerLogFilter
 
@@ -105,6 +105,14 @@ class GaiaLogger:
                 # the file-handler try/except below which falls back to
                 # a tempfile.
                 pass
+            try:
+                harden_gaia_home()
+            except OSError as e:
+                print(
+                    f"[gaia] Could not make GAIA's data private to your account: {e}. "
+                    "Run `chmod -R go-rwx ~/.gaia` to fix it by hand.",
+                    file=sys.stderr,
+                )
 
         self.log_file = Path(log_file)
         self.loggers = {}

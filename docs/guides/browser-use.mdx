@@ -193,7 +193,8 @@ key in the keyring and the ciphertext in a file:
 ```
 
 Each blob is bound to its origin, so a session file moved to another site's slot
-fails to decrypt rather than loading the wrong account.
+fails to decrypt rather than loading the wrong account. `gaia uninstall --purge`
+deletes every saved session, and the desktop app's browser-pane sign-ins with it.
 
 GAIA does not solve CAPTCHAs or evade bot detection. When a site blocks
 automation, the agent says so.
