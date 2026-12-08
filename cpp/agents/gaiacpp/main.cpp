@@ -431,8 +431,15 @@ Cli parseArgs(int argc, char** argv) {
                            "Python agent (gaia-agent) for Claude.");
         }
         else if (a == "--prompt-file") { setMode(Cli::Mode::Print, a); cli.promptFile = need(i, a); }
-        else if (a == "--append-system-prompt") cli.appendSystemPrompt = need(i, a);
-        else if (a == "--append-system-prompt-file") cli.appendSystemPromptFile = need(i, a);
+        else if (a == "--append-system-prompt") {
+            if (cli.appendSystemPrompt) usageError("--append-system-prompt is given twice; pass it once");
+            cli.appendSystemPrompt = need(i, a);
+        } else if (a == "--append-system-prompt-file") {
+            if (!cli.appendSystemPromptFile.empty()) {
+                usageError("--append-system-prompt-file is given twice; pass it once");
+            }
+            cli.appendSystemPromptFile = need(i, a);
+        }
         else if (a == "--output-format") cli.outputFormat = need(i, a);
         else if (a == "-m" || a == "--model") cli.model = need(i, a);
         else if (a == "--base-url") cli.baseUrl = need(i, a);
@@ -543,6 +550,9 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
                             "appendSystemPrompt"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
     }
+    if (j.contains("appendSystemPrompt") && trimmed(j["appendSystemPrompt"].get<std::string>()).empty()) {
+        fail("appendSystemPrompt", "instructions, not blank text (remove the key to add none)");
+    }
     for (const char* key : {"contextSize", "maxTokens"}) {
         if (!j.contains(key)) continue;
         const gaia::json& v = j[key];
@@ -596,7 +606,7 @@ void applySettingsFileSwitches(Cli& cli) {
     }
     // The terminal UI, serve and the REPL keep the agent's own instructions.
     const auto extra = j.find("appendSystemPrompt");
-    if (cli.mode != Cli::Mode::Print && extra != j.end() && extra->is_string() && !extra->get<std::string>().empty()) {
+    if (cli.mode != Cli::Mode::Print && extra != j.end() && extra->is_string()) {
         std::cerr << "gaiacpp: \"appendSystemPrompt\" in " << file.string()
                   << " applies to headless -p runs only; ignored here.\n";
     }

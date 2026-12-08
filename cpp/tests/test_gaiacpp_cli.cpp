@@ -762,6 +762,10 @@ TEST_F(GaiacppCli, AppendSystemPromptMistakesStopBeforeTheModelIsAsked) {
     std::ofstream(file) << "rules";
     usage(" --append-system-prompt x --append-system-prompt-file \"" + file.string() + "\"", "not both");
     usage(" --append-system-prompt \"  \"", "needs text");
+    usage(" --append-system-prompt a --append-system-prompt b", "given twice");
+    usage(" --append-system-prompt-file \"" + file.string() + "\" --append-system-prompt-file \"" + file.string() +
+              "\"",
+          "given twice");
 
     std::string bin = GAIACPP_BIN;
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
@@ -787,14 +791,23 @@ TEST_F(GaiacppCli, AppendSystemPromptMistakesStopBeforeTheModelIsAsked) {
     const fs::path typed = dir_ / "typed.json";
     std::ofstream(typed) << json{{"appendSystemPrompt", json::array({"x"})}}.dump();
     record(" --config \"" + typed.string() + "\"", "\"appendSystemPrompt\" must be a string");
+    for (const char* blank : {"", "  \n"}) {
+        const fs::path blankFile = dir_ / "blank.json";
+        std::ofstream(blankFile) << json{{"appendSystemPrompt", blank}}.dump();
+        record(" --config \"" + blankFile.string() + "\"", "not blank text");
+    }
     EXPECT_EQ(mock.requestCount(), 0);
 
     // A default settings file is read by every mode; only -p takes its instructions.
     const fs::path settings = dir_ / "settings.json";
     std::ofstream(settings) << json{{"appendSystemPrompt", "rules"}}.dump();
+    std::map<std::string, std::string> env = isolated();
+    env["GAIACPP_CONFIG"] = settings.string();
+    // No server key, so serve exits 2 straight after reading its settings.
     const gaia::ProcessResult serve = gaia::ProcessRunner::run(
         bin + " serve --host 127.0.0.1 --port 0 -m mock-model --base-url " + mock.baseUrl(), 30000,
-        (dir_ / "work").string(), {{"GAIACPP_CONFIG", settings.string()}});
+        (dir_ / "work").string(), env);
+    EXPECT_EQ(serve.exitCode, 2) << serve.stderr_output;
     EXPECT_NE(serve.stderr_output.find("\"appendSystemPrompt\" in"), std::string::npos) << serve.stderr_output;
     EXPECT_NE(serve.stderr_output.find("headless -p runs only"), std::string::npos) << serve.stderr_output;
 }
