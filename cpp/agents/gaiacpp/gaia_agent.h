@@ -228,7 +228,7 @@ public:
     /// once the check ends), whatever they printed.
     static std::vector<CallSeen> callsOutside(const std::vector<CallSeen>& calls, const std::string& copyDir);
     /// Whether every path is documentation only: a README, CHANGELOG, LICENSE (and the like) with no
-    /// extension or a doc one, or a .md, .mdx, .rst, .adoc or .txt file in a docs folder. Never a build
+    /// extension or a doc one, a .md, .mdx, .rst or .adoc file, or a .txt file in a docs folder. Never a build
     /// or dependency file (CMakeLists.txt, requirements.txt) or a file under a tests folder. The same
     /// rule says which edits leave an earlier test run current.
     static bool onlyDocs(const std::vector<std::string>& paths);

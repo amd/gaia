@@ -3470,8 +3470,9 @@ bool shellChangesCode(const std::string& command) {
 }
 
 // A file that only documents: a README, CHANGELOG, LICENSE (and the like) with no extension or a doc
-// one, or a .md, .mdx, .rst, .adoc or .txt file in a docs folder. Never a build or dependency list
-// (CMakeLists.txt, requirements.txt) or a file in a tests folder (expected output, fixtures).
+// one, a .md, .mdx, .rst or .adoc file, or a .txt file in a docs folder (elsewhere .txt is data:
+// requirements/base.txt, templates, VERSION.txt). Never a build or dependency list (CMakeLists.txt,
+// requirements.txt) or a file in a tests folder (expected output, fixtures).
 bool isDocPath(const std::string& path) {
     static const std::regex named(
         R"((?:^|[/\\])(?:README|CHANGELOG|CHANGES|HISTORY|LICEN[CS]E|COPYING|NOTICE|AUTHORS|CONTRIBUTING)(?:\.(?:md|mdx|rst|txt|adoc))?$)",
@@ -3484,7 +3485,8 @@ bool isDocPath(const std::string& path) {
     static const std::regex docsFolder(R"((?:^|[/\\])(?:docs?|documentation)[/\\])", std::regex::icase);
     if (std::regex_search(path, notDoc)) return false;
     if (std::regex_search(path, named)) return true;
-    return std::regex_search(path, docFile) && std::regex_search(path, docsFolder);
+    static const std::regex markup(R"(\.(?:md|mdx|rst|adoc)$)", std::regex::icase);
+    return std::regex_search(path, markup) || (std::regex_search(path, docFile) && std::regex_search(path, docsFolder));
 }
 
 bool underTempFolder(const std::string& rawPath);

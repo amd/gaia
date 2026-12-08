@@ -5045,7 +5045,7 @@ TEST(GaiaAgentTest, OnlyDocsAreDocs) {
                                      "doc/api.adoc", "docs/guide/intro.md", "pkg/README"}));
     for (const char* code : {"CMakeLists.txt", "requirements.txt", "requirements-dev.txt", "constraints.txt",
                              "src/license.py", "readme_renderer.py", "changelog.go", "tests/fixtures/expected.txt",
-                             "tests/data/out.md", "notes.txt", "src/guide.md", "LICENSE.py"}) {
+                             "tests/data/out.md", "notes.txt", "src/data/words.txt", "LICENSE.py"}) {
         EXPECT_FALSE(GaiaAgent::onlyDocs({"README.md", code})) << code;
     }
     const std::string ok = "4 passed in 0.02s\n";
@@ -5057,11 +5057,12 @@ TEST(GaiaAgentTest, OnlyDocsAreDocs) {
     // Round 8: the same rule for stale runs. Data files are not docs; a checklist in a temp folder
     // leaves the code as it was.
     for (const char* data : {"/p/requirements/base.txt", "/p/src/templates/email.txt", "/p/golden/expected.txt",
-                             "/p/e2e/expected.txt", "/p/VERSION.txt", "/p/src/pkg/data/words.txt", "/p/notes.md"}) {
+                             "/p/e2e/expected.txt", "/p/VERSION.txt", "/p/src/pkg/data/words.txt"}) {
         EXPECT_TRUE(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit(data)}).empty()) << data;
     }
     const std::string checklist = (fs::temp_directory_path() / "gaia-check-x" / "checklist.md").generic_u8string();
-    for (const std::string& doc : {std::string("/p/docs/guide.md"), std::string("/p/LICENSE"), checklist}) {
+    for (const std::string& doc :
+         {std::string("/p/docs/guide.md"), std::string("/p/NOTES.md"), std::string("/p/LICENSE"), checklist}) {
         EXPECT_EQ(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit(doc)}).size(), 1u) << doc;
     }
 }
@@ -5546,6 +5547,30 @@ TEST(GaiaAgentTest, AStagedNewFileIsInTheReview) {
     for (const std::string& body : partial.bodies) told |= body.find("The copy is incomplete") != std::string::npos;
     EXPECT_TRUE(told);
     fs::remove_all(sub, ec);
+#endif
+}
+
+// Round 8: a build folder CMake wrote in the project is linked into the copy, where its cache names
+// the project: a run from it is not repeated (it would run the project's programs, or fail).
+TEST(GaiaAgentTest, ARunFromTheProjectsBuildFolderIsNotRerun) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the commands are POSIX shell";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    const fs::path repo = freshRepo("gaia_fresh_buildfolder");
+    const std::string q = "'" + repo.u8string() + "'";
+    const FreshTurn turn = freshTurn(
+        repo, {"cd " + q + " && printf 'build/\n' > .gitignore && mkdir -p build && echo x > build/CMakeCache.txt && "
+               "echo x=2 > calc.sh",
+               "cd " + q + " && ./bin/pytest --rootdir=build"});
+    bool skipped = false;
+    for (const json& step : turn.steps) {
+        EXPECT_FALSE(step.contains("rerun")) << step.dump();
+        skipped |= step.contains("rerun_skipped");
+    }
+    EXPECT_TRUE(skipped);
+    std::error_code ec;
+    fs::remove_all(repo, ec);
 #endif
 }
 
