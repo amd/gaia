@@ -85,7 +85,7 @@ struct CleanCopy {
 /// those in `leaveOut` (relative paths) and rebuilt caches (isRebuiltCache), which the copy doesn't have. Where a symbolic link can't be
 /// made (Windows without the privilege), a folder is linked as a junction and a file as a hard link
 /// or a copy; remove the copy with removeTree, which leaves what a junction points to. The copy has
-/// no remote: nothing run in it reaches the project through git. No copy (an error) for a repository
+/// no remote, and the change is applied to its index too (new files the agent staged are tracked). No copy (an error) for a repository
 /// with no commit or too large to copy in time, new files too large to copy, or a new file that could
 /// not be copied. With submodules or LFS files the copy is made without them and says so in `partial`.
 /// An ignored file or folder that could not be linked is left out and listed in `notLinked`.

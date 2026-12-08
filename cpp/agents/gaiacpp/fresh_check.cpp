@@ -488,8 +488,8 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         copy.error = "git clone failed: " + firstLine(cloned.stderr_output);
         return copy;
     }
-    // The clone's `origin` is the project itself: removed, so a command run in the copy can't push,
-    // fetch or reset there through it.
+    // The clone's `origin` is the project itself: removed, so a command run in the copy can't push or
+    // fetch there by that name (a path to the project still works; the rerun refuses git commands).
     git(dest, "remote remove origin");
     if (git(dest, "-c advice.detachedHead=false -c filter.lfs.smudge= -c filter.lfs.process= "
                   "-c filter.lfs.required=false checkout -q --detach " + head)
@@ -504,7 +504,9 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         return copy;
     }
     if (fs::file_size(patch, ec) > 0 && !ec) {
-        if (git(dest, "apply --binary --whitespace=nowarn " + shellQuoted(patch.u8string())).exitCode != 0) {
+        // Into the index as well: a new file the agent staged (`git add`) is tracked in the copy, so it
+        // is in the review diff and its paths, not an untracked file nobody lists.
+        if (git(dest, "apply --index --binary --whitespace=nowarn " + shellQuoted(patch.u8string())).exitCode != 0) {
             copy.error = "the uncommitted changes did not apply to a clean copy of HEAD";
             fs::remove(patch, ec);
             return copy;

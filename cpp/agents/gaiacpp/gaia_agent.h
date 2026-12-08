@@ -197,7 +197,8 @@ public:
     static std::string runnerFolder(const std::string& command, const std::string& before, const std::string& after);
 
     /// What the fresh reviewer is asked: the task, the diff, the copy it works in, and the tests to write.
-    static std::string freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff);
+    static std::string freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff,
+                                        const std::string& missing = "");
 
     /// The latest run of each test command that passed after the last code change, as
     /// {command, folder it ran in}: what a clean copy of the change should pass too.
@@ -223,7 +224,9 @@ public:
     /// The calls a claim is judged on: not those run in `copyDir` (the fresh check's clean copy, gone
     /// once the check ends), whatever they printed.
     static std::vector<CallSeen> callsOutside(const std::vector<CallSeen>& calls, const std::string& copyDir);
-    /// Whether every path is documentation (README, CHANGELOG, LICENSE, .md, .rst, .txt).
+    /// Whether every path is documentation only: a README, CHANGELOG, LICENSE (and the like) with no
+    /// extension or a doc one, or a .md, .mdx, .rst, .adoc or .txt file in a docs folder. Never a build
+    /// or dependency file (CMakeLists.txt, requirements.txt) or a file under a tests folder.
     static bool onlyDocs(const std::vector<std::string>& paths);
     static constexpr size_t kReviewQuietCalls = 6;
     /// The fresh reviewer's limits: steps, the least time worth starting it with, and the diff it is

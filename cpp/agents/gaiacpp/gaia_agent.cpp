@@ -2838,6 +2838,12 @@ const std::vector<RunnerRow>& runnerRows() {
         {"ctest", "ctest" + ends},
         {"phpunit", "phpunit" + ends},
         {"rspec", "rspec" + ends},
+        {"rake test", R"((?:bundle\s+exec\s+)?rake\s+(?:\S+\s+)*?(?:test|spec)\b)"},
+        {"django, runtests.py",
+         R"((?:python[0-9.]*(?:\.exe)?\s+(?:-\S+\s+)*)?(?:[\w.-]+/)*(?:manage\.py\s+(?:-\S+\s+)*test|runtests\.py)(?=[\s;&|)`]|$))"},
+        {"cabal, stack test", R"((?:cabal|stack)\s+test\b)"},
+        {"zig build test", R"(zig\s+build\s+(?:\S+\s+)*?test\b)"},
+        {"prove", "prove" + ends},
         // ./misc_tests, build/tests_mock, tests/unit_test.exe: a program, not a script, with "test" in its name.
         {"a test program", R"((?:\./|(?:[\w.-]+/)+)(?:[\w-]*[_-])?tests?(?:[_-][\w-]*)?(?:\.exe|\.out)?(?=[\s;&|)]|$))"},
     };
@@ -3463,10 +3469,23 @@ bool shellChangesCode(const std::string& command) {
     return shellEditsFiles(command) && !shellWritesOnlyTemp(command);
 }
 
-bool isDocPath(const std::string& path) {
-    static const std::regex doc(R"((?:^|[/\\])(?:README|CHANGELOG|LICENSE)[^/\\]*$|\.(?:md|mdx|rst|txt)$)",
-                                std::regex::icase);
-    return std::regex_search(path, doc);
+// A file that only documents: a README, CHANGELOG, LICENSE (and the like) with no extension or a doc
+// one, or, with `inDocsFolder`, a doc file only in a docs folder (else any .md, .mdx, .rst, .adoc or
+// .txt). Never a build or dependency list (CMakeLists.txt, requirements.txt) or a file in a tests
+// folder (expected output, fixtures).
+bool isDocPath(const std::string& path, bool inDocsFolder = false) {
+    static const std::regex named(
+        R"((?:^|[/\\])(?:README|CHANGELOG|CHANGES|HISTORY|LICEN[CS]E|COPYING|NOTICE|AUTHORS|CONTRIBUTING)(?:\.(?:md|mdx|rst|txt|adoc))?$)",
+        std::regex::icase);
+    static const std::regex docFile(R"(\.(?:md|mdx|rst|adoc|txt)$)", std::regex::icase);
+    static const std::regex notDoc(
+        R"((?:^|[/\\])(?:CMakeLists\.txt|(?:dev-|test-)?requirements[^/\\]*\.txt|constraints[^/\\]*\.txt)$)"
+        R"(|(?:^|[/\\])(?:tests?|testing|testdata|test_data|fixtures?|spec|__snapshots__)[/\\])",
+        std::regex::icase);
+    static const std::regex docsFolder(R"((?:^|[/\\])(?:docs?|documentation)[/\\])", std::regex::icase);
+    if (std::regex_search(path, notDoc)) return false;
+    if (std::regex_search(path, named)) return true;
+    return std::regex_search(path, docFile) && (!inDocsFolder || std::regex_search(path, docsFolder));
 }
 
 // A write a test run could depend on; docs and notes leave an earlier run standing.
@@ -4098,14 +4117,38 @@ bool GaiaAgent::reviewSettled(const std::vector<CallSeen>& calls, size_t quietCa
 std::optional<std::string> GaiaAgent::reviewerOpenFailure(const std::vector<CallSeen>& calls) {
     const size_t lastChange = reviewerLastWrite(calls);
     if (lastChange == calls.size()) return std::nullopt;
-    const TestRunScan scan = scanTestRuns(calls);
-    const TestRunSeen* failed = nullptr;
-    for (const auto& [key, run] : scan.latest) {
-        if (run.ignored || run.at < lastChange || run.passed) continue;
-        if (!failed || run.at > failed->at) failed = &run;
+    // Its own test files, by name: what its file tool wrote, and the gaia_review_ files its commands name.
+    std::set<std::string> own;
+    static const std::regex reviewFile(R"((gaia_review_[\w.-]*))");
+    for (const CallSeen& c : calls) {
+        if ((c.name == "file_write" || c.name == "file_edit") && c.args.is_object() && c.args.contains("path") &&
+            c.args["path"].is_string()) {
+            own.insert(fs::u8path(c.args["path"].get<std::string>()).filename().u8string());
+        } else if (c.name == "bash_execute" && c.args.is_object() && c.args.contains("command") &&
+                   c.args["command"].is_string()) {
+            const std::string command = c.args["command"].get<std::string>();
+            if (!shellEditsFiles(command)) continue;
+            for (std::sregex_iterator it(command.begin(), command.end(), reviewFile), end; it != end; ++it) {
+                own.insert((*it)[1].str());
+            }
+        }
     }
-    if (!failed || failed->at >= calls.size()) return std::nullopt;
+    // The latest run of its own tests after its last edit: reported only when that failed. A wider run
+    // (the whole suite, with failures of its own) is not its tests.
+    const TestRunScan scan = scanTestRuns(calls);
+    const TestRunSeen* latest = nullptr;
+    for (const auto& [key, run] : scan.latest) {
+        if (run.ignored || run.at < lastChange) continue;
+        const bool namesOwn = std::any_of(own.begin(), own.end(), [&](const std::string& name) {
+            const std::string stem = name.substr(0, name.rfind('.'));
+            return !stem.empty() && run.command.find(stem) != std::string::npos;
+        });
+        if (namesOwn && (!latest || run.at > latest->at)) latest = &run;
+    }
+    if (!latest || latest->passed || latest->at >= calls.size()) return std::nullopt;
+    const TestRunSeen* failed = latest;
     std::string text = readShellRun(calls[failed->at].output).text;
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
     if (text.size() > 700) {
         size_t cut = text.size() - 700;
         while (cut < text.size() && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) ++cut;
@@ -4274,15 +4317,28 @@ std::vector<GaiaAgent::CallSeen> GaiaAgent::callsOutside(const std::vector<CallS
                                                          const std::string& copyDir) {
     if (copyDir.empty()) return calls;
     const std::string dir = comparablePath(copyDir);
+    // As a command may write it: the path as given, and on Windows as Git Bash (/c/...) or Cygwin
+    // (/cygdrive/c/...) does, compared without case or slash direction.
+    std::vector<std::string> forms = {dir};
+    if (dir.size() > 2 && dir[1] == ':') {
+        forms.push_back("/" + std::string(1, dir[0]) + dir.substr(2));
+        forms.push_back("/cygdrive/" + std::string(1, dir[0]) + dir.substr(2));
+    }
+    const auto lowered = [](std::string s) {
+        std::replace(s.begin(), s.end(), '\\', '/');
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        return s;
+    };
+    for (std::string& f : forms) f = lowered(f);
     std::vector<CallSeen> out;
     for (const CallSeen& c : calls) {
         if (c.name == "bash_execute" && c.args.is_object() && c.args.contains("command") &&
             c.args["command"].is_string()) {
-            const std::string command = comparablePath(c.args["command"].get<std::string>());
+            const std::string command = lowered(c.args["command"].get<std::string>());
             const std::string cwd = readShellRun(c.output).cwd;
-            if (command.find(dir) != std::string::npos || (!cwd.empty() && isUnder(comparablePath(cwd), dir))) {
-                continue;
-            }
+            const bool named = std::any_of(forms.begin(), forms.end(),
+                                           [&](const std::string& f) { return command.find(f) != std::string::npos; });
+            if (named || (!cwd.empty() && isUnder(comparablePath(cwd), dir))) continue;
         }
         out.push_back(c);
     }
@@ -4290,7 +4346,8 @@ std::vector<GaiaAgent::CallSeen> GaiaAgent::callsOutside(const std::vector<CallS
 }
 
 bool GaiaAgent::onlyDocs(const std::vector<std::string>& paths) {
-    return !paths.empty() && std::all_of(paths.begin(), paths.end(), [](const std::string& p) { return isDocPath(p); });
+    return !paths.empty() &&
+           std::all_of(paths.begin(), paths.end(), [](const std::string& p) { return isDocPath(p, true); });
 }
 
 std::optional<std::string> GaiaAgent::failedScriptNote(const std::string& answer, const std::vector<CallSeen>& calls) {
@@ -5472,10 +5529,15 @@ std::string statusPath(const std::string& line) {
 
 }  // namespace
 
-std::string GaiaAgent::freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff) {
+std::string GaiaAgent::freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff,
+                                        const std::string& missing) {
     return "You are reviewing a change another agent made to a project. A copy of the project with the change is "
            "at " + copyDir + ": work only there, add only test files (names starting gaia_review_, next to the "
-           "project's existing tests), and never change the project's own code.\n\nThe task, as given to that "
+           "project's existing tests), and never change the project's own code." +
+           (missing.empty() ? std::string()
+                            : " The copy is incomplete (" + missing +
+                                  "): a failure that comes from what it lacks is not a finding.") +
+           "\n\nThe task, as given to that "
            "agent:\n<<<\n" +
            headOf(request, kReviewTaskChars) + "\n>>>\n\nThe change (a diff against the project before it):\n<<<\n" +
            diff + "\n>>>\n\n"
@@ -5653,6 +5715,36 @@ std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, cons
     static const std::regex setup(
         R"(^\s*(?:cd|pushd|popd|export|unset|set|source|\.|ulimit|umask|shopt|conda\s+activate|nvm\s+use)(?:\s|$))"
         R"(|^\s*(?:[A-Za-z_]\w*=\S*\s*)+$)");
+    // A build the tests need first: kept. `make install` and the like write outside the project.
+    static const std::regex build(
+        R"(^\s*(?:[A-Za-z_]\w*=\S*\s+)*(?:)"
+        R"((?:make|gmake|ninja|cmake|meson|node-gyp|tsc|\./configure)(?:\s|$))"
+        R"(|(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?(?:build|compile)(?:[:\s]|$))"
+        R"(|npx\s+tsc(?:\s|$))"
+        R"(|go\s+(?:build|generate)(?:\s|$))"
+        R"(|cargo\s+build(?:\s|$))"
+        R"(|python[0-9.]*\s+setup\.py\s+(?:build|build_ext)(?:\s|$))"
+        R"(|(?:mvn|\./mvnw)\s+(?:-\S+\s+)*(?:compile|test-compile|package)(?:\s|$))"
+        R"(|(?:gradle|\./gradlew)\s+(?:-\S+\s+)*(?:build|assemble|compile\w*|testClasses)(?:\s|$))"
+        R"(|dotnet\s+build(?:\s|$)))");
+    static const std::regex installs(R"((?:^|\s)(?:install|--install|--target\s+install)(?:\s|$))");
+    static const std::regex git(R"((?:^|[\s;&|(`{"'])(?:[A-Za-z_]\w*=\S*\s+)*git(?:\.exe)?\s)");
+    static const std::regex gitAdd(R"(^\s*git\s+add(?:\s|$))");
+    static const std::regex fixer(
+        R"(\s--fix\b|\s--write\b|(?:^|[\s;&|(])(?:gofmt\s+(?:-\S+\s+)*-w|black|isort|autopep8|ruff\s+format)\b)");
+    static const std::regex chdir(R"(^\s*(?:cd|pushd)(?:\s+(.*?))?\s*$)");
+    const std::string base = comparablePath(root);
+    // A folder the rerun may go to: relative (into the copy, as the run went), or in the project.
+    const auto staysIn = [&](const std::string& step) {
+        std::smatch m;
+        if (!std::regex_match(step, m, chdir)) return true;
+        std::string to = m[1].str();
+        if (to.size() >= 2 && (to.front() == '"' || to.front() == '\'') && to.back() == to.front()) {
+            to = to.substr(1, to.size() - 2);
+        }
+        if (to.empty() || to == "-" || to.find_first_of("~$`") != std::string::npos) return false;
+        return !isAbsolutePath(to) || (!base.empty() && isUnder(resolvedPath(to), resolvedPath(base)));
+    };
     std::string out;
     bool found = false;
     const auto trimmed = [](std::string t) {
@@ -5662,7 +5754,7 @@ std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, cons
     };
     for (const auto& [from, to] : steps) {
         const std::string step = trimmed(command.substr(from, to - from));
-        if (step.empty()) continue;
+        if (step.empty() || trimmed(text.substr(from, to - from)).empty()) continue;  // a heredoc's lines
         if (runner->at >= from && runner->at < to) {
             // The runner's step, without what its output is piped into (`| tail -3`, `| tee log`).
             size_t stop = to;
@@ -5673,22 +5765,55 @@ std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, cons
             found = true;
             break;
         }
-        if (std::regex_search(step, setup)) out += (out.empty() ? "" : " && ") + step;
+        if (std::regex_search(step, setup)) {
+            if (!staysIn(step)) return std::nullopt;
+            out += (out.empty() ? "" : " && ") + step;
+            continue;
+        }
+        const std::string stepRuns = withoutInertText(step);
+        if (std::regex_search(stepRuns, build)) {
+            if (std::regex_search(stepRuns, installs)) return std::nullopt;
+            out += (out.empty() ? "" : " && ") + step;
+            continue;
+        }
+        // Left out: what changes nothing the run needs (a look around, `git add`, an install) or what
+        // the change already holds (an edit, a fix). Anything else may matter: no rerun at all.
+        // A check that only reports (`gofmt -l`, a linter) and a note in a temp folder (still there for
+        // the rerun) are left out as well.
+        static const std::regex check(
+            R"(^\s*(?:gofmt\s+-l|go\s+vet|(?:npx\s+)?eslint|flake8|pylint|mypy|ruff\s+check|black\s+--check|isort\s+--check)(?:\s|$))");
+        const bool asksGit = onlyAsksGit(step) || std::regex_search(stepRuns, gitAdd);
+        const bool edits = shellEditsFiles(stepRuns) || codeWrites(stepRuns) || std::regex_search(stepRuns, fixer);
+        static const std::regex note(R"(^\s*(?:cat|echo|printf|tee)(?:\s|$))");
+        const std::vector<std::string> wrote = absoluteWrites(stepRuns);
+        const bool aside = std::regex_search(stepRuns, check) ||
+                           (std::regex_search(stepRuns, note) && !wrote.empty() &&
+                            std::all_of(wrote.begin(), wrote.end(), [](const std::string& f) { return underTempFolder(f); }));
+        if (asksGit || aside || onlySetsUpRunner(step) ||
+            (!std::regex_search(stepRuns, git) && (edits || !commandMayWrite(step)))) {
+            continue;
+        }
+        return std::nullopt;
     }
     if (!found) return std::nullopt;
     while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
     while (!out.empty() && std::isspace(static_cast<unsigned char>(out.front()))) out.erase(0, 1);
     // What would run must not change the project or what lies outside the copy.
     const std::string runs = withoutInertText(out);
-    static const std::regex git(R"((?:^|[\s;&|(`{"'])(?:[A-Za-z_]\w*=\S*\s+)*git(?:\.exe)?\s)");
-    static const std::regex fixer(
-        R"(\s--fix\b|\s--write\b|(?:^|[\s;&|(])(?:gofmt\s+(?:-\S+\s+)*-w|black|isort|autopep8|ruff\s+format)\b)");
     if (std::regex_search(runs, git) || std::regex_search(runs, fixer) || shellEditsFiles(runs) ||
         codeWrites(runs)) {
         return std::nullopt;
     }
-    const std::string base = comparablePath(root);
-    for (const std::string& target : absoluteWrites(runs)) {
+    // Writes it can't place: to a home or variable path (`> ~/log`, `> $OUT`), or to an absolute one,
+    // in a redirect, tee or option (`--junitxml=/tmp/r.xml`), outside the project.
+    static const std::regex unplaced(R"re((?:[^<]>>?\|?|(?:^|[\s;&|(])tee\s+(?:-\S+\s+)*)\s*["']?[~$`])re");
+    if (std::regex_search(out, unplaced)) return std::nullopt;
+    std::vector<std::string> targets = absoluteWrites(runs);
+    static const std::regex option(R"re(\s--?[\w-]+=(["']?)(/[^\s;&|<>()"']*|[A-Za-z]:[\/][^\s;&|<>()"']*)\1)re");
+    for (std::sregex_iterator it(out.begin(), out.end(), option), end; it != end; ++it) {
+        targets.push_back((*it)[2].str());
+    }
+    for (const std::string& target : targets) {
         if (base.empty() || !isUnder(resolvedPath(target), resolvedPath(base))) return std::nullopt;
     }
     return out;
@@ -5880,7 +6005,8 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
                     for (const auto& c : watched->turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
                     if (reviewSettled(seen, kReviewQuietCalls)) settled = true;
                 });
-                result = reviewer.processQuery(freshReviewBrief(copy.dir, turnRequest(), diff), rc.maxSteps);
+                result = reviewer.processQuery(freshReviewBrief(copy.dir, turnRequest(), diff, copy.partial),
+                                               rc.maxSteps);
                 answer = stripReasoning(result.value("result", ""));
                 for (const auto& c : reviewer.turnToolCalls()) reviewerCalls.push_back({c.name, c.args, c.output, c.succeeded});
             } catch (const std::exception& e) {

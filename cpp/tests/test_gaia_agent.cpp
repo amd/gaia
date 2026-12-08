@@ -2360,6 +2360,8 @@ TEST(GaiaAgentTest, TheReviewerSettlesOnlyAfterAQuietPassingRound) {
     };
     const C write{"file_write", {{"path", "/tmp/gaia-clean-1/tests/gaia_review_test.py"}, {"content", "x"}}, "ok", true};
     const C read{"file_read", {{"path", "/tmp/gaia-clean-1/src/a.py"}}, "code", true};
+    // A call that turns up nothing new: rereading its own test.
+    const C quiet{"file_read", {{"path", "/tmp/gaia-clean-1/tests/gaia_review_test.py"}}, "tests", true};
     const C pass = run("cd /tmp/gaia-clean-1 && python -m pytest tests/gaia_review_test.py -q", "4 passed in 0.1s\n", 0);
     const C fail = run("cd /tmp/gaia-clean-1 && python -m pytest tests/gaia_review_test.py -q",
                        "1 failed, 3 passed in 0.1s\n", 1);
@@ -2367,18 +2369,22 @@ TEST(GaiaAgentTest, TheReviewerSettlesOnlyAfterAQuietPassingRound) {
     // Reading and a passing run, but no test written yet: never settled.
     EXPECT_FALSE(GaiaAgent::reviewSettled({read, pass, read, read, read, read}, q));
     // Written, passed, then quiet calls: settled once there are enough of them.
-    EXPECT_FALSE(GaiaAgent::reviewSettled({read, write, pass, read, read}, q));
-    EXPECT_TRUE(GaiaAgent::reviewSettled({read, write, pass, read, read, read}, q));
+    EXPECT_FALSE(GaiaAgent::reviewSettled({read, write, pass, quiet, quiet}, q));
+    EXPECT_TRUE(GaiaAgent::reviewSettled({read, write, pass, quiet, quiet, quiet}, q));
+    // Reading the code under test is looking for the next case: the quiet calls count from after it.
+    EXPECT_FALSE(GaiaAgent::reviewSettled({write, pass, quiet, quiet, read}, q));
+    EXPECT_FALSE(GaiaAgent::reviewSettled({write, pass, quiet, read, quiet, quiet}, q));
+    EXPECT_TRUE(GaiaAgent::reviewSettled({write, pass, quiet, read, quiet, quiet, quiet}, q));
     // A failing run after the last edit is a finding being looked into: not settled.
-    EXPECT_FALSE(GaiaAgent::reviewSettled({write, fail, read, read, read, read}, q));
+    EXPECT_FALSE(GaiaAgent::reviewSettled({write, fail, quiet, quiet, quiet, quiet}, q));
     // Another edit after the pass starts a new round.
-    EXPECT_FALSE(GaiaAgent::reviewSettled({write, pass, read, read, write, read, read, read}, q));
-    EXPECT_TRUE(GaiaAgent::reviewSettled({write, pass, read, write, pass, read, read, read}, q));
+    EXPECT_FALSE(GaiaAgent::reviewSettled({write, pass, quiet, quiet, write, quiet, quiet, quiet}, q));
+    EXPECT_TRUE(GaiaAgent::reviewSettled({write, pass, quiet, write, pass, quiet, quiet, quiet}, q));
     // A test written and run in one shell command counts as both.
     const C writeAndRun = run("cd /tmp/gaia-clean-1 && cat > tests/gaia_review_b.py <<'EOF'\ndef test_b(): pass\nEOF\n"
                               "python -m pytest tests/gaia_review_b.py -q",
                               "1 passed in 0.1s\n", 0);
-    EXPECT_TRUE(GaiaAgent::reviewSettled({writeAndRun, read, read, read}, q));
+    EXPECT_TRUE(GaiaAgent::reviewSettled({writeAndRun, quiet, quiet, quiet}, q));
 }
 
 TEST(GaiaAgentTest, AFileWithALockOrAManagedHeaderIsGuarded) {
@@ -4816,7 +4822,7 @@ TEST(GaiaAgentTest, TheRerunIsTheTestRunAlone) {
         {"cd x && npm test; git log", "cd x && npm test"},
         {"(cd tests && pytest -q) && git commit -am x", "(cd tests && pytest -q)"},
         {"bash -c \"pytest && git commit -am x\"", "<none>"},
-        {"git stash && pytest -q", "pytest -q"},
+        {"git stash && pytest -q", "<none>"},
         {"pytest -q $(git diff --name-only base | grep test_) && git log", "<none>"},
         {"for t in a b; do pytest -q tests/test_$t.py; done && git log", "for t in a b; do pytest -q tests/test_$t.py; done"},
         {"if pytest -q; then git commit -am x; fi", "<none>"},
@@ -4838,6 +4844,57 @@ TEST(GaiaAgentTest, TheRerunIsTheTestRunAlone) {
         {"echo done", "<none>"},
     };
     for (const auto& [command, part] : cases) EXPECT_EQ(rerun(command), part) << command;
+}
+
+// Round 7. A build the tests need runs first in the copy too; a step it doesn't know means no rerun
+// at all, never one without it. A rerun that would write outside the copy (a `cd` out of it, a home
+// or variable path, an absolute option) is not run. Runners known by their summary alone are rerun.
+TEST(GaiaAgentTest, TheRerunKeepsTheBuildAndNothingItDoesntKnow) {
+    const auto rerun = [](const std::string& command) {
+        const std::optional<std::string> part = GaiaAgent::rerunPart(command, "/app");
+        return part ? *part : std::string("<none>");
+    };
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        // Builds: kept.
+        {"python setup.py build_ext -i && pytest", "python setup.py build_ext -i && pytest"},
+        {"npm run build && npm test", "npm run build && npm test"},
+        {"cd /app && make -j4 && ctest --output-on-failure", "cd /app && make -j4 && ctest --output-on-failure"},
+        {"cmake -S . -B build && cmake --build build && ./build/unit_tests",
+         "cmake -S . -B build && cmake --build build && ./build/unit_tests"},
+        {"npx tsc -p . && npx jest", "npx tsc -p . && npx jest"},
+        {"cargo build && cargo test", "cargo build && cargo test"},
+        // Steps it knows changes nothing the run needs: left out.
+        {"echo start && ls tests && pytest -q", "pytest -q"},
+        {"git add -A && pytest -q", "pytest -q"},
+        {"git status && pytest -q", "pytest -q"},
+        // Steps it doesn't know, or a build that installs: no rerun.
+        {"./prepare_fixtures.sh && pytest -q", "<none>"},
+        {"make install && pytest -q", "<none>"},
+        {"python tools/gen.py && pytest -q", "<none>"},
+        // Writes outside the copy.
+        {"cd /tmp/x && pytest -q > out.txt", "<none>"},
+        {"cd ~/proj && pytest -q", "<none>"},
+        {"cd \"$HOME\" && pytest -q", "<none>"},
+        {"cd && pytest -q", "<none>"},
+        {"cd /app/sub && pytest -q", "cd /app/sub && pytest -q"},
+        {"cd sub && pytest -q", "cd sub && pytest -q"},
+        {"pytest -q > ~/log.txt", "<none>"},
+        {"pytest -q > \"$OUT\"", "<none>"},
+        {"pytest -q --junitxml=/tmp/r.xml", "<none>"},
+        {"pytest -q --junitxml=/app/r.xml", "pytest -q --junitxml=/app/r.xml"},
+        {"pytest -q 2>&1", "pytest -q 2>&1"},
+        // Runners known by their summary.
+        {"python manage.py test polls", "python manage.py test polls"},
+        {"cd /app && python tests/runtests.py basic", "cd /app && python tests/runtests.py basic"},
+        {"bundle exec rake test", "bundle exec rake test"},
+        {"prove -lr t", "prove -lr t"},
+        {"cabal test", "cabal test"},
+        {"zig build test", "zig build test"},
+    };
+    for (const auto& [command, part] : cases) EXPECT_EQ(rerun(command), part) << command;
+    const std::string ok = "Ran 3 tests in 0.01s\n\nOK\n";
+    EXPECT_EQ(GaiaAgent::passingTestRuns({shellRunIn("/p", "python manage.py test polls", 0, ok)}).size(), 1u);
+    EXPECT_EQ(GaiaAgent::passingTestRuns({shellRunIn("/p", "python tests/runtests.py basic", 0, ok)}).size(), 1u);
 }
 
 // The reviewer's early stop: every write counts, a test it writes by shell into the copy (an
@@ -4880,6 +4937,24 @@ TEST(GaiaAgentTest, AStoppedReviewersFailingRunIsKept) {
     EXPECT_NE(open->find("1 failed"), std::string::npos) << *open;
     EXPECT_FALSE(GaiaAgent::reviewerOpenFailure({wrote, failed, wrote}).has_value()) << "edited since";
     EXPECT_FALSE(GaiaAgent::reviewerOpenFailure({failed}).has_value()) << "wrote no test";
+    // Round 7: only its own tests' latest run. The whole suite failing after it is not its finding,
+    // and its own tests passing since closes the failure.
+    const C suite = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && python3 -m pytest tests -q", 1,
+                               "FAILED tests/test_db.py::test_pg - no server\n3 failed, 200 passed in 9s\n\n\n");
+    const C passed = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && python3 -m pytest tests/gaia_review_x.py -q", 0,
+                                "1 passed in 0.02s\n");
+    const std::optional<std::string> own = GaiaAgent::reviewerOpenFailure({wrote, failed, suite});
+    ASSERT_TRUE(own.has_value());
+    EXPECT_NE(own->find("gaia_review_x.py -q`"), std::string::npos) << *own;
+    EXPECT_EQ(own->find("no server"), std::string::npos) << *own;
+    EXPECT_FALSE(GaiaAgent::reviewerOpenFailure({wrote, failed, passed, suite}).has_value()) << "its tests pass";
+    const C written = shellRunIn("/tmp/c/clean",
+                                 "cat > /tmp/c/clean/tests/gaia_review_y.py <<EOF\ndef test_a(): assert 0\nEOF", 0, "");
+    const C failedY = shellRunIn("/tmp/c/clean", "python3 -m pytest tests/gaia_review_y.py -q", 1,
+                                 "FAILED tests/gaia_review_y.py::test_a\n1 failed in 0.02s\n\n\n");
+    const std::optional<std::string> byShell = GaiaAgent::reviewerOpenFailure({written, failedY});
+    ASSERT_TRUE(byShell.has_value()) << "a test written by shell";
+    EXPECT_NE(byShell->back(), '\n') << "no trailing blank lines";
 }
 
 // What the agent ran in the fresh check's clean copy (removed when the check ends) is not judged for
@@ -4895,6 +4970,33 @@ TEST(GaiaAgentTest, ClaimsLeaveOutWhatRanInTheCleanCopy) {
     EXPECT_TRUE(GaiaAgent::onlyDocs({"README.md", "docs/guide.rst", "CHANGELOG"}));
     EXPECT_FALSE(GaiaAgent::onlyDocs({"README.md", "src/a.py"}));
     EXPECT_FALSE(GaiaAgent::onlyDocs({}));
+    // On Windows a command names the copy as Git Bash does.
+    const std::vector<GaiaAgent::CallSeen> win = {
+        shellRunIn("C:/work/app", "cd /c/Users/me/AppData/Local/Temp/gaia-check-x/clean && pytest -q", 0, "ok\n"),
+        shellRunIn("C:/work/app", "cd /C/users/ME/appdata/local/temp/gaia-check-x/clean/sub && pytest -q", 0, "ok\n"),
+        shellRunIn("C:/work/app", "pytest -q", 0, "ok\n")};
+    const auto keptWin = GaiaAgent::callsOutside(win, "C:\\Users\\me\\AppData\\Local\\Temp\\gaia-check-x\\clean");
+    ASSERT_EQ(keptWin.size(), 1u);
+    EXPECT_EQ(keptWin[0].args["command"], "pytest -q");
+}
+
+// Round 7: docs by extension and folder. A build or dependency file, a test's expected output, or
+// code named like a doc (license.py) is not documentation, so a change to it gets a reviewer and
+// makes an earlier test run stale.
+TEST(GaiaAgentTest, OnlyDocsAreDocs) {
+    EXPECT_TRUE(GaiaAgent::onlyDocs({"README.md", "LICENSE", "CHANGELOG.rst", "CONTRIBUTING.md", "docs/notes.txt",
+                                     "doc/api.adoc", "docs/guide/intro.md", "pkg/README"}));
+    for (const char* code : {"CMakeLists.txt", "requirements.txt", "requirements-dev.txt", "constraints.txt",
+                             "src/license.py", "readme_renderer.py", "changelog.go", "tests/fixtures/expected.txt",
+                             "tests/data/out.md", "notes.txt", "src/guide.md", "LICENSE.py"}) {
+        EXPECT_FALSE(GaiaAgent::onlyDocs({"README.md", code})) << code;
+    }
+    const std::string ok = "4 passed in 0.02s\n";
+    for (const char* code : {"/p/src/license.py", "/p/readme_renderer.py", "/p/changelog.go", "/p/CMakeLists.txt",
+                             "/p/requirements.txt", "/p/tests/fixtures/expected.txt"}) {
+        EXPECT_TRUE(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit(code)}).empty()) << code;
+    }
+    EXPECT_EQ(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit("/p/README.md")}).size(), 1u);
 }
 
 TEST(GaiaAgentTest, PassingTestRunsAreTheLatestPassesAfterTheLastChange) {
@@ -4910,6 +5012,16 @@ TEST(GaiaAgentTest, PassingTestRunsAreTheLatestPassesAfterTheLastChange) {
     EXPECT_EQ(runs[0].first, "cargo test");
     EXPECT_EQ(runs[0].second, "/p");
     EXPECT_EQ(runs[1].first, "npx jest");
+}
+
+// Round 7: a copy made without its submodules or LFS files says so, so a failure from what it lacks
+// is not taken for a finding.
+TEST(GaiaAgentTest, TheReviewerIsToldWhatTheCopyLacks) {
+    const std::string whole = GaiaAgent::freshReviewBrief("/tmp/gaia-clean-1", "Fix it.", "diff");
+    EXPECT_EQ(whole.find("incomplete"), std::string::npos);
+    const std::string partial =
+        GaiaAgent::freshReviewBrief("/tmp/gaia-clean-1", "Fix it.", "diff", "the repository has submodules");
+    EXPECT_NE(partial.find("The copy is incomplete (the repository has submodules)"), std::string::npos) << partial;
 }
 
 TEST(GaiaAgentTest, TheFreshReviewerSeesOnlyTheTaskAndTheDiff) {
@@ -5337,6 +5449,36 @@ TEST(GaiaAgentTest, ADocsOnlyChangeGetsNoReviewer) {
     EXPECT_TRUE(skipped);
     std::error_code ec;
     fs::remove_all(repo, ec);
+#endif
+}
+
+// Round 7: a new file the agent staged is in the copy and its diff, so a README edit beside it is not
+// a docs-only change; and a project with submodules tells the reviewer its copy lacks them.
+TEST(GaiaAgentTest, AStagedNewFileIsInTheReview) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the commands are POSIX shell";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    const fs::path repo = freshRepo("gaia_fresh_staged");
+    const std::string q = "'" + repo.u8string() + "'";
+    const FreshTurn turn =
+        freshTurn(repo, {"cd " + q + " && echo '# Calc' > README.md && echo 'y=3' > feature.sh && git add feature.sh"});
+    EXPECT_TRUE(reviewerAsked(turn));
+    bool inDiff = false;
+    for (const std::string& body : turn.bodies) inDiff |= body.find("+y=3") != std::string::npos;
+    EXPECT_TRUE(inDiff) << "the staged file's content is in the review diff";
+    for (const json& step : turn.steps) EXPECT_FALSE(step.contains("reviewer_skipped"));
+    std::error_code ec;
+    fs::remove_all(repo, ec);
+
+    const fs::path sub = freshRepo("gaia_fresh_submodule");
+    const std::string qs = "'" + sub.u8string() + "'";
+    const FreshTurn partial = freshTurn(
+        sub, {"cd " + qs + " && printf '[submodule \"lib\"]\\n\\tpath = lib\\n' > .gitmodules && echo x=2 > calc.sh"});
+    bool told = false;
+    for (const std::string& body : partial.bodies) told |= body.find("The copy is incomplete") != std::string::npos;
+    EXPECT_TRUE(told);
+    fs::remove_all(sub, ec);
 #endif
 }
 
