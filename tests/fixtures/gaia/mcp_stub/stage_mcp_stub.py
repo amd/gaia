@@ -4,7 +4,7 @@
 
 ``install`` merges two entries into the MCP server list the agent reads
 (``$GAIA_HOME/mcp_servers.json``, else ``~/.gaia/mcp_servers.json``) and activates
-them for the flagship in ``~/.gaia/connectors/activations.json`` — the two
+them for the flagship in ``connectors/activations.json`` under the same home — the two
 things ChatAgent reads before it surfaces an MCP server's tools:
 
 - ``acme_orders``   → ``mcp_acme_orders_lookup_order`` (answers)

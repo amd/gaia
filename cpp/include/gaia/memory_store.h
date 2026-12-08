@@ -56,7 +56,7 @@ public:
 
     /// Opens (creating) the store. ":memory:" gives a throwaway one. Facts a
     /// gaiacpp before the shared store kept in memory-cpp.db beside it are
-    /// copied in once.
+    /// copied in once, minus any with a credential in domain or entity.
     explicit MemoryStore(const std::string& path = defaultPath());
 
     /// The categories a chat may write; the profile categories are the user's own, from Memory.
@@ -66,7 +66,7 @@ public:
     static std::string refusalFor(const std::string& content);
 
     /// Stores a fact and returns its id. Throws std::invalid_argument for an
-    /// unknown category, empty or credential-shaped content, or a due date
+    /// unknown category, empty content, a credential-shaped content, domain or entity, or a due date
     /// that is not an ISO 8601 date.
     std::string remember(const std::string& content, const std::string& category = "fact",
                          const std::string& domain = "", const std::string& entity = "",
@@ -121,11 +121,27 @@ public:
     /// Stops a row applying without a replacement; the row is kept. false when nothing changed.
     bool archiveDelta(const std::string& id);
 
-    /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none).
+    /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none); one line per entry.
     std::string promptBlock(int limit = 10);
 
-    /// remember, recall, update_memory, forget, search_past_conversations.
-    void registerTools(ToolRegistry& registry);
+    /// remember, recall, update_memory, forget, search_past_conversations. update_memory and
+    /// forget ask first, unless `userText` (the user's own message this turn) asked for them.
+    /// remember asks when the fact restates `material` (what this session's tools returned)
+    /// and the user's message asked to keep nothing; without both providers it never asks.
+    void registerTools(ToolRegistry& registry, std::function<std::string()> userText = {},
+                       std::function<std::string()> material = {});
+
+    /// Whether the user's message asks to keep something ("remember that...", "note this down").
+    static bool asksToStore(const std::string& userText);
+    /// Whether `fact` restates `material` rather than what the user said: two or more of its
+    /// words come only from the material, and they outnumber the user's own two to one.
+    static bool copiedFromMaterial(const std::string& fact, const std::string& userText,
+                                   const std::string& material);
+
+    /// Whether the user's message asks to forget something ("forget my old address").
+    static bool asksToForget(const std::string& userText);
+    /// Whether the user's message asks to change something or states that it changed.
+    static bool asksToChangeMemory(const std::string& userText);
 
     /// `iso` as the Python store writes a due date: with a time and the local
     /// offset. Throws std::invalid_argument when it is not an ISO 8601 date.

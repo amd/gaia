@@ -36,7 +36,7 @@ CASES = [
         ".github/workflows/build-installers.yml",
         "build",
         "22",
-        "npx -y npm@11 ci",
+        "npx -y npm@11.21.3 ci",
         CACHE_PATH,
     ),
     (
@@ -47,7 +47,13 @@ CASES = [
         CACHE_PATH,
     ),
     (".github/workflows/publish.yml", "build-npm", "22", "npx -y npm@11 ci", None),
-    (".github/workflows/publish.yml", "publish-npm", "24", "npm ci --omit=dev", None),
+    (
+        ".github/workflows/publish.yml",
+        "publish-npm",
+        "24",
+        "npm ci --omit=dev --ignore-scripts",
+        None,
+    ),
     (
         ".github/workflows/pypi.yml",
         "build",

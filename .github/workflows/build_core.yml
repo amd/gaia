@@ -156,8 +156,9 @@ jobs:
 
       - name: Install uv (glibc-floor container)
         if: steps.want.outputs.build == 'true' && matrix.container
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
+          prune-cache: true
           # Release builds restore no cache: any job that writes main's cache could poison them.
           enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
 
@@ -204,16 +205,17 @@ jobs:
           npm run build
           test -f dist/index.html
 
-      # Every extra a listed command needs (FREEZE_EXTRAS in freeze.py): the
-      # frozen app has no pip to add one later. numpy>=2.5.5: older Linux wheels
-      # vendor libgfortran/libquadmath, which check_bundle_licenses.py forbids.
+      # Installs the hashed lock, then the checkout with no further resolution.
+      # What goes in it, and why, is in installer/core/requirements-freeze.in;
+      # `python util/freeze_lock.py` rewrites it and lint fails when it is stale.
       - name: Install the core + PyInstaller (frozen-build env)
         if: steps.want.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
           uv venv .venv-freeze --python 3.12
-          uv pip install --python .venv-freeze -e ".[ui,mcp,talk,notify,slack]" "numpy>=2.5.5" "opentelemetry-api<1.46" pyinstaller
+          uv pip install --python .venv-freeze --require-hashes -r installer/core/requirements-freeze.txt
+          uv pip install --python .venv-freeze --no-deps --no-build-isolation -e .
 
       - name: Freeze
         if: steps.want.outputs.build == 'true'

@@ -88,6 +88,17 @@ def _upload_suffix(file_name: Optional[str]) -> str:
     return suffix.lower() if _SAFE_SUFFIX.fullmatch(suffix) else ""
 
 
+def _private_download_path(suffix: str) -> str:
+    """A new, unguessable, owner-only temp file for an upload to land in.
+
+    A fixed name in a shared temp folder lets another account on the PC
+    read the upload or plant a link where it is written.
+    """
+    fd, path = tempfile.mkstemp(prefix="gaia_telegram_", suffix=suffix)
+    os.close(fd)
+    return path
+
+
 def _remove_download(path: str) -> None:
     """Delete an upload's temp copy once it has been ingested."""
     try:
@@ -99,6 +110,11 @@ def _remove_download(path: str) -> None:
 
 
 UNAUTHORIZED_REPLY = "Sorry — you're not authorized to use this bot."
+
+PRIVATE_CHAT_ONLY_REPLY = (
+    "I only answer in a private chat, so others in a group can't read your "
+    "answers. Message me directly instead."
+)
 
 #: Posted when the final reply edit could not be delivered. It deliberately
 #: repeats neither the answer nor the Bot API error: both can carry private
@@ -131,7 +147,7 @@ NO_ALLOWLIST_ERROR = (
     "allowlist would expose your local agent to the whole platform.\n"
     "Pass the numeric user IDs permitted to use it:\n"
     "\n"
-    "  gaia telegram start --token <token> --allowed-users 11111111,22222222\n"
+    "  gaia telegram start --token-stdin --allowed-users 11111111,22222222\n"
     "\n"
     "Find your own ID by messaging @userinfobot on Telegram.\n"
     "Docs: https://amd-gaia.ai/docs/guides/telegram-adapter"
@@ -166,6 +182,18 @@ def require_allowed(handler):
                 len(self.allowed_users),
             )
             await update.message.reply_text(UNAUTHORIZED_REPLY)
+            return None
+        # A group would show every member the answer, memories included.
+        chat_type = getattr(update.message, "chat_type", None)
+        if chat_type != "private":
+            log.warning(
+                "Refused Telegram message from user %s in a %s chat (handler=%s): "
+                "GAIA answers only in a private chat with the bot",
+                user.id,
+                chat_type or "unknown",
+                handler.__name__,
+            )
+            await update.message.reply_text(PRIVATE_CHAT_ONLY_REPLY)
             return None
         log.debug("Authorized Telegram user %s for %s", user.id, handler.__name__)
         return await handler(self, update, context)
@@ -344,8 +372,7 @@ class TelegramAdapter:
         media_note = ""
         if update.message.photo:
             file = await update.message.photo[-1].get_file()
-            tmp_dir = tempfile.gettempdir()
-            tmp_path = os.path.join(tmp_dir, f"gaia_telegram_{file.file_id}.jpg")
+            tmp_path = _private_download_path(".jpg")
             try:
                 await file.download_to_drive(tmp_path)
                 vlm_result = await loop.run_in_executor(
@@ -365,10 +392,7 @@ class TelegramAdapter:
         elif update.message.document:
             file_name = update.message.document.file_name
             file = await update.message.document.get_file()
-            tmp_dir = tempfile.gettempdir()
-            tmp_path = os.path.join(
-                tmp_dir, f"gaia_telegram_{file.file_id}{_upload_suffix(file_name)}"
-            )
+            tmp_path = _private_download_path(_upload_suffix(file_name))
             try:
                 await file.download_to_drive(tmp_path)
                 chat = await loop.run_in_executor(None, get_or_create_session, user.id)

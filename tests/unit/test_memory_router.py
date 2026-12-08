@@ -2399,14 +2399,14 @@ class TestStreamInferenceModel:
         resp, create = self._stream(
             client,
             tmp_path,
-            default_model="Qwen3.6-35B-A3B-GGUF",
+            default_model="Qwen4-35B-A3B-GGUF",
             custom_model="fireworks.accounts/fireworks/models/kimi-k2",
         )
 
         assert resp.status_code == 200
-        create.assert_called_once_with(model="Qwen3.6-35B-A3B-GGUF")
+        create.assert_called_once_with(model="Qwen4-35B-A3B-GGUF")
         assert "fireworks" not in str(create.call_args)
-        assert "Qwen3.6-35B-A3B-GGUF" in resp.text
+        assert "Qwen4-35B-A3B-GGUF" in resp.text
 
     def test_a_cloud_default_model_is_refused_not_called(self, client, tmp_path):
         resp, create = self._stream(
@@ -2655,7 +2655,7 @@ class TestStreamInferenceModel:
             '"domain": "personal"}, {"content": "Renders anim'
         )
         resp, _create = self._stream(
-            client, tmp_path, default_model="Qwen3.6-35B-A3B-GGUF", reply=reply
+            client, tmp_path, default_model="Qwen4-35B-A3B-GGUF", reply=reply
         )
 
         assert resp.status_code == 200
@@ -2677,7 +2677,7 @@ class TestStreamInferenceModel:
             ]
         )
         resp, _create = self._stream(
-            client, tmp_path, default_model="Qwen3.6-35B-A3B-GGUF", reply=reply
+            client, tmp_path, default_model="Qwen4-35B-A3B-GGUF", reply=reply
         )
 
         assert resp.status_code == 200

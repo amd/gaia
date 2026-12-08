@@ -84,6 +84,8 @@ MAX_SHEETS = 10
 MAX_CLAIMS = 200
 #: Values named per file in the correction and the note.
 _SHOWN = 5
+#: Room the listed figures may take, so the note's own cap never cuts one.
+_SHOWN_CHARS = 60
 
 
 @dataclass
@@ -2185,6 +2187,17 @@ def asks_for_invented_data(query: str, written: Collection[str] = ()) -> bool:
     return not _points_at_real_data(tokens, words, known)
 
 
+def _listed(values: Sequence[str], room: Optional[int] = None) -> str:
+    """Up to :data:`_SHOWN` whole *values*, within *room* characters, then a count."""
+    kept: List[str] = []
+    for value in values[:_SHOWN]:
+        if kept and room is not None and len(", ".join([*kept, value])) > room:
+            break
+        kept.append(value)
+    rest = len(values) - len(kept)
+    return ", ".join(kept) + (f" and {rest} more" if rest else "")
+
+
 def file_findings(
     files: Mapping[str, Sequence[Block]],
     records: Sequence[Dict[str, Any]],
@@ -2282,14 +2295,13 @@ def file_findings(
         if not missing:
             continue
         shown = list(dict.fromkeys(c.shown for c in missing))
-        listed = ", ".join(shown[:_SHOWN]) + (
-            f" and {len(shown) - _SHOWN} more" if len(shown) > _SHOWN else ""
-        )
+        listed = _listed(shown, _SHOWN_CHARS)
         name = re.split(r"[\\/]", path.rstrip("\\/"))[-1]
         findings.append(
             Finding(
                 FILE,
-                f"`{name}` has figures no tool result this turn supports: {listed}.",
+                f"`{name}` has figures no tool result this turn supports: "
+                f"{_listed(shown)}.",
                 f"`{name}` has figures I found no source for this turn: {listed}",
             )
         )
