@@ -278,7 +278,7 @@ Agent::Agent(const AgentConfig& config)
     }
 
     config_.apiKey = keyIfSet(config_);
-    lemonade_.setApiKey(config_.apiKey);
+    lemonade_.setApiKey(config_.apiKey, config_.apiKeyHeader);
     lemonade_.setAbortCheck([this] { return cancelRequested(); });
 
     // Create console based on config
@@ -326,7 +326,7 @@ void Agent::setConfig(const AgentConfig& newConfig) {
     }
     // Update LemonadeClient outside configMutex_ to avoid holding the lock
     // across external calls (guards against future LemonadeClient → Agent callbacks).
-    lemonade_.setApiKey(key);
+    lemonade_.setApiKey(key, newConfig.apiKeyHeader);
     lemonade_.setBaseUrl(newConfig.baseUrl);
     lemonade_.setModel(newConfig.modelId);
     lemonade_.setContextSize(newConfig.contextSize);

@@ -423,7 +423,7 @@ struct HttpClient::Impl {
             merged.emplace(kv.first, kv.second);
         }
         // An explicit Authorization header (an API key) wins over the URL's sign-in part.
-        if (!t.basicAuth.empty() && findHeader(merged, "authorization") == merged.end()) {
+        if (config.urlSignIn && !t.basicAuth.empty() && findHeader(merged, "authorization") == merged.end()) {
             merged.emplace("Authorization", t.basicAuth);
         }
         // Advertise only the encodings this build can decode so servers don't reply with br/zstd.
@@ -575,6 +575,8 @@ void HttpClient::removeDefaultHeader(const std::string& name) {
     auto existing = findHeader(headers, name);
     if (existing != headers.end()) headers.erase(existing);
 }
+
+void HttpClient::setUrlSignIn(bool enabled) { impl_->config.urlSignIn = enabled; }
 
 bool HttpClient::debug() const { return impl_->config.debug; }
 
