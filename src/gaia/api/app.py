@@ -21,6 +21,7 @@ from pathlib import Path
 from gaia.api.flagship import api_unavailable_reason
 from gaia.api.local_http import assert_bind_is_authenticated
 from gaia.api.sse_handler import warn_if_unconfirmed_tools_allowed
+from gaia.utils.process_tree import taskkill_exe
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +232,7 @@ def stop_server(port: int = 8080) -> None:
         try:
             if sys.platform.startswith("win"):
                 subprocess.run(
-                    ["taskkill", "/F", "/PID", str(pid)],
+                    [taskkill_exe(), "/F", "/PID", str(pid)],
                     capture_output=True,
                     timeout=5,
                     check=False,

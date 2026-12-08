@@ -1140,6 +1140,22 @@
     "title": "ChatRequest",
     "type": "object"
   },
+  "ChatRetentionSettings": {
+    "description": "``days``: 0 keeps everything; otherwise chats older than this are deleted.",
+    "properties": {
+      "days": {
+        "maximum": 3650.0,
+        "minimum": 0.0,
+        "title": "Days",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "days"
+    ],
+    "title": "ChatRetentionSettings",
+    "type": "object"
+  },
   "CloudUsageTokens": {
     "properties": {
       "answers": {
@@ -6966,6 +6982,31 @@
       "history"
     ],
     "title": "TemperatureUsage",
+    "type": "object"
+  },
+  "ThinkingRequest": {
+    "description": "``level`` None returns the model to its own default.",
+    "properties": {
+      "level": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Level"
+      },
+      "model": {
+        "title": "Model",
+        "type": "string"
+      }
+    },
+    "required": [
+      "model"
+    ],
+    "title": "ThinkingRequest",
     "type": "object"
   },
   "ToolConfirmRequest": {

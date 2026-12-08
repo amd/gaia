@@ -1246,6 +1246,52 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+const REMOTE_PICTURE_HOST = 'https://images.example.com';
+
+async function withReplyImages(page: Page): Promise<string[]> {
+    const remoteRequests: string[] = [];
+    await page.route(`${REMOTE_PICTURE_HOST}/**`, (route) => {
+        remoteRequests.push(route.request().url());
+        return route.fulfill({ status: 200, contentType: 'image/svg+xml', body: PICTURE });
+    });
+    await page.route('**/api/files/uploads/*', (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: PICTURE }));
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                messages: [
+                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'أرني الرسم البياني', created_at: NOW.toISOString(), rag_sources: null },
+                    {
+                        id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null,
+                        content: 'هذا هو الرسم البياني:\n\n'
+                            + `![مبيعات الربع الثالث](${REMOTE_PICTURE_HOST}/q3.png?notes=private)\n\n`
+                            + `Quarterly revenue chart: ![Q3 revenue by region](${REMOTE_PICTURE_HOST}/q3-region.png)\n\n`
+                            + 'لقطة الشاشة التي أرسلتها:\n\n![screenshot.png](/api/files/uploads/s1.png)',
+                    },
+                ],
+                total: 2,
+            },
+        }),
+    );
+    return remoteRequests;
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`a reply's remote images are links that load nothing, its uploads still show (${locale})`, async ({ page }, info) => {
+        let remote: string[] = [];
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { remote = await withReplyImages(p); });
+        const links = page.locator('a.md-remote-image');
+        await expect(links).toHaveCount(2);
+        await expect(links.first()).toHaveText('مبيعات الربع الثالث');
+        await expect(page.locator('.md-content img[src*="images.example.com"]')).toHaveCount(0);
+        const upload = page.locator('img.md-image');
+        await expect(upload).toBeVisible();
+        expect(await upload.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0), 'the uploaded image loads').toBe(true);
+        expect(await audit(page)).toEqual([]);
+        expect(remote, 'no remote image was fetched').toEqual([]);
+        await page.screenshot({ path: info.outputPath(`reply-images-${locale}.png`) });
+    });
+}
+
 const RAW_MODEL_ERROR = "Failed to start the query run: Failed to preload Lemonade model 'no-such-model-xyz-123' with ctx_size=65536 "
     + "on idle server at http://localhost:64679/api/v1: Failed to auto-download 'no-such-model-xyz-123': Download failed: "
     + 'When registering a new model, the model name must include the `user` namespace. Received: no-such-model-xyz-123';
@@ -2538,6 +2584,38 @@ test('resource usage strip', async ({ page }) => {
     await expectClearOfPanel(page);
     expect(await audit(page)).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar.png' });
+});
+
+test.describe('on a touch screen', () => {
+    // A touch device reports hover: none, where each stat's close button always shows.
+    test.use({ hasTouch: true, isMobile: true });
+    for (const lang of ['en', 'ar'] as const) {
+        test(`no stat's close button covers its label (${lang})`, async ({ page }) => {
+            await open(page, `#${ANSWER_SESSION}`, lang, withResourceStrip);
+            expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
+            const tiles = page.locator('.resource-strip li[data-kind]');
+            await expect(tiles).toHaveCount(10);
+            const covered = await tiles.evaluateAll((items) =>
+                items.flatMap((li) => {
+                    const x = li.querySelector('.resource-tile-x')?.getBoundingClientRect();
+                    const label = li.querySelector('.resource-label');
+                    if (!x || !label) return [];
+                    // The text a person sees: not the full name kept for screen readers.
+                    const seen = [...label.childNodes].filter((n) => !(n instanceof Element && n.classList.contains('resource-sr-only')));
+                    const hit = seen.some((node) => {
+                        const range = document.createRange();
+                        range.selectNodeContents(node);
+                        return [...range.getClientRects()].some(
+                            (r) => r.width > 0 && r.left < x.right && r.right > x.left && r.top < x.bottom && r.bottom > x.top,
+                        );
+                    });
+                    return hit ? [label.textContent ?? ''] : [];
+                }),
+            );
+            expect(covered).toEqual([]);
+            await page.screenshot({ path: `visual/test-results/resource-strip-touch-${lang}.png` });
+        });
+    }
 });
 
 test('closing the resource usage strip says how to bring it back', async ({ page }) => {
@@ -4306,6 +4384,7 @@ for (const locale of ['ar', 'en']) {
         test('the model in use and its controls sit above the list', async ({ page }) => {
             await openModelPage(page, locale);
             await expect(page.locator('#ctx-size')).toBeVisible();
+            await expect(page.locator('#thinking-level')).toBeVisible();
             const pane = await page.locator('.settings-scroll').boundingBox();
             const context = await page.locator('#ctx-size').boundingBox();
             expect(context!.y + context!.height).toBeLessThan(pane!.y + pane!.height);
@@ -4650,6 +4729,27 @@ for (const locale of ['ar', 'en']) {
             expect(await audit(page)).toEqual([]);
         });
     }
+}
+
+// Settings › Privacy › Delete old chats: on, then saved with chats deleted.
+for (const locale of ['ar', 'en']) {
+    test(`old-chat deletion (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withSettingsPanes);
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+        const section = page.locator('.settings-disclosure', { has: page.locator('#retention-days') });
+        await section.locator('summary').click();
+        const days = page.locator('#retention-days');
+        await expect(days).toHaveValue('30');
+        await expect(page.locator('#retention-enabled')).toBeChecked();
+        await shot(page, `privacy-retention-${locale}-on`);
+        await days.fill('90');
+        await section.locator('.btn-primary').click();
+        await expect(section.locator('.settings-ok[role="status"]')).toContainText(locale === 'en' ? 'Deleted 4 chats older than 90 days' : '90');
+        await section.locator('.settings-ok').scrollIntoViewIfNeeded();
+        await shot(page, `privacy-retention-${locale}-saved`);
+        expect(await audit(page)).toEqual([]);
+    });
 }
 
 // Settings › Features: the mode cards, the part switches and their notes, in each state.
@@ -5796,7 +5896,7 @@ expect(await forcedLeftToRight(page)).toEqual([]);
 
 const MONTH_SPENDING = {
     month: '2026-10', total_usd: 3.42, turns: 37, unpriced_turns: 4, unreported_turns: 5,
-    limit_usd: 20, state: 'ok', by_model: [], price_source: 'list price',
+    limit_usd: 20, state: 'ok', by_model: [], price_source: 'list price', may_raise: true,
 };
 
 for (const locale of ['ar', 'en']) {
@@ -5814,6 +5914,24 @@ for (const locale of ['ar', 'en']) {
         await spending.scrollIntoViewIfNeeded();
         await scrollPane(page, 'bottom');
         await shot(page, `spending-month-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, 'section.spending')).toEqual([]);
+    });
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`monthly spending limit over mobile access can only be lowered (${locale})`, async ({ page }) => {
+        await openModelPage(page, locale);
+        await page.route((url) => url.pathname === '/api/spending', (route) => route.fulfill({
+            json: { ...MONTH_SPENDING, total_usd: 21.5, state: 'reached', may_raise: false },
+        }));
+        await page.getByRole('radio', { name: /Fireworks AI/ }).click();
+        const spending = page.locator('section.spending');
+        await expect(spending.locator('p[role="note"]')).toBeVisible();
+        await expect(spending.getByRole('button')).toHaveCount(1);
+        await spending.scrollIntoViewIfNeeded();
+        await scrollPane(page, 'bottom');
+        await shot(page, `spending-phone-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, 'section.spending')).toEqual([]);
     });

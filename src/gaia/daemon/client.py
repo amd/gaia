@@ -696,6 +696,21 @@ def _spawn_and_wait(
                 on_progress(elapsed)
         rc = proc.poll()
         if rc is not None:
+            # Code 0 is a clean bow-out: another daemon came up for this home
+            # first, e.g. one a killed launcher spawned just before releasing the lock.
+            other = read_instance() if rc == 0 else None
+            if (
+                other is not None
+                and not _is_spawned_daemon(other.pid, proc.pid)
+                and is_live(other)
+            ):
+                _check_version(other)
+                logger.info(
+                    "daemon: pid=%s port=%s already serves this home; using it",
+                    other.pid,
+                    other.port,
+                )
+                return other
             raise DaemonStartError(
                 f"the daemon process exited early (code {rc}) before registering. "
                 f"See the daemon log at {paths.log_path()}."

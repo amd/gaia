@@ -73,6 +73,15 @@ std::string resolveLocation(const std::string& origin, const std::string& path,
     return origin + base.substr(0, base.rfind('/') + 1) + location;
 }
 
+bool isLoopbackV4(uint32_t a) { return (a >> 24) == 127; }
+
+bool isLoopbackV6(const uint8_t* b) {
+    for (int i = 0; i < 15; ++i) {
+        if (b[i] != 0) return false;
+    }
+    return b[15] == 1;
+}
+
 bool isPrivateV4(uint32_t a) {  // host byte order
     const uint8_t b0 = a >> 24, b1 = (a >> 16) & 0xFF;
     return b0 == 0 || b0 == 10 || b0 == 127 || (b0 == 169 && b1 == 254) ||
@@ -219,7 +228,7 @@ void WebTools::setLookupObserverForTests(std::function<void(const std::string& h
 namespace {
 
 // The system resolver's answer for a host name, screened like an address.
-WebTools::HostCheck resolveName(const std::string& host) {
+WebTools::HostCheck resolveName(const std::string& host, bool allowLoopback) {
     WebTools::HostCheck check;
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
@@ -235,10 +244,14 @@ WebTools::HostCheck resolveName(const std::string& host) {
         char text[INET6_ADDRSTRLEN] = {};
         if (inet_ntop(ai->ai_family, raw, text, sizeof text) == nullptr) continue;
         if (check.address.empty()) check.address = text;
-        const bool local =
-            ai->ai_family == AF_INET
-                ? isPrivateV4(ntohl(reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr.s_addr))
-                : isPrivateV6(reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr.s6_addr);
+        bool local = false;
+        if (ai->ai_family == AF_INET) {
+            const uint32_t a = ntohl(reinterpret_cast<const sockaddr_in*>(ai->ai_addr)->sin_addr.s_addr);
+            local = isPrivateV4(a) && !(allowLoopback && isLoopbackV4(a));
+        } else {
+            const uint8_t* b = reinterpret_cast<const sockaddr_in6*>(ai->ai_addr)->sin6_addr.s6_addr;
+            local = isPrivateV6(b) && !(allowLoopback && isLoopbackV6(b));
+        }
         if (local) check.blocked = text;
     }
     freeaddrinfo(res);
@@ -247,7 +260,8 @@ WebTools::HostCheck resolveName(const std::string& host) {
 
 }  // namespace
 
-WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::function<bool()>& giveUp) {
+WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::function<bool()>& giveUp,
+                                         bool allowLoopback) {
     HostCheck check;
     if (host.find(':') != std::string::npos) {
         in6_addr a6{};
@@ -256,7 +270,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
         if (inet_ntop(AF_INET6, &a6, text, sizeof text) == nullptr) return check;
         check.resolved = true;
         check.address = host;  // keeps a zone, which the request needs
-        if (isPrivateV6(a6.s6_addr)) check.blocked = text;
+        if (isPrivateV6(a6.s6_addr) && !(allowLoopback && isLoopbackV6(a6.s6_addr))) check.blocked = text;
         return check;
     }
     if (const auto numeric = numericV4(host)) {
@@ -265,7 +279,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
         check.resolved = true;
         check.address = std::to_string(a >> 24) + "." + std::to_string((a >> 16) & 0xFF) + "." +
                         std::to_string((a >> 8) & 0xFF) + "." + std::to_string(a & 0xFF);
-        if (isPrivateV4(a)) check.blocked = check.address;
+        if (isPrivateV4(a) && !(allowLoopback && isLoopbackV4(a))) check.blocked = check.address;
         return check;
     }
 #ifdef _WIN32
@@ -281,6 +295,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
     // finish on its own; the resolver's own timeout bounds how long it lives.
     struct Lookup {
         std::string host;
+        bool allowLoopback = false;
         std::function<void(const std::string&)> observer;
         std::mutex mu;
         std::condition_variable cv;
@@ -290,6 +305,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
     };
     auto lookup = std::make_shared<Lookup>();
     lookup->host = host;
+    lookup->allowLoopback = allowLoopback;
     {
         std::lock_guard<std::mutex> lock(lookupObserverMu);
         lookup->observer = lookupObserver;
@@ -299,7 +315,7 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
         std::exception_ptr error;
         try {
             if (lookup->observer) lookup->observer(lookup->host);
-            found = resolveName(lookup->host);
+            found = resolveName(lookup->host, lookup->allowLoopback);
         } catch (...) {
             error = std::current_exception();
         }
@@ -321,11 +337,31 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
 
 namespace {
 
+// True when GAIA_WEB_ALLOWED_HOSTS names `host` exactly, as the Python agent's
+// _loopback_allowed_hosts reads it: comma-separated, each entry trimmed, case kept.
+bool loopbackAllowedFor(const std::string& host) {
+    const std::string raw = getEnvVar("GAIA_WEB_ALLOWED_HOSTS");
+    const char* space = " \t\r\n\v\f";
+    size_t start = 0;
+    while (start <= raw.size()) {
+        const size_t comma = raw.find(',', start);
+        std::string entry = raw.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        const size_t first = entry.find_first_not_of(space);
+        if (first != std::string::npos) {
+            entry = entry.substr(first, entry.find_last_not_of(space) - first + 1);
+            if (entry == host) return true;
+        }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return false;
+}
+
 // The first local/private address `host` resolves to, or "" when all are public.
 // `resolved` is false when the name could not be looked up, or the clock ran out first.
 // `first` gets the address for the request to connect to.
 std::string privateAddressOf(const std::string& host, const CallClock& clock, bool& resolved, std::string& first) {
-    const WebTools::HostCheck c = WebTools::checkHost(host, clock.check());
+    const WebTools::HostCheck c = WebTools::checkHost(host, clock.check(), loopbackAllowedFor(host));
     resolved = c.resolved;
     first = c.address;
     return c.blocked;
@@ -765,10 +801,66 @@ void WebPageCache::clear() {
     bytes_ = 0;
 }
 
-void WebTools::registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache) {
+void WebTools::registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache,
+                           std::function<std::string()> userText) {
     registry.registerTool(webFetch(std::move(cache)));
     registry.registerTool(webSearch());
-    registry.registerTool(openUrl());
+    registry.registerTool(openUrl(nullptr, std::move(userText)));
+}
+
+namespace {
+
+// A link as a person names it: the scheme apart ("" when none), the host in lower case, no trailing '/'.
+struct NamedUrl {
+    std::string scheme;
+    std::string rest;
+};
+
+NamedUrl asNamed(std::string url) {
+    NamedUrl n;
+    for (const char* scheme : {"https", "http"}) {
+        const std::string prefix = std::string(scheme) + "://";
+        if (url.size() >= prefix.size() &&
+            std::equal(prefix.begin(), prefix.end(), url.begin(),
+                       [](char a, char b) { return a == std::tolower(static_cast<unsigned char>(b)); })) {
+            n.scheme = scheme;
+            url.erase(0, prefix.size());
+            break;
+        }
+    }
+    while (!url.empty() && url.back() == '/') url.pop_back();
+    const size_t slash = url.find('/');
+    std::transform(url.begin(), slash == std::string::npos ? url.end() : url.begin() + static_cast<std::ptrdiff_t>(slash),
+                   url.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    n.rest = std::move(url);
+    return n;
+}
+
+}  // namespace
+
+bool WebTools::urlTypedIn(const std::string& text, const std::string& url) {
+    const NamedUrl wanted = asNamed(trimAscii(url));
+    if (wanted.scheme.empty() || wanted.rest.empty()) return false;
+    const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+    const std::string opens = "([<\"'`";
+    // Sentence punctuation and closing brackets may follow a link without being part of it.
+    const std::string trailing = ".,;:!?)]>\"'`";
+    size_t at = 0;
+    while (at < text.size()) {
+        while (at < text.size() && space(text[at])) ++at;
+        size_t end = at;
+        while (end < text.size() && !space(text[end])) ++end;
+        size_t from = at, to = end;
+        while (from < to && opens.find(text[from]) != std::string::npos) ++from;
+        while (to > from && trailing.find(text[to - 1]) != std::string::npos) --to;
+        if (to > from) {
+            const NamedUrl typed = asNamed(text.substr(from, to - from));
+            // A typed scheme must be the one opened; a bare "example.com/x" may open either.
+            if (typed.rest == wanted.rest && (typed.scheme.empty() || typed.scheme == wanted.scheme)) return true;
+        }
+        at = end;
+    }
+    return false;
 }
 
 namespace {
@@ -792,7 +884,7 @@ bool openInBrowser(const std::string& url) {
 
 }  // namespace
 
-ToolInfo WebTools::openUrl(UrlOpener opener) {
+ToolInfo WebTools::openUrl(UrlOpener opener, std::function<std::string()> userText) {
     ToolInfo info;
     info.name = "open_url";
     info.description =
@@ -801,7 +893,14 @@ ToolInfo WebTools::openUrl(UrlOpener opener) {
     info.parameters = {{"url", ToolParamType::STRING, true, "Public http:// or https:// URL to open"}};
     if (!opener) opener = openInBrowser;
     info.callback = [opener](const json& args) { return doOpenUrl(args, opener); };
-    info.policy = ToolPolicy::ALLOW;
+    // The page loads in the user's own browser, signed in to their sites, so the user sees the link first,
+    // unless they typed it themselves this turn.
+    info.policy = ToolPolicy::CONFIRM;
+    if (userText) {
+        info.needsConfirm = [userText](const json& args) {
+            return !urlTypedIn(userText(), trimAscii(args.value("url", "")));
+        };
+    }
     return info;
 }
 

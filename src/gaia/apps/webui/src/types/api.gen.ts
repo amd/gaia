@@ -31,6 +31,7 @@ export interface ApiSchemas {
   CancelStreamRequest: CancelStreamRequest;
   ChatModelRequest: ChatModelRequest;
   ChatRequest: ChatRequest;
+  ChatRetentionSettings: ChatRetentionSettings;
   CloudUsageTokens: CloudUsageTokens;
   CommandOutputResponse: CommandOutputResponse;
   CommitRequest: CommitRequest;
@@ -158,6 +159,7 @@ export interface ApiSchemas {
   TaskCreate: TaskCreate;
   TaskStatusUpdate: TaskStatusUpdate;
   TemperatureUsage: TemperatureUsage;
+  ThinkingRequest: ThinkingRequest;
   ToolConfirmRequest: ToolConfirmRequest;
   TurnRouteResponse: TurnRouteResponse;
   TurnSummaryCost: TurnSummaryCost;
@@ -532,6 +534,12 @@ export interface PickedRect {
   width: number;
   x: number;
   y: number;
+}
+/**
+ * ``days``: 0 keeps everything; otherwise chats older than this are deleted.
+ */
+export interface ChatRetentionSettings {
+  days: number;
 }
 export interface CloudUsageTokens {
   answers: number;
@@ -1855,6 +1863,13 @@ export interface TaskCreate {
 export interface TaskStatusUpdate {
   result?: string | null;
   status: string;
+}
+/**
+ * ``level`` None returns the model to its own default.
+ */
+export interface ThinkingRequest {
+  level?: string | null;
+  model: string;
 }
 /**
  * Request body for the tool confirmation endpoint.

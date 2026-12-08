@@ -131,7 +131,7 @@ for the version you have.
 ## 5. Prerequisites — the `gaia` CLI and a local Lemonade server
 
 The terminal UI starts the GAIA daemon from the **Python `gaia` CLI**, which this
-package does not install. It must be on `PATH` and be **0.27.2 or newer**: without
+package does not install. It must be on `PATH` and be **0.28.0 or newer**: without
 it the daemon never comes up, and an older one starts but cannot run this agent
 (see [Gotchas](#gotchas--read-before-debugging)). Install it with
 `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows:
@@ -146,8 +146,9 @@ does not install. Required before any query succeeds:
    own Lemonade when it starts it; a Lemonade you run yourself is refused below
    that version, and the `hint` says so.
 2. The machine's default chat model downloaded — run `gaia init`. It picks
-   `Qwen3.6-35B-A3B-GGUF` where a GPU holds it (~27 GB for models,
-   weights plus context cache — a 64 GB+ Strix Halo or a 32 GB GPU) and
+   `Qwen4-35B-A3B-GGUF` where a GPU holds it (~42 GB for models,
+   weights plus context cache — a 64 GB+ Strix Halo or a 48 GB GPU; needs
+   Lemonade 2026.50.3+) and
    `Gemma-4-E4B-it-GGUF` on 24 GB+ PCs and 10–24 GB GPUs, `Qwen3.5-4B-GGUF` on an
    8 GB GPU, and `Qwen3.5-2B-GGUF` on PCs with 16 GB of RAM or less (CPU-only
    included), and records the pick as
@@ -390,19 +391,34 @@ Rules a client must respect:
 Read this before you design a workflow around it. This section is about the HTTP
 surface — the agent's other transport can collect an approval; see SPEC §5.5.
 
-Thirteen of the agent's 107 tools mutate the machine and need explicit approval
-before they run. (Gemma 4 E4B, on the GPU or the NPU, gets fewer: it is not
+Nineteen of the agent's 107 tools mutate the machine or reach private data, and
+need explicit approval before they run. (Gemma 4 E4B, on the GPU or the NPU, gets fewer: it is not
 offered the scratchpad, email, send-email, calendar, image-generation or skill-hub
-tools, so `install_skill` and `remove_skill` never reach it.) Ten sit in the base `TOOLS_REQUIRING_CONFIRMATION` set —
+tools, so `install_skill` and `remove_skill` never reach it.) Sixteen sit in the base `TOOLS_REQUIRING_CONFIRMATION` set —
 **`write_file`**, **`edit_file`**, **`run_shell_command`**,
 **`wait_for_condition`**, which re-runs a shell command until it succeeds,
 **`execute_python_file`**, **`run_python`**, **`notify_desktop`**, which spawns
 a PowerShell child on Windows to draw the notification, **`install_cli`** /
 **`sign_in_cli`**, which install software and sign a CLI in to the user's
-account, and **`forget_everything`**, which erases all memory except learned skills — and the flagship adds three of its own
+account, **`forget_everything`**, which erases all memory except learned skills,
+**`take_screenshot`**, **`read_clipboard`** and **`list_windows`**, which read
+what is on screen, on the clipboard or in open window titles,
+**`write_clipboard`**, which replaces what the user pastes next, **`open_url`**,
+which opens the page in the user's own signed-in browser, and
+**`search_documentation`**, which runs the Context7 npm package and sends the
+query to context7.com (the first five don't ask when the user's own
+message plainly requests the action or names the exact address `open_url`
+opens, and "always" covers any of the six for the rest of the chat) — and the flagship adds three of its own
 (`CONFIRMATION_REQUIRED_TOOLS`): **`install_skill`**, **`capture_skill`**, and
 **`remove_skill`**, because installing or capturing a skill writes third-party
 content under `~/.gaia/skills` and removing one deletes it.
+Some calls of ungated tools ask too: the first `browser_open` in a chat that
+would use a saved sign-in for a site, and a `download_file` that would save a
+file run later on its own (`conftest.py`, `.envrc`, a git hook, a shell
+profile). While a loaded skill grants `python` or `pytest`, "accept edits"
+does not cover `.py` or pytest config files. A user message naming the file
+or address is the approval; full access never asks. `load_skill` lists the
+programs a skill now runs unasked in `command_grants`.
 The bundled `send-email` skill's eight tools join the list when the skill loads,
 and its manifest marks six `requires_confirmation`: **`send-email/send_now`**,
 **`send-email/send_draft`**, **`send-email/reply_to_message`** and
@@ -433,7 +449,7 @@ land is additionally **code-inert**: its instructions load, but any
 `tools.py`/scripts stay unregistered until a human runs
 `gaia skill promote <name>` in a terminal. Everything else — reading,
 indexing, querying, web fetching, the other memory tools, and the read-only `check_cli_setup`
-— runs without asking. A write or edit inside the agent's own scratch
+— runs without asking. One exception: a web call that would carry private text asks first. Once a request has read your mail, memory, past chats, clipboard, open windows, documents, a connected service or a file outside the chat's folders, a search, page fetch, text typed into a page, or MCP call holding text from that read asks, with a note naming where the text came from. GAIA matches the text itself, also when it is percent-, base64- or hex-encoded or split across several calls, so a search or page that carries none of it never asks. A call your own message asked for ("search the web for…", "open that link", an address you named) and text you typed yourself don't ask, Full access never asks, and an approval covers only that one call. The prompt's `prompt_context.risk_note` names the source; "always" is not offered for it. A write or edit inside the agent's own scratch
 folder (`.gaia-scratch` in the chat's own folder when the chat may already use it, else `gaia-scratch-…` under the system temp folder) runs without asking too,
 so running a script from it asks every time and carries no `always_scope`. So does a shell command run there or naming a path there, and a script handed a scratch path as an argument.
 
@@ -811,7 +827,7 @@ There is no silent null.
   temp dir) is dropped, and a **shared** bin directory is moved to the end
   instead of removed, so the `python3` / `lemonade-server` / real `gaia` beside
   it stay reachable. If the Python CLI isn't installed anywhere, the daemon never
-  comes up. It must also be **0.27.2+**: an older core's daemon starts fine but
+  comes up. It must also be **0.28.0+**: an older core's daemon starts fine but
   cannot run this agent, which reads as a UI with a dead agent rather than as
   a version problem.
 - **The TUI is installed as `gaia-cli`, never `gaia`** — the terminal-hub artifact

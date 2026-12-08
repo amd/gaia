@@ -4,6 +4,7 @@
 #include "gaia/memory_store.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -497,6 +498,31 @@ void MemoryStore::importOldStore(const std::string& path) {
     }
 }
 
+namespace {
+
+// A later chat finds a fact by its words; a bare value ("192.168.1.1") has none.
+bool namesWhatItIs(const std::string& fact) {
+    int letters = 0;
+    for (const unsigned char c : fact) {
+        if (c >= 0x80) return true;  // any non-ASCII script
+        letters = std::isalpha(c) ? letters + 1 : 0;
+        if (letters >= 2) return true;
+    }
+    return false;
+}
+
+// The model's remember/update_memory only: the Memory page stores what the user typed.
+std::optional<json> bareValueRefusal(const std::string& fact) {
+    if (fact.find_first_not_of(" \t\r\n") == std::string::npos || namesWhatItIs(fact)) return std::nullopt;
+    return json{{"status", "error"},
+                {"error", "Not stored: \"" + fact +
+                              "\" has no words saying what it is, so a later chat could neither find nor use "
+                              "it. Call again with the user's full statement, e.g. \"The office printer is at "
+                              "10.0.0.7\"."}};
+}
+
+}  // namespace
+
 std::string MemoryStore::remember(const std::string& rawContent, const std::string& category,
                                   const std::string& domain, const std::string& entity,
                                   bool sensitive, const std::string& rawDueAt) {
@@ -748,7 +774,57 @@ std::int64_t eraseCountOf(Database& db) {
     }
 }
 
+// Whether a sentence of the user's own message asks for an action named by `verb`, as the
+// Python store reads a forget request: a plain question ("Did you forget X?") asks nothing,
+// a polite one ("Could you forget X?") does, and a negation before the verb keeps the fact.
+bool sentenceAsks(const std::string& sentence, const std::regex& verb) {
+    static const std::regex politeAsk(R"(^\s*(?:please\s+)?(?:can|could|would|will)\s+you\b)", std::regex::icase);
+    static const std::regex leadBoundary(R"(;|\b(?:and|but|then|so|since|because)\b)", std::regex::icase);
+    static const std::regex asides(
+        R"(^(?:\s*(?:never\s+mind|no\s+worries|don'?t\s+worry(?:\s+about\s+it)?|do\s+not\s+worry(?:\s+about\s+it)?)[,.!]?\s*)+)",
+        std::regex::icase);
+    static const std::regex negation(R"(n't\b|\b(?:not|never|dont|didnt|doesnt|wont|cant)\b)", std::regex::icase);
+    const auto end = sentence.find_last_not_of(" \t\r");
+    if (end != std::string::npos && sentence[end] == '?' && !std::regex_search(sentence, politeAsk)) return false;
+    for (auto it = std::sregex_iterator(sentence.begin(), sentence.end(), verb); it != std::sregex_iterator(); ++it) {
+        std::string lead = sentence.substr(0, static_cast<std::size_t>(it->position()));
+        std::smatch last;
+        for (auto b = std::sregex_iterator(lead.begin(), lead.end(), leadBoundary); b != std::sregex_iterator(); ++b) {
+            last = *b;
+        }
+        if (!last.empty()) lead = last.suffix().str();
+        lead = std::regex_replace(lead, asides, "");
+        if (!std::regex_search(lead, negation)) return true;
+    }
+    return false;
+}
+
+bool messageAsks(std::string text, const std::regex& verb) {
+    for (const char* curly : {"\xE2\x80\x99", "\xE2\x80\x98"}) {
+        for (auto at = text.find(curly); at != std::string::npos; at = text.find(curly, at + 1)) {
+            text.replace(at, 3, "'");
+        }
+    }
+    static const std::regex sentenceRe(R"([^.!?\n]+[.!?]*)");
+    for (auto it = std::sregex_iterator(text.begin(), text.end(), sentenceRe); it != std::sregex_iterator(); ++it) {
+        if (sentenceAsks(it->str(), verb)) return true;
+    }
+    return false;
+}
+
 }  // namespace
+
+bool MemoryStore::asksToForget(const std::string& userText) {
+    static const std::regex verb(R"(\b(?:forget|erase|delete|remove)\b)", std::regex::icase);
+    return messageAsks(userText, verb);
+}
+
+bool MemoryStore::asksToChangeMemory(const std::string& userText) {
+    static const std::regex verb(
+        R"(\b(?:update|change|correct|actually|anymore|no\s+longer)\b|\b(?:i|is|are)\s+now\b|\bnow\s+(?:i|my)\b|\bi(?:'ve|\s+have)?\s+(?:moved|switched|changed)\b)",
+        std::regex::icase);
+    return messageAsks(userText, verb);
+}
 
 std::int64_t MemoryStore::eraseCount() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -882,7 +958,7 @@ std::string MemoryStore::promptBlock(int limit) {
     return out + "Use recall to look up other remembered facts when they could matter.\n";
 }
 
-void MemoryStore::registerTools(ToolRegistry& registry) {
+void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::string()> userText) {
     ToolInfo remember;
     remember.name = "remember";
     remember.description =
@@ -899,6 +975,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     };
     remember.policy = ToolPolicy::ALLOW;
     remember.callback = [this](const json& a) -> json {
+        if (auto refused = bareValueRefusal(a.value("fact", ""))) return *refused;
         try {
             const std::string id =
                 this->remember(a.value("fact", ""), a.value("category", "fact"), a.value("domain", ""),
@@ -941,8 +1018,11 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     update.description = "Replace the text of a remembered fact (by id from recall) when it changed.";
     update.parameters = {{"id", ToolParamType::STRING, true, "Memory id."},
                          {"fact", ToolParamType::STRING, true, "The corrected statement."}};
-    update.policy = ToolPolicy::ALLOW;
+    update.policy = ToolPolicy::CONFIRM;
+    // The user's own request to change a memory is their consent; a change the model chose asks.
+    if (userText) update.needsConfirm = [userText](const json&) { return !asksToChangeMemory(userText()); };
     update.callback = [this](const json& a) -> json {
+        if (auto refused = bareValueRefusal(a.value("fact", ""))) return *refused;
         try {
             if (!this->update(a.value("id", ""), a.value("fact", ""))) {
                 return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
@@ -958,7 +1038,8 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     forget.name = "forget";
     forget.description = "Delete one remembered fact by id (from recall).";
     forget.parameters = {{"id", ToolParamType::STRING, true, "Memory id."}};
-    forget.policy = ToolPolicy::ALLOW;
+    forget.policy = ToolPolicy::CONFIRM;
+    if (userText) forget.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
     forget.callback = [this](const json& a) -> json {
         try {
             if (!this->forget(a.value("id", ""))) {

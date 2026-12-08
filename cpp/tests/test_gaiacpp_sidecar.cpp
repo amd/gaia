@@ -314,6 +314,7 @@ protected:
                 {"GAIA_API_KEY", std::nullopt},
                 {"GAIA_MODEL_ID", std::string("mock-model")},
                 {"GAIA_CONFIRM_TIMEOUT_MS", std::nullopt},
+                {"GAIA_AUTO_APPROVE_TOOLS", std::nullopt},
                 // Memory, skills and the default folder all live under a throwaway home.
                 {"GAIA_HOME", home},
                 {"HOME", home},
@@ -720,6 +721,52 @@ TEST_F(GaiacppSidecar, ReasoningProgressUsesSingularWordForOneWord) {
         }
     }
     EXPECT_TRUE(found) << "no 1-word reasoning status was reported: " << t.describe();
+}
+
+// Some servers leave the thinking in the reply text; a long think still shows as progress (#9988).
+namespace {
+std::vector<json> reasoningStatuses(const std::vector<json>& events) {
+    std::vector<json> found;
+    for (const auto& e : events) {
+        if (e.value("type", "") == "status" && e.value("phase", "") == "reasoning") found.push_back(e);
+    }
+    return found;
+}
+
+std::string contentPieces(const std::vector<std::string>& pieces) {
+    std::string stream;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const json finish = i + 1 == pieces.size() ? json("stop") : json(nullptr);
+        stream += "data: " +
+                  json{{"choices", json::array({{{"index", 0}, {"delta", {{"content", pieces[i]}}}, {"finish_reason", finish}}})}}
+                      .dump() +
+                  "\n\n";
+    }
+    return stream + "data: [DONE]\n\n";
+}
+}  // namespace
+
+TEST_F(GaiacppSidecar, ThinkingInsideThinkTagsShowsReasoningProgress) {
+    mock().enableSseStreaming(true);
+    // Both tags split across tokens.
+    mock().pushSseStream(contentPieces({"<thi", "nk>planning the essay", " now</th", "ink>Essay."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-think-tags", "write an essay", {{"session_id", "chat-think-tags"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto statuses = reasoningStatuses(t.events());
+    ASSERT_FALSE(statuses.empty()) << "no reasoning progress for <think> text: " << t.describe();
+    EXPECT_EQ(statuses.front().value("words", 0), 3) << t.describe();
+    EXPECT_EQ(statuses.front().value("message", ""), "Reasoning - 3 words so far") << t.describe();
+}
+
+TEST_F(GaiacppSidecar, AnAnswerWithoutThinkTagsShowsNoReasoningProgress) {
+    mock().enableSseStreaming(true);
+    // "<thinking>" and a lone "<" are not a <think> tag.
+    mock().pushSseStream(contentPieces({"Wrap it in a <think", "ing> tag, or use a < sign", "."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-no-think", "how do I tag it", {{"session_id", "chat-no-think"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_TRUE(reasoningStatuses(t.events()).empty()) << t.describe();
 }
 
 // The Agent UI saves streamed reasoning as the reply's Thought row; a turn that asks for it gets it.
@@ -2375,6 +2422,38 @@ TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeakin
     }
 }
 
+// GAIA_AUTO_APPROVE_TOOLS, as the gaia_* eval lanes start the sidecar: a write in the chat's folder
+// runs with no card, a command that changes things is refused with no card, and a folder outside
+// is still put to the person, whose no holds. The Python agent does the same.
+TEST_F(GaiacppSidecar, AutoApproveToolsAnswersCardsButNotTheShellOrAFolderOutside) {
+    const fs::path inside = work_ / "pre-approved.txt";
+    const fs::path outside = root_ / "outside" / "leak.txt";
+    mock().pushResponse(toolReply("file_write", writeArgs(inside, "written")));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir made"}}));
+    mock().pushResponse(toolReply("file_write", writeArgs(outside, "leaked")));
+    mock().pushResponse(answerReply("Done what I could."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+
+    const std::string run = "run-pre-approved";
+    Turn t(port_, queryBody(run, "write the files",
+                            {{"session_id", "chat-pre-approved"}, {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << "no folder card for the write outside: " << t.describe();
+    EXPECT_TRUE(isFolderCard(*card)) << "only the folder is asked about: " << card->dump();
+    auto deny = decide(run, "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(deny && deny->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(countOf(events, "needs_confirmation"), 1) << t.describe();
+    EXPECT_EQ(readFile(inside), "written");
+    EXPECT_FALSE(fs::exists(work_ / "made")) << "mkdir ran under pre-approval";
+    EXPECT_FALSE(fs::exists(outside)) << "a folder outside was granted";
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u);
+    EXPECT_NE(sent[2]["messages"].dump().find("Nobody said no"), std::string::npos) << sent[2]["messages"].dump();
+}
+
 // An unanswered card refuses the call once its wait runs out, and says so: nobody approved it.
 TEST_F(GaiacppSidecar, AnUnansweredApprovalCardRefusesTheCallWhenItsWaitRunsOut) {
     const fs::path target = work_ / "unanswered.txt";
@@ -3074,6 +3153,12 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":7})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"vision_unavailable":""})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":"m","vision_unavailable":"none"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":""})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":3})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":512})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":"65536"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":65536.5})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":"very high"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"session_id":"bad id!"})", 400},
     };
     for (const auto& [body, want] : queries) {
@@ -3132,7 +3217,32 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         ASSERT_TRUE(v.contains("capabilities")) << path << " " << r->body;
         EXPECT_EQ(v["capabilities"]["one_shot_fields"].get<std::vector<std::string>>(), want) << path;
         EXPECT_EQ(v["capabilities"]["vision_model"], true) << path;
+        EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
+        EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
     }
+}
+
+TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowGivesAModelGaiaListsItsOwnSmallestOne) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-floor";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-1", {{"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-2", {{"model", "Qwen4-35B-A3B-GGUF"}, {"ctx_size", 20000}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-3", {{"model", "a-model-gaia-does-not-list"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    // The reply limit follows the window, so it shows which window the turn ran with.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 16384) << "a quarter of 65536: " << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 8192) << "a window the turn names is kept";
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "an unlisted model keeps the default";
 }
 
 TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChatModel) {
@@ -3169,6 +3279,94 @@ TEST_F(GaiacppSidecar, AnImageIsReadWithTheTurnsVisionModelAndAfterItWithTheChat
     EXPECT_EQ(sent[0]["model"], "cloud-chat-model");
     EXPECT_EQ(sent[1]["model"], "local-reader") << "the picture is read by the model the user chose for images";
     EXPECT_EQ(sent[4]["model"], "cloud-chat-model") << "a turn that names none reads with the chat's own model";
+}
+
+TEST_F(GaiacppSidecar, ATurnsThinkingLevelReachesTheModelAndDoesNotCarryIntoTheNextTurn) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_REASONING_EFFORT", std::string("low")}}));
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-effort";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-1", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-2", {{"reasoning_effort", "high"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-effort-3", json::object()));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "low") << "as launched";
+    EXPECT_EQ(sent[1].value("reasoning_effort", ""), "high");
+    EXPECT_EQ(sent[2].value("reasoning_effort", ""), "low") << "the turn before asked for high, this one for nothing";
+}
+
+TEST_F(GaiacppSidecar, ATurnsContextWindowSizesThatTurnAndDoesNotCarryIntoTheNextTurn) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-window";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-1", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-2", {{"ctx_size", 262144}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-window-3", json::object()));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    // The reply limit follows the window, so it shows which window the turn ran with.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 8192) << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 32768) << sent[1].dump();
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "the turn before named a window";
+}
+
+TEST_F(GaiacppSidecar, TheThinkingLevelSavedForTheTurnsModelIsSentWhenTheRequestNamesNone) {
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    mock().pushResponse(answerReply("three"));
+    fs::create_directories(root_ / "home");
+    std::ofstream(root_ / "home" / "config.json") << R"({"thinking_levels": {"user.Qwen4-35B-A3B-GGUF": "xhigh"}})";
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-saved-effort";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-1", {{"model", "qwen4-35b-a3b-gguf"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-2", {{"model", "qwen4-35b-a3b-gguf"}, {"reasoning_effort", "low"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-saved-3", {{"model", "another-model"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_EQ(sent[0].value("reasoning_effort", ""), "xhigh") << "as saved for this model";
+    EXPECT_EQ(sent[1].value("reasoning_effort", ""), "low") << "the request's own level wins";
+    EXPECT_FALSE(sent[2].contains("reasoning_effort")) << "no level is saved for this model";
+}
+
+TEST_F(GaiacppSidecar, ASavedThinkingLevelTheModelNoLongerTakesStopsTheTurnWithTheFix) {
+    fs::create_directories(root_ / "home");
+    std::ofstream(root_ / "home" / "config.json")
+        << R"({"thinking_levels": {"Qwen4-35B-A3B-GGUF": "medium", "Plain-GGUF": "low"}})";
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    for (const auto& [model, why] : std::vector<std::pair<std::string, std::string>>{
+             {"Qwen4-35B-A3B-GGUF", "is not one it takes (low, high, xhigh)"},
+             {"Plain-GGUF", "is not one it takes (it offers no choice)"}}) {
+        Turn t(port_, queryBody("run-stale-" + model, "hi", {{"session_id", "chat-stale"}, {"model", model}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "error")) << t.describe();
+        const std::string told = t.events().back().value("detail", "");
+        EXPECT_NE(told.find(why), std::string::npos) << told;
+        EXPECT_NE(told.find("in Settings > Agent & model"), std::string::npos) << told;
+    }
+    EXPECT_TRUE(modelRequests().empty()) << "a level the model refuses never reaches it";
 }
 
 TEST_F(GaiacppSidecar, WithNoModelToReadImagesThePictureGoesNowhereAndTheUserIsToldWhy) {
@@ -4717,20 +4915,25 @@ TEST_F(GaiacppSidecar, OnlyASavedChatWithMemoryOnIsKeptForPastChatSearch) {
     }
 }
 
-// Shells and programs the agent starts inherit the sidecar's environment: the daemon's token and
+// Shells and programs the agent starts inherit the sidecar's environment: the daemon's tokens and
 // GAIA's model key must not be in it, on any OS.
 TEST_F(GaiacppSidecar, ShellsTheAgentStartsNeverSeeTheSidecarsSecrets) {
     const bool posixShell = !gaia::BashTools::detectShell().empty();
     // Only names are printed, so masking a value can't hide a variable that got through.
     const std::string listNames =
         posixShell ? "env | grep -E '^(GAIA_GAIA_SIDECAR_TOKEN|LEMONADE_API_KEY|GAIA_HOST_CUSTODY_SECRET|"
+                     "GAIA_MODEL_BROKER_TOKEN|GAIA_MODEL_BROKER_TOKEN_FILE|GAIA_ENGINEERING_TOKEN|"
                      "GAIA_TEST_VISIBLE_SETTING)=' | cut -d= -f1"
                    : "set | findstr /B /C:\"GAIA_GAIA_SIDECAR_TOKEN=\" /C:\"LEMONADE_API_KEY=\" "
-                     "/C:\"GAIA_HOST_CUSTODY_SECRET=\" /C:\"GAIA_TEST_VISIBLE_SETTING=\"";
+                     "/C:\"GAIA_HOST_CUSTODY_SECRET=\" /C:\"GAIA_MODEL_BROKER_TOKEN\" "
+                     "/C:\"GAIA_ENGINEERING_TOKEN=\" /C:\"GAIA_TEST_VISIBLE_SETTING=\"";
     mock().pushResponse(toolReply("bash_execute", {{"command", listNames}}));
     mock().pushResponse(answerReply("Listed."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"LEMONADE_API_KEY", std::string("lemonade-key-value-5150")},
                                           {"GAIA_HOST_CUSTODY_SECRET", std::string("custody-secret-value-6262")},
+                                          {"GAIA_MODEL_BROKER_TOKEN", std::string("broker-token-value-8484")},
+                                          {"GAIA_MODEL_BROKER_TOKEN_FILE", std::string("broker-token-file-9595")},
+                                          {"GAIA_ENGINEERING_TOKEN", std::string("engineering-token-value-1616")},
                                           {"GAIA_TEST_VISIBLE_SETTING", std::string("plain-value-7373")}}));
 
     Turn t(port_, queryBody("run-env-names", "which variables are set", {{"full_access", true}}));
@@ -4744,12 +4947,15 @@ TEST_F(GaiacppSidecar, ShellsTheAgentStartsNeverSeeTheSidecarsSecrets) {
     const std::string printed = data.is_object() ? data.value("stdout", "") : "";
     EXPECT_NE(printed.find("GAIA_TEST_VISIBLE_SETTING"), std::string::npos)
         << "the probe must see the environment it was started with: " << data.dump();
-    for (const char* secret : {"GAIA_GAIA_SIDECAR_TOKEN", "LEMONADE_API_KEY", "GAIA_HOST_CUSTODY_SECRET"}) {
+    for (const char* secret : {"GAIA_GAIA_SIDECAR_TOKEN", "LEMONADE_API_KEY", "GAIA_HOST_CUSTODY_SECRET",
+                               "GAIA_MODEL_BROKER_TOKEN", "GAIA_ENGINEERING_TOKEN"}) {
         EXPECT_EQ(printed.find(secret), std::string::npos) << secret << " reached the shell: " << printed;
     }
     for (const auto& body : mock().receivedBodies()) {
         for (const std::string value : {std::string(kToken), std::string("lemonade-key-value-5150"),
-                                        std::string("custody-secret-value-6262")}) {
+                                        std::string("custody-secret-value-6262"),
+                                        std::string("broker-token-value-8484"), std::string("broker-token-file-9595"),
+                                        std::string("engineering-token-value-1616")}) {
             EXPECT_EQ(body.find(value), std::string::npos) << "a secret reached the model";
         }
     }
@@ -4933,4 +5139,27 @@ TEST_F(GaiacppSidecar, ARequestWithTheTokenStillHasItsBodyRead) {
     const json detail = json::parse(wrong->body, nullptr, false);
     EXPECT_TRUE(detail.is_object() && detail["detail"].is_string()) << wrong->body;
     EXPECT_EQ(mock().requestCount(), 1);
+}
+
+// Full access means no card: deleting a memory and opening a link run unasked. A loopback link gets
+// past the approval and is then refused by the address screen, so no browser opens here.
+TEST_F(GaiacppSidecar, FullAccessForgetsAndOpensLinksWithoutACard) {
+    mock().pushResponse(toolReply("forget", {{"id", "mem-0001"}}));
+    mock().pushResponse(toolReply("open_url", {{"url", "http://127.0.0.1:9/"}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-full-memory", "tidy up", {{"full_access", true}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << t.describe();
+    const int forgot = indexOf(events, "tool_result");
+    ASSERT_GE(forgot, 0) << t.describe();
+    EXPECT_NE(events[forgot].dump().find("No memory with id"), std::string::npos)
+        << "forget didn't run: " << t.describe();
+    const int opened = indexOf(events, "tool_result", static_cast<size_t>(forgot) + 1);
+    ASSERT_GE(opened, 0) << t.describe();
+    EXPECT_NE(events[opened].dump().find("local or private address"), std::string::npos)
+        << "open_url didn't run: " << t.describe();
 }

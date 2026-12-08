@@ -17,6 +17,7 @@
 #include <ftxui/screen/screen.hpp>
 
 #include "gaia/agent.h"
+#include "gaia/console.h"
 
 namespace gaia {
 
@@ -579,7 +580,7 @@ Element TuiApp::buildModal() const {
         separatorCharacter("="),
         text("[!] tool confirmation required") | bold,
         separatorCharacter("-"),
-        paragraph("tool: " + request.toolName),
+        paragraph("tool: " + sanitizeTerminalText(request.toolName)),
     };
     for (std::size_t i = 0; i < lines.size(); ++i) {
         rows.push_back(text((i == 0 ? "args: " : "      ") + lines[i]));

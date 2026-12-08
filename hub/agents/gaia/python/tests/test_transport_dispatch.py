@@ -93,8 +93,8 @@ def test_the_daemons_bind_flags_select_http_without_serve(served, piped):
 
 
 def test_an_equals_form_bind_flag_still_selects_http(served, piped):
-    server_mod.main(["--host=0.0.0.0", "--port=9000"])
-    assert [(kw["host"], kw["port"]) for _, kw in served] == [("0.0.0.0", 9000)]
+    server_mod.main(["--host=::1", "--port=9000"])
+    assert [(kw["host"], kw["port"]) for _, kw in served] == [("::1", 9000)]
     assert piped == []
 
 
@@ -282,6 +282,24 @@ def test_the_dispatcher_runs_as_a_module_too():
 
     result = subprocess.run(
         [sys.executable, "-m", "gaiapy.entry", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert "usage:" in result.stdout.lower(), result.stdout + result.stderr
+    assert "two transports" in result.stdout, "the transport help must lead"
+
+
+def test_the_package_runs_as_a_module_too():
+    """`python -m gaiapy` must reach the same dispatcher as the console script.
+
+    The npm launcher's real-sidecar suite starts the source agent this way, and
+    a package without ``__main__`` exits silently under ``-m``.
+    """
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, "-m", "gaiapy", "--help"],
         capture_output=True,
         text=True,
         timeout=120,

@@ -161,17 +161,23 @@ def test_only_the_agent_ui_is_pointed_at_scheduled_tasks(gaia_docs, surface):
     assert ("Scheduled tasks" in context) == (surface == "agent_ui")
 
 
-# Gemma follows whichever of two contradicting lines it read last.
-def test_the_agent_ui_line_overrides_unsupported_scheduling(gaia_docs):
-    agent = _build(allowed_paths=[str(gaia_docs)], surface="agent_ui")
+# Gemma follows whichever of two contradicting lines it read last, so no
+# session may be told both that scheduling is unsupported and to use it.
+@pytest.mark.parametrize("surface", [None, "tui", "cli", "agent_ui"])
+def test_scheduling_is_said_once_per_front_end(gaia_docs, surface):
+    agent = _build(allowed_paths=[str(gaia_docs)], surface=surface)
     try:
         unsupported = _unsupported_line(agent.system_prompt)
         context = agent.session_context
     finally:
         agent.__del__()
 
-    assert "scheduling" in unsupported
-    assert "replaces any **UNSUPPORTED:** entry for scheduling" in context
+    assert "scheduling" not in unsupported
+    assert "UNSUPPORTED" not in context
+    says_available = "never say scheduling is unavailable" in context
+    says_unavailable = "scheduling is not available" in context
+    assert says_available == (surface == "agent_ui")
+    assert says_unavailable == (surface != "agent_ui")
 
 
 # A front end's turn can only reuse the prompt the start-up warm-up cached when

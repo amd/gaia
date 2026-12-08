@@ -542,7 +542,7 @@ Skipping a model is allowed, and setup says what stops working:
 
 | Model | Without it |
 |-------|------------|
-| `Gemma-4-E4B-it-GGUF` | GAIA can't read images or screenshots, unless another tested image-reading model such as `Qwen3.6-35B-A3B-GGUF` is downloaded, which then reads them. On PCs where it is also the chat model, there is no local chat model either |
+| `Gemma-4-E4B-it-GGUF` | GAIA can't read images or screenshots, unless another tested image-reading model such as `Qwen4-35B-A3B-GGUF` is downloaded, which then reads them. On PCs where it is also the chat model, there is no local chat model either |
 | `user.embeddinggemma-300m-GGUF` | GAIA can't search your documents or remember things |
 | The chat model | GAIA has no local chat model; pick another with `--use-model`, or a cloud provider |
 
@@ -611,15 +611,18 @@ profile. The default `gaia` profile is a superset, so a bare `gaia init` covers 
 
 <Note>
 For the `gaia`, `chat`, `rag` and `all` profiles the chat model follows the
-hardware. Where Lemonade reports a GPU with enough memory for it — about 27 GB for
-models, its 23.3 GB of weights and vision projector plus the context cache at its
-smallest, 64K window, so a 64 GB+ Strix Halo or a 32 GB GPU, but not a 24 GB card or a
-CPU-only PC — `gaia init` also sets up `Qwen3.6-35B-A3B-GGUF` (a 23 GB Lemonade
-built-in MoE, run with thinking on) as the chat model,
-prints why, and records it as `default_model`. It must also fit the memory free when
+hardware. Where Lemonade reports a GPU with enough memory for it — about 42 GB for
+models, its 37.1 GB of weights and vision projector plus the context cache at its
+smallest, 64K window, so a 64 GB+ Strix Halo or a 48 GB GPU, but not a 32 GB card or a
+CPU-only PC — `gaia init` also sets up `Qwen4-35B-A3B-GGUF` (a 37 GB Lemonade
+built-in MoE, run with thinking on; it needs Lemonade 2026.50.3 or later) as the chat
+model, prints why, and records it as `default_model`. A PC that `gaia init` set up on
+the previous large default, `Qwen3.6-35B-A3B-GGUF`, moves to Qwen4 on its next run where
+Qwen4 fits, and keeps Qwen3.6 where it does not. It must also fit the memory free when
 setup runs, so a PC busy with other apps keeps Gemma and says why: close them and
 re-run `gaia init`. Open apps and a full disk never push a PC below Gemma. If setup's verify step fails, no default model is recorded. It loads with the largest window the
-memory holds, up to 262,144 tokens: 256K on a Strix Halo, about 88K on a 32 GB GPU
+memory holds, up to its native 1,048,576 tokens: 1M on a 128 GB Strix Halo, about 72K on a 64 GB
+one or a 48 GB GPU
 (see [Context length follows memory](/guides/ai-providers#context-length-follows-memory)). Gemma is
 still downloaded, since vision and document-image extraction load it by name. Smaller
 PCs get one of the tiers in the table below. A `default_model` you set yourself always
@@ -639,7 +642,7 @@ discrete GPU is judged on its own memory.
 
 | This PC | Default chat model | Memory it needs |
 |---|---|---|
-| A GPU with about 27 GB for models to spare: a 64 GB+ Strix Halo or a 32 GB GPU | `Qwen3.6-35B-A3B-GGUF` | ~27 GB |
+| A GPU with about 42 GB for models to spare: a 64 GB+ Strix Halo or a 48 GB GPU | `Qwen4-35B-A3B-GGUF` | ~42 GB |
 | 24–32 GB of RAM, or a 10–24 GB GPU | `Gemma-4-E4B-it-GGUF` | ~8.5 GB |
 | An 8 GB GPU | `Qwen3.5-4B-GGUF` | ~7 GB |
 | 16 GB of RAM or less (laptops, Macs, CPU-only PCs) | `Qwen3.5-2B-GGUF` | ~4 GB |
@@ -673,7 +676,7 @@ own PC, speed, tool calling and (with `--tasks core`) agent quality, run
 with vision, ~24 GB for models), is supported and never
 auto-selected. It fits a 32 GB GPU or a 64 GB+ Strix Halo, not a 24 GB card. It is a
 dense 30B, so on a Strix Halo it reads prompts and writes text more slowly than
-Qwen3.6's 3B-active MoE.
+a 3B-active MoE such as Qwen4.
 Choose it with `gaia config set default_model Muse-Glimmer-30B-GGUF`, then run
 `gaia init` to download it, or pick it in the terminal UI's model picker or the Agent
 UI's Settings. Details: [Muse Glimmer 30B](/guides/ai-providers#muse-glimmer-30b).
@@ -1001,7 +1004,7 @@ gaia agent status [<id>] [--json]
 
 <CodeGroup>
 ```bash Set a model preference
-gaia agent configure chat --model Qwen3.6-35B-A3B-GGUF
+gaia agent configure chat --model Qwen4-35B-A3B-GGUF
 ```
 
 ```bash Check health and status
@@ -1243,7 +1246,7 @@ gaia chat --watch ./docs
 
 ```bash Custom Settings
 gaia chat \
-  --model Qwen3.6-35B-A3B-GGUF \
+  --model Qwen4-35B-A3B-GGUF \
   --stream \
   --show-stats
 ```
@@ -1702,6 +1705,7 @@ gaia mcp test --query "Hello from GAIA MCP!"
 | `--host` | `localhost` | Bind address |
 | `--port` | `8765` | Port for the MCP bridge |
 | `--auth-token` | `$GAIA_MCP_AUTH_TOKEN` | Require `Authorization: Bearer <token>` on every request except `/health` |
+| `--allow-remote` | off | Allow a non-loopback `--host`; requires an auth token |
 | `--no-streaming` | off | Disable SSE streaming; reply synchronously |
 | `--background` | off | Detach; use `gaia mcp stop` to terminate |
 | `--log-file` | `gaia.mcp.log` | Log file path for `--background` mode |
@@ -1732,11 +1736,12 @@ for 30 s gets **408**. A request body over 1 MiB gets **413**; raise the limit w
 
 The bridge is **unauthenticated by default**. Anything that can reach the port
 can enumerate and invoke its tools, which is why `--host` defaults to
-`localhost`. Pass `--auth-token` before exposing it anywhere else:
+`localhost`. A `--host` beyond loopback, such as `0.0.0.0` or a LAN IP, is
+refused at startup unless you pass `--allow-remote` and set a token:
 
 ```bash
 export GAIA_MCP_AUTH_TOKEN=$(python -c "import secrets; print(secrets.token_urlsafe(32))")
-gaia mcp start --host 0.0.0.0 --port 8765
+gaia mcp start --host 0.0.0.0 --port 8765 --allow-remote
 ```
 
 Prefer the environment variable over `--auth-token <token>`: on Linux and macOS
@@ -1801,7 +1806,10 @@ backend (`gaia chat --ui`) must already be running.
 | `--stdio` | off | Use stdio transport instead of HTTP (Claude Code / eval runner integration) |
 | `--allow-remote` | off | Allow a non-loopback `--host`. Requires a bearer token of 32+ characters in `GAIA_AGENT_UI_MCP_TOKEN` |
 
-Over HTTP, any request carrying a browser `Origin` header is refused with 403,
+Over HTTP, every request needs `Authorization: Bearer <token>`, since any
+process on this PC can reach a loopback port: `GAIA_AGENT_UI_MCP_TOKEN` when
+set, else the token GAIA creates owner-only in `~/.gaia/agent-ui-mcp-token`.
+Any request carrying a browser `Origin` header is refused with 403,
 so a web page can't drive the server. A non-loopback `--host` is refused unless
 `--allow-remote` is given with a token, sent by clients as
 `Authorization: Bearer <token>`. See
@@ -1818,8 +1826,12 @@ running with `gaia-cli --control`; the server finds it through
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--stdio` | off | Use stdio transport (what Claude Code expects) |
-| `--host` | `localhost` | HTTP MCP bind address |
+| `--host` | `localhost` | HTTP MCP bind address; loopback only |
 | `--port` | `8767` | HTTP MCP port |
+
+Over HTTP, every request needs `Authorization: Bearer <token>`:
+`GAIA_TUI_MCP_TOKEN` when set, else the token GAIA creates owner-only in
+`~/.gaia/tui-mcp-token`.
 
 [→ Full TUI Control MCP Guide](/guides/mcp/tui)
 
@@ -1991,23 +2003,30 @@ model per turn — see [Hybrid model](/guides/llm-gateway#hybrid-model).
 
 ## Configuration
 
-GAIA keeps a small persistent config at `~/.gaia/config.json` (override the
-location with the `GAIA_CONFIG_DIR` / `GAIA_CONFIG_FILE` environment variables).
-Use it to set a **default model** once instead of passing `--model` on every
+GAIA keeps a small persistent config at `~/.gaia/config.json`. Use
+`GAIA_CONFIG_FILE` to move only that file. `GAIA_CONFIG_DIR` changes its
+directory and, when `GAIA_HOME` is unset, also relocates GAIA's state home,
+including skills, MCP server registrations, saved approvals and sessions.
+Agent memory and the Agent UI's chat history do not follow `GAIA_CONFIG_DIR`;
+they stay under `~/.gaia` unless `GAIA_HOME` is set. `GAIA_MEMORY_DB` can
+separately override the memory database file.
+Set `GAIA_HOME` to relocate the state home explicitly.
+Use the config file to set a **default model** once instead of passing `--model` on every
 command.
 
 ```bash
 gaia config show                                  # print current config + file path
 gaia config get default_model                     # read one value
-gaia config set default_model Qwen3.6-35B-A3B-GGUF # persist a default model
+gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 ```
 
 | Key | Default | Purpose |
 |-----|---------|---------|
-| `default_model` | _(unset)_ | Default model ID for `gaia chat` / `gaia llm` / `gaia prompt`, `gaia schedule` runs (when no `last_model` is set), `gaia telegram` sessions, the MCP bridge's `/chat` and `/llm`, new Agent UI sessions, and every agent started without a model (including the TUI's flagship). `gaia init` sets it to `Qwen3.6-35B-A3B-GGUF` on a PC with the memory for it and never overwrites a value you set. `user.Qwen3.8-Flash-Next-GGUF` is available on a 128 GB Strix Halo; choose it here, `gaia init` never does |
+| `default_model` | _(unset)_ | Default model ID for `gaia chat` / `gaia llm` / `gaia prompt`, `gaia schedule` runs (when no `last_model` is set), `gaia telegram` sessions, the MCP bridge's `/chat` and `/llm`, new Agent UI sessions, and every agent started without a model (including the TUI's flagship). `gaia init` sets it to `Qwen4-35B-A3B-GGUF` on a PC with the memory for it and Lemonade 2026.50.3 or later, else to the largest smaller model that fits. It keeps a value you set, with one exception: a saved `Qwen3.6-35B-A3B-GGUF` moves to Qwen4 once, where Qwen4 is the pick and not yet downloaded (see [Init Command](#init-command)). `Qwen3.6-35B-A3B-GGUF` stays an option you can choose here, as does `user.Qwen3.8-Flash-Next-GGUF` on a 128 GB Strix Halo; `gaia init` never picks either for a new setup |
 | `embedding_device` | (unset) | Where every chat embeds documents and memory: `gpu`, or unset for the GPU (`auto` unsets it). The NPU isn't accepted: its embedder's search isn't reliable yet. Set in the Agent UI under **Settings → Memory**. Changing it re-embeds stored memory |
 | `default_device` | `gpu` | Default inference device (`cpu` / `gpu` / `npu`) for commands that load without naming a model. A model always runs on the device it was built for |
 | `context_sizes` | _(empty)_ | Context window per local model, set in the Agent UI under **Settings → Agent & model** (`gaia config set` refuses it). A model not listed gets GAIA's automatic size; `GAIA_CTX_SIZE` overrides it |
+| `thinking_levels` | _(empty)_ | How hard a local model thinks before it answers, per model, set in the Agent UI under **Settings → Agent & model** (`gaia config set` refuses it). Offered only for models that take a level; a model not listed thinks as it does by default |
 | `custom_models` | _(empty)_ | Local models you added from a Hugging Face link, managed with [`gaia model`](#model-command), the Agent UI or the TUI (`gaia config set` refuses it) |
 | `developer_mode` | `false` | Let GAIA work on its own source: the flagship loads its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks, on `gaiapy`. Also the **Developer mode** switch in the Agent UI and `/developer` in the terminal UI. `GAIA_DEVELOPER_MODE` (`1` or `0`) overrides it |
 | `dynamic_tools` | `true` | Start each flagship session on its most-used tools in short form and move to every tool at most once, which cuts the first reply and keeps the prompt cache warm. Applies to new sessions. `GAIA_DYNAMIC_TOOLS` overrides it |
@@ -2025,7 +2044,8 @@ gaia config set default_model Qwen3.6-35B-A3B-GGUF # persist a default model
 | `flagship_agent` | unset | Which program is the GAIA agent in the Agent UI and the terminal UI: `gaiapy` (Full-featured, the Python agent: every tool and feature, the most tested) or `gaiacpp` (Fast and light, the native C++ agent: fewer features so far, beta). Unset, both run Full-featured, even when `gaiacpp` is installed. Both apps have the same switch: Settings > Agent & model in the Agent UI, `/agent` in the terminal UI |
 | `harness_mode` | unset | Which parts of the agent run: `light` (chat, files, code and the web), `balanced` (adds memory, document search and skills) or `full` (everything). Unset is Automatic: by installed RAM (16 GB or less Light, up to 32 GB Balanced, more Full), Light for Qwen3.5 2B on a PC with up to 32 GB, and never below Balanced when chat runs on a cloud model. `gaia config set harness_mode auto` (or `default`, or empty) goes back to Automatic. Shared by both apps: Settings › Features in the Agent UI, `/features` in the terminal UI. See [Features](/guides/features) |
 | `harness_parts` | `{}` | Parts switched away from the mode in use, as JSON: `gaia config set harness_parts '{"memory": true}'`. Parts: `memory`, `document_search`, `image_reading`, `web`, `skills`, `media`, `helpers`, `full_model_server` |
-| `features_notice_seen` | `false` | Set once GAIA has told the user that it picked less than Full for this PC, so the notice is not shown again. Either app sets it |
+| `features_notice_seen` | `false` | Suppresses the one-time notice after Automatic drops from a previous Full launch to Light or Balanced. Set when either app acknowledges the notice or changes Features, and on a first launch already below Full (which has no notice) |
+| `harness_last_mode` | unset | Effective Features mode recorded once per server launch. A previous `full` launch lets a later automatic drop to Light or Balanced trigger the notice when `features_notice_seen` is false |
 | `cloud_reasoning_effort` | `off` | `off` sends cloud models no `reasoning_effort`, leaving each in its provider's default mode. `low`, `medium` or `high` probes each cloud model once and sends that effort to the ones that reason, at the cost of more tokens and slower replies. See [Reasoning](/guides/llm-gateway#reasoning) |
 | `run_mode` | _(unset)_ | Where chat last ran: `local` or `cloud`. `gaia config set run_mode cloud` (or `local`) switches by writing that mode's chat model to `last_model` (already in that mode, it keeps the model in use and changes nothing); an Agent UI that is open picks it up on its next start. Cloud is refused while Local only is on and, for a Fireworks AI model, without a key; it does not check that the model can run, so whatever starts it next reports that. The running model decides the mode, so picking a cloud model anywhere reads as `cloud` — see [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) |
 | `run_profiles` | `{}` | The chat model each run mode uses when it differs from that mode's default, for example `{"cloud": {"chat": "fireworks.glm-5p3-flash"}}`. Set from the Agent UI under Settings › Run mode; `gaia config set` refuses it |
@@ -2037,6 +2057,7 @@ gaia config set default_model Qwen3.6-35B-A3B-GGUF # persist a default model
 | `lemonade_api_key_stored` | `false` | Set by `gaia lemonade connect` when your server's API key is in the OS credential store. The key is never written to this file |
 | `lemonade_env_url_ignored` | _(unset)_ | The `LEMONADE_BASE_URL` value GAIA's own server was chosen over in the Agent UI's setup. GAIA ignores that variable (and `LEMONADE_API_KEY`) while it still holds this value. `gaia config set lemonade_env_url_ignored ""` lets it apply again |
 | `undo_retention_days` | `7` | Days to keep the copies that let a turn's file changes be undone — see [Undo a turn](/guides/agent-ui/documents#undo-a-turn) |
+| `chat_retention_days` | `0` | Delete chats, TUI sessions and messaging-adapter transcripts with no activity in this many days (1–3650); `0` keeps everything. Pinned chats are kept — see [Privacy](/guides/agent-ui/control#privacy) |
 | `undo_max_mb` | `500` | Megabytes those copies may use; the oldest turns are removed first; the size limit never removes the newest |
 | `image_model` | _(unset = `SDXL-Turbo`)_ | The Lemonade model GAIA creates images with when a request names none — see [Settings → Image creation](/guides/agent-ui#settings) |
 | `image_size` | _(unset = auto)_ | `WIDTHxHEIGHT` for those images, or `auto` for the model's own default. Sizes differ per model, so set it to `auto` when you change `image_model` here (Settings and `/image` do that for you) |
@@ -2162,7 +2183,7 @@ them, and the status bar shows the one that is on:
 | Mode | What still asks |
 |---|---|
 | `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
-| `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, and on Windows a file that shadows a program. Never the home folder or a drive root |
+| `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, on Windows a file that shadows a program, and `.py` or pytest config files while a skill grants `python` or `pytest`. Never the home folder or a drive root |
 | `full access` | Nothing, except that with the Fast and light agent (`gaiacpp`) a shell command GAIA can't check (a script, an interpreter) still asks, because its tools stay in the folder. Deletes run only here: in the other modes a delete GAIA would ask about is refused, with no prompt |
 
 Ways to turn full access on — each is deliberate:
@@ -2231,16 +2252,19 @@ keeping work and personal defaults separate. Two equivalent ways:
 
 ```bash
 # 1. The --config flag (on `gaia config`, `gaia chat`, `gaia llm`, `gaia prompt`)
-gaia config set default_model Qwen3.6-35B-A3B-GGUF --config ./project.gaia.json
+gaia config set default_model Qwen4-35B-A3B-GGUF --config ./project.gaia.json
 gaia llm "hello" --config ./project.gaia.json          # uses that file's default_model
 
-# 2. The GAIA_CONFIG_FILE env var (or GAIA_CONFIG_DIR for just the directory)
-GAIA_CONFIG_FILE=./project.gaia.json gaia config set default_model Qwen3.6-35B-A3B-GGUF
+# 2. The GAIA_CONFIG_FILE env var (moves only the config file)
+GAIA_CONFIG_FILE=./project.gaia.json gaia config set default_model Qwen4-35B-A3B-GGUF
 GAIA_CONFIG_FILE=./project.gaia.json gaia llm "hello"
 ```
 
 When both are given, `--config` wins over `GAIA_CONFIG_FILE`, which wins over the
-default `~/.gaia/config.json`.
+default config path. Without either file override, the config directory is
+`GAIA_CONFIG_DIR` if set, otherwise `GAIA_HOME` if set, otherwise `~/.gaia`. If both
+directory variables are set, `GAIA_CONFIG_DIR` selects the config directory
+while `GAIA_HOME` selects the state home.
 
 ---
 
@@ -2362,8 +2386,8 @@ gaia download --agent chat
 ```
 📥 Downloading 3 model(s) for 'chat'...
 
-📥 Qwen3.6-35B-A3B-GGUF
-   ⏳ [1/31] Qwen3.6-35B-A3B-Q4_K_M.gguf: 3.5 GB/17.7 GB (20%)
+📥 Qwen4-35B-A3B-GGUF
+   ⏳ [1/3] Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf: 3.5 GB/24.7 GB (14%)
    ...
    ✅ Download complete
 
@@ -2877,7 +2901,7 @@ gaia eval tasks swebench eval/results/eval-tasks-swebench   # Grade those predic
 
 ### Performance Visualization
 
-Plot llama.cpp server performance metrics from one or more log files. Plots are saved as images; pass `--show` to also display them interactively.
+Plot llama.cpp server performance metrics from one or more log files. Plots are saved as images; pass `--show` to also display them interactively. It runs from a [source install](/reference/dev) of GAIA, which has matplotlib; the installed app doesn't offer it.
 
 ```bash
 gaia perf-vis LOG_PATH [LOG_PATH ...] [--show]
@@ -3884,7 +3908,7 @@ gaia test --test-type TYPE [OPTIONS]
 
 ### YouTube Utilities
 
-Download transcripts from YouTube videos.
+Download transcripts from YouTube videos. It runs from a [source install](/reference/dev) of GAIA; the installed app doesn't offer it.
 
 ```bash
 gaia youtube --download-transcript URL [--output-path PATH]
