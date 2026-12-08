@@ -230,6 +230,8 @@ agent.disconnectMcpServer("weather_data");   // disconnect one server
 agent.disconnectAllMcp();                    // disconnect all servers
 ```
 
+Disconnecting removes the server's tools, any `alwaysAllow` approval they had and the stored config, so a server connected later under the same name starts clean. So does connecting under the name of a server whose connection was lost: its tools and pre-approvals are dropped first, so the new server's calls never run on the old one's approval.
+
 Disconnecting removes the server's tools and any `alwaysAllow` grant they had, so a server connected later under the same name starts from its own config.
 
 ---
