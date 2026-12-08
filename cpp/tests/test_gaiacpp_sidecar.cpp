@@ -5182,6 +5182,42 @@ TEST_F(GaiacppSidecar, ARequestWithTheTokenStillHasItsBodyRead) {
     EXPECT_EQ(mock().requestCount(), 1);
 }
 
+#ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+TEST_F(GaiacppSidecar, CleanHomeListsBundledSkillsAndRunsResearch) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto listed = send("GET", "/v1/gaia/skills", bearer());
+    ASSERT_TRUE(listed && listed->status == 200) << (listed ? listed->body : "no response");
+    const json skillsBody = json::parse(listed->body);
+    ASSERT_TRUE(skillsBody["skills"].is_array()) << listed->body;
+    int bundledCount = 0;
+    bool hasResearchReport = false;
+    for (const auto& s : skillsBody["skills"]) {
+        if (s.value("source", "") == "agent-bundled") {
+            ++bundledCount;
+            if (s.value("name", "") == "research-report") hasResearchReport = true;
+        }
+    }
+    EXPECT_GE(bundledCount, 10) << listed->body;
+    EXPECT_TRUE(hasResearchReport) << "research-report missing from agent-bundled skills";
+    EXPECT_TRUE(skillsBody["invalid"].is_object() && skillsBody["invalid"].empty()) << listed->body;
+
+    mock().pushResponse(answerReply("Cited report on lighthouses."));
+    Turn t(port_, queryBody("r-research", "/research history of lighthouses", {{"session_id", "chat-research"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    ASSERT_FALSE(t.events().empty());
+    const json finalEv = t.events().back();
+    EXPECT_FALSE(finalEv.value("failed", false)) << t.describe();
+    EXPECT_EQ(finalEv.value("answer", ""), "Cited report on lighthouses.");
+
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    EXPECT_NE(bodies[0].find("## Research mode"), std::string::npos);
+    EXPECT_NE(bodies[0].find("# Research Report"), std::string::npos);
+}
+#endif
+
 TEST_F(GaiacppSidecar, HybridModelInQueryResolvesAndEmitsRoute) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
 
