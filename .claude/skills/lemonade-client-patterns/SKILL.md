@@ -119,7 +119,11 @@ dismissing it as "pre-existing" would hide a real regression you just introduced
 Confirm empirically for each failing test, every time:
 
 ```bash
-git stash && python -m pytest tests/unit/test_lemonade_client_http.py::<Class>::<test> -x; git stash pop
+# Run it on a throwaway worktree of main — never `git stash` (worktrees share one stash list)
+git fetch origin main
+git worktree add --detach ~/.cache/worktrees/gaia/baseline-<name> origin/main
+(cd ~/.cache/worktrees/gaia/baseline-<name> && python -m pytest tests/unit/test_lemonade_client_http.py::<Class>::<test> -x)
+git worktree remove --force ~/.cache/worktrees/gaia/baseline-<name>
 ```
 
 Fails on a clean `main` too → pre-existing. Passes there → **you broke it.**
