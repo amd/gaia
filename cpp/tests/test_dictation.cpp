@@ -8,6 +8,7 @@
 
 #include <gaia/dictation.h>
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <vector>
