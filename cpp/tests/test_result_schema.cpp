@@ -111,7 +111,7 @@ TEST(ResultSchema, ASchemaWithAKeywordThatIsNotCheckedIsRefusedNotHalfChecked) {
         gaia::resultSchemaProblem(json{{"properties", {{"a", {{"patternProperties", json::object()}}}}}});
     EXPECT_NE(nested.find("#/properties/a"), std::string::npos) << nested;
     EXPECT_NE(gaia::resultSchemaProblem(json{{"type", "text"}}).find("not a JSON type"), std::string::npos);
-    EXPECT_NE(gaia::resultSchemaProblem(json{{"$ref", "https://example.com/s.json"}}).find("does not point inside"),
+    EXPECT_NE(gaia::resultSchemaProblem(json{{"$ref", "https://example.com/s.json"}}).find("is not a schema gaiacpp can follow"),
               std::string::npos);
     EXPECT_NE(gaia::resultSchemaProblem(json{{"pattern", "("}}).find("not a regular expression"), std::string::npos);
     EXPECT_NE(gaia::resultSchemaProblem(json::array()).find("must be a JSON object"), std::string::npos);
@@ -131,4 +131,42 @@ TEST(ResultSchema, AnAnswerIsReadAsJsonWholeOrInOneFence) {
     EXPECT_FALSE(gaia::answerAsJson("Here it is: {\"a\": 1}").has_value());
     EXPECT_FALSE(gaia::answerAsJson("```json\n{\"a\": 1}\n```\nAnd a note after it.").has_value());
     EXPECT_FALSE(gaia::answerAsJson("").has_value());
+    EXPECT_FALSE(gaia::answerAsJson("```python\nx = 1\n```").has_value());
+    EXPECT_FALSE(gaia::answerAsJson("```json\n1\n```\n```json\n2\n```").has_value()) << "two fences";
+    EXPECT_FALSE(gaia::answerAsJson("``````").has_value());
+}
+
+TEST(ResultSchema, ALongFencedAnswerIsReadWithoutRunningOutOfStack) {
+    const std::string big(4 * 1024 * 1024, 'x');
+    const std::string answer = "```json\n\"" + big + "\"\n```";
+    EXPECT_EQ(gaia::answerAsJson(answer).value_or(json()), json(big));
+}
+
+TEST(ResultSchema, ARefMayOnlyPointAtTheRootOrANamedDefinition) {
+    const json named = json::parse(R"({"definitions": {"n": {"type": "integer"}}, "items": {"$ref": "#/definitions/n"},
+                                       "type": "array"})");
+    ASSERT_EQ(gaia::resultSchemaProblem(named), "");
+    EXPECT_TRUE(mentions(gaia::resultSchemaErrors(json::array({1, "x"}), named), "$[1]: expected integer"));
+
+    // Each of these would otherwise let every answer through, or throw while checking one.
+    for (const char* ref : {"#/$defs", "#/definitions", "#/type", "#/$defs/n/type", "#/$defs/n/properties",
+                            "#/$defs/missing", "#/properties/a", "http://example.com/s.json", "#n", ""}) {
+        const json schema = {{"$defs", {{"n", {{"type", "object"}, {"properties", {{"a", {{"type", "string"}}}}}}}}},
+                             {"type", "array"},
+                             {"properties", {{"a", true}}},
+                             {"items", {{"$ref", ref}}}};
+        EXPECT_NE(gaia::resultSchemaProblem(schema).find("is not a schema gaiacpp can follow"), std::string::npos)
+            << ref << ": " << gaia::resultSchemaProblem(schema);
+    }
+}
+
+TEST(ResultSchema, ABoundWrittenAsAWholeFloatCountsAsAWholeNumber) {
+    const json schema = json::parse(R"({"type": "array", "minItems": 2.0, "items": {"type": "string", "maxLength": 3.0}})");
+    ASSERT_EQ(gaia::resultSchemaProblem(schema), "");
+    EXPECT_TRUE(gaia::resultSchemaErrors(json::array({"ab", "abc"}), schema).empty());
+    const auto errors = gaia::resultSchemaErrors(json::array({"abcd"}), schema);
+    EXPECT_TRUE(mentions(errors, "$: fewer than 2.0 items")) << joined(errors);
+    EXPECT_TRUE(mentions(errors, "$[0]: longer than 3.0 characters")) << joined(errors);
+    EXPECT_NE(gaia::resultSchemaProblem(json{{"minItems", 1.5}}).find("must be a whole number"), std::string::npos);
+    EXPECT_NE(gaia::resultSchemaProblem(json{{"minItems", -1}}).find("must be 0 or more"), std::string::npos);
 }

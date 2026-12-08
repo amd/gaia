@@ -7,6 +7,7 @@
 #include <cmath>
 #include <regex>
 #include <set>
+#include <string_view>
 
 namespace gaia {
 
@@ -38,17 +39,28 @@ const std::set<std::string>& typeNames() {
 
 constexpr int kMaxDepth = 64;
 
-// "#", "#/$defs/name", "#/definitions/a/b": a JSON pointer into the root schema.
+// "#" (the whole schema), "#/$defs/name" or "#/definitions/name": only places that hold a schema
+// the keyword check has already read, so a ref can never reach a list, a string or a map of schemas.
 const json* resolveRef(const json& root, const std::string& ref) {
-    if (ref.empty() || ref[0] != '#') return nullptr;
     if (ref == "#") return &root;
-    if (ref.size() < 2 || ref[1] != '/') return nullptr;
-    try {
-        const json& target = root.at(json::json_pointer(ref.substr(1)));
-        return &target;
-    } catch (const std::exception&) {
-        return nullptr;
+    for (const std::string_view home : {"#/$defs/", "#/definitions/"}) {
+        if (ref.size() <= home.size() || ref.compare(0, home.size(), home) != 0) continue;
+        if (ref.find('/', home.size()) != std::string::npos) return nullptr;
+        try {
+            const json& target = root.at(json::json_pointer(ref.substr(1)));
+            return target.is_object() || target.is_boolean() ? &target : nullptr;
+        } catch (const std::exception&) {
+            return nullptr;
+        }
     }
+    return nullptr;
+}
+
+bool isWholeNumber(const json& v) {
+    if (v.is_number_integer() || v.is_number_unsigned()) return true;
+    if (!v.is_number_float()) return false;
+    const double d = v.get<double>();
+    return std::isfinite(d) && std::floor(d) == d;
 }
 
 std::string kindOf(const json& v) {
@@ -129,8 +141,8 @@ std::string problemIn(const json& root, const json& s, const std::string& where,
             if (!value.is_array() || value.empty()) return at + ": must be a non-empty list";
         } else if (key == "minItems" || key == "maxItems" || key == "minLength" || key == "maxLength" ||
                    key == "minProperties" || key == "maxProperties") {
-            if (!value.is_number_integer() && !value.is_number_unsigned()) return at + ": must be a whole number";
-            if (value.get<long long>() < 0) return at + ": must be 0 or more";
+            if (!isWholeNumber(value)) return at + ": must be a whole number";
+            if (value.get<double>() < 0) return at + ": must be 0 or more";
         } else if (key == "minimum" || key == "maximum" || key == "exclusiveMinimum" || key == "exclusiveMaximum") {
             if (!value.is_number()) return at + ": must be a number";
         } else if (key == "multipleOf") {
@@ -146,7 +158,8 @@ std::string problemIn(const json& root, const json& s, const std::string& where,
             }
         } else if (key == "$ref") {
             if (!value.is_string() || !resolveRef(root, value.get<std::string>())) {
-                return at + ": " + shown(value) + " does not point inside this schema (only \"#/...\" refs are followed)";
+                return at + ": " + shown(value) +
+                       " is not a schema gaiacpp can follow (use \"#\", \"#/$defs/name\" or \"#/definitions/name\")";
             }
         }
     }
@@ -202,10 +215,10 @@ void check(const json& root, const json& v, const json& s, const std::string& pa
     if (v.is_string()) {
         const std::string& str = v.get_ref<const std::string&>();
         const size_t n = codePoints(str);
-        if (s.contains("minLength") && n < s["minLength"].get<size_t>()) {
+        if (s.contains("minLength") && n < s["minLength"].get<double>()) {
             out.push_back(path + ": shorter than " + shown(s["minLength"]) + " characters");
         }
-        if (s.contains("maxLength") && n > s["maxLength"].get<size_t>()) {
+        if (s.contains("maxLength") && n > s["maxLength"].get<double>()) {
             out.push_back(path + ": longer than " + shown(s["maxLength"]) + " characters");
         }
         if (s.contains("pattern") &&
@@ -214,10 +227,10 @@ void check(const json& root, const json& v, const json& s, const std::string& pa
         }
     }
     if (v.is_array()) {
-        if (s.contains("minItems") && v.size() < s["minItems"].get<size_t>()) {
+        if (s.contains("minItems") && v.size() < s["minItems"].get<double>()) {
             out.push_back(path + ": fewer than " + shown(s["minItems"]) + " items");
         }
-        if (s.contains("maxItems") && v.size() > s["maxItems"].get<size_t>()) {
+        if (s.contains("maxItems") && v.size() > s["maxItems"].get<double>()) {
             out.push_back(path + ": more than " + shown(s["maxItems"]) + " items");
         }
         if (s.value("uniqueItems", false)) {
@@ -234,10 +247,10 @@ void check(const json& root, const json& v, const json& s, const std::string& pa
         }
     }
     if (v.is_object()) {
-        if (s.contains("minProperties") && v.size() < s["minProperties"].get<size_t>()) {
+        if (s.contains("minProperties") && v.size() < s["minProperties"].get<double>()) {
             out.push_back(path + ": fewer than " + shown(s["minProperties"]) + " properties");
         }
-        if (s.contains("maxProperties") && v.size() > s["maxProperties"].get<size_t>()) {
+        if (s.contains("maxProperties") && v.size() > s["maxProperties"].get<double>()) {
             out.push_back(path + ": more than " + shown(s["maxProperties"]) + " properties");
         }
         if (s.contains("required")) {
@@ -308,11 +321,22 @@ std::optional<json> answerAsJson(const std::string& answer) {
         return j;
     };
     if (auto whole = parse(answer)) return whole;
-    // A model that wraps its answer in one ```json fence and nothing else.
-    static const std::regex fenced(R"(^\s*```(?:json|JSON)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*$)");
-    std::smatch m;
-    if (std::regex_match(answer, m, fenced)) return parse(m[1].str());
-    return std::nullopt;
+    // A model that wraps its answer in one ```json fence and nothing else. A plain scan, not a
+    // regex: a regex over a long answer can run out of stack.
+    const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    size_t begin = 0, end = answer.size();
+    while (begin < end && blank(answer[begin])) ++begin;
+    while (end > begin && blank(answer[end - 1])) --end;
+    const std::string_view text(answer.data() + begin, end - begin);
+    if (text.size() < 6 || text.substr(0, 3) != "```" || text.substr(text.size() - 3) != "```") return std::nullopt;
+    const size_t lineEnd = text.find('\n');
+    if (lineEnd == std::string_view::npos || lineEnd + 3 > text.size() - 3) return std::nullopt;
+    std::string_view tag = text.substr(3, lineEnd - 3);
+    while (!tag.empty() && blank(tag.back())) tag.remove_suffix(1);
+    if (!tag.empty() && tag != "json" && tag != "JSON") return std::nullopt;
+    const std::string_view body = text.substr(lineEnd + 1, text.size() - 3 - (lineEnd + 1));
+    if (body.find("```") != std::string_view::npos) return std::nullopt;  // more than one fence
+    return parse(std::string(body));
 }
 
 }  // namespace gaia

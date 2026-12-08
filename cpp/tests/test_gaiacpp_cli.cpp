@@ -982,6 +982,56 @@ TEST_F(GaiacppCli, AnAnswerStillOffTheSchemaAfterTheRepairFailsTheRunNeverFreeTe
     EXPECT_EQ(out["schema_errors"], json::array({"$.todos: required, but missing"})) << out.dump();
     EXPECT_EQ(mock.requestCount(), 2) << "exactly one repair attempt";
     EXPECT_NE(r.stderr_output.find("after one repair attempt"), std::string::npos) << r.stderr_output;
+
+    // Text output: nothing on stdout but checked JSON, so the prose is never taken for it.
+    mock.pushResponse(withUsage(finalAnswer("Just prose."), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Still prose."), 30, 0, 7));
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const gaia::ProcessResult text = gaia::ProcessRunner::run(
+        bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+            " --native-tools always --no-memory --no-skills --no-web --json-schema \"" + schema.string() + "\"",
+        60000, (dir_ / "work").string(), isolated());
+    EXPECT_EQ(text.exitCode, 1) << text.stderr_output;
+    EXPECT_EQ(text.stdout_output.find_first_not_of(" \r\n"), std::string::npos) << text.stdout_output;
+}
+
+TEST_F(GaiacppCli, AFailedRepairRequestStillReportsTheTurnAndItsSession) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("Prose, not JSON."), 50, 0, 5));
+    mock.pushResponse(R"({"error": {"message": "the model is not loaded"}})", 400);
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    const fs::path turnLog = dir_ / "turns.jsonl";
+    const gaia::ProcessResult r =
+        run(mock, turnLog.string(), " --json-schema \"" + schema.string() + "\"");
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    const json out = json::parse(r.stdout_output, nullptr, false);
+    ASSERT_TRUE(out.is_object()) << r.stdout_output;
+    EXPECT_EQ(out.value("status", ""), "error");
+    EXPECT_EQ(out.value("result", ""), "Prose, not JSON.") << "the turn's answer was lost";
+    EXPECT_FALSE(out.value("session_id", "").empty()) << "the session was lost";
+    EXPECT_EQ(out.value("num_llm_calls", 0), 2);
+    ASSERT_TRUE(out.contains("schema_errors")) << out.dump();
+    EXPECT_NE(out["schema_errors"][0].get<std::string>().find("the repair request failed"), std::string::npos)
+        << out.dump();
+
+    // The turn log has the repair call and the reason too.
+    std::ifstream in(turnLog);
+    std::string line;
+    ASSERT_TRUE(std::getline(in, line));
+    const json logged = json::parse(line);
+    EXPECT_EQ(logged["schema_errors"], out["schema_errors"]);
+    ASSERT_EQ(logged["llm_calls"].size(), 2u) << logged["llm_calls"].dump();
+    EXPECT_EQ(logged["llm_calls"][1].value("purpose", ""), "schema_repair");
+}
+
+TEST_F(GaiacppCli, AnInlineTrueSchemaIsASchemaNotAFileName) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("42"), 50, 0, 5));
+    const gaia::ProcessResult r = run(mock, "", " --json-schema true");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(json::parse(r.stdout_output)["structured_result"], json(42));
 }
 
 TEST_F(GaiacppCli, ASchemaThatCantBeCheckedStopsBeforeTheModelIsAsked) {

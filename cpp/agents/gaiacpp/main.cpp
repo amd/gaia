@@ -1228,7 +1228,7 @@ gaia::json loadResultSchema(const std::string& value) {
     const std::string text = trimmed(value);
     std::string where = "--json-schema";
     gaia::json schema;
-    if (!text.empty() && (text[0] == '{' || text[0] == '[')) {
+    if (!text.empty() && (text[0] == '{' || text[0] == '[' || text == "true" || text == "false")) {
         schema = gaia::json::parse(text, nullptr, false);
         if (schema.is_discarded()) throw std::runtime_error("--json-schema is not valid JSON. Pass a JSON Schema object, or a file that holds one.");
     } else {
@@ -1266,8 +1266,33 @@ std::string repairToSchema(const gaia::AgentConfig& cfg, const gaia::json& schem
     if (!cfg.reasoningEffort.empty()) body["reasoning_effort"] = cfg.reasoningEffort;
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{cfg.baseUrl, cfg.modelId, cfg.contextSize, cfg.debug});
     client.setApiKey(gaia::resolveApiKey(cfg));
-    const gaia::json reply = gaia::json::parse(client.chatCompletions(body), nullptr, false);
-    result["llm_calls"] = result.value("llm_calls", 0) + 1;
+    // Counted whether or not it succeeds: it was sent.
+    const auto sent = std::chrono::steady_clock::now();
+    const auto record = [&](const gaia::json& reply, const std::string& error) {
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - sent).count();
+        result["llm_calls"] = result.value("llm_calls", 0) + 1;
+        gaia::json call = {{"step", result.value("steps_taken", 0)}, {"purpose", "schema_repair"},
+                           {"wall_s", std::round(wall * 1000) / 1000}, {"input_tokens", 0}, {"cached_tokens", 0},
+                           {"output_tokens", 0}};
+        if (reply.is_object() && reply.contains("usage") && reply["usage"].is_object()) {
+            call["input_tokens"] = reply["usage"].value("prompt_tokens", 0);
+            call["output_tokens"] = reply["usage"].value("completion_tokens", 0);
+        }
+        if (!error.empty()) call["error"] = error;
+        if (result.contains("telemetry") && result["telemetry"].is_object()) {
+            gaia::json& calls = result["telemetry"]["llm_calls"];
+            if (!calls.is_array()) calls = gaia::json::array();
+            calls.push_back(call);
+        }
+    };
+    gaia::json reply;
+    try {
+        reply = gaia::json::parse(client.chatCompletions(body), nullptr, false);
+    } catch (const std::exception& e) {
+        record(gaia::json(), e.what());
+        throw;
+    }
+    record(reply, "");
     if (reply.is_object() && reply.contains("usage") && reply["usage"].is_object()) {
         const gaia::json& u = reply["usage"];
         gaia::json& total = result["usage"];
@@ -1419,8 +1444,13 @@ int runPrint(const Cli& cli) {
         if (!schemaErrors.empty()) {
             std::cerr << "gaiacpp: the answer does not meet --json-schema (" << schemaErrors.front()
                       << "); asking the model once to fix it\n";
-            const std::string repaired = repairToSchema(cfg, *resultSchema, answer, schemaErrors, result);
-            schemaErrors = schemaProblems(repaired, *resultSchema, value);
+            // A failed repair request fails the run like a bad repair, keeping the record and session.
+            try {
+                const std::string repaired = repairToSchema(cfg, *resultSchema, answer, schemaErrors, result);
+                schemaErrors = schemaProblems(repaired, *resultSchema, value);
+            } catch (const std::exception& e) {
+                schemaErrors = {std::string("$: the repair request failed: ") + e.what()};
+            }
         }
         if (schemaErrors.empty()) {
             structured = value;
@@ -1467,6 +1497,7 @@ int runPrint(const Cli& cli) {
     }
     if (result.contains("usage")) out["usage"] = usage;
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
+    if (!schemaErrors.empty()) out["schema_errors"] = schemaErrors;
     if (turnLog.is_open()) {
         gaia::json line = out;
         line["schema"] = "gaiacpp.turn/1";
@@ -1474,16 +1505,15 @@ int runPrint(const Cli& cli) {
         line["tool_calls"] = result["telemetry"]["tool_calls"];
         turnLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
     }
-    if (!schemaErrors.empty()) out["schema_errors"] = schemaErrors;
     if (cli.outputFormat == "json") {
         out["result"] = result.value("result", "");
         if (structured) out["structured_result"] = *structured;
         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
     } else if (structured) {
         std::cout << structured->dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
-    } else {
+    } else if (!resultSchema) {
         std::cout << result.value("result", "") << std::endl;
-    }
+    }  // with --json-schema, stdout carries only checked JSON; the answer is already on stderr
     return status == "success" ? 0 : 1;
 }
 
