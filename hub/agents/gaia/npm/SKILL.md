@@ -412,6 +412,13 @@ opens, and "always" covers any of the six for the rest of the chat) — and the 
 (`CONFIRMATION_REQUIRED_TOOLS`): **`install_skill`**, **`capture_skill`**, and
 **`remove_skill`**, because installing or capturing a skill writes third-party
 content under `~/.gaia/skills` and removing one deletes it.
+Some calls of ungated tools ask too: the first `browser_open` in a chat that
+would use a saved sign-in for a site, and a `download_file` that would save a
+file run later on its own (`conftest.py`, `.envrc`, a git hook, a shell
+profile). While a loaded skill grants `python` or `pytest`, "accept edits"
+does not cover `.py` or pytest config files. A user message naming the file
+or address is the approval; full access never asks. `load_skill` lists the
+programs a skill now runs unasked in `command_grants`.
 The bundled `send-email` skill's eight tools join the list when the skill loads,
 and its manifest marks six `requires_confirmation`: **`send-email/send_now`**,
 **`send-email/send_draft`**, **`send-email/reply_to_message`** and

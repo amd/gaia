@@ -250,6 +250,7 @@ from gaia.agents.base.verification import (
     verification_summary,
     verify_after_change_correction,
 )
+from gaia.agents.base.write_safety import name_parts, run_by_grant
 
 # First-party imports
 from gaia.canonical_path import UncheckablePathError, canonical_path
@@ -2016,15 +2017,19 @@ def _unnegated(text: str, start: int) -> bool:
     return not _NEGATED_BEFORE_PATTERN.search(text[sentence_start:start])
 
 
+#: Tools that open an address: only the exact address the user names counts.
+_OPENS_ADDRESS = frozenset({"open_url", "browser_open"})
+
+
 def user_requested_call(tool_name: str, tool_args: Any, text: str) -> bool:
     """Whether the user's own message this turn plainly asks for this call.
 
-    ``open_url`` counts only for the exact address the message names, so the
-    model cannot add anything to it; the others need the action asked for in so
-    many words, not negated.
+    ``open_url`` and ``browser_open`` count only for the exact address the
+    message names, so the model cannot add anything to it; the others need the
+    action asked for in so many words, not negated.
     """
     text = text or ""
-    if tool_name == "open_url":
+    if tool_name in _OPENS_ADDRESS:
         url = (tool_args or {}).get("url") if isinstance(tool_args, dict) else None
         if not isinstance(url, str) or not url.strip():
             return False
@@ -2037,6 +2042,21 @@ def user_requested_call(tool_name: str, tool_args: Any, text: str) -> bool:
     if pattern is None:
         return False
     return any(_unnegated(text, m.start()) for m in pattern.finditer(text))
+
+
+def user_named_file(path: str, text: str) -> bool:
+    """Whether the user's own message names the file at *path* by its name, not negated.
+
+    Read as the file system reads the name (:func:`name_parts`), so a case
+    variant or a trailing dot names the same file and ``conftest.py.bak`` does not.
+    """
+    parts = name_parts(path or "")
+    if not parts or not text:
+        return False
+    named = re.compile(
+        r"(?<![\w.\-])" + re.escape(parts[-1]) + r"(?![\w\-]|\.\w)", re.IGNORECASE
+    )
+    return any(_unnegated(text, m.start()) for m in named.finditer(text))
 
 
 def _requests_indexing_only(text: str) -> bool:
@@ -6720,7 +6740,21 @@ Do NOT wrap conversational replies in JSON.
             logger.info(
                 "Loaded skill '%s' because the model called %s", name, tool_name
             )
+            Agent._announce_skill_grants(self, name)
         self._announce_skill(name, how)
+
+    def _announce_skill_grants(self, name: str) -> List[str]:
+        """Tell the user which commands skill *name* lets GAIA run unasked; return them."""
+        grants = getattr(self, "_granted_binaries", None)
+        binaries = sorted(grants.binaries_for(name)) if grants else []
+        if binaries:
+            self.console.print_info(
+                f"The {name} skill is on, so GAIA can now run some "
+                f"{', '.join(binaries)} commands without asking (the ones the "
+                "skill allows) for the rest of this chat. Unload the skill to "
+                "stop that."
+            )
+        return binaries
 
     #: The tool a ``shell:execute:<binary>`` grant is exercised through.
     _SKILL_SHELL_TOOL: ClassVar[str] = "run_shell_command"
@@ -9722,6 +9756,40 @@ Do NOT wrap conversational replies in JSON.
             return False
         return bool(covers(tool_name, tool_args))  # pylint: disable=not-callable
 
+    def _note_grant_runs_edit(self, tool_name: str, prompt_args: Any) -> Any:
+        """*prompt_args*, noting when a loaded skill's command grant would run the file.
+
+        Accept edits never covers such an edit (the note keeps it off), or
+        writing a ``.py`` file and running it under the grant would take no
+        prompt at all. Not added when the user's own message names the file.
+        """
+        if tool_name not in PATH_TOOLS or not isinstance(prompt_args, dict):
+            return prompt_args
+        console = getattr(self, "console", None)
+        accepts = getattr(console, "edit_is_auto_accepted", None)
+        if not callable(accepts) or not accepts(tool_name, prompt_args):
+            return prompt_args
+        grants = getattr(self, "_granted_binaries", None)
+        target = str(prompt_args.get(RESOLVED_PATH_ARG) or edit_target(prompt_args))
+        runners = run_by_grant(target, grants.binaries() if grants else ())
+        if not runners:
+            return prompt_args
+        request = getattr(self, "_original_user_input", None) or getattr(
+            self, "_current_query", ""
+        )
+        if user_named_file(target, str(request or "")):
+            return prompt_args
+        note = (
+            f"A loaded skill lets GAIA run {', '.join(runners)} without asking, "
+            "which would run this file, so Accept edits doesn't cover it."
+        )
+        existing = prompt_args.get(RISK_NOTE_ARG)
+        logger.info("Asking about %s: %s would run it", target, ", ".join(runners))
+        return {
+            **prompt_args,
+            RISK_NOTE_ARG: f"{existing} {note}" if existing else note,
+        }
+
     def _tool_requires_confirmation(
         self, tool_name: str, tool_args: Optional[Dict[str, Any]] = None
     ) -> bool:
@@ -10491,6 +10559,7 @@ Do NOT wrap conversational replies in JSON.
                     "also lets GAIA use that file for the rest of the chat."
                 ),
             }
+        prompt_args = Agent._note_grant_runs_edit(self, tool_name, prompt_args)
         # A one-time call is approved on its own prompt, which carries its
         # risk note — never through the reroute question above. So is a call
         # only a person may approve, or one approved on its exact text.
