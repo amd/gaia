@@ -134,9 +134,10 @@ def test_equals_form_carries_a_flag_like_prompt(parser):
 
 
 def _run_main(monkeypatch, argv):
+    """`gaia -p` on the Python agent; tests/unit/test_gaia_p_gaiacpp.py covers gaiacpp."""
     from gaia import cli
 
-    monkeypatch.setattr(sys, "argv", ["gaia", *argv])
+    monkeypatch.setattr(sys, "argv", ["gaia", "--harness", "gaiapy", *argv])
     with pytest.raises(SystemExit) as exc:
         cli.main()
     return exc.value.code
@@ -351,7 +352,7 @@ def test_gaia_p_reads_a_prompt_redirected_from_a_file(tmp_path):
     )
     with open(prompt, "rb") as stdin:
         done = subprocess.run(
-            [sys.executable, "-c", echo, "-p"],
+            [sys.executable, "-c", echo, "--harness", "gaiapy", "-p"],
             stdin=stdin,
             capture_output=True,
             cwd=tmp_path,
@@ -691,7 +692,9 @@ def test_server_is_started_quietly_for_the_chosen_model(stub_env):
 
 
 def _config(monkeypatch, *, default_model=None, last_model=None):
-    cfg = MagicMock(default_model=default_model, last_model=last_model)
+    cfg = MagicMock(
+        default_model=default_model, last_model=last_model, flagship_agent=None
+    )
     cfg.resolve_model = (
         lambda requested, fallback: requested or default_model or fallback
     )
@@ -1021,7 +1024,9 @@ def test_main_forwards_yes(monkeypatch):
     from gaia import cli
 
     for flag in ("--yes", "-y"):
-        monkeypatch.setattr(sys, "argv", ["gaia", "-p", "hi", flag])
+        monkeypatch.setattr(
+            sys, "argv", ["gaia", "-p", "hi", "--harness", "gaiapy", flag]
+        )
         with pytest.raises(SystemExit) as exit_info:
             cli.main()
         assert exit_info.value.code == 0
@@ -1495,6 +1500,30 @@ def test_without_the_agent_package_the_turn_runs_on_the_agent_binary(
     # The agent works in the caller's folder, as an in-process -p would.
     assert kwargs["working_directory"] == str(tmp_path)
     assert kwargs["allowed_paths"] == [str(tmp_path)]
+
+
+def test_a_relayed_turn_refuses_a_service_set_to_another_harness(
+    relay, capsys, monkeypatch
+):
+    """`gaiapy -p` never comes back from gaiacpp because Settings chose it."""
+    monkeypatch.setattr("gaia.daemon.sidecars.fetch.saved_flagship", lambda: "gaiacpp")
+    downloads = MagicMock()
+    monkeypatch.setattr(print_mode, "_model_on_disk", downloads)
+
+    assert print_mode.run("q", model="m", output_format="json") == 1
+
+    out, err = capsys.readouterr()
+    assert json.loads(out)["is_error"] is True
+    assert "set to run gaiacpp" in err
+    assert "Settings › Agent & model" in err
+    assert "gaia config set flagship_agent gaiapy" in err
+    assert relay == []
+    downloads.assert_not_called()
+
+
+def test_an_in_process_turn_ignores_the_services_harness(stub_env, capsys, monkeypatch):
+    monkeypatch.setattr("gaia.daemon.sidecars.fetch.saved_flagship", lambda: "gaiacpp")
+    assert print_mode.run("q", model="m") == 0
 
 
 _RELAY_USAGE = {

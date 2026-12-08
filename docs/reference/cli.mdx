@@ -66,8 +66,9 @@ gaia --cli      # Launch interactive CLI chat instead
 | `--ui-port <port>` | Port for the Agent UI server (default: 4200) |
 | `--ui-dist <path>` | Serve an alternative prebuilt Agent UI bundle (e.g., a PR preview) instead of the one shipped in the installed package |
 | `--working-dir <path>` | The folder a new Agent UI chat works in when it has no folder of its own (sets `GAIA_WORKING_DIR`; default: the folder GAIA starts in). A missing folder, a filesystem root, the home folder or a protected folder stops startup. A chat can still pick its own folder |
-| `--cli` | Launch interactive CLI chat |
+| `--cli` | Launch interactive CLI chat, on `gaiacpp` unless `--harness` says otherwise |
 | `-p`, `--print [prompt]` | Run the GAIA agent once on the prompt, print the answer and exit — see [One-shot headless run](#one-shot-headless-run-gaia-p) |
+| `--harness gaiacpp\|gaiapy\|gaiacode` | With `-p` or `--cli`: the [agent program](/reference/harnesses) that runs. `gaiacpp` (default) is the native agent, `gaiapy` the Python one; `gaiacode` is not available yet and is refused |
 | `--base-url <url>` | Use a remote Lemonade server (e.g. `https://host:13305/api/v1`). Also accepted by `-p` and by the subcommands that talk to Lemonade: `chat`, `prompt`, `talk`, `llm`, `api`, `stats`, and `mcp start`. |
 
 **Examples:**
@@ -102,6 +103,22 @@ answer, so it can be piped or captured; progress, warnings and logs go to
 stderr. GAIA starts Lemonade Server through the daemon if it is not running, so
 there is nothing to launch first.
 
+**Which agent runs.** `gaia -p` runs `gaiacpp`, the native agent, as
+`gaiacpp -p` with the flags below; `gaia` is `gaiacpp`'s alias for agent runs.
+`gaiapy -p` (installed with the `gaiapy` package) and `gaia -p --harness gaiapy`
+run the Python agent, with every flag below. On `gaiacpp`, `--attempts`,
+`--time-limit`, `--disallowed-tools`, `--verbose` and `--model hybrid` are a
+usage error (exit `2`) that names the Python agent, never a flag dropped
+quietly. `--prompt-file`, `--cwd`, `--config`, `--mcp-config`, `--api-key-env`
+and `--native-tools` go the other way: `gaia -p` hands them to `gaiacpp`, and
+with `--harness gaiapy` or `gaiapy -p` they are a usage error that names the
+flag. When `gaiacpp` is missing, `gaia -p` exits `1` and says how to get it
+(`gaia agent-program download`, or Settings in the GAIA app); it never runs the
+Python agent instead. GAIA runs the same `gaiacpp` the apps run, by its path:
+`GAIA_GAIACPP_PATH`, then `~/.gaia/bin`, then, in an installed GAIA, beside
+`gaia` and on PATH. `gaia --harness gaiacode` is refused until that agent ships.
+The rest of this section describes the Python agent where the two differ.
+
 **Model download.** When the run's local model is not on disk, `gaia -p`
 asks before it downloads anything:
 
@@ -125,17 +142,18 @@ or during the download exits `130`; a stopped download continues when the same
 command is run again. A download that fails exits `1` with the reason.
 
 Where the agent ships as its own program, as in the desktop app, the terminal
-installers and the one-line installer, `gaia -p` and `gaia chat` run it through
-GAIA's background service in the current folder. `gaia -p` passes
+installers and the one-line installer, `gaia -p --harness gaiapy` and `gaia chat` run it through
+GAIA's background service in the current folder. `gaia -p --harness gaiapy`
+runs there only while Settings › Agent & model has the Python agent chosen; with
+`gaiacpp` chosen it exits `1` and says to choose the Python agent there or run
+`gaia config set flagship_agent gaiapy`, rather than answer with `gaiacpp`. It passes
 `--time-limit`, `--disallowed-tools`, `--no-web`, `--no-skills`,
 `--dangerously-skip-permissions` and `--full-access` to that run, and they work
 as they do in a source checkout. A permission flag covers that one run only: it
 never carries over to your Agent UI chats, which share the service. Only
 `--base-url` is refused there, because the service always uses the model server
-GAIA is set up with (`gaia lemonade connect` changes that). They work with
-either agent, the Python one or `gaiacpp`. On `gaiacpp`, `--time-limit` stops
-the run at the limit without warning the model first. If the installed agent
-predates these flags, `gaia -p` refuses them before the run starts rather than
+GAIA is set up with (`gaia lemonade connect` changes that). If the installed agent
+predates these flags, the run refuses them before it starts rather than
 running without them.
 There the agent is also told that nobody can answer questions during the run, so
 it settles an open choice from the files it has and says what it assumed, rather
@@ -145,6 +163,7 @@ than ending on a question.
 gaia -p "Summarize README.md in three bullets"
 gaia -p "Reply with exactly: pong" --model amd.DeepSeek-V4.1-Flash
 echo "List the Python files here" | gaia -p --output-format json
+gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 ```
 
 | Flag | Description |
@@ -163,6 +182,12 @@ echo "List the Python files here" | gaia -p --output-format json
 | `--disallowed-tools <tools>` | Tools the agent may neither see nor call, comma- or space-separated, with `*` globs (`search_web,browser_*`). Repeatable. `search_tools` never finds a withheld tool, and a tool a skill adds mid-turn is withheld too when a pattern matches it. Each pattern must match a tool the agent has when the turn starts, or the run fails (exit 1) before it begins, so a typo can't leave a tool on |
 | `--no-web` | Withhold GAIA's tools that search, read, download or install from the internet: `search_web`, `fetch_page`, `fetch_webpage`, `download_file`, `open_url`, `browser_*`, `search_documentation`, `search_skill_hub`, `install_skill`, `install_cli` and `transcribe_media`. The shell and connector (MCP) tools stay available; withhold those with `--disallowed-tools`. The agent is also told not to search or fetch from the web through the shell or a script, and to say it can't look an answer up rather than search this PC for it. That is an instruction, not a block: cut the network to enforce it |
 | `--no-skills` | No skill catalogue or suggestions in the prompt, no learned skill changes, and no tools to find, load, install or learn skills. A prompt that names a skill as `/<skill-name>` does not load that skill either: the answer says skills are off. `--disallowed-tools load_skill` does the same. A skill the agent always loads stays loaded. The agent is told skills are off, so it doesn't search the disk for skills to load; files the user names are still read |
+| `--prompt-file <file>` | `gaiacpp` only. Read the prompt from `<file>`. Not with a prompt after `-p` (a usage error) |
+| `--cwd <dir>` | `gaiacpp` only. The folder the agent works in, and the one its file, git and shell tools are confined to. Default: the current folder |
+| `--config <file>` | `gaiacpp` only. The [`gaiacpp` settings file](/cpp/gaia-agent) to use in place of its default one |
+| `--mcp-config <file>` | `gaiacpp` only. Connect the MCP servers in `<file>` (an `mcp.json` with an `mcpServers` object) instead of the ones connected in GAIA |
+| `--api-key-env <var>` | `gaiacpp` only. The environment variable that holds the model endpoint's key. Default: `GAIA_API_KEY`, then `LEMONADE_API_KEY` |
+| `--native-tools auto\|always\|never` | `gaiacpp` only. Whether tools are sent as OpenAI tool calls. Default: `auto` |
 
 `-p` takes no subcommand: `gaia -p "hi" chat` is a usage error. The flags above
 apply only to `-p`; given before a subcommand without it (`gaia --model X chat`)
@@ -198,6 +223,11 @@ subcommand instead.
 | `withheld_tools` | Only with `--disallowed-tools`, `--no-web` or `--no-skills`: the tools this turn withheld |
 | `skipped_tools` | Only when one or more gated tools were denied and a later tool still answered: the denied tool names in the order first denied |
 | `route` | Only with `--model hybrid`: the model the turn ran on and why — `model`, `kind`, `difficulty`, `stakes`, `reason`, `classified` (false when the classifier gave no valid label), `seconds`, `sticky`, `policy` (the `hybrid_policy` in effect), `classifier_format` (`json_object` or `plain`), `fix` (what to change when the classifier failed), `degraded` and `notice` (true, with a message, once the classifier has failed 3 turns in a row) |
+
+`gaiacpp` prints the same core fields, from `is_error` to `error_count`, without
+`type` and with a few of its own (`usage`, `steps`, `peak_rss_mb`). The fields
+that depend on `--time-limit`, `--attempts`, `--verbose`, `--disallowed-tools`
+and `--model hybrid` come from the Python agent only.
 
 **Exit codes.** `0` when the turn succeeded; `1` when it did not (any status other
 than `success`), when the model server could not be started, or when no prompt was
@@ -246,7 +276,7 @@ catches what the first missed.
   request at a time they queue instead.
 
 ```bash
-gaia -p "Review the change on this branch against main" --attempts 2 --full-access
+gaiapy -p "Review the change on this branch against main" --attempts 2 --full-access
 ```
 
 **Permissions and file access.** With nobody at the terminal to approve them,

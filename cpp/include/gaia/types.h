@@ -13,6 +13,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -522,6 +523,11 @@ struct AgentConfig {
     /// LEMONADE_API_KEY (loopback endpoints only) at Agent construction.
     std::string apiKey;
 
+    /// Header the key is sent in. Empty sends `Authorization: Bearer <key>`;
+    /// a name such as `api-key` sends `<name>: <key>` with no prefix and no
+    /// Authorization header, for gateways that check a named header.
+    std::string apiKeyHeader;
+
     /// Name of an environment variable holding the key. A config file names
     /// the variable instead of carrying the secret; an unset variable that is
     /// named here is a startup error, never an anonymous request.
@@ -598,6 +604,16 @@ struct AgentConfig {
 /// empty throws), else GAIA_API_KEY, else LEMONADE_API_KEY when baseUrl is a
 /// loopback address, else "".
 GAIA_API std::string resolveApiKey(const AgentConfig& config);
+
+/// The request header that carries @p key: {"Authorization", "Bearer <key>"}
+/// when @p headerName is empty, else {headerName, key}. Throws
+/// std::invalid_argument when @p headerName fails validApiKeyHeader().
+GAIA_API std::pair<std::string, std::string> apiKeyHeaderFor(const std::string& key,
+                                                             const std::string& headerName);
+
+/// True when @p name is an HTTP header name (RFC 9110 token characters) a key
+/// can travel in: not one that frames the request, such as Content-Type or Host.
+GAIA_API bool validApiKeyHeader(const std::string& name);
 
 /// True for http(s)://localhost, 127.x.x.x or [::1]: the only addresses the
 /// local Lemonade's key is sent to.

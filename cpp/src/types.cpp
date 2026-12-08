@@ -313,6 +313,7 @@ void AgentConfig::validate() const {
     if (maxToolResultChars < 1000)
         throw std::invalid_argument("maxToolResultChars must be >= 1000");
     RunBudget::validate(maxTurnTokens, maxTurnSeconds);
+    if (!apiKeyHeader.empty()) (void)apiKeyHeaderFor("", apiKeyHeader);
     if (toolChoice != "auto" && toolChoice != "required")
         throw std::invalid_argument(
             "toolChoice must be \"auto\" or \"required\", got \"" + toolChoice +
@@ -382,6 +383,29 @@ void requireInt(const json& j, const char* key) {
     if (!fits) throw std::invalid_argument(wrongType(j, key, "a whole number"));
 }
 }  // namespace
+bool validApiKeyHeader(const std::string& name) {
+    if (name.empty()) return false;
+    static const std::string kSymbols = "!#$%&'*+-.^_`|~";
+    std::string lower;
+    for (const unsigned char ch : name) {
+        if (!std::isalnum(ch) && kSymbols.find(static_cast<char>(ch)) == std::string::npos) return false;
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    for (const char* framing : {"content-type", "content-length", "content-encoding", "transfer-encoding",
+                                "host", "connection", "accept", "accept-encoding", "te", "upgrade"}) {
+        if (lower == framing) return false;
+    }
+    return true;
+}
+
+std::pair<std::string, std::string> apiKeyHeaderFor(const std::string& key, const std::string& headerName) {
+    if (headerName.empty()) return {"Authorization", "Bearer " + key};
+    if (!validApiKeyHeader(headerName)) {
+        throw std::invalid_argument("apiKeyHeader must be an HTTP header name such as api-key, got \"" +
+                                    headerName + "\"");
+    }
+    return {headerName, key};
+}
 
 AgentConfig AgentConfig::fromJson(const json& j) {
     for (const char* key : {"llmRetries", "maxToolResultChars", "maxPlanIterations", "maxConsecutiveRepeats",
@@ -440,6 +464,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
         c.disallowedTools = tools.get<std::vector<std::string>>();
     }
     c.apiKeyEnv             = j.value("apiKeyEnv",             c.apiKeyEnv);
+    c.apiKeyHeader          = j.value("apiKeyHeader",          c.apiKeyHeader);
     c.llmRetries            = j.value("llmRetries",            c.llmRetries);
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
@@ -518,6 +543,7 @@ json AgentConfig::toJson() const {
         {"skillManifest",         skillManifest},
         {"disallowedTools",       disallowedTools},
         {"apiKeyEnv",             apiKeyEnv},
+        {"apiKeyHeader",          apiKeyHeader},
         {"llmRetries",            llmRetries},
         {"maxToolResultChars",    maxToolResultChars},
         {"stepBudgetNotices",     stepBudgetNotices},
