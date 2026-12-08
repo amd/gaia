@@ -78,7 +78,7 @@ agent.connectMcpServer("fs", {{"command", "npx"}, {"args", {"-y", "some-fs-serve
 ```
 
 <Warning>
-  Because `CONFIRM` is fail-closed, an agent with `silentMode = true` (no confirm callback) **cannot execute any gated MCP tool**. For headless automation that legitimately needs them, install an explicit callback with `setToolConfirmCallback()` — an intentional opt-in, visible in your code — or pre-approve specific tools through the [always-allow store](#persistent-permissions).
+  Because `CONFIRM` is fail-closed, an agent with `silentMode = true` (no confirm callback) **cannot execute any gated MCP tool**. For headless automation that legitimately needs them, install an explicit callback with `setToolConfirmCallback()` — an intentional opt-in, visible in your code. The [always-allow store](#persistent-permissions) never pre-approves an MCP tool.
 </Warning>
 
 The classifier's verdict is a floor. `setDefaultPolicy(ToolPolicy::CONFIRM)` or `DENY` can still raise a proven-read-only MCP tool to a stricter policy; nothing lowers a gated tool back to `ALLOW`.
@@ -235,11 +235,10 @@ If your headless agent needs to approve specific tools automatically, pre-popula
 ```cpp
 auto store = std::make_shared<gaia::AllowedToolsStore>();
 store->addAlwaysAllowed("read_config");            // pre-approved for this agent
-store->addAlwaysAllowed("mcp_windows_Shell");      // MCP names are prefixed
 agent.toolRegistry().setAllowedToolsStore(store);
 ```
 
-Alternatively, install an auto-approving callback — an explicit, greppable opt-in rather than a silent default:
+The store never pre-approves an MCP tool. For those, or instead of the store, install an auto-approving callback — an explicit, greppable opt-in rather than a silent default:
 
 ```cpp
 agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
