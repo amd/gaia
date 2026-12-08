@@ -4149,19 +4149,35 @@ std::optional<std::string> GaiaAgent::reviewerOpenFailure(const std::vector<Call
     // or that failed on one, whatever named the tests (`go test ./pkg`, `pytest tests/`). A failure is
     // a line with a failure mark that names one of its files (`FAILED tests/gaia_review_x.py::t`, `FAIL
     // src/gaia_review_x.test.ts`, `FAIL: test_a (gaia_review_x.T.test_a)`, a compile error
-    // `gaia_review_x_test.go:12:5:`), or `--- FAIL: TestX` for a Go test it wrote (a panic too). A
-    // warning or a log line naming its file is not one. Reported only when that run failed: a wider run
-    // failing on other tests is not its finding.
-    static const std::regex failMark(R"((?:^|\s)(?:FAILED|FAIL|ERROR)(?:[\s:]|$)|:\d+:\d+)");
+    // `gaia_review_x_test.go:12:5: undefined`), a stack frame in it under an error (mocha), or `--- FAIL:
+    // TestX` for a Go test it wrote (a panic too). A warning, a log line or a console.log's location
+    // naming its file is not one. Reported only when that run failed: a wider run failing on other
+    // tests is not its finding.
+    static const std::regex failMark(R"((?:^|\s)(?:FAILED|FAIL|ERROR)(?:[\s:]|$)|^\s*[^\s():]+:\d+:\d+:\s)");
+    static const std::regex frame(R"(:\d+:\d+\)?\s*$)");
+    static const std::regex frameUnder(R"(Error\b|^\s*\d+\) |(console\.\w+))");
     static const std::regex goFail(R"(--- FAIL: (\w+))");
     const auto failedOnOwn = [&](const std::string& output) {
-        std::istringstream lines(output);
-        for (std::string line; std::getline(lines, line);) {
+        std::vector<std::string> lines;
+        std::istringstream in(output);
+        for (std::string line; std::getline(in, line);) lines.push_back(line);
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const std::string& line = lines[i];
             std::smatch m;
             if (std::regex_search(line, m, goFail) && goTests.count(m[1].str())) return true;
             const bool names = std::any_of(stems.begin(), stems.end(),
                                            [&](const std::string& s) { return line.find(s) != std::string::npos; });
-            if (names && std::regex_search(line, failMark)) return true;
+            if (!names) continue;
+            if (std::regex_search(line, failMark)) return true;
+            if (!std::regex_search(line, frame)) continue;
+            // A frame: under the error it belongs to, not under a console call (jest prints where a
+            // console.log was).
+            for (size_t back = i; back > 0 && back + 8 > i; --back) {
+                if (std::regex_search(lines[back - 1], m, frameUnder)) {
+                    if (!m[1].matched) return true;
+                    break;
+                }
+            }
         }
         return false;
     };
@@ -5859,7 +5875,12 @@ std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, cons
     if (!linkedBuilds.empty()) {
         if (builds || out.find("--preset") != std::string::npos) return std::nullopt;
         for (const std::string& folder : linkedBuilds) {
-            if (folder == ".") return std::nullopt;
+            if (folder == ".") {
+                // In the project itself: ctest would run its programs; anything else is no build.
+                static const std::regex ctest(R"((?:^|[\s/])ctest(?:\s|$))");
+                if (std::regex_search(out, ctest)) return std::nullopt;
+                continue;
+            }
             for (size_t at = out.find(folder); at != std::string::npos; at = out.find(folder, at + 1)) {
                 const size_t after = at + folder.size();
                 if ((at == 0 || std::string(" \t/='\"").find(out[at - 1]) != std::string::npos) &&

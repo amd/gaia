@@ -4933,6 +4933,16 @@ TEST(GaiaAgentTest, TheRerunKeepsTheBuildAndNothingItDoesntKnow) {
     EXPECT_EQ(withBuilds("ctest --preset default"), "<none>");
     EXPECT_EQ(withBuilds("ctest --test-dir build-relx"), "ctest --test-dir build-relx");
     EXPECT_EQ(withBuilds("pytest -q"), "pytest -q");
+    // Round 10: a build generated in the project itself (an ignored config.status or build.ninja at the
+    // top) stops only a build and ctest, not every rerun.
+    const auto inTree = [](const std::string& command) {
+        const std::optional<std::string> part = GaiaAgent::rerunPart(command, "/app", {"."});
+        return part ? *part : std::string("<none>");
+    };
+    EXPECT_EQ(inTree("pytest -q"), "pytest -q");
+    EXPECT_EQ(inTree("go test ./..."), "go test ./...");
+    EXPECT_EQ(inTree("make && pytest -q"), "<none>");
+    EXPECT_EQ(inTree("ctest --output-on-failure"), "<none>");
     EXPECT_EQ(withBuild("cmake --build build && ctest --test-dir build"), "<none>");
     EXPECT_EQ(withBuild("cd build && ctest"), "<none>");
     EXPECT_EQ(withBuild("make && pytest -q"), "<none>");
@@ -5049,6 +5059,24 @@ TEST(GaiaAgentTest, AStoppedReviewersFailingRunIsKept) {
                     {wrote, shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && python3 manage.py test", 1, unittestOut)})
                     .has_value())
         << "Django";
+    // Round 10: a file:line:col is a failure only as a compile error, or as a stack frame under an
+    // error. jest prints where a passing test's console.log was: when another suite fails, that is not
+    // the reviewer's failure.
+    const C jsLogged = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && npx jest", 1,
+                                  " PASS  src/__tests__/gaia_review_x.test.ts\n  ● Console\n\n    console.log\n"
+                                  "      checking 3 cases\n\n      at Object.<anonymous> (src/__tests__/gaia_review_x.test.ts:5:13)\n\n"
+                                  " FAIL  src/other.test.ts\n  ● other › boom\n\n    Error: boom\n\n"
+                                  "      at Object.<anonymous> (src/other.test.ts:3:9)\n\nTests:       1 failed, 2 passed, 3 total\n");
+    EXPECT_FALSE(GaiaAgent::reviewerOpenFailure({jsWrote, jsLogged}).has_value()) << "a console.log's location";
+    const C mochaFailed = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && npx mocha", 1,
+                                     "  0 passing (5ms)\n  1 failing\n\n  1) gaia review\n       adds:\n\n"
+                                     "      AssertionError [ERR_ASSERTION]: 1 == 2\n"
+                                     "      at Context.<anonymous> (src/__tests__/gaia_review_x.test.ts:9:10)\n");
+    EXPECT_TRUE(GaiaAgent::reviewerOpenFailure({jsWrote, mochaFailed}).has_value()) << "a frame under an error";
+    const C goBroken = shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && go test ./...", 2,
+                                  "# example.com/m/pkg [example.com/m/pkg.test]\n"
+                                  "pkg/gaia_review_x_test.go:12:5: undefined: foo\nFAIL\texample.com/m/pkg [build failed]\n");
+    EXPECT_TRUE(GaiaAgent::reviewerOpenFailure({goWrote, goBroken}).has_value()) << "a compile error";
     // A file not named as its brief asks (test.py) is no reason to take every run for its own.
     const C plain{"file_write", json{{"path", "/tmp/c/clean/test.py"}, {"content", "x"}}, "{}", true};
     EXPECT_FALSE(GaiaAgent::reviewerOpenFailure({plain, suite}).has_value());
