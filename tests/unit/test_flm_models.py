@@ -522,7 +522,8 @@ def test_a_backend_still_stale_after_forcing_says_why_instead_of_pulling(stuck):
     said = str(raised.value)
     assert "FastFlowLM v1.0.7" in said and stuck in said
     assert "couldn't update it to the release Lemonade needs" in said
-    assert "releases/tag/v1.0.14" in said and "github.com" in said
+    assert "releases/tag/v1.0.14" in said
+    assert "Check that this PC can reach github.com, then try again" in said
     assert "namespace" not in said
     assert "https://amd-gaia.ai/docs/guides/npu" in said
     assert _pulls(client) == []
@@ -589,7 +590,8 @@ def test_setup_says_why_when_the_npu_runtime_will_not_update(monkeypatch):
     cmd, errors = _setup(monkeypatch, client)
     assert cmd._install_backend("flm:npu", "flm") is False
     assert len(errors) == 1
-    assert "couldn't update it" in errors[0] and "github.com" in errors[0]
+    assert "couldn't update it" in errors[0]
+    assert "Check that this PC can reach github.com, then try again" in errors[0]
 
 
 def test_setup_reports_a_forced_download_failure(monkeypatch):
