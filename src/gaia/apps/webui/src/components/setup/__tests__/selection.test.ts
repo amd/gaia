@@ -138,6 +138,32 @@ describe('turning the selection into choices', () => {
         expect(skipChanges(p, sel)).toEqual([{ id: GEMMA.id, skipped: false }]);
     });
 
+    it('Skip for now skips a vision model already on disk, so setup does not test it (#10110)', () => {
+        const onDisk = { ...GEMMA, downloaded: true, size_gb: 0 };
+        const chat = { ...GPT_OSS, roles: ['chat' as const], planned: true, selected: true, downloaded: true, size_gb: 0 };
+        const p = plan([chat, onDisk, EMBED]);
+        const sel = pickVision(initialSelection(p), p.catalog!, VISION_NONE);
+        // Still ticked: it stays on disk, nothing deletes it.
+        expect(sel.ticked.has(GEMMA.id)).toBe(true);
+        expect(skipChanges(p, sel)).toEqual([{ id: GEMMA.id, skipped: true }]);
+        // Picking it again takes it back off the skip list.
+        const back = { ...p, catalog: p.catalog!.map((e) => (e.id === GEMMA.id ? { ...e, skipped: true } : e)) };
+        expect(skipChanges(back, pickVision(sel, back.catalog!, GEMMA.id))).toEqual([{ id: GEMMA.id, skipped: false }]);
+    });
+
+    it("Skip for now also skips Gemma on disk once the user's own chat model drops it from the plan", () => {
+        const onDisk = { ...GEMMA, downloaded: true, planned: false, selected: false, size_gb: 0 };
+        const chat = { ...GPT_OSS, roles: ['chat' as const], planned: true, selected: true, downloaded: true, size_gb: 0 };
+        const p = plan([chat, onDisk, EMBED]);
+        const sel = pickVision(initialSelection(p), p.catalog!, VISION_NONE);
+        expect(skipChanges(p, sel)).toEqual([{ id: GEMMA.id, skipped: true }]);
+        // Skipped already, with Skip for now still chosen: nothing to change.
+        const skipped = { ...p, catalog: p.catalog!.map((e) => (e.id === GEMMA.id ? { ...e, skipped: true } : e)) };
+        expect(skipChanges(skipped, pickVision(initialSelection(skipped), skipped.catalog!, VISION_NONE))).toEqual([]);
+        // Picking it takes it back off.
+        expect(skipChanges(skipped, pickVision(initialSelection(skipped), skipped.catalog!, GEMMA.id))).toEqual([{ id: GEMMA.id, skipped: false }]);
+    });
+
     it('takes a removed model off the skip list when it is ticked again, so it downloads', () => {
         // Removed in Settings: on the skip list, and not one setup plans.
         const removed = { ...GPT_OSS, skipped: true, downloaded: false };

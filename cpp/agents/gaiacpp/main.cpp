@@ -37,6 +37,8 @@
 #include <gaia/session.h>
 
 #include "auto_approve.h"
+#include "embedded_skills.h"
+#include "gaia/security.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "learning.h"
@@ -582,6 +584,8 @@ struct Settings {
     std::string transcribeModel, audioBaseUrl, imageModel;
     int maxHelpers = -1;  // -1 = sized to the model
     gaia::ServerOrigin server;  // what chose cfg.baseUrl
+    // Effort chosen explicitly by --effort, GAIA_REASONING_EFFORT, or gaiacpp's settings file.
+    std::string launchEffort;
 };
 
 Settings buildSettings(const Cli& cli) {
@@ -691,6 +695,7 @@ Settings buildSettings(const Cli& cli) {
 
     // --mcp contacts no model, so it reads nothing of GAIA's.
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
+    const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
     const bool windowGiven = fileSetsWindow || !gaia::getEnvVar("GAIA_CONTEXT_SIZE").empty() || cli.ctxSize > 0 ||
                              !cli.provider.empty();
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
@@ -725,6 +730,8 @@ Settings buildSettings(const Cli& cli) {
         } else {
             merged["modelId"] = chosen;
         }
+    } else if (reachesModel && gaia::isHybridModel(merged.value("modelId", ""))) {
+        merged["modelId"] = gaia::resolveHybridModel(merged["modelId"].get<std::string>());
     }
     // GAIA's running server is read either way: an explicit URL may still be that server.
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
@@ -737,6 +744,15 @@ Settings buildSettings(const Cli& cli) {
 
     // A hosted model reached through Lemonade has the provider's window, not a local one.
     const std::string model = merged.value("modelId", "");
+    const std::string explicitEffort = merged.value("reasoningEffort", "");
+    // Stdio reads thinking_levels per turn and on /model switches so a stale entry surfaces as a turn error.
+    // When both model and server override GAIA's setup, only models with thinking_levels read config.json,
+    // so --model + --base-url still recovers from a broken config.json.
+    if (reachesModel && !appChild && explicitEffort.empty() &&
+        (!explicitTarget || !gaia::knownThinkingLevels(model).empty())) {
+        const std::string saved = gaia::savedThinkingLevel(model);
+        if (!saved.empty()) merged["reasoningEffort"] = saved;
+    }
     if (!windowGiven && (model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0)) {
         merged["contextSize"] = 131072;
     } else if (!windowGiven) {
@@ -776,6 +792,7 @@ Settings buildSettings(const Cli& cli) {
     s.cfg.debug = cli.debug;
     s.mcpConfig = mcpConfig;
     s.server = server;
+    s.launchEffort = explicitEffort;
     // A key the user chose wins; GAIA's own export (env.sh) may hold a key its restarted server dropped.
     gaia::dropForeignLemonadeKey(gaiaServer);
     bool gaiaKey = false;
@@ -1029,6 +1046,7 @@ int runStdio(const Cli& cli) {
         so.editRoots = {gaia::workingFolderUtf8()};
         so.memory = options.memory;
         so.nativeTools = launchMode;
+        so.launchEffort = settings.launchEffort;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
         gaia::StdioServer server(agent, std::cin, wire, so);
@@ -1291,7 +1309,7 @@ int runSkills(int argc, char** argv) {
     }
     const std::string sub = argc > 2 ? argv[2] : "list";
     if (sub == "list") {
-        gaia::SkillLibrary lib;
+        gaia::SkillLibrary lib(gaia::gaiacppSkillRoots());
         if (lib.skills().empty()) std::cout << "No skills installed.\n";
         for (const auto& [name, s] : lib.skills()) {
             std::cout << name << "  (" << s.root << ")  " << s.description.substr(0, 90) << "\n";
@@ -1320,7 +1338,7 @@ int runSkills(int argc, char** argv) {
                 what.substr(0, at), at == std::string::npos ? "" : what.substr(at + 1),
                 gaia::SkillLibrary::userRoot(), allowExperimental, &tier);
         }
-        gaia::SkillLibrary lib;
+        gaia::SkillLibrary lib(gaia::gaiacppSkillRoots());
         const std::string name = fs::path(where).filename().string();
         std::cout << "Installed " << name << " (" << tier << ") in " << where << "\n";
         const auto installed = lib.skills().find(name);
@@ -1413,6 +1431,12 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
+        // Chats, memory and logs readable by this account only, older installs included.
+        try {
+            gaia::hardenGaiaHome();
+        } catch (const std::exception& e) {
+            std::cerr << "[gaia] warning: " << e.what() << "\n";
+        }
         // Before any tool runs: a command's environment must not be able to turn it on.
         cli.preApproveTools = gaia::autoApproveToolsFromEnvironment();
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.

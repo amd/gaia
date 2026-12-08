@@ -18,6 +18,9 @@
 #include <vector>
 
 #include <httplib.h>
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+#include <zlib.h>
+#endif
 
 #include <gaia/process.h>
 #include <gaia/tool_registry.h>
@@ -672,6 +675,7 @@ TEST(WebAllowedHosts, OpenUrlOpensAListedLoopbackHostAndRefusesTheRest) {
         opened.push_back(url);
         return true;
     }));
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
     AllowedHosts allowed("127.0.0.1,169.254.169.254");
     EXPECT_EQ(reg.executeTool("open_url", {{"url", "http://127.0.0.1:4200/"}}).value("status", ""), "success");
     for (const char* url : {"http://169.254.169.254/", "http://[::1]:4200/", "http://10.0.0.1/"}) {
@@ -679,4 +683,77 @@ TEST(WebAllowedHosts, OpenUrlOpensAListedLoopbackHostAndRefusesTheRest) {
     }
     ASSERT_EQ(opened.size(), 1u);
     EXPECT_EQ(opened[0], "http://127.0.0.1:4200/");
+}
+
+#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+namespace {
+std::string gzipCompress(const std::string& input) {
+    z_stream zs{};
+    if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+        return {};
+    }
+    zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(input.data()));
+    zs.avail_in = static_cast<uInt>(input.size());
+    std::string out;
+    char buf[4096];
+    int ret = Z_OK;
+    do {
+        zs.next_out = reinterpret_cast<Bytef*>(buf);
+        zs.avail_out = sizeof(buf);
+        ret = deflate(&zs, Z_FINISH);
+        out.append(buf, sizeof(buf) - zs.avail_out);
+    } while (ret == Z_OK);
+    deflateEnd(&zs);
+    return ret == Z_STREAM_END ? out : std::string{};
+}
+}  // namespace
+
+TEST(WebFetchEncoding, AGzipEncodedPageIsDecodedAndAcceptEncodingIsAdvertised) {
+    LocalServer page;
+    std::string seenAcceptEncoding;
+    const std::string html = "<html><body><h1>Gemini 4 Neon</h1><p>Priced at $3 per million tokens.</p></body></html>";
+    const std::string gz = gzipCompress(html);
+    ASSERT_FALSE(gz.empty());
+    page.srv.Get("/gz", [&](const httplib::Request& req, httplib::Response& res) {
+        seenAcceptEncoding = req.get_header_value("Accept-Encoding");
+        res.set_header("Content-Encoding", "gzip");
+        res.set_content(gz, "text/html; charset=utf-8");
+    });
+    page.start();
+    AllowPrivateFetch allow;
+    const json r = fetch("http" + page.at("/gz"));
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "Gemini 4 Neon")) << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "$3 per million tokens")) << r.dump();
+    EXPECT_TRUE(has(seenAcceptEncoding, "gzip")) << "got Accept-Encoding=" << seenAcceptEncoding;
+}
+#endif
+
+TEST(WebFetchFind, AMultiWordFindMissFallsBackToMatchingKeywords) {
+    LocalServer page;
+    const std::string filler(2500, 'x');
+    const std::string body =
+        "Overview section " + filler +
+        " Introducing Gemini 4 Neon: flagship model priced at $3 per million input tokens with a 95% cache discount. " +
+        filler + " Footer notes.";
+    page.srv.Get("/blog", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_content(body, "text/plain");
+    });
+    page.start();
+    AllowPrivateFetch allow;
+    ToolRegistry reg;
+    WebTools::registerAll(reg);
+    const json r = reg.executeTool("web_fetch", {{"url", "http" + page.at("/blog")},
+                                                 {"find", "model price million input tokens discount features"}});
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("find_fallback", ""), "keywords") << r.dump();
+    EXPECT_GE(r.value("matches", 0), 1) << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "Gemini 4 Neon")) << r.dump();
+    EXPECT_TRUE(has(r.value("text", ""), "$3 per million input tokens")) << r.dump();
+
+    // A single missing word still reports 0 matches with empty text.
+    const json miss = reg.executeTool("web_fetch", {{"url", "http" + page.at("/blog")}, {"find", "teapot"}});
+    EXPECT_EQ(miss.value("status", ""), "success") << miss.dump();
+    EXPECT_EQ(miss.value("matches", -1), 0) << miss.dump();
+    EXPECT_EQ(miss.value("text", "nonempty"), "") << miss.dump();
 }

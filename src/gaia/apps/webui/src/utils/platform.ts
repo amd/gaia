@@ -5,6 +5,10 @@ export function isMacPlatform(): boolean {
     return typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 }
 
+export function isWindowsPlatform(): boolean {
+    return typeof navigator !== 'undefined' && /^Win/i.test(navigator.platform);
+}
+
 /** A sample document path in the form *platform* writes paths, for input placeholders. */
 export function examplePath(platform: string = typeof navigator !== 'undefined' ? navigator.platform : ''): string {
     if (/Mac/i.test(platform)) return '/Users/you/Documents/a.pdf';

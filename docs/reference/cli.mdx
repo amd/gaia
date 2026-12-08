@@ -769,7 +769,7 @@ gaia uninstall [OPTIONS]
 | Option | Type | Description |
 |--------|------|-------------|
 | `--venv` | flag | Remove the Python environment (`~/.gaia/venv/`) |
-| `--purge` | flag | Remove venv + chats + documents + memory + sessions + undo snapshots of changed files + config + installed agents + caches + embedded Lemonade + logs + installer binaries (`~/.gaia/bin`) + traces + daemon state (`~/.gaia/host`) + saved sign-ins and API keys + the desktop app's `gaia` shim, and undo the installer's PATH edits |
+| `--purge` | flag | Remove venv + chats + documents + memory + sessions + undo snapshots of changed files + config + installed agents + caches + embedded Lemonade + logs + installer binaries (`~/.gaia/bin`) + traces + daemon state (`~/.gaia/host`) + saved sign-ins and API keys + website sign-ins from the agent browser and the desktop app's browser pane + the desktop app's `gaia` shim, and undo the installer's PATH edits |
 | `--purge-lemonade` | flag | Also remove a system-wide Lemonade Server — one you installed, or one an older GAIA installer added (requires `--purge`). GAIA's own Lemonade is removed by `--purge` |
 | `--purge-models` | flag | Also remove downloaded Lemonade models (requires `--purge`) |
 | `--purge-hf-cache` | flag | Also remove `~/.cache/huggingface/` (requires `--purge`) |
@@ -807,7 +807,11 @@ remembers about you (`memory.db`), its file and scratchpad indexes, goals, sessi
 agent traces, and the daemon's state in `~/.gaia/host` — including its custody database
 (agent memory, sessions, and audit history). It also deletes GAIA's sign-ins and API keys
 from the OS credential store (service `gaia.connections`) — only when it purges the default
-`~/.gaia`, since that store is shared by every GAIA home. Use `--purge --dry-run` first to
+`~/.gaia`, since that store is shared by every GAIA home. On the same condition it deletes
+the website sign-ins and recent pages of the desktop app's browser pane, which live in the
+app's own data folder (`%APPDATA%\GAIA`, `~/Library/Application Support/GAIA`, or
+`~/.config/GAIA`), and the agent browser's saved sign-ins in `~/.gaia/browser` go with
+every purge. Use `--purge --dry-run` first to
 preview the purge tier; it lists only what exists. Pair other cleanup tiers with `--dry-run`
 to preview those instead.
 </Warning>
@@ -1372,7 +1376,7 @@ gaia talk --model Qwen3-Coder-30B-A3B-Instruct-GGUF --max-tokens 1024
 </Card>
 
 ```bash
-gaia telegram start --token <BOT_TOKEN> --allowed-users 11111111 --background
+gaia telegram start --token-stdin --allowed-users 11111111 --background < bot-token.txt
 gaia telegram status
 gaia telegram stop
 ```
@@ -1381,7 +1385,8 @@ gaia telegram stop
 
 | Subcommand | Option | Default | Description |
 |-----------|--------|---------|-------------|
-| `start` | `--token` (required) | – | Telegram bot token. |
+| `start` | `--token-stdin` | false | Read the bot token from the first line of stdin. Without it, the token comes from `GAIA_TELEGRAM_TOKEN`. One of the two is required. |
+| `start` | `--token` | – | Telegram bot token on the command line. Works, with a warning: other accounts on the PC can read it in the process list. |
 | `start` | `--allowed-users` (required) | – | Comma-separated numeric user IDs permitted to interact. Starting without one is refused — a bot with no allowlist is reachable by every Telegram user. |
 | `start` | `--background` | false | Run as a daemon (writes PID + health endpoint). |
 | `start` | `--health-port` | 8768 | Health server port (background mode). |
@@ -1685,6 +1690,7 @@ gaia mcp test --query "Hello from GAIA MCP!"
 | `--host` | `localhost` | Bind address |
 | `--port` | `8765` | Port for the MCP bridge |
 | `--auth-token` | `$GAIA_MCP_AUTH_TOKEN` | Require `Authorization: Bearer <token>` on every request except `/health` |
+| `--allow-remote` | off | Allow a non-loopback `--host`; requires an auth token |
 | `--no-streaming` | off | Disable SSE streaming; reply synchronously |
 | `--background` | off | Detach; use `gaia mcp stop` to terminate |
 | `--log-file` | `gaia.mcp.log` | Log file path for `--background` mode |
@@ -1715,11 +1721,12 @@ for 30 s gets **408**. A request body over 1 MiB gets **413**; raise the limit w
 
 The bridge is **unauthenticated by default**. Anything that can reach the port
 can enumerate and invoke its tools, which is why `--host` defaults to
-`localhost`. Pass `--auth-token` before exposing it anywhere else:
+`localhost`. A `--host` beyond loopback, such as `0.0.0.0` or a LAN IP, is
+refused at startup unless you pass `--allow-remote` and set a token:
 
 ```bash
 export GAIA_MCP_AUTH_TOKEN=$(python -c "import secrets; print(secrets.token_urlsafe(32))")
-gaia mcp start --host 0.0.0.0 --port 8765
+gaia mcp start --host 0.0.0.0 --port 8765 --allow-remote
 ```
 
 Prefer the environment variable over `--auth-token <token>`: on Linux and macOS
@@ -1784,7 +1791,10 @@ backend (`gaia chat --ui`) must already be running.
 | `--stdio` | off | Use stdio transport instead of HTTP (Claude Code / eval runner integration) |
 | `--allow-remote` | off | Allow a non-loopback `--host`. Requires a bearer token of 32+ characters in `GAIA_AGENT_UI_MCP_TOKEN` |
 
-Over HTTP, any request carrying a browser `Origin` header is refused with 403,
+Over HTTP, every request needs `Authorization: Bearer <token>`, since any
+process on this PC can reach a loopback port: `GAIA_AGENT_UI_MCP_TOKEN` when
+set, else the token GAIA creates owner-only in `~/.gaia/agent-ui-mcp-token`.
+Any request carrying a browser `Origin` header is refused with 403,
 so a web page can't drive the server. A non-loopback `--host` is refused unless
 `--allow-remote` is given with a token, sent by clients as
 `Authorization: Bearer <token>`. See
@@ -1801,8 +1811,12 @@ running with `gaia-cli --control`; the server finds it through
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--stdio` | off | Use stdio transport (what Claude Code expects) |
-| `--host` | `localhost` | HTTP MCP bind address |
+| `--host` | `localhost` | HTTP MCP bind address; loopback only |
 | `--port` | `8767` | HTTP MCP port |
+
+Over HTTP, every request needs `Authorization: Bearer <token>`:
+`GAIA_TUI_MCP_TOKEN` when set, else the token GAIA creates owner-only in
+`~/.gaia/tui-mcp-token`.
 
 [→ Full TUI Control MCP Guide](/guides/mcp/tui)
 
@@ -2028,6 +2042,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `lemonade_api_key_stored` | `false` | Set by `gaia lemonade connect` when your server's API key is in the OS credential store. The key is never written to this file |
 | `lemonade_env_url_ignored` | _(unset)_ | The `LEMONADE_BASE_URL` value GAIA's own server was chosen over in the Agent UI's setup. GAIA ignores that variable (and `LEMONADE_API_KEY`) while it still holds this value. `gaia config set lemonade_env_url_ignored ""` lets it apply again |
 | `undo_retention_days` | `7` | Days to keep the copies that let a turn's file changes be undone — see [Undo a turn](/guides/agent-ui/documents#undo-a-turn) |
+| `chat_retention_days` | `0` | Delete chats, TUI sessions and messaging-adapter transcripts with no activity in this many days (1–3650); `0` keeps everything. Pinned chats are kept — see [Privacy](/guides/agent-ui/control#privacy) |
 | `undo_max_mb` | `500` | Megabytes those copies may use; the oldest turns are removed first; the size limit never removes the newest |
 | `image_model` | _(unset = `SDXL-Turbo`)_ | The Lemonade model GAIA creates images with when a request names none — see [Settings → Image creation](/guides/agent-ui#settings) |
 | `image_size` | _(unset = auto)_ | `WIDTHxHEIGHT` for those images, or `auto` for the model's own default. Sizes differ per model, so set it to `auto` when you change `image_model` here (Settings and `/image` do that for you) |
@@ -2153,7 +2168,7 @@ them, and the status bar shows the one that is on:
 | Mode | What still asks |
 |---|---|
 | `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
-| `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, and on Windows a file that shadows a program. Never the home folder or a drive root |
+| `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, on Windows a file that shadows a program, and `.py` or pytest config files while a skill grants `python` or `pytest`. Never the home folder or a drive root |
 | `full access` | Nothing, except that with the Fast and light agent (`gaiacpp`) a shell command GAIA can't check (a script, an interpreter) still asks, because its tools stay in the folder. Deletes run only here: in the other modes a delete GAIA would ask about is refused, with no prompt |
 
 Ways to turn full access on — each is deliberate:

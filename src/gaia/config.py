@@ -217,6 +217,9 @@ def unsafe_gaia_home_reason(resolved: Path, user_home: Path) -> Optional[str]:
 
 
 #: Config keys naming a model for the ``hybrid`` router (see gaia.llm.hybrid).
+#: The longest chat retention a person can choose: about ten years.
+CHAT_RETENTION_MAX_DAYS = 3650
+
 HYBRID_MODEL_KEYS = (
     "hybrid_cheap_model",
     "hybrid_strong_model",
@@ -306,6 +309,9 @@ class GaiaConfig:
             undone for this many days.
         undo_max_mb: Keep at most this many megabytes of those copies; the
             oldest turns go first. The size limit never removes the newest turn.
+        chat_retention_days: Delete chats, TUI sessions and messaging
+            transcripts once they are older than this many days. 0, the
+            default, keeps everything.
         skipped_models: Models the user chose not to download. ``gaia init``
             and first-run setup leave them out until the user asks for one.
         vision_model: Model that reads scans and images, when the user chose
@@ -397,6 +403,7 @@ class GaiaConfig:
     thinking_levels: Dict[str, str] = field(default_factory=dict)
     undo_retention_days: int = 7
     undo_max_mb: int = 500
+    chat_retention_days: int = 0
     skipped_models: List[str] = field(default_factory=list)
     project_context: Optional[str] = None
     image_model: Optional[str] = None
@@ -1161,6 +1168,15 @@ class GaiaConfig:
                         "under Settings › Features, or with /features in the TUI."
                     ) from e
             setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
+            return
+        if key == "chat_retention_days":
+            days = self._whole_number(key, value)
+            if days > CHAT_RETENTION_MAX_DAYS:
+                raise GaiaConfigError(
+                    "gaia config: chat_retention_days takes 0 (keep everything) "
+                    f"or 1-{CHAT_RETENTION_MAX_DAYS} days, not {days}."
+                )
+            setattr(self, key, days)
             return
         if key == "context_sizes":
             raise GaiaConfigError(

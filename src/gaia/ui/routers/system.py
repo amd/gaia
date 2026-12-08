@@ -31,7 +31,7 @@ from gaia.llm.lemonade_client import (
     resolve_lemonade_base_url,
     runs_on_npu,
 )
-from gaia.llm.lemonade_manager import gpu_display_info
+from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
 
 from .. import security, warmup
 from ..agent_loop import resolve_agent_mode
@@ -959,6 +959,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                         # explicit hardware detection.
                         detected = ["cpu", "gpu"]
                         status.gpu_name, status.gpu_vram_gb = gpu_display_info(devices)
+                        status.gpu_names = gpu_names(devices)
                         for key, dev in devices.items():
                             if "npu" in key.lower() and isinstance(dev, dict):
                                 if dev.get("available"):

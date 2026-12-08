@@ -193,7 +193,7 @@ TuiApp::TuiApp(Agent& agent, TuiAppOptions options)
     agent_.setToolConfirmCallback(
         [broker, tools](const std::string& toolName, const json& args) -> ToolConfirmResult {
             const ToolInfo* info = tools->findTool(toolName);
-            return broker->request(toolName, args, !info || info->allowAlways);
+            return broker->request(toolName, args, info && offersAlways(*info, args));
         });
     broker_->setNotifier([this] { postRedraw(TuiChange::STRUCTURAL); });
     broker_->setUiThread(std::this_thread::get_id());

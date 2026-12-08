@@ -859,3 +859,24 @@ def list_windows_drives() -> list:
                 )
             )
     return entries
+
+
+def forget_document_cache(file_hash: str) -> int:
+    """Delete the RAG cache of a document's bytes: text, chunks and vectors.
+
+    Returns how many cache files were removed.
+
+    Vectors are named by the embedder that made them, so those of every
+    embedder GAIA uses go, whichever device the PC embeds on now.
+
+    Raises:
+        OSError: When a cache file cannot be read or removed.
+        ValueError: When *file_hash* is not a SHA-256 digest or a cached
+            chunk file is not valid JSON.
+    """
+    from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS, DEFAULT_EMBEDDING_MODEL
+    from gaia.rag.sdk import forget_cached_document
+
+    models = {dc.embedding_model for dc in DEFAULT_DEVICE_CONFIGS}
+    models.add(DEFAULT_EMBEDDING_MODEL)
+    return len(forget_cached_document(file_hash, sorted(models)))
