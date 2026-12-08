@@ -65,6 +65,7 @@ on:
       - 'tests/unit/test_lemonade_speech.py'
       - 'tests/integration/conftest.py'
       - 'tests/integration/test_media_live.py'
+      - 'tests/integration/test_model_add_live.py'
       - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   pull_request:
@@ -125,6 +126,7 @@ on:
       - 'tests/unit/test_lemonade_speech.py'
       - 'tests/integration/conftest.py'
       - 'tests/integration/test_media_live.py'
+      - 'tests/integration/test_model_add_live.py'
       - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   merge_group:
@@ -496,6 +498,22 @@ jobs:
         run: |
           call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
           python -m pytest tests\integration\test_media_live.py -k "whisper" -v -rs --tb=short --capture=sys
+          exit /b %ERRORLEVEL%
+
+      # `gaia model add` is otherwise tested only against mocks: add a small
+      # GGUF from its link, chat with it (its first use registers and downloads
+      # it on this real Lemonade), then remove it.
+      - name: Add a model from a Hugging Face link and chat with it
+        shell: cmd
+        timeout-minutes: 30
+        env:
+          PYTHONUTF8: 1
+          GAIA_RUN_MODEL_ADD_LIVE: '1'
+          HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+        run: |
+          call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
+          python -m pytest tests\integration\test_model_add_live.py -v -rs --tb=short --capture=sys
           exit /b %ERRORLEVEL%
 
       - name: Debug GAIA Logs on Failure
