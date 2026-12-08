@@ -14,6 +14,7 @@
 #include <regex>
 #include <sstream>
 
+#include "gaia/json_utils.h"
 #include "gaia/secrets.h"
 #include "gaia/types.h"
 #include "gaia/security.h"
@@ -845,7 +846,7 @@ json jsonColumn(Statement& s, int col, const std::string& id) {
     if (s.isNull(col)) return json::object();
     const std::string text = s.columnText(col);
     if (text.empty()) return json::object();
-    json parsed = json::parse(text, nullptr, false);
+    json parsed = parseBoundedJsonOrDiscarded(text);
     if (parsed.is_discarded()) throw std::runtime_error("learned change " + id + " holds text that is not JSON");
     return parsed;
 }

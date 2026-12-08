@@ -230,6 +230,8 @@ agent.disconnectMcpServer("weather_data");   // disconnect one server
 agent.disconnectAllMcp();                    // disconnect all servers
 ```
 
+Disconnecting removes the server's tools and any `alwaysAllow` grant they had, so a server connected later under the same name starts from its own config.
+
 ---
 
 ## Step 4 — Combine Native Tools and MCP Tools
@@ -565,6 +567,75 @@ agent.setOutputHandler(std::move(ui));
 <Note>
 **Thread safety:** The `OutputHandler` methods are called from the thread running `processQuery()`. If your callbacks update a GUI, you must post to the UI thread (e.g., `QMetaObject::invokeMethod` in Qt, `Dispatcher.Invoke` in WPF, `PostMessage` in Win32).
 </Note>
+
+### Events from background work
+
+A tool doesn't have to finish its work before it returns. It can start the work, return an id, and post the result as an event when it's done. An event reaches the model framed as coming from its source, not from the user:
+
+- **A turn is running:** the event is appended at the next step boundary. Earlier messages and the system prompt are never rewritten, so the server keeps its prompt cache.
+- **The agent is idle:** the event waits. The ready callback tells you, and `processEvents()` runs a turn on everything waiting, with no user message.
+
+```cpp
+class BuildAgent : public gaia::Agent {
+protected:
+    void registerTools() override {
+        toolRegistry().registerTool(
+            "start_build",
+            "Start a build in the background. Returns a job id at once; the "
+            "result arrives later as an event from build:<id>.",
+            [this](const gaia::json&) -> gaia::json {
+                const int id = ++nextJob_;
+                // Hold the inbox, not the agent: after the agent is gone, post() returns false.
+                std::thread([inbox = eventInbox(), id] {
+                    inbox->post("build:" + std::to_string(id), runBuild());
+                }).detach();
+                return {{"job_id", id}, {"status", "started"}};
+            });
+    }
+    std::atomic<int> nextJob_{0};
+};
+```
+
+Run every turn on one thread, and have the ready callback wake it. The callback runs on whichever thread posted or finished a turn, so it must only schedule:
+
+```cpp
+std::mutex mu;
+std::condition_variable cv;
+bool eventsWaiting = false;
+agent.setEventReadyCallback([&] {
+    { std::lock_guard<std::mutex> lock(mu); eventsWaiting = true; }
+    cv.notify_one();
+});
+
+// The scheduler thread, which runs the user's queries too.
+for (;;) {
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        cv.wait(lock, [&] { return eventsWaiting; });
+        eventsWaiting = false;
+    }
+    try {
+        if (std::optional<gaia::json> r = agent.processEvents()) showToUser(*r);
+    } catch (const std::exception& e) {
+        // The events wait again, and nothing wakes this thread for them: retry on your own terms.
+        showError(e.what());
+    }
+}
+```
+
+Destroying the agent waits for a ready callback that is running on another thread, so never destroy it while holding a lock that callback takes (`mu` above).
+
+The limits are fixed and loud, not silent:
+
+| Limit | Value | What happens |
+|-------|-------|--------------|
+| Events waiting, plus those the running turn took | 64 | `postEvent()` returns `false`; nothing queued is dropped |
+| Payload | 4 KiB | Cut at a UTF-8 boundary, ending `[truncated: N more bytes]` |
+| Source | 1-64 of `A-Z a-z 0-9 . _ : / -` | `std::invalid_argument` |
+
+Invalid UTF-8 in a payload becomes U+FFFD. An event that arrives after a turn's last step boundary waits, and the callback fires when that turn ends. A turn that throws, or ends without an answer (`"status"` other than `"success"`, or `"incomplete"` with a `"stop_reason"`, such as a Stop or a step limit), puts back every event it took, ahead of newer ones. No callback fires for those: the error or status is your signal, and `agent.eventInbox()->hasPending()` says they wait. The next event posted to the idle agent fires it, so a host driven by the callback alone picks them up then. The stopped turn's messages stay in the history, so such an event is marked `redelivered="true"` when it is delivered again, and the notice tells the model it is the same event and not a new one.
+
+**From another process (experimental).** A program that doesn't link the library can post events to the stock `gaiacpp` binary: `{"gaia_control": "post_event"}` over [`--stdio`](/cpp/gaia-agent#running-as-the-agent-of-the-gaia-terminal-ui), with `process_events` in place of `processEvents()` and a `status` in place of the ready callback, or `POST /v1/gaia/events` on the daemon sidecar, where an idle chat's event goes with its next query. The limits above apply unchanged. A host that replaces one agent with another moves what waits with `fresh.adoptEvents(old)`.
 
 ### Multiple Agents
 

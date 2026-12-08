@@ -167,6 +167,25 @@ public:
     /// Image files (PNG, JPEG, GIF, WebP, BMP) among `paths`, by extension.
     static std::vector<std::string> imageFiles(const std::vector<std::string>& paths);
 
+    /// Apply the launch config's role, once, after the MCP servers connect (so their tools can be
+    /// named): load the skill set config().skillManifest / skillSet name, then withhold
+    /// config().disallowedTools and `flagDisallowed` (--disallowed-tools). Nothing set: no-op.
+    /// The skill set loads with Options::skills off too: that switch covers the skills the model
+    /// picks for itself (the catalog, list_skills, load_skill), not the ones the user named.
+    /// @param settingsFile Names where disallowedTools came from in an error.
+    /// @param unmatched Null: a config glob matching no tool is an error, as a flag's always is.
+    ///        Set (a host whose tools vary by chat): such a glob is kept and returned here instead.
+    /// @return The tools withheld, sorted.
+    /// @throws SkillError, std::runtime_error naming the setting to fix; nothing is half-applied
+    ///         by a failed skill load.
+    std::vector<std::string> applyLaunchConfig(const std::vector<std::string>& flagDisallowed = {},
+                                               const std::string& settingsFile = "",
+                                               std::vector<std::string>* unmatched = nullptr);
+
+    /// Whether `manifest` / `set` configure a skill set, after checking it can be chosen: the
+    /// manifest parses and declares the set. Skills are found only when the set loads.
+    /// @throws SkillError as Agent::loadSkillSet() would.
+    static bool checkSkillConfig(const std::string& manifest, const std::string& set);
     /// Connects the MCP servers the user set up in GAIA (`serversPath`, its mcp_servers.json) that
     /// are on for the flagship in the activations ledger at `activationsPath`, as the Python
     /// flagship does. A server that can't start doesn't stop the agent: the user is told at the
