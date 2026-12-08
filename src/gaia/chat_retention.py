@@ -20,6 +20,7 @@ from typing import Dict, List, Optional
 from gaia.config import CHAT_RETENTION_MAX_DAYS as MAX_DAYS
 from gaia.config import GaiaConfig
 from gaia.logger import get_logger
+from gaia.mcp.servers.tui_mcp import control_dir
 
 logger = get_logger(__name__)
 
@@ -47,8 +48,7 @@ def check_days(days: int) -> int:
 
 def history_dir() -> Path:
     """Where the TUI and the messaging adapters keep transcripts."""
-    home = os.environ.get("GAIA_TUI_HOME") or str(Path.home() / ".gaia" / "tui")
-    return Path(home) / "history"
+    return control_dir() / "history"
 
 
 def _held(lock: Path) -> bool:
