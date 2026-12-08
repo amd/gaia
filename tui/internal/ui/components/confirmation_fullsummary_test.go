@@ -118,14 +118,14 @@ func TestAnUncutCopyEqualToTheSummaryChangesNothing(t *testing.T) {
 }
 
 func TestTheCardNeverCarriesTerminalControlsFromTheAgent(t *testing.T) {
-	hostile := "rm -rf ~\x1b[2K\x1b[1A\x1b]52;c;eA==\x07safe ‮esrever\u009b2J"
+	hostile := "rm -rf ~\x1b[2K\x1b[1A\x1b]52;c;eA==\x07safe \u202eesrever\u009b2J"
 	for _, m := range []ConfirmationModel{
 		NewConfirmationModel("r", "run_shell_command", hostile, ""),
 		NewConfirmationModel("r", "run_python", "x", "").WithFullSummary(hostile),
 	} {
 		m.SetMaxRows(40)
 		view := m.View()
-		for _, marker := range []string{"\x1b[2K", "\x1b[1A", "]52;", "‮", "\u009b"} {
+		for _, marker := range []string{"\x1b[2K", "\x1b[1A", "]52;", "\u202e", "\u009b"} {
 			if strings.Contains(view, marker) {
 				t.Errorf("%q reached the card: %q", marker, view)
 			}
