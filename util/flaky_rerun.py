@@ -290,6 +290,7 @@ def _gh_allows_escapes() -> bool:
         capture_output=True,
         encoding="utf-8",
         errors="replace",
+        timeout=60,
         check=True,
     )
     return "--allow-escape-sequences" in done.stdout
@@ -311,6 +312,7 @@ def gh_api(path: str, retries: int = 0) -> str:
             encoding="utf-8",
             errors="replace",
             check=False,
+            timeout=300,
         )
         if done.returncode == 0:
             return done.stdout
@@ -665,31 +667,51 @@ def outcomes_js(report: dict, cwd: Path) -> dict[str, str]:
     return result
 
 
+RERUN_TIMEOUT = 1800
+
+
+def _text(data: str | bytes | None) -> str:
+    if isinstance(data, bytes):
+        return data.decode("utf-8", errors="replace")
+    return data or ""
+
+
+def run_captured(argv: list[str], cwd: str) -> tuple[str, str, bool]:
+    """Run one re-run command; return its stdout, stderr and whether it hung."""
+    try:
+        done = subprocess.run(
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=RERUN_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired as e:
+        return _text(e.stdout), _text(e.stderr), True
+    return done.stdout, done.stderr, False
+
+
 def rerun_group(group: dict, attempts: int) -> dict:
     """Run a group ``attempts`` times; return per-test outcomes per attempt."""
     runs: list[dict[str, str]] = []
     for attempt in range(1, attempts + 1):
         seen: dict[str, str] = {}
+        timed_out = False
         for argv, cwd, report in rerun_commands(group, attempt):
             print(f"::group::attempt {attempt}: {' '.join(argv)}", flush=True)
-            done = subprocess.run(
-                argv,
-                cwd=cwd,
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
-            print(done.stdout[-20000:])
-            print(done.stderr[-5000:], file=sys.stderr)
+            stdout, stderr, hung = run_captured(argv, cwd)
+            print(stdout[-20000:])
+            print(stderr[-5000:], file=sys.stderr)
             print("::endgroup::", flush=True)
             framework = group["framework"]
             if framework == "pytest":
-                seen.update(outcomes_pytest(done.stdout))
+                seen.update(outcomes_pytest(stdout))
             elif framework == "ctest":
-                seen.update(outcomes_ctest(done.stdout))
+                seen.update(outcomes_ctest(stdout))
             elif framework == "gotest":
-                seen.update(outcomes_gotest(done.stdout))
+                seen.update(outcomes_gotest(stdout))
             else:
                 path = Path(cwd) / report
                 if path.is_file():
@@ -698,6 +720,13 @@ def rerun_group(group: dict, attempts: int) -> dict:
                             json.loads(path.read_text(encoding="utf-8")), Path(cwd)
                         )
                     )
+            if hung:
+                print(f"::warning::attempt {attempt} hung past {RERUN_TIMEOUT}s")
+                timed_out = True
+        if timed_out:
+            # A test that hung never reported; for this attempt it failed.
+            for test in group["tests"]:
+                seen.setdefault(test, "fail")
         runs.append({test: seen[test] for test in group["tests"] if test in seen})
     return {"group": group["id"], "runs": runs}
 

@@ -593,3 +593,12 @@ def test_aggregator_jobs_are_skipped_and_unreadable_logs_are_counted():
     plan = fr.collect("amd/gaia", SINCE, api, max_groups=5)
     assert plan["unreadable_logs"] == 1 and plan["records"] == []
     assert not any("/jobs/2/logs" in c for c in api.calls)
+
+
+def test_a_hung_rerun_counts_as_a_failed_attempt(monkeypatch):
+    calls = iter([("PASSED tests/a.py::t\n", "", False), ("", "", True)])
+    monkeypatch.setattr(fr, "run_captured", lambda argv, cwd: next(calls))
+    result = fr.rerun_group(
+        {"id": "g", "framework": "pytest", "tests": ["tests/a.py::t"]}, 2
+    )
+    assert result["runs"] == [{"tests/a.py::t": "pass"}, {"tests/a.py::t": "fail"}]
