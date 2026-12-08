@@ -464,7 +464,7 @@ class ChatDatabase:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA busy_timeout = 5000")
-        # Deleted chats are zeroed in the file, not left in free pages.
+        # A deleted chat's text is overwritten, not left in free pages.
         self._conn.execute("PRAGMA secure_delete = ON")
         enable_wal(self._conn)
         self._schema_migration_active = False
@@ -1237,6 +1237,31 @@ class ChatDatabase:
                 "Deleted chat data may stay in %s-wal until GAIA's next checkpoint: "
                 "another connection kept the log from being cleared.",
                 self._db_path,
+            )
+
+    def expired_sessions(self, days: int) -> List[Dict[str, Any]]:
+        """Unpinned chats with no activity in the last *days* days, oldest first."""
+        with self._lock:
+            ids = [
+                row[0]
+                for row in self._conn.execute(
+                    "SELECT id FROM sessions WHERE COALESCE(pinned, 0) = 0 "
+                    "AND julianday(updated_at) < julianday('now', ?) "
+                    "ORDER BY julianday(updated_at)",
+                    (f"-{int(days)} days",),
+                )
+            ]
+        return [s for s in (self.get_session(i) for i in ids) if s is not None]
+
+    def scrub_deleted(self) -> None:
+        """Clear the write-ahead log, so deleted chats cannot be read from disk."""
+        with self._lock:
+            busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            raise sqlite3.OperationalError(
+                f"Chats were deleted from {self._db_path}, but another connection "
+                "kept its write-ahead log from being cleared, so their text may "
+                "remain there until GAIA restarts."
             )
 
     # ── Messages ────────────────────────────────────────────────────────

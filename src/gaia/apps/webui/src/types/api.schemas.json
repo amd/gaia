@@ -1140,6 +1140,22 @@
     "title": "ChatRequest",
     "type": "object"
   },
+  "ChatRetentionSettings": {
+    "description": "``days``: 0 keeps everything; otherwise chats older than this are deleted.",
+    "properties": {
+      "days": {
+        "maximum": 3650.0,
+        "minimum": 0.0,
+        "title": "Days",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "days"
+    ],
+    "title": "ChatRetentionSettings",
+    "type": "object"
+  },
   "CloudUsageTokens": {
     "properties": {
       "answers": {
