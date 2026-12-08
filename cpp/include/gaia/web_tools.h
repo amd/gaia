@@ -77,13 +77,14 @@ public:
     static ToolInfo webFetch(std::shared_ptr<WebPageCache> cache = nullptr);
 
     /// web_search: query DuckDuckGo (html endpoint, falling back to lite on
-    /// rate-limit/bot-check responses) with jittered exponential backoff,
-    /// Retry-After support, a process-wide cooldown gate, a short-TTL result
-    /// cache, and explicit fallback providers (TAVILY_API_KEY, BRAVE_API_KEY,
-    /// GAIA_WEB_SEARCH_FALLBACK_URL, SEARXNG_URL). Returns structured results
-    /// ({title, url, snippet}). All attempts share one kTimeLimitSec. Policy:
-    /// ALLOW (matches Full-featured search_web; still refused when internet-off
-    /// or --no-web is active).
+    /// rate-limit/bot-check responses) over a persistent HTTP session with
+    /// cookies, jittered exponential backoff, Retry-After support, a
+    /// process-wide cooldown gate, a short-TTL result cache, and fallback
+    /// providers (Settings > Connectors Tavily / Brave Search, TAVILY_API_KEY,
+    /// BRAVE_API_KEY, GAIA_WEB_SEARCH_FALLBACK_URL, SEARXNG_URL). Returns
+    /// structured results ({title, url, snippet}). All attempts share one
+    /// kTimeLimitSec. Policy: ALLOW (matches Full-featured search_web; still
+    /// refused when internet-off or --no-web is active).
     static ToolInfo webSearch();
 
     /// Starts the default browser on a URL; false when none could be started.
@@ -115,7 +116,7 @@ public:
 
     /// Resilience, pacing, and caching settings for web_search.
     struct SearchPolicy {
-        int maxAttempts = 3;
+        int maxAttempts = 2;
         std::chrono::milliseconds minInterval{1500};
         int burstLimit = 10;
         std::chrono::milliseconds burstWindow{60000};

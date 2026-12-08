@@ -41,6 +41,7 @@
 #endif
 
 #include "gaia/http_client.h"
+#include "gaia/mcp_registry.h"
 #include "gaia/process.h"
 #include "shell_quote.h"
 
@@ -910,6 +911,230 @@ SearchResultCache& globalSearchCache() {
     return cache;
 }
 
+thread_local const CallClock* tlsSearchClock = nullptr;
+
+struct ScopedSearchClock {
+    const CallClock* prev;
+    explicit ScopedSearchClock(const CallClock& clock) : prev(tlsSearchClock) { tlsSearchClock = &clock; }
+    ~ScopedSearchClock() { tlsSearchClock = prev; }
+};
+
+bool isSearchClockCancelled() {
+    if (tlsSearchClock != nullptr) {
+        return tlsSearchClock->expired() || CallClock::stopped();
+    }
+    return CallClock::stopped();
+}
+
+bool cookieDomainMatches(const std::string& hostLow, const std::string& domainLow) {
+    if (domainLow.empty()) return false;
+    if (domainLow.front() != '.') return hostLow == domainLow;
+    const std::string suffix = domainLow.substr(1);
+    if (suffix.empty() || hostLow.size() < suffix.size()) return false;
+    if (hostLow == suffix) return true;
+    return hostLow.size() > suffix.size() &&
+           hostLow.compare(hostLow.size() - suffix.size(), suffix.size(), suffix) == 0 &&
+           hostLow[hostLow.size() - suffix.size() - 1] == '.';
+}
+
+bool isWeekdayPrefixBeforeComma(const std::string& s, size_t commaPos) {
+    if (commaPos < 3) return false;
+    const std::string w = detail::lowerAscii(s.substr(commaPos - 3, 3));
+    if (commaPos >= 4 && std::isalpha(static_cast<unsigned char>(s[commaPos - 4]))) return false;
+    return w == "sun" || w == "mon" || w == "tue" || w == "wed" || w == "thu" || w == "fri" || w == "sat";
+}
+
+// Split HttpClient's comma-joined Set-Cookie header back into individual Set-Cookie values,
+// preserving commas inside RFC 7231 Expires dates (e.g. "Expires=Thu, 01 Jan 1970 00:00:00 GMT").
+std::vector<std::string> splitSetCookieHeader(const std::string& joined) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    for (size_t i = 0; i < joined.size(); ++i) {
+        if (joined[i] != ',') continue;
+        if (isWeekdayPrefixBeforeComma(joined, i)) continue;
+        size_t next = i + 1;
+        while (next < joined.size() && std::isspace(static_cast<unsigned char>(joined[next]))) ++next;
+        const size_t eq = joined.find('=', next);
+        const size_t semi = joined.find(';', next);
+        const size_t nextComma = joined.find(',', next);
+        const bool looksLikeCookie =
+            eq != std::string::npos && (semi == std::string::npos || eq < semi) &&
+            (nextComma == std::string::npos || eq < nextComma) && eq > next;
+        if (!looksLikeCookie) continue;
+        const std::string part = trimAscii(joined.substr(start, i - start));
+        if (!part.empty()) out.push_back(part);
+        start = next;
+    }
+    const std::string tail = trimAscii(joined.substr(start));
+    if (!tail.empty()) out.push_back(tail);
+    return out;
+}
+
+// Persistent HTTP clients (keep-alive TLS/TCP reuse), scoped cookie jar, and short-lived
+// preferred endpoint memory shared across web_search calls in the process.
+class SearchSession {
+public:
+    std::shared_ptr<HttpClient> clientFor(const std::string& origin, const std::string& host,
+                                          const std::string& checkedAddress) {
+        const std::string key = origin + "\x1F" + checkedAddress;
+        std::lock_guard<std::mutex> lock(mu_);
+        if (const auto it = clients_.find(key); it != clients_.end()) {
+            return it->second;
+        }
+        if (clients_.size() >= kMaxClients) {
+            clients_.erase(clients_.begin());
+        }
+        HttpClientConfig cfg;
+        cfg.baseUrl = origin;
+        // Keep per-endpoint search timeouts short so a tarpitted DuckDuckGo endpoint
+        // fails fast instead of stalling for the full 30s web-tool budget.
+        cfg.timeoutSec = 8;
+        cfg.connectTimeoutSec = 5;
+        cfg.keepAliveIdleSec = 60;
+        cfg.cancelCheck = [] { return isSearchClockCancelled(); };
+        if (!checkedAddress.empty()) cfg.hostAddresses[host] = checkedAddress;
+        cfg.defaultHeaders = {
+            {"User-Agent", "GAIA-Agent (https://github.com/amd/gaia)"},
+            {"Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+            {"Accept-Language", "en-US,en;q=0.5"},
+        };
+        auto client = std::make_shared<HttpClient>(cfg);
+        clients_.emplace(key, client);
+        return client;
+    }
+
+    std::string cookieHeaderFor(const std::string& host) const {
+        const std::string hostLow = detail::lowerAscii(host);
+        std::lock_guard<std::mutex> lock(mu_);
+        std::string header;
+        std::map<std::string, std::string> merged;
+        for (const auto& kv : cookiesByDomain_) {
+            if (!cookieDomainMatches(hostLow, kv.first)) continue;
+            for (const auto& c : kv.second) {
+                merged[c.first] = c.second;
+            }
+        }
+        for (const auto& c : merged) {
+            if (!header.empty()) header += "; ";
+            header += c.first + "=" + c.second;
+        }
+        return header;
+    }
+
+    void storeCookies(const std::string& host, const std::string& setCookieHeader) {
+        if (setCookieHeader.empty()) return;
+        const std::string hostLow = detail::lowerAscii(host);
+        const auto entries = splitSetCookieHeader(setCookieHeader);
+        if (entries.empty()) return;
+
+        std::lock_guard<std::mutex> lock(mu_);
+        for (const std::string& raw : entries) {
+            const size_t firstSemi = raw.find(';');
+            const std::string pair = trimAscii(raw.substr(0, firstSemi));
+            const size_t eq = pair.find('=');
+            if (eq == std::string::npos || eq == 0) continue;
+            const std::string name = trimAscii(pair.substr(0, eq));
+            const std::string value = trimAscii(pair.substr(eq + 1));
+            if (name.empty()) continue;
+
+            std::string scope = hostLow;
+            bool expired = value.empty();
+            if (firstSemi != std::string::npos) {
+                size_t pos = firstSemi + 1;
+                while (pos < raw.size()) {
+                    const size_t next = raw.find(';', pos);
+                    const std::string attr =
+                        trimAscii(raw.substr(pos, next == std::string::npos ? std::string::npos : next - pos));
+                    const size_t aeq = attr.find('=');
+                    if (aeq != std::string::npos) {
+                        const std::string k = detail::lowerAscii(trimAscii(attr.substr(0, aeq)));
+                        const std::string v = trimAscii(attr.substr(aeq + 1));
+                        if (k == "domain" && !v.empty()) {
+                            std::string dom = detail::lowerAscii(v);
+                            if (dom.front() != '.') dom.insert(dom.begin(), '.');
+                            if (dom.find('.', 1) != std::string::npos && cookieDomainMatches(hostLow, dom)) {
+                                scope = dom;
+                            }
+                        } else if (k == "max-age") {
+                            if (const auto secs = parseFiniteDouble(v); secs && *secs <= 0.0) {
+                                expired = true;
+                            }
+                        }
+                    }
+                    if (next == std::string::npos) break;
+                    pos = next + 1;
+                }
+            }
+
+            if (expired) {
+                if (auto dit = cookiesByDomain_.find(scope); dit != cookiesByDomain_.end()) {
+                    dit->second.erase(name);
+                    if (dit->second.empty()) cookiesByDomain_.erase(dit);
+                }
+                continue;
+            }
+            if (cookiesByDomain_.find(scope) == cookiesByDomain_.end() && cookiesByDomain_.size() >= kMaxCookieDomains) {
+                cookiesByDomain_.erase(cookiesByDomain_.begin());
+            }
+            auto& jar = cookiesByDomain_[scope];
+            if (jar.find(name) == jar.end() && jar.size() >= kMaxCookiesPerDomain) {
+                jar.erase(jar.begin());
+            }
+            jar[name] = value;
+        }
+    }
+
+    // If a fallback endpoint recently succeeded after another was blocked, try it first
+    // so the next query does not waste an extra blocked request on the primary endpoint.
+    std::vector<std::string> orderedEndpoints(const std::vector<std::string>& endpoints) const {
+        if (endpoints.size() <= 1) return endpoints;
+        std::lock_guard<std::mutex> lock(mu_);
+        if (preferredEndpoint_.empty() || std::chrono::steady_clock::now() >= preferredUntil_) {
+            return endpoints;
+        }
+        const auto it = std::find(endpoints.begin(), endpoints.end(), preferredEndpoint_);
+        if (it == endpoints.end() || it == endpoints.begin()) return endpoints;
+        std::vector<std::string> reordered;
+        reordered.reserve(endpoints.size());
+        reordered.push_back(*it);
+        for (const auto& ep : endpoints) {
+            if (ep != preferredEndpoint_) reordered.push_back(ep);
+        }
+        return reordered;
+    }
+
+    void notePreferredEndpoint(const std::string& endpoint) {
+        std::lock_guard<std::mutex> lock(mu_);
+        preferredEndpoint_ = endpoint;
+        preferredUntil_ = std::chrono::steady_clock::now() + kPreferredEndpointTtl;
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mu_);
+        clients_.clear();
+        cookiesByDomain_.clear();
+        preferredEndpoint_.clear();
+        preferredUntil_ = {};
+    }
+
+private:
+    static constexpr size_t kMaxClients = 8;
+    static constexpr size_t kMaxCookieDomains = 16;
+    static constexpr size_t kMaxCookiesPerDomain = 32;
+    static constexpr auto kPreferredEndpointTtl = std::chrono::seconds(60);
+
+    mutable std::mutex mu_;
+    std::map<std::string, std::shared_ptr<HttpClient>> clients_;
+    std::map<std::string, std::map<std::string, std::string>> cookiesByDomain_;
+    std::string preferredEndpoint_;
+    std::chrono::steady_clock::time_point preferredUntil_{};
+};
+
+SearchSession& globalSearchSession() {
+    static SearchSession session;
+    return session;
+}
+
 double computeBackoffSec(int attempt, const WebTools::SearchPolicy& policy) {
     const double base = std::max(0.0, static_cast<double>(policy.backoffBase.count()) / 1000.0);
     if (base <= 0.0) return 0.0;
@@ -1052,6 +1277,31 @@ std::string buildQueryFallbackUrl(const std::string& rawUrl, const std::string& 
     return url + sep + "q=" + urlEncode(query) + "&format=json";
 }
 
+// Resolve a search provider API key from an explicit environment variable first,
+// then from an enabled Settings > Connectors entry in MCPRegistry (mcp_servers.json
+// + encrypted vault / OS keyring), matching Full-featured's connector fallback.
+std::string resolveSearchConnectorKey(const char* connectorId, const char* envKey, const char* displayName,
+                                      std::vector<std::string>& errors) {
+    if (const std::string fromEnv = trimAscii(getEnvVar(envKey)); !fromEnv.empty()) {
+        return fromEnv;
+    }
+    try {
+        MCPRegistry registry;
+        if (!registry.configExists()) return "";
+        const auto ids = registry.listServers();
+        if (std::find(ids.begin(), ids.end(), connectorId) == ids.end()) return "";
+        if (registry.isDisabled(connectorId)) return "";
+        const auto resolved = registry.resolve(connectorId);
+        if (!resolved || !resolved->contains("env") || !(*resolved)["env"].is_object()) return "";
+        const auto& env = (*resolved)["env"];
+        if (!env.contains(envKey) || !env[envKey].is_string()) return "";
+        return trimAscii(env[envKey].get<std::string>());
+    } catch (const std::exception& e) {
+        errors.push_back(std::string(displayName) + " connector could not be loaded: " + e.what());
+        return "";
+    }
+}
+
 // Try explicitly configured fallback search providers after DuckDuckGo blocks.
 // Returns success JSON if one answers, or nullopt while appending diagnostics to `errors`.
 std::optional<json> tryFallbackSearchProviders(const std::string& query, int numResults, bool allowPrivate,
@@ -1070,8 +1320,10 @@ std::optional<json> tryFallbackSearchProviders(const std::string& query, int num
         return false;
     };
 
-    // 1. Tavily Search API (TAVILY_API_KEY)
-    if (const std::string tavilyKey = trimAscii(getEnvVar("TAVILY_API_KEY")); !tavilyKey.empty()) {
+    // 1. Tavily Search API (TAVILY_API_KEY or Settings > Connectors mcp-tavily)
+    if (const std::string tavilyKey =
+            resolveSearchConnectorKey("mcp-tavily", "TAVILY_API_KEY", "Tavily", errors);
+        !tavilyKey.empty()) {
         std::string url = trimAscii(getEnvVar("GAIA_TAVILY_SEARCH_URL"));
         if (url.empty()) url = "https://api.tavily.com/search";
         std::string origin, path, host, checkedAddress, screenErr;
@@ -1117,8 +1369,10 @@ std::optional<json> tryFallbackSearchProviders(const std::string& query, int num
         }
     }
 
-    // 2. Brave Search API (BRAVE_API_KEY)
-    if (const std::string braveKey = trimAscii(getEnvVar("BRAVE_API_KEY")); !braveKey.empty()) {
+    // 2. Brave Search API (BRAVE_API_KEY or Settings > Connectors mcp-brave-search)
+    if (const std::string braveKey =
+            resolveSearchConnectorKey("mcp-brave-search", "BRAVE_API_KEY", "Brave Search", errors);
+        !braveKey.empty()) {
         std::string baseUrl = trimAscii(getEnvVar("GAIA_BRAVE_SEARCH_URL"));
         if (baseUrl.empty()) baseUrl = "https://api.search.brave.com/res/v1/web/search";
         const char sep = baseUrl.find('?') == std::string::npos ? '?' : '&';
@@ -1603,6 +1857,7 @@ void WebTools::clearSearchCacheForTests() { globalSearchCache().clear(); }
 void WebTools::resetSearchStateForTests() {
     globalSearchCache().clear();
     globalSearchGate().reset();
+    globalSearchSession().clear();
 }
 
 json WebTools::doWebSearch(const json& args) {
@@ -1631,8 +1886,10 @@ json WebTools::doWebSearch(const json& args) {
     }
 
     const std::string formBody = "q=" + urlEncode(query) + "&b=";
-    const std::vector<std::string> endpoints = searchEndpoints();
+    const std::vector<std::string> baseEndpoints = searchEndpoints();
+    const std::vector<std::string> initialEndpoints = globalSearchSession().orderedEndpoints(baseEndpoints);
     const CallClock clock;
+    const ScopedSearchClock scopedClock(clock);
 
     std::string lastBlockReason;
     int lastBlockStatus = 0;
@@ -1648,7 +1905,17 @@ json WebTools::doWebSearch(const json& args) {
             double hintedRetrySec = 0.0;
             bool hasHint = false;
 
-            for (const std::string& endpoint : endpoints) {
+            // On attempt 0 try the ordered endpoints (e.g. html -> lite). When every
+            // endpoint already refused on attempt 0, probe only the lighter fallback
+            // endpoint on retry instead of hitting every endpoint again.
+            std::vector<std::string> attemptEndpoints;
+            if (attempt == 0 || initialEndpoints.size() <= 1) {
+                attemptEndpoints = initialEndpoints;
+            } else {
+                attemptEndpoints = {baseEndpoints.back()};
+            }
+
+            for (const std::string& endpoint : attemptEndpoints) {
                 std::string origin, path, host, checkedAddress, screenErr;
                 bool endedByClock = false;
                 if (!screenSearchEndpoint(endpoint, allowPrivate, clock, origin, path, host, checkedAddress,
@@ -1681,25 +1948,17 @@ json WebTools::doWebSearch(const json& args) {
                     }
                 }
 
-                HttpClientConfig cfg;
-                cfg.baseUrl = origin;
-                // Keep per-endpoint search timeouts short so a tarpitted DuckDuckGo endpoint
-                // fails fast instead of stalling for the full 30s web-tool budget.
-                cfg.timeoutSec = 8;
-                cfg.connectTimeoutSec = 5;
-                cfg.cancelCheck = clock.check();
-                if (!checkedAddress.empty()) cfg.hostAddresses[host] = checkedAddress;
-                cfg.defaultHeaders = {
-                    {"User-Agent", "GAIA-Agent (https://github.com/amd/gaia)"},
-                    {"Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
-                    {"Accept-Language", "en-US,en;q=0.5"},
-                };
+                HttpHeaders reqHeaders = {{"Content-Type", "application/x-www-form-urlencoded"}};
+                if (const std::string cookie = globalSearchSession().cookieHeaderFor(host); !cookie.empty()) {
+                    reqHeaders.emplace("Cookie", cookie);
+                }
 
                 HttpResponse resp;
                 try {
-                    HttpClient client(cfg);
-                    resp = client.post(path, formBody, {{"Content-Type", "application/x-www-form-urlencoded"}});
+                    auto client = globalSearchSession().clientFor(origin, host, checkedAddress);
+                    resp = client->post(path, formBody, reqHeaders);
                 } catch (const HttpError& e) {
+                    globalSearchSession().storeCookies(host, e.header("Set-Cookie"));
                     if (const std::string ended = clock.whyEnded(endpoint); !ended.empty()) {
                         return {{"status", "error"}, {"query", query}, {"error", ended}};
                     }
@@ -1736,6 +1995,7 @@ json WebTools::doWebSearch(const json& args) {
                     return {{"status", "error"}, {"query", query}, {"http_status", status}, {"error", e.what()}};
                 }
 
+                globalSearchSession().storeCookies(host, resp.header("Set-Cookie"));
                 if (isSearchBlockStatus(resp.status)) {
                     lastBlockReason = "HTTP " + std::to_string(resp.status);
                     lastBlockStatus = resp.status;
@@ -1765,6 +2025,10 @@ json WebTools::doWebSearch(const json& args) {
                     continue;
                 }
 
+                if (!lastBlockReason.empty() && baseEndpoints.size() > 1) {
+                    globalSearchSession().notePreferredEndpoint(endpoint);
+                }
+
                 const std::vector<WebSearchResult> hits = parseSearchHtml(resp.body, numResults);
                 json items = json::array();
                 for (const auto& h : hits) {
@@ -1788,7 +2052,7 @@ json WebTools::doWebSearch(const json& args) {
             }
             if (retryAfterSec > capSec) break;
             if (attempt + 1 < maxAttempts) {
-                if (const std::string ended = clock.whyEnded(endpoints.back()); !ended.empty()) {
+                if (const std::string ended = clock.whyEnded(attemptEndpoints.back()); !ended.empty()) {
                     return {{"status", "error"}, {"query", query}, {"error", ended}};
                 }
             }
@@ -1826,7 +2090,8 @@ json WebTools::doWebSearch(const json& args) {
         }
         errorMsg += ".";
     } else {
-        errorMsg += " Configure TAVILY_API_KEY, BRAVE_API_KEY, GAIA_WEB_SEARCH_FALLBACK_URL, or "
+        errorMsg += " Add a search connector (Tavily or Brave Search) in Settings > Connectors, or "
+                    "configure TAVILY_API_KEY, BRAVE_API_KEY, GAIA_WEB_SEARCH_FALLBACK_URL, or "
                     "SEARXNG_URL to enable a fallback search provider.";
     }
 

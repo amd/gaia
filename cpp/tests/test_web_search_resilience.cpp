@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -20,6 +22,7 @@
 #include <httplib.h>
 
 #include <gaia/agent.h>
+#include <gaia/keyring.h>
 #include <gaia/process.h>
 #include <gaia/tool_registry.h>
 #include <gaia/web_tools.h>
@@ -63,7 +66,26 @@ struct ScopedEnv {
     }
 };
 
+struct TempConfigDir {
+    std::filesystem::path dir;
+
+    TempConfigDir() {
+        static std::atomic<int> counter{0};
+        const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+        dir = std::filesystem::temp_directory_path() /
+              ("gaia_web_search_cfg_" + std::to_string(nonce) + "_" + std::to_string(++counter));
+        std::filesystem::create_directories(dir);
+    }
+    ~TempConfigDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+    std::string path() const { return dir.string(); }
+};
+
 struct SearchResilienceScope {
+    TempConfigDir isolatedConfigDir;
+    ScopedEnv configDirEnv{"GAIA_CONFIG_DIR", isolatedConfigDir.path()};
     ScopedEnv allowPrivate{"GAIA_WEB_FETCH_ALLOW_PRIVATE", "1"};
     ScopedEnv clearTavily{"TAVILY_API_KEY", ""};
     ScopedEnv clearTavilyUrl{"GAIA_TAVILY_SEARCH_URL", ""};
@@ -798,4 +820,233 @@ TEST(WebSearchResilience, ConcurrentWaitersStaySpacedAfterCooldownLift) {
     ASSERT_EQ(okArrivals.size(), 2u);
     const double gapMs = std::chrono::duration<double, std::milli>(okArrivals[1] - okArrivals[0]).count();
     EXPECT_GE(gapMs, 60.0) << "waiters must stay paced by minInterval after cooldown lifts";
+}
+
+// ---- Persistent HTTP session & cookies -------------------------------------
+
+TEST(WebSearchResilience, PersistentSessionReusesConnectionAndCookies) {
+    MockSearchServer server;
+    std::mutex mu;
+    std::vector<int> remotePorts;
+    std::vector<std::string> seenCookies;
+    std::atomic<int> hits{0};
+
+    server.srv.Post("/ddg/", [&](const httplib::Request& req, httplib::Response& res) {
+        const int n = ++hits;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            remotePorts.push_back(req.remote_port);
+            seenCookies.push_back(req.get_header_value("Cookie"));
+        }
+        if (n == 1) {
+            res.set_header("Set-Cookie", "ddg_sid=abc123; Expires=Thu, 01 Jan 2037 00:00:00 GMT; Path=/");
+            res.set_header("Set-Cookie", "ddg_pref=lite; Path=/");
+        } else if (n == 2) {
+            res.set_header("Set-Cookie", "ddg_pref=gone; Max-Age=0; Path=/");
+        }
+        res.status = 200;
+        res.set_content(kDdgSuccessHtml, "text/html; charset=utf-8");
+    });
+    server.start();
+
+    auto policy = fastPolicy();
+    policy.cacheTtl = std::chrono::milliseconds(0);
+    SearchResilienceScope scope(policy);
+    ScopedEnv searchUrl("GAIA_WEB_SEARCH_URL", server.url("/ddg/"));
+
+    ASSERT_EQ(runSearch("session query one").value("status", ""), "success");
+    ASSERT_EQ(runSearch("session query two").value("status", ""), "success");
+    ASSERT_EQ(runSearch("session query three").value("status", ""), "success");
+
+    ASSERT_EQ(remotePorts.size(), 3u);
+    EXPECT_EQ(remotePorts[0], remotePorts[1]) << "persistent HttpClient must reuse the keep-alive TCP socket";
+    EXPECT_EQ(remotePorts[1], remotePorts[2]);
+
+    ASSERT_EQ(seenCookies.size(), 3u);
+    EXPECT_TRUE(seenCookies[0].empty());
+    EXPECT_TRUE(has(seenCookies[1], "ddg_sid=abc123")) << seenCookies[1];
+    EXPECT_TRUE(has(seenCookies[1], "ddg_pref=lite")) << seenCookies[1];
+    EXPECT_TRUE(has(seenCookies[2], "ddg_sid=abc123")) << seenCookies[2];
+    EXPECT_FALSE(has(seenCookies[2], "ddg_pref=")) << "Max-Age=0 must remove expired cookie: " << seenCookies[2];
+}
+
+// ---- Reduced retry storm & preferred endpoint ------------------------------
+
+TEST(WebSearchResilience, DoesNotHammerBothEndpointsOnRetryAndPrefersWorkingFallback) {
+    MockSearchServer server;
+    std::atomic<int> primaryHits{0};
+    std::atomic<int> secondaryHits{0};
+    std::atomic<bool> secondaryAllow{false};
+
+    server.srv.Post("/primary/", [&](const httplib::Request&, httplib::Response& res) {
+        ++primaryHits;
+        res.status = 202;
+        res.set_content("blocked primary", "text/html");
+    });
+    server.srv.Post("/secondary/", [&](const httplib::Request&, httplib::Response& res) {
+        ++secondaryHits;
+        if (!secondaryAllow.load()) {
+            res.status = 202;
+            res.set_content("blocked secondary", "text/html");
+            return;
+        }
+        res.status = 200;
+        res.set_content(kDdgSuccessHtml, "text/html; charset=utf-8");
+    });
+    server.start();
+
+    // Default maxAttempts is 2: when both endpoints block on attempt 0, retry probes
+    // only the secondary endpoint (3 requests total, not 6).
+    WebTools::SearchPolicy defaultPolicy;
+    EXPECT_EQ(defaultPolicy.maxAttempts, 2);
+
+    auto policy = fastPolicy();
+    policy.maxAttempts = defaultPolicy.maxAttempts;
+    policy.backoffBase = std::chrono::milliseconds(20);
+    policy.cacheTtl = std::chrono::milliseconds(0);
+    SearchResilienceScope scope(policy);
+    ScopedEnv searchUrl("GAIA_WEB_SEARCH_URL", server.url("/primary/") + "," + server.url("/secondary/"));
+
+    const json blocked = runSearch("all blocked query");
+    ASSERT_EQ(blocked.value("status", ""), "error") << blocked.dump();
+    EXPECT_TRUE(blocked.value("rate_limited", false));
+    EXPECT_EQ(primaryHits.load(), 1) << "retry must not re-hammer primary after both endpoints refused";
+    EXPECT_EQ(secondaryHits.load(), 2) << "attempt 0 + single retry probe on secondary";
+
+    // Now allow secondary to succeed: first query fails over primary -> secondary,
+    // and the next query goes straight to secondary without wasting a hit on primary.
+    WebTools::resetSearchStateForTests();
+    primaryHits = 0;
+    secondaryHits = 0;
+    secondaryAllow = true;
+
+    const json firstOk = runSearch("failover query");
+    ASSERT_EQ(firstOk.value("status", ""), "success") << firstOk.dump();
+    EXPECT_EQ(primaryHits.load(), 1);
+    EXPECT_EQ(secondaryHits.load(), 1);
+
+    const json secondOk = runSearch("preferred endpoint query");
+    ASSERT_EQ(secondOk.value("status", ""), "success") << secondOk.dump();
+    EXPECT_EQ(primaryHits.load(), 1) << "working fallback endpoint should be tried first while fresh";
+    EXPECT_EQ(secondaryHits.load(), 2);
+}
+
+// ---- Settings > Connectors fallback (mcp_servers.json + keyring) -----------
+
+TEST(WebSearchResilience, SettingsConnectorsFallbackForTavilyAndBrave) {
+    MockSearchServer server;
+    std::string tavilyAuth;
+    std::string braveToken;
+
+    server.srv.Post("/ddg202/", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 202;
+        res.set_content("blocked", "text/html");
+    });
+    server.srv.Post("/tavily", [&](const httplib::Request& req, httplib::Response& res) {
+        tavilyAuth = req.get_header_value("Authorization");
+        res.set_content(
+            json{{"results",
+                  json::array({{{"title", "Connector Tavily Hit"},
+                                {"url", "https://tavily-conn.example/doc"},
+                                {"content", "From Settings Connectors Tavily."}}})}}
+                .dump(),
+            "application/json");
+    });
+    server.srv.Get("/brave", [&](const httplib::Request& req, httplib::Response& res) {
+        braveToken = req.get_header_value("X-Subscription-Token");
+        res.set_content(
+            json{{"web",
+                  {{"results",
+                    json::array({{{"title", "Connector Brave Hit"},
+                                  {"url", "https://brave-conn.example/doc"},
+                                  {"description", "From Settings Connectors Brave."}}})}}}}
+                .dump(),
+            "application/json");
+    });
+    server.start();
+
+    struct KeyringReset {
+        ~KeyringReset() { setKeyringBackendForTesting({}); }
+    } keyringReset;
+
+    auto policy = fastPolicy();
+    policy.maxAttempts = 1;
+    policy.backoffBase = std::chrono::milliseconds(0);
+    SearchResilienceScope scope(policy);
+    ScopedEnv ddgUrl("GAIA_WEB_SEARCH_URL", server.url("/ddg202/"));
+    ScopedEnv tavilyUrl("GAIA_TAVILY_SEARCH_URL", server.url("/tavily"));
+    ScopedEnv braveUrl("GAIA_BRAVE_SEARCH_URL", server.url("/brave"));
+
+    const auto mcpServersPath = scope.isolatedConfigDir.dir / "mcp_servers.json";
+    auto writeServers = [&](const json& doc) {
+        std::ofstream out(mcpServersPath);
+        out << doc.dump(2);
+    };
+
+    // 1. Enabled mcp-tavily connector with $keyring secret activates automatically.
+    setKeyringBackendForTesting([](const std::string& svc, const std::string& user) -> std::optional<std::string> {
+        if (svc == "gaia.connections" && user == "mcp-tavily:TAVILY_API_KEY") return "tvly-from-connector";
+        if (svc == "gaia.connections" && user == "mcp-brave-search:BRAVE_API_KEY") return "bsa-from-connector";
+        return std::nullopt;
+    });
+    writeServers({
+        {"mcpServers",
+         {{"mcp-tavily",
+           {{"command", "npx"},
+            {"args", json::array({"-y", "tavily-mcp@0.2.22"})},
+            {"env", {{"TAVILY_API_KEY", {{"$keyring", "gaia.connections:mcp-tavily:TAVILY_API_KEY"}}}}},
+            {"disabled", false}}}}},
+    });
+    {
+        const json r = runSearch("connector tavily query");
+        ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_EQ(r.value("provider", ""), "tavily");
+        EXPECT_EQ(r.value("fallback_from", ""), "duckduckgo");
+        EXPECT_EQ(tavilyAuth, "Bearer tvly-from-connector");
+    }
+
+    // 2. Disabled mcp-tavily is skipped and enabled mcp-brave-search activates.
+    WebTools::resetSearchStateForTests();
+    writeServers({
+        {"mcpServers",
+         {{"mcp-tavily",
+           {{"command", "npx"},
+            {"args", json::array({"-y", "tavily-mcp@0.2.22"})},
+            {"env", {{"TAVILY_API_KEY", "should-not-be-used"}}},
+            {"disabled", true}}},
+          {"mcp-brave-search",
+           {{"command", "npx"},
+            {"args", json::array({"-y", "@modelcontextprotocol/server-brave-search@0.6.2"})},
+            {"env", {{"BRAVE_API_KEY", {{"$keyring", "gaia.connections:mcp-brave-search:BRAVE_API_KEY"}}}}},
+            {"disabled", false}}}}},
+    });
+    {
+        const json r = runSearch("connector brave query");
+        ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_EQ(r.value("provider", ""), "brave");
+        EXPECT_EQ(r.value("fallback_from", ""), "duckduckgo");
+        EXPECT_EQ(braveToken, "bsa-from-connector");
+    }
+
+    // 3. Enabled connector whose $keyring entry is missing reports a loud diagnostic.
+    WebTools::resetSearchStateForTests();
+    setKeyringBackendForTesting(
+        [](const std::string&, const std::string&) -> std::optional<std::string> { return std::nullopt; });
+    writeServers({
+        {"mcpServers",
+         {{"mcp-tavily",
+           {{"command", "npx"},
+            {"args", json::array({"-y", "tavily-mcp@0.2.22"})},
+            {"env", {{"TAVILY_API_KEY", {{"$keyring", "gaia.connections:mcp-tavily:TAVILY_API_KEY"}}}}},
+            {"disabled", false}}}}},
+    });
+    {
+        const json r = runSearch("broken connector query");
+        ASSERT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_TRUE(r.value("rate_limited", false));
+        ASSERT_TRUE(r.contains("fallback_errors") && r["fallback_errors"].is_array()) << r.dump();
+        ASSERT_EQ(r["fallback_errors"].size(), 1u) << r.dump();
+        EXPECT_TRUE(has(r["fallback_errors"][0].get<std::string>(), "Tavily connector could not be loaded"))
+            << r.dump();
+    }
 }
