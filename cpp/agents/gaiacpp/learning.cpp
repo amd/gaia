@@ -14,6 +14,7 @@
 
 #include <gaia/security.h>
 
+#include "embedded_skills.h"
 #include "gaia_agent.h"
 
 // Last: windows.h defines min and max as macros.
@@ -251,7 +252,7 @@ bool SkillLearner::learnable(const std::string& rootLabel) {
 
 SkillLibrary SkillLearner::library() {
     std::vector<SkillRoot> roots;
-    for (SkillRoot& root : SkillLibrary::defaultRoots()) {
+    for (SkillRoot& root : gaiacppSkillRoots()) {
         if (learnable(root.label)) roots.push_back(std::move(root));
     }
     return SkillLibrary(std::move(roots));

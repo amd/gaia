@@ -68,6 +68,7 @@
     "install_cli",
     "open_url",
     "pause_automation",
+    "remember",
     "remove_automation",
     "resume_automation",
     "take_screenshot",

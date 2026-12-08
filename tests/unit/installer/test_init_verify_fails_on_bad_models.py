@@ -242,3 +242,37 @@ def test_the_cache_folder_is_found_whatever_its_case(tmp_path):
         )
 
     assert "models--unsloth--gemma-4-E4B-it-GGUF" in printed
+
+
+def test_a_failed_image_test_is_counted_and_not_called_corrupted():
+    """One model, loaded fine, failed its image test: 1 of 2 checks, no re-download."""
+    cmd = InitCommand(profile="minimal", yes=True)
+    cmd.console = MagicMock()
+    warnings, errors = [], []
+    cmd._print_warning, cmd._print_error = warnings.append, errors.append
+    with (
+        patch(
+            "gaia.llm.lemonade_client.LemonadeClient", return_value=_healthy_client()
+        ),
+        patch(
+            "gaia.llm.lemonade_manager.LemonadeManager.ensure_ready",
+            return_value=True,
+        ),
+        patch.object(cmd, "_test_model_inference", return_value=(True, None)),
+        patch.object(cmd, "_vision_test_model", return_value="Gemma-4-E4B-it-GGUF"),
+        patch.object(cmd, "_test_vision", return_value=(False, "answered blue")),
+        patch(
+            "gaia.installer.init_command.INIT_PROFILES",
+            {"minimal": {"models": ["Gemma-4-E4B-it-GGUF"]}},
+        ),
+    ):
+        assert cmd._verify_setup() is False
+    printed = "\n".join(
+        str(c.args[0]) for c in cmd.console.print.call_args_list if c.args
+    )
+    assert "Checks passed: 1 of 2" in warnings
+    assert "failed the image test" in printed
+    assert "may be corrupted" not in printed
+    assert "Not found in cache" not in printed
+    assert "--force-models" not in printed
+    assert errors and "nothing needs re-downloading" in errors[-1]

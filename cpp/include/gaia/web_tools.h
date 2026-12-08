@@ -74,9 +74,22 @@ public:
     /// Stop (a CommandCancelScope on the calling thread) ends it at once. A long page is
     /// returned a part at a time: `offset` reads on, `find` returns the passages
     /// around a word, and a cut part names the offset of the next one.
-    /// Policy: ALLOW, as the Python agent's fetch_page: it runs without a card.
+    /// Policy: a plain read runs without a card, as the Python agent's fetch_page.
+    /// A URL that carries another site's address (forwardedUrl) asks first, every
+    /// time and with no "always", since it hands that address to a third party.
     /// The agent refuses it beforehand when the internet is off.
     static ToolInfo webFetch(std::shared_ptr<WebPageCache> cache = nullptr);
+
+    /// The address of another site that `url` passes on in its path or query, as
+    /// a reader, proxy or metadata service takes one: a URL with any scheme, a
+    /// scheme-relative `//host`, an IP literal, a host with a port or user name,
+    /// or a bare host name in the first path segment or a query key or value
+    /// (after a `+`, which a query reads as a space, or a comma).
+    /// Read after percent-decoding until it stops changing; one still encoded
+    /// after every pass is returned as it stands, so it asks. The same site or
+    /// its subdomains, a file name such as `index.html`, and the fragment don't
+    /// count. "" if none.
+    static std::string forwardedUrl(const std::string& url);
 
     /// web_search: query DuckDuckGo (html endpoint, falling back to lite on
     /// rate-limit/bot-check responses) and return structured results

@@ -1043,6 +1043,9 @@ class TestFailureMessages:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr("gaia.llm.lemonade_embedded.subprocess.run", fake_run)
+        monkeypatch.setattr(
+            manager, "_backend_entry", lambda *a: {"state": "installed"}
+        )
 
         manager.install_backend("llamacpp:cpu", timeout=37.0)
 
@@ -1061,6 +1064,58 @@ class TestFailureMessages:
         assert kwargs["capture_output"] is True
         assert kwargs["text"] is True
         assert kwargs["check"] is False
+
+    def _stale_server(self, manager, monkeypatch, after_force):
+        manager._write_state(
+            {"pid": 4321, "port": 13305, "api_key": "k", "version": manager.version}
+        )
+        monkeypatch.setattr(manager, "_health", lambda *args, **kwargs: {"ok": True})
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.subprocess.run", fake_run)
+        stale = {"state": "update_required", "version": "b11393"}
+        monkeypatch.setattr(
+            manager,
+            "_backend_entry",
+            lambda *a: after_force if any("--force" in c for c in calls) else stale,
+        )
+        return calls
+
+    def test_a_backend_lemonade_kept_stale_is_forced_once(self, manager, monkeypatch):
+        calls = self._stale_server(
+            manager, monkeypatch, {"state": "installed", "version": "b12973"}
+        )
+        entry = manager.install_backend("llamacpp:cpu")
+        assert entry["version"] == "b12973"
+        assert [c[-2:] for c in calls] == [
+            ["install", "llamacpp:cpu"],
+            ["--force", "llamacpp:cpu"],
+        ]
+
+    def test_a_backend_still_stale_after_forcing_is_reported_not_looped(
+        self, manager, monkeypatch
+    ):
+        stuck = {"state": "update_required", "version": "b11393"}
+        calls = self._stale_server(manager, monkeypatch, stuck)
+        assert manager.install_backend("llamacpp:cpu") == stuck
+        assert len(calls) == 2
+
+    def test_a_server_that_wont_report_the_backend_says_so(self, manager, monkeypatch):
+        manager._write_state(
+            {"pid": 4321, "port": 1, "api_key": "k", "version": manager.version}
+        )
+        monkeypatch.setattr(manager, "_health", lambda *args, **kwargs: {"ok": True})
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_embedded.subprocess.run",
+            lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""),
+        )
+        with pytest.raises(EmbeddedLemonadeError) as exc:
+            manager.install_backend("llamacpp:cpu")
+        assert "didn't report it afterwards" in str(exc.value)
 
 
 def test_checking_a_live_pid_never_kills_it_when_the_os_is_faked():

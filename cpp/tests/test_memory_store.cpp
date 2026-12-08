@@ -353,7 +353,8 @@ TEST(MemoryStoreTest, ForgetAndUpdateAskBeforeChangingAMemory) {
     for (const char* name : {"forget", "update_memory"}) {
         EXPECT_EQ(reg.findTool(name)->policy, ToolPolicy::CONFIRM) << name;
     }
-    EXPECT_EQ(reg.findTool("remember")->policy, ToolPolicy::ALLOW) << "saving a new fact still runs unasked";
+    // remember asks only for text a tool brought in; with no record of that, a save runs unasked.
+    EXPECT_EQ(reg.findTool("remember")->policy, ToolPolicy::CONFIRM);
     const json saved = reg.executeTool("remember", json{{"fact", "Likes oat milk"}});
     ASSERT_EQ(saved["status"], "success");
     const std::string id = saved["id"].get<std::string>();
@@ -807,6 +808,99 @@ TEST(MemoryStoreTest, AStoreTooOldToShareSaysHowToUpdateIt) {
     } catch (const std::runtime_error& e) {
         EXPECT_NE(std::string(e.what()).find("gaia memory status"), std::string::npos) << e.what();
     }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(MemoryStoreTest, RecallCountsUseOnlyWhenRequestedAndRespectsWritesAllowed) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    MemoryStore m(db.string());
+    const std::string id = m.remember("Favorite coffee roaster is Velvet Bean in Portland", "fact");
+
+    auto readRow = [&]() -> std::tuple<int, double, std::string> {
+        Database raw(db.string());
+        auto s = raw.prepare("SELECT use_count, confidence, updated_at FROM knowledge WHERE id = ?");
+        s.bindText(1, id);
+        EXPECT_TRUE(s.step());
+        return {s.columnInt(0), s.columnDouble(1), s.columnText(2)};
+    };
+
+    const auto [c0, conf0, upd0] = readRow();
+    EXPECT_EQ(c0, 0);
+    EXPECT_NEAR(conf0, 0.7, 1e-6);
+
+    // Listing / browsing (default countAsUse=false) never bumps use_count.
+    ASSERT_EQ(m.recall("Velvet", "", 10, false, false).size(), 1u);
+    EXPECT_EQ(std::get<0>(readRow()), 0);
+
+    // Explicit recall with countAsUse=true increments use_count and confidence, leaving updated_at alone.
+    ASSERT_EQ(m.recall("Velvet", "", 10, false, true).size(), 1u);
+    const auto [c1, conf1, upd1] = readRow();
+    EXPECT_EQ(c1, 1);
+    EXPECT_NEAR(conf1, 0.72, 1e-6);
+    EXPECT_EQ(upd1, upd0);
+
+    // Tool callback respects writesAllowed (normal vs private chat).
+    bool allowWrites = false;
+    ToolRegistry reg;
+    m.registerTools(reg, {}, {}, [&] { return allowWrites; });
+    ASSERT_EQ(reg.executeTool("recall", {{"query", "Velvet"}}).value("count", 0), 1);
+    EXPECT_EQ(std::get<0>(readRow()), 1) << "private chat recall must not bump use_count";
+    allowWrites = true;
+    ASSERT_EQ(reg.executeTool("recall", {{"query", "Velvet"}}).value("count", 0), 1);
+    EXPECT_EQ(std::get<0>(readRow()), 2);
+
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(MemoryStoreTest, LogToolCallRecordsOutcomeBoundsArgsAndRespectsDeletedAndErased) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    MemoryStore m(db.string());
+    const std::int64_t erase0 = m.eraseCount();
+
+    const std::string huge(2000, 'x');
+    m.logToolCall("chat-1", "file_write", {{"path", "a.txt"}, {"content", huge}, {"token", "sk-secret1234567890abcdef"}},
+                  "wrote a.txt", true, true, "", 18, erase0);
+    m.logToolCall("chat-1", "file_read", {{"path", "missing.txt"}}, "not found", false, true, "File not found", 4, erase0);
+    m.logToolCall("chat-1", "bash_execute", {{"command", "rm -rf /"}}, "denied", false, false, "User declined", 0, erase0);
+
+    // Deleted session is skipped.
+    {
+        Database raw(db.string());
+        raw.execute("INSERT INTO deleted_sessions VALUES ('gone', '2026-12-07T10:00:00-08:00')");
+    }
+    m.logToolCall("gone", "file_read", {{"path", "x.txt"}}, "ok", true, true, "", 5, erase0);
+
+    // Mid-turn erase drops writes whose snapshot predates the erase.
+    {
+        Database raw(db.string());
+        raw.execute("INSERT OR REPLACE INTO meta VALUES ('erase_count', '1')");
+    }
+    m.logToolCall("chat-1", "file_read", {{"path", "stale.txt"}}, "ok", true, true, "", 5, erase0);
+
+    Database raw(db.string());
+    auto cnt = raw.prepare("SELECT COUNT(*), SUM(CASE WHEN executed=1 THEN 1 ELSE 0 END), "
+                           "SUM(CASE WHEN executed=1 AND success=1 THEN 1 ELSE 0 END), "
+                           "SUM(CASE WHEN executed=0 THEN 1 ELSE 0 END) FROM tool_history");
+    ASSERT_TRUE(cnt.step());
+    EXPECT_EQ(cnt.columnInt(0), 3);
+    EXPECT_EQ(cnt.columnInt(1), 2);
+    EXPECT_EQ(cnt.columnInt(2), 1);
+    EXPECT_EQ(cnt.columnInt(3), 1);
+
+    auto first = raw.prepare("SELECT args, duration_ms FROM tool_history WHERE tool_name = 'file_write'");
+    ASSERT_TRUE(first.step());
+    const std::string argsText = first.columnText(0);
+    EXPECT_LE(argsText.size(), 500u);
+    EXPECT_EQ(argsText.find("sk-secret1234567890abcdef"), std::string::npos);
+    const json parsed = json::parse(argsText, nullptr, false);
+    ASSERT_TRUE(parsed.is_object()) << argsText;
+    EXPECT_EQ(parsed.value("_truncated", false), true);
+    EXPECT_EQ(first.columnInt(1), 18);
+
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
