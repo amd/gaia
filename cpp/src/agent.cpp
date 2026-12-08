@@ -2743,7 +2743,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                             stage = stage.substr(first, stage.find_last_not_of(" \t\r\n") - first + 1);
                             if (stage.size() > 110) stage = stage.substr(0, utf8Boundary(stage, 110));
                             if (!stage.empty()) autoStages.push_back(std::move(stage));
-                            if (autoStages.size() >= 3) break;
+                            if (autoStages.size() >= 4) break;
                         }
                     }
                 }
@@ -3323,7 +3323,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 firstReplyDone = false;
                 continue;
             }
-            if (!autoStages.empty() && !modelUpdatedPlan && autoStageIdx < autoStages.size()) {
+            if (!autoStages.empty() && !modelUpdatedPlan && autoStageIdx < autoStages.size() &&
+                !(errorCount > 0 && lastToolFailed)) {
                 autoStageIdx = autoStages.size();
                 emitAutoPlan(autoStageIdx, /*seedHistory=*/false);
             }
