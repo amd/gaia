@@ -1715,6 +1715,11 @@ std::string GaiaAgent::systemContext() const {
         out << "- OS: Linux.\n";
     }
 #endif
+    if (!options_.appendSystemPrompt.empty()) {
+        out << "\n## Instructions for this run\nThe program that started this run adds these. Follow them "
+               "together with everything above; the task is in the user's message.\n\n"
+            << options_.appendSystemPrompt << "\n";
+    }
     return out.str();
 }
 
