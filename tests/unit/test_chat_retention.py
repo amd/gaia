@@ -62,6 +62,16 @@ def test_gaia_config_saves_a_retention():
 # ── Transcripts: the TUI and the messaging adapters ─────────────────────
 
 
+def test_history_dir_follows_gaia_home_when_the_tui_home_is_unset(
+    monkeypatch, tmp_path
+):
+    # #4442: a run with its own GAIA_HOME must not read or delete transcripts
+    # in the real ~/.gaia. GAIA_TUI_HOME still takes precedence when it is set.
+    monkeypatch.delenv("GAIA_TUI_HOME", raising=False)
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+    assert chat_retention.history_dir() == (tmp_path / "gaia-home" / "tui" / "history")
+
+
 def test_old_transcripts_go_and_new_ones_stay(tmp_path):
     old = _transcript(tmp_path, "a" * 32, 40)
     new = _transcript(tmp_path, "b" * 32, 2)
