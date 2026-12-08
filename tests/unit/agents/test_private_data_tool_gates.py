@@ -128,8 +128,9 @@ def test_each_tool_is_in_the_base_gate(name):
 
 
 def test_the_flagship_and_its_base_gate_them():
-    from gaiapy.agent import GaiaAgent
-    from gaiapy.chat_agent import ChatAgent
+    # The CI unit job does not install the hub flagship package.
+    GaiaAgent = pytest.importorskip("gaiapy.agent").GaiaAgent
+    ChatAgent = pytest.importorskip("gaiapy.chat_agent").ChatAgent
 
     for cls in (GaiaAgent, ChatAgent):
         assert set(GATED) <= cls.confirmation_required_tools()
@@ -301,7 +302,7 @@ def _agent_ui_full_access():
 
 
 def _tui_full_access():
-    from gaiapy.stdio import PermissionState
+    PermissionState = pytest.importorskip("gaiapy.stdio").PermissionState
 
     handler = SilentConsole()
     PermissionState(full_access=True).attach(handler)
