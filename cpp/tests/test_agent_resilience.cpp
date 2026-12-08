@@ -2120,3 +2120,53 @@ TEST(WebToolsTest, RefusesAnAddressWithASignInPart) {
         EXPECT_NE(r["error"].get<std::string>().find("user:password@"), std::string::npos) << url << r.dump();
     }
 }
+
+TEST(AgentResilience, MalformedCallsAfterAResultAreAnsweredFromIt) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":2,"b":3})"));
+    mock.pushResponses(call("c2", "add", "{\"a\":"), 3);
+    mock.pushResponse(answer("The sum is 5."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("add 2 and 3");
+
+    EXPECT_EQ(r["result"], "The sum is 5.") << r.dump();
+    EXPECT_EQ(r["stop_reason"], "tool_call_format");
+    ASSERT_EQ(mock.receivedBodies().size(), 5u);
+    // Every advertised call is answered before the closing call, or the server refuses it.
+    const json closing = json::parse(mock.receivedBodies()[4]);
+    int calls = 0, replies = 0;
+    for (const auto& m : closing["messages"]) {
+        if (m.contains("tool_calls") && m["tool_calls"].is_array()) {
+            calls += static_cast<int>(m["tool_calls"].size());
+        }
+        replies += m["role"] == "tool";
+    }
+    EXPECT_EQ(calls, replies);
+    EXPECT_NE(lastUserText(mock.receivedBodies()[4]).find("tool calls could not be read"), std::string::npos);
+}
+
+TEST(AgentResilience, MalformedCallsWithNothingFoundStillGiveUp) {
+    bench::MockLlmServer mock;
+    mock.pushResponses(call("c1", "add", "{\"a\":"), 3);
+    mock.pushResponse(answer("never asked for"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_NE(r["result"].get<std::string>().find("malformed tool arguments three times"), std::string::npos)
+        << r.dump();
+    EXPECT_EQ(mock.receivedBodies().size(), 3u);
+}
+
+TEST(AgentResilience, AFailedClosingAnswerKeepsTheMalformedReport) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":2,"b":3})"));
+    mock.pushResponses(call("c2", "add", "{\"a\":"), 4);
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("add 2 and 3");
+
+    EXPECT_NE(r["result"].get<std::string>().find("malformed tool arguments three times"), std::string::npos)
+        << r.dump();
+}
