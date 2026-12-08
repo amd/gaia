@@ -36,6 +36,7 @@
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
+#include <gaia/web_tools.h>
 
 #include "bash_tools.h"
 #include "cli_setup.h"
@@ -389,13 +390,30 @@ std::string pathAccessQuestion(const json& args) {
     return "Allow GAIA to use " + path + " for this session?";
 }
 
+std::string forwardingQuestion(const json& args) {
+    const std::string url = args.value("url", "");
+    return "Send " + visible(WebTools::forwardedUrl(url), Shown::Name) + " to another site? GAIA would fetch " +
+           visible(url, Shown::Name);
+}
+
+// The card's risk line for a fetch that hands another address to a site; "" for a plain read.
+// The Agent UI matches this wording (riskNote.ts) to show it in the user's language.
+std::string forwardingNote(const std::string& url) {
+    const std::string passed = WebTools::forwardedUrl(url);
+    if (passed.empty()) return "";
+    const size_t from = url.find("://") + 3;
+    std::string site = url.substr(from, url.find_first_of("/?#", from) - from);
+    if (const size_t at = site.rfind('@'); at != std::string::npos) site.erase(0, at + 1);
+    return "This sends " + visible(passed, Shown::Name) + " to " + visible(site, Shown::Name) + ", another site.";
+}
+
 bool sameOrInside(const std::string& path, const std::string& folder) {
     if (path.rfind(folder, 0) != 0) return false;
     return path.size() == folder.size() || path[folder.size()] == '/' || path[folder.size()] == '\\';
 }
 
 std::string toolRisk(const std::string& tool) {
-    if (isShellTool(tool)) return "execute";
+    if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
@@ -584,7 +602,9 @@ public:
         lemonadeKey_ = getEnvVar("LEMONADE_API_KEY");
         // Shells the agent starts inherit this environment; keep the secrets out of it.
         for (const char* secret : {"GAIA_GAIA_SIDECAR_TOKEN", "GAIA_GAIA_SIDECAR_TOKEN_FILE", "LEMONADE_API_KEY",
-                                   "GAIA_HOST_CUSTODY_SECRET", "GAIA_HOST_KEYCHAIN_SECRET_FILE"}) {
+                                   "GAIA_HOST_CUSTODY_SECRET", "GAIA_HOST_KEYCHAIN_SECRET_FILE",
+                                   "GAIA_MODEL_BROKER_TOKEN", "GAIA_MODEL_BROKER_TOKEN_FILE",
+                                   "GAIA_ENGINEERING_TOKEN"}) {
 #ifdef _WIN32
             _putenv_s(secret, "");
 #else
@@ -919,7 +939,14 @@ private:
     }
 
     // Park the agent thread until the UI decides.
-    ToolConfirmResult confirm(Session& s, const std::string& tool, const json& args) {
+    ToolConfirmResult confirm(Session& s, const std::string& tool, const json& asked) {
+        // The registry's risk note goes on the card, not in the arguments shown.
+        json args = asked;
+        std::string riskNote;
+        if (args.is_object() && args.contains("_risk_note")) {
+            if (args["_risk_note"].is_string()) riskNote = args["_risk_note"].get<std::string>();
+            args.erase("_risk_note");
+        }
         std::shared_ptr<Run> run;
         {
             std::lock_guard<std::mutex> lock(s.currentMu);
@@ -965,12 +992,14 @@ private:
         const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
         const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound;
-        const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
+        // A note's grant could not cover what a later call carries, so "always" isn't offered.
+        const std::string key = info && !chained && riskNote.empty() ? grantKeyOf(*info, args) : "";
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                     : pathAccess             ? pathAccessQuestion(args)
+                                    : tool == "web_fetch"    ? forwardingQuestion(args)
                                     : !learnSummary.empty() ? learnSummary
                                     : !autoSummary.empty()  ? autoSummary
                                                             : "Use " + tool;
@@ -992,8 +1021,13 @@ private:
         }
         if (!s.workingDirectory.empty()) ev["prompt_context"] = {{"working_directory", s.workingDirectory}};
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
+        if (tool == "web_fetch") {
+            const std::string note = forwardingNote(args.value("url", ""));
+            if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
+        }
         const std::string undelivered = s.agent ? s.agent->automationDeliveryWarning(tool) : "";
         if (!undelivered.empty()) ev["prompt_context"]["risk_note"] = undelivered;
+        if (!riskNote.empty()) ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();

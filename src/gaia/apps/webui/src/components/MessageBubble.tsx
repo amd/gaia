@@ -3,12 +3,12 @@
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
 import type { Components, Options as MarkdownOptions } from 'react-markdown';
-import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal } from 'lucide-react';
+import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Image as ImageIcon } from 'lucide-react';
 import { useTerminalStore } from '../stores/terminalStore';
 import { offerCommand } from '../terminal/terminalActions';
 import { runnableCommand } from '../utils/shellCommand';
 import ReactMarkdown from 'react-markdown';
-import { SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
+import { REMOTE_IMAGE_CLASS, SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, rehypeRemoteImageLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
 import { AttachmentLink } from './AttachmentLink';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -1383,6 +1383,17 @@ function InlineCode({ className, children, node: _node, ...props }: React.Compon
     );
 }
 
+/** A remote image from the reply, as a link: it loads only in the user's browser, on a click. */
+function RemoteImageLink({ href, children }: { href?: string; children?: React.ReactNode }) {
+    const t = useT();
+    return (
+        <a href={href} target="_blank" rel="noopener noreferrer" className={`md-link ${REMOTE_IMAGE_CLASS}`} title={t('md.remoteImage')}>
+            <ImageIcon size={14} aria-hidden="true" />
+            {children}
+        </a>
+    );
+}
+
 // Module-level so each element type is stable: an inline object remounts every
 // CodeBlock on each render, which would reset its expand state mid-stream.
 const MARKDOWN_COMPONENTS: Components = {
@@ -1425,8 +1436,9 @@ const MARKDOWN_COMPONENTS: Components = {
         );
     },
     // Links open in new tab
-    a({ href, children }) {
+    a({ href, children, className }) {
         if (isUploadUrl(href)) return <AttachmentLink href={href}>{children}</AttachmentLink>;
+        if (className?.split(' ').includes(REMOTE_IMAGE_CLASS)) return <RemoteImageLink href={href}>{children}</RemoteImageLink>;
         return (
             <a
                 href={href}
@@ -1437,6 +1449,11 @@ const MARKDOWN_COMPONENTS: Components = {
                 {children}
             </a>
         );
+    },
+    // Only the app's own uploads reach here with a source; see safeUrlTransform.
+    img({ src, alt }) {
+        if (!src) return alt ? <span>{alt}</span> : null;
+        return <img className="md-image" src={src} alt={alt ?? ''} />;
     },
     // Paragraphs — linkify file paths in text children
     p({ children }) {
@@ -1495,6 +1512,8 @@ const USER_MARKDOWN_COMPONENTS = {
 
 const NO_WRITTEN_FILES: readonly string[] = [];
 
+const REHYPE_PLUGINS: PluggableList = [rehypeRemoteImageLinks];
+
 // Single dollars are money ("$5 and $10"); normalizeMathDelimiters turns real maths into `$$`.
 const REMARK_MATH: [typeof remarkMath, { singleDollarTextMath: boolean }] = [remarkMath, { singleDollarTextMath: false }];
 
@@ -1528,6 +1547,7 @@ export function RenderedContent({ content, showCursor, isStreaming = false, writ
             <ReactMarkdown
                 remarkPlugins={remarkPlugins}
                 disallowedElements={[...SAFE_DISALLOWED_ELEMENTS]}
+                rehypePlugins={REHYPE_PLUGINS}
                 urlTransform={safeUrlTransform}
                 components={skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
             >

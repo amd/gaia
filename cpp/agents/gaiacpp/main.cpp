@@ -38,6 +38,7 @@
 
 #include "auto_approve.h"
 #include "embedded_skills.h"
+#include "gaia/security.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "learning.h"
@@ -1414,6 +1415,12 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
+        // Chats, memory and logs readable by this account only, older installs included.
+        try {
+            gaia::hardenGaiaHome();
+        } catch (const std::exception& e) {
+            std::cerr << "[gaia] warning: " << e.what() << "\n";
+        }
         // Before any tool runs: a command's environment must not be able to turn it on.
         cli.preApproveTools = gaia::autoApproveToolsFromEnvironment();
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.

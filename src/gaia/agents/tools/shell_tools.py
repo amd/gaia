@@ -10459,8 +10459,9 @@ class ShellToolsMixin:
         def reset_shell_session() -> Dict[str, Any]:
             """Return the shell session to the directory it started in.
 
-            Use this when the session is in the wrong directory, or as a clean
-            slate at the start of an unrelated task.
+            Use it only when the session is in the wrong directory or the user
+            asks to reset the shell. It cleans up no files or folders; when a
+            request like "clean it up" doesn't say what, ask the user first.
             """
             session = self.reset_shell_session()
             return {

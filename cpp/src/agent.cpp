@@ -299,10 +299,10 @@ Agent::Agent(const AgentConfig& config)
 
     // Auto-install terminal confirm callback for interactive agents
     if (!config_.silentMode) {
-        tools_.setConfirmCallback([this](const std::string& tool, const json& /*args*/) {
+        tools_.setConfirmCallback([this](const std::string& tool, const json& args) {
             releaseNpu();
             const ToolInfo* info = tools_.findTool(tool);
-            return promptStdinConfirm(tool, !info || info->allowAlways);
+            return promptStdinConfirm(tool, info && offersAlways(*info, args));
         });
     }
 
@@ -1635,6 +1635,7 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     const std::string resolved = tools_.resolveName(toolName);
     // Masked here, before the console, the step log and the model read it.
     result = redactToolResult(resolved.empty() ? toolName : resolved, std::move(result));
+    onToolResult(resolved.empty() ? toolName : resolved, toolArgs, result);
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
     if (output.size() > 20000) output.resize(utf8Boundary(output, 20000));
@@ -2596,8 +2597,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool loopWarned = false;
     bool emptyNudged = false;
     ToolCallWindow warnedLoop;  // the calls of the loop last warned about
+    bool anyToolSucceeded = false;
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     auto toolSucceeded = [&](const std::string& name, const json& args) {
+        anyToolSucceeded = true;
         emptyNudged = false;
         if (loopWarned && std::none_of(warnedLoop.begin(), warnedLoop.end(), [&](const auto& c) {
                 return c.first == name && c.second == args;
@@ -2624,7 +2627,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     constexpr size_t kMaxToolCallsPerReply = 24;
     int malformedStreak = 0;
-    std::string stopReason;  // why the loop ended without an answer: loop | empty
+    std::string stopReason;  // why the loop ended without an answer: loop | empty | tool_call_format
+    std::string malformedReport;  // why the turn gave up, when a closing answer is asked for instead
+    // With a result in hand, the closing answer uses it rather than discarding the turn.
+    auto giveUpOnMalformed = [&](const std::string& report) {
+        if (anyToolSucceeded) {
+            malformedReport = report;
+            stopReason = "tool_call_format";
+        } else {
+            finalAnswer = report;
+            failed = true;
+        }
+    };
     // A reply that stopped at the length limit is the answer so far, not the whole of it.
     const auto markCutOff = [&](const std::string& finishReason) {
         if (finishReason != "length") return;
@@ -2683,7 +2697,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::string notes;
         if (answerSentBack) {
             const std::optional<std::string> still = unresolvedClaims(answer);
-            if (still && !still->empty()) notes = *still;
+            if (still && !still->empty()) {
+                notes = *still;
+                // A claim still untrue after the send-back is not a finished task either.
+                incomplete = true;
+            }
         }
         const std::optional<std::string> unconfirmed = unconfirmedClaims(answer);
         if (unconfirmed && !unconfirmed->empty()) {
@@ -2900,12 +2918,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // Nothing ran: answer every call with the problem so the model can resend.
             if (!decodeError.empty()) {
                 console_->printWarning("Malformed tool call: " + decodeError);
-                if (++malformedStreak > 2) {
-                    finalAnswer = "Unable to complete task: the model sent malformed tool "
-                                  "arguments three times in a row (" + decodeError + ").";
-                    failed = true;
-                    break;
-                }
                 bool explained = false;
                 for (const auto& tc : llmResult.toolCalls) {
                     Message reply;
@@ -2923,6 +2935,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                             .dump(-1, ' ', false, json::error_handler_t::replace);
                     explained = true;
                     messages.push_back(reply);
+                }
+                // Checked after the replies: a closing call needs every advertised call answered.
+                if (++malformedStreak > 2) {
+                    giveUpOnMalformed("Unable to complete task: the model sent malformed tool "
+                                      "arguments three times in a row (" + decodeError + ").");
+                    break;
                 }
                 continue;
             }
@@ -3125,9 +3143,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (parsed.malformedToolCall.has_value()) {
             console_->printWarning("Malformed tool call: " + *parsed.malformedToolCall);
             if (++malformedStreak > 2) {
-                finalAnswer = "Unable to complete task: the model wrote a tool call that could "
-                              "not be run three times in a row (" + *parsed.malformedToolCall + ")";
-                failed = true;
+                giveUpOnMalformed("Unable to complete task: the model wrote a tool call that could "
+                                  "not be run three times in a row (" + *parsed.malformedToolCall + ")");
                 break;
             }
             Message retry;
@@ -3270,6 +3287,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const char* why = stopReason == "loop"  ? "[Stopped: repeated tool calls]"
                           : stopReason == "empty" ? "[Stopped: empty replies]"
                           : stopReason == "error" ? "[Stopped: your last reply could not be used]"
+                          : stopReason == "tool_call_format" ? "[Stopped: your tool calls could not be read]"
                                                   : "[Step limit reached]";
         console_->printWarning(std::string(why) + " Asking for a closing answer.");
         if (cfg.stepBudgetNotices) {
@@ -3315,6 +3333,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (finalAnswer.empty()) {
             finalAnswer = stopReason == "loop"
                               ? "Task stopped due to repeated tool call loop."
+                          : stopReason == "tool_call_format"
+                              ? malformedReport
                           : stopReason == "error"
                               ? llmFailure()
                           : stopReason == "empty"

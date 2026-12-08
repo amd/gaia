@@ -42,6 +42,10 @@ export function SpendingLimit() {
     const parsed = draft.trim() === '' ? null : Number(draft);
     const draftValid = parsed === null || (Number.isFinite(parsed) && parsed > 0);
     const dirty = parsed !== limit;
+    // Over mobile access the limit can only go down; the desktop raises it.
+    const mayRaise = report.may_raise;
+    const lowers = parsed === null ? limit === null : limit === null || parsed <= limit;
+    const mayApply = draftValid && dirty && (mayRaise || lowers);
 
     return (
         <section className="settings-field spending" aria-label={t('settings.spend.aria')}>
@@ -71,9 +75,11 @@ export function SpendingLimit() {
                     <p>
                         <AlertTriangle size={13} aria-hidden="true" /> {t('settings.spend.reached')}
                     </p>
-                    <button type="button" className="btn-secondary" disabled={busy} onClick={() => void apply(api.allowSpendingThisMonth)}>
-                        {t('settings.spend.allow')}
-                    </button>
+                    {mayRaise && (
+                        <button type="button" className="btn-secondary" disabled={busy} onClick={() => void apply(api.allowSpendingThisMonth)}>
+                            {t('settings.spend.allow')}
+                        </button>
+                    )}
                 </div>
             )}
             {report.state === 'allowed_over' && (
@@ -81,7 +87,7 @@ export function SpendingLimit() {
             )}
             <form
                 className="settings-row"
-                onSubmit={(e) => { e.preventDefault(); if (draftValid && dirty) void apply(() => api.setSpendingLimit(parsed)); }}
+                onSubmit={(e) => { e.preventDefault(); if (mayApply) void apply(() => api.setSpendingLimit(parsed)); }}
             >
                 <label className="spending-limit-label" htmlFor="spend-limit">{t('settings.spend.limit')}</label>
                 <input
@@ -96,15 +102,18 @@ export function SpendingLimit() {
                     onChange={(e) => setDraft(e.target.value)}
                     aria-invalid={!draftValid}
                 />
-                <button type="submit" className="btn-secondary" disabled={busy || !draftValid || !dirty}>
+                <button type="submit" className="btn-secondary" disabled={busy || !mayApply}>
                     {busy ? <Loader2 size={13} className="spin" /> : null} {t('settings.advanced.save')}
                 </button>
-                {limit != null && (
+                {mayRaise && limit != null && (
                     <button type="button" className="btn-secondary" disabled={busy} onClick={() => void apply(() => api.setSpendingLimit(null))}>
                         {t('settings.spend.removeLimit')}
                     </button>
                 )}
             </form>
+            {!mayRaise && (
+                <p className="settings-hint" role="note">{t('settings.spend.phoneLowerOnly')}</p>
+            )}
             <span className="settings-hint">
                 {t('settings.spend.how')}
             </span>

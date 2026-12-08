@@ -220,6 +220,10 @@ type CanonicalNeedsConfirmationEvent struct {
 	// destructive. Empty from an older agent; the client then labels by tool.
 	Risk       string `json:"risk,omitempty"`
 	ConfirmURL string `json:"confirm_url,omitempty"`
+	// FullSummary is Summary with nothing cut, sent only when Summary cuts
+	// something (long code, a long command). The card shows it and asks for it
+	// to be read to the end before y counts.
+	FullSummary string `json:"full_summary,omitempty"`
 }
 
 // CanonicalNeedsInputEvent — the run pauses on a QUESTION and resumes on this

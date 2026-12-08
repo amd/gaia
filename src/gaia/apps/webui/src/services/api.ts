@@ -1353,3 +1353,4 @@ export async function updateUndoSettings(retentionDays: number, maxMb: number): 
 // -- Session panel: Environment, Outputs, Changes (#5279): see sessionPanelApi.ts
 
 export * from './sessionPanelApi';
+export * from './privacyApi';
