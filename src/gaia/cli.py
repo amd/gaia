@@ -22,6 +22,8 @@ from gaia.agents.install_hints import (
 from gaia.config import gaia_agents_dir
 from gaia.env import load_env
 from gaia.eval.config import DEFAULT_AGENT_TYPE, DEFAULT_EVAL_MODEL
+from gaia.harness_cli import CLI_DEFAULT_HARNESS
+from gaia.harnesses import HARNESSES
 from gaia.llm import create_client
 from gaia.llm.lemonade_client import (
     DEFAULT_LEMONADE_URL,
@@ -1320,7 +1322,19 @@ def build_parser():
         default=None,
         metavar="PROMPT",
         help="Run the GAIA agent once on PROMPT, print the answer and exit "
-        "(reads the prompt from stdin when PROMPT is omitted)",
+        "(reads the prompt from stdin when PROMPT is omitted). Runs gaiacpp, "
+        "the native agent, unless --harness says otherwise",
+    )
+    parser.add_argument(
+        "--harness",
+        dest="print_harness",
+        choices=[h.name for h in HARNESSES],
+        default=None,
+        help="With -p or --cli: the agent program that runs. gaiacpp (default) "
+        "is the native agent; gaiapy is the Python agent (`gaiapy -p` is the "
+        "same), run in this process when installed with GAIA, else through "
+        "GAIA's background service, which must be set to the Python agent in "
+        "Settings; gaiacode is not available yet",
     )
     # Own dests, so a subcommand's same-named flag can't silently overwrite them.
     parser.add_argument(
@@ -1418,6 +1432,54 @@ def build_parser():
         action="store_true",
         help="With -p: no skill catalogue in the prompt and no tools to find, "
         "load or learn skills, so the turn runs on the core tools alone",
+    )
+    parser.add_argument(
+        "--prompt-file",
+        dest="print_prompt_file",
+        default=None,
+        metavar="FILE",
+        help="With -p on gaiacpp: read the prompt from FILE (not with a prompt "
+        "after -p)",
+    )
+    parser.add_argument(
+        "--cwd",
+        dest="print_cwd",
+        default=None,
+        metavar="DIR",
+        help="With -p on gaiacpp: the folder the agent works in (default: the "
+        "current folder)",
+    )
+    parser.add_argument(
+        "--config",
+        dest="print_config",
+        default=None,
+        metavar="FILE",
+        help="With -p on gaiacpp: the gaiacpp settings file to use, in place of "
+        "its default one",
+    )
+    parser.add_argument(
+        "--mcp-config",
+        dest="print_mcp_config",
+        default=None,
+        metavar="FILE",
+        help="With -p on gaiacpp: connect the MCP servers in FILE (mcp.json) "
+        "instead of the ones connected in GAIA",
+    )
+    parser.add_argument(
+        "--api-key-env",
+        dest="print_api_key_env",
+        default=None,
+        metavar="VAR",
+        help="With -p on gaiacpp: the environment variable that holds the model "
+        "endpoint's key (default: GAIA_API_KEY, then LEMONADE_API_KEY)",
+    )
+    parser.add_argument(
+        "--native-tools",
+        dest="print_native_tools",
+        choices=["auto", "always", "never"],
+        default=None,
+        help="With -p on gaiacpp: whether tools are sent as OpenAI tool calls "
+        "(default: auto)",
     )
 
     base_flags_parser = argparse.ArgumentParser(add_help=False)
@@ -5109,7 +5171,7 @@ def _init_model_choices(args, profile: str):
     return 0
 
 
-def main():
+def main(argv=None):
     from gaia.platform_guard import avoid_wmi
 
     # Before anything asks `platform`: a timed-out WMI query crashes the process.
@@ -5122,14 +5184,15 @@ def main():
     parser = build_parser()
     log = get_logger(__name__)
 
-    retired = _retired_command_message(sys.argv[1:], parser)
+    argv = sys.argv[1:] if argv is None else list(argv)
+    retired = _retired_command_message(argv, parser)
     if retired:
         parser.exit(2, f"gaia: error: {retired}\n")
     source_only = _source_only_message(sys.argv[1:], parser)
     if source_only:
         parser.exit(1, f"gaia: {source_only}\n")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     apply_login_path()  # after parsing, so --version and -h skip the shell
     if args.action == "engineering":
         from gaia.engineering.cli import run as run_engineering
@@ -5158,6 +5221,12 @@ def main():
         "--no-web": args.print_no_web,
         "--no-skills": args.print_no_skills,
         "--yes": args.print_yes,
+        "--prompt-file": args.print_prompt_file is not None,
+        "--cwd": args.print_cwd is not None,
+        "--config": args.print_config is not None,
+        "--mcp-config": args.print_mcp_config is not None,
+        "--api-key-env": args.print_api_key_env is not None,
+        "--native-tools": args.print_native_tools is not None,
     }
     if args.print_prompt is None and any(print_only.values()):
         used = ", ".join(flag for flag, given in print_only.items() if given)
@@ -5165,6 +5234,9 @@ def main():
             f"{used} before a subcommand only applies to -p. Pass it after the "
             'subcommand (`gaia chat --model X`) or use `gaia -p "<prompt>" --model X`.'
         )
+    if args.print_harness is not None and args.print_prompt is None and not args.cli:
+        parser.error("--harness applies to -p and --cli.")
+    harness = args.print_harness or CLI_DEFAULT_HARNESS
     if args.print_prompt is not None:
         if args.action:
             parser.error("-p runs one prompt on its own; it takes no subcommand.")
@@ -5182,6 +5254,10 @@ def main():
             parser.error(f"-p runs headless; {', '.join(launcher_flags)} cannot apply.")
         if args.print_verbose and args.print_output_format != "json":
             parser.error("--verbose adds the conversation to --output-format json.")
+        if args.print_prompt_file is not None and args.print_prompt != READ_STDIN:
+            parser.error(
+                "--prompt-file can't be combined with a prompt after -p. Drop one."
+            )
         if args.print_attempts:
             from gaia.attempts import MAX_ATTEMPTS
 
@@ -5190,6 +5266,39 @@ def main():
         # Hardware, health and embedder clients read the server from the environment.
         if args.base_url:
             os.environ["LEMONADE_BASE_URL"] = args.base_url
+        if harness != "gaiapy":
+            from gaia.harness_cli import (
+                PYTHON_PRINT_HINT,
+                run_print,
+                saved_hybrid_setting,
+                unsupported_print_flags,
+            )
+
+            native = harness == CLI_DEFAULT_HARNESS
+            unsupported = native and unsupported_print_flags(args)
+            if unsupported:
+                parser.error(
+                    f"{', '.join(unsupported)}: {harness}, which `gaia -p` runs, "
+                    f"has no such option. Drop it, or run the Python agent: "
+                    f"{PYTHON_PRINT_HINT}."
+                )
+            hybrid_setting = native and saved_hybrid_setting(args)
+            if hybrid_setting:
+                parser.error(
+                    f"the saved model ({hybrid_setting}) is hybrid, and {harness}, "
+                    "which `gaia -p` runs, can't route turns. Pass --model <id>, "
+                    f"or run the Python agent: {PYTHON_PRINT_HINT}."
+                )
+            sys.exit(run_print(args, harness))
+        from gaia.harness_cli import native_only_print_flags
+
+        native_only = native_only_print_flags(args)
+        if native_only:
+            parser.error(
+                f"{', '.join(native_only)}: the Python agent, which `--harness "
+                "gaiapy` runs, has no such option. Drop it, or run gaiacpp: "
+                "`gaia -p` without --harness."
+            )
         from gaia.print_mode import run as run_print_mode
 
         sys.exit(
@@ -5227,6 +5336,10 @@ def main():
 
         # Top-level --cli flag: launch interactive CLI chat
         if getattr(args, "cli", False):
+            if harness != "gaiapy":
+                from gaia.harness_cli import run_interactive
+
+                sys.exit(run_interactive(args, harness))
             _launch_interactive_cli(log=log)
             return
 

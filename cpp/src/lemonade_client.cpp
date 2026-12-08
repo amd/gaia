@@ -168,13 +168,17 @@ void LemonadeClient::setBaseUrl(const std::string& url) {
     http_.setBaseUrl(baseUrl_);
 }
 
-void LemonadeClient::setApiKey(const std::string& key) {
-    if (key.empty()) {
-        http_.removeDefaultHeader("Authorization");
-        hasApiKey_ = false;
-        return;
-    }
-    http_.setDefaultHeader("Authorization", "Bearer " + key);
+void LemonadeClient::setApiKey(const std::string& key, const std::string& header) {
+    if (!header.empty()) (void)apiKeyHeaderFor("", header);  // throws on a name a key can't travel in
+    if (!apiKeyHeaderName_.empty()) http_.removeDefaultHeader(apiKeyHeaderName_);
+    http_.removeDefaultHeader("Authorization");
+    apiKeyHeaderName_.clear();
+    hasApiKey_ = false;
+    http_.setUrlSignIn(key.empty() || header.empty());
+    if (key.empty()) return;
+    auto [name, value] = apiKeyHeaderFor(key, header);
+    http_.setDefaultHeader(name, value);
+    apiKeyHeaderName_ = name;
     hasApiKey_ = true;
 }
 
