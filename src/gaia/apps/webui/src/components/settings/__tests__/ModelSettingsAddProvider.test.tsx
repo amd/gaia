@@ -41,7 +41,7 @@ beforeEach(() => {
     useModelStore.setState({ active: LOCAL_ACTIVE, error: null, restoreNotice: null });
     useChatStore.setState({ systemStatus: null, settingsProvider: null });
     mockedApi.getSpending.mockResolvedValue({
-        month: '2026-12', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price',
+        month: '2026-12', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price', may_raise: true,
     });
     mockedApi.listProviderModels.mockResolvedValue({ provider: 'local', models: [] });
     mockedApi.getActiveModel.mockResolvedValue(LOCAL_ACTIVE);

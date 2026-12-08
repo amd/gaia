@@ -5896,7 +5896,7 @@ expect(await forcedLeftToRight(page)).toEqual([]);
 
 const MONTH_SPENDING = {
     month: '2026-10', total_usd: 3.42, turns: 37, unpriced_turns: 4, unreported_turns: 5,
-    limit_usd: 20, state: 'ok', by_model: [], price_source: 'list price',
+    limit_usd: 20, state: 'ok', by_model: [], price_source: 'list price', may_raise: true,
 };
 
 for (const locale of ['ar', 'en']) {
@@ -5914,6 +5914,24 @@ for (const locale of ['ar', 'en']) {
         await spending.scrollIntoViewIfNeeded();
         await scrollPane(page, 'bottom');
         await shot(page, `spending-month-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, 'section.spending')).toEqual([]);
+    });
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`monthly spending limit over mobile access can only be lowered (${locale})`, async ({ page }) => {
+        await openModelPage(page, locale);
+        await page.route((url) => url.pathname === '/api/spending', (route) => route.fulfill({
+            json: { ...MONTH_SPENDING, total_usd: 21.5, state: 'reached', may_raise: false },
+        }));
+        await page.getByRole('radio', { name: /Fireworks AI/ }).click();
+        const spending = page.locator('section.spending');
+        await expect(spending.locator('p[role="note"]')).toBeVisible();
+        await expect(spending.getByRole('button')).toHaveCount(1);
+        await spending.scrollIntoViewIfNeeded();
+        await scrollPane(page, 'bottom');
+        await shot(page, `spending-phone-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, 'section.spending')).toEqual([]);
     });
