@@ -415,6 +415,85 @@ Key fixtures live in `tests/conftest.py` (`api_client`, `api_server`,
 `require_lemonade`, `lemonade_available`). The `require_lemonade` fixture
 auto-skips integration tests when no Lemonade server is running.
 
+### Flaky tests
+
+A nightly job, [`flaky_rerun.yml`](https://github.com/amd/gaia/blob/main/.github/workflows/flaky_rerun.yml),
+re-runs every test that failed in the last day of Unit Tests, C++, TUI, Electron and Agent
+UI (Vitest) runs, on `main` and on pull requests, up to three times on the commit CI tested
+(for a pull request, its merge with `main`). Each failure is classified:
+
+| Class | Meaning |
+|---|---|
+| `flaky` | It passed on a re-run of the same commit (the job's, or a person's re-run attempt) |
+| `consistent` | It failed every re-run: a real bug, usually in that PR |
+| `infrastructure` | Runner setup, network, apt or a model server failed, not a test |
+| `unverified` | Not re-run: a self-hosted runner, a fork pull request whose author can't write to the repo, too many failures in one job, or the night's budget ran out |
+
+**Reading the report:** open the latest run's summary for the table, or download the
+`flaky-report` artifact for `flaky-report.json`; its schema is documented at the top of the
+workflow.
+
+```bash
+gh run download -R amd/gaia -n flaky-report   "$(gh run list -R amd/gaia -w flaky_rerun.yml -s success -L 1 --json databaseId -q '.[0].databaseId')"
+```
+
+The job only reports. It never retries a test inside CI, skips one, or edits one.
+
+**Quarantining a test:** first file (or find) an issue for the flake, then mark the test
+with the issue number and today's date:
+
+```python
+@pytest.mark.quarantine(issue=10178, since="2026-12-08")
+def test_sometimes_slow(): ...
+```
+
+A quarantined test still runs and reports everywhere. Only in the pull-request lanes of
+Unit Tests (`GAIA_QUARANTINE_NONBLOCKING=1`) does its failure count as an expected failure
+(`XFAIL`) instead of failing the job; on `main` and nightly it fails as usual.
+
+**The 14-day rule:** collection fails when a quarantine names no issue, has no valid
+`since` date, or is more than 14 days old. Fix the test before then; if the issue really
+needs longer, re-date the marker in a PR that says why on the issue.
+
+Other frameworks:
+
+- **Go (TUI):** call `testutil.Quarantine(t, 10178, "2026-12-08")` from
+  `tui/internal/testutil` at the top of the test. It enforces the same issue and 14-day rule
+  and names the issue when the test fails; the test still blocks, since the TUI has no
+  pull-request selection lane.
+- **CTest (C++):** add the `QUARANTINE` label next to a comment naming the issue and date,
+  `set_tests_properties(<Test> PROPERTIES LABELS QUARANTINE) # #10178 since 2026-12-08`.
+  This is a convention only: `ctest -L QUARANTINE` lists them, nothing enforces the 14 days
+  yet, and the test still blocks.
+
+### Coverage: what CI holds you to
+
+Coverage may never drop in an area, and new code must arrive tested.
+
+- **A pull request** gets a *Diff coverage* table in the Linux unit-test job's
+  summary: the share of changed Python lines under `src/gaia` and `hub/agents`
+  that the PR's selected tests run, with the uncovered line numbers. The
+  minimum is 80%. `DIFF_COVERAGE_ENFORCE` at the top of `test_unit.yml`
+  decides whether a shortfall warns or fails.
+- **Main pushes and the nightly** compare each area's line coverage with
+  [`tests/coverage-baseline.json`](https://github.com/amd/gaia/blob/main/tests/coverage-baseline.json):
+  Python per package, the TUI, the Electron shell and the Agent UI. A drop of
+  more than 0.1 point fails the job and names the area and the commits since
+  the baseline was measured. Fix it by adding tests; lower an area by hand only
+  when code left with its tests, and say so in the PR.
+- **A rise** opens a `bot/coverage-baseline-<lang>` pull request that raises
+  the floor. Merge it so the new level holds.
+
+To see the areas for a local run:
+
+```bash
+python -m pytest tests/unit/ --cov=src/gaia --cov=hub/agents/gaia/python --cov-report=xml:coverage.xml
+python util/coverage_areas.py cobertura coverage.xml --lang python --out areas.json
+python util/coverage_ratchet.py check --baseline tests/coverage-baseline.json --current areas.json --report-only
+```
+
+C++ is not measured yet.
+
 ### Verifying the download-server publish pipeline
 
 Publishing to the hub is **irreversible** — `hub.amd-gaia.ai` has no unpublish

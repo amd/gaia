@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -111,6 +112,22 @@ TEST_F(SessionStoreTest, SaveAndLoadRoundTrip) {
     for (size_t i = 0; i < history.size(); ++i) {
         EXPECT_EQ(roleToString(loaded[i].role), roleToString(history[i].role));
         EXPECT_EQ(loaded[i].content, history[i].content);
+    }
+}
+
+TEST_F(SessionStoreTest, TheWorkingFolderIsRecordedOnlyWhenGiven) {
+    const std::string folder = "C:/work/\xC3\xA9t\xC3\xA9";  // UTF-8, as callers pass it
+    store->save("with-folder", makeSampleHistory(), folder);
+    store->save("without-folder", makeSampleHistory());
+    std::map<std::string, std::string> folders;
+    for (const auto& info : store->list()) folders[info.id] = info.workingDirectory;
+    EXPECT_EQ(folders.at("with-folder"), folder);
+    EXPECT_EQ(folders.at("without-folder"), "");
+    EXPECT_EQ(store->load("with-folder").size(), makeSampleHistory().size());
+    // Saving again without a folder drops it, as the newest save describes the session.
+    store->save("with-folder", makeSampleHistory());
+    for (const auto& info : store->list()) {
+        if (info.id == "with-folder") EXPECT_EQ(info.workingDirectory, "");
     }
 }
 

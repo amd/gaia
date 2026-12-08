@@ -398,6 +398,19 @@ class TestAsGaiasOwnServer:
         ]
         assert "the-key" not in log.read_text()
 
+    def test_a_chat_is_logged_with_how_it_opens(self, tmp_path):
+        """The harness suite tells the Agent UI's background titles apart by this."""
+        log = tmp_path / "requests.jsonl"
+        proc, url = _start(tmp_path, "--log", str(log))
+        try:
+            _chat(url, [{"role": "system", "content": "x" * 200}])
+            _chat(url, [{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+        finally:
+            proc.kill()
+            proc.wait()
+        seen = [json.loads(line) for line in log.read_text().splitlines()]
+        assert [r.get("opening") for r in seen] == ["x" * 80, "hi"]
+
     def test_a_named_key_header_is_checked_in_place_of_bearer(self, tmp_path):
         log = tmp_path / "requests.jsonl"
         proc, url = _start(

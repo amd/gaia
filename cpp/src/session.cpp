@@ -188,6 +188,11 @@ Message SessionStore::messageFromJson(const json& j) {
 // ---------------------------------------------------------------------------
 
 void SessionStore::save(const std::string& id, const std::vector<Message>& history) {
+    save(id, history, "");
+}
+
+void SessionStore::save(const std::string& id, const std::vector<Message>& history,
+                        const std::string& workingDirectory) {
     validateId(id);
 
     // Owner-only: saved chats are the user's own words.
@@ -199,6 +204,7 @@ void SessionStore::save(const std::string& id, const std::vector<Message>& histo
     j["version"] = 1;
     j["id"] = id;
     j["timestamp"] = nowIso8601();
+    if (!workingDirectory.empty()) j["working_directory"] = workingDirectory;
 
     json messages = json::array();
     for (const auto& msg : history) {
@@ -309,6 +315,10 @@ std::vector<SessionInfo> SessionStore::list() const {
             SessionInfo info;
             info.id = j.value("id", entry.path().stem().u8string());
             info.timestamp = j.value("timestamp", "");
+            info.file = entry.path().u8string();
+            if (j.contains("working_directory") && j["working_directory"].is_string()) {
+                info.workingDirectory = j["working_directory"].get<std::string>();
+            }
 
             // Message count
             if (j.contains("messages") && j["messages"].is_array()) {
@@ -336,6 +346,7 @@ std::vector<SessionInfo> SessionStore::list() const {
             SessionInfo broken;
             broken.id = entry.path().stem().u8string();
             broken.problem = e.what();
+            broken.file = entry.path().u8string();
             broken.preview = "[unreadable session file " + entry.path().filename().u8string() + "]";
             sessions.push_back(std::move(broken));
         }

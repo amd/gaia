@@ -429,6 +429,22 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     });
   }
 
+  if (path === "/api/coverage") {
+    base = (await collectedAt("coverage")) ?? base;
+    const rows = await all(
+      "SELECT day, lang, area, lines, covered FROM coverage WHERE day >= ? ORDER BY day, lang, area",
+      sinceDay(days),
+    );
+    // The latest value of every area, whatever the range: a rarely-touched area keeps its last measurement.
+    const latest = await all(
+      `SELECT c.day, c.run_id AS runId, c.lang, c.area, c.lines, c.covered FROM coverage c
+       JOIN (SELECT lang, MAX(day) AS day FROM coverage GROUP BY lang) m ON m.lang = c.lang AND m.day = c.day
+       ORDER BY c.lang, c.area`,
+    );
+    const baseline = await all("SELECT lang, area, percent, commit_sha AS commitSha FROM coverage_baseline ORDER BY lang, area");
+    return json({ rows, latest, baseline });
+  }
+
   if (path === "/api/status") {
     const log = await all("SELECT finished_at, source, ok, detail FROM collect_log ORDER BY id DESC LIMIT 40");
     return json({ log });

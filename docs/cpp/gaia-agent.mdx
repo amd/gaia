@@ -14,14 +14,14 @@ icon: "sparkles"
 |---|---|---|
 | Download | 11 MB (Windows), 14 MB (macOS), 19 MB (Linux); 5 to 7 MB compressed | 156 to 169 MB |
 | Peak memory | 17 MB at the median, 47 MB at most, over 388 coding tasks | About 190 MB after one turn |
-| Start-up | Under 50 ms to start and list its 40 tools | About 5 seconds |
+| Start-up | Under 50 ms to start and list its tools | About 5 seconds |
 | One task, end to end, model time left out | 0.08 s and 11 MB | 5.9 s and 218 MB |
 
 See [How these were measured](/guides/embed#why-gaiacpp). The model is not in these figures: it runs on the model server.
 
 It is one of the GAIA agent's [two harnesses](/reference/harnesses); the other, `gaiapy`, is the Python one, which the apps start until you choose `gaiacpp`.
 
-It runs five ways:
+It runs six ways. The [reference](/cpp/gaiacpp-reference) lists every flag, setting and tool, the [wire protocol spec](/spec/gaiacpp-wire-protocol) gives each mode's exact contract, [How gaiacpp works](/cpp/gaiacpp-architecture) explains the loop, the prompt and the context, and [Common tasks](/cpp/gaiacpp-recipes) has examples to copy.
 
 | Mode | Command | For |
 |---|---|---|
@@ -29,7 +29,8 @@ It runs five ways:
 | Headless | `gaiacpp -p "prompt"` | Scripts, CI, eval harnesses: answer on stdout, exit code 0 or 1 |
 | Server | `gaiacpp serve` | Apps and [Lemonade](#lemonade-integration): OpenAI-compatible `/v1/chat/completions` |
 | MCP server | `gaiacpp --mcp` | Another program's agent: the tools over MCP, with no model of its own |
-| Stdio agent | `gaiacpp --stdio` | The [GAIA terminal UI](#running-as-the-agent-of-the-gaia-terminal-ui): queries in, JSON Lines events out |
+| Stdio agent | `gaiacpp --stdio` | The [GAIA terminal UI](#running-as-the-agent-of-the-gaia-terminal-ui), or your own program: queries in, JSON Lines events out |
+| Daemon sidecar | Started by the GAIA daemon | The [Agent UI](#running-as-the-gaia-agent-in-the-agent-ui): HTTP with Server-Sent Events |
 
 ## Quick start
 
@@ -67,7 +68,7 @@ Headless runs deny tools that change things (shell commands that change somethin
 
 `gaiacpp` talks to any OpenAI-compatible endpoint. Settings apply in this order, each overriding the one before:
 
-1. Built-in defaults: the model server and model GAIA set up (below), a 32768-token context window (65536 for a local model GAIA loads with at least that, such as Qwen4 or Gemma 4 E4B), 16384 output tokens, a 1000-step limit, and the sampling the model's card publishes (temperature 0.2 for a model GAIA has no card for). A `temperature` in the settings file or `--temperature` replaces the card's sampling with that temperature alone
+1. Built-in defaults: the model server and model GAIA set up (below), a 32768-token context window (65536 for a local model GAIA loads with at least that, such as Qwen4 or Gemma 4 E4B), a reply limit sized from it (8192 tokens at a 32768-token window; see [A reply cut off at its limit](#what-the-agent-loop-handles)), a 1000-step limit, and the sampling the model's card publishes (temperature 0.2 for a model GAIA has no card for). A `temperature` in the settings file or `--temperature` replaces the card's sampling with that temperature alone
 2. The settings file: `--config FILE`, else `$GAIACPP_CONFIG`, else `$XDG_CONFIG_HOME/gaiacpp/config.json` or `~/.config/gaiacpp/config.json` (`%APPDATA%\gaiacpp\config.json` on Windows) when it exists
 3. Environment: `GAIA_BASE_URL`, `GAIA_MODEL_ID`, `GAIA_MAX_STEPS`, `GAIA_CONTEXT_SIZE`, `GAIA_MAX_TOKENS`, `GAIA_REASONING_EFFORT`, `GAIA_FEATURE_TIER`, `GAIA_MAX_HELPERS`. `GAIA_AGENT_MAX_STEPS`, the name the Python agent reads, sets the step limit too; when both are set, `GAIA_MAX_STEPS` wins
 4. Flags: `--base-url`, `-m/--model`, `--provider`, `--api-key-env`, `--api-key-header`, `--ctx-size`, `--max-tokens`, `--max-steps`, `--max-turn-seconds`, `--max-turn-tokens`, `--temperature`, `--effort`, `--native-tools`, `--feature-tier`, `--max-helpers`
@@ -149,7 +150,7 @@ gaiacpp -p "…" --provider fireworks -m accounts/fireworks/models/deepseek-v4p1
 }
 ```
 
-Any [`AgentConfig`](/cpp/api-reference) field is accepted. The extras are `provider` (`lemonade` or `fireworks`), `mcpConfig` (relative to the settings file) and `maxHelpers` (see [Helpers](#helpers)).
+Any [`AgentConfig`](/cpp/api-reference) field is accepted, `maxTurnTokens` and `maxTurnSeconds` (a [run budget](/cpp/gaiacpp-architecture#stopping-a-turn)) included. The extras are `provider` (`lemonade` or `fireworks`), `mcpConfig` (relative to the settings file), `maxHelpers` (see [Helpers](#helpers)), the model keys of the media flags, and `yolo` and `bare`. The [reference](/cpp/gaiacpp-reference#settings-file) lists every key with its type and default.
 
 A value of the wrong type stops the launch with a line naming the key and the file. A key `gaiacpp` does not read is a warning on stderr, not an error, because older and newer versions share the file; a misspelt key is shown with the nearest real one (`"disalowedTools"`: did you mean `"disallowedTools"`?). Keys starting with `_` or `$` are notes and are not reported.
 
@@ -166,7 +167,7 @@ Four experimental keys give the agent a role, so a deployment is one file. With 
 
 The servers connected in GAIA (Settings › Connectors in the Agent UI, or `gaia connectors`) are the agent's in a chat, the terminal UI, an interactive run and `-p`, under the same rules as the Python agent: `gaiacpp` reads `<GAIA home>/mcp_servers.json` (`GAIA_HOME`, else `GAIA_CONFIG_DIR`, else `~/.gaia`) and the per-agent switches in `<GAIA home>/connectors/activations.json`. A server you added yourself is on until you turn it off, a connector from GAIA's catalog is off until you turn it on, and an entry marked `"disabled": true` stays off. A server that can't start doesn't stop the agent: the next turn tells you which one and why, and the model is told too, so it doesn't claim the server isn't set up. In the Agent UI, a server turned on or off applies from the chat's next message. `serve` and `--mcp` connect none of them.
 
-`--mcp-config FILE` connects every server in an `mcp.json` (`mcpServers` object) instead of the ones connected in GAIA. Both transports work: `command`/`args` for stdio, and `url` (or `"type": "http"`) for Streamable HTTP, such as Lemonade's own MCP server. Each entry of `args` reaches a stdio server exactly as written, whatever spaces, quotes or `$` it holds, and on Windows a `command` that ships as a `.cmd` file, such as `npx`, is found. cmd.exe runs such a file and acts on `& | < > ^ % ! "` in its arguments, so an argument holding one of them is refused there with the reason; start the server's `.exe` or `node` directly instead. Header values may reference variables, for example `"Authorization": "Bearer ${LEMONADE_API_KEY}"`; an unset variable is an error. An env or header value can also be `{"$keyring": "gaia.connections:<connector>:<KEY>"}`, the reference `gaia connectors` writes: `gaiacpp` reads the secret from the OS keyring (Windows Credential Manager, macOS Keychain, or the Secret Service through `secret-tool` on Linux) and keeps it in memory only. A missing secret, or a keyring that can't be reached, stops the agent with the reason. A server that fails to connect stops the agent, unless its entry says `"optional": true`: then the agent starts without that server's tools and says so on stderr. An entry that is itself wrong (`timeout`, `alwaysAllow`, `command`, `args`, `env`, `disabled` or `optional` of the wrong type or out of range) always stops the agent, optional or not, with an error naming the server, the key and the file; under `--stdio` the same text is the `error` event. A server's tools become the agent's tools; when it also offers resources or prompts, the agent gets `list_mcp_resources` / `read_mcp_resource` and `list_mcp_prompts` / `get_mcp_prompt`, which name the server. An entry's `"alwaysAllow"` (an array of tool names or globs) lets those tools run without asking, so a headless run can use a server you trust; see [MCP pre-approval](/cpp/security#pre-approving-a-servers-tools-alwaysallow).
+`--mcp-config FILE` connects every server in an `mcp.json` (`mcpServers` object) instead of the ones connected in GAIA. Both transports work: `command`/`args` for stdio, and `url` (or `"type": "http"`) for Streamable HTTP, such as Lemonade's own MCP server. Each entry of `args` reaches a stdio server exactly as written, whatever spaces, quotes or `$` it holds, and on Windows a `command` that ships as a `.cmd` file, such as `npx`, is found. cmd.exe runs such a file and acts on `& | < > ^ % ! "` in its arguments, so an argument holding one of them is refused there with the reason; start the server's `.exe` or `node` directly instead. Header values may reference variables, for example `"Authorization": "Bearer ${LEMONADE_API_KEY}"`; an unset variable is an error. An env or header value can also be `{"$keyring": "gaia.connections:<connector>:<KEY>"}`, the reference `gaia connectors` writes: `gaiacpp` reads the secret from the OS keyring (Windows Credential Manager, macOS Keychain, or the Secret Service through `secret-tool` on Linux) and keeps it in memory only. A missing secret, or a keyring that can't be reached, stops the agent with the reason. A server that fails to connect stops the agent, unless its entry says `"optional": true`: then the agent starts without that server's tools and says so on stderr. An entry that is itself wrong (`timeout`, `alwaysAllow`, `command`, `args`, `env`, `disabled` or `optional` of the wrong type or out of range) always stops the agent, optional or not, with an error naming the server, the key and the file; under `--stdio` the same text is the `error` event. A server's tools become the agent's tools; when it also offers resources or prompts, the agent gets `list_mcp_resources` / `read_mcp_resource` and `list_mcp_prompts` / `get_mcp_prompt`, which name the server. An entry's `"alwaysAllow"` (an array of tool names or globs) lets those tools run without asking, so a headless run can use a server you trust; see [MCP pre-approval](/cpp/security#pre-approving-tools-with-alwaysallow).
 
 ### Where the agent may work
 
@@ -333,7 +334,7 @@ gaiacpp --prompt-file prompt.txt
 
 ```json
 {"result": "…", "status": "success", "is_error": false, "steps": 3, "tool_errors": 0,
- "model": "…", "duration_s": 5.2, "peak_rss_mb": 16.7, "cpu_s": 0.03,
+ "model": "…", "session_id": "session-20261208-101500-3fa9c1d2", "duration_s": 5.2, "peak_rss_mb": 16.7, "cpu_s": 0.03,
  "num_steps": 3, "num_llm_calls": 3, "num_tool_calls": 2, "error_count": 0,
  "input_tokens": 14547, "cached_tokens": 8492, "output_tokens": 199,
  "peak_context_tokens": 5042,
@@ -384,6 +385,20 @@ With `-p` and no prompt argument, the prompt is read from stdin until it closes.
 A program that drives `gaiacpp -p` can give the agent standing rules apart from the task: `--append-system-prompt "Answer in one word."`, or `--append-system-prompt-file rules.md` for longer text, or `"appendSystemPrompt"` in the settings file (the flag wins over the file). The text goes at the very end of the agent's system prompt, under `## Instructions for this run`, after GAIA's own instructions and the environment notes, and the task stays the user's message. Without it the system prompt, the tool descriptions and the tool schemas are exactly what they would be otherwise, and because the agent's own text comes first, a server's cached prompt prefix still matches. The text is sent as written, the same as the prompt: hidden characters are neither removed nor rewritten.
 
 Pass the flag or the file once, not both. Blank text, a blank `"appendSystemPrompt"` (in a `-p` run; other modes ignore the key either way), or a file that is empty or can't be read stops the run before the model is asked: blank text or a repeated flag on the command line exits 2, and a file problem exits 1 with the reason on stderr (and in an `error` record with `--output-format json`). It applies to `-p` only. Every other mode refuses the flags, and ignores the settings-file key with a note on stderr, so a default settings file never changes the instructions of the terminal UI's agent (`--stdio`), `serve` or an interactive session: those apps own their agent's instructions, and `serve` drops a client's system messages for the same reason. Helpers started with `delegate_task` keep their own short read-only prompt.
+
+### Follow-up turns with `--resume` and `--continue`
+
+Every `-p` run is saved as a session, and `--output-format json` reports its id as `session_id`. Pass it back with `--resume <session_id>` and the run carries on that conversation: the earlier questions, answers and tool results are sent before the new prompt, so the agent doesn't read the files again, and the same id is reported and saved with the new turn. `--continue` carries on the session saved last in the working folder (`--cwd`, else the current one), so a caller that never read the id can still ask a follow-up.
+
+```bash
+gaiacpp -p "List the TODOs in src/" --output-format json   # ... "session_id": "session-20261208-101500-3fa9c1d2" ...
+gaiacpp -p "Which of them are in the parser?" --resume session-20261208-101500-3fa9c1d2
+gaiacpp -p "Fix the first one" --continue
+```
+
+Sessions are saved in `<GAIA home>/sessions` (`GAIA_HOME`, else `~/.gaia`), the same store as the interactive session's saved chats, readable by your account only, whatever the turn's status. A session id that isn't saved there, a session file that can't be read, and `--continue` in a folder with no saved session each end with an `error` record that says so, before the model is asked; a run never quietly starts a new conversation instead. `--continue` matches the folder however it is written (on Windows, in any case), and if the newest session file can't be read it stops with an `error` record naming that file rather than carrying on an older session. `--resume` and `--continue` together, an empty id (such as an unset shell variable), or an id that isn't letters, digits, `-` and `_`, exit 2. Both go with `-p` only.
+
+Saved sessions are kept until you delete them. `--no-session-persistence` runs without saving one: the record then has no `session_id`. It may go with `--resume` or `--continue`: the run carries on that session but leaves the saved copy as it was, so the turn is not added to it. If a session can't be saved (a full disk, say), the turn is still reported, since the agent has already acted, with a warning on stderr, `"session_saved": false` and the reason in `session_error` in place of `session_id`. Settings such as the model, `--append-system-prompt` and the switches are not saved with a session: each run uses its own. Two runs that carry on the same session at once each save their own turn, and the one that ends last wins.
 
 ### Pre-approving tools with `GAIA_AUTO_APPROVE_TOOLS`
 
@@ -568,7 +583,7 @@ Lemonade's agent host installs agents from a pinned GitHub release asset, config
 | A served agent | `gaiacpp serve --port 0 --server-key-env <VAR>`, ready line on stdout, `GET /health` for readiness |
 | No surprise upgrades | `--version`; the binary has no self-update |
 
-The release build links OpenSSL statically on every platform and, on Linux, the C++ runtime too (`GAIA_STATIC_CXX_RUNTIME=ON`), so the Linux binary needs only glibc from the system. A build made without OpenSSL has no HTTPS: it can't reach an `https://` endpoint or install skills from the hub. glibc is the floor of the build host, so build Linux releases on the oldest distribution you support (CI uses `ubuntu-latest`).
+The release build links OpenSSL statically on every platform and, on Linux, the C++ runtime too (`GAIA_STATIC_CXX_RUNTIME=ON`), so the Linux binary needs only glibc from the system. A build made without OpenSSL has no HTTPS: it can't reach an `https://` endpoint or install skills from the hub. glibc is the floor of the build host, so build Linux releases on the oldest distribution you support (CI uses Ubuntu 22.04).
 
 ## What the agent loop handles
 

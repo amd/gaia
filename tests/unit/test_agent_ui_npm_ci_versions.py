@@ -46,6 +46,14 @@ CASES = [
         "npx -y npm@11 ci",
         CACHE_PATH,
     ),
+    # Re-runs a failed Vitest test on its own commit; no cache, like a release build.
+    (
+        ".github/workflows/flaky_rerun.yml",
+        "rerun-vitest",
+        "22",
+        "npx -y npm@11 ci",
+        None,
+    ),
     (".github/workflows/publish.yml", "build-npm", "22", "npx -y npm@11 ci", None),
     (
         ".github/workflows/publish.yml",

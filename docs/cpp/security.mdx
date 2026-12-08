@@ -88,7 +88,7 @@ The classifier's verdict is a floor. `setDefaultPolicy(ToolPolicy::CONFIRM)` or 
 - A read-only tool can still be an exfiltration channel. A gated-out `web_search` or `fetch_url` reads your context and puts it in a query string; the classifier does not consult `openWorldHint`.
 - For a server you have not vetted, call `setDefaultPolicy(ToolPolicy::CONFIRM)` before `connectMcpServer()` so nothing from it is exempt.
 
-### Pre-approving a server's tools (`alwaysAllow`)
+### Pre-approving tools with `alwaysAllow`
 
 To run a trusted server's tools without asking, list them in its config entry:
 
