@@ -198,15 +198,15 @@ def ask_print(
 ) -> Turn:
     """One ``-p`` run of *world*'s agent itself, with *env* added to its environment.
 
-    gaiacpp runs as its own program; the Python agent through ``gaia -p``,
-    which runs it in the same process when it is importable.
+    gaiacpp runs as its own program; the Python agent through ``gaia -p
+    --harness gaiapy``, which runs it in the same process when it is importable.
     """
     if world.harness == "gaiacpp":
         binary = gaiacpp_binary()
         assert binary is not None
         argv, program = [str(binary)], "gaiacpp -p"
     else:
-        argv, program = list(OWN_GAIA), "gaia -p"
+        argv, program = [*OWN_GAIA, "--harness", "gaiapy"], "gaia -p --harness gaiapy"
         env = {"PYTHONPATH": source_agent_path(world), **env}
     done = world.run(
         [*argv, "-p", text, "--output-format", "json", *flags], timeout=timeout, **env

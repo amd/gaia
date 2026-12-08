@@ -607,21 +607,12 @@ def test_setup_names_the_agent_when_gaiacpp_cannot_reach_the_server(fresh_pc):
 
 
 @pytest.mark.parametrize("surface", ["cli", "print"])
-def test_gated_tool_with_nobody_to_ask_is_refused(request, world, surface):
+def test_gated_tool_with_nobody_to_ask_is_refused(world, surface):
     """`-p` without a permission flag refuses a write, exits 1 and names the flag.
 
     ``print`` runs the agent's own ``-p``: ``gaiacpp -p`` itself, not through
-    the daemon (#9973).
+    the daemon.
     """
-    if surface == "print" and world.harness == "gaiacpp":
-        request.node.add_marker(
-            pytest.mark.xfail(
-                strict=True,
-                reason="gaiacpp -p ends a refused turn on the model's answer, so its "
-                "JSON record never names the flag (stderr does). "
-                "https://github.com/amd/gaia/pull/9973",
-            )
-        )
     target = world.work / f"unapproved-{surface}.txt"
     said = _marker("write-inside")
     world.play(
@@ -636,7 +627,6 @@ def test_gated_tool_with_nobody_to_ask_is_refused(request, world, surface):
     ask = ask_cli if surface == "cli" else ask_print
     turn = ask(world, f"{said} please")
     assert turn.exit_code == 1 and not target.exists(), turn.record
-    # gaiacpp's record has no "error" field; its "result" says why.
     assert "--dangerously-skip-permissions" in turn.said, turn.record
 
 
