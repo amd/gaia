@@ -462,6 +462,7 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(BashTools::systemInfo());
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
+    if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
     if (docs_) {
@@ -868,6 +869,41 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
     return "GAIA can't check where this command reads or writes: " + judged.opaque +
            ". It can reach files outside the folders this chat may use" +
            (options_.webOff ? ", and GAIA can't tell whether it goes online." : ".");
+}
+
+void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
+    toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
+        const auto sent = egress::outbound(tool.name, args);
+        if (!sent) return "";
+        std::lock_guard<std::mutex> lock(egressMu_);
+        const auto& calls = turnToolCalls();
+        for (; egressNoted_ < calls.size(); ++egressNoted_) {
+            const auto& call = calls[egressNoted_];
+            if (!call.succeeded) continue;
+            std::string source = egress::privateSource(call.name);
+            // A file read is private only from a folder the user opened after the start.
+            if (source.empty() && call.name == "file_read" && call.args.is_object() && call.args.contains("path") &&
+                call.args["path"].is_string() && !startRoots->contains(call.args["path"].get<std::string>())) {
+                source = "a file outside this chat's folders";
+            }
+            if (!source.empty()) egress_.notePrivate(source, call.output);
+        }
+        if (!egress_.privateRead()) return "";
+        const std::string& request = turnRequest();
+        if (egress::userAskedFor(sent->kind, sent->url, request, tool.name)) return "";
+        const auto hit = egress_.check(sent->fragments, request, sent->url);
+        if (!hit) return "";
+        std::string destination;
+        if (!sent->url.empty()) {
+            destination = egress::urlHost(sent->url);
+        } else if (sent->kind == egress::MCP) {
+            const std::string server = tool.name.substr(4);
+            destination = tool.mcpServer.value_or(server.substr(0, server.find('_')));
+        } else {
+            destination = sent->kind == egress::SEARCH ? "a web service" : "this page";
+        }
+        return hit->note(destination);
+    });
 }
 
 std::vector<std::string> GaiaAgent::foldersInUse() const {
@@ -1389,6 +1425,11 @@ void GaiaAgent::onTurnEnd() {
 }
 
 void GaiaAgent::onTurnStart() {
+    {
+        std::lock_guard<std::mutex> lock(egressMu_);
+        egress_.reset();
+        egressNoted_ = 0;
+    }
     if (!mcpNotice_.empty() && mcpNotice_ != mcpNoticeShown_) {
         console().printWarning(mcpNotice_);
         mcpNoticeShown_ = mcpNotice_;

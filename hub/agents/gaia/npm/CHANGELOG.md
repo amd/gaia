@@ -10,6 +10,15 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
 
 ### Changed
 
+- **A web call carrying private text asks first.** After a request reads mail, memory,
+  past chats, the clipboard, documents, a connected service or a file outside the chat's
+  folders, a search, fetch, typed text or MCP call that holds text from that read (also
+  encoded or split across calls) asks, with the source in `risk_note`. Calls the user's
+  message asked for, text the user typed and Full access never ask; other web calls are
+  unchanged.
+- **Chats can expire.** `chat_retention_days` (off by default) deletes chats, TUI sessions
+  and messaging transcripts older than that many days.
+
 - **More calls ask before they start something that runs later.** The first
   `browser_open` in a chat that would use a saved sign-in for a site asks once
   for that site. `download_file` asks before saving a file that runs on its

@@ -449,7 +449,7 @@ land is additionally **code-inert**: its instructions load, but any
 `tools.py`/scripts stay unregistered until a human runs
 `gaia skill promote <name>` in a terminal. Everything else — reading,
 indexing, querying, web fetching, the other memory tools, and the read-only `check_cli_setup`
-— runs without asking. A write or edit inside the agent's own scratch
+— runs without asking. One exception: a web call that would carry private text asks first. Once a request has read your mail, memory, past chats, clipboard, open windows, documents, a connected service or a file outside the chat's folders, a search, page fetch, text typed into a page, or MCP call holding text from that read asks, with a note naming where the text came from. GAIA matches the text itself, also when it is percent-, base64- or hex-encoded or split across several calls, so a search or page that carries none of it never asks. A call your own message asked for ("search the web for…", "open that link", an address you named) and text you typed yourself don't ask, Full access never asks, and an approval covers only that one call. The prompt's `prompt_context.risk_note` names the source; "always" is not offered for it. A write or edit inside the agent's own scratch
 folder (`.gaia-scratch` in the chat's own folder when the chat may already use it, else `gaia-scratch-…` under the system temp folder) runs without asking too,
 so running a script from it asks every time and carries no `always_scope`. So does a shell command run there or naming a path there, and a script handed a scratch path as an argument.
 
