@@ -266,6 +266,31 @@ def test_httpx_client_error_wording_also_fails(tmp_path):
     assert "HTTP 400" in problem and "tokenize" in problem
 
 
+def test_a_server_error_wording_also_fails(tmp_path):
+    write_log(
+        tmp_path,
+        "gaia.log",
+        "Server error '503 Service Unavailable' for url "
+        "'http://127.0.0.1:13305/api/v1/chat/completions'\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "HTTP 503" in problem and "chat/completions" in problem
+
+
+def test_a_traceback_in_the_backend_log_fails(tmp_path):
+    write_log(
+        tmp_path,
+        "backend.log",
+        'INFO: 127.0.0.1:1234 - "POST /api/chat/send HTTP/1.1" 500 Internal Server Error\n'
+        "Traceback (most recent call last):\n"
+        '  File "gaia/ui/routers/chat.py", line 1, in send\n'
+        "RuntimeError: boom\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert problem.startswith("backend.log:2:")
+    assert "Python traceback" in problem
+
+
 def test_lemonades_own_400_line_fails(tmp_path):
     write_log(
         tmp_path,
