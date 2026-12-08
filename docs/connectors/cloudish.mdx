@@ -1,0 +1,106 @@
+---
+title: "Cloudish"
+icon: "cloud"
+description: "Deploy a project to Cloudish hosting, then check its status and logs."
+---
+
+<Info>
+  **Connector ID:** `mcp-cloudish` · **Type:** `mcp_server` · **Catalog entry:** [`src/gaia/connectors/catalog/mcp_servers.py`](https://github.com/amd/gaia/blob/main/src/gaia/connectors/catalog/mcp_servers.py)
+</Info>
+
+## What you'll need
+
+The Cloudish connector is an **MCP server** — GAIA spawns the
+[`cloudish-mcp`](https://www.npmjs.com/package/cloudish-mcp) process on
+demand and routes tool calls through it. It needs a **Cloudish API key**
+and Node.js with `npx`.
+
+The connector is opt-in. Until you connect it and activate it for an
+agent, nothing about Cloudish reaches the model.
+
+## Step 1 — Create an API key
+
+Create a key at [cloudish.ai](https://cloudish.ai). A new key carries a
+small free credit grant, so you can try a deploy before adding credits.
+
+Copy the key (`cld_…`); Cloudish does not show it again.
+
+## Step 2 — Paste it into GAIA
+
+1. Launch the Agent UI: `gaia chat --ui`.
+2. **Settings** (gear) → **Connectors** → click the **Cloudish** tile.
+3. Paste the key into the **Cloudish API key** field.
+4. Click **Save**.
+
+GAIA stores the key in your OS keyring and writes a `$keyring` reference
+into `~/.gaia/mcp_servers.json`; the key itself is never written to disk.
+It also hot-reloads the MCP client manager, so the tools are available
+without restarting.
+
+Click **Check** on the tile to verify GAIA can start the server. Like
+GitHub, Cloudish checks the key when a tool runs, so a passing check
+proves the server starts, not that the key works.
+
+## Step 3 — Grant and activate it for an agent
+
+MCP connectors need both a grant and an activation before their tools
+appear in an agent's prompt:
+
+```bash
+gaia connectors grants grant mcp-cloudish installed:gaia --scopes use
+gaia connectors activations activate mcp-cloudish installed:gaia
+```
+
+In the UI, the tile's **GAIA can use Cloudish in chat** switch does both
+at once. Nothing happens until you turn it on.
+
+## What the agent can do
+
+| Tool | What it does |
+|---|---|
+| `deploy` | Creates or updates a project from a local folder (a `Dockerfile` at its root) or a prebuilt image. |
+| `status` | The project's state, URL, app state and resources, by name. |
+| `logs` | Build status and logs by build id, or live container logs by name. |
+
+Deploying writes to your Cloudish account, so GAIA asks for approval
+before it runs. `status` and `logs` are read-only and run without a
+prompt.
+
+### Folder deploys stay local
+
+`deploy` with a folder reads it in the `cloudish-mcp` process, packs the
+build context, and uploads it directly. The files never pass through the
+model or the chat transcript.
+
+Hidden files, credential-shaped files (`.env`, `*.pem`, `id_rsa`, …),
+`node_modules`, `venv`, `dist` and `build` are left out. A symlink is
+followed only when its target is inside the folder. The folder must be
+under GAIA's working directory or your home directory.
+
+Anything larger than a small app belongs on the HTTP API; the connector
+is for the deploy-and-check loop, not for arbitrary file transfer.
+
+## Common issues
+
+### `npx: command not found`
+
+The Cloudish server is a Node package launched via `npx`. Install Node.js
+20 or newer and make sure `npx` is on `PATH`, then restart GAIA.
+
+### The deploy fails with "no credits left"
+
+The key's free grant is spent. Add credits to the key at
+[cloudish.ai](https://cloudish.ai), or create a new key and reconnect the
+connector.
+
+### "it is outside the working folder and your home directory"
+
+`deploy` refuses to read a folder outside the working directory and your
+home directory. Move the project, or set `CLOUDISH_ALLOWED_FOLDERS` for
+the `cloudish-mcp` process. This is the guard that keeps a prompt
+injection from uploading an unrelated directory.
+
+### "has no Dockerfile at its root"
+
+A source deploy needs a `Dockerfile` at the top of the folder. Add one,
+or deploy a prebuilt image instead.

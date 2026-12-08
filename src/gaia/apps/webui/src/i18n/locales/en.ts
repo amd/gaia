@@ -3516,6 +3516,7 @@ export const enMessages = {
     'connectors.mcp-discord.description': 'Read and send messages in the Discord servers your bot has joined.',
     'connectors.mcp-notion.description': 'Search, read and edit the Notion pages and databases you share with GAIA.',
     'connectors.mcp-brave-search.description': 'Web and local search through the Brave Search API.',
+    'connectors.mcp-cloudish.description': 'Deploy a project to Cloudish hosting, then check its status and logs.',
     'connectors.mcp-github.GITHUB_PERSONAL_ACCESS_TOKEN.label': 'GitHub Personal Access Token',
     'connectors.mcp-github.GITHUB_PERSONAL_ACCESS_TOKEN.help': 'Create a [classic token](https://github.com/settings/tokens) with `repo` and `workflow` scopes.',
     'connectors.mcp-tavily.TAVILY_API_KEY.label': 'Tavily API Key',
@@ -3528,6 +3529,8 @@ export const enMessages = {
     'connectors.mcp-notion.NOTION_TOKEN.help': 'Create an internal integration at [notion.so/profile/integrations](https://www.notion.so/profile/integrations), then share the pages GAIA may use with it.',
     'connectors.mcp-brave-search.BRAVE_API_KEY.label': 'Brave Search API Key',
     'connectors.mcp-brave-search.BRAVE_API_KEY.help': 'Get a key from the [Brave Search API dashboard](https://api-dashboard.search.brave.com/).',
+    'connectors.mcp-cloudish.CLOUDISH_API_KEY.label': 'Cloudish API key',
+    'connectors.mcp-cloudish.CLOUDISH_API_KEY.help': 'Create a key at [cloudish.ai](https://cloudish.ai). The free key is enough to try a deploy.',
 
     // The connection banner
     'banner.serverStopped': "The model server isn't answering.",

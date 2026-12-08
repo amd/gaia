@@ -162,6 +162,7 @@
                   "connectors/discord",
                   "connectors/notion",
                   "connectors/brave-search",
+                  "connectors/cloudish",
                   "security/connections",
                   "security/connectors"
                 ]
