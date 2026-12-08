@@ -1792,8 +1792,8 @@ def test_every_plan_field_is_declared_in_the_agent_ui_and_tui(running):
 
 
 def test_plan_names_the_gpu_whose_memory_it_counts(running):
-    """With an iGPU and a discrete card, the plan's memory is the iGPU's, so the
-    plan names the iGPU, not the card the UI otherwise calls "your GPU" (#9934)."""
+    """With an iGPU and a discrete card, llama.cpp loads on the card, so the plan
+    counts the card's memory and names the card (#9934, #10116)."""
     fake = running(BIG_GPU, ram_gb=64)
     real = fake.get_system_info
 
@@ -1820,8 +1820,8 @@ def test_plan_names_the_gpu_whose_memory_it_counts(running):
 
     fake.get_system_info = mixed
     plan = sp.build_plan()
-    assert plan["memory_source"] == "AMD iGPU"
-    assert plan["gpu_name"] == "AMD Radeon 8060S Graphics"
+    assert plan["memory_source"] == "AMD GPU"
+    assert plan["gpu_name"] == "AMD Radeon RX 7900 XTX"
 
 
 def test_plan_on_system_ram_names_no_gpu(no_server):

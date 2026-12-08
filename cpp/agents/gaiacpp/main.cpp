@@ -37,6 +37,7 @@
 #include <gaia/session.h>
 
 #include "auto_approve.h"
+#include "embedded_skills.h"
 #include "gaia/security.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
@@ -756,6 +757,8 @@ Settings buildSettings(const Cli& cli) {
         } else {
             merged["modelId"] = chosen;
         }
+    } else if (reachesModel && gaia::isHybridModel(merged.value("modelId", ""))) {
+        merged["modelId"] = gaia::resolveHybridModel(merged["modelId"].get<std::string>());
     }
     // GAIA's running server is read either way: an explicit URL may still be that server.
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
@@ -1352,7 +1355,7 @@ int runSkills(int argc, char** argv) {
     }
     const std::string sub = argc > 2 ? argv[2] : "list";
     if (sub == "list") {
-        gaia::SkillLibrary lib;
+        gaia::SkillLibrary lib(gaia::gaiacppSkillRoots());
         if (lib.skills().empty()) std::cout << "No skills installed.\n";
         for (const auto& [name, s] : lib.skills()) {
             std::cout << name << "  (" << s.root << ")  " << s.description.substr(0, 90) << "\n";
@@ -1381,7 +1384,7 @@ int runSkills(int argc, char** argv) {
                 what.substr(0, at), at == std::string::npos ? "" : what.substr(at + 1),
                 gaia::SkillLibrary::userRoot(), allowExperimental, &tier);
         }
-        gaia::SkillLibrary lib;
+        gaia::SkillLibrary lib(gaia::gaiacppSkillRoots());
         const std::string name = fs::path(where).filename().string();
         std::cout << "Installed " << name << " (" << tier << ") in " << where << "\n";
         const auto installed = lib.skills().find(name);

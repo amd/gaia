@@ -12,8 +12,12 @@ from fastapi.testclient import TestClient
 
 from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
 from gaia.llm.model_fit import (
+    FreeMemory,
+    GpuMemoryUse,
     ModelFitError,
+    OsMemory,
     capacity_from_system_info,
+    free_memory,
     reported_gpus,
 )
 
@@ -36,11 +40,61 @@ def _info(devices=None):
     }
 
 
-def test_capacity_names_the_gpu_its_memory_belongs_to():
+def test_capacity_beside_an_igpu_is_the_discrete_card_llama_cpp_loads_on():
+    # llama.cpp loads only on discrete GPUs when it finds one (#10116).
     capacity = capacity_from_system_info(_info())
-    assert capacity.memory_source == "AMD iGPU"
-    assert capacity.gpu_name == IGPU
+    assert (capacity.memory_source, capacity.gpu_name) == ("AMD GPU", DGPU)
+    assert capacity.memory_gb == pytest.approx(24.0)
+    assert capacity.carve_out_gb == 0.0
+
+
+@pytest.mark.parametrize("igpu_first", [True, False])
+def test_report_order_does_not_change_which_gpu_is_sized(igpu_first):
+    igpu, dgpu = _devices()["amd_gpu"]
+    devices = {"amd_gpu": [igpu, dgpu] if igpu_first else [dgpu, igpu]}
+    capacity = capacity_from_system_info(_info(devices))
+    assert (capacity.gpu_name, capacity.memory_gb) == (DGPU, pytest.approx(24.0))
+
+
+def test_discrete_card_under_its_own_key_wins_over_the_igpu():
+    igpu, dgpu = _devices()["amd_gpu"]
+    capacity = capacity_from_system_info(
+        _info({"amd_igpu": [igpu], "amd_dgpu": [dgpu]})
+    )
+    assert (capacity.gpu_name, capacity.memory_gb) == (DGPU, pytest.approx(24.0))
+
+
+def test_a_lone_igpu_is_still_sized_by_its_own_pool():
+    igpu, _ = _devices()["amd_gpu"]
+    capacity = capacity_from_system_info(_info({"amd_gpu": [igpu]}))
+    assert (capacity.memory_source, capacity.gpu_name) == ("AMD iGPU", IGPU)
     assert capacity.memory_gb == pytest.approx(63.0)
+
+
+def test_an_unavailable_discrete_card_leaves_the_igpu_sized():
+    igpu, dgpu = _devices()["amd_gpu"]
+    devices = {"amd_gpu": [igpu, {**dgpu, "available": False}]}
+    capacity = capacity_from_system_info(_info(devices))
+    assert (capacity.memory_source, capacity.gpu_name) == ("AMD iGPU", IGPU)
+
+
+def test_a_discrete_card_without_its_memory_is_loud_not_the_igpu_pool():
+    igpu, dgpu = _devices()["amd_gpu"]
+    devices = {"amd_gpu": [igpu, {k: v for k, v in dgpu.items() if k != "vram_gb"}]}
+    with pytest.raises(ModelFitError, match="RX 7900 XTX"):
+        capacity_from_system_info(_info(devices))
+
+
+def test_free_memory_beside_an_igpu_is_the_discrete_cards():
+    # The iGPU has 62 GB of shared RAM free; none of it is the card's.
+    os_memory = OsMemory(
+        ram_total_gb=64.0,
+        ram_available_gb=60.0,
+        swap_free_gb=8.0,
+        gpus=(GpuMemoryUse(24.0, 4.0, 0.0, 0.0), GpuMemoryUse(0.5, 0.1, 62.5, 1.0)),
+    )
+    free = free_memory(_info(), os_memory)
+    assert free == FreeMemory(20.0, 20.0)
 
 
 def test_capacity_on_a_discrete_card_names_that_card():
