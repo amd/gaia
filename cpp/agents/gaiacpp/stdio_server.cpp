@@ -628,6 +628,7 @@ json StdioServer::statusEvent() {
         hc.timeoutSec = kStatusProbeSeconds;
         hc.connectTimeoutSec = kStatusProbeSeconds;
         if (!cfg.apiKey.empty()) hc.defaultHeaders.insert(apiKeyHeaderFor(cfg.apiKey, cfg.apiKeyHeader));
+        hc.urlSignIn = cfg.apiKey.empty() || cfg.apiKeyHeader.empty();
         HttpClient http(hc);
         const bool lemonade = base.size() >= 7 && base.compare(base.size() - 7, 7, "/api/v1") == 0;
         const json health = json::parse(http.get(lemonade ? "/health" : "/models").body, nullptr, false);

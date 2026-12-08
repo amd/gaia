@@ -327,7 +327,7 @@ Four fields cover keys, retries and large tool output:
 | Field | Default | What it does |
 |---|---|---|
 | `apiKeyEnv` | empty | Name of the environment variable that holds the endpoint's key, so a config file never carries the secret. A named variable that is unset stops the agent at startup |
-| `apiKeyHeader` | empty | Header the key is sent in. Empty sends `Authorization: Bearer <key>`; a name such as `api-key` sends `api-key: <key>` with no prefix and no `Authorization` header. Must be an HTTP header name that doesn't frame the request (not `Content-Type`, `Host` and the like); the `Agent` constructor, `validate()` and `LemonadeClient::setApiKey(key, header)` throw `std::invalid_argument` otherwise |
+| `apiKeyHeader` | empty | Header the key is sent in. Empty sends `Authorization: Bearer <key>`; a name such as `api-key` sends `api-key: <key>` with no prefix and no `Authorization` header (nor the base URL's `user:password@` as Basic). Naming `Authorization` sends the bare key with no `Bearer` prefix. Don't name a header servers commonly log, such as `User-Agent` or `Cookie`. Must be an HTTP header name that doesn't frame the request (not `Content-Type`, `Host` and the like); the `Agent` constructor, `validate()` and `LemonadeClient::setApiKey(key, header)` throw `std::invalid_argument` otherwise |
 | `llmRetries` | `3` | Extra attempts for a model call that failed transiently. See [LLM Connection Failures](#llm-connection-failures) |
 | `maxToolResultChars` | `16000` | Tool output longer than this is clipped in the conversation. The model reads the full text with the `read_tool_output` tool |
 

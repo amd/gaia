@@ -178,6 +178,18 @@ public:
         return out;
     }
 
+    /// The @p name header of each client request to @p path ("" when absent), any method.
+    std::vector<std::string> receivedHeaderOn(const std::string& path, const std::string& name) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        std::vector<std::string> out;
+        for (const auto& [p, h] : requestHeaders_) {
+            if (p != path) continue;
+            auto it = h.find(name);
+            out.push_back(it == h.end() ? std::string() : it->second);
+        }
+        return out;
+    }
+
     /// Authorization header of each /health request ("" when absent).
     std::vector<std::string> receivedHealthAuthorization() const {
         std::lock_guard<std::mutex> lk(mu_);
@@ -193,6 +205,13 @@ private:
     };
 
     void registerHandlers() {
+        server_->set_pre_routing_handler([this](const httplib::Request& req, httplib::Response&) {
+            if (!req.has_header("X-Gaia-Mock-Ready")) {
+                std::lock_guard<std::mutex> lk(mu_);
+                requestHeaders_.emplace_back(req.path, req.headers);
+            }
+            return httplib::Server::HandlerResponse::Unhandled;
+        });
         server_->Get("/api/v1/health", [this](const httplib::Request& req, httplib::Response& res) {
             std::lock_guard<std::mutex> lk(mu_);
             // The mock's own readiness probe isn't a client request.
@@ -399,6 +418,7 @@ private:
     std::vector<std::string> receivedBodies_;
     std::vector<std::string> receivedAuth_;
     std::vector<httplib::Headers> receivedHeaders_;
+    std::vector<std::pair<std::string, httplib::Headers>> requestHeaders_;
     std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
     std::atomic<int> loadCount_{0};

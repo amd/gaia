@@ -115,7 +115,7 @@ struct Cli {
     std::string baseUrl;
     std::string provider;
     std::string apiKeyEnv;
-    std::string apiKeyHeader;
+    std::optional<std::string> apiKeyHeader;  // "" resets a settings-file apiKeyHeader to Bearer
     std::string nativeTools;
     std::string featureTier;
     std::string cwd;
@@ -183,7 +183,8 @@ void printUsage() {
         "  --api-key-env VAR         Variable holding the endpoint key (default\n"
         "                            GAIA_API_KEY, then LEMONADE_API_KEY)\n"
         "  --api-key-header NAME     Send the key as 'NAME: <key>' instead of\n"
-        "                            'Authorization: Bearer <key>' (e.g. api-key)\n"
+        "                            'Authorization: Bearer <key>' (e.g. api-key;\n"
+        "                            \"\" for Bearer)\n"
         "  --native-tools MODE       auto | always | never (OpenAI tool calls)\n"
         "  --feature-tier TIER       auto | full | compact: compact offers fewer tools\n"
         "                            for a shorter prompt (env GAIA_FEATURE_TIER)\n"
@@ -475,7 +476,7 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.prompt && !cli.promptFile.empty()) {
         usageError("pass a prompt argument or --prompt-file, not both");
     }
-    if (!cli.apiKeyHeader.empty() && !gaia::validApiKeyHeader(cli.apiKeyHeader)) {
+    if (cli.apiKeyHeader && !cli.apiKeyHeader->empty() && !gaia::validApiKeyHeader(*cli.apiKeyHeader)) {
         usageError("--api-key-header must be an HTTP header name such as api-key");
     }
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
@@ -685,7 +686,7 @@ Settings buildSettings(const Cli& cli) {
     }
     if (!cli.model.empty()) merged["modelId"] = cli.model;
     if (!cli.apiKeyEnv.empty()) merged["apiKeyEnv"] = cli.apiKeyEnv;
-    if (!cli.apiKeyHeader.empty()) merged["apiKeyHeader"] = cli.apiKeyHeader;
+    if (cli.apiKeyHeader) merged["apiKeyHeader"] = *cli.apiKeyHeader;
     if (!cli.nativeTools.empty()) merged["nativeToolCalls"] = cli.nativeTools;
     if (!cli.featureTier.empty()) merged["featureTier"] = cli.featureTier;
     if (cli.ctxSize > 0) merged["contextSize"] = cli.ctxSize;

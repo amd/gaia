@@ -388,6 +388,17 @@ TEST(LemonadeClientRequests, TheKeyGoesInTheNamedHeaderOnly) {
     EXPECT_EQ(auth[3], "");
     EXPECT_EQ(named[3], "");
     EXPECT_EQ(other[3], "");
+    // A key in a named header replaces the URL's sign-in part; without a key the sign-in part is sent.
+    LemonadeClient signedIn(LemonadeClientConfig{"http://u:p@127.0.0.1:" + std::to_string(mock.port()) + "/api/v1"});
+    signedIn.setApiKey("k-named", "api-key");
+    signedIn.chatCompletions(request);
+    signedIn.setApiKey("");
+    signedIn.chatCompletions(request);
+    ASSERT_EQ(mock.receivedAuthorization().size(), 6u);
+    EXPECT_EQ(mock.receivedAuthorization()[4], "");
+    EXPECT_EQ(mock.receivedHeader("api-key")[4], "k-named");
+    EXPECT_EQ(mock.receivedAuthorization()[5], "Basic dTpw");
+
     // An SDK caller can't put the key in a header that isn't one.
     EXPECT_THROW(c.setApiKey("k", "x\r\nInjected"), std::invalid_argument);
     EXPECT_THROW(c.setApiKey("k", "Content-Type"), std::invalid_argument);

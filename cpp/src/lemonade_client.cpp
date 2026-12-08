@@ -174,6 +174,7 @@ void LemonadeClient::setApiKey(const std::string& key, const std::string& header
     http_.removeDefaultHeader("Authorization");
     apiKeyHeaderName_.clear();
     hasApiKey_ = false;
+    http_.setUrlSignIn(key.empty() || header.empty());
     if (key.empty()) return;
     auto [name, value] = apiKeyHeaderFor(key, header);
     http_.setDefaultHeader(name, value);

@@ -1112,6 +1112,18 @@ TEST_F(GaiacppCli, TheEndpointKeyGoesInTheHeaderTheUserNames) {
     for (const std::string& text : {flag.stdout_output, flag.stderr_output, record}) {
         EXPECT_EQ(text.find(secret), std::string::npos) << text;
     }
+    // The server checks and model listing carry it too, not only chat.
+    size_t nonChat = 0;
+    for (const char* path : {"/api/v1/health", "/api/v1/models", "/api/v1/load"}) {
+        const auto named = mock.receivedHeaderOn(path, "api-key");
+        const auto auth = mock.receivedHeaderOn(path, "Authorization");
+        nonChat += named.size();
+        for (size_t i = 0; i < named.size(); ++i) {
+            EXPECT_EQ(named[i], secret) << path;
+            EXPECT_EQ(auth[i], "") << path;
+        }
+    }
+    EXPECT_GT(nonChat, 0u) << "no request besides chat reached the server";
 
     // The settings file names the header the same way; the key still comes from the environment.
     const fs::path settings = dir_ / "settings.json";
@@ -1123,6 +1135,29 @@ TEST_F(GaiacppCli, TheEndpointKeyGoesInTheHeaderTheUserNames) {
     ASSERT_EQ(mock.receivedHeader("Ocp-Apim-Subscription-Key").size(), 2u);
     EXPECT_EQ(mock.receivedHeader("Ocp-Apim-Subscription-Key")[1], secret);
     EXPECT_EQ(mock.receivedAuthorization()[1], "");
+}
+
+// A key in a named header replaces the address's sign-in part, as a Bearer key does: one credential.
+TEST_F(GaiacppCli, ANamedHeaderKeyIsSentWithoutTheAddressSignInPart) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const std::string signedIn = "http://user:pw-example@127.0.0.1:" + std::to_string(mock.port()) + "/api/v1";
+    const gaia::ProcessResult r = run(mock, "", " --base-url " + signedIn + " --api-key-env MY_GATEWAY_KEY --api-key-header api-key",
+                                      {{"MY_GATEWAY_KEY", "gw-key"}});
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(mock.receivedHeader("api-key").at(0), "gw-key");
+    EXPECT_EQ(mock.receivedAuthorization().at(0), "") << "Basic sign-in sent beside the key";
+    for (const auto& auth : mock.receivedHeaderOn("/api/v1/health", "Authorization")) EXPECT_EQ(auth, "");
+
+    // --api-key-header "" puts a settings-file header back to Authorization: Bearer.
+    const fs::path settings = dir_ / "settings.json";
+    std::ofstream(settings) << json{{"apiKeyEnv", "MY_GATEWAY_KEY"}, {"apiKeyHeader", "api-key"}}.dump();
+    const gaia::ProcessResult reset = run(mock, "", " --config \"" + settings.string() + "\" --api-key-header \"\"",
+                                          {{"MY_GATEWAY_KEY", "gw-key"}});
+    ASSERT_EQ(reset.exitCode, 0) << reset.stderr_output;
+    EXPECT_EQ(mock.receivedAuthorization().at(1), "Bearer gw-key");
+    EXPECT_EQ(mock.receivedHeader("api-key").at(1), "");
 }
 
 TEST_F(GaiacppCli, AnApiKeyHeaderThatIsNotAHeaderNameIsRefused) {

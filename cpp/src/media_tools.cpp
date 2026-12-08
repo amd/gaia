@@ -46,6 +46,7 @@ HttpClient clientFor(const MediaEndpoint& ep, int timeoutSec) {
     cfg.baseUrl = ep.baseUrl;
     cfg.timeoutSec = timeoutSec;
     if (!ep.apiKey.empty()) cfg.defaultHeaders.insert(apiKeyHeaderFor(ep.apiKey, ep.apiKeyHeader));
+    cfg.urlSignIn = ep.apiKey.empty() || ep.apiKeyHeader.empty();
     return HttpClient(cfg);
 }
 
