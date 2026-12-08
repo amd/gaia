@@ -327,7 +327,7 @@ gaiacpp --prompt-file prompt.txt
 
 ```json
 {"result": "…", "status": "success", "is_error": false, "steps": 3, "tool_errors": 0,
- "model": "…", "duration_s": 5.2, "peak_rss_mb": 16.7, "cpu_s": 0.03,
+ "model": "…", "session_id": "session-20261208-101500-3fa9c1d2", "duration_s": 5.2, "peak_rss_mb": 16.7, "cpu_s": 0.03,
  "num_steps": 3, "num_llm_calls": 3, "num_tool_calls": 2, "error_count": 0,
  "input_tokens": 14547, "cached_tokens": 8492, "output_tokens": 199,
  "peak_context_tokens": 5042,
@@ -378,6 +378,20 @@ With `-p` and no prompt argument, the prompt is read from stdin until it closes.
 A program that drives `gaiacpp -p` can give the agent standing rules apart from the task: `--append-system-prompt "Answer in one word."`, or `--append-system-prompt-file rules.md` for longer text, or `"appendSystemPrompt"` in the settings file (the flag wins over the file). The text goes at the very end of the agent's system prompt, under `## Instructions for this run`, after GAIA's own instructions and the environment notes, and the task stays the user's message. Without it the system prompt, the tool descriptions and the tool schemas are exactly what they would be otherwise, and because the agent's own text comes first, a server's cached prompt prefix still matches. The text is sent as written, the same as the prompt: hidden characters are neither removed nor rewritten.
 
 Pass the flag or the file once, not both. Blank text, a blank `"appendSystemPrompt"` (in a `-p` run; other modes ignore the key either way), or a file that is empty or can't be read stops the run before the model is asked: blank text or a repeated flag on the command line exits 2, and a file problem exits 1 with the reason on stderr (and in an `error` record with `--output-format json`). It applies to `-p` only. Every other mode refuses the flags, and ignores the settings-file key with a note on stderr, so a default settings file never changes the instructions of the terminal UI's agent (`--stdio`), `serve` or an interactive session: those apps own their agent's instructions, and `serve` drops a client's system messages for the same reason. Helpers started with `delegate_task` keep their own short read-only prompt.
+
+### Follow-up turns with `--resume` and `--continue`
+
+Every `-p` run is saved as a session, and `--output-format json` reports its id as `session_id`. Pass it back with `--resume <session_id>` and the run carries on that conversation: the earlier questions, answers and tool results are sent before the new prompt, so the agent doesn't read the files again, and the same id is reported and saved with the new turn. `--continue` carries on the session saved last in the working folder (`--cwd`, else the current one), so a caller that never read the id can still ask a follow-up.
+
+```bash
+gaiacpp -p "List the TODOs in src/" --output-format json   # ... "session_id": "session-20261208-101500-3fa9c1d2" ...
+gaiacpp -p "Which of them are in the parser?" --resume session-20261208-101500-3fa9c1d2
+gaiacpp -p "Fix the first one" --continue
+```
+
+Sessions are saved in `<GAIA home>/sessions` (`GAIA_HOME`, else `~/.gaia`), the same store as the interactive session's saved chats, readable by your account only, whatever the turn's status. A session id that isn't saved there, a session file that can't be read, and `--continue` in a folder with no saved session each end with an `error` record that says so, before the model is asked; a run never quietly starts a new conversation instead. `--continue` matches the folder however it is written (on Windows, in any case), and if the newest session file can't be read it stops with an `error` record naming that file rather than carrying on an older session. `--resume` and `--continue` together, an empty id (such as an unset shell variable), or an id that isn't letters, digits, `-` and `_`, exit 2. Both go with `-p` only.
+
+Saved sessions are kept until you delete them. `--no-session-persistence` runs without saving one: the record then has no `session_id`. It may go with `--resume` or `--continue`: the run carries on that session but leaves the saved copy as it was, so the turn is not added to it. If a session can't be saved (a full disk, say), the turn is still reported, since the agent has already acted, with a warning on stderr, `"session_saved": false` and the reason in `session_error` in place of `session_id`. Settings such as the model, `--append-system-prompt` and the switches are not saved with a session: each run uses its own. Two runs that carry on the same session at once each save their own turn, and the one that ends last wins.
 
 ### Pre-approving tools with `GAIA_AUTO_APPROVE_TOOLS`
 
