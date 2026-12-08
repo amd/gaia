@@ -116,6 +116,7 @@ struct Cli {
     std::string baseUrl;
     std::string provider;
     std::string apiKeyEnv;
+    std::optional<std::string> apiKeyHeader;  // "" resets a settings-file apiKeyHeader to Bearer
     std::string nativeTools;
     std::string featureTier;
     std::string cwd;
@@ -182,6 +183,9 @@ void printUsage() {
         "                            FIREWORKS_API_KEY, else the one saved in GAIA)\n"
         "  --api-key-env VAR         Variable holding the endpoint key (default\n"
         "                            GAIA_API_KEY, then LEMONADE_API_KEY)\n"
+        "  --api-key-header NAME     Send the key as 'NAME: <key>' instead of\n"
+        "                            'Authorization: Bearer <key>' (e.g. api-key;\n"
+        "                            \"\" for Bearer)\n"
         "  --native-tools MODE       auto | always | never (OpenAI tool calls)\n"
         "  --feature-tier TIER       auto | full | compact: compact offers fewer tools\n"
         "                            for a shorter prompt (env GAIA_FEATURE_TIER)\n"
@@ -428,6 +432,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--base-url") cli.baseUrl = need(i, a);
         else if (a == "--provider") cli.provider = need(i, a);
         else if (a == "--api-key-env") cli.apiKeyEnv = need(i, a);
+        else if (a == "--api-key-header") cli.apiKeyHeader = need(i, a);
         else if (a == "--native-tools") cli.nativeTools = need(i, a);
         else if (a == "--feature-tier") cli.featureTier = need(i, a);
         else if (a == "--ctx-size") cli.ctxSize = toPositiveInt(a, need(i, a));
@@ -471,6 +476,9 @@ Cli parseArgs(int argc, char** argv) {
     }
     if (cli.prompt && !cli.promptFile.empty()) {
         usageError("pass a prompt argument or --prompt-file, not both");
+    }
+    if (cli.apiKeyHeader && !cli.apiKeyHeader->empty() && !gaia::validApiKeyHeader(*cli.apiKeyHeader)) {
+        usageError("--api-key-header must be an HTTP header name such as api-key");
     }
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
@@ -518,7 +526,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
                                  j[key].dump(-1, ' ', false, gaia::json::error_handler_t::replace) +
                                  ". Fix that value in the file and run again.");
     };
-    for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "featureTier", "responseMode",
+    for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "apiKeyHeader", "featureTier", "responseMode",
                             "nativeToolCalls", "embeddingModel", "transcribeModel", "audioBaseUrl",
                             "imageModel", "mcpConfig", "provider", "reasoningEffort"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
@@ -679,6 +687,7 @@ Settings buildSettings(const Cli& cli) {
     }
     if (!cli.model.empty()) merged["modelId"] = cli.model;
     if (!cli.apiKeyEnv.empty()) merged["apiKeyEnv"] = cli.apiKeyEnv;
+    if (cli.apiKeyHeader) merged["apiKeyHeader"] = *cli.apiKeyHeader;
     if (!cli.nativeTools.empty()) merged["nativeToolCalls"] = cli.nativeTools;
     if (!cli.featureTier.empty()) merged["featureTier"] = cli.featureTier;
     if (cli.ctxSize > 0) merged["contextSize"] = cli.ctxSize;
@@ -938,7 +947,7 @@ gaia::GaiaAgent::Options unattended(gaia::GaiaAgent::Options o) {
 // The server answers and the model is on disk, before a person waits on a load.
 void checkModelOnDisk(const Cli& cli, const Settings& settings) {
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{settings.cfg.baseUrl});
-    client.setApiKey(gaia::resolveApiKey(settings.cfg));
+    client.setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
     gaia::checkServerAndModel(client, settings.cfg.modelId, settings.server, cli.yes, gaia::terminalPrompt());
 }
 
@@ -1068,6 +1077,18 @@ int runStdio(const Cli& cli) {
     }
 }
 
+// Worded as the Python agent's -p words it, so a script reads one message from either.
+std::string unattendedRefusal(const std::string& tool) {
+    const std::string remedy =
+        tool == "allow_path_access"
+            ? "Re-run with --full-access to grant paths outside the current folder for this run (it also "
+              "turns the shell guardrails off)."
+            : "Re-run with --dangerously-skip-permissions to let this run use gated tools without asking, "
+              "or --full-access to also turn the shell guardrails off.";
+    return "I stopped before running '" + tool + "' because it needs your approval, and this run has "
+           "nobody to ask. " + remedy;
+}
+
 int runPrint(const Cli& cli) {
     std::string prompt;
     if (cli.prompt) prompt = *cli.prompt;
@@ -1089,13 +1110,16 @@ int runPrint(const Cli& cli) {
     gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
-    agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
-        if (!skip) {
-            std::cerr << "[gaiacpp] denied " << tool
-                      << " (headless run; pass --dangerously-skip-permissions to allow)\n";
-        }
-        return skip ? gaia::ToolConfirmResult::ALLOW_ONCE : gaia::ToolConfirmResult::UNATTENDED;
+    // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
+    std::string refusedTool;
+    agent.setToolConfirmCallback([skip = cli.skipPermissions, &refusedTool](const std::string& tool, const gaia::json&) {
+        if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
+        std::cerr << "[gaiacpp] denied " << tool
+                  << " (headless run; pass --dangerously-skip-permissions to allow)\n";
+        if (refusedTool.empty()) refusedTool = tool;
+        return gaia::ToolConfirmResult::UNATTENDED;
     });
+    agent.setCancelCheck([&refusedTool] { return !refusedTool.empty(); });
     agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
     if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     {
@@ -1146,7 +1170,8 @@ int runPrint(const Cli& cli) {
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     g_agent = nullptr;
 
-    const std::string status = result.value("status", "success");
+    const std::string refusal = refusedTool.empty() ? "" : unattendedRefusal(refusedTool);
+    const std::string status = refusal.empty() ? result.value("status", "success") : "error";
     const gaia::json usage = result.value("usage", gaia::json::object());
     const gaia::json helpers = agent.helperStats();
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
@@ -1180,6 +1205,15 @@ int runPrint(const Cli& cli) {
         line["llm_calls"] = result["telemetry"]["llm_calls"];
         line["tool_calls"] = result["telemetry"]["tool_calls"];
         turnLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+    }
+    if (!refusal.empty()) {
+        std::cerr << refusal << "\n";
+        if (cli.outputFormat == "json") {
+            out["result"] = refusal;
+            out["error"] = refusal;
+            std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+        }
+        return 1;
     }
     if (cli.outputFormat == "json") {
         out["result"] = result.value("result", "");
@@ -1411,7 +1445,7 @@ int runModels(int argc, char** argv) {
     // Same endpoint and key the agent itself would use.
     const Settings settings = buildSettings(cli);
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{settings.cfg.baseUrl});
-    client.setApiKey(gaia::resolveApiKey(settings.cfg));
+    client.setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
     if (isList) {
         const gaia::json models = client.listModels();
         for (const auto& m : models.value("data", gaia::json::array())) {

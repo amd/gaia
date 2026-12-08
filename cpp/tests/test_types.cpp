@@ -177,6 +177,35 @@ TEST(TypesTest, AgentConfigRejectsApiKeyInFile) {
     EXPECT_THROW(AgentConfig::fromJson(j), std::invalid_argument);
 }
 
+TEST(TypesTest, ApiKeyHeaderDefaultsToBearerAuthorization) {
+    EXPECT_EQ(apiKeyHeaderFor("k1", ""), (std::pair<std::string, std::string>{"Authorization", "Bearer k1"}));
+    EXPECT_EQ(apiKeyHeaderFor("k1", "api-key"), (std::pair<std::string, std::string>{"api-key", "k1"}));
+    // Naming Authorization sends the bare key, for a gateway that wants no Bearer prefix.
+    EXPECT_EQ(apiKeyHeaderFor("k1", "Authorization"), (std::pair<std::string, std::string>{"Authorization", "k1"}));
+}
+
+TEST(TypesTest, ApiKeyHeaderMustBeAHeaderName) {
+    for (const char* ok : {"api-key", "Ocp-Apim-Subscription-Key", "X_Key.1", "Authorization"}) {
+        EXPECT_TRUE(validApiKeyHeader(ok)) << ok;
+    }
+    for (const char* bad : {"", "api key", "api-key:", "x\r\nInjected: 1", "k\xc3\xa9y", "(key)", "a/b",
+                            "Content-Type", "content-length", "Host", "Transfer-Encoding"}) {
+        EXPECT_FALSE(validApiKeyHeader(bad)) << bad;
+        if (!*bad) continue;  // empty is "no header": Authorization: Bearer
+        EXPECT_THROW(AgentConfig::fromJson(json{{"apiKeyHeader", bad}}), std::invalid_argument) << bad;
+        EXPECT_THROW(apiKeyHeaderFor("k1", bad), std::invalid_argument) << bad;
+    }
+    AgentConfig c = AgentConfig::fromJson(json{{"apiKeyHeader", "api-key"}});
+    EXPECT_EQ(c.apiKeyHeader, "api-key");
+    c.apiKey = "sk-secret";
+    EXPECT_EQ(c.toJson()["apiKeyHeader"], "api-key");
+    EXPECT_EQ(c.toJson().dump().find("sk-secret"), std::string::npos);
+    EXPECT_EQ(AgentConfig::fromJson(c.toJson()).apiKeyHeader, "api-key");
+    // A key still never comes from the file, whatever header it would go in.
+    EXPECT_THROW(AgentConfig::fromJson(json{{"apiKeyHeader", "api-key"}, {"apiKey", "sk-secret"}}),
+                 std::invalid_argument);
+}
+
 TEST(TypesTest, ResolveApiKeyOrder) {
     AgentConfig config;
     config.apiKey = "direct";

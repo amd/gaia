@@ -14,7 +14,7 @@ Each of these would have caught a bug that shipped while every lane was green:
 - #8826  terminal gaiacpp asked Lemonade's standard port, not GAIA's server
 - #8854  the gaiacpp the desktop app starts did the same
 - #8858  gaiacpp refused a path outside the folder without asking
-- #8495  ``gaia -p`` flags were dropped when the agent ran through the service
+- #8495  ``gaia -p`` flags were dropped when the Python agent ran through the service
 - #9965  gaiacpp never offered the tools of the MCP servers the user connected
 - #9971  gaiacpp ignored ``GAIA_WEB_ALLOWED_HOSTS``
 - #10012 gaiacpp ignored ``GAIA_AUTO_APPROVE_TOOLS``
@@ -398,8 +398,9 @@ def test_write_outside_folder_asks_for_the_folder(world, ask, surface, answer):
         ), turn.said
 
 
+@pytest.mark.parametrize("world", ["gaiapy"], indirect=True)
 def test_print_flags_take_effect_through_the_daemon(world):
-    """#8495: `gaia -p` flags reach the agent the service runs, on either agent."""
+    """#8495: `gaia -p --harness gaiapy` flags reach the Python agent the service runs."""
     target = world.work / "flagged.txt"
     said = _marker("write-inside")
     world.play(
@@ -436,6 +437,19 @@ def test_print_flags_take_effect_through_the_daemon(world):
     limited = ask_cli(world, "slow-answer please", "--time-limit", "2")
     assert limited.exit_code != 0 and "Too late." not in limited.answer, limited.record
     assert limited.record.get("time_limit_reached") is True, limited.record
+
+
+def test_python_print_refuses_a_service_running_gaiacpp(world):
+    """`--harness gaiapy` never gets its answer from gaiacpp through the service."""
+    if world.harness != "gaiacpp":
+        pytest.skip("the service here runs the Python agent")
+    since = _settle(world)
+    turn = ask_cli(world, "Say hello.", harness="gaiapy")
+    assert turn.exit_code == 1, turn.record
+    assert turn.record.get("is_error") is True, turn.record
+    assert "set to run gaiacpp" in turn.said, turn.said
+    assert "gaia config set flagship_agent gaiapy" in turn.said, turn.said
+    assert not world.chats(since)
 
 
 @pytest.mark.parametrize("surface", SURFACES)
@@ -593,21 +607,12 @@ def test_setup_names_the_agent_when_gaiacpp_cannot_reach_the_server(fresh_pc):
 
 
 @pytest.mark.parametrize("surface", ["cli", "print"])
-def test_gated_tool_with_nobody_to_ask_is_refused(request, world, surface):
+def test_gated_tool_with_nobody_to_ask_is_refused(world, surface):
     """`-p` without a permission flag refuses a write, exits 1 and names the flag.
 
     ``print`` runs the agent's own ``-p``: ``gaiacpp -p`` itself, not through
-    the daemon (#9973).
+    the daemon.
     """
-    if surface == "print" and world.harness == "gaiacpp":
-        request.node.add_marker(
-            pytest.mark.xfail(
-                strict=True,
-                reason="gaiacpp -p ends a refused turn on the model's answer, so its "
-                "JSON record never names the flag (stderr does). "
-                "https://github.com/amd/gaia/pull/9973",
-            )
-        )
     target = world.work / f"unapproved-{surface}.txt"
     said = _marker("write-inside")
     world.play(
@@ -622,7 +627,6 @@ def test_gated_tool_with_nobody_to_ask_is_refused(request, world, surface):
     ask = ask_cli if surface == "cli" else ask_print
     turn = ask(world, f"{said} please")
     assert turn.exit_code == 1 and not target.exists(), turn.record
-    # gaiacpp's record has no "error" field; its "result" says why.
     assert "--dangerously-skip-permissions" in turn.said, turn.record
 
 
