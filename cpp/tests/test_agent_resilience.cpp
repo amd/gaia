@@ -597,7 +597,7 @@ TEST(WebToolsTest, DetectsDuckDuckGoChallengePagesAndRejectsEmptyQuery) {
     EXPECT_NE(r["error"].get<std::string>().find("empty"), std::string::npos);
 }
 
-TEST(WebToolsTest, OpenUrlOpensAPublicLinkWithoutACardAndRefusesTheRest) {
+TEST(WebToolsTest, OpenUrlAsksBeforeOpeningAPublicLinkAndRefusesTheRest) {
     std::vector<std::string> opened;
     bool browserStarts = true;
     ToolRegistry reg;
@@ -605,17 +605,36 @@ TEST(WebToolsTest, OpenUrlOpensAPublicLinkWithoutACardAndRefusesTheRest) {
         opened.push_back(url);
         return browserStarts;
     }));
+    EXPECT_EQ(reg.findTool("open_url")->policy, ToolPolicy::CONFIRM);
+
+    // No one to ask: nothing opens.
+    json unasked = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}});
+    EXPECT_NE(unasked["status"], "success") << unasked.dump();
+    EXPECT_TRUE(opened.empty());
+
     int cards = 0;
+    ToolConfirmResult answer = ToolConfirmResult::UNATTENDED;
     reg.setConfirmCallback([&](const std::string&, const json&) {
         ++cards;
-        return ToolConfirmResult::DENY;
+        return answer;
     });
+    // Nobody at the screen (a headless run): asked, not opened.
+    EXPECT_NE(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_TRUE(opened.empty());
+    EXPECT_EQ(cards, 1);
 
+    answer = ToolConfirmResult::DENY;
+    json declined = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/declined"}});
+    EXPECT_EQ(declined["status"], "denied") << declined.dump();
+    EXPECT_TRUE(opened.empty());
+    EXPECT_EQ(cards, 2);
+
+    answer = ToolConfirmResult::ALLOW_ONCE;
     json r = reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}});
     EXPECT_EQ(r["status"], "success") << r.dump();
     ASSERT_EQ(opened.size(), 1u);
     EXPECT_EQ(opened[0], "https://93.184.216.34/page");
-    EXPECT_EQ(cards, 0);
+    EXPECT_EQ(cards, 3);
 
     for (const char* url : {"http://127.0.0.1:4200/", "file:///etc/passwd", "javascript:alert(1)",
                             "https://example.com/a b"}) {
@@ -632,6 +651,68 @@ TEST(WebToolsTest, OpenUrlOpensAPublicLinkWithoutACardAndRefusesTheRest) {
     ToolRegistry all;
     WebTools::registerAll(all);
     EXPECT_NE(all.findTool("open_url"), nullptr);
+}
+
+// A link the user typed this turn opens without a card; anything the model changed or made up asks.
+TEST(WebToolsTest, OpenUrlOpensALinkTheUserTypedWithoutAsking) {
+    std::vector<std::string> opened;
+    std::string typed = "Please open https://93.184.216.34/page.";
+    ToolRegistry reg;
+    reg.registerTool(WebTools::openUrl(
+        [&](const std::string& url) {
+            opened.push_back(url);
+            return true;
+        },
+        [&] { return typed; }));
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::UNATTENDED;
+    });
+
+    EXPECT_EQ(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_EQ(cards, 0);
+    for (const char* changed : {"https://93.184.216.34/page?d=secret", "https://93.184.216.34/pag",
+                                "https://93.184.216.34/page/../x", "http://93.184.216.34/page",
+                                "https://93.184.216.34/other"}) {
+        EXPECT_NE(reg.executeTool("open_url", json{{"url", changed}})["status"], "success") << changed;
+    }
+    EXPECT_EQ(cards, 5);
+    typed = "Thanks, that's all.";  // the next turn: the link is no longer the user's own words
+    EXPECT_NE(reg.executeTool("open_url", json{{"url", "https://93.184.216.34/page"}})["status"], "success");
+    EXPECT_EQ(cards, 6);
+    EXPECT_EQ(opened, std::vector<std::string>{"https://93.184.216.34/page"});
+}
+
+TEST(WebToolsTest, AUserTypedLinkMustAppearWhole) {
+    const std::string url = "https://a.example/p";
+    for (const char* text : {"https://a.example/p", "open https://a.example/p please", "(https://a.example/p)",
+                             "<https://a.example/p>", "\"https://a.example/p\"", "go to https://a.example/p, then",
+                             "is it https://a.example/p?", "see https://a.example/p.\nThanks"}) {
+        EXPECT_TRUE(WebTools::urlTypedIn(text, url)) << text;
+    }
+    for (const char* text : {"", "https://a.example/page", "https://a.example/p/next", "xhttps://a.example/p",
+                             "https://a.example/p?d=1", "https://a.example/p.evil.test", "https://a.example/p#frag",
+                             "evil.test/?u=https://a.example/p"}) {
+        EXPECT_FALSE(WebTools::urlTypedIn(text, url)) << text;
+    }
+    EXPECT_FALSE(WebTools::urlTypedIn("open https://a.example/p", ""));
+}
+
+// A link typed the way people write it still counts: no scheme, a trailing '/', a capitalised host.
+TEST(WebToolsTest, AUserTypedLinkMatchesAsAPersonWouldNameIt) {
+    for (const char* text : {"open a.example/p", "open a.example/p/", "open https://a.example/p/",
+                             "open HTTPS://A.Example/p", "go to (a.example/p)."}) {
+        EXPECT_TRUE(WebTools::urlTypedIn(text, "https://a.example/p")) << text;
+    }
+    EXPECT_TRUE(WebTools::urlTypedIn("open a.example", "https://a.example/"));
+    EXPECT_TRUE(WebTools::urlTypedIn("open a.example/p", "http://a.example/p")) << "no scheme typed, either opens";
+    for (const char* text : {"open https://a.example/p", "open a.example/P", "open a.example/p/x", "open b.example/p",
+                             "open xa.example/p"}) {
+        EXPECT_FALSE(WebTools::urlTypedIn(text, "http://a.example/p")) << text;
+    }
+    EXPECT_FALSE(WebTools::urlTypedIn("open a.example/p", "ftp://a.example/p"));
+    EXPECT_FALSE(WebTools::urlTypedIn("open a.example/p", "a.example/p")) << "the model's link needs a scheme";
 }
 
 TEST(AgentResilience, EmptyReplyIsRetriedOnce) {

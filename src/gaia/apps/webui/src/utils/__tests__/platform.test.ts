@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { examplePath, formatShortcut, isMacPlatform } from '../platform';
+import { examplePath, formatShortcut, isMacPlatform, isWindowsPlatform } from '../platform';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -33,6 +33,19 @@ describe('formatShortcut', () => {
         vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
         expect(isMacPlatform()).toBe(false);
         expect(formatShortcut('Mod+B')).toBe('Ctrl+B');
+    });
+});
+
+describe('isWindowsPlatform', () => {
+    it('matches only Windows platforms', () => {
+        for (const win of ['Win32', 'Win64', 'Windows']) {
+            vi.spyOn(navigator, 'platform', 'get').mockReturnValue(win);
+            expect(isWindowsPlatform()).toBe(true);
+        }
+        for (const nonWin of ['MacIntel', 'Linux x86_64', 'Darwin', '']) {
+            vi.spyOn(navigator, 'platform', 'get').mockReturnValue(nonWin);
+            expect(isWindowsPlatform()).toBe(false);
+        }
     });
 });
 

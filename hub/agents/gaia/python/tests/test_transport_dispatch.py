@@ -93,8 +93,8 @@ def test_the_daemons_bind_flags_select_http_without_serve(served, piped):
 
 
 def test_an_equals_form_bind_flag_still_selects_http(served, piped):
-    server_mod.main(["--host=0.0.0.0", "--port=9000"])
-    assert [(kw["host"], kw["port"]) for _, kw in served] == [("0.0.0.0", 9000)]
+    server_mod.main(["--host=::1", "--port=9000"])
+    assert [(kw["host"], kw["port"]) for _, kw in served] == [("::1", 9000)]
     assert piped == []
 
 

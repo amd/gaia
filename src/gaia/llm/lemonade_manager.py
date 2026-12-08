@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from enum import Enum
-from typing import Any, Dict, Iterator, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.llm.lemonade_client import (
@@ -236,6 +236,17 @@ def gpu_display_info(devices) -> Tuple[Optional[str], Optional[float]]:
     best = max(available, key=_gpu_rank)
     name = str(best.get("name") or "").strip() or None
     return name, _coerce_vram_gb(best.get("vram_gb"))
+
+
+def gpu_names(devices) -> List[str]:
+    """Names of every available GPU in ``get_system_info()``'s ``devices``.
+
+    Ordered like :func:`gpu_display_info` (the discrete card first); nameless
+    entries are left out rather than shown blank.
+    """
+    available = [e for e in _iter_gpu_entries(devices) if _device_is_available(e)]
+    ranked = sorted(available, key=_gpu_rank, reverse=True)
+    return [n for n in (str(e.get("name") or "").strip() for e in ranked) if n]
 
 
 def _format_device_error(

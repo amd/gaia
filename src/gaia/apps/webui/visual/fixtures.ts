@@ -231,7 +231,7 @@ export const SYSTEM_STATUS = {
     lemonade_running: true, lemonade_error: null, model_loaded: 'Gemma-4-E4B-it-GGUF', embedding_model_loaded: true,
     disk_space_gb: 1293.2, memory_available_gb: 38.5, initialized: true, version: '0.25.0',
     start_instruction: null, start_command: null, lemonade_version: '10.9.1', model_size_gb: 4.9, model_device: 'gpu',
-    model_context_size: 65536, model_labels: ['vision'], gpu_name: 'AMD Radeon 8060S', gpu_vram_gb: 96,
+    model_context_size: 65536, model_labels: ['vision'], gpu_name: 'AMD Radeon RX 7900 XTX', gpu_vram_gb: 24, gpu_names: ['AMD Radeon RX 7900 XTX', 'AMD Radeon 8060S'],
     tokens_per_second: 41.2, time_to_first_token: 0.9, processor_name: 'AMD RYZEN AI MAX+ 395 w/ Radeon 8060S',
     context_size_sufficient: true, model_downloaded: true, default_model_name: 'Gemma-4-E4B-it-GGUF',
     default_model_is_cloud: false, default_model_size_gb: 4.9, lemonade_url: 'http://127.0.0.1:13305',
@@ -630,7 +630,7 @@ export async function withModelPage(page: Page, models: unknown[], plan: unknown
         'GET /providers/fireworks/models': localOnly
             ? { provider: 'fireworks', models: [], blocked: true, blocked_reason: 'Local only is on; turn it off in Settings to use cloud models.' }
             : { provider: 'fireworks', models: FIREWORKS_MODELS },
-        'GET /spending': { month: '2026-10', total_usd: 1.25, turns: 12, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price' },
+        'GET /spending': { month: '2026-10', total_usd: 1.25, turns: 12, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price', may_raise: true },
     };
     await page.route('**/api/**', async (route: Route) => {
         const url = new URL(route.request().url());
@@ -683,6 +683,8 @@ export async function withSettingsPanes(page: Page, options: { networkPolicy?: '
         },
         'GET /mcp/status': { servers: [{ name: 'github', connected: true, tool_count: 12, error: null }, { name: 'calendar', connected: false, tool_count: 0, error: 'Connection refused' }] },
         'GET /settings/undo': { retention_days: 30, max_mb: 500, used_bytes: 12_400_000, turns: 8, path: 'C:\\Users\\you\\.gaia\\undo' },
+        'GET /settings/chat-retention': { days: 30 },
+        'PUT /settings/chat-retention': { days: 90, deleted: 4 },
     };
     await page.route('**/api/**', async (route: Route) => {
         const url = new URL(route.request().url());

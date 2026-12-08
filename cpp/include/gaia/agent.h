@@ -448,6 +448,10 @@ protected:
     /// to clear any per-turn state installed by prepareTurnMessages().
     virtual void onTurnEnd() {}
 
+    /// Called with each tool result once secrets are masked and before anything reads it, so a
+    /// subclass can note or flag what the tool brought in. `name` is the resolved tool name.
+    virtual void onToolResult(const std::string& /*name*/, const json& /*args*/, json& /*result*/) {}
+
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
 
@@ -464,7 +468,14 @@ protected:
         std::string output;
         /// Part of wallSeconds spent waiting on a person to answer an approval or folder prompt.
         double approvalWaitSeconds = 0.0;
+        /// False when the call was stopped before reaching the tool (e.g. denied confirmation).
+        bool executed = true;
+        /// Failure message reported by the tool, empty on success.
+        std::string error;
     };
+
+    /// Called once after each tool execution finishes and is added to turnToolCalls().
+    virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
 
     /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
     void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }

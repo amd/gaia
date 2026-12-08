@@ -96,7 +96,7 @@ func TestSwitchAgentUnknownIDReportsAnActionableError(t *testing.T) {
 		t.Fatal("an unknown id must not touch the live session")
 	}
 	msgs := m.chat.Messages()
-	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Content, "gaia hub install not-a-real-agent") {
+	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Content, "`gaia init`") {
 		t.Fatalf("expected the install remedy named verbatim, got %+v", msgs)
 	}
 }

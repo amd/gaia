@@ -308,6 +308,12 @@ class SkillLibraryToolsMixin:
         if callable(activate):
             activate(skill_name)
         self._announce_skill(skill.name, how)
+        # The user typed /<name> and knows; a load the model chose is shown.
+        granted = (
+            self._announce_skill_grants(skill.name)
+            if how != "user" and not already_loaded
+            else []
+        )
 
         # Captured-but-unpromoted code never registered (gaia.skills.capture)
         # — report that honestly instead of listing tools that do not exist.
@@ -341,6 +347,8 @@ class SkillLibraryToolsMixin:
                 self.get_skills_system_prompt()
             ),
         }
+        if granted:
+            payload["command_grants"] = granted
         from gaia.agents.base.skill_catalog import companions
 
         unloaded_companions = [

@@ -332,3 +332,15 @@ def test_an_expired_artifact_on_the_newest_run_falls_back_to_an_older_run(
     listings[1] = []
     with pytest.raises(fetch.FetchError, match="none of the last 3 green"):
         fetch.newest_with_artifact("amd/gaia", "main", "cpp-agents-linux-x64", "t")
+
+
+def test_the_hardware_lane_makes_a_real_image_with_a_thenoise_model():
+    """TheNoise runs only on Linux, so this lane is the one place it is proven."""
+    job = _workflow("test_linux_strix_halo.yml")["jobs"]["user-issues"]
+    step = job["steps"][_running(job, "tests/hardware/test_halo_thenoise.py")]
+    assert "--junitxml=" in step["run"]
+    _loud(job, step)
+    # The step's own limit fits inside the job's, with the other steps' too.
+    assert step["timeout-minutes"] < job["timeout-minutes"]
+    suite = (REPO_ROOT / "tests/hardware/test_halo_thenoise.py").read_text("utf-8")
+    assert "LEMONADE_BASE_URL" not in suite

@@ -1746,7 +1746,8 @@ TEST_F(GaiacppSidecar, TheFinalEventTimesTheFirstWordOfAStreamedAnswer) {
 TEST_F(GaiacppSidecar, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
     const fs::path first = work_ / "notes.txt";
     const fs::path second = work_ / "todo.txt";
-    const fs::path hook = work_ / ".git" / "hooks" / "pre-commit";
+    // A .git hook is refused outright (ProtectedWriteTest); a dot-folder file still asks.
+    const fs::path hook = work_ / ".vscode" / "tasks.json";
     mock().pushResponse(toolReply("file_write", writeArgs(first, "notes")));
     mock().pushResponse(answerReply("ok"));
     mock().pushResponse(toolReply("file_write", writeArgs(second, "todo")));
@@ -1778,7 +1779,7 @@ TEST_F(GaiacppSidecar, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
 
     // A file where a write can run code asks, and offers no folder grant.
     auto again = runTurn(*this, port_, "run-w3", "chat-write", allowed, "deny");
-    ASSERT_TRUE(again) << "a .git file must show its own card";
+    ASSERT_TRUE(again) << "a dot-folder file must show its own card";
     EXPECT_EQ((*again)["args"]["path"], hook.string());
     EXPECT_FALSE(again->contains("always_scope")) << again->dump();
     EXPECT_FALSE(fs::exists(hook));
@@ -2849,6 +2850,46 @@ TEST_F(GaiacppSidecar, InternetOffRefusesWebFetchBeforeAnyApprovalCard) {
     EXPECT_EQ(events[result]["tool"], "web_fetch");
 }
 
+// Handing a web address to another site sends it off the machine, so it is asked about; a plain read is not.
+TEST_F(GaiacppSidecar, AFetchThatSendsAnAddressToAnotherSiteShowsACard) {
+    const std::string forwarding = "http://127.0.0.1:9/?url=https%3A%2F%2Fintranet.example%2Fplan";
+    mock().pushResponse(toolReply("web_fetch", {{"url", forwarding}}));
+    mock().pushResponse(answerReply("I didn't send it."));
+    mock().pushResponse(toolReply("web_fetch", {{"url", "http://127.0.0.1:9/"}}));
+    mock().pushResponse(answerReply("Read it."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    {
+        const std::string run = "run-forward-1";
+        Turn t(port_, queryBody(run, "get the title", {{"session_id", "chat-forward"}}));
+        auto card = t.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << "the address went to another site with no card: " << t.describe();
+        EXPECT_EQ((*card)["action"], "web_fetch");
+        const std::string summary = (*card)["summary"].get<std::string>();
+        EXPECT_NE(summary.find("https://intranet.example/plan"), std::string::npos) << summary;
+        EXPECT_NE(summary.find("127.0.0.1"), std::string::npos) << summary;
+        // The Agent UI shows the risk note, not the summary, on a web read's card.
+        ASSERT_TRUE(card->contains("prompt_context")) << card->dump();
+        EXPECT_EQ((*card)["prompt_context"].value("risk_note", ""),
+                  "This sends https://intranet.example/plan to 127.0.0.1:9, another site.")
+            << card->dump();
+        auto deny = decide(run, "deny", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(deny);
+        ASSERT_EQ(deny->status, 200) << deny->body;
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const int result = indexOf(events, "tool_result");
+        ASSERT_GE(result, 0) << t.describe();
+        EXPECT_NE(events[result]["data"].dump().find("denied"), std::string::npos) << events[result].dump();
+    }
+
+    Turn t(port_, queryBody("run-forward-2", "read the page", {{"session_id", "chat-forward"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    EXPECT_EQ(indexOf(t.events(), "needs_confirmation"), -1) << "a plain page read asked first: " << t.describe();
+}
+
 // ---- 9. model server unreachable ----
 
 TEST_F(GaiacppSidecar, UnreachableModelServerFailsTheTurnWithAReasonInsteadOfHanging) {
@@ -2907,6 +2948,7 @@ TEST_F(GaiacppSidecar, AChatRunsOnGaiasOwnModelServerWithItsKeyAndChosenModel) {
 
 TEST_F(GaiacppSidecar, InitReportsGaiasOwnModelServer) {
     writeGaiaServer(mock().port(), "gaia-own-key");
+    mock().setModelsList(R"({"data":[{"id":"chosen-model"}]})");
     std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "chosen-model"}}.dump();
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
 
@@ -4915,20 +4957,25 @@ TEST_F(GaiacppSidecar, OnlyASavedChatWithMemoryOnIsKeptForPastChatSearch) {
     }
 }
 
-// Shells and programs the agent starts inherit the sidecar's environment: the daemon's token and
+// Shells and programs the agent starts inherit the sidecar's environment: the daemon's tokens and
 // GAIA's model key must not be in it, on any OS.
 TEST_F(GaiacppSidecar, ShellsTheAgentStartsNeverSeeTheSidecarsSecrets) {
     const bool posixShell = !gaia::BashTools::detectShell().empty();
     // Only names are printed, so masking a value can't hide a variable that got through.
     const std::string listNames =
         posixShell ? "env | grep -E '^(GAIA_GAIA_SIDECAR_TOKEN|LEMONADE_API_KEY|GAIA_HOST_CUSTODY_SECRET|"
+                     "GAIA_MODEL_BROKER_TOKEN|GAIA_MODEL_BROKER_TOKEN_FILE|GAIA_ENGINEERING_TOKEN|"
                      "GAIA_TEST_VISIBLE_SETTING)=' | cut -d= -f1"
                    : "set | findstr /B /C:\"GAIA_GAIA_SIDECAR_TOKEN=\" /C:\"LEMONADE_API_KEY=\" "
-                     "/C:\"GAIA_HOST_CUSTODY_SECRET=\" /C:\"GAIA_TEST_VISIBLE_SETTING=\"";
+                     "/C:\"GAIA_HOST_CUSTODY_SECRET=\" /C:\"GAIA_MODEL_BROKER_TOKEN\" "
+                     "/C:\"GAIA_ENGINEERING_TOKEN=\" /C:\"GAIA_TEST_VISIBLE_SETTING=\"";
     mock().pushResponse(toolReply("bash_execute", {{"command", listNames}}));
     mock().pushResponse(answerReply("Listed."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"LEMONADE_API_KEY", std::string("lemonade-key-value-5150")},
                                           {"GAIA_HOST_CUSTODY_SECRET", std::string("custody-secret-value-6262")},
+                                          {"GAIA_MODEL_BROKER_TOKEN", std::string("broker-token-value-8484")},
+                                          {"GAIA_MODEL_BROKER_TOKEN_FILE", std::string("broker-token-file-9595")},
+                                          {"GAIA_ENGINEERING_TOKEN", std::string("engineering-token-value-1616")},
                                           {"GAIA_TEST_VISIBLE_SETTING", std::string("plain-value-7373")}}));
 
     Turn t(port_, queryBody("run-env-names", "which variables are set", {{"full_access", true}}));
@@ -4942,12 +4989,15 @@ TEST_F(GaiacppSidecar, ShellsTheAgentStartsNeverSeeTheSidecarsSecrets) {
     const std::string printed = data.is_object() ? data.value("stdout", "") : "";
     EXPECT_NE(printed.find("GAIA_TEST_VISIBLE_SETTING"), std::string::npos)
         << "the probe must see the environment it was started with: " << data.dump();
-    for (const char* secret : {"GAIA_GAIA_SIDECAR_TOKEN", "LEMONADE_API_KEY", "GAIA_HOST_CUSTODY_SECRET"}) {
+    for (const char* secret : {"GAIA_GAIA_SIDECAR_TOKEN", "LEMONADE_API_KEY", "GAIA_HOST_CUSTODY_SECRET",
+                               "GAIA_MODEL_BROKER_TOKEN", "GAIA_ENGINEERING_TOKEN"}) {
         EXPECT_EQ(printed.find(secret), std::string::npos) << secret << " reached the shell: " << printed;
     }
     for (const auto& body : mock().receivedBodies()) {
         for (const std::string value : {std::string(kToken), std::string("lemonade-key-value-5150"),
-                                        std::string("custody-secret-value-6262")}) {
+                                        std::string("custody-secret-value-6262"),
+                                        std::string("broker-token-value-8484"), std::string("broker-token-file-9595"),
+                                        std::string("engineering-token-value-1616")}) {
             EXPECT_EQ(body.find(value), std::string::npos) << "a secret reached the model";
         }
     }
@@ -5131,4 +5181,265 @@ TEST_F(GaiacppSidecar, ARequestWithTheTokenStillHasItsBodyRead) {
     const json detail = json::parse(wrong->body, nullptr, false);
     EXPECT_TRUE(detail.is_object() && detail["detail"].is_string()) << wrong->body;
     EXPECT_EQ(mock().requestCount(), 1);
+}
+
+#ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+TEST_F(GaiacppSidecar, CleanHomeListsBundledSkillsAndRunsResearch) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto listed = send("GET", "/v1/gaia/skills", bearer());
+    ASSERT_TRUE(listed && listed->status == 200) << (listed ? listed->body : "no response");
+    const json skillsBody = json::parse(listed->body);
+    ASSERT_TRUE(skillsBody["skills"].is_array()) << listed->body;
+    int bundledCount = 0;
+    bool hasResearchReport = false;
+    for (const auto& s : skillsBody["skills"]) {
+        if (s.value("source", "") == "agent-bundled") {
+            ++bundledCount;
+            if (s.value("name", "") == "research-report") hasResearchReport = true;
+        }
+    }
+    EXPECT_GE(bundledCount, 10) << listed->body;
+    EXPECT_TRUE(hasResearchReport) << "research-report missing from agent-bundled skills";
+    EXPECT_TRUE(skillsBody["invalid"].is_object() && skillsBody["invalid"].empty()) << listed->body;
+
+    mock().pushResponse(answerReply("Cited report on lighthouses."));
+    Turn t(port_, queryBody("r-research", "/research history of lighthouses", {{"session_id", "chat-research"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    ASSERT_FALSE(t.events().empty());
+    const json finalEv = t.events().back();
+    EXPECT_FALSE(finalEv.value("failed", false)) << t.describe();
+    EXPECT_EQ(finalEv.value("answer", ""), "Cited report on lighthouses.");
+
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    EXPECT_NE(bodies[0].find("## Research mode"), std::string::npos);
+    EXPECT_NE(bodies[0].find("# Research Report"), std::string::npos);
+}
+#endif
+
+TEST_F(GaiacppSidecar, HybridModelInQueryResolvesAndEmitsRoute) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    // 1. No hybrid_cheap_model configured: falls back to GAIA's default hybrid cheap model.
+    mock().pushResponse(answerReply("From default hybrid."));
+    Turn t1(port_, queryBody("r-hyb-1", "hello", {{"session_id", "s-hyb"}, {"model", "hybrid"}}));
+    ASSERT_TRUE(t1.waitDone()) << t1.describe();
+    ASSERT_EQ(t1.status(), 200) << t1.describe();
+    expectSingleTerminal(t1.events(), "final");
+    const json f1 = t1.events().back();
+    EXPECT_EQ(f1.value("answer", ""), "From default hybrid.");
+    ASSERT_TRUE(f1.contains("route") && f1["route"].is_object()) << f1.dump();
+    EXPECT_EQ(f1["route"].value("model", ""), "amd.DeepSeek-V4.1-Flash");
+    ASSERT_EQ(mock().receivedBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock().receivedBodies()[0]).value("model", ""), "amd.DeepSeek-V4.1-Flash");
+    for (const auto& body : mock().receivedLoadBodies()) {
+        EXPECT_NE(json::parse(body).value("model_name", ""), "hybrid");
+    }
+
+    // 2. Custom hybrid_cheap_model in config.json (case/whitespace insensitive " Hybrid ").
+    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "fireworks.glm-5p3-flash"}}.dump();
+    mock().pushResponse(reply("From custom hybrid."));
+    Turn t2(port_, queryBody("r-hyb-2", "second turn", {{"session_id", "s-hyb"}, {"model", " Hybrid "}}));
+    ASSERT_TRUE(t2.waitDone()) << t2.describe();
+    ASSERT_EQ(t2.status(), 200) << t2.describe();
+    expectSingleTerminal(t2.events(), "final");
+    const json f2 = t2.events().back();
+    EXPECT_EQ(f2.value("answer", ""), "From custom hybrid.");
+    ASSERT_TRUE(f2.contains("route") && f2["route"].is_object()) << f2.dump();
+    EXPECT_EQ(f2["route"].value("model", ""), "fireworks.glm-5p3-flash");
+    ASSERT_EQ(mock().receivedBodies().size(), 2u);
+    EXPECT_EQ(json::parse(mock().receivedBodies()[1]).value("model", ""), "fireworks.glm-5p3-flash");
+
+    // 3. Switching back to a concrete model on the same session must not leak a stale route.
+    mock().pushResponse(answerReply("Concrete model."));
+    Turn t3(port_, queryBody("r-hyb-3", "third turn", {{"session_id", "s-hyb"}, {"model", "mock-model"}}));
+    ASSERT_TRUE(t3.waitDone()) << t3.describe();
+    ASSERT_EQ(t3.status(), 200) << t3.describe();
+    expectSingleTerminal(t3.events(), "final");
+    EXPECT_FALSE(t3.events().back().contains("route")) << t3.events().back().dump();
+
+    // 4. Self-referential hybrid_cheap_model fails loudly without calling Lemonade.
+    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "hybrid"}}.dump();
+    Turn t4(port_, queryBody("r-hyb-4", "bad config", {{"session_id", "s-hyb"}, {"model", "hybrid"}}));
+    ASSERT_TRUE(t4.waitDone()) << t4.describe();
+    expectSingleTerminal(t4.events(), "error");
+    EXPECT_NE(t4.events().back().value("detail", "").find("hybrid_cheap_model"), std::string::npos)
+        << t4.events().back().dump();
+    EXPECT_EQ(mock().receivedBodies().size(), 3u);
+}
+
+TEST_F(GaiacppSidecar, HybridLaunchModelResolvesInInitAndQuery) {
+    std::ofstream(root_ / "home" / "config.json") << json{{"hybrid_cheap_model", "amd.CustomCheap"}}.dump();
+    // init checks the server's catalog for the model it resolves to, so the server must list it.
+    mock().setModelsList(R"({"data":[{"id":"amd.CustomCheap"}]})");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("hybrid")}}));
+
+    const auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    ASSERT_EQ(init->status, 200) << init->body;
+    const json initJson = json::parse(init->body);
+    EXPECT_EQ(initJson["model"].value("id", ""), "amd.CustomCheap");
+
+    mock().pushResponse(answerReply("From launch hybrid."));
+    Turn t(port_, queryBody("r-hyb-launch", "hi"));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    expectSingleTerminal(t.events(), "final");
+    ASSERT_TRUE(t.events().back().contains("route")) << t.events().back().dump();
+    EXPECT_EQ(t.events().back()["route"].value("model", ""), "amd.CustomCheap");
+    ASSERT_EQ(mock().receivedBodies().size(), 1u);
+    EXPECT_EQ(json::parse(mock().receivedBodies()[0]).value("model", ""), "amd.CustomCheap");
+}
+
+// Full access means no card: deleting a memory and opening a link run unasked. A loopback link gets
+// past the approval and is then refused by the address screen, so no browser opens here.
+TEST_F(GaiacppSidecar, FullAccessForgetsAndOpensLinksWithoutACard) {
+    mock().pushResponse(toolReply("forget", {{"id", "mem-0001"}}));
+    mock().pushResponse(toolReply("open_url", {{"url", "http://127.0.0.1:9/"}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-full-memory", "tidy up", {{"full_access", true}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << t.describe();
+    const int forgot = indexOf(events, "tool_result");
+    ASSERT_GE(forgot, 0) << t.describe();
+    EXPECT_NE(events[forgot].dump().find("No memory with id"), std::string::npos)
+        << "forget didn't run: " << t.describe();
+    const int opened = indexOf(events, "tool_result", static_cast<size_t>(forgot) + 1);
+    ASSERT_GE(opened, 0) << t.describe();
+    EXPECT_NE(events[opened].dump().find("local or private address"), std::string::npos)
+        << "open_url didn't run: " << t.describe();
+}
+
+TEST_F(GaiacppSidecar, MemoryDashboardStatsRecordRecallsAndToolCalls) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    // Turn 1: remember a fact, read an existing file (success), read a missing file (error).
+    mock().pushResponse(toolReply("remember", {{"fact", "Favorite roaster is Velvet Bean"}, {"category", "fact"}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "missing.txt").string()}}));
+    mock().pushResponse(answerReply("Saved and checked files."));
+    Turn t1(port_, queryBody("r-ms-1", "save and read",
+                             {{"session_id", "s-ms-1"}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t1.waitDone()) << t1.describe();
+    ASSERT_EQ(t1.status(), 200) << t1.describe();
+
+    // Turn 2 (new session): recall the fact -> increments use_count.
+    mock().pushResponse(toolReply("recall", {{"query", "Velvet"}}));
+    mock().pushResponse(answerReply("Velvet Bean."));
+    Turn t2(port_, queryBody("r-ms-2", "what roaster?", {{"session_id", "s-ms-2"}}));
+    ASSERT_TRUE(t2.waitDone()) << t2.describe();
+    ASSERT_EQ(t2.status(), 200) << t2.describe();
+
+    // Turn 3 (private chat): recall + file_read must NOT bump use_count or write tool_history.
+    mock().pushResponse(toolReply("recall", {{"query", "Velvet"}}));
+    mock().pushResponse(toolReply("file_read", {{"path", (work_ / "note.txt").string()}}));
+    mock().pushResponse(answerReply("Private check done."));
+    Turn t3(port_, queryBody("r-ms-3", "private check",
+                             {{"session_id", "s-ms-priv"},
+                              {"memory", "private"},
+                              {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t3.waitDone()) << t3.describe();
+    ASSERT_EQ(t3.status(), 200) << t3.describe();
+
+    // Dashboard listing must NOT bump use_count.
+    const auto listed = send("GET", "/v1/gaia/memory", bearer());
+    ASSERT_TRUE(listed);
+    ASSERT_EQ(listed->status, 200) << listed->body;
+
+    gaia::Database raw((root_ / "home" / "memory.db").string());
+    {
+        auto s = raw.prepare("SELECT COALESCE(SUM(use_count), 0) FROM knowledge");
+        ASSERT_TRUE(s.step());
+        EXPECT_EQ(s.columnInt(0), 1) << "only the non-private recall tool call should count";
+    }
+    {
+        auto s = raw.prepare("SELECT COUNT(*), SUM(CASE WHEN success=1 THEN 1 ELSE 0 END), "
+                             "SUM(CASE WHEN success=0 THEN 1 ELSE 0 END) "
+                             "FROM tool_history WHERE executed = 1");
+        ASSERT_TRUE(s.step());
+        EXPECT_EQ(s.columnInt(0), 2) << "2 non-memory tool calls (file_read x2), excluding remember/recall & private chat";
+        EXPECT_EQ(s.columnInt(1), 1);
+        EXPECT_EQ(s.columnInt(2), 1);
+    }
+    {
+        auto s = raw.prepare("SELECT COUNT(*) FROM tool_history WHERE tool_name IN ('remember', 'recall')");
+        ASSERT_TRUE(s.step());
+        EXPECT_EQ(s.columnInt(0), 0);
+    }
+}
+
+TEST_F(GaiacppSidecar, InitReturns503WhenDefaultModelIsNotDownloaded) {
+    mock().setHealth(R"({"status":"ok","version":"2026.50.3","all_models_loaded":[]})");
+    mock().setModelsList(R"({"data":[]})");
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 503) << init->body;
+    const json ij = json::parse(init->body);
+    EXPECT_EQ(ij["ready"], false) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["reachable"], true) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["version"], "2026.50.3") << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["min_version"], GAIA_MIN_LEMONADE_VERSION) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["compatible"], true) << ij.dump();
+    EXPECT_EQ(ij["model"]["id"], "mock-model") << ij.dump();
+    EXPECT_EQ(ij["model"]["present"], false) << ij.dump();
+    EXPECT_TRUE(ij["model"]["loadable"].is_null()) << ij.dump();
+    EXPECT_NE(ij["hint"].get<std::string>().find("mock-model"), std::string::npos) << ij.dump();
+}
+
+TEST_F(GaiacppSidecar, InitReturns503WhenLemonadeVersionIsBelowMinimum) {
+    mock().setHealth(R"({"status":"ok","version":"11.9.0","all_models_loaded":[]})");
+    mock().setModelsList(R"({"data":[{"id":"mock-model"}]})");
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 503) << init->body;
+    const json ij = json::parse(init->body);
+    EXPECT_EQ(ij["ready"], false) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["reachable"], true) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["version"], "11.9.0") << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["min_version"], GAIA_MIN_LEMONADE_VERSION) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["compatible"], false) << ij.dump();
+    EXPECT_EQ(ij["model"]["present"], true) << ij.dump();
+    EXPECT_NE(ij["hint"].get<std::string>().find("11.9.0"), std::string::npos) << ij.dump();
+    EXPECT_NE(ij["hint"].get<std::string>().find(GAIA_MIN_LEMONADE_VERSION), std::string::npos) << ij.dump();
+}
+
+TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
+    mock().setHealth(R"({"status":"ok","version":"2026.50.3","all_models_loaded":[]})");
+    mock().setModelsList(
+        R"({"data":[{"id":"fireworks.deepseek-v4p1-flash","recipe":"cloud"},{"id":"Gemma-4-E4B-it-GGUF","context_length":65536}]})");
+    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "fireworks.deepseek-v4p1-flash"}}.dump();
+    writeGaiaServer(mock().port(), "gaia-own-key");
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    auto init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 200) << init->body;
+    json ij = json::parse(init->body);
+    EXPECT_EQ(ij["ready"], true) << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["version"], "2026.50.3") << ij.dump();
+    EXPECT_EQ(ij["lemonade"]["compatible"], true) << ij.dump();
+    EXPECT_EQ(ij["model"]["id"], "fireworks.deepseek-v4p1-flash") << ij.dump();
+    EXPECT_EQ(ij["model"]["present"], true) << ij.dump();
+    EXPECT_EQ(ij["model"]["loadable"], true) << ij.dump();
+    EXPECT_TRUE(ij["hint"].is_null()) << ij.dump();
+
+    // Switching default_model to a downloaded local model picks up its ctx_size too.
+    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "user.gemma-4-e4b-it-gguf"}}.dump();
+    init = send("GET", "/v1/gaia/init", bearer());
+    ASSERT_TRUE(init);
+    EXPECT_EQ(init->status, 200) << init->body;
+    ij = json::parse(init->body);
+    EXPECT_EQ(ij["ready"], true) << ij.dump();
+    EXPECT_EQ(ij["model"]["present"], true) << ij.dump();
+    EXPECT_EQ(ij["model"]["ctx_size"], 65536) << ij.dump();
 }

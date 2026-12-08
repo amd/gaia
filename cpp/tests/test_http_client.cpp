@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <utility>
@@ -22,6 +23,14 @@
 #include <gaia/lemonade_client.h>
 
 #include "support/mock_llm_server.h"
+
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+#include <openssl/bio.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
+#endif
 
 using namespace gaia;
 
@@ -1048,3 +1057,187 @@ TEST(LemonadeOverHttpClientTest, DisplayUrlHidesTheSignInPartAndRequestsStillCar
     ASSERT_EQ(server.receivedAuthorization().size(), 1u);
     EXPECT_EQ(server.receivedAuthorization()[0], kExampleBasic);
 }
+
+// ---------------------------------------------------------------------------
+// TLS verification and platform trust store
+// ---------------------------------------------------------------------------
+
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
+namespace {
+
+struct SelfSignedTlsServer {
+    std::filesystem::path dir;
+    std::string           certPath;
+    std::string           keyPath;
+    std::unique_ptr<httplib::SSLServer> srv;
+    std::thread           thread;
+    int                   port = 0;
+
+    SelfSignedTlsServer() {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        dir = std::filesystem::temp_directory_path() /
+              ("gaia_tls_test_" + std::to_string(stamp));
+        std::filesystem::create_directories(dir);
+        certPath = (dir / "server.crt").string();
+        keyPath  = (dir / "server.key").string();
+
+        EVP_PKEY* pkey = EVP_RSA_gen(2048);
+        if (!pkey) throw std::runtime_error("EVP_RSA_gen failed");
+        X509* cert = X509_new();
+        if (!cert) {
+            EVP_PKEY_free(pkey);
+            throw std::runtime_error("X509_new failed");
+        }
+        X509_set_version(cert, 2); // X.509 v3
+        ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
+        X509_gmtime_adj(X509_get_notBefore(cert), -3600);
+        X509_gmtime_adj(X509_get_notAfter(cert), 3600);
+        X509_set_pubkey(cert, pkey);
+
+        X509_NAME* name = X509_NAME_new();
+        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                                   reinterpret_cast<const unsigned char*>("localhost"), -1, -1, 0);
+        X509_set_subject_name(cert, name);
+        X509_set_issuer_name(cert, name);
+        X509_NAME_free(name);
+
+        X509V3_CTX ctx;
+        X509V3_set_ctx_nodb(&ctx);
+        X509V3_set_ctx(&ctx, cert, cert, nullptr, nullptr, 0);
+        X509_EXTENSION* san = X509V3_EXT_conf_nid(nullptr, &ctx, NID_subject_alt_name,
+                                                  "DNS:localhost,IP:127.0.0.1");
+        if (san) {
+            X509_add_ext(cert, san, -1);
+            X509_EXTENSION_free(san);
+        }
+        X509_sign(cert, pkey, EVP_sha256());
+
+        BIO* kb = BIO_new_file(keyPath.c_str(), "wb");
+        BIO* cb = BIO_new_file(certPath.c_str(), "wb");
+        if (!kb || !cb) {
+            if (kb) BIO_free(kb);
+            if (cb) BIO_free(cb);
+            X509_free(cert);
+            EVP_PKEY_free(pkey);
+            throw std::runtime_error("failed to write test TLS cert/key");
+        }
+        PEM_write_bio_PrivateKey(kb, pkey, nullptr, nullptr, 0, nullptr, nullptr);
+        PEM_write_bio_X509(cb, cert);
+        BIO_free(kb);
+        BIO_free(cb);
+        X509_free(cert);
+        EVP_PKEY_free(pkey);
+
+        srv = std::make_unique<httplib::SSLServer>(certPath.c_str(), keyPath.c_str());
+        srv->Get("/ok", [](const httplib::Request&, httplib::Response& res) {
+            res.set_content("tls-ok", "text/plain");
+        });
+        port = srv->bind_to_any_port("127.0.0.1");
+        thread = std::thread([this] { srv->listen_after_bind(); });
+        srv->wait_until_ready();
+    }
+
+    ~SelfSignedTlsServer() {
+        if (srv) srv->stop();
+        if (thread.joinable()) thread.join();
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+
+    std::string baseUrl() const { return "https://127.0.0.1:" + std::to_string(port); }
+};
+
+void expectNoCppConfigSymbols(const std::string& msg) {
+    EXPECT_EQ(msg.find("HttpClientConfig"), std::string::npos) << msg;
+    EXPECT_EQ(msg.find("caCertPath"), std::string::npos) << msg;
+    EXPECT_EQ(msg.find("verifyTls"), std::string::npos) << msg;
+}
+
+} // namespace
+
+TEST(HttpClientTlsTest, PlatformTrustStoreIsEnabledByDefault) {
+#if defined(__APPLE__) && defined(__clang__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    // macOS builds must use Keychain root certificates rather than falling back to /etc/ssl/cert.pem.
+#ifndef CPPHTTPLIB_USE_CERTS_FROM_MACOSX_KEYCHAIN
+    FAIL() << "CPPHTTPLIB_USE_CERTS_FROM_MACOSX_KEYCHAIN is not enabled on macOS";
+#endif
+#elif defined(_WIN32)
+#ifndef CPPHTTPLIB_WINDOWS_AUTOMATIC_ROOT_CERTIFICATES_UPDATE
+    FAIL() << "CPPHTTPLIB_WINDOWS_AUTOMATIC_ROOT_CERTIFICATES_UPDATE is not enabled on Windows";
+#endif
+#endif
+    SUCCEED();
+}
+
+TEST(HttpClientTlsTest, UntrustedSelfSignedCertificateFailsWithoutLeakingCppSymbols) {
+    SelfSignedTlsServer server;
+    HttpClient http(server.baseUrl());
+
+    try {
+        http.get("/ok");
+        FAIL() << "expected HttpError for untrusted self-signed certificate";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 0);
+        const std::string msg = e.what();
+        EXPECT_NE(msg.find("TLS server certificate verification failed"), std::string::npos) << msg;
+        expectNoCppConfigSymbols(msg);
+    }
+}
+
+TEST(HttpClientTlsTest, TrustedCaBundleSucceedsAndHostnameMismatchFailsCleanly) {
+    SelfSignedTlsServer server;
+
+    HttpClientConfig okCfg;
+    okCfg.baseUrl    = server.baseUrl();
+    okCfg.caCertPath = server.certPath;
+    HttpClient okClient(okCfg);
+    const HttpResponse res = okClient.get("/ok");
+    EXPECT_EQ(res.status, 200);
+    EXPECT_EQ(res.body, "tls-ok");
+
+    HttpClientConfig badHostCfg;
+    badHostCfg.baseUrl       = "https://wrong-host.invalid:" + std::to_string(server.port);
+    badHostCfg.caCertPath    = server.certPath;
+    badHostCfg.hostAddresses = {{"wrong-host.invalid", "127.0.0.1"}};
+    HttpClient badHostClient(badHostCfg);
+    try {
+        badHostClient.get("/ok");
+        FAIL() << "expected HttpError for mismatched TLS hostname";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 0);
+        const std::string msg = e.what();
+        EXPECT_NE(msg.find("does not match the hostname"), std::string::npos) << msg;
+        expectNoCppConfigSymbols(msg);
+    }
+}
+
+TEST(HttpClientTlsTest, MissingCaBundleFailsWithoutLeakingCppSymbols) {
+    SelfSignedTlsServer server;
+    HttpClientConfig cfg;
+    cfg.baseUrl    = server.baseUrl();
+    cfg.caCertPath = (server.dir / "does-not-exist.pem").string();
+    HttpClient http(cfg);
+
+    try {
+        http.get("/ok");
+        FAIL() << "expected HttpError for missing CA bundle";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 0);
+        const std::string msg = e.what();
+        EXPECT_NE(msg.find("TLS root certificates could not be loaded"), std::string::npos) << msg;
+        expectNoCppConfigSymbols(msg);
+    }
+}
+
+TEST(HttpClientTlsTest, DisabledVerificationAllowsSelfSignedServer) {
+    SelfSignedTlsServer server;
+    HttpClientConfig cfg;
+    cfg.baseUrl   = server.baseUrl();
+    cfg.verifyTls = false;
+    HttpClient http(cfg);
+
+    const HttpResponse res = http.get("/ok");
+    EXPECT_EQ(res.status, 200);
+    EXPECT_EQ(res.body, "tls-ok");
+}
+#endif // CPPHTTPLIB_OPENSSL_SUPPORT
