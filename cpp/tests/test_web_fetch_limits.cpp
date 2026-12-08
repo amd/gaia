@@ -672,6 +672,7 @@ TEST(WebAllowedHosts, OpenUrlOpensAListedLoopbackHostAndRefusesTheRest) {
         opened.push_back(url);
         return true;
     }));
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
     AllowedHosts allowed("127.0.0.1,169.254.169.254");
     EXPECT_EQ(reg.executeTool("open_url", {{"url", "http://127.0.0.1:4200/"}}).value("status", ""), "success");
     for (const char* url : {"http://169.254.169.254/", "http://[::1]:4200/", "http://10.0.0.1/"}) {

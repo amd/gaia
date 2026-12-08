@@ -754,8 +754,9 @@ jobs:
           node-version: '22'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
+          prune-cache: true
           # Release builds restore no cache: any job that writes main's cache could poison them.
           enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
 
@@ -896,8 +897,8 @@ jobs:
           # boto3 is not optional here: the Linux sidecar exceeds the Worker's
           # request-body cap, so it uploads over the S3 API. Without it the
           # publish dies on that artifact with the smaller platforms already
-          # stored immutably.
-          python -m pip install --upgrade requests pyyaml boto3
+          # stored immutably. Hash-pinned: this job holds publish credentials.
+          python -m pip install --require-hashes -r util/requirements-release-tools.txt
 
       # Re-run of the `version` job's gates AFTER the approval pause: the gate
       # can sit for hours, and this job re-checks out the ref. Cheap insurance
@@ -1311,8 +1312,9 @@ jobs:
         run: |
           # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
           # npm does not retry a download that stalls mid-response, so retry the install.
+          # --ignore-scripts: `tsc` needs no install script, and this job can publish.
           for attempt in 1 2 3; do
-            npx -y npm@11 ci && break
+            npx -y npm@11.21.3 ci --ignore-scripts && break
             [ "$attempt" -lt 3 ] || exit 1
             echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
             sleep $((attempt * 30))
@@ -1320,7 +1322,7 @@ jobs:
           npm run build
 
       - name: Upgrade npm (trusted publishing support)
-        run: npm install -g npm@latest
+        run: npm install -g npm@11.21.3 --ignore-scripts
 
       - name: Publish to npm (OIDC trusted publishing, provenance)
         working-directory: ${{ env.PKG_DIR }}

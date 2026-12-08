@@ -95,6 +95,8 @@ jobs:
             artifact: gaia-agent-win32-x64.exe
             frozen: gaia-agent.exe
             required: true
+            # Speaker separation relaunches the .exe; prove it runs there.
+            smoke_args: --diarize
           - os: macos-15
             platform: darwin-arm64
             key: darwin-arm64
@@ -156,8 +158,9 @@ jobs:
 
       - name: Install uv (glibc-floor container)
         if: matrix.container
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
+          prune-cache: true
           # Release builds restore no cache: any job that writes main's cache could poison them.
           enable-cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
 
@@ -192,16 +195,14 @@ jobs:
           # patchelf (a build tool, never bundled) lets freeze.py relink
           # sherpa-onnx to the host's ALSA instead of shipping the LGPL copy
           # its Linux wheel vendors.
-          uv pip install --python .venv-freeze \
-            -e ".[api,rag,diarize,browser]" \
-            -e hub/agents/gaia/python \
-            "numpy>=2.5.5" \
-            anthropic \
-            pandas \
-            matplotlib \
-            tiktoken \
-            pyinstaller \
-            $([ "$RUNNER_OS" = "Linux" ] && echo patchelf)
+          #
+          # All of the above comes from the hashed lock, which
+          # `python util/freeze_lock.py` writes from packaging/requirements-freeze.in;
+          # lint fails when it is stale. The checkouts then install resolving nothing.
+          uv pip install --python .venv-freeze --require-hashes -r "${PACKAGING}/requirements-freeze.txt"
+          uv pip install --python .venv-freeze --no-deps --no-build-isolation \
+            -e . \
+            -e hub/agents/gaia/python
 
       - name: Freeze one-file binary
         shell: bash

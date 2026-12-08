@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -107,6 +108,81 @@ bool isClaudeRoot(const std::string& label) { return label.rfind("claude-", 0) =
 
 } // namespace
 
+namespace {
+// Where gaiapy keeps project_trust.json: beside config.json.
+fs::path projectTrustStore() {
+    const std::string configFile = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
+    if (!configFile.empty()) return fs::u8path(configFile).parent_path() / "project_trust.json";
+    const std::string configDir = paths::normalize(paths::envValue("GAIA_CONFIG_DIR"));
+    const std::string dir = configDir.empty() ? paths::gaiaHome() : configDir;
+    return dir.empty() ? fs::path() : fs::u8path(dir) / "project_trust.json";
+}
+
+// A folder as the store compares it: absolute, links resolved, no trailing separator, and on
+// Windows lower case with backslashes (Python's normcase).
+std::string trustKey(const fs::path& folder) {
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::absolute(folder, ec), ec);
+    if (ec) p = fs::absolute(folder, ec).lexically_normal();
+    std::string key = p.make_preferred().u8string();
+    while (key.size() > 1 && (key.back() == '/' || key.back() == '\\') && key[key.size() - 2] != ':') key.pop_back();
+#ifdef _WIN32
+    for (auto& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+#endif
+    return key;
+}
+
+bool isCodeRepository(const fs::path& dir) {
+    static const char* const vcs[] = {".git", ".hg", ".svn"};
+    static const char* const manifests[] = {"pyproject.toml", "setup.py", "setup.cfg", "requirements.txt",
+                                            "package.json", "Cargo.toml", "go.mod", "pom.xml", "build.gradle",
+                                            "build.gradle.kts", "CMakeLists.txt", "Makefile", "Gemfile",
+                                            "composer.json"};
+    std::error_code ec;
+    for (const char* d : vcs) {
+        if (fs::is_directory(dir / d, ec)) return true;
+    }
+    for (const char* f : manifests) {
+        if (fs::is_regular_file(dir / f, ec)) return true;
+    }
+    return false;
+}
+}  // namespace
+
+std::string SkillLibrary::projectFolder(const std::string& cwd) {
+    std::error_code ec;
+    const fs::path target = fs::weakly_canonical(fs::absolute(fs::u8path(cwd), ec), ec);
+    const std::string home = paths::homeDir();
+    const std::string homeKey = home.empty() ? "" : trustKey(fs::u8path(home));
+    for (fs::path at = target;; at = at.parent_path()) {
+        if (!homeKey.empty() && trustKey(at) == homeKey) break;
+        if (at == at.parent_path()) break;
+        if (isCodeRepository(at)) return at.u8string();
+    }
+    return target.u8string();
+}
+
+bool SkillLibrary::projectTrusted(const std::string& folder) {
+    const fs::path store = projectTrustStore();
+    if (store.empty()) return false;
+    std::ifstream in(store, std::ios::binary);
+    if (!in) return false;
+    std::stringstream buf;
+    buf << in.rdbuf();
+    const json doc = json::parse(buf.str(), nullptr, /*allow_exceptions=*/false);
+    if (doc.is_discarded() || !doc.is_object()) {
+        std::cerr << "gaiacpp: ignoring " << store.u8string() << ": it is not a JSON object.\n";
+        return false;
+    }
+    const std::string wanted = trustKey(fs::u8path(folder));
+    for (auto it = doc.begin(); it != doc.end(); ++it) {
+        if (trustKey(fs::u8path(it.key())) != wanted || !it.value().is_object()) continue;
+        const auto decision = it.value().find("decision");
+        return decision != it.value().end() && decision->is_string() && decision->get<std::string>() == "trusted";
+    }
+    return false;
+}
+
 std::vector<SkillRoot> SkillLibrary::defaultRoots() {
     std::vector<SkillRoot> roots;
     const std::string exe = executableDir();
@@ -117,7 +193,20 @@ std::vector<SkillRoot> SkillLibrary::defaultRoots() {
         roots.push_back({"user", userSkills, true, false});
     }
     std::error_code ec;
-    roots.push_back({"claude-project", (fs::current_path(ec) / ".claude" / "skills").u8string(), false, true});
+    const fs::path cwd = fs::current_path(ec);
+    const fs::path projectSkills = cwd / ".claude" / "skills";
+    // A cloned repository's skills are its author's instructions: they load once the user trusts it.
+    const std::string project = ec ? "" : projectFolder(cwd.u8string());
+    if (!project.empty() && projectTrusted(project)) {
+        roots.push_back({"claude-project", projectSkills.u8string(), false, true});
+    } else if (fs::is_directory(projectSkills, ec)) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) {
+            std::cerr << "gaiacpp: not loading the skills in " << projectSkills.u8string()
+                      << ": this project folder isn't trusted. To load them, run: gaia trust add \"" << project
+                      << "\"\n";
+        }
+    }
     if (!home.empty()) {
         roots.push_back({"claude-import", (fs::u8path(home) / ".claude" / "skills").u8string(), false, true});
     }

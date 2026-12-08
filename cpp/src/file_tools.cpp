@@ -3,7 +3,9 @@
 
 #include "gaia/file_tools.h"
 
+#include "path_utils.h"
 #include "sha256.h"
+#include "windows_name.h"
 
 #include <algorithm>
 #include <array>
@@ -133,8 +135,8 @@ std::string notAFileReason(const std::string& path) {
                             (path[1] == '\\' || path[1] == '/') && path[2] == '.' &&
                             (path[3] == '\\' || path[3] == '/');
     // Windows ignores an extension, a stream name and trailing spaces on a device name.
-    std::string stem = path.substr(path.find_last_of("/\\") + 1);
-    stem = stem.substr(0, stem.find_first_of(".:"));
+    std::string stem = detail::windowsOpenedName(path);
+    stem = stem.substr(0, stem.find('.'));
     while (!stem.empty() && stem.back() == ' ') stem.pop_back();
     std::transform(stem.begin(), stem.end(), stem.begin(),
                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
@@ -911,9 +913,9 @@ json FileIOTools::doFileRead(const json& args) {
         // shown — a second read could hash a version the model never saw.
         std::ifstream file(fs::u8path(path), std::ios::binary);
         if (!file.is_open()) {
-            const std::string near = nearNamedFile(path);
-            if (!near.empty()) {
-                return json{{"error", path + " does not exist. " + near + " is in the same folder and has nearly the "
+            const std::string nearby = nearNamedFile(path);
+            if (!nearby.empty()) {
+                return json{{"error", path + " does not exist. " + nearby + " is in the same folder and has nearly the "
                                       "same name. If you read that one, tell the user the name they gave does not "
                                       "exist and which file you used instead."}};
             }
@@ -1375,6 +1377,108 @@ bool shadowsAProgram(const fs::path& target, const std::string& pathList, const 
     return false;
 }
 
+namespace {
+// gaiapy's STARTUP_EXECUTION_FILE_NAMES: files a shell, a login or git runs on their own.
+const std::set<std::string>& startupFileNames() {
+    static const std::set<std::string> names = {
+        ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc",
+        ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".kshrc", ".cshrc", ".tcshrc", ".login", ".logout",
+        ".inputrc", "config.fish", ".xinitrc", ".xprofile", ".xsession", ".xsessionrc", "profile.ps1",
+        "microsoft.powershell_profile.ps1", "microsoft.vscode_profile.ps1", ".gitconfig", "gitconfig",
+        "crontab"};
+    return names;
+}
+
+// Folders whose contents run regardless of name, as runs of lower-case path parts above the file.
+const std::vector<std::vector<std::string>>& startupFolderMarkers() {
+    static const std::vector<std::vector<std::string>> markers = {
+        {".git"},
+        {".config", "autostart"},
+        {".config", "systemd", "user"},
+        {"launchagents"},
+        {"launchdaemons"},
+        {"windowspowershell"},
+        {"documents", "powershell"},
+        {"start menu", "programs", "startup"},
+        // gaiacpp's settings file: it picks the model server and the key sent there.
+        {".config", "gaiacpp"},
+        {"appdata", "roaming", "gaiacpp"}};
+    return markers;
+}
+
+// What sits directly in GAIA's home and decides what GAIA runs or may do.
+const std::set<std::string>& gaiaSettingsEntries() {
+    static const std::set<std::string> entries = {
+        "config.json", "policy.json", "mcp_servers.json", "project_trust.json", "gateway.json", "security",
+        "skills", "connectors", "agents", "mcp", "host", "daemon", "automations", "lemonade", "bin", "hooks"};
+    return entries;
+}
+
+std::vector<std::string> lowerParts(const fs::path& p) {
+    std::vector<std::string> parts;
+    for (const auto& part : p) {
+        const std::string s = part.u8string();
+        if (s.empty() || s == "/" || s == "\\") continue;
+        parts.push_back(lowerAscii(s));
+    }
+    return parts;
+}
+
+std::string writeBlockOf(const fs::path& p) {
+    const std::string name = lowerAscii(p.filename().u8string());
+    if (startupFileNames().count(name)) {
+        return "'" + p.filename().u8string() + "' runs on its own when a shell, a login or a git command starts";
+    }
+    const std::vector<std::string> parts = lowerParts(p.parent_path());
+    for (const auto& marker : startupFolderMarkers()) {
+        if (marker.size() > parts.size()) continue;
+        for (size_t at = 0; at + marker.size() <= parts.size(); ++at) {
+            if (std::equal(marker.begin(), marker.end(), parts.begin() + static_cast<std::ptrdiff_t>(at))) {
+                std::string joined;
+                for (const auto& m : marker) joined += (joined.empty() ? "" : "/") + m;
+                return "'" + p.u8string() + "' is inside '" + joined +
+                       "', whose files run or are read on their own (at login, on a git command, or when GAIA starts)";
+            }
+        }
+    }
+    std::vector<std::string> homes = {paths::gaiaHome(), paths::defaultGaiaHome(),
+                                      paths::normalize(paths::envValue("GAIA_CONFIG_DIR"))};
+    const std::string target = pathKey(p);
+    for (const auto& home : homes) {
+        if (home.empty()) continue;
+        const std::string root = pathKey(fs::u8path(home));
+        if (target.size() <= root.size() + 1 || target.compare(0, root.size(), root) != 0 || target[root.size()] != '/') {
+            continue;
+        }
+        const std::string rest = target.substr(root.size() + 1);
+        if (gaiaSettingsEntries().count(lowerAscii(rest.substr(0, rest.find('/'))))) {
+            return "'" + p.u8string() + "' is GAIA's own configuration or permissions";
+        }
+    }
+    const std::string settings = paths::trim(paths::envValue("GAIACPP_CONFIG"));
+    if (!settings.empty() && pathKey(fs::u8path(settings)) == target) {
+        return "'" + p.u8string() + "' is gaiacpp's settings file";
+    }
+    return "";
+}
+}  // namespace
+
+std::string protectedWriteReason(const std::string& path) {
+    if (path.empty()) return "";
+    std::error_code ec;
+    const fs::path given = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
+    if (ec) return "";
+    std::string why = writeBlockOf(given);
+    if (why.empty()) {
+        const fs::path real = fs::weakly_canonical(given, ec);
+        if (!ec && real != given) why = writeBlockOf(real);
+    }
+    if (why.empty()) return "";
+    return "Not written: " + why + ". A write there would make what the agent writes run, or change what GAIA may "
+           "do, without anyone asking, so no approval allows it. Tell the user what to change, and they can edit it "
+           "themselves.";
+}
+
 bool landsWhereCodeRuns(const fs::path& resolved) {
     for (const auto& part : resolved) {
         if (lowerAscii(part.u8string()) == ".git") return true;
@@ -1497,6 +1601,8 @@ json FileIOTools::doFileWrite(const json& args) {
 
         const std::string credential = credentialFileReason(path);
         if (!credential.empty()) return json{{"error", credential}};
+        const std::string protectedWrite = protectedWriteReason(path);
+        if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
 
         FileStateTracker& tracker = FileStateTracker::instance();
         bool recreated = false;
@@ -1613,6 +1719,8 @@ json FileIOTools::doFileEdit(const json& args) {
 
         const std::string credential = credentialFileReason(path);
         if (!credential.empty()) return json{{"error", credential}};
+        const std::string protectedWrite = protectedWriteReason(path);
+        if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
 
         std::string content;
         if (!readWholeFile(path, content)) {

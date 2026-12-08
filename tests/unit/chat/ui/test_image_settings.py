@@ -151,8 +151,43 @@ def db():
     database.close()
 
 
+def _system_info(thenoise_state):
+    """Lemonade's ``/system-info`` recipes: TheNoise's ROCm backend in *thenoise_state*."""
+    return {
+        "recipes": {
+            "sd-cpp": {"backends": {"vulkan": {"state": "installed"}}},
+            "thenoise": {"backends": {"rocm": {"state": thenoise_state}}},
+        }
+    }
+
+
+#: What Lemonade on Windows reports: TheNoise's only backend needs Linux.
+WINDOWS = _system_info("unsupported")
+LINUX = _system_info("installed")
+NOISE_ON_DISK = {**CATALOG[2], "downloaded": True}
+
+
+def test_an_engine_this_machine_cannot_run_is_no_choice():
+    with_noise = [*CATALOG, NOISE_ON_DISK]
+    assert "Krea-2-Turbo" in [c["id"] for c in image_model_choices(with_noise, LINUX)]
+    assert "Krea-2-Turbo" not in [
+        c["id"] for c in image_model_choices(with_noise, WINDOWS)
+    ]
+    # One installable backend is enough: it can still run there.
+    assert "Krea-2-Turbo" in [
+        c["id"] for c in image_model_choices(with_noise, _system_info("installable"))
+    ]
+
+
 @pytest.fixture
-def catalog(monkeypatch):
+def system_info(monkeypatch):
+    info = MagicMock(return_value=LINUX)
+    monkeypatch.setattr(lc.LemonadeClient, "get_system_info", info)
+    return info
+
+
+@pytest.fixture
+def catalog(monkeypatch, system_info):
     listed = MagicMock(return_value={"data": CATALOG})
     monkeypatch.setattr(lc.LemonadeClient, "list_models", listed)
     monkeypatch.setattr(lc, "resolve_default_chat_model", lambda: "Qwen4-35B-A3B-GGUF")
@@ -251,6 +286,23 @@ def test_an_unreachable_lemonade_is_503_naming_it(client, catalog):
     reply = client.get("/api/images/settings")
     assert reply.status_code == 503
     assert "connection refused" in reply.json()["detail"]
+
+
+def test_thenoise_on_windows_is_hidden_and_refused(client, catalog, system_info):
+    catalog.return_value = {"data": [*CATALOG, NOISE_ON_DISK]}
+    system_info.return_value = WINDOWS
+    body = client.get("/api/images/settings").json()
+    assert "Krea-2-Turbo" not in [m["id"] for m in body["models"]]
+    reply = client.put("/api/images/settings", json={"model": "Krea-2-Turbo"})
+    assert reply.status_code == 422
+    assert _saved() == {}
+
+
+def test_thenoise_on_linux_can_be_saved(client, catalog, system_info):
+    catalog.return_value = {"data": [*CATALOG, NOISE_ON_DISK]}
+    reply = client.put("/api/images/settings", json={"model": "Krea-2-Turbo"})
+    assert reply.status_code == 200, reply.text
+    assert _saved()["image_model"] == "Krea-2-Turbo"
 
 
 # ── The mixin uses them ────────────────────────────────────────────────────

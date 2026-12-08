@@ -254,7 +254,8 @@ each scenario is in one live in [`eval/ci_tiers.json`](https://github.com/amd/ga
 The Strix Halo pool scores Qwen4-35B-A3B, the model `gaia init` installs on a 64 GB+
 Strix Halo. Each category's GAIA home pins it, and a scenario that ran another model is
 discarded. A run compares only against a baseline captured on the same model, and says
-"no baseline yet" until one exists. Gemma-4-E4B is scored on the Strix Point pool. A
+"no baseline yet" until one exists. A dispatch other than a full sweep fails instead,
+since it was run to check a change and compared nothing. Gemma-4-E4B is scored on the Strix Point pool. A
 dispatch can pick `-f model=Gemma-4-E4B-it-GGUF` to re-run part of an earlier Gemma run
 against the Gemma baseline.
 

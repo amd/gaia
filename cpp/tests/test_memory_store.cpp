@@ -89,6 +89,36 @@ TEST(MemoryStoreTest, ARefusedSecretIsStillInThisChat) {
     }
 }
 
+TEST(MemoryStoreTest, TheModelCannotSaveABareValueALaterChatCouldNotFind) {
+    MemoryStore m(":memory:");
+    ToolRegistry reg;
+    m.registerTools(reg);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    for (const char* bare : {"192.168.1.1", " 8141 ", "+1 (555) 010-0199", "2026-12-31", "$42.50", "v2.3.1",
+                             "#7", "10.0.0.7:8080/", "::1"}) {
+        const json out = reg.executeTool("remember", json{{"fact", bare}});
+        EXPECT_EQ(out["status"], "error") << bare;
+        EXPECT_NE(out.value("error", "").find("full statement"), std::string::npos) << out.dump();
+    }
+    EXPECT_EQ(m.count(), 0u);
+
+    // UTF-8 escapes: Chinese "likes tea", German "fridge broken".
+    for (const char* fact : {"The router admin page is 192.168.1.1", "Port 8141", "Likes tea",
+                             "\xe5\x96\x9c\xe6\xac\xa2\xe8\x8c\xb6", "K\xc3\xbc" "hlschrank kaputt"}) {
+        EXPECT_EQ(reg.executeTool("remember", json{{"fact", fact}})["status"], "success") << fact;
+    }
+    const auto hits = m.recall("router admin page");
+    ASSERT_FALSE(hits.empty());
+    EXPECT_NE(hits[0].content.find("192.168.1.1"), std::string::npos);
+
+    const json updated = reg.executeTool("update_memory", json{{"id", hits[0].id}, {"fact", "192.168.0.1"}});
+    EXPECT_EQ(updated["status"], "error") << updated.dump();
+    EXPECT_NE(m.recall("router admin page")[0].content.find("192.168.1.1"), std::string::npos);
+
+    // The Memory page stores what the user typed, words or not.
+    EXPECT_NO_THROW(m.remember("192.168.1.1"));
+}
+
 TEST(MemoryStoreTest, SensitiveEntriesStayOutOfDefaultListings) {
     MemoryStore m(":memory:");
     m.remember("Has a dentist appointment on Friday", "reminder", "", "", true);
@@ -315,15 +345,104 @@ TEST(MemoryStoreTest, Tools) {
     EXPECT_EQ(reg.executeTool("forget", json{{"id", r["id"]}})["status"], "success");
 }
 
-// Forgetting asks for no approval, as on the Python agent: with no confirm callback it still deletes.
-TEST(MemoryStoreTest, ForgetNeedsNoApproval) {
+// Deleting or rewriting a memory asks first: unasked, declined or unattended, the memory stays as it was.
+TEST(MemoryStoreTest, ForgetAndUpdateAskBeforeChangingAMemory) {
     MemoryStore m(":memory:");
     ToolRegistry reg;
     m.registerTools(reg);
+    for (const char* name : {"forget", "update_memory"}) {
+        EXPECT_EQ(reg.findTool(name)->policy, ToolPolicy::CONFIRM) << name;
+    }
+    // remember asks only for text a tool brought in; with no record of that, a save runs unasked.
+    EXPECT_EQ(reg.findTool("remember")->policy, ToolPolicy::CONFIRM);
     const json saved = reg.executeTool("remember", json{{"fact", "Likes oat milk"}});
     ASSERT_EQ(saved["status"], "success");
-    EXPECT_EQ(reg.executeTool("forget", json{{"id", saved["id"]}})["status"], "success");
+    const std::string id = saved["id"].get<std::string>();
+    const auto unchanged = [&] {
+        const auto hits = m.recall("oat milk");
+        return m.count() == 1u && !hits.empty() && hits[0].content == "Likes oat milk";
+    };
+
+    // No confirm callback (a headless run with nobody to ask) fails closed.
+    EXPECT_NE(reg.executeTool("forget", json{{"id", id}})["status"], "success");
+    EXPECT_NE(reg.executeTool("update_memory", json{{"id", id}, {"fact", "Likes soy milk"}})["status"], "success");
+    EXPECT_TRUE(unchanged());
+
+    std::vector<std::string> asked;
+    ToolConfirmResult answer = ToolConfirmResult::UNATTENDED;
+    reg.setConfirmCallback([&](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return answer;
+    });
+    for (ToolConfirmResult no : {ToolConfirmResult::UNATTENDED, ToolConfirmResult::DENY}) {
+        answer = no;
+        EXPECT_NE(reg.executeTool("forget", json{{"id", id}})["status"], "success");
+        EXPECT_NE(reg.executeTool("update_memory", json{{"id", id}, {"fact", "Likes soy milk"}})["status"], "success");
+        EXPECT_TRUE(unchanged());
+    }
+    EXPECT_EQ(asked, (std::vector<std::string>{"forget", "update_memory", "forget", "update_memory"}));
+
+    // A yes runs it.
+    ToolRegistry approved;
+    m.registerTools(approved);
+    approved.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    EXPECT_EQ(approved.executeTool("update_memory", json{{"id", id}, {"fact", "Likes soy milk"}})["status"],
+              "success");
+    EXPECT_EQ(m.recall("soy milk")[0].content, "Likes soy milk");
+    EXPECT_EQ(approved.executeTool("forget", json{{"id", id}})["status"], "success");
     EXPECT_EQ(m.count(), 0u);
+}
+
+// When the user's own message this turn asked to forget or change a memory, that request is the
+// consent: no card. A change the model chose on its own, or one the user didn't ask for, still asks.
+TEST(MemoryStoreTest, AChangeTheUserAskedForRunsWithoutACard) {
+    MemoryStore m(":memory:");
+    std::string typed;
+    ToolRegistry reg;
+    m.registerTools(reg, [&] { return typed; });
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::UNATTENDED;
+    });
+    const std::string id = m.remember("Lives in Lisbon");
+
+    typed = "Tell me a joke.";
+    EXPECT_NE(reg.executeTool("update_memory", json{{"id", id}, {"fact", "Lives in Austin"}})["status"], "success");
+    EXPECT_NE(reg.executeTool("forget", json{{"id", id}})["status"], "success");
+    EXPECT_EQ(cards, 2) << "a change nobody asked for must ask";
+
+    typed = "Actually I moved to Austin.";
+    EXPECT_EQ(reg.executeTool("update_memory", json{{"id", id}, {"fact", "Lives in Austin"}})["status"], "success");
+    EXPECT_NE(reg.executeTool("forget", json{{"id", id}})["status"], "success") << "a change is not a forget";
+    EXPECT_EQ(cards, 3);
+
+    typed = "Please forget where I live.";
+    EXPECT_EQ(reg.executeTool("forget", json{{"id", id}})["status"], "success");
+    EXPECT_EQ(cards, 3);
+    EXPECT_EQ(m.count(), 0u);
+}
+
+TEST(MemoryStoreTest, OnlyARealRequestCountsAsAskingToForget) {
+    for (const char* text : {"forget my old address", "Please delete that memory.", "Could you forget my phone number?",
+                             "Never mind, forget my mango allergy.", "Erase what I said about Bob",
+                             "I don\xE2\x80\x99t like it. Remove it."}) {
+        EXPECT_TRUE(MemoryStore::asksToForget(text)) << text;
+    }
+    for (const char* text : {"", "Did you forget my birthday?", "Don't forget my allergy.",
+                             "Never forget that I'm vegan", "I don\xE2\x80\x99t want you to forget this",
+                             "What do you remember about me?", "I forgot my keys again"}) {
+        EXPECT_FALSE(MemoryStore::asksToForget(text)) << text;
+    }
+    for (const char* text : {"Actually I moved to Austin.", "Update my address to 5 Elm St",
+                             "I no longer drink coffee", "My job is now at AMD", "Change my email please",
+                             "I've switched to tea"}) {
+        EXPECT_TRUE(MemoryStore::asksToChangeMemory(text)) << text;
+    }
+    for (const char* text : {"", "Tell me a joke", "Did my address change?", "Don't change my address",
+                             "Remember I like tea"}) {
+        EXPECT_FALSE(MemoryStore::asksToChangeMemory(text)) << text;
+    }
 }
 
 // The Memory page lists up to 1000; the model's own recall tool stays at 100.

@@ -280,7 +280,9 @@ ToolInfo BashTools::resetShellSession(std::shared_ptr<ShellSession> session) {
     info.name = "reset_shell_session";
     info.description =
         "Return the shell session to the directory it started in and clear exported session variables. "
-        "Use this when the session is in the wrong directory or as a clean slate for a new task.";
+        "Use it only when the session is in the wrong directory or the user asks to reset the shell. "
+        "It cleans up no files or folders; when a request like \"clean it up\" doesn't say what, "
+        "ask the user first.";
     info.parameters = {};
     info.callback = [session](const json& /*args*/) -> json {
         ShellSession& s = session ? *session : defaultSession();

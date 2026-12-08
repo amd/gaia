@@ -52,7 +52,9 @@ on:
       - 'cpp/src/model_registry.cpp'
       - 'cpp/src/visible_text.cpp'
       - 'cpp/src/memory_store.cpp'
+      - 'cpp/src/mcp_registry.cpp'
       - 'cpp/include/gaia/automation_store.h'
+      - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
@@ -144,7 +146,9 @@ on:
       - 'cpp/src/model_registry.cpp'
       - 'cpp/src/visible_text.cpp'
       - 'cpp/src/memory_store.cpp'
+      - 'cpp/src/mcp_registry.cpp'
       - 'cpp/include/gaia/automation_store.h'
+      - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
@@ -365,7 +369,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
 
       # A developer's ~/.gaia holds settings; give the guard one to compare, so
       # a test that edits or deletes a real setting fails here too.
@@ -766,7 +772,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
 
       - name: Seed a GAIA home for the real-home guard
         shell: bash
@@ -847,7 +855,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          prune-cache: true
 
       # Git Bash's ~ is %USERPROFILE%, the home Python's Path.home() reads.
       - name: Seed a GAIA home for the real-home guard
