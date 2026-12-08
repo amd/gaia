@@ -1418,8 +1418,7 @@ int main(int argc, char** argv) {
         try {
             gaia::hardenGaiaHome();
         } catch (const std::exception& e) {
-            std::cerr << "[gaia] warning: " << e.what() << "
-";
+            std::cerr << "[gaia] warning: " << e.what() << "\n";
         }
         // Before any tool runs: a command's environment must not be able to turn it on.
         cli.preApproveTools = gaia::autoApproveToolsFromEnvironment();

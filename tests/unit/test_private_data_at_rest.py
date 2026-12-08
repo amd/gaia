@@ -157,6 +157,35 @@ def test_windows_modes_are_left_alone(tmp_path, monkeypatch):
     assert (tmp_path / "f").exists()
 
 
+def test_a_journal_deleted_while_tightening_is_not_an_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(gaia_home_mod, "_posix", lambda: True)
+    db = tmp_path / "chat.db"
+    journal = Path(f"{db}-journal")
+    journal.write_text("j")
+    real_lstat = os.lstat
+
+    def lstat_after_sqlite_removed_it(path, *a, **kw):
+        if Path(path) == journal:
+            journal.unlink(missing_ok=True)
+        return real_lstat(path, *a, **kw)
+
+    monkeypatch.setattr(gaia_home_mod.os, "lstat", lstat_after_sqlite_removed_it)
+    monkeypatch.setattr(gaia_home_mod.os, "chmod", lambda *a: None)
+    assert make_private_sqlite(db) == db
+
+
+def test_hardening_skips_a_home_that_cannot_be_resolved(tmp_path, monkeypatch):
+    monkeypatch.setattr(gaia_home_mod, "_posix", lambda: True)
+    monkeypatch.delenv("GAIA_HOME", raising=False)
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+
+    def _no_home(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", classmethod(_no_home))
+    assert harden_gaia_home() == []
+
+
 # ---------------------------------------------------------------------------
 # Deleted text is gone from the database file
 # ---------------------------------------------------------------------------

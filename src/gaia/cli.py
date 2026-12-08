@@ -7346,7 +7346,7 @@ def _resolve_telegram_token(args) -> str:
     if env_token:
         return env_token
     print(
-        "❌ No Telegram bot token. Set GAIA_TELEGRAM_TOKEN, or pipe it in with "
+        "❌ A Telegram bot token is required. Set GAIA_TELEGRAM_TOKEN, or pipe it in with "
         "--token-stdin.\n   Get one from @BotFather; see "
         "https://amd-gaia.ai/docs/guides/telegram-adapter",
         file=sys.stderr,

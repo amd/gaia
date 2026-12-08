@@ -129,10 +129,14 @@ def make_private_file(path) -> Path:
 
 def _drop_group_and_other(path: Path) -> bool:
     """Clear the group and other bits of *path*; True when it changed."""
-    st = os.lstat(path)
-    if st.st_mode & 0o077 == 0:
+    # A file deleted meanwhile (SQLite drops its journal) has no mode left to fix.
+    try:
+        st = os.lstat(path)
+        if st.st_mode & 0o077 == 0:
+            return False
+        os.chmod(path, stat.S_IMODE(st.st_mode) & ~0o077)
+    except FileNotFoundError:
         return False
-    os.chmod(path, stat.S_IMODE(st.st_mode) & ~0o077)
     return True
 
 
@@ -168,9 +172,15 @@ def harden_gaia_home() -> List[Path]:
     if not _posix():
         return []
     changed: List[Path] = []
-    homes = [gaia_home()]
-    if default_gaia_home() not in homes:
-        homes.append(default_gaia_home())
+    homes: List[Path] = []
+    for resolve in (gaia_home, default_gaia_home):
+        try:
+            home = resolve()
+        except RuntimeError:
+            # No resolvable home: the logger already moved to a temp folder.
+            continue
+        if home not in homes:
+            homes.append(home)
     for home in homes:
         try:
             st = os.lstat(home)
