@@ -16,6 +16,7 @@
 #include <gaia/process.h>
 
 #include "../agents/gaiacpp/fresh_check.h"
+#include "../agents/gaiacpp/gaia_agent.h"
 #include "support/unique_temp.h"
 
 using namespace gaia;
@@ -518,34 +519,45 @@ TEST(FreshCheck, AGeneratedBuildFolderIsNamed) {
     fs::remove_all(root, ec);
 }
 
-// Round 11: a build in the project itself is named only for a generator that writes absolute paths
-// (CMake's cache at the top); configure's relative Makefiles build the copy (`make check`).
-TEST(FreshCheck, AnInTreeBuildIsNamedOnlyForCMake) {
+// Round 12: a build in the project itself is named, configure's too: `make check` in the copy first
+// runs automake's rules, which rerun configure when configure.ac (checked out fresh) is newer than
+// config.status, and configure writes config.status through the link into the project, naming the
+// copy, which is removed. A rerun never changes the project: none runs with such a build linked.
+TEST(FreshCheck, AConfigureBuildInTheProjectIsNotRebuiltThroughItsLinks) {
+#ifdef _WIN32
+    GTEST_SKIP() << "make and symbolic links";
+#else
     if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    if (ProcessRunner::run("make --version", 10000).exitCode != 0) GTEST_SKIP() << "make is not installed";
     const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_intree");
     fs::remove_all(root);
-    write(root / ".gitignore", "config.status\nCMakeCache.txt\n");
-    write(root / "main.c", "int main(void) { return 0; }\n");
+    write(root / ".gitignore", "Makefile\nconfig.status\n");
+    write(root / "configure.ac", "AC_INIT([t], [1])\n");
+    write(root / "configure", "#!/bin/sh\npwd > config.status\n");
     git(root, "init -q");
     git(root, "-c user.email=t@t -c user.name=t add -A");
     git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
-    write(root / "config.status", "#!/bin/sh\n");
+    // What configure and automake leave: a Makefile that remakes config.status from configure.ac.
+    write(root / "Makefile", "check: config.status\n\t@echo checked\nconfig.status: configure.ac\n\tsh ./configure\n");
+    write(root / "config.status", root.u8string() + "\n");
+    const auto anHourAgo = fs::file_time_type::clock::now() - std::chrono::hours(1);
+    fs::last_write_time(root / "Makefile", anHourAgo);
+    fs::last_write_time(root / "config.status", anHourAgo);
+    const std::string before = read(root / "config.status");
     const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
     {
         const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
         ASSERT_FALSE(copy.dir.empty()) << copy.error;
-        EXPECT_TRUE(copy.generatedBuilds.empty()) << "configure in the project";
-        fresh::removeTree(dest.u8string());
-    }
-    write(root / "CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + root.u8string() + "\n");
-    {
-        const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
-        ASSERT_FALSE(copy.dir.empty()) << copy.error;
         EXPECT_EQ(copy.generatedBuilds, std::vector<std::string>{"."});
+        const std::optional<std::string> part = GaiaAgent::rerunPart("make check", root.u8string(), copy.generatedBuilds);
+        if (part) ProcessRunner::run("cd " + fresh::shellQuoted(copy.dir) + " && " + *part, 30000);
+        EXPECT_EQ(read(root / "config.status"), before) << "the rerun wrote into the project";
+        EXPECT_FALSE(part.has_value());
         fresh::removeTree(dest.u8string());
     }
     std::error_code ec;
     fs::remove_all(root, ec);
+#endif
 }
 
 // The copy is a clone whose `origin` was the project: removed, so a command run in the copy (a

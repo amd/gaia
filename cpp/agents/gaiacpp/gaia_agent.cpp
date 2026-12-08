@@ -4149,20 +4149,24 @@ std::optional<std::string> GaiaAgent::reviewerOpenFailure(const std::vector<Call
     // or that failed on one, whatever named the tests (`go test ./pkg`, `pytest tests/`). A failure is
     // a line naming one of its files with a failure mark of its own (`FAILED tests/gaia_review_x.py::t`,
     // `FAIL: test_a (gaia_review_x.T.test_a)`, `panicked at tests/gaia_review_x.rs:5:3:`, a compiler's
-    // `gaia_review_x_test.go:12:5: undefined`, ` --> tests/gaia_review_x.rs:3:13`, `…:3:5 - error
+    // `gaia_review_x_test.go:12:5: undefined`, `…:3:5 - error
     // TS2322`), or a bare location in it inside the failure block a runner opened (FAIL, `not ok`, ✕,
     // `● suite › test`, `panicked`, `error`, mocha's `1) `). Never inside what a test printed (a
-    // console.* block, vitest's `stdout |`/`stderr |`): a passing test that logs a caught error is not
-    // failing. `--- FAIL: TestX` for a Go test it wrote counts too (a panic names no file). Reported
+    // console.* block, vitest's `stdout |`/`stderr |`, which only the runner's next header ends, not a
+    // logged `error: …`): a passing test that logs a caught error is not failing. A warning is not a
+    // failure: a location on a `warning` line, or under a `warning:` header (Rust's ` --> `), doesn't
+    // count. `--- FAIL: TestX` for a Go test it wrote counts too (a panic names no file). Reported
     // only when that run failed: a wider run failing on other tests is not its finding.
     static const std::regex failMark(
-        R"((?:^|\s)(?:FAILED|FAIL|ERROR)(?:[\s:]|$)|panicked at|\berror(?:\[E\d+\]| TS\d+))"
-        R"(|^\s*(?:-->\s*)?[^\s():]+:\d+:\d+(?::\s|\s+-\s|\s*$))");
+        R"((?:^|\s)(?:FAILED|FAIL|ERROR)(?:[\s:]|$)|panicked at|\berror(?:\[E\d+\]| TS\d+))");
+    static const std::regex errorAt(R"(^\s*[^\s():]+:\d+:\d+(?::\s|\s+-\s|\s*$))");
+    static const std::regex warning(R"(\bwarning\b)");
     static const std::regex location(R"(:\d+:\d+)");
     static const std::regex opensFailure(
-        R"((?:^|\s)(?:FAIL|FAILED)\b|^\s*not ok\b|✕|✗|● .*›|panicked|^\s*error|^\s*\d+\) |--- FAIL)");
+        R"((?:^|\s)(?:FAIL|FAILED)\b|^\s*not ok\b|✕|✗|● .*›|panicked|^\s*\d+\) |--- FAIL)");
+    static const std::regex opensError(R"(^\s*error)");  // a compiler's; in what a test printed, a logged line
     static const std::regex opensEcho(R"(console\.\w+|● Console|^\s*(?:stdout|stderr) \|)");
-    static const std::regex closes(R"((?:^|\s)(?:PASS|ok)\s|--- PASS|^=== RUN)");
+    static const std::regex closes(R"((?:^|\s)(?:PASS|ok)\s|--- PASS|^=== RUN|^\s*warning\b)");
     static const std::regex goFail(R"(--- FAIL: (\w+))");
     const auto failedOnOwn = [&](const std::string& output) {
         enum { None, Failure, Echo } block = None;
@@ -4172,11 +4176,15 @@ std::optional<std::string> GaiaAgent::reviewerOpenFailure(const std::vector<Call
             if (std::regex_search(line, m, goFail) && goTests.count(m[1].str())) return true;
             const bool names = std::any_of(stems.begin(), stems.end(),
                                            [&](const std::string& s) { return line.find(s) != std::string::npos; });
-            if (names && std::regex_search(line, failMark)) return true;
+            const bool warns = std::regex_search(line, warning);
+            if (names && (std::regex_search(line, failMark) || (!warns && std::regex_search(line, errorAt)))) {
+                return true;
+            }
             if (std::regex_search(line, opensEcho)) block = Echo;
             else if (std::regex_search(line, opensFailure)) block = Failure;
+            else if (block != Echo && std::regex_search(line, opensError)) block = Failure;
             else if (std::regex_search(line, closes)) block = None;
-            if (names && block == Failure && std::regex_search(line, location)) return true;
+            if (names && !warns && block == Failure && std::regex_search(line, location)) return true;
         }
         return false;
     };
@@ -5873,12 +5881,16 @@ std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, cons
     // runs the project's programs.
     if (!linkedBuilds.empty()) {
         if (builds || out.find("--preset") != std::string::npos) return std::nullopt;
+        // A build tool runs the build's own rules first: automake's rerun configure, which writes
+        // config.status, CMake's rerun cmake. What they write goes through the links into the project,
+        // and then names the copy, which is removed. None runs, wherever it is pointed.
+        static const std::regex buildTool(R"((?:^|[\s/;&|(])(?:make|gmake|ninja|meson)(?:\s|$))");
+        if (std::regex_search(out, buildTool)) return std::nullopt;
         for (const std::string& folder : linkedBuilds) {
             if (folder == ".") {
-                // In the project itself, by a generator that writes absolute paths (CMake, Meson): ctest,
-                // `make test` and the like run the project's programs; anything else is no build.
-                static const std::regex runsThere(R"((?:^|[\s/;&|(])(?:ctest|make|gmake|ninja|meson)(?:\s|$))");
-                if (std::regex_search(out, runsThere)) return std::nullopt;
+                // In the project itself: ctest runs the project's programs.
+                static const std::regex ctest(R"((?:^|[\s/;&|(])ctest(?:\s|$))");
+                if (std::regex_search(out, ctest)) return std::nullopt;
                 continue;
             }
             for (size_t at = out.find(folder); at != std::string::npos; at = out.find(folder, at + 1)) {

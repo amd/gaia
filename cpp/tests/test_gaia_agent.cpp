@@ -4947,6 +4947,14 @@ TEST(GaiaAgentTest, TheRerunKeepsTheBuildAndNothingItDoesntKnow) {
     EXPECT_EQ(inTree("make test"), "<none>");
     EXPECT_EQ(inTree("make test ARGS=-V"), "<none>");
     EXPECT_EQ(inTree("ninja test"), "<none>");
+    // Round 12: a build tool runs the build's own rules first (automake reruns configure, which writes
+    // config.status through the link): with a linked build, none runs, wherever it is pointed.
+    EXPECT_EQ(inTree("make check"), "<none>");
+    EXPECT_EQ(withBuild("make check"), "<none>");
+    EXPECT_EQ(withBuild("make -C tests check"), "<none>");
+    EXPECT_EQ(withBuilds("meson test"), "<none>");
+    EXPECT_EQ(withBuilds("ctest --test-dir build-relx"), "ctest --test-dir build-relx");
+    EXPECT_EQ(rerun("make check"), "make check");
     EXPECT_EQ(withBuild("cmake --build build && ctest --test-dir build"), "<none>");
     EXPECT_EQ(withBuild("cd build && ctest"), "<none>");
     EXPECT_EQ(withBuild("make && pytest -q"), "<none>");
@@ -5120,6 +5128,47 @@ TEST(GaiaAgentTest, AStoppedReviewersFailingRunIsKept) {
                           "stderr | src/__tests__/gaia_review_x.test.ts > parse > rejects bad input\nError: handled\n"
                           "    at /tmp/c/clean/src/__tests__/gaia_review_x.test.ts:5:3\n"))
         << "vitest stderr of a caught error";
+    // Round 12: what a test printed stays an echo until the runner's next header, even a logged line
+    // that starts with `error`.
+    EXPECT_FALSE(reported(jsWrote, "npx jest",
+                          " FAIL  src/other.test.ts\n  ● other › boom\n\n    Error: boom\n\n"
+                          " PASS  src/__tests__/gaia_review_x.test.ts\n  ● Console\n\n    console.error\n"
+                          "      error: connection refused\n\n"
+                          "      at Object.<anonymous> (src/__tests__/gaia_review_x.test.ts:7:15)\n"))
+        << "jest console.error of a logged `error:` line";
+    EXPECT_FALSE(reported(jsWrote, "npx jest",
+                          " FAIL  src/other.test.ts\n  ● other › boom\n\n    Error: boom\n\n"
+                          " PASS  src/__tests__/gaia_review_x.test.ts\n  ● Console\n\n    console.log\n"
+                          "      error: [db] retrying\n\n"
+                          "      at Object.<anonymous> (src/__tests__/gaia_review_x.test.ts:9:11)\n"))
+        << "jest console.log of a winston-style `error:` line";
+    EXPECT_FALSE(reported(jsWrote, "npx vitest run",
+                          " FAIL  src/other.test.ts > other > boom\nAssertionError: expected 1 to be 2\n\n"
+                          "stdout | src/__tests__/gaia_review_x.test.ts > parse > retries\nerror handled: bad input\n"
+                          "    at /tmp/c/clean/src/__tests__/gaia_review_x.test.ts:5:3\n"))
+        << "vitest stdout of a logged `error` line";
+    // Round 12: a warning on its own file is not its failure; an error still is.
+    EXPECT_FALSE(reported(rsWrote, "cargo test",
+                          "warning: unused variable: `x`\n --> tests/gaia_review_x.rs:3:9\n  |\n3 |     let x = 1;\n"
+                          "  |         ^ help: if this is intentional, prefix it with an underscore: `_x`\n\n"
+                          "running 2 tests\ntest gaia_a ... ok\ntest other ... FAILED\n\nfailures:\n\n"
+                          "---- other stdout ----\nthread 'other' panicked at tests/other.rs:5:3:\nboom\n"
+                          "test result: FAILED. 1 passed; 1 failed\n"))
+        << "a Rust warning";
+    EXPECT_FALSE(reported(rsWrote, "cargo test",
+                          "error[E0425]: cannot find value `foo` in this scope\n --> tests/other.rs:3:13\n\n"
+                          "warning: unused variable: `x`\n --> tests/gaia_review_x.rs:3:9\n"))
+        << "a Rust warning after another file's error";
+    const C cppWrote{"file_write", json{{"path", "/tmp/c/clean/tests/gaia_review_x.cpp"}, {"content", "int main() {}"}},
+                     "{}", true};
+    EXPECT_FALSE(reported(cppWrote, "make check",
+                          "tests/gaia_review_x.cpp:12:5: warning: unused variable 'y' [-Wunused-variable]\n"
+                          "FAIL: tests/other\n# FAIL:  1\n"))
+        << "a gcc warning";
+    EXPECT_TRUE(reported(cppWrote, "make check",
+                         "tests/gaia_review_x.cpp:12:5: error: 'y' was not declared in this scope\n"
+                         "make: *** [Makefile:9: check] Error 1\n"))
+        << "a gcc error";
     // A file not named as its brief asks (test.py) is no reason to take every run for its own.
     const C plain{"file_write", json{{"path", "/tmp/c/clean/test.py"}, {"content", "x"}}, "{}", true};
     EXPECT_FALSE(GaiaAgent::reviewerOpenFailure({plain, suite}).has_value());

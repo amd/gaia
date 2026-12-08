@@ -560,10 +560,7 @@ void generatedBuildsIn(const std::string& root, const std::string& rel, std::vec
     const fs::path top = fs::u8path(root) / fs::u8path(rel);
     std::error_code ec;
     if (markers.count(top.filename().u8string())) {
-        const std::string folder = fs::u8path(rel).parent_path().generic_u8string();
-        // configure in the project itself writes relative Makefiles: a build there in the copy builds
-        // the copy (`make check`). CMake and Meson write the project's absolute paths.
-        if (!(folder.empty() && top.filename() == "config.status")) add(folder);
+        add(fs::u8path(rel).parent_path().generic_u8string());
         return;
     }
     if (!fs::is_directory(top, ec) || fs::is_symlink(top, ec)) return;
