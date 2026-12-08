@@ -61,6 +61,12 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `-p`, `--print [PROMPT]` | A prompt, or none to read stdin | `-p` | One headless run. Put `--` before a prompt that looks like a flag |
 | `--prompt-file FILE` | A file | `-p` | Reads the prompt from a file. Implies `-p`; not with an inline prompt |
 | `--output-format FMT` | `text` (default), `json` | `-p` | `json` prints one [result record](/spec/gaiacpp-wire-protocol#headless-p) |
+| `--append-system-prompt TEXT` | Text | `-p` | Adds standing instructions at the end of the system prompt. See [Adding instructions](/cpp/gaia-agent#adding-instructions-with-append-system-prompt) |
+| `--append-system-prompt-file FILE` | A file | `-p` | The same, read from a file. Not with `--append-system-prompt` |
+| `--resume ID` | A `session_id` an earlier run reported | `-p` | Carries on that saved session. See [Follow-up turns](/cpp/gaia-agent#follow-up-turns-with-resume-and-continue) |
+| `--continue` | | `-p` | Carries on the session saved last in the working folder. Not with `--resume` |
+| `--no-session-persistence` | | `-p` | Doesn't save this run's session; the record has no `session_id` |
+| `--json-schema FILE\|JSON` | A JSON Schema file, or the schema itself | `-p` | The answer must be JSON that meets it, returned as `structured_result`; one repair, then the run fails. See [A checked JSON answer](/cpp/gaia-agent#a-checked-json-answer-with-json-schema) |
 | `-y`, `--yes` | | Interactive, `-p` | Downloads a missing model without asking. Without it, a missing model asks at a terminal and stops a run with no terminal |
 | `--cwd DIR` | A folder (the current one) | All | Works in `DIR`; the tools are confined to it |
 | `--max-steps N` | Whole number, 0 for no limit (1000) | All | Steps per request. Env `GAIA_MAX_STEPS`, or `GAIA_AGENT_MAX_STEPS` |
@@ -156,6 +162,7 @@ These keys are gaiacpp's own:
 | `embeddingModel`, `transcribeModel`, `imageModel` | Model id | As the matching flags |
 | `audioBaseUrl` | URL | Sends transcription to another server |
 | `skillManifest`, `skillSet`, `disallowedTools` | string, string, array of strings | The agent's [role](#giving-the-agent-a-role). Experimental |
+| `appendSystemPrompt` | string, not blank | As `--append-system-prompt`, which wins over it, for `-p` runs only. Any other mode ignores it and says so on stderr |
 | `yolo`, `bare` | `true` or `false` | As `--yolo` and `--bare`, for `-p` runs only. Any other mode ignores them and says so on stderr, so a default settings file never takes approvals away from an interactive session or an app |
 
 Every [`AgentConfig`](/cpp/api-reference) field is accepted too, and each is type-checked by name: `AgentConfig::fromJson()` refuses `2.5` for a whole number or `"yes"` for `true` the same way in an agent you build. The gaiacpp default is shown where it differs from the library's:

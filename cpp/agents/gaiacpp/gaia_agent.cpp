@@ -1805,6 +1805,11 @@ std::string GaiaAgent::systemContext() const {
                "together with everything above; the task is in the user's message.\n\n"
             << options_.appendSystemPrompt << "\n";
     }
+    if (!options_.answerSchema.empty()) {
+        out << "\n## Answer format\nWhen the task is done, your final answer must be only a JSON value that meets "
+               "this JSON Schema: no other words, no code fence. Use tools as usual before it.\n\n"
+            << options_.answerSchema << "\n";
+    }
     return out.str();
 }
 

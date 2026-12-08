@@ -60,6 +60,10 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 | `max_steps`, `step_limit_reached` | The step limit (`null` for none) and whether it ended the turn |
 | `usage` | The server's usage object |
 | `helpers` | Only when helpers ran: `runs`, `ok`, `partial`, `failed`, `width`, their token share, `wall_s` |
+| `session_id` | The saved session, for `--resume`. Absent with `--no-session-persistence` |
+| `session_saved`, `session_error` | Only when the session could not be saved: `false`, and why. The turn is still reported |
+| `structured_result` | With `--json-schema`: the answer as JSON, once it meets the schema |
+| `schema_errors` | With `--json-schema`, when the answer still missed the schema after one repair (or the repair request failed): one line per problem, and `status` is `error` |
 
 `stop_reason` is not in the record; a run budget that ended the turn shows as `status` `incomplete` with a `result` such as `[Stopped at the turn's token limit of 250 after 3 step(s)]`.
 
