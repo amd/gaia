@@ -33,8 +33,14 @@ struct SidecarOptions {
     std::string skillSet;
     std::vector<std::string> disallowedTools;
     std::string settingsFile;  // where they came from, for a message
+    // Suggest skill corrections from what the user typed, while no chat is running. A person approves each one.
+    bool learning = false;
+    int learningIdleSeconds = 60;  // how long the sidecar is quiet before a review starts
     // How long an approval card waits before the call is refused; GAIA_CONFIRM_TIMEOUT_MS sets it.
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(10);
+    // GAIA_AUTO_APPROVE_TOOLS: gated tools run unasked in every chat, as on the Python agent.
+    // A run's own skip_permissions or full access, which go further, still decide for that run.
+    bool preApproveTools = false;
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing

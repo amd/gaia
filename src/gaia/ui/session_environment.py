@@ -284,6 +284,8 @@ def forget_session(session_id: str) -> None:
     with _approved_guard:
         _approved_paths.pop(session_id, None)
         _approved_this_turn.pop(session_id, None)
+    with _switch_locks_guard:
+        _switch_locks.pop(session_id, None)
 
 
 def begin_turn(session_id: str) -> List[str]:

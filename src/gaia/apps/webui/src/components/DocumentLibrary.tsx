@@ -49,6 +49,7 @@ const FOLDER_FAILURE_REASONS: Record<string, MessageKey> = {
     empty: 'docs.folder.reason.empty',
     empty_file: 'docs.folder.reason.emptyFile',
     unsupported_workbook: 'docs.folder.reason.unsupportedWorkbook',
+    workbook_too_large: 'docs.folder.reason.workbookTooLarge',
     model_server_down: 'docs.folder.reason.serverDown',
     model_server_busy: 'docs.folder.reason.serverBusy',
 };

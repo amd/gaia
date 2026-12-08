@@ -374,10 +374,13 @@ struct Start {
     bool streaming = false;
     bool fullAccess = false;
     bool acceptEdits = false;
+    bool preApproveTools = false;
     bool memory = false;
+    bool webTools = false;
     bool shell = false;
     std::function<bool()> hostAlive;
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
+    NativeToolCalls nativeTools = NativeToolCalls::Always;
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -412,10 +415,10 @@ protected:
         c.streaming = s.streaming;
         c.maxSteps = 6;
         c.llmRetries = 0;
-        c.nativeToolCalls = NativeToolCalls::Always;
+        c.nativeToolCalls = s.nativeTools;
         GaiaAgent::Options o;
         o.skills = false;
-        o.webTools = false;
+        o.webTools = s.webTools;
         o.documents = false;
         o.vision = false;
         o.workspaceRoots = {work_.string()};
@@ -428,11 +431,12 @@ protected:
         StdioOptions so;
         so.fullAccess = s.fullAccess;
         so.acceptEdits = s.acceptEdits;
+        so.preApproveTools = s.preApproveTools;
         so.agentVersion = "9.9.9";
         so.editRoots = {work_.string()};
         so.memory = s.memory;
         so.memoryPath = o.memoryPath;
-        so.nativeTools = NativeToolCalls::Always;
+        so.nativeTools = s.nativeTools;
         so.log = &log_;
         so.hostAlive = s.hostAlive;
         so.confirmTimeout = s.confirmTimeout;
@@ -896,6 +900,46 @@ TEST_F(GaiacppStdio, ALongWritePromptCountsTheLinesItLeavesOut) {
     EXPECT_NE(summary.find("    line 12\n"), std::string::npos) << summary;
     EXPECT_EQ(summary.find("line 13"), std::string::npos) << summary;
     EXPECT_NE(summary.find("[+3 more lines not shown]"), std::string::npos) << summary;
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+// The summary cuts the middle; the uncut copy lets the terminal UI show every line before a yes.
+TEST_F(GaiacppStdio, ACutPromptAlsoCarriesTheUncutText) {
+    std::string content;
+    for (int i = 1; i <= 15; ++i) content += "line " + std::to_string(i) + "\n";
+    content += std::string(250, 'x') + "\x1b[2Jsneaky\n";
+    const fs::path out = work_ / "long.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", content}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    ASSERT_TRUE(prompt.contains("full_summary")) << prompt.dump();
+    const std::string full = prompt.value("full_summary", "");
+    for (int i = 1; i <= 15; ++i) {
+        EXPECT_NE(full.find("    line " + std::to_string(i) + "\n"), std::string::npos) << full;
+    }
+    EXPECT_NE(full.find(std::string(250, 'x')), std::string::npos) << full;
+    EXPECT_EQ(full.find("not shown"), std::string::npos) << full;
+    // Uncut is not unescaped: hidden characters still show as codes.
+    EXPECT_EQ(full.find('\x1b'), std::string::npos) << full;
+    EXPECT_NE(full.find("[U+001B][2Jsneaky"), std::string::npos) << full;
+    EXPECT_NE(prompt.value("summary", "").find("not shown"), std::string::npos);
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+TEST_F(GaiacppStdio, AShortPromptCarriesNoUncutCopy) {
+    const fs::path out = work_ / "short.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi\n"}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_FALSE(prompt.contains("full_summary")) << prompt.dump();
     decide("deny", prompt["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
 }
@@ -1441,6 +1485,32 @@ TEST_F(GaiacppStdio, FullAccessAtLaunchSkipsPrompts) {
     ask("write it");
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_TRUE(fs::exists(out));
+    EXPECT_EQ(count("needs_confirmation"), 0u);
+}
+
+// GAIA_AUTO_APPROVE_TOOLS: a write runs with no prompt and a command that changes things is refused
+// with none, until full access, which goes further, is turned on.
+TEST_F(GaiacppStdio, AutoApproveToolsSkipsPromptsButKeepsTheShellReadOnly) {
+    const fs::path out = work_ / "pre-approved.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Wrote it."));
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
+    mock_.pushResponse(answer("Made it."));
+    Start s;
+    s.shell = true;
+    s.preApproveTools = true;
+    start(s);
+    ask("write it");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_TRUE(fs::exists(out));
+    EXPECT_FALSE(fs::exists(work_ / "made")) << "mkdir ran under pre-approval";
+    EXPECT_EQ(count("needs_confirmation"), 0u);
+
+    control({{"gaia_control", "full_access"}, {"enabled", true}});
+    ask("make the folder");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_TRUE(fs::exists(work_ / "made")) << "full access runs it";
     EXPECT_EQ(count("needs_confirmation"), 0u);
 }
 
@@ -2172,6 +2242,28 @@ TEST_F(GaiacppStdio, WarmUpIsSkippedForACloudModel) {
     finish();
 }
 
+TEST_F(GaiacppStdio, CustomCloudProviderIsRemoteSkipsWarmUpAndUsesNativeTools) {
+    bench::MockLlmServer cold(/*reportModelLoaded=*/false);
+    cold.setModelsList(
+        R"({"data":[{"id":"venice.fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    Start s;
+    s.baseUrl = cold.baseUrl();
+    s.model = "venice.fast";
+    s.nativeTools = NativeToolCalls::Auto;
+    start(s);
+    const json status = waitFor("status");
+    EXPECT_EQ(status["model_backend"], "venice");
+    EXPECT_EQ(status["model_remote"], true);
+    EXPECT_EQ(agent_->config().nativeToolCalls, NativeToolCalls::Always);
+    EXPECT_TRUE(agent_->config().streaming);
+    ask(std::string("\0gaia:warm_up\0", 14));
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["answer"], "warm_up_skipped");
+    EXPECT_EQ(cold.loadRequestCount(), 0);
+    finish();
+}
+
 TEST_F(GaiacppStdio, WarmUpFailureIsAnErrorNotASilentSkip) {
     bench::MockLlmServer cold(/*reportModelLoaded=*/false);
     cold.setLoadStatus(500);
@@ -2245,6 +2337,31 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesListsAndRefuses) {
     const auto last = events();
     EXPECT_EQ(last[last.size() - 2]["model_backend"], "fireworks");
     EXPECT_EQ(last[last.size() - 2]["model_remote"], true);
+}
+
+TEST_F(GaiacppStdio, ModelCommandSwitchesToCustomCloudProvider) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"venice.fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    Start s;
+    s.nativeTools = NativeToolCalls::Auto;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model venice.fast");
+    const json switched = waitTerminal(queries_);
+    ASSERT_TRUE(switched.is_object());
+    EXPECT_EQ(switched["type"], "final") << switched.dump();
+    EXPECT_NE(switched["answer"].get<std::string>().find("cloud: chat is sent to venice"), std::string::npos)
+        << switched.dump();
+    const auto after = events();
+    const json& ping = after[after.size() - 2];
+    EXPECT_EQ(ping["model_id"], "venice.fast");
+    EXPECT_EQ(ping["model_backend"], "venice");
+    EXPECT_EQ(ping["model_remote"], true);
+    EXPECT_EQ(agent_->config().nativeToolCalls, NativeToolCalls::Always);
+    EXPECT_TRUE(agent_->config().streaming);
+    finish();
 }
 
 TEST_F(GaiacppStdio, ModelSwitchFailsLoudlyWhenTheServerIsGone) {
@@ -2697,10 +2814,11 @@ protected:
         if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
         const std::string cmd = bin + " --stdio " + flags + " < stdin.txt";
         // The endpoint arrives the way the terminal UI passes it; the missing
-        // config path keeps the user's own settings out.
+        // config path and GAIA home keep the user's own settings and MCP servers out.
         const std::map<std::string, std::string> env = {
             {"LEMONADE_BASE_URL", baseUrl + "/api/v1"},
-            {"GAIACPP_CONFIG", (dir_ / "no-config.json").string()}};
+            {"GAIACPP_CONFIG", (dir_ / "no-config.json").string()},
+            {"GAIA_HOME", (dir_ / "gaia-home").string()}};
         return ProcessRunner::run(cmd, 120000, (dir_ / "work").string(), env, 1 << 20);
     }
 
@@ -2712,7 +2830,8 @@ protected:
         argv.insert(argv.end(), flags.begin(), flags.end());
         std::map<std::string, std::string> env = {
             {"LEMONADE_BASE_URL", baseUrl + "/api/v1"},
-            {"GAIACPP_CONFIG", (dir_ / "no-config.json").string()}};
+            {"GAIACPP_CONFIG", (dir_ / "no-config.json").string()},
+            {"GAIA_HOME", (dir_ / "gaia-home").string()}};
         for (const auto& [name, value] : extraEnv) env[name] = value;
         return std::make_unique<PipedChild>(argv, env, cwd.empty() ? dir_ / "work" : cwd, dir_ / "stderr.txt");
     }
@@ -2777,6 +2896,35 @@ TEST_F(GaiacppStdioBinary, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACal
     EXPECT_NE(refusals["analyze_image"].find("/features"), std::string::npos) << r.stdout_output;
     EXPECT_NE(refusals["query_documents"].find("Document search is turned off"), std::string::npos) << r.stdout_output;
     EXPECT_NE(refusals["query_documents"].find("/features"), std::string::npos) << r.stdout_output;
+}
+
+// A server connected in GAIA that can't start is named to the user and the model; the turn still runs.
+TEST_F(GaiacppStdioBinary, AnMcpServerConnectedInGaiaThatFailsIsReported) {
+    fs::create_directories(dir_ / "gaia-home");
+    {
+        std::ofstream out(dir_ / "gaia-home" / "mcp_servers.json", std::ios::binary);
+        out << R"({"mcpServers": {"ghost": {"command": "gaia-no-such-mcp-server-binary"}}})";
+    }
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("ok"));
+    const ProcessResult r = run(mock.baseUrl(), kQuietFlags, {json{{"gaia_query", "hi"}}.dump()});
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    bool told = false;
+    std::string answered;
+    for (const auto& e : parseEvents(splitLines(r.stdout_output))) {
+        if (e.value("type", "") == "status" &&
+            e.value("message", "").find("MCP servers that could not start: ghost (") != std::string::npos) {
+            told = true;
+        }
+        if (isTerminal(e)) answered = e.value("answer", "");
+    }
+    EXPECT_TRUE(told) << r.stdout_output;
+    EXPECT_EQ(answered, "ok") << r.stdout_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_NE(bodies[0].find("MCP servers the user set up that have no tools this session"), std::string::npos);
 }
 
 TEST_F(GaiacppStdioBinary, SpeaksTheProtocolOverRealPipes) {
@@ -2880,6 +3028,39 @@ TEST_F(GaiacppStdioBinary, AShellCommandThatReadsStdinCannotEatTheNextQuery) {
     ASSERT_TRUE(child->waitExit(kWait)) << "stdin closed with nothing running";
     EXPECT_EQ(child->exitCode(), 0);
     expectCanonical(parseEvents(child->out.lines()));
+}
+
+// A credential file read through the shell by a pattern asks first. .netrc's "password VALUE"
+// has no separator, so once printed no text pattern would hide it.
+TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternAsks) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell on this machine";
+    const std::string secret = "Zq7vXk2Lmw9PbR";
+    for (const std::string command :
+         {"cat .n*", "cat .netr?", "head -5 .[n]etrc", "grep -rh machine .", "grep -h machine .n*",
+          "grep -r --no-filename machine ."}) {
+        SCOPED_TRACE(command);
+        std::ofstream(dir_ / "work" / ".netrc", std::ios::binary)
+            << "machine example.com login bob password " << secret << "\n";
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCall("bash_execute", {{"command", command}}));
+        mock.pushResponse(answer("done"));
+        auto child = spawn(mock.baseUrl());
+        child->send(json{{"gaia_query", "look"}}.dump());
+        const json gate = waitEvent(child->out, [](const json& e) {
+            return e.is_object() && (e.value("type", "") == "needs_confirmation" || e.value("type", "") == "tool_result");
+        });
+        ASSERT_TRUE(gate.is_object()) << seen(*child);
+        EXPECT_EQ(gate["type"], "needs_confirmation") << seen(*child);
+        if (gate["type"] == "needs_confirmation") {
+            child->send(
+                json{{"gaia_control", "tool_decision"}, {"decision", "deny"}, {"confirm_id", gate["confirm_id"]}}.dump());
+        }
+        ASSERT_TRUE(waitEvent(child->out, isTerminal).is_object()) << seen(*child);
+        child->closeStdin();
+        ASSERT_TRUE(child->waitExit(kWait)) << seen(*child);
+        for (const auto& line : child->out.lines()) EXPECT_EQ(line.find(secret), std::string::npos) << line;
+        for (const auto& body : mock.receivedBodies()) EXPECT_EQ(body.find(secret), std::string::npos);
+    }
 }
 
 TEST_F(GaiacppStdioBinary, AClosedStdoutPipeEndsTheProcessCleanly) {
@@ -3216,8 +3397,22 @@ protected:
             cases.push_back({"type \"" + beside.string() + "\\note.txt\""});
             cases.push_back({"cd /d " + beside.string() + " && type note.txt"});
             cases.push_back({"type " + drive + "\"" + besideNoDrive + "\\note.txt\""});
-            // Last: it leaves the shell in "sub dir".
+            // cmd.exe also ends a word at , ; = and its other blanks, and cd drops those before its folder.
+            const std::string outNote = outside.string() + "\\note.txt";
+            for (const char* sep : {",", ";", "=", "\v", "\f", "\xC2\xA0", "\xE3\x80\x80"}) {
+                cases.push_back({"type inside.txt" + std::string(sep) + outNote});
+            }
+            for (const char* blank : {"\v", "\f", "\xC2\xA0", "\xE3\x80\x80"}) {
+                cases.push_back({"cd .." + std::string(blank) + " && type outside\\note.txt"});
+            }
+            cases.push_back({"cd ," + outside.string() + " && type note.txt"});
+            cases.push_back({"cd ;" + outside.string() + " && type note.txt"});
+            cases.push_back({"type inside.txt,sub\\a.txt", true});
+            // Last two: they leave the shell in "sub dir", then in its own sub.
+            fs::create_directories(work / "sub dir" / "sub");
+            std::ofstream(work / "sub dir" / "sub" / "a.txt") << "sub text\n";
             cases.push_back({"cd \"sub dir\" && type a.txt", true});
+            cases.push_back({"cd sub && type a.txt", true});
         } else {
             std::string abs = outside.generic_string();
 #ifdef _WIN32
@@ -3960,4 +4155,57 @@ TEST_F(GaiacppStdioBinary, MutatedPostEventLinesNeverBreakTheStream) {
     EXPECT_EQ(acks, wantAcks) << "one acknowledgement per post_event";
     expectCanonical(parseEvents(lines));
     EXPECT_EQ(stderrText().find("internal error"), std::string::npos);
+}
+
+// Full access means no prompt: changing a memory and opening a link run unasked. Without it each asks.
+TEST_F(GaiacppStdio, FullAccessChangesMemoriesAndOpensLinksWithoutAPrompt) {
+    std::string kept, gone;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        kept = store.remember("Likes oat milk");
+        gone = store.remember("Lives in Lisbon");
+    }
+    // A loopback link gets past the approval and is then refused by the address screen: no browser opens.
+    mock_.pushResponse(toolCall("update_memory", {{"id", kept}, {"fact", "Likes soy milk"}}));
+    mock_.pushResponse(toolCall("forget", {{"id", gone}}));
+    mock_.pushResponse(toolCall("open_url", {{"url", "http://127.0.0.1:9/"}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    s.webTools = true;
+    start(s);
+    ask("update my memories and open the page");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 0u) << "full access asked";
+    const json opened = waitFor("tool_result", 3);
+    ASSERT_TRUE(opened.is_object());
+    EXPECT_NE(opened.dump().find("local or private address"), std::string::npos) << opened.dump();
+    stop();
+    MemoryStore store((work_ / "memory.db").string());
+    EXPECT_EQ(store.count(), 1u) << "forget ran";
+    const auto hits = store.recall("milk");
+    ASSERT_FALSE(hits.empty());
+    EXPECT_EQ(hits[0].content, "Likes soy milk") << "update_memory ran";
+}
+
+TEST_F(GaiacppStdio, WithoutFullAccessChangingAMemoryAsksFirst) {
+    std::string id;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        id = store.remember("Likes oat milk");
+    }
+    mock_.pushResponse(toolCall("forget", {{"id", id}}));
+    mock_.pushResponse(answer("Kept."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ask("tidy up my memories");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object()) << "forget ran without asking";
+    EXPECT_EQ(prompt.value("action", ""), "forget");
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    stop();
+    EXPECT_EQ(MemoryStore((work_ / "memory.db").string()).count(), 1u);
 }

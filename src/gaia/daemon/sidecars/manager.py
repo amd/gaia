@@ -65,6 +65,7 @@ from gaia.daemon.sidecars.errors import (
 from gaia.daemon.sidecars.spec import AgentSidecarSpec
 from gaia.harnesses import HarnessUnavailableError
 from gaia.logger import get_logger
+from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
     windows_hidden_popen_kwargs,
@@ -1118,7 +1119,7 @@ class AgentSidecarManager:
                     proc.kill()
                 else:
                     subprocess.run(
-                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                        [taskkill_exe(), "/PID", str(proc.pid), "/T", "/F"],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         check=False,
@@ -1126,8 +1127,10 @@ class AgentSidecarManager:
                     )
             else:
                 os.killpg(proc.pid, sig)
-        except (ProcessLookupError, OSError):
+        except ProcessLookupError:
             pass
+        except OSError as e:
+            logger.warning("Could not signal sidecar pid %s: %s", proc.pid, e)
 
     def _wait_tree_gone(self, proc: subprocess.Popen, timeout: float) -> bool:
         """Wait for the leader AND (POSIX) every group member to exit."""

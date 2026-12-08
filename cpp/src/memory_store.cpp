@@ -4,6 +4,7 @@
 #include "gaia/memory_store.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -15,6 +16,7 @@
 #include "gaia/json_utils.h"
 #include "gaia/secrets.h"
 #include "gaia/types.h"
+#include "path_utils.h"
 
 namespace fs = std::filesystem;
 
@@ -218,6 +220,28 @@ std::string firstChars(const std::string& text, size_t n) {
     return text;
 }
 
+// `text` on one line: every break Python's str.splitlines() honours becomes a space.
+std::string oneLine(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        const auto at = [&](size_t k) { return i + k < text.size() ? static_cast<unsigned char>(text[i + k]) : 0; };
+        if (c == '\n' || c == '\r' || c == 0x0B || c == 0x0C || (c >= 0x1C && c <= 0x1E)) {
+            out.push_back(' ');
+        } else if (c == 0xC2 && at(1) == 0x85) {  // U+0085
+            out.push_back(' ');
+            i += 1;
+        } else if (c == 0xE2 && at(1) == 0x80 && (at(2) == 0xA8 || at(2) == 0xA9)) {  // U+2028, U+2029
+            out.push_back(' ');
+            i += 2;
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return out;
+}
+
 // FTS5 query from free text: each word quoted and joined, so punctuation in
 // the user's words can never be read as FTS syntax.
 std::string ftsQuery(const std::string& text, const char* joiner = " OR ") {
@@ -323,19 +347,33 @@ void ensureSchema(Database& db) {
 }  // namespace
 
 std::string MemoryStore::defaultPath() {
-    const std::string explicitPath = getEnvVar("GAIA_MEMORY_DB");
-    if (!explicitPath.empty()) return explicitPath;
-    std::string base = getEnvVar("GAIA_HOME");
-    if (base.empty()) {
-#ifdef _WIN32
-        const std::string home = getEnvVar("USERPROFILE");
-#else
-        const std::string home = getEnvVar("HOME");
-#endif
-        if (home.empty()) throw std::runtime_error("Can't place the memory store: HOME is not set");
-        base = (fs::path(home) / ".gaia").string();
+    // A blank override is an error, not a fallback, the way Python's
+    // resolve_memory_db_path treats it: falling back would write to the user's
+    // real store while a harness believes it is isolated. GAIA_HOME is checked
+    // the same way because it relocates the store, though gaiaHome() (approvals
+    // and skills) skips a blank value like Python's gaia_home() does.
+    const auto override = [](const char* var) {
+        if (!paths::isSet(var)) return std::string();
+        const std::string value = paths::normalize(paths::envValue(var));
+        if (value.empty()) {
+            const std::string example = std::string(var) == "GAIA_MEMORY_DB"
+                                            ? std::string(var) + "=/tmp/gaia-test/memory.db"
+                                            : std::string(var) + "=/tmp/gaia-test";
+            throw std::invalid_argument(std::string(var) +
+                                        " is set but empty. Point it at a writable path, for example " + example +
+                                        ", or unset it to use the default ~/.gaia/memory.db.");
+        }
+        return value;
+    };
+    if (const std::string db = override("GAIA_MEMORY_DB"); !db.empty()) return db;
+    if (const std::string home = override("GAIA_HOME"); !home.empty()) {
+        return (fs::u8path(home) / "memory.db").u8string();
     }
-    return (fs::path(base) / "memory.db").string();
+    // Python's resolve_memory_db_path() does not read GAIA_CONFIG_DIR, so the
+    // fallback is ~/.gaia even when gaiaHome() would follow that override.
+    const std::string base = paths::defaultGaiaHome();
+    if (base.empty()) throw std::runtime_error("Can't place the memory store: HOME is not set");
+    return (fs::u8path(base) / "memory.db").u8string();
 }
 
 const std::vector<std::string>& MemoryStore::categories() {
@@ -403,7 +441,7 @@ MemoryStore::MemoryStore(const std::string& path) {
         db_ = std::make_unique<Database>(Database::inMemory());
     } else {
         std::error_code ec;
-        fs::create_directories(fs::path(path).parent_path(), ec);
+        fs::create_directories(fs::u8path(path).parent_path(), ec);
         db_ = std::make_unique<Database>(path);
     }
     ensureSchema(*db_);
@@ -411,7 +449,7 @@ MemoryStore::MemoryStore(const std::string& path) {
 }
 
 void MemoryStore::importOldStore(const std::string& path) {
-    const fs::path old = fs::path(path).parent_path() / "memory-cpp.db";
+    const fs::path old = fs::u8path(path).parent_path() / "memory-cpp.db";
     std::error_code ec;
     if (!fs::exists(old, ec)) return;
     auto imported = [this] {
@@ -429,7 +467,7 @@ void MemoryStore::importOldStore(const std::string& path) {
         Database::Options ro;
         ro.readOnly = true;
         ro.walMode = false;
-        Database src(old.string(), ro);
+        Database src(old.u8string(), ro);
         if (src.tableExists("knowledge")) {
             auto s = src.prepare(
                 "SELECT category, content, domain, entity, sensitive, created_at, updated_at FROM knowledge");
@@ -443,7 +481,12 @@ void MemoryStore::importOldStore(const std::string& path) {
     std::lock_guard<std::mutex> lock(mutex_);
     Transaction txn(*db_, Transaction::Behavior::Immediate);
     if (imported()) return;  // another chat copied them while these were read
+    size_t dropped = 0;
     for (const auto& r : rows) {
+        if (!refusalFor(r.domain).empty() || !refusalFor(r.entity).empty()) {
+            ++dropped;
+            continue;
+        }
         auto dup = db_->prepare("SELECT 1 FROM knowledge WHERE content = ? AND category = ?");
         dup.bindAll(r.content, r.category);
         if (dup.step()) continue;
@@ -451,7 +494,35 @@ void MemoryStore::importOldStore(const std::string& path) {
     }
     db_->prepare("INSERT INTO meta (key, value) VALUES (?, ?)").bindAll(kImportedKey, nowIso()).execute();
     txn.commit();
+    if (dropped > 0) {
+        std::fprintf(stderr, "gaiacpp: skipped %zu old memory entries that looked like credentials\n", dropped);
+    }
 }
+
+namespace {
+
+// A later chat finds a fact by its words; a bare value ("192.168.1.1") has none.
+bool namesWhatItIs(const std::string& fact) {
+    int letters = 0;
+    for (const unsigned char c : fact) {
+        if (c >= 0x80) return true;  // any non-ASCII script
+        letters = std::isalpha(c) ? letters + 1 : 0;
+        if (letters >= 2) return true;
+    }
+    return false;
+}
+
+// The model's remember/update_memory only: the Memory page stores what the user typed.
+std::optional<json> bareValueRefusal(const std::string& fact) {
+    if (fact.find_first_not_of(" \t\r\n") == std::string::npos || namesWhatItIs(fact)) return std::nullopt;
+    return json{{"status", "error"},
+                {"error", "Not stored: \"" + fact +
+                              "\" has no words saying what it is, so a later chat could neither find nor use "
+                              "it. Call again with the user's full statement, e.g. \"The office printer is at "
+                              "10.0.0.7\"."}};
+}
+
+}  // namespace
 
 std::string MemoryStore::remember(const std::string& rawContent, const std::string& category,
                                   const std::string& domain, const std::string& entity,
@@ -464,8 +535,10 @@ std::string MemoryStore::remember(const std::string& rawContent, const std::stri
         throw std::invalid_argument("Unknown category '" + category +
                                     "'. Use fact, preference, error, skill, note or reminder.");
     }
-    const std::string why = refusalFor(rawContent);
-    if (!why.empty()) throw std::invalid_argument(why);
+    for (const std::string* field : {&rawContent, &domain, &entity}) {
+        const std::string why = refusalFor(*field);
+        if (!why.empty()) throw std::invalid_argument(why);
+    }
     const std::string dueAt = rawDueAt.empty() ? "" : normalizeDueAt(rawDueAt);
     const std::string content = firstChars(rawContent, kMaxFact);
 
@@ -689,6 +762,123 @@ SkillDelta rowToDelta(Statement& s) {
 
 }  // namespace
 
+namespace {
+
+// How many times all of memory has been erased, as the Python store counts it in meta.
+std::int64_t eraseCountOf(Database& db) {
+    auto s = db.prepare("SELECT value FROM meta WHERE key = 'erase_count'");
+    if (!s.step() || s.isNull(0)) return 0;
+    try {
+        return std::stoll(s.columnText(0));
+    } catch (const std::exception&) {
+        throw std::runtime_error("memory's erase counter is not a number: '" + s.columnText(0) + "'");
+    }
+}
+
+// Whether a sentence of the user's own message asks for an action named by `verb`, as the
+// Python store reads a forget request: a plain question ("Did you forget X?") asks nothing,
+// a polite one ("Could you forget X?") does, and a negation before the verb keeps the fact.
+bool sentenceAsks(const std::string& sentence, const std::regex& verb) {
+    static const std::regex politeAsk(R"(^\s*(?:please\s+)?(?:can|could|would|will)\s+you\b)", std::regex::icase);
+    static const std::regex leadBoundary(R"(;|\b(?:and|but|then|so|since|because)\b)", std::regex::icase);
+    static const std::regex asides(
+        R"(^(?:\s*(?:never\s+mind|no\s+worries|don'?t\s+worry(?:\s+about\s+it)?|do\s+not\s+worry(?:\s+about\s+it)?)[,.!]?\s*)+)",
+        std::regex::icase);
+    static const std::regex negation(R"(n't\b|\b(?:not|never|dont|didnt|doesnt|wont|cant)\b)", std::regex::icase);
+    const auto end = sentence.find_last_not_of(" \t\r");
+    if (end != std::string::npos && sentence[end] == '?' && !std::regex_search(sentence, politeAsk)) return false;
+    for (auto it = std::sregex_iterator(sentence.begin(), sentence.end(), verb); it != std::sregex_iterator(); ++it) {
+        std::string lead = sentence.substr(0, static_cast<std::size_t>(it->position()));
+        std::smatch last;
+        for (auto b = std::sregex_iterator(lead.begin(), lead.end(), leadBoundary); b != std::sregex_iterator(); ++b) {
+            last = *b;
+        }
+        if (!last.empty()) lead = last.suffix().str();
+        lead = std::regex_replace(lead, asides, "");
+        if (!std::regex_search(lead, negation)) return true;
+    }
+    return false;
+}
+
+bool messageAsks(std::string text, const std::regex& verb) {
+    for (const char* curly : {"\xE2\x80\x99", "\xE2\x80\x98"}) {
+        for (auto at = text.find(curly); at != std::string::npos; at = text.find(curly, at + 1)) {
+            text.replace(at, 3, "'");
+        }
+    }
+    static const std::regex sentenceRe(R"([^.!?\n]+[.!?]*)");
+    for (auto it = std::sregex_iterator(text.begin(), text.end(), sentenceRe); it != std::sregex_iterator(); ++it) {
+        if (sentenceAsks(it->str(), verb)) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool MemoryStore::asksToForget(const std::string& userText) {
+    static const std::regex verb(R"(\b(?:forget|erase|delete|remove)\b)", std::regex::icase);
+    return messageAsks(userText, verb);
+}
+
+bool MemoryStore::asksToChangeMemory(const std::string& userText) {
+    static const std::regex verb(
+        R"(\b(?:update|change|correct|actually|anymore|no\s+longer)\b|\b(?:i|is|are)\s+now\b|\bnow\s+(?:i|my)\b|\bi(?:'ve|\s+have)?\s+(?:moved|switched|changed)\b)",
+        std::regex::icase);
+    return messageAsks(userText, verb);
+}
+
+std::int64_t MemoryStore::eraseCount() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return eraseCountOf(*db_);
+}
+
+bool MemoryStore::sessionDeleted(const std::string& sessionId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto s = db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id = ?");
+    s.bindText(1, sessionId);
+    return s.step();
+}
+
+std::string MemoryStore::putDelta(const SkillDelta& delta, const std::string& baseRoot,
+                                  const std::string& baseVersion, std::optional<std::int64_t> eraseCount) {
+    auto require = [](const std::string& value, const char* name) {
+        if (value.find_first_not_of(" \t\r\n") == std::string::npos) {
+            throw std::invalid_argument(std::string("A learned skill change needs a ") + name + ".");
+        }
+    };
+    require(delta.baseName, "skill name");
+    require(delta.scope, "scope");
+    require(delta.anchorSection, "section");
+    std::string id = "delta_" + newId();
+    id.erase(std::remove(id.begin(), id.end(), '-'), id.end());
+    std::lock_guard<std::mutex> lock(mutex_);
+    // The write lock first: an erase still committing on another connection is seen before the insert.
+    Transaction txn(*db_, Transaction::Behavior::Immediate);
+    if (eraseCount && eraseCountOf(*db_) != *eraseCount) return "";
+    if (delta.provenance.is_object() && delta.provenance.contains("session") &&
+        delta.provenance["session"].is_string()) {
+        // A chat deleted while this was being worked out leaves nothing that quotes it.
+        auto gone = db_->prepare("SELECT 1 FROM deleted_sessions WHERE session_id = ?");
+        gone.bindText(1, delta.provenance["session"].get<std::string>());
+        if (gone.step()) return "";
+    }
+    auto ins = db_->prepare(
+        "INSERT INTO skill_deltas (id, base_name, base_root, base_version, scope, kind, learn_tier, "
+        "anchor_section, anchor_digest, payload, provenance, status, success_count, attempt_count, "
+        "created_at) VALUES (?, ?, ?, ?, ?, ?, 3, ?, ?, ?, ?, 'staged', 0, 0, ?)");
+    ins.bindText(1, id).bindText(2, delta.baseName);
+    bindTextOrNull(ins, 3, baseRoot);
+    bindTextOrNull(ins, 4, baseVersion);
+    ins.bindText(5, delta.scope).bindText(6, delta.kind).bindText(7, delta.anchorSection);
+    ins.bindText(8, delta.anchorDigest);
+    ins.bindText(9, delta.payload.dump(-1, ' ', true, json::error_handler_t::replace));
+    ins.bindText(10, delta.provenance.dump(-1, ' ', true, json::error_handler_t::replace));
+    ins.bindText(11, nowIso());
+    ins.execute();
+    txn.commit();
+    return id;
+}
+
 std::vector<SkillDelta> MemoryStore::searchDeltas(const std::string& baseName,
                                                   const std::vector<std::string>& scopes,
                                                   const std::string& status, bool includeSuperseded) {
@@ -714,6 +904,49 @@ std::vector<SkillDelta> MemoryStore::searchDeltas(const std::string& baseName,
     return out;
 }
 
+std::optional<SkillDelta> MemoryStore::findDelta(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto s = db_->prepare(std::string("SELECT ") + kDeltaCols + " FROM skill_deltas WHERE id = ?");
+    s.bindText(1, id);
+    if (!s.step()) return std::nullopt;
+    return rowToDelta(s);
+}
+
+bool MemoryStore::approveDelta(const std::string& id, const std::vector<std::string>& revises) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // One transaction: two live corrections to the same words would leave the newer one never applying.
+    Transaction txn(*db_, Transaction::Behavior::Immediate);
+    // A superseded row can never resolve, so it is never activated.
+    db_->prepare("UPDATE skill_deltas SET status = 'active', approved_at = ? "
+                 "WHERE id = ? AND status = 'staged' AND superseded_by IS NULL")
+        .bindAll(nowIso(), id)
+        .execute();
+    if (db_->changes() == 0) return false;
+    for (const std::string& old : revises) {
+        db_->prepare("UPDATE skill_deltas SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL")
+            .bindAll(id, old)
+            .execute();
+    }
+    txn.commit();
+    return true;
+}
+
+bool MemoryStore::deleteStagedDelta(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    db_->prepare("DELETE FROM skill_deltas WHERE id = ? AND status = 'staged'").bindAll(id).execute();
+    return db_->changes() > 0;
+}
+
+bool MemoryStore::archiveDelta(const std::string& id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Archived, never deleted: the row stays for the record and stops applying.
+    db_->prepare("UPDATE skill_deltas SET status = 'archived' "
+                 "WHERE id = ? AND status != 'archived' AND superseded_by IS NULL")
+        .bindAll(id)
+        .execute();
+    return db_->changes() > 0;
+}
+
 std::string MemoryStore::promptBlock(int limit) {
     auto about = recall("", "profile", limit, false);
     for (auto& p : recall("", "preference", limit, false)) about.push_back(std::move(p));
@@ -722,11 +955,11 @@ std::string MemoryStore::promptBlock(int limit) {
                            : "";
     }
     std::string out = "==== WHAT YOU KNOW ABOUT THE USER ====\n";
-    for (const auto& p : about) out += "- " + p.content + "\n";
+    for (const auto& p : about) out += "- " + oneLine(p.content) + "\n";
     return out + "Use recall to look up other remembered facts when they could matter.\n";
 }
 
-void MemoryStore::registerTools(ToolRegistry& registry) {
+void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::string()> userText) {
     ToolInfo remember;
     remember.name = "remember";
     remember.description =
@@ -743,6 +976,7 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     };
     remember.policy = ToolPolicy::ALLOW;
     remember.callback = [this](const json& a) -> json {
+        if (auto refused = bareValueRefusal(a.value("fact", ""))) return *refused;
         try {
             const std::string id =
                 this->remember(a.value("fact", ""), a.value("category", "fact"), a.value("domain", ""),
@@ -785,8 +1019,11 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     update.description = "Replace the text of a remembered fact (by id from recall) when it changed.";
     update.parameters = {{"id", ToolParamType::STRING, true, "Memory id."},
                          {"fact", ToolParamType::STRING, true, "The corrected statement."}};
-    update.policy = ToolPolicy::ALLOW;
+    update.policy = ToolPolicy::CONFIRM;
+    // The user's own request to change a memory is their consent; a change the model chose asks.
+    if (userText) update.needsConfirm = [userText](const json&) { return !asksToChangeMemory(userText()); };
     update.callback = [this](const json& a) -> json {
+        if (auto refused = bareValueRefusal(a.value("fact", ""))) return *refused;
         try {
             if (!this->update(a.value("id", ""), a.value("fact", ""))) {
                 return {{"status", "error"}, {"error", "No memory with id " + a.value("id", "")}};
@@ -802,7 +1039,8 @@ void MemoryStore::registerTools(ToolRegistry& registry) {
     forget.name = "forget";
     forget.description = "Delete one remembered fact by id (from recall).";
     forget.parameters = {{"id", ToolParamType::STRING, true, "Memory id."}};
-    forget.policy = ToolPolicy::ALLOW;
+    forget.policy = ToolPolicy::CONFIRM;
+    if (userText) forget.needsConfirm = [userText](const json&) { return !asksToForget(userText()); };
     forget.callback = [this](const json& a) -> json {
         try {
             if (!this->forget(a.value("id", ""))) {

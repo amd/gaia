@@ -13,6 +13,8 @@ vi.mock('../../../services/memoryApi');
 vi.mock('../../../services/api', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../services/api')>()),
     getHarness: vi.fn(),
+    // The chat summary card has its own tests.
+    getSettings: vi.fn(() => new Promise(() => {})),
 }));
 
 const mockedApi = vi.mocked(memoryApi);

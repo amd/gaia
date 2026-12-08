@@ -1010,8 +1010,11 @@ def _launch_agent_ui(
         # Forward --base-url to the UI server via environment variable
         if base_url:
             os.environ["LEMONADE_BASE_URL"] = base_url
-            log.info(f"Using remote Lemonade server: {base_url}")
-            print(f"Remote Lemonade server: {base_url}")
+            from gaia.credential_shapes import redact_url_userinfo
+
+            shown_url = redact_url_userinfo(base_url)
+            log.info(f"Using remote Lemonade server: {shown_url}")
+            print(f"Remote Lemonade server: {shown_url}")
 
         # Advertise 127.0.0.1 to match the bind host below — on Windows
         # "localhost" can resolve to IPv6 ::1 and fail against this IPv4 listener.
@@ -1162,6 +1165,26 @@ def _hide_subcommands(subparsers, names) -> None:
 # publishing agents is no longer a user-facing feature (#5172).
 HIDDEN_TOP_LEVEL_COMMANDS = ("hub", "agent-program")
 HIDDEN_AGENT_COMMANDS = ("init", "version", "pack", "publish", "login")
+
+# Commands whose packages the installed GAIA doesn't carry: hidden there, and
+# refused in one line instead of failing on an import it can never satisfy.
+SOURCE_ONLY_COMMANDS = ("youtube", "perf-vis")
+
+
+def _source_only_message(argv, parser=None) -> Optional[str]:
+    """Why this installed GAIA can't run the command, or ``None``."""
+    from gaia.frozen import is_frozen
+
+    if not is_frozen():
+        return None
+    tokens = _command_tokens(argv, parser or build_parser())
+    if not tokens or tokens[0] not in SOURCE_ONLY_COMMANDS:
+        return None
+    return (
+        f"`gaia {tokens[0]}` isn't part of this GAIA install. It runs from a "
+        "source install of GAIA: https://amd-gaia.ai/docs/reference/dev"
+    )
+
 
 # Removed commands: old scripts get the replacement instead of "invalid choice".
 RETIRED_TOP_LEVEL_COMMANDS = {
@@ -3236,6 +3259,12 @@ afterwards (or `swebench <run_dir>` does, later).
         ),
     )
     mcp_start_parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Allow a non-loopback --host. Requires --auth-token or "
+        "$GAIA_MCP_AUTH_TOKEN",
+    )
+    mcp_start_parser.add_argument(
         "--no-streaming", action="store_true", help="Disable streaming responses"
     )
     mcp_start_parser.add_argument(
@@ -3368,7 +3397,9 @@ afterwards (or `swebench <run_dir>` does, later).
         help="Start TUI control MCP server (drives a running `gaia-cli --control`)",
     )
     mcp_tui_parser.add_argument(
-        "--host", default="localhost", help="Host to bind to (default: localhost)"
+        "--host",
+        default="localhost",
+        help="Loopback host to bind to (default: localhost); others are refused",
     )
     mcp_tui_parser.add_argument(
         "--port",
@@ -3644,7 +3675,7 @@ afterwards (or `swebench <run_dir>` does, later).
     memory_forget_parser.add_argument(
         "--learned",
         action="store_true",
-        help="Hard-delete learned records, embeddings, and FAISS vector entries",
+        help="Hard-delete learned records, embeddings, and vector index entries",
     )
     memory_forget_parser.add_argument(
         "--agent",
@@ -4163,7 +4194,12 @@ afterwards (or `swebench <run_dir>` does, later).
     )
 
     _register_uninstall_subparser(subparsers, parent_parser)
-    _hide_subcommands(subparsers, HIDDEN_TOP_LEVEL_COMMANDS)
+    from gaia.frozen import is_frozen
+
+    _hide_subcommands(
+        subparsers,
+        HIDDEN_TOP_LEVEL_COMMANDS + (SOURCE_ONLY_COMMANDS if is_frozen() else ()),
+    )
     return parser
 
 
@@ -5075,6 +5111,9 @@ def main():
     retired = _retired_command_message(sys.argv[1:], parser)
     if retired:
         parser.exit(2, f"gaia: error: {retired}\n")
+    source_only = _source_only_message(sys.argv[1:], parser)
+    if source_only:
+        parser.exit(1, f"gaia: {source_only}\n")
 
     args = parser.parse_args()
     apply_login_path()  # after parsing, so --version and -h skip the shell
@@ -5371,8 +5410,10 @@ def main():
                 if getattr(args, "force", False):
                     # Identity-checked above; taskkill /T also reaps adapter children.
                     if os.name == "nt":
+                        from gaia.utils.process_tree import taskkill_exe
+
                         result = subprocess.run(
-                            ["taskkill", "/F", "/T", "/PID", str(pid)],
+                            [taskkill_exe(), "/F", "/T", "/PID", str(pid)],
                             capture_output=True,
                             text=True,
                             check=False,
@@ -7799,7 +7840,7 @@ def handle_memory_command(args):
 
 
 def _handle_memory_forget(args):
-    """Permanently delete learned records, embeddings, and FAISS index state."""
+    """Permanently delete learned records, embeddings, and vector index state."""
     from gaia.agents.base.memory_store import MemoryScrubError, MemoryStore
 
     if not getattr(args, "learned", False):
@@ -10397,8 +10438,26 @@ def handle_lemonade_embedded_command(args):
             print(f"✅ Embedded Lemonade {manager.version} installed at {path}")
         elif action == "install-backend":
             print(f"Installing backend {args.spec} (this can take several minutes)...")
-            manager.install_backend(args.spec)
-            print(f"✅ Backend {args.spec} installed into {manager.cache_dir / 'bin'}")
+            entry = manager.install_backend(args.spec)
+            state = entry.get("state")
+            if state in (None, "installed"):
+                print(
+                    f"✅ Backend {args.spec} installed into {manager.cache_dir / 'bin'}"
+                )
+            elif state in ("update_required", "update_available"):
+                version = f" {entry['version']}" if entry.get("version") else ""
+                print(
+                    f"⚠️  Backend {args.spec} wasn't updated, so Lemonade keeps its "
+                    f"older build{version} ({state}). Models "
+                    "still run on it. Check that this PC can reach github.com, "
+                    "then run this again."
+                )
+            else:
+                print(
+                    f"❌ Backend {args.spec} isn't ready after installing it "
+                    f"({state}). Read {manager.log_path}."
+                )
+                sys.exit(1)
         else:
             print(f"❌ Unknown embedded action: {action}")
             sys.exit(1)
@@ -10472,7 +10531,19 @@ def handle_mcp_start(args):
 
     try:
         # Import and start the HTTP-native MCP bridge
+        from gaia.mcp.bind import BridgeBindError, resolve_bind_host
         from gaia.mcp.mcp_bridge import start_server as start_mcp_http
+
+        allow_remote = getattr(args, "allow_remote", False)
+        auth_token = args.auth_token or os.environ.get(MCP_AUTH_TOKEN_ENV) or None
+        try:
+            # Refuse a network bind before starting Lemonade or a background child.
+            resolve_bind_host(
+                args.host, authenticated=bool(auth_token), allow_remote=allow_remote
+            )
+        except BridgeBindError as e:
+            print(f"❌ {e}", file=sys.stderr)
+            sys.exit(2)
 
         # Initialize Lemonade with mcp agent profile (unless --no-lemonade-check)
         if not getattr(args, "no_lemonade_check", False):
@@ -10527,11 +10598,13 @@ def handle_mcp_start(args):
                 cmd_args.append("--verbose")
             if getattr(args, "no_lemonade_check", False):
                 cmd_args.append("--no-lemonade-check")
+            if allow_remote:
+                cmd_args.append("--allow-remote")
 
             # Hand the token over the environment, not argv — argv is world
             # readable via `ps` on Linux/macOS.
             child_env = os.environ.copy()
-            bg_token = args.auth_token or os.environ.get(MCP_AUTH_TOKEN_ENV) or None
+            bg_token = auth_token
             if bg_token:
                 child_env[MCP_AUTH_TOKEN_ENV] = bg_token
 
@@ -10623,7 +10696,6 @@ def handle_mcp_start(args):
         log.info("Starting GAIA MCP Bridge on %s:%s", args.host, args.port)
         print(f"🚀 Starting GAIA MCP Bridge on {args.host}:{args.port}")
 
-        auth_token = args.auth_token or os.environ.get(MCP_AUTH_TOKEN_ENV) or None
         if auth_token:
             print("🔒 Authentication enabled (Bearer token required; /health public)")
         else:
@@ -10644,6 +10716,7 @@ def handle_mcp_start(args):
             base_url=args.base_url,
             verbose=verbose,
             auth_token=auth_token,
+            allow_remote=allow_remote,
         )
 
     except KeyboardInterrupt:
@@ -10723,8 +10796,10 @@ def handle_mcp_stop(_args):
         try:
             print(f"🔄 Stopping MCP bridge process (PID: {pid})")
             if sys.platform.startswith("win"):
+                from gaia.utils.process_tree import taskkill_exe
+
                 subprocess.run(
-                    ["taskkill", "/F", "/PID", str(pid)], check=True, timeout=30
+                    [taskkill_exe(), "/F", "/PID", str(pid)], check=True, timeout=30
                 )
                 print(f"✅ Stopped MCP bridge (PID: {pid})")
             else:
@@ -11140,13 +11215,16 @@ def handle_mcp_serve(args):
             RemoteBindError,
             create_agent_ui_mcp,
             http_bind_token,
+            print_token_hint,
             run_http,
         )
 
-        token = None
+        token = source = None
         if not args.stdio:
             try:
-                token = http_bind_token(args.host, getattr(args, "allow_remote", False))
+                token, source = http_bind_token(
+                    args.host, getattr(args, "allow_remote", False)
+                )
             except RemoteBindError as e:
                 print(f"❌ {e}", file=sys.stderr)
                 raise SystemExit(2) from e
@@ -11169,6 +11247,7 @@ def handle_mcp_serve(args):
             print("=" * 60)
             print(f"   Backend : {args.backend}")
             print(f"   MCP     : http://{args.host}:{args.port}/mcp")
+            print_token_hint(source)
             try:
                 tool_count = len(
                     mcp._tool_manager._tools
@@ -11195,7 +11274,22 @@ def handle_mcp_tui(args):
     log = get_logger(__name__)
 
     try:
-        from gaia.mcp.servers.tui_mcp import create_tui_mcp, route_logging_to_stderr
+        from gaia.mcp.servers.agent_ui_control import print_token_hint
+        from gaia.mcp.servers.tui_mcp import (
+            TUIBindError,
+            create_tui_mcp,
+            http_bind_token,
+            route_logging_to_stderr,
+            run_http,
+        )
+
+        token = source = None
+        if not args.stdio:
+            try:
+                token, source = http_bind_token(args.host)
+            except TUIBindError as e:
+                print(f"❌ {e}", file=sys.stderr)
+                raise SystemExit(2) from e
 
         mcp = create_tui_mcp()
 
@@ -11213,6 +11307,7 @@ def handle_mcp_tui(args):
             print("=" * 60)
             print("   Target  : the running `gaia-cli --control` session")
             print(f"   MCP     : http://{args.host}:{args.port}/mcp")
+            print_token_hint(source)
             try:
                 tool_count = len(
                     mcp._tool_manager._tools
@@ -11222,7 +11317,7 @@ def handle_mcp_tui(args):
                 log.debug("MCPServer tool registry layout changed; skipping tool count")
             print("\nPress Ctrl+C to stop")
             print("=" * 60)
-            mcp.run(transport="streamable-http", host=args.host, port=args.port)
+            run_http(mcp, args.host, args.port, token)
 
     except KeyboardInterrupt:
         print("\n✅ TUI control MCP server stopped")

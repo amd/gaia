@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include "support/env.h"
+
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -49,6 +51,17 @@ double localEpoch(int year, int month, int day, int hour, int minute) {
 }
 
 }  // namespace
+
+TEST(AutomationStorePathTest, DefaultPathTrimsAndExpandsVariables) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard root("GAIA_CPP_9763_AUTOMATIONS_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9763-automations-home";
+    config.clear();
+    root.set(dir.string());
+    home.set("  ${GAIA_CPP_9763_AUTOMATIONS_HOME}  ");
+    EXPECT_EQ(fs::path(AutomationStore::defaultPath()), dir / "automations" / "automations.json");
+}
 
 TEST(AutomationTimingTest, ParseIntervalsValidAndFloor) {
     EXPECT_EQ(AutomationStore::parseInterval("30m"), 1800);

@@ -90,7 +90,11 @@ net-new agent instrumentation.
 | `internet_off` | boolean | no | **Flagship (`gaia`) only, contract ≥ 2.23** — when true, blocks tools and commands that contact another host for this retained session. Send it every turn when the caller owns the setting; omit it to retain the current mode. |
 | `working_directory` | string (absolute path) | no | **Flagship (`gaia`) only, contract ≥ 2.24** — chat workspace for resolving relative file paths. It is separate from `allowed_paths`, which controls access. Relative paths are rejected with 422. |
 | `turns` | array of arrays of objects | no | **Flagship (`gaia`) only, contract ≥ 2.25**: earlier turns as the model saw them, including tool calls and results. Send `turns` instead of `context`; `context` must then be `[]`. `turns: []` clears retained history and enables `final.model_messages` and the pre-answer `context_usage` event (contract ≥ 2.28). |
+| `turns_complete` | boolean | no | **Flagship (`gaia`) only, contract ≥ 2.34**: `turns` is the whole chat, first turn first. With chat summaries on (`history_compaction` in `~/.gaia/config.json`, on by default, never in Light mode; `GAIA_HISTORY_COMPACTION` overrides) and a `session_id`, the agent folds older turns that no longer fit into a stored summary instead of dropping them. The Agent UI sends it, with every turn, only when summaries are on as it reads them. |
 | `time_limit`, `disallowed_tools`, `no_web`, `no_skills`, `skip_permissions`, `full_access` | integer ≥ 1, array of strings, booleans | no | **Flagship (`gaia`) only, contract ≥ 2.32** — the `gaia -p` flags, for a one-shot run: beside a `session_id` they are a 422, so no session inherits them. `skip_permissions` / `full_access` need an authenticated caller (403 otherwise). A `disallowed_tools` glob matching no tool is a 400. `final` reports `time_limit_reached` and `withheld_tools`. `gaiacpp` reports 2.27 but applies them, listing them on `/version` as `capabilities.one_shot_fields`: detect them by that or by 2.32. On `gaiacpp` an unmatched glob is an in-stream `error` of `status` 400. |
+| `vision_model`, `vision_unavailable` | string (model id), string | no | **`gaiacpp` only**, listed on `/version` as `capabilities.vision_model: true`; the Python flagship picks its own and 422s the fields. `vision_model` is the model `analyze_image` reads pictures with this turn, on the same model server as the chat; `vision_unavailable` says why no model can, and `analyze_image` then answers with it and sends the picture nowhere. The Agent UI picks by the Python agent's rule (`vision_reader` in `lemonade_client.py`). Both omitted ⇒ `--vision-model`, else the chat's own model. An empty string, a non-string, or both at once is a 422. |
+| `reasoning_effort` | string (one word, e.g. `low`, `high`) | no | **`gaiacpp` only**, listed on `/version` as `capabilities.reasoning_effort: true`. How hard the model thinks this turn, sent to the model server as `reasoning_effort` on every request the turn makes. The Agent UI sends the level saved for the turn's model (`thinking_levels`); the Python flagship's model client reads that setting itself. Omitted ⇒ as launched (`GAIA_REASONING_EFFORT`), else the level saved for the turn's model in `config.json` (`thinking_levels`), else nothing is sent; a saved level the model no longer takes ends the turn with an error naming the fix. One turn's level never carries into the next. An empty string, a non-string, or more than one word is a 422. |
+| `ctx_size` | integer (tokens, 1024 or more) | no | **`gaiacpp` only**, listed on `/version` as `capabilities.ctx_size: true`. The context window the turn's model is loaded with. `gaiacpp` loads its own model and, sent none, reloads it at its launch window (`--ctx-size`, else 32768) after an idle unload or a crash. With no window from the request, `--ctx-size`, `GAIA_CONTEXT_SIZE` or `GAIA_CPP_CTX_SIZE`, a model GAIA lists never loads below its own smallest window (`min_ctx_size`). The Agent UI sends the window this PC gives the turn's model (`resolve_ctx_size`: sized to memory, or the size chosen in Settings) for a local model, and none for a cloud model. A model already loaded with a larger window is kept. One turn's window does not carry into the next. |
 
 ```jsonc
 // JSON Schema (draft 2020-12) — request body
@@ -144,7 +148,11 @@ net-new agent instrumentation.
     "no_web": { "type": "boolean", "default": false },
     "no_skills": { "type": "boolean", "default": false },
     "skip_permissions": { "type": "boolean", "default": false },
-    "full_access": { "type": "boolean", "default": false }
+    "full_access": { "type": "boolean", "default": false },
+    "vision_model": { "type": "string", "minLength": 1 },  // gaiacpp only
+    "vision_unavailable": { "type": "string", "minLength": 1 },  // gaiacpp only; not with vision_model
+    "reasoning_effort": { "type": "string", "minLength": 1 },  // gaiacpp only
+    "ctx_size": { "type": "integer", "minimum": 1024 }  // gaiacpp only
   },
   "dependentRequired": {
     "changes_turn_id": ["session_id"]
@@ -920,7 +928,7 @@ unknown, and the shared fixture lists only the `event_inbox` field, so that
 |---|---|---|
 | `tool_decision` | `decision`, `confirm_id?` | Answers the pending `needs_confirmation`. `decision` is `allow`, `deny`, `always` or `timeout`; `timeout` denies but tells the agent nobody answered, so it does not report a refusal. Any other value is treated as `deny`. |
 | `full_access` | `enabled` | Turns full access on or off for the session: gated tools run unasked and the shell guardrails come off. (`bypass`, the retired name, turns it off.) |
-| `accept_edits` | `enabled` | Turns "accept edits" on or off: file edits inside the agent's starting folder run unasked; everything else still asks. |
+| `accept_edits` | `enabled` | Turns "accept edits" on or off: file edits inside the agent's starting folder run unasked; everything else still asks, and so do `.py` and pytest config files while a loaded skill grants `python` or `pytest`. |
 | `cancel` | — | Stops the running turn but keeps the process, so skills, grants and history survive. |
 | `clear_history` | — | Clears history and the session's "always" grants after the current turn. The agent accepts it, but the TUI sends the `clear_conversation` sentinel instead, because only the sentinel gets an acknowledgement. |
 

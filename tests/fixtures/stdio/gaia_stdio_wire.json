@@ -44,6 +44,7 @@
     "tool_result": { "fields": ["tool", "render", "data", "preview"], "not_sent_over_stdio": ["render"] },
     "needs_confirmation": {
       "fields": ["run_id", "action", "summary", "confirm_id", "always_scope", "risk", "confirm_url"],
+      "stdio_extension": ["full_summary"],
       "not_sent_over_stdio": ["confirm_url"]
     },
     "needs_input": {

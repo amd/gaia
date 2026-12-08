@@ -120,7 +120,7 @@ from gaia.ui.database import ChatDatabase
 db = ChatDatabase()  # Uses default path ~/.gaia/chat/gaia_chat.db
 
 # Create a session
-session = db.create_session(title="My Chat", model="Qwen3.6-35B-A3B-GGUF")
+session = db.create_session(title="My Chat", model="Qwen4-35B-A3B-GGUF")
 print(f"Session ID: {session['id']}")
 
 # Add messages
@@ -181,7 +181,7 @@ db = ChatDatabase()
 # Create session with attached documents
 session = db.create_session(
     title="Project Review",
-    model="Qwen3.6-35B-A3B-GGUF",
+    model="Qwen4-35B-A3B-GGUF",
     system_prompt="You are a code review assistant.",
     document_ids=["doc-abc123"],
 )
@@ -500,7 +500,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
       "lemonade_running": true,
       "lemonade_error": null,
       "lemonade_probe": "ok",
-      "model_loaded": "Qwen3.6-35B-A3B-GGUF",
+      "model_loaded": "Qwen4-35B-A3B-GGUF",
       "embedding_model_loaded": false,
       "disk_space_gb": 128.5,
       "memory_available_gb": 12.3,
@@ -553,7 +553,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
       "owner": "gaia",
       "version": "2026.41.1",
       "chat_model": {
-        "name": "Qwen3.6-35B-A3B-GGUF",
+        "name": "Qwen4-35B-A3B-GGUF",
         "model_type": "llm",
         "recipe": "llamacpp",
         "device": "gpu",
@@ -636,7 +636,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     **Request:**
     ```json
     {
-      "model_name": "Qwen3.6-35B-A3B-GGUF",
+      "model_name": "Qwen4-35B-A3B-GGUF",
       "ctx_size": 32768
     }
     ```
@@ -655,7 +655,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     ```json
     {
       "status": "loading",
-      "model": "Qwen3.6-35B-A3B-GGUF",
+      "model": "Qwen4-35B-A3B-GGUF",
       "ctx_size": 32768
     }
     ```
@@ -667,7 +667,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     **Request:**
     ```json
     {
-      "model_name": "Qwen3.6-35B-A3B-GGUF",
+      "model_name": "Qwen4-35B-A3B-GGUF",
       "force": false,
       "load_after": false
     }
@@ -683,7 +683,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     ```json
     {
       "status": "downloading",
-      "model": "Qwen3.6-35B-A3B-GGUF"
+      "model": "Qwen4-35B-A3B-GGUF"
     }
     ```
 
@@ -696,7 +696,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     **Request:**
     ```json
     {
-      "model_name": "Qwen3.6-35B-A3B-GGUF"
+      "model_name": "Qwen4-35B-A3B-GGUF"
     }
     ```
 
@@ -704,7 +704,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     ```json
     {
       "status": "dismissed",
-      "model": "Qwen3.6-35B-A3B-GGUF"
+      "model": "Qwen4-35B-A3B-GGUF"
     }
     ```
 
@@ -739,6 +739,22 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     ```
 
     `409` while an answer is running or a document is indexing in this app. `422` without a `model_name`. `502` with the model server's error when it refuses.
+  </Accordion>
+
+  <Accordion title="POST /api/system/window-visibility">
+    The desktop app's window went to the tray or was minimised, or came back. GAIA's background service unloads the models of an app that has sat hidden and unused for `hidden_idle_unload_minutes` (15 by default); the next message loads them again. The desktop app's main process calls this on every change and again whenever the backend restarts. A browser tab never calls it, so it always counts as showing.
+
+    **Request:**
+    ```json
+    { "hidden": true }
+    ```
+
+    **Response (200):**
+    ```json
+    { "hidden": true }
+    ```
+
+    `403` over mobile access or from another computer: only the PC running GAIA can say where its window is. `422` without a boolean `hidden`.
   </Accordion>
 
   <Accordion title="POST /api/system/warm-up">
@@ -840,7 +856,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     ```json
     {
       "title": "Code Review",
-      "model": "Qwen3.6-35B-A3B-GGUF",
+      "model": "Qwen4-35B-A3B-GGUF",
       "system_prompt": "You are a code reviewer.",
       "document_ids": ["doc-abc123"],
       "folders": ["/home/me/projects/site"]
@@ -1100,6 +1116,19 @@ Deleting a chat deletes its copies.
     a remote.
   </Accordion>
 
+  <Accordion title="GET /api/settings/chat-retention">
+    `{"days": 0}`: chats with no activity in this many days are deleted; `0`
+    keeps everything. Stored as `chat_retention_days` in `~/.gaia/config.json`.
+  </Accordion>
+
+  <Accordion title="PUT /api/settings/chat-retention">
+    Set `days` (0–3650), then delete what is already past it:
+    `{"days": 30, "deleted": 4}`. Pinned chats and a chat with a turn running are
+    kept; each chat goes as `DELETE /api/sessions/{id}` would remove it, and the
+    TUI's and messaging adapters' transcripts follow. **422** for a value out of
+    range; **500** when the setting was saved but something could not be deleted.
+  </Accordion>
+
   <Accordion title="GET /api/settings/undo">
     The retention limits and current use:
     `{"retention_days": 7, "max_mb": 500, "used_bytes": 18233, "turns": 3, "path": "..."}`.
@@ -1160,7 +1189,7 @@ Deleting a chat deletes its copies.
     "max_steps": 100, "models": [{"id": "Z-Image-Turbo", "downloaded": true,
     "downloads_on_first_use": false, "default_size": "1024x1024",
     "default_steps": 9, "sizes": ["512x512", "1024x1024", ...]}, ...],
-    "model_available": true, "chat_model": "Qwen3.6-35B-A3B-GGUF",
+    "model_available": true, "chat_model": "Qwen4-35B-A3B-GGUF",
     "chat_model_creates_images": true}`. `null` size or steps is the model's
     own default. Models are the downloaded image models plus the legacy SD
     models that download on first use; sizes stay under each model's
@@ -3412,7 +3441,7 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
   <Accordion title="GET /api/providers/{provider}/models">
     Chat models for a provider (embedding, reranker, speech, and image models
     are left out). `local` lists downloaded models plus the default models
-    (`Qwen3.6-35B-A3B-GGUF`, `Gemma-4-E4B-it-GGUF` and the configured default);
+    (`Qwen4-35B-A3B-GGUF`, `Gemma-4-E4B-it-GGUF` and the configured default);
     cloud providers list their own. Recommended models come first with a
     `rank`, `note`, and the measured `evidence` behind the pick.
 
@@ -3485,6 +3514,24 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     (nothing is saved then). A saved size that stops
     fitting, or that can't be checked because this PC's memory can't be read,
     is refused at load with how to fix it; `GAIA_CTX_SIZE` still overrides it.
+  </Accordion>
+
+  <Accordion title="GET /api/providers/local/thinking">
+    The thinking levels a local model (the `model` query parameter) may be set
+    to: `options`, only the levels GAIA tested it at (empty when it offers no
+    choice), and the `chosen` one (or `null` for the model's own default).
+    `stale` is a saved level the model no longer lists: chat with it is
+    refused until a PUT resets it. **422** for a cloud model.
+  </Accordion>
+
+  <Accordion title="PUT /api/providers/local/thinking">
+    Remember a thinking level for a model in `~/.gaia/config.json`
+    (`thinking_levels`). Body: `{"model", "level"}`, with `level: null` for
+    Automatic. Nothing reloads: from the next message on, every chat request
+    to that model carries it as `reasoning_effort`, from either harness and
+    from the terminal UI too. **422**
+    for a level the model doesn't list, or for a cloud model (nothing is saved
+    then).
   </Accordion>
 
   <Accordion title="GET /api/providers/local/status">
@@ -3573,7 +3620,7 @@ Which parts of the agent run: Automatic (GAIA picks for the PC), `light`,
   <Accordion title="GET /api/harness">
     Returns `mode` (the one in use), `auto` (GAIA chose it), `auto_reason`
     (`ram`, `model`, `cloud` or `unknown_ram`), `recommended` (what Automatic would
-    pick now) and `recommended_reason` (why, same values), `notice` (true until the user has been told once that GAIA chose less than Full), `ram_gb`, `chat_model`, `image_reading_available` (the chat
+    pick now) and `recommended_reason` (why, same values), `notice` (true for an unacknowledged automatic drop from a previous Full launch to Light or Balanced; false on a first launch), `ram_gb`, `chat_model`, `image_reading_available` (the chat
     model has a text-only build), `embedder_mb`, `overrides` (parts switched
     away from the mode), `parts` (every part, effective), `part_ids` (display
     order), `modes` (each mode's parts as shipped), `applies_to` (part ->
@@ -3677,11 +3724,15 @@ model with no known price reads as unknown, never $0. Cloud models from
     Set the monthly limit: `{"limit_usd": 10}`, or `null` for none. **422**
     for a limit of $0 or less. Once `total_usd` reaches it, a chat turn on a
     cloud model is refused before anything is sent, with how to go on; models
-    on this PC are never stopped.
+    on this PC are never stopped. Over mobile access only a lower limit is
+    accepted (or a first limit where there was none); raising or removing it
+    is **403** there. Every spending response carries `may_raise`, false over
+    mobile access.
   </Accordion>
 
   <Accordion title="POST /api/spending/allow-month">
-    Let cloud chats go on past the limit until the month ends.
+    Let cloud chats go on past the limit until the month ends. **403** over
+    mobile access: only the PC running GAIA can allow more.
   </Accordion>
 </AccordionGroup>
 

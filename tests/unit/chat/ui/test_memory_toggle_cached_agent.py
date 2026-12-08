@@ -86,8 +86,8 @@ def mocked_embedder():
         cache.return_value.get.return_value = None
         for name in (
             "_backfill_embeddings",
-            "_rebuild_faiss_index",
-            "_rebuild_proc_faiss_index",
+            "_rebuild_vector_index",
+            "_rebuild_proc_vector_index",
             "_run_memory_post_init",
         ):
             stack.enter_context(patch.object(MemoryMixin, name, return_value=0))

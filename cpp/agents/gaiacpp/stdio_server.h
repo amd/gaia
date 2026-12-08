@@ -31,6 +31,7 @@
 #include <gaia/json_event_handler.h>
 #include <gaia/security.h>
 #include <gaia/types.h>
+#include <gaia/visible_text.h>
 
 namespace gaia {
 
@@ -39,6 +40,7 @@ class GaiaAgent;
 struct StdioOptions {
     bool fullAccess = false;   // approval prompts off
     bool acceptEdits = false;  // file edits inside editRoots run without asking
+    bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
     bool dev = false;          // step-by-step status lines
     std::string agentVersion;
     std::vector<std::string> editRoots;  // empty = the working directory
@@ -63,7 +65,7 @@ std::string cloudProviderOf(const std::string& modelId);
 
 /// Point `cfg` at `modelId` the way this transport runs it: cloud models call
 /// tools natively, and the answer streams only when tool calls are native.
-void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode);
+void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud = false);
 
 /// The working directory in UTF-8, the spelling editIsInside() reads.
 std::string workingFolderUtf8();

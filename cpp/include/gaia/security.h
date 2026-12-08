@@ -49,7 +49,9 @@ GAIA_API std::string shellCommandScope(const std::string& command, bool posixShe
 /// with quotes removed, the way `posixShell` (bash) or cmd.exe would. False
 /// when the line holds anything that could run or write something else: & or
 /// a redirection, an expansion, a backslash bash would consume, an unbalanced
-/// quote, or a quoted program name.
+/// quote, or a quoted program name. Under cmd.exe ; does not split segments:
+/// words end at it, at , and =, and at cmd's other blanks; a control or
+/// non-ASCII character, or a cd folder holding , ; or =, is false there.
 GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
                                 std::vector<std::vector<std::string>>& segments);
 
@@ -65,7 +67,7 @@ GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell
 struct ToolInfo;
 
 /// Why `tool` must not run while the internet is off for a chat, or "" when
-/// the call stays on this PC: web_fetch to another host, any MCP tool, a shell
+/// the call stays on this PC: web_fetch to another host, any MCP tool, install_cli, a shell
 /// command that goes online, or a fetch of a remote URL.
 /// `shellEnv` and `shellCwd` are what the shell session holds (exported variables, its folder),
 /// so a program named by `$TOOL` or a script named by a relative path is found.

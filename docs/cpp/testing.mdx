@@ -167,7 +167,7 @@ This produces the `tests_integration` binary alongside the unit test binary.
 
 ### Running Integration Tests
 
-1. Start an LLM server with a model loaded. `gaia daemon` starts and supervises it in the background, so the same terminal stays free for the test run:
+1. Start an LLM server with the Qwen model loaded. Gemma must also be downloaded for the native tool-calling tests; those tests load it as needed. `gaia daemon` starts and supervises the server in the background, so the same terminal stays free for the test run:
    ```bat
    gaia daemon start
    ```
@@ -179,6 +179,9 @@ This produces the `tests_integration` binary alongside the unit test binary.
    ```bat
    set GAIA_CPP_TEST_MODEL=Qwen3-4B-Instruct-2507-GGUF
    ```
+    ```bat
+    set GAIA_CPP_TOOL_MODEL=Gemma-4-E4B-it-GGUF
+    ```
 
 3. Run the tests:
    ```bat

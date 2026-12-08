@@ -21,6 +21,7 @@ from typing import Any, Dict
 
 from gaia import Agent, tool
 from gaia.llm.lemonade_client import LemonadeClient
+from gaia.llm.model_fit import SYSTEM_RAM, ModelFitError, capacity_from_system_info
 
 
 class HardwareAdvisorAgent(Agent):
@@ -137,6 +138,16 @@ Always use tools to get real data - never guess specifications."""
                 gpu_name = gpu_info.get("name", "Not detected")
                 gpu_available = gpu_name != "Not detected"
                 gpu_memory_mb = gpu_info.get("memory_mb", 0)
+                memory_source = "detected" if gpu_memory_mb > 0 else None
+                if gpu_available and gpu_memory_mb <= 0:
+                    # lspci names a GPU but not its memory; Lemonade reports it.
+                    try:
+                        capacity = capacity_from_system_info(info)
+                    except ModelFitError:
+                        capacity = None
+                    if capacity is not None and capacity.memory_source != SYSTEM_RAM:
+                        gpu_memory_mb = int(round(capacity.memory_gb * 1024))
+                        memory_source = capacity.memory_source
                 gpu_memory_gb = (
                     round(gpu_memory_mb / 1024, 2) if gpu_memory_mb > 0 else 0
                 )
@@ -161,6 +172,8 @@ Always use tools to get real data - never guess specifications."""
                         "memory_mb": gpu_memory_mb,
                         "memory_gb": gpu_memory_gb,
                         "available": gpu_available,
+                        # None: the GPU's memory is unknown, so GPU fit can't be checked.
+                        "memory_source": memory_source,
                     },
                     "amd_npu": {"name": npu_name, "available": npu_available},
                 }
@@ -265,6 +278,7 @@ Always use tools to get real data - never guess specifications."""
                     "constraints": {
                         "available_ram_gb": ram_gb,
                         "available_gpu_mb": gpu_memory_mb,
+                        "gpu_fit_checked": gpu_memory_mb > 0,
                         "max_model_size_gb": round(max_model_size_gb, 2),
                         "safety_margin_percent": 30,
                     },

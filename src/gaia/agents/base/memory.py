@@ -14,7 +14,7 @@ Valid categories: fact, preference, error, skill, note, reminder, system.
 
 v2 additions:
 - Embedding pipeline (Lemonade EmbeddingGemma 300M, 768-dim)
-- FAISS IndexFlatIP for cosine similarity search
+- Exact inner-product vector search for cosine similarity
 - Hybrid search: vector + BM25 + RRF fusion
 - Complexity-aware recall depth (3/5/10 top_k)
 - Mem0-style LLM extraction (ADD/UPDATE/DELETE/NOOP)
@@ -36,7 +36,6 @@ Spec: docs/spec/agent-memory-architecture.md
 
 import ast
 import atexit
-import ctypes
 import difflib
 import json
 import logging
@@ -119,6 +118,7 @@ from gaia.llm.retry import (
     current_retry_listener,
     model_retry_notices,
 )
+from gaia.utils.vector_index import METRIC_INNER_PRODUCT, FlatIndex
 from gaia.version import get_package_version
 
 if TYPE_CHECKING:
@@ -486,6 +486,14 @@ def _normalised(text: str) -> str:
     )
 
 
+#: Words in the user's own message that ask for items marked sensitive: by
+#: that name, or to forget one, which needs it listed.
+_SENSITIVE_ASK = re.compile(
+    r"\b(?:sensitive|private|secrets?|confidential|passwords?|passphrases?|"
+    r"credentials?|pins?|forget|erase|delete|remove)\b",
+    re.IGNORECASE,
+)
+
 _FORGET_SENTENCE = re.compile(r"[^.!?\n]+[.!?]*")
 _FORGET_VERB = re.compile(r"\b(?:forget|erase|delete|remove)\b", re.IGNORECASE)
 #: "Could you forget X?" asks for it; "Did you forget X?" doesn't.
@@ -558,6 +566,60 @@ def _is_lesson(item: Dict) -> bool:
     model chooses, so it alone cannot decide this.
     """
     return item.get("source") == LESSON_SOURCE
+
+
+#: Prefix of a memory context that belongs to one workspace (project folder).
+WORKSPACE_CONTEXT_PREFIX = "workspace:"
+
+#: Extracted categories filed under the chat's workspace in a global session,
+#: unless the extractor marks the memory as about the user. Preferences and
+#: reminders are the user's wherever they said them.
+_WORKSPACE_EXTRACTED_CATEGORIES = frozenset({"fact", "note", "skill", "error"})
+
+#: A file named by its extension, or a path.
+#: Products named like a file ("Node.js"), not one. A capitalised stem is a
+#: name too: files are rarely written that way in a sentence about them.
+_FILE_NAMED = re.compile(
+    r"(?<![\w.-])(?!(?:node|vue|next|nuxt|deno|three|express|chart|ember|backbone"
+    r"|angular|svelte|solid|alpine|socket|moment|react|preact|meteor|electron"
+    r"|nest|gatsby|remix|astro|d3|p5)\.(?:js|ts)\b)"
+    r"[a-z0-9_][\w.-]*\.(?:toml|json|ya?ml|ini|cfg|conf|env|py|js|ts|md|txt|csv"
+    r"|tsv|xlsx?|docx?|pptx?|pdf|log|xml|html?|sql|sh|ps1|bat)\b"
+    r"|[A-Za-z]:\\|~/|\./"
+)
+#: Words that say what a file holds or how it was changed.
+_FILE_STATE = re.compile(
+    r"\b(?:contain(?:s|ed)?|holds?|is set|was set|sets?|updated|changed"
+    r"|modified|edited|written|lists?|says|includes?|defines?|points? to)\b",
+    re.IGNORECASE,
+)
+
+
+def _extracted_context(
+    op: Dict, category: str, context: str, workspace: Optional[str]
+) -> str:
+    """The context an extracted memory is filed under.
+
+    A project fact filed globally showed up in every later chat, whatever
+    folder it worked in. Only a memory the extractor says is about the user
+    stays in *context*.
+    """
+    if (
+        workspace
+        and category in _WORKSPACE_EXTRACTED_CATEGORIES
+        and op.get("scope") != "user"
+    ):
+        return workspace
+    return context
+
+
+def _claims_file_state(content: str) -> bool:
+    """Whether *content* says what a file holds or how it changed.
+
+    Files change between chats, so such a memory goes stale and later reads
+    as fact ("sync.toml has been updated to set retention_days to 30").
+    """
+    return bool(_FILE_NAMED.search(content) and _FILE_STATE.search(content))
 
 
 #: Cosine similarity threshold for reconciliation pair detection.
@@ -1218,6 +1280,9 @@ class _ExtractionJob:
     erase_count: Optional[int] = None
     #: The user's own forget or forget_everything ran in this turn.
     user_forgot: bool = False
+    #: Context for memories about this turn's workspace, or None to file every
+    #: memory under ``context``.
+    workspace: Optional[str] = None
 
 
 @dataclass
@@ -1240,9 +1305,9 @@ projects, plans and commitments in their life. Return a JSON array only.
 
 Each item must have an "op" field:
 - "add": New knowledge not already in memory
-  Required: {{op, category, content, grounded, entity?, domain?, due_at?, confidence: 0.4}}
+  Required: {{op, category, content, grounded, scope, entity?, domain?, due_at?, confidence: 0.4}}
 - "update": Modify an existing memory item (correction, enrichment, or supersession)
-  Required: {{op, knowledge_id, content, grounded, entity?, domain?, due_at?}}
+  Required: {{op, knowledge_id, content, grounded, scope, entity?, domain?, due_at?}}
 - "delete": Remove a memory item contradicted or invalidated by new information
   Required: {{op, knowledge_id, reason, grounded}}
 - "noop": Information already captured accurately. Do not include in output.
@@ -1251,6 +1316,10 @@ Each item must have an "op" field:
 message. Nothing else is grounded. The assistant's answer can be wrong, and
 what it read from documents, files, web pages, or tools is about the subject
 of the conversation, not about the user. Do not store it.
+
+"scope" is "user" when the memory is about the user wherever they are (who
+they are, people, plans, habits), and "workspace" when it is about the project
+or folder they are working in now.
 
 Categories: fact, preference, error, skill, note, reminder
 Entity format: type:name (person:sarah_chen, app:vscode, project:gaia)
@@ -1267,6 +1336,8 @@ Rules:
 - Skip greetings, task confirmations, and ephemeral details
 - Skip narration of this session: where the user is working, the current
   directory, what they asked for this turn, what the assistant did or changed
+- Never store what a file or folder holds or how it was changed ("sync.toml
+  sets retention_days to 30"): files change, and they are read again instead
 - Never store a refused call or a permission limit. Permissions change, and
   the tools report a refusal every time it applies
 - Prefer "update" over "add" + "delete" when a fact has changed
@@ -1425,85 +1496,7 @@ def _drain_extraction_at_exit() -> None:
         drain_memory_extraction(agent, max(0.0, deadline - time.monotonic()))
 
 
-#: Opt back in where faiss and torch share one OpenMP runtime and coexist fine
-#: (common on Linux). The guard below cannot tell that host from one that would
-#: abort, so it errs toward staying alive and lets those users say otherwise.
-_OMP_OVERRIDE_ENV = "GAIA_ALLOW_FAISS_TORCH_OMP"
-
-
-def _omp_conflict_override() -> bool:
-    """True when the operator has declared this host safe for both runtimes."""
-    return os.environ.get(_OMP_OVERRIDE_ENV, "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-    }
-
-
-#: Shared-library basenames that are an OpenMP runtime. Two distinct ones in a
-#: process means the second to initialise aborts it ("OMP: Error #15").
-_OMP_RUNTIME_PREFIXES = ("libomp", "libiomp5", "libgomp")
-
-
-def _loaded_omp_runtimes() -> tuple[str, ...]:
-    """Paths of the OpenMP runtimes currently mapped into this process.
-
-    macOS only: the abort is a dyld-level duplicate-runtime check, and on Linux
-    libgomp and libomp coexist routinely, so reporting a "conflict" there would
-    disable recall on healthy hosts. Best-effort — an empty tuple means "could
-    not tell", never "verified safe".
-    """
-    if sys.platform != "darwin":
-        return ()
-    try:
-        libc = ctypes.CDLL(None)
-        libc._dyld_image_count.restype = ctypes.c_uint32
-        libc._dyld_get_image_name.restype = ctypes.c_char_p
-        libc._dyld_get_image_name.argtypes = [ctypes.c_uint32]
-        found = []
-        for i in range(libc._dyld_image_count()):
-            raw = libc._dyld_get_image_name(i)
-            if not raw:
-                continue
-            path = raw.decode("utf-8", "replace")
-            if path.rsplit("/", 1)[-1].startswith(_OMP_RUNTIME_PREFIXES):
-                found.append(path)
-        return tuple(sorted(set(found)))
-    except Exception as e:  # pragma: no cover - platform introspection
-        logger.debug("[MemoryMixin] could not enumerate OpenMP runtimes: %s", e)
-        return ()
-
-
-def assert_faiss_omp_safe(operation: str) -> None:
-    """Refuse a faiss call that would SIGABRT this process.
-
-    faiss-cpu and torch each bundle their own ``libomp.dylib``. GAIA never
-    imports torch, but code sharing the process can (a skill's Python, an
-    embedding host). Both resident means the next faiss search initialises the
-    second copy and macOS kills the process. That abort is native: no
-    ``except`` can catch it, so the only place to stop it is before the call.
-
-    Raises:
-        RuntimeError: when a second OpenMP runtime is already resident.
-    """
-    if _omp_conflict_override():
-        return
-    runtimes = _loaded_omp_runtimes()
-    if len(runtimes) < 2:
-        return
-    raise RuntimeError(
-        f"{operation} would abort this process: {len(runtimes)} OpenMP runtimes "
-        f"are loaded ({', '.join(runtimes)}). faiss-cpu and torch each bundle "
-        "one, and the next faiss search initialises the second — macOS aborts "
-        "the process (OMP: Error #15), which no error handler can catch. "
-        "Keep the two out of one process (GAIA does not import torch; whatever "
-        "loaded it here did — memory recall needs faiss-cpu), or set "
-        f"{_OMP_OVERRIDE_ENV}=1 on a host where the two runtimes coexist. "
-        "See src/gaia/agents/base/memory.py:_loaded_omp_runtimes."
-    )
-
-
-def _validated_faiss_query(
+def _validated_vector_query(
     query_vec: np.ndarray, index, index_label: str
 ) -> np.ndarray:
     """Shape a query vector for ``index.search`` and reject a mismatched one.
@@ -1516,7 +1509,7 @@ def _validated_faiss_query(
     if query.shape[1] != index.d:
         raise RuntimeError(
             f"Query vector has {query.shape[1]} dimensions but the {index_label} "
-            f"FAISS index has {index.d} — the index was built with a different "
+            f"vector index has {index.d} — the index was built with a different "
             "embedding model. Rebuild it (restart the agent, or re-run "
             "`gaia memory` onboarding) so both sides use one embedder."
         )
@@ -1646,9 +1639,8 @@ def reconcile_memories(
         ``{pairs_checked, reinforced, contradicted, weakened, neutral}``.
 
     Raises:
-        ImportError: faiss is not installed.
         ValueError: a candidate memory's metadata cannot be read.
-        RuntimeError: an unsafe FAISS call, or a memory that vanished mid-run.
+        RuntimeError: a memory that vanished mid-run.
     """
     result = empty_reconcile_result()
 
@@ -1693,11 +1685,8 @@ def reconcile_memories(
     if len(vectors) < 2 or expected_dim is None:
         return result
 
-    import faiss
-
-    assert_faiss_omp_safe("Memory reconciliation search")
     mat = np.stack(vectors).astype(np.float32)
-    index = faiss.IndexFlatIP(expected_dim)
+    index = FlatIndex(expected_dim, METRIC_INNER_PRODUCT)
     index.add(mat)
     n_neighbors = min(RECONCILE_NEIGHBORS, len(vectors))
     scores_all, indices_all = index.search(mat, n_neighbors)
@@ -1860,6 +1849,27 @@ _CREDENTIAL_NOT_STORED = (
     "it. The user's message is still in this chat, as it was sent."
 )
 
+#: Two letters in a row, or any letter outside ASCII: words a later search can match.
+_NAMES_WHAT_IT_IS = re.compile(r"[A-Za-z]{2}|[^\W\d_\x00-\x7f]")
+
+
+def _bare_value_refusal(fact: str) -> Optional[dict]:
+    """The refusal for a fact with no words ("192.168.1.1"), else None.
+
+    A later chat finds a memory by its words, so a bare value is never found
+    and couldn't be read if it were.
+    """
+    if not fact.strip() or _NAMES_WHAT_IT_IS.search(fact):
+        return None
+    return {
+        "status": "error",
+        "message": (
+            f'Not stored: "{fact}" has no words saying what it is, so a later '
+            "chat could neither find nor use it. Call again with the user's full "
+            'statement, e.g. "The office printer is at 10.0.0.7".'
+        ),
+    }
+
 
 class MemoryMixin(ProceduralMemoryMixin):
     """
@@ -1869,7 +1879,7 @@ class MemoryMixin(ProceduralMemoryMixin):
     - Working context via system prompt (preferences, facts, errors, upcoming)
     - Auto tool call logging with error learning
     - Conversation persistence with Mem0-style LLM extraction
-    - Hybrid search: FAISS vector + BM25 FTS5 + RRF fusion
+    - Hybrid search: exact vector + BM25 FTS5 + RRF fusion
     - Conversation consolidation for old sessions
     - Background memory reconciliation for conflict detection
     - 6 tools for the LLM (remember, recall, update_memory, forget, forget_everything,
@@ -1887,7 +1897,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """Initialize the memory subsystem (v2 startup sequence).
 
         Creates/gets a MemoryStore instance, validates Lemonade embedding
-        connectivity, backfills embeddings, builds FAISS index, applies
+        connectivity, backfills embeddings, builds the vector index, applies
         confidence decay, runs reconciliation, and consolidates old sessions.
 
         Call this BEFORE super().__init__() in your agent's __init__.
@@ -1949,10 +1959,10 @@ class MemoryMixin(ProceduralMemoryMixin):
             self._incognito = True
             self._original_user_input = None
             self._embedder = None
-            self._faiss_index = None
-            self._faiss_id_map = []
-            self._proc_faiss_index = None
-            self._proc_faiss_id_map = []
+            self._vector_index = None
+            self._vector_id_map = []
+            self._proc_vector_index = None
+            self._proc_vector_id_map = []
             self._recalled_skill_prompt = ""
             self._recalled_skills = []
             self._memory_post_init_pending = False
@@ -1979,16 +1989,16 @@ class MemoryMixin(ProceduralMemoryMixin):
         self._embedder = None
         self._memory_write_failures: Dict[str, int] = {}
 
-        # FAISS index state
-        self._faiss_index = None
-        self._faiss_id_map: List[str] = []  # faiss_position -> knowledge_id
+        # Vector index state
+        self._vector_index = None
+        self._vector_id_map: List[str] = []  # index position -> knowledge_id
 
-        # Procedures FAISS index state — a SEPARATE index over
+        # Procedures vector index state — a SEPARATE index over
         # procedures.embedding (the when_to_use trigger vector), distinct from
         # the knowledge index above so goal→procedure recall never pollutes, or
         # is polluted by, knowledge search (procedural memory).
-        self._proc_faiss_index = None
-        self._proc_faiss_id_map: List[str] = []  # faiss_position -> procedure_id
+        self._proc_vector_index = None
+        self._proc_vector_id_map: List[str] = []  # index position -> procedure_id
 
         # Per-turn recalled-skill injection (RECALL). Holds the rendered
         # procedure body(ies) recall_skill matched for the current goal; it rides
@@ -2046,7 +2056,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """Embed one string and return the live embedder's dimension.
 
         Different embedders (e.g. the NPU FLM one) have different dims, so the
-        FAISS index must match the active model, not a constant (#1744).
+        vector index must match the active model, not a constant (#1744).
         """
         self._get_embedder()
         return int(self._embed_text("connectivity test").shape[0])
@@ -2156,7 +2166,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """
         # Step 2: Validate Lemonade embedding service connectivity.
         #
-        # Memory v2 needs an embedding service to function (FAISS index, hybrid
+        # Memory v2 needs an embedding service to function (vector index, hybrid
         # search, reconciliation).  Lemonade is the canonical provider — but
         # if it's unreachable at agent-startup time we degrade to a memory-
         # disabled session rather than crashing the agent.  Real-world
@@ -2256,13 +2266,13 @@ class MemoryMixin(ProceduralMemoryMixin):
         if backfilled > 0:
             logger.info("[MemoryMixin] backfilled %d embeddings", backfilled)
 
-        # Step 4: Rebuild FAISS index from stored embeddings
-        self._rebuild_faiss_index()
+        # Step 4: Rebuild the vector index from stored embeddings
+        self._rebuild_vector_index()
 
-        # Step 4b: Rebuild the SEPARATE procedures FAISS index. Empty
+        # Step 4b: Rebuild the SEPARATE procedures vector index. Empty
         # until skill synthesis stores procedures, so this is a no-op cost for
         # users without procedural memory yet.
-        self._rebuild_proc_faiss_index()
+        self._rebuild_proc_vector_index()
 
         # Step 5: apply_confidence_decay()
         self._memory_store.apply_confidence_decay()
@@ -2287,14 +2297,14 @@ class MemoryMixin(ProceduralMemoryMixin):
                     stamped or "an unrecorded, pre-2026-07 embedder",
                     self._embedding_model,
                 )
-            with self._get_faiss_lock():
-                self._faiss_index = None
-                self._faiss_id_map = []
-            self._proc_faiss_index = None
-            self._proc_faiss_id_map = []
+            with self._get_vector_lock():
+                self._vector_index = None
+                self._vector_id_map = []
+            self._proc_vector_index = None
+            self._proc_vector_id_map = []
             return
-        self._rebuild_faiss_index()
-        self._rebuild_proc_faiss_index()
+        self._rebuild_vector_index()
+        self._rebuild_proc_vector_index()
 
     def _init_system_context_at_startup(self) -> None:
         """Store system context; a failure is logged, never fatal to start-up."""
@@ -2519,7 +2529,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """
         vec = self._embed_text(content)
         self.memory_store.store_embedding(knowledge_id, _embedding_to_blob(vec))
-        self._faiss_add(knowledge_id, vec)
+        self._vector_add(knowledge_id, vec)
 
     # ------------------------------------------------------------------
     # Degraded-state reporting
@@ -2757,7 +2767,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             results = embedder.embed([text], model=model)
             vec = np.array(results[0], dtype=np.float32)
 
-            # L2-normalize for cosine similarity via IndexFlatIP
+            # L2-normalize so the inner-product index scores cosine similarity
             norm = np.linalg.norm(vec)
             if norm > 0:
                 vec = vec / norm
@@ -2829,7 +2839,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         old_vector_dropped = True
         if replace:
             try:
-                self._faiss_remove(knowledge_id)
+                self._vector_remove(knowledge_id)
             except Exception as e:  # restart rebuilds the index from the DB
                 old_vector_dropped = False
                 self._note_memory_write_failure(
@@ -2860,53 +2870,43 @@ class MemoryMixin(ProceduralMemoryMixin):
             )
             return False
         if old_vector_dropped:
-            self._faiss_add(knowledge_id, vec)
+            self._vector_add(knowledge_id, vec)
         return True
 
     # ==================================================================
-    # FAISS Index Lifecycle
+    # Vector Index Lifecycle
     # ==================================================================
 
-    def _get_faiss_lock(self):
+    def _get_vector_lock(self):
         """Serialize knowledge-index mutation against search.
 
         Background extraction adds and removes vectors while a turn may be
-        searching; a FAISS index rebuilt mid-search hands back stale positions.
-        Reentrant because ``_faiss_remove`` falls back to a full rebuild.
+        searching; an index rebuilt mid-search hands back stale positions.
+        Reentrant so a holder can call the locked helpers.
         """
-        lock = getattr(self, "_faiss_lock", None)
+        lock = getattr(self, "_vector_lock", None)
         if lock is None:
             with _EXTRACTION_STATE_LOCK:
-                lock = getattr(self, "_faiss_lock", None)
+                lock = getattr(self, "_vector_lock", None)
                 if lock is None:
                     lock = threading.RLock()
-                    self._faiss_lock = lock
+                    self._vector_lock = lock
         return lock
 
-    def _rebuild_faiss_index(self) -> None:
-        """Build FAISS IndexFlatIP from stored embedding BLOBs.
+    def _rebuild_vector_index(self) -> None:
+        """Build the inner-product index from stored embedding BLOBs.
 
-        IndexFlatIP on L2-normalized vectors = cosine similarity.
+        Inner product on L2-normalized vectors = cosine similarity.
         """
-        with self._get_faiss_lock():
-            self._rebuild_faiss_index_locked()
+        with self._get_vector_lock():
+            self._rebuild_vector_index_locked()
 
-    def _rebuild_faiss_index_locked(self) -> None:
-        """Body of ``_rebuild_faiss_index``. Must hold the FAISS lock."""
-        try:
-            import faiss
-        except ImportError:
-            logger.warning(
-                "[MemoryMixin] faiss-cpu not installed; vector search disabled"
-            )
-            self._faiss_index = None
-            self._faiss_id_map = []
-            return
-
+    def _rebuild_vector_index_locked(self) -> None:
+        """Body of ``_rebuild_vector_index``. Must hold the index lock."""
         store = self._memory_store
         items = store.iter_items_with_embeddings(include_sensitive=True)
 
-        index = faiss.IndexFlatIP(self._embedding_dim)
+        index = FlatIndex(self._embedding_dim, METRIC_INNER_PRODUCT)
         id_map = []
         skipped = 0
 
@@ -2942,27 +2942,27 @@ class MemoryMixin(ProceduralMemoryMixin):
                 skipped,
             )
 
-        self._faiss_index = index
-        self._faiss_id_map = id_map
-        logger.info("[MemoryMixin] FAISS index rebuilt: %d vectors", index.ntotal)
+        self._vector_index = index
+        self._vector_id_map = id_map
+        logger.info("[MemoryMixin] vector index rebuilt: %d vectors", index.ntotal)
 
-    def _faiss_add(self, knowledge_id: str, vec: np.ndarray) -> None:
-        """Add a single vector to the FAISS index (incremental update on store).
+    def _vector_add(self, knowledge_id: str, vec: np.ndarray) -> None:
+        """Add a single vector to the index (incremental update on store).
 
         Skips if the knowledge_id already exists (dedup safe).
         """
-        with self._get_faiss_lock():
-            if self._faiss_index is None:
+        with self._get_vector_lock():
+            if self._vector_index is None:
                 return
             try:
                 # Avoid duplicate entries (e.g., when store() deduped to existing ID)
-                if knowledge_id in self._faiss_id_map:
+                if knowledge_id in self._vector_id_map:
                     return
                 norm = np.linalg.norm(vec)
                 if norm > 0:
                     vec = vec / norm
-                self._faiss_index.add(vec.reshape(1, -1))
-                self._faiss_id_map.append(knowledge_id)
+                self._vector_index.add(vec.reshape(1, -1))
+                self._vector_id_map.append(knowledge_id)
             except Exception as e:  # vector is stored; restart rebuilds the index
                 self._note_memory_write_failure(
                     WRITE_FAILURE_INDEX,
@@ -2973,46 +2973,17 @@ class MemoryMixin(ProceduralMemoryMixin):
                     e,
                 )
 
-    def _faiss_remove(self, knowledge_id: str) -> None:
-        """Remove a vector from FAISS index by knowledge_id.
-
-        FAISS IndexFlatIP doesn't support direct removal, so we rebuild
-        the index without the removed item. For small indexes (<10k) this
-        is fast enough (<100ms).
-        """
-        with self._get_faiss_lock():
-            if self._faiss_index is None or knowledge_id not in self._faiss_id_map:
+    def _vector_remove(self, knowledge_id: str) -> None:
+        """Remove a vector from the index by knowledge_id."""
+        with self._get_vector_lock():
+            if self._vector_index is None or knowledge_id not in self._vector_id_map:
                 return
-            try:
-                idx = self._faiss_id_map.index(knowledge_id)
+            idx = self._vector_id_map.index(knowledge_id)
+            self._vector_index.remove([idx])
+            del self._vector_id_map[idx]
 
-                import faiss
-
-                # Reconstruct all vectors except the removed one
-                n = self._faiss_index.ntotal
-                if n <= 1:
-                    self._faiss_index = faiss.IndexFlatIP(self._embedding_dim)
-                    self._faiss_id_map = []
-                    return
-
-                all_vecs = np.zeros((n, self._embedding_dim), dtype=np.float32)
-                for i in range(n):
-                    all_vecs[i] = self._faiss_index.reconstruct(i)
-
-                # Remove the target vector
-                keep_vecs = np.delete(all_vecs, idx, axis=0)
-                keep_ids = self._faiss_id_map[:idx] + self._faiss_id_map[idx + 1 :]
-
-                new_index = faiss.IndexFlatIP(self._embedding_dim)
-                new_index.add(keep_vecs)
-                self._faiss_index = new_index
-                self._faiss_id_map = keep_ids
-            except Exception as e:
-                logger.debug("[MemoryMixin] FAISS remove failed, rebuilding: %s", e)
-                self._rebuild_faiss_index_locked()
-
-    def _faiss_search(self, query_vec: np.ndarray, top_k: int) -> List[tuple]:
-        """Search FAISS index for top_k nearest neighbors.
+    def _vector_search(self, query_vec: np.ndarray, top_k: int) -> List[tuple]:
+        """Search the index for the top_k nearest neighbors.
 
         Args:
             query_vec: L2-normalized query vector.
@@ -3022,24 +2993,22 @@ class MemoryMixin(ProceduralMemoryMixin):
             List of (knowledge_id, score) tuples, sorted by score descending.
 
         Raises:
-            RuntimeError: on a dimension mismatch with the index, or when a
-                second OpenMP runtime makes the native search fatal.
+            RuntimeError: on a dimension mismatch with the index.
         """
-        with self._get_faiss_lock():
-            if self._faiss_index is None or self._faiss_index.ntotal == 0:
+        with self._get_vector_lock():
+            if self._vector_index is None or self._vector_index.ntotal == 0:
                 return []
 
-            query = _validated_faiss_query(query_vec, self._faiss_index, "knowledge")
-            k = min(top_k, self._faiss_index.ntotal)
+            query = _validated_vector_query(query_vec, self._vector_index, "knowledge")
+            k = min(top_k, self._vector_index.ntotal)
             if k < 1:
-                raise ValueError(f"top_k must be >= 1 for a FAISS search, got {top_k}")
-            assert_faiss_omp_safe("Knowledge memory search")
+                raise ValueError(f"top_k must be >= 1 for a vector search, got {top_k}")
 
-            scores, indices = self._faiss_index.search(query, k)
+            scores, indices = self._vector_index.search(query, k)
             results = []
             for score, idx in zip(scores[0], indices[0]):
-                if idx >= 0 and idx < len(self._faiss_id_map):
-                    results.append((self._faiss_id_map[idx], float(score)))
+                if idx >= 0 and idx < len(self._vector_id_map):
+                    results.append((self._vector_id_map[idx], float(score)))
             return results
 
     # ==================================================================
@@ -3100,7 +3069,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         """Full hybrid search: vector + BM25 fused by RRF.
 
         1. Embed the query via _embed_text()
-        2. FAISS cosine search: top_k × 4 candidates
+        2. Vector cosine search: top_k × 4 candidates
         3. FTS5 BM25 via self._memory_store.search(): top_k × 4 candidates
         4. Deduplicate by ID, apply RRF fusion
         5. Return final top_k
@@ -3130,11 +3099,11 @@ class MemoryMixin(ProceduralMemoryMixin):
         # Step 1: Embed the query (HARD REQUIREMENT — no BM25-only fallback)
         query_vec = self._embed_text(query)
 
-        # Step 2: FAISS cosine search, then resolve exactly the hit IDs with
+        # Step 2: Vector cosine search, then resolve exactly the hit IDs with
         # the filters applied in SQL.
         vector_results = []
-        faiss_hits = self._faiss_search(query_vec, oversample)
-        if faiss_hits:
+        vector_hits = self._vector_search(query_vec, oversample)
+        if vector_hits:
             candidate_pool = store.get_items_with_embeddings(
                 category=category,
                 context=context,
@@ -3142,13 +3111,13 @@ class MemoryMixin(ProceduralMemoryMixin):
                 include_sensitive=include_sensitive,
                 time_from=time_from,
                 time_to=time_to,
-                ids=[kid for kid, _score in faiss_hits],
+                ids=[kid for kid, _score in vector_hits],
             )
             pool_by_id = {item["id"]: item for item in candidate_pool}
 
-            # Preserve FAISS ranking order, only keep items that pass filters.
+            # Preserve vector ranking order, only keep items that pass filters.
             # The embedding BLOB is for the index; results go to the model.
-            for kid, _score in faiss_hits:
+            for kid, _score in vector_hits:
                 item = pool_by_id.get(kid)
                 if item is not None:
                     item.pop("embedding", None)
@@ -3214,7 +3183,9 @@ class MemoryMixin(ProceduralMemoryMixin):
 
         # Step 5: Return final top_k by RRF score
         sorted_ids = sorted(rrf_scores, key=rrf_scores.get, reverse=True)
-        final_ids = sorted_ids[:top_k]
+        final_ids = [
+            kid for kid in sorted_ids if not self._other_workspace(all_items[kid])
+        ][:top_k]
         results = [all_items[kid] for kid in final_ids]
 
         # Step 6: Bump confidence + use_count on recalled items.
@@ -3239,7 +3210,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         contexts = None if ctx == "global" else (ctx, "global")
         words = _forget_words(description)
         similarity = dict(
-            self._faiss_search(self._embed_text(description), TURN_RECALL_FIELD_SIZE)
+            self._vector_search(self._embed_text(description), TURN_RECALL_FIELD_SIZE)
         )
         candidates = []
         for item in self._hybrid_search(
@@ -3496,6 +3467,15 @@ class MemoryMixin(ProceduralMemoryMixin):
                         str(op.get("content", ""))[:80],
                     )
                     continue
+                if op_type in ("add", "update") and _claims_file_state(
+                    str(op.get("content", ""))
+                ):
+                    logger.info(
+                        "[MemoryMixin] not stored: proposed memory says what a "
+                        "file holds, which changes; it is read again instead: %s",
+                        str(op.get("content", ""))[:80],
+                    )
+                    continue
                 if op_type in ("add", "update") and not self._normalize_extracted_tags(
                     op
                 ):
@@ -3714,6 +3694,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         context: Optional[str] = None,
         said_at: Optional[str] = None,
         erase_count: Optional[int] = None,
+        workspace: Optional[str] = None,
     ) -> _ExtractionCounts:
         """Execute the operations returned by _extract_via_llm().
 
@@ -3731,6 +3712,8 @@ class MemoryMixin(ProceduralMemoryMixin):
                 that is not stored again from it.
             erase_count: ``MemoryStore.erase_count()`` when the turn began.
                 Once memory is erased since, nothing more is applied.
+            workspace: Context for memories about the turn's workspace (see
+                ``_WORKSPACE_EXTRACTED_CATEGORIES``), or None.
 
         Returns:
             How many memories were stored, updated and deleted.
@@ -3783,7 +3766,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                         domain=op.get("domain"),
                         due_at=op.get("due_at") or None,
                         source="llm_extract",
-                        context=target_context,
+                        context=_extracted_context(
+                            op, op["category"], target_context, workspace
+                        ),
                     )
                     applied.stored += 1
                     self._embed_and_index(new_id, op["content"], "extracted memory")
@@ -3819,7 +3804,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                         domain=op.get("domain"),
                         due_at=op.get("due_at") or inherited_due,
                         source="llm_extract",
-                        context=target_context,
+                        context=_extracted_context(
+                            op, new_category, target_context, workspace
+                        ),
                     )
                     applied.updated += 1
                     # Only supersede when store() actually created a new row.
@@ -3828,7 +3815,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                     # it from every active query (recall, get_by_category).
                     if new_id != old_id:
                         store.update(old_id, superseded_by=new_id)
-                        self._faiss_remove(old_id)
+                        self._vector_remove(old_id)
                     self._embed_and_index(new_id, op["content"], "updated memory")
 
                 elif op_type == "delete":
@@ -3839,7 +3826,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                             "Extraction cannot delete privileged memory rows"
                         )
                     if store.delete(kid):
-                        self._faiss_remove(kid)
+                        self._vector_remove(kid)
                         applied.deleted += 1
                         # Id only: the row may be sensitive and gaia.log is shared.
                         logger.info(
@@ -3861,6 +3848,37 @@ class MemoryMixin(ProceduralMemoryMixin):
     # ==================================================================
     # Deferred Post-Init (requires self.chat / AgentSDK)
     # ==================================================================
+
+    def _user_asked_for_sensitive(self) -> bool:
+        """Whether the user's own message this turn asks for sensitive items.
+
+        Only the user's words count, so text read from a file or page can't
+        unlock them.
+        """
+        text = getattr(self, "_memory_turn_query", None) or ""
+        return bool(_SENSITIVE_ASK.search(text))
+
+    def _memory_upkeep_held_for_cloud(self) -> bool:
+        """True when upkeep must wait because the chat model runs in the cloud.
+
+        Upkeep reads older chats and stored memories into the model; the cloud
+        notice covers only the conversation at hand, so it stays pending until
+        a turn runs on a local model.
+        """
+        locate = getattr(self, "_inference_location", None)
+        if not callable(locate):
+            return False
+        location = locate()
+        if not location.remote:
+            return False
+        if not getattr(self, "_memory_upkeep_cloud_logged", False):
+            self._memory_upkeep_cloud_logged = True
+            logger.info(
+                "[MemoryMixin] memory upkeep held: chat runs on %s, a cloud "
+                "provider; it runs on the next turn with a local model",
+                location.display,
+            )
+        return True
 
     def _run_memory_post_init(self) -> None:
         """Run LLM-dependent startup steps deferred from init_memory().
@@ -4196,7 +4214,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             Dict with {pairs_checked, reinforced, contradicted, weakened, neutral}.
         """
         self._finish_deferred_memory_init()
-        if self._faiss_index is None or self._faiss_index.ntotal < 2:
+        if self._vector_index is None or self._vector_index.ntotal < 2:
             return empty_reconcile_result()
 
         def classify(prompt: str) -> str:
@@ -4216,7 +4234,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             classify,
             max_pairs=max_pairs,
             embedding_dim=self._embedding_dim,
-            on_superseded=self._faiss_remove,
+            on_superseded=self._vector_remove,
         )
 
     # ------------------------------------------------------------------
@@ -4363,7 +4381,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             return
         self._seen_erase_count = erase_count
         logger.info("[MemoryMixin] memory was erased elsewhere; dropping it here")
-        self._rebuild_faiss_index()
+        self._rebuild_vector_index()
         self._refresh_stable_memory_prompt()
 
     def _refresh_if_shown(self, knowledge_id: str) -> None:
@@ -4630,14 +4648,14 @@ class MemoryMixin(ProceduralMemoryMixin):
         peanuts". Skips what the stable prompt already shows, and doesn't count
         as a use (no confidence bump), because the model didn't ask for it.
         """
-        index = getattr(self, "_faiss_index", None)
+        index = getattr(self, "_vector_index", None)
         if not query or not query.strip() or index is None or index.ntotal == 0:
             return []
         shown = getattr(self, "_stable_memory_ids", set())
         ctx = self._memory_context
         # A default (global) session is unscoped and reads every context.
         contexts = None if ctx == "global" else (ctx, "global")
-        hits = self._faiss_search(self._embed_text(query), TURN_RECALL_FIELD_SIZE)
+        hits = self._vector_search(self._embed_text(query), TURN_RECALL_FIELD_SIZE)
         bar = TURN_RECALL_SURE_SIMILARITY
         if len(hits) >= TURN_RECALL_MIN_FIELD:
             scores = [score for _kid, score in hits]
@@ -4671,6 +4689,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 or _is_lesson(item)
                 or not self._replayable_now(item)
                 or (contexts is not None and item.get("context") not in contexts)
+                or self._other_workspace(item)
             ):
                 continue
             candidates.append((item, score))
@@ -4863,7 +4882,11 @@ class MemoryMixin(ProceduralMemoryMixin):
         scope = context if context != "global" else None
         return self._redact_credentials(
             self._memory_store.get_by_category_contexts(
-                category, scope, limit=limit, newest_first=newest_first
+                category,
+                scope,
+                limit=limit,
+                newest_first=newest_first,
+                workspace=self._lesson_context() if scope is None else None,
             )
         )
 
@@ -4920,7 +4943,12 @@ class MemoryMixin(ProceduralMemoryMixin):
         # memory-off agent keeps it pending for its first memory-on turn.
         stopped = cancel is not None and cancel.is_set()
         pending = getattr(self, "_memory_post_init_pending", False)
-        if not incognito and pending and not stopped:
+        if (
+            not incognito
+            and pending
+            and not stopped
+            and not self._memory_upkeep_held_for_cloud()
+        ):
             if progress:
                 progress("Tidying memory")
             self._memory_post_init_pending = False
@@ -4962,10 +4990,13 @@ class MemoryMixin(ProceduralMemoryMixin):
             self._turn_erase_count = store.erase_count() if store else None
 
             # Run deferred LLM startup tasks on first real query (after self.chat
-            # exists). Not in a private or memory-off turn: upkeep sends existing
-            # memories to this turn's model, so it waits for a memory-on turn.
-            if not memory_writes_refused(self) and getattr(
-                self, "_memory_post_init_pending", False
+            # exists). Not in a private or memory-off turn, nor on a cloud model:
+            # upkeep sends older chats and memories to this turn's model, so it
+            # waits for a memory-on turn on a local model.
+            if (
+                not memory_writes_refused(self)
+                and getattr(self, "_memory_post_init_pending", False)
+                and not self._memory_upkeep_held_for_cloud()
             ):
                 self._memory_post_init_pending = False
                 with turn_metrics.pre_turn_span(self, "memory_post_init"):
@@ -5755,6 +5786,21 @@ class MemoryMixin(ProceduralMemoryMixin):
             return str(min(directories, key=lambda p: (len(p.parts), str(p))))
         return str(Path.cwd().resolve())
 
+    def _extraction_workspace(self) -> Optional[str]:
+        """The workspace context extracted project facts go under, or None.
+
+        Only inside a real project: outside one the lesson key falls back to
+        an approved folder or the start folder, which would hide a general
+        chat's facts from a chat started anywhere else.
+        """
+        from gaia.agents.base.project_map import resolve_project_root
+        from gaia.agents.tools.workspace_paths import _workspace_default
+
+        explicit = getattr(getattr(self, "config", None), "project_root", None)
+        if not resolve_project_root(explicit, start=_workspace_default(self)):
+            return None
+        return self._lesson_context()
+
     def _lesson_context(self) -> str:
         """Memory context for this workspace's lessons, fixed for the session.
 
@@ -5764,9 +5810,21 @@ class MemoryMixin(ProceduralMemoryMixin):
         cached = getattr(self, "_lesson_context_cache", None)
         if cached is None:
             cached = self._lesson_context_cache = (
-                f"workspace:{self._lesson_workspace_root()}"
+                f"{WORKSPACE_CONTEXT_PREFIX}{self._lesson_workspace_root()}"
             )
         return cached
+
+    def _other_workspace(self, item: Dict) -> bool:
+        """Whether *item* belongs to a workspace other than this session's.
+
+        A global session reads every context, so without this one project's
+        facts reach every other project's chats.
+        """
+        context = item.get("context") or ""
+        return (
+            context.startswith(WORKSPACE_CONTEXT_PREFIX)
+            and context != self._lesson_context()
+        )
 
     def _workspace_lessons(self, limit: int = LESSON_LOOKUP_LIMIT) -> List[Dict]:
         """This workspace's lessons, most confident first."""
@@ -6347,6 +6405,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                 or datetime.now().astimezone().isoformat(),
                 erase_count=getattr(self, "_turn_erase_count", None),
                 user_forgot=getattr(self, "_turn_forgot", False),
+                workspace=self._extraction_workspace() if ctx == "global" else None,
             )
         )
 
@@ -6533,6 +6592,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                     context=job.context,
                     said_at=job.said_at,
                     erase_count=job.erase_count,
+                    workspace=job.workspace,
                 )
                 if operations
                 else _ExtractionCounts()
@@ -6764,6 +6824,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                     + " Use a password manager instead.",
                 }
 
+            if (bare := _bare_value_refusal(fact)) is not None:
+                return bare
+
             if category not in UNSOURCED_CATEGORIES and mixin._unrequested_material(
                 fact
             ):
@@ -6866,6 +6929,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             time_to = _normalize_time_to(time_to)
             _recall_t0 = time.perf_counter()
             withheld = 0
+            show_sensitive = mixin._user_asked_for_sensitive()
             unfiltered = not any(
                 [query, category, domain, context, entity, time_from, time_to]
             )
@@ -6887,7 +6951,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                     category=category or None,
                     context=context or None,
                     entity=entity or None,
-                    include_sensitive=True,  # LLM can access sensitive via explicit recall
+                    include_sensitive=show_sensitive,
                     top_k=limit,
                     time_from=time_from or None,
                     time_to=time_to or None,
@@ -6976,13 +7040,10 @@ class MemoryMixin(ProceduralMemoryMixin):
                 results = filtered[offset : offset + limit]
             else:
                 # ``context=""`` is an equality filter matching nothing.
-                # A filterless browse is the probe a greeting makes, and on a
-                # cloud session what it returns leaves the machine — so it
-                # alone holds back sensitive rows; any filter brings them back.
                 _db_t0 = time.perf_counter()
                 page = mixin._memory_store.get_all_knowledge(
                     context=context or None,
-                    sensitive=False if unfiltered else None,
+                    sensitive=None if show_sensitive else False,
                     # Matches Memory > About you, which the user can see and forget.
                     about_user=unfiltered,
                     limit=limit,
@@ -6993,11 +7054,11 @@ class MemoryMixin(ProceduralMemoryMixin):
                     (time.perf_counter() - _db_t0) * 1000,
                 )
                 results = page.get("items", [])
-                if unfiltered:
+                if not show_sensitive:
                     withheld = mixin._memory_store.get_all_knowledge(
                         context=context or None,
                         sensitive=True,
-                        about_user=True,
+                        about_user=unfiltered,
                         limit=1,
                     ).get("total", 0)
 
@@ -7011,18 +7072,23 @@ class MemoryMixin(ProceduralMemoryMixin):
                 domain,
             )
 
-            # Items the user explicitly MARKED sensitive stay accessible here
-            # (per spec) — but a credential nobody ever classified is not that
-            # case, and was coming back verbatim. Mask by shape as well as by
-            # flag, or "what do you remember about me?" recites a passphrase,
-            # and on a remote backend sends it off the machine.
+            # Items marked sensitive reach the model only when the user's own
+            # message asks for them, so injected text can't read them out.
+            page_full = len(results) == limit
+            if not show_sensitive:
+                kept = [r for r in results if not r.get("sensitive")]
+                withheld += len(results) - len(kept)
+                results = kept
+
+            # A credential nobody ever classified is not marked sensitive, and
+            # was coming back verbatim. Mask by shape as well as by flag.
             results = self._redact_credentials(results)
 
             found = {
                 "status": "found" if results else "empty",
                 "count": len(results),
                 "offset": offset,
-                "has_more": len(results) == limit,  # hint: call again with offset+limit
+                "has_more": page_full,  # hint: call again with offset+limit
                 "results": results,
             }
             if withheld:
@@ -7030,8 +7096,9 @@ class MemoryMixin(ProceduralMemoryMixin):
                 found["sensitive_withheld"] = withheld
                 found["note"] = (
                     f"{withheld} sensitive entr{'y' if withheld == 1 else 'ies'} "
-                    "not listed. Recall with any filter (for example a category "
-                    "or a time range) to see them, e.g. to forget them."
+                    "not listed. They are listed only when the user's own "
+                    "message asks for sensitive or private memories, or to "
+                    "forget something."
                 )
             if not results:
                 found["message"] = (
@@ -7074,6 +7141,8 @@ class MemoryMixin(ProceduralMemoryMixin):
                         "status": "skipped",
                         "message": _CREDENTIAL_NOT_STORED,
                     }
+                if (bare := _bare_value_refusal(content)) is not None:
+                    return bare
                 # Untruncated: the store checks it for markup, then truncates.
                 kwargs["content"] = content
             if category:
@@ -7205,7 +7274,7 @@ class MemoryMixin(ProceduralMemoryMixin):
                         )
             if erased_ids:
                 for kid in erased_ids:
-                    mixin._faiss_remove(kid)
+                    mixin._vector_remove(kid)
                     mixin._refresh_if_shown(kid)
                 copies = (
                     f" It was saved {len(erased_ids)} times; all "
@@ -7281,7 +7350,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             finally:
                 # The rows may be gone even when the scrub fails; stop using them.
                 mixin._seen_erase_count = mixin._memory_store.erase_count()
-                mixin._rebuild_faiss_index()
+                mixin._rebuild_vector_index()
                 mixin._refresh_stable_memory_prompt()
             return {
                 "status": "cleared",
@@ -7396,6 +7465,15 @@ class MemoryMixin(ProceduralMemoryMixin):
             ]
             hidden = len(results) - len(kept)
             results = kept
+            sensitive_hidden = 0
+            if not mixin._user_asked_for_sensitive():
+                kept = [
+                    r
+                    for r in results
+                    if not store.mentions_sensitive(r.get("content", ""))
+                ]
+                sensitive_hidden = len(results) - len(kept)
+                results = kept
             if results:
                 found = {
                     "status": "found",
@@ -7404,7 +7482,21 @@ class MemoryMixin(ProceduralMemoryMixin):
                 }
                 if hidden:
                     found["forgotten_hidden"] = hidden
+                if sensitive_hidden:
+                    found["sensitive_withheld"] = sensitive_hidden
                 return found
+            if sensitive_hidden:
+                return {
+                    "status": "empty",
+                    "count": 0,
+                    "results": [],
+                    "sensitive_withheld": sensitive_hidden,
+                    "message": (
+                        f"{sensitive_hidden} matching turn(s) mention a memory "
+                        "marked sensitive. They are shown only when the user's "
+                        "own message asks for sensitive or private memories."
+                    ),
+                }
             if hidden:
                 return {
                     "status": "empty",

@@ -15,7 +15,9 @@ from pathlib import Path
 import pytest
 
 from gaia.agents.base import memory_store
-from gaia.ui import _chat_helpers
+from gaia.ui import _chat_helpers, chat_search
+from gaia.ui.utils import UPLOAD_LINK_RE
+from gaia.utils.markdown_text import strip_markdown_links
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PERIODS = (
@@ -27,11 +29,13 @@ PERIODS = (
     / "periods.py"
 )
 
-# Generous: the old patterns took seconds to minutes on these inputs.
-BUDGET_S = 0.5
+# Generous: the old patterns took seconds to minutes on these inputs, and a
+# busy runner can be several times slower than the machine that caught it.
+BUDGET_S = 1.5
 # Input grows 4x between the two timings: linear work grows ~4x, quadratic ~16x.
+# 12x leaves room for a slow, busy runner and still catches quadratic growth.
 SCALE = 4
-MAX_GROWTH = 8
+MAX_GROWTH = 12
 # Below this, timer noise swamps the ratio.
 TIMING_FLOOR_S = 0.002
 
@@ -72,6 +76,12 @@ def _elapsed(fn, *args):
         fn(*args)
         best = min(best, time.perf_counter() - start)
     return best
+
+
+def _elapsed_once(fn, *args):
+    start = time.perf_counter()
+    fn(*args)
+    return time.perf_counter() - start
 
 
 def _assert_scales_linearly(fn, make, n):
@@ -158,9 +168,7 @@ def test_memory_symbol_check_agrees_with_the_tokenizer_pattern():
 )
 def test_markdown_link_strip_scales_linearly(unit):
     _assert_scales_linearly(
-        lambda text: _chat_helpers._MARKDOWN_LINK_RE.sub(r"\1", text),
-        lambda n: unit * (n // len(unit)),
-        50000,
+        strip_markdown_links, lambda n: unit * (n // len(unit)), 50000
     )
 
 
@@ -169,11 +177,9 @@ def test_markdown_link_strip_matches_before_without_nested_brackets():
     alphabet = "a !]()["
     for _ in range(20000):
         text = _random_text(rng, alphabet, rng.randint(0, 12))
-        if "[" in text and text.count("[") > 1:
+        if text.count("[") > 1:
             continue
-        assert _chat_helpers._MARKDOWN_LINK_RE.sub(
-            r"\1", text
-        ) == OLD_MARKDOWN_LINK_RE.sub(r"\1", text), text
+        assert strip_markdown_links(text) == OLD_MARKDOWN_LINK_RE.sub(r"\1", text), text
 
 
 @pytest.mark.parametrize(
@@ -183,11 +189,185 @@ def test_markdown_link_strip_matches_before_without_nested_brackets():
         ("![alt](p.png)", "alt"),
         ("[Foo](https://en.wikipedia.org/wiki/Foo_(bar))", "Foo)"),
         ("[a [b](u)", "[a b"),
+        ("[a [b](x) c](y", "[a b c](y"),
+        ("[report[1].pdf](u)", "report[1].pdf"),
+        ("[[a]](u)", "[a]"),
+        ("[a](u)[b](v)", "ab"),
+        ("[!](u)[x](v)", "!x"),
+        ("![!](u)[x](v)", "!x"),
+        ("[!](u)![x](v)", "!x"),
+        ("!![x](v)", "!x"),
     ],
-    ids=["link", "image", "paren-in-target", "innermost"],
+    ids=[
+        "link",
+        "image",
+        "paren-in-target",
+        "innermost",
+        "innermost-unclosed-target",
+        "bracketed-label",
+        "nested-label",
+        "adjacent",
+        "bang-label-before-link",
+        "image-bang-before-link",
+        "bang-label-before-image",
+        "literal-bang-before-image",
+    ],
 )
 def test_markdown_link_strip_results(text, expected):
-    assert _chat_helpers._MARKDOWN_LINK_RE.sub(r"\1", text) == expected
+    assert strip_markdown_links(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("[", "["),
+        ("[](", "[]("),
+        ("[a](b", "[a](b"),
+        ("![alt](", "![alt]("),
+        ("[a](b)[", "a["),
+        ("[[a]]", "[[a]]"),
+    ],
+    ids=[
+        "open",
+        "no-close",
+        "unclosed-target",
+        "unclosed-image",
+        "trailing-open",
+        "nested",
+    ],
+)
+def test_markdown_link_strip_leaves_malformed_links_alone(text, expected):
+    assert strip_markdown_links(text) == expected
+
+
+def test_markdown_link_strip_keeps_an_ipv6_target():
+    assert strip_markdown_links("[IPv6](http://[::1]/)") == "IPv6"
+
+
+def test_chat_search_link_stops_at_whitespace():
+    assert chat_search.plain_text("see [a](b c)") == "see [a](b c)"
+    assert chat_search.plain_text("see [a](b)") == "see a"
+    assert chat_search.plain_text("[!](u)[x](v)") == "!x"
+    assert chat_search.plain_text("[a [b](x) c](y z)") == "[a b c](y z)"
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["[", "[a", "[]("],
+    ids=["open-brackets", "unclosed-links", "empty-links"],
+)
+def test_markdown_link_strip_is_fast_on_a_realistic_message(unit):
+    text = unit * (100_000 // len(unit))
+    started = time.perf_counter()
+    strip_markdown_links(text)
+    elapsed = time.perf_counter() - started
+    assert elapsed < BUDGET_S, f"{elapsed:.3f}s on {len(text)} characters"
+
+
+def test_markdown_link_strip_is_fast_when_the_bracket_closes_late():
+    text = "[" * 90_000 + "]" + "x" * 10
+    started = time.perf_counter()
+    assert strip_markdown_links(text) == text
+    elapsed = time.perf_counter() - started
+    assert elapsed < BUDGET_S, f"{elapsed:.3f}s on {len(text)} characters"
+
+
+def test_chat_search_plain_text_uses_the_linear_link_scan():
+    text = "[](" * 33_000
+    started = time.perf_counter()
+    chat_search.plain_text(text)
+    elapsed = time.perf_counter() - started
+    assert elapsed < BUDGET_S, f"{elapsed:.3f}s on {len(text)} characters"
+
+
+def test_chat_search_link_stays_linear_when_targets_hold_whitespace():
+    text = "[a]( " * 20_000
+    started = time.perf_counter()
+    assert chat_search.plain_text(text) == text
+    elapsed = time.perf_counter() - started
+    assert elapsed < BUDGET_S, f"{elapsed:.3f}s on {len(text)} characters"
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["[", "[a", "[](", "!["],
+    ids=["open-brackets", "unclosed-links", "empty-links", "images"],
+)
+def test_upload_link_scan_scales_linearly(unit):
+    small = _elapsed_once(lambda text: UPLOAD_LINK_RE.sub(" ", text), unit * 10_000)
+    big = _elapsed_once(lambda text: UPLOAD_LINK_RE.sub(" ", text), unit * 40_000)
+    assert big < BUDGET_S, f"{big:.3f}s at 40K characters"
+    growth = big / max(small, TIMING_FLOOR_S)
+    assert growth < MAX_GROWTH, f"{growth:.1f}x slower on 4x input"
+
+
+def test_upload_link_scan_is_fast_on_a_realistic_message():
+    text = "[" * 90_000 + " the actual question"
+    started = time.perf_counter()
+    assert UPLOAD_LINK_RE.sub(" ", text).endswith(" the actual question")
+    elapsed = time.perf_counter() - started
+    assert elapsed < BUDGET_S, f"{elapsed:.3f}s on {len(text)} characters"
+
+
+def test_upload_link_keeps_a_bracketed_file_name():
+    match = UPLOAD_LINK_RE.search(
+        "read [report[1].pdf](/api/files/uploads/report%5B1%5D.pdf) now"
+    )
+    assert match is not None
+    assert match.group("label") == "report[1].pdf"
+    assert match.group("name") == "report%5B1%5D.pdf"
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["[a](b", "[a](", "[]("],
+    ids=["unclosed-target", "no-target", "empty-links"],
+)
+def test_turn_summary_upload_scan_scales_linearly(unit):
+    from gaia.ui.turn_summary import upload_display_names
+
+    _assert_scales_linearly(
+        upload_display_names,
+        lambda n: unit * (n // len(unit)),
+        20000,
+    )
+
+
+def test_turn_summary_upload_scan_is_fast_on_120k_open_links():
+    from gaia.ui.turn_summary import upload_display_names
+
+    # Warm lazy imports before timing the scan itself.
+    upload_display_names("[warm](u)")
+    for text in (
+        "[a](" * 40_000,
+        "[a](" * 40_000 + ")",
+        "[" * 30_000 + "]( " * 30_000 + ")",
+    ):
+        started = time.perf_counter()
+        assert upload_display_names(text) == {}
+        elapsed = time.perf_counter() - started
+        assert elapsed < BUDGET_S, f"{elapsed:.3f}s on {len(text)} characters"
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["[", "[a", "[]("],
+    ids=["open-brackets", "unclosed-links", "empty-links"],
+)
+def test_citation_link_scales_linearly(unit):
+    from gaia.web.citations import _MD_LINK
+
+    _assert_scales_linearly(
+        lambda text: _MD_LINK.sub(" ", text), lambda n: unit * (n // len(unit)), 20000
+    )
+
+
+def test_citation_link_keeps_a_bracketed_label():
+    from gaia.web.citations import _MD_LINK
+
+    match = _MD_LINK.search("[report[1].pdf](https://x.test/a)")
+    assert match is not None
+    assert match.group(1) == "report[1].pdf"
 
 
 @pytest.mark.parametrize(

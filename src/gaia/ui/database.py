@@ -462,6 +462,8 @@ class ChatDatabase:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA busy_timeout = 5000")
+        # A deleted chat's text is overwritten, not left in free pages.
+        self._conn.execute("PRAGMA secure_delete = ON")
         enable_wal(self._conn)
         self._schema_migration_active = False
         self._init_schema()
@@ -660,7 +662,7 @@ class ChatDatabase:
         self._add_column("documents", "file_mtime", "REAL")
         self._add_column("documents", "last_error", "TEXT")
         # Why a failure is permanent (corrupted, encrypted, empty, empty_file,
-        # unsupported_workbook); NULL otherwise.
+        # unsupported_workbook, workbook_too_large); NULL otherwise.
         self._add_column("documents", "error_kind", "TEXT")
         # The server indexing it, so a restart can tell a dead index from a live one.
         self._add_column("documents", "indexing_owner", "TEXT")
@@ -1219,6 +1221,31 @@ class ChatDatabase:
             deleted = cursor.rowcount > 0
         return deleted
 
+    def expired_sessions(self, days: int) -> List[Dict[str, Any]]:
+        """Unpinned chats with no activity in the last *days* days, oldest first."""
+        with self._lock:
+            ids = [
+                row[0]
+                for row in self._conn.execute(
+                    "SELECT id FROM sessions WHERE COALESCE(pinned, 0) = 0 "
+                    "AND julianday(updated_at) < julianday('now', ?) "
+                    "ORDER BY julianday(updated_at)",
+                    (f"-{int(days)} days",),
+                )
+            ]
+        return [s for s in (self.get_session(i) for i in ids) if s is not None]
+
+    def scrub_deleted(self) -> None:
+        """Clear the write-ahead log, so deleted chats cannot be read from disk."""
+        with self._lock:
+            busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            raise sqlite3.OperationalError(
+                f"Chats were deleted from {self._db_path}, but another connection "
+                "kept its write-ahead log from being cleared, so their text may "
+                "remain there until GAIA restarts."
+            )
+
     # ── Messages ────────────────────────────────────────────────────────
 
     def add_message(
@@ -1649,6 +1676,44 @@ class ChatDatabase:
                 )
                 self._record_usage(message_id, session_id, inference_stats)
         return cursor.rowcount > 0
+
+    def get_conversation_messages(
+        self, session_id: str, message_id: int, and_below: bool = False
+    ) -> List[Dict[str, Any]]:
+        """``role``, ``content`` and ``turn_ended_at`` of the user and
+        assistant messages a delete would remove: *message_id*, and with
+        *and_below* every later one too.
+
+        ``turn_ended_at`` is when the turn's answer was saved, which is when
+        memory stores both of its turns: the reply's time for a question, the
+        message's own for an answer. A question with no reply has none.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, role, content, created_at FROM messages "
+                "WHERE session_id = ? AND id >= ? "
+                "AND role IN ('user', 'assistant') ORDER BY id",
+                (session_id, message_id),
+            ).fetchall()
+        rows = [dict(r) for r in rows]
+        if not rows or rows[0]["id"] != message_id:
+            return []
+        picked = rows if and_below else rows[:1]
+        out = []
+        for i, row in enumerate(picked):
+            if row["role"] == "assistant":
+                ended = row["created_at"]
+            else:
+                after = rows[i + 1] if i + 1 < len(rows) else None
+                ended = (
+                    after["created_at"]
+                    if after and after["role"] == "assistant"
+                    else None
+                )
+            out.append(
+                {"role": row["role"], "content": row["content"], "turn_ended_at": ended}
+            )
+        return out
 
     def delete_message(self, session_id: str, message_id: int) -> bool:
         """Delete a single message by ID.

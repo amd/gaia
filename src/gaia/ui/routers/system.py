@@ -620,6 +620,9 @@ def _loaded_chat_entry(
 # Most the Lemonade probes in /api/system/status may take together.
 _STATUS_PROBE_BUDGET_S = 20.0
 
+# Addresses a model server answered at since this backend started.
+_answered_urls: set = set()
+
 # The daemon start of GAIA's own stopped server that a status poll asked for.
 _own_server_restart: Optional[threading.Thread] = None
 _own_server_restart_failed_at: Optional[float] = None
@@ -695,7 +698,12 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     # renders the same answer. Never fatal: a banner losing its hint is far
     # better than the status endpoint failing.
     try:
-        from gaia.llm.lemonade_launcher import describe_start_hint, gaia_runs_lemonade
+        from gaia.llm.lemonade_launcher import (
+            NOT_INSTALLED_START_HINT,
+            chosen_server_start_hint,
+            describe_start_hint,
+            gaia_runs_lemonade,
+        )
 
         # GAIA starts its own server by itself; the app has nothing to tell
         # the user to run, so its own "it starts on its own" line shows.
@@ -705,6 +713,14 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             hint = describe_start_hint(_MIN_CONTEXT_SIZE)
             status.start_instruction = hint.instruction
             status.start_command = hint.command
+            status_url = resolve_lemonade_base_url()
+            # A server that answered here before is installed, just stopped.
+            if (
+                hint.instruction == NOT_INSTALLED_START_HINT
+                and status_url in _answered_urls
+            ):
+                status.start_instruction = chosen_server_start_hint(status_url)
+                status.start_command = None
     except Exception as exc:  # noqa: BLE001
         logger.warning("system status: could not resolve the start hint: %s", exc)
 
@@ -748,6 +764,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
             health_resp = await client.get(f"{base_url}/health", headers=_auth)
             if health_resp.status_code == 200:
                 status.lemonade_running = True
+                _answered_urls.add(base_url)
                 health_data = health_resp.json()
                 status.lemonade_version = health_data.get("version")
                 loaded_models = [
@@ -1512,6 +1529,35 @@ def _resolve_dynamic_tools_setting() -> tuple[bool, bool]:
     return GaiaConfig.load().dynamic_tools, False
 
 
+def _history_compaction_fields() -> Dict[str, bool]:
+    """The summarize-older-turns switch as the Settings pane shows it.
+
+    ``GAIA_HISTORY_COMPACTION`` decides when set (the switch is then locked);
+    otherwise the saved setting. Light mode never summarizes, so the pane says so.
+    """
+    from gaia import harness_modes
+    from gaia.agents.base.history_compaction import (
+        CONFIG_KEY,
+        UNSUMMARIZED_MODE,
+        compaction_env_override,
+    )
+    from gaia.config import GaiaConfig
+
+    try:
+        override = compaction_env_override()
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    return {
+        "history_compaction": (
+            override
+            if override is not None
+            else bool(getattr(GaiaConfig.load(), CONFIG_KEY))
+        ),
+        "history_compaction_locked": override is not None,
+        "history_compaction_light": harness_modes.current().mode == UNSUMMARIZED_MODE,
+    }
+
+
 @router.get("/api/settings", response_model=SettingsResponse)
 async def get_settings(db: ChatDatabase = Depends(get_db)):
     """Get current user settings with model status."""
@@ -1538,6 +1584,7 @@ async def get_settings(db: ChatDatabase = Depends(get_db)):
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_history_compaction_fields(),
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
         **_developer_mode_fields(db, flagship_agent),
@@ -1696,6 +1743,17 @@ async def update_settings(
         logger.info("Dynamic tools setting persisted: %s", request.dynamic_tools)
 
     if (
+        "history_compaction" in request.model_fields_set
+        and request.history_compaction is not None
+    ):
+        # Saved even while GAIA_HISTORY_COMPACTION decides, so it applies once unset.
+        from gaia.agents.base.history_compaction import CONFIG_KEY
+        from gaia.config import GaiaConfig
+
+        GaiaConfig.save_key(CONFIG_KEY, request.history_compaction)
+        logger.info("Chat summaries setting saved: %s", request.history_compaction)
+
+    if (
         "developer_mode" in request.model_fields_set
         and request.developer_mode is not None
     ):
@@ -1770,6 +1828,7 @@ async def update_settings(
         agent_mode=agent_mode,
         dynamic_tools=dynamic_tools,
         dynamic_tools_locked=dynamic_tools_locked,
+        **_history_compaction_fields(),
         flagship_agent=flagship_agent,
         gaiacpp_available=gaiacpp_available,
         **_developer_mode_fields(db, flagship_agent),
@@ -2008,6 +2067,34 @@ def _running_index_ids(request: Request) -> List[str]:
     if monitor is not None:
         ids.extend(d for d in monitor.reindexing_docs if d not in ids)
     return ids
+
+
+class WindowVisibility(BaseModel):
+    """Whether the desktop app's window is out of sight."""
+
+    hidden: bool
+
+
+@router.post(
+    "/api/system/window-visibility",
+    response_model=WindowVisibility,
+    dependencies=[
+        Depends(security.require_ui_header),
+        Depends(security.require_local_pc),
+    ],
+)
+def window_visibility(body: WindowVisibility) -> WindowVisibility:
+    """The desktop app's window went to the tray or was minimised, or came back.
+
+    GAIA's daemon unloads the models of an app that has sat hidden and unused
+    (``hidden_idle_unload_minutes``); the next message loads them again. Only
+    the desktop app calls this: a browser tab never reports, so it always
+    counts as showing.
+    """
+    from gaia.llm.lemonade_service import set_window_hidden
+
+    set_window_hidden(body.hidden)
+    return body
 
 
 @router.get("/api/system/work-in-progress", response_model=WorkInProgress)

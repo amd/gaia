@@ -87,7 +87,7 @@ COLLECT_SUBMODULES = ["uvicorn", "keyring", "pydantic", "reportlab"]
 #: Collected without the subpackages listed. ``mcp.cli`` exits the import when
 #: its optional typer is missing, which kills a plain --collect-submodules.
 FILTERED_SUBMODULES = {"mcp": ("mcp.cli",)}
-COLLECT_ALL = ["faiss"]
+COLLECT_ALL: list[str] = []
 COPY_METADATA = ["amd-gaia", "keyring"]
 HIDDEN_IMPORTS = [tiktoken_bundle.PLUGIN_MODULE]
 if sys.platform == "win32":
@@ -168,9 +168,15 @@ def _verify_freeze_env() -> None:
         )
 
 
+LOCK = "installer/core/requirements-freeze.txt"
+
+
 def install_command() -> str:
     """How to set up the freeze environment, as build_core.yml runs it."""
-    return f'uv pip install -e ".[{",".join(FREEZE_EXTRAS)}]" pyinstaller'
+    return (
+        f"uv pip install --require-hashes -r {LOCK} && "
+        "uv pip install --no-deps --no-build-isolation -e ."
+    )
 
 
 def filtered_submodules(collect=None) -> list[str]:

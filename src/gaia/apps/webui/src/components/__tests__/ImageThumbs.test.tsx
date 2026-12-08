@@ -117,6 +117,7 @@ describe('images in a sent message', () => {
     it('leaves a picture linked from elsewhere where it was written', () => {
         const { container } = render(<MessageBubble message={sent('![x](https://example.com/x.png)')} />);
         expect(container.querySelectorAll('.image-thumb')).toHaveLength(0);
-        expect(container.querySelector('.md-content img')).not.toBeNull();
+        expect(container.querySelector('.md-content img')).toBeNull();
+        expect(container.querySelector('.md-content a.md-remote-image')?.getAttribute('href')).toBe('https://example.com/x.png');
     });
 });

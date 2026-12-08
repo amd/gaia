@@ -243,6 +243,7 @@ private:
     std::string cancelOnServer(int id, const std::string& reason);
 
     std::string url_;
+    std::string displayUrl_;  // url_ with its sign-in part and secret query values redacted
     int timeout_;
     int connectTimeout_;
     bool debug_;

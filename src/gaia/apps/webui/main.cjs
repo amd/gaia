@@ -134,7 +134,9 @@ const {
 } = require("./services/link-policy.cjs");
 const { installWindowKeys } = require("./services/window-keys.cjs");
 const { installContextMenu } = require("./services/context-menu.cjs");
+const { keepSpellCheckLocal } = require("./services/spellcheck.cjs");
 const { installQuitCleanup } = require("./services/quit-cleanup.cjs");
+const { createWindowVisibility } = require("./services/window-visibility.cjs");
 const { chromiumSwitches } = require("./services/chromium-switches.cjs");
 const { titleBarKind, titleBarOptions } = require("./services/window-frame.cjs");
 const { installBackendAuth } = require("./services/ui-token.cjs");
@@ -280,6 +282,8 @@ let shutdownStarted = false;
 // Set once an update install starts quitting the app.
 let updateQuitStarted = false;
 let backendPort = DEFAULT_BACKEND_PORT;
+// The backend answered its health check and has not exited since.
+let backendAnswering = false;
 // The port of the backend this app spawned; only it is sent the API token.
 let spawnedBackendPort = null;
 let healthCheckUrl = `http://localhost:${backendPort}/api/health`;
@@ -338,6 +342,14 @@ let isQuitting = false;
 function quitStarted() {
   return shutdownStarted || isQuitting || updateQuitStarted;
 }
+
+// Tells the backend when the window is in the tray or minimised, so GAIA can
+// give the models' memory back while nobody is looking at it.
+const windowVisibility = createWindowVisibility({
+  getPort: () => (backendAnswering ? backendPort : null),
+  getWindows: () => (mainWindow && !mainWindow.isDestroyed() ? [mainWindow] : []),
+  quitting: quitStarted,
+});
 
 // ── Backend Process ────────────────────────────────────────────────────────
 
@@ -486,6 +498,7 @@ async function startBackend() {
       console.error(`Backend exited with code ${code} (signal=${signal}, pid=${child.pid})`);
     }
     if (backendProcess === child) backendProcess = null;
+    if (!backendProcess) backendAnswering = false;
     // Whatever binds the port next is not ours, so it gets no token.
     if (spawnedBackendPort === childPort) spawnedBackendPort = null;
     if (trayManager && !isQuitting) trayManager.setBackendAlive(false);
@@ -568,6 +581,8 @@ async function restartBackend() {
   }
   enableBackendHealthMonitoring();
   console.log(`[main] Backend restarted on port ${backendPort} (pid=${child.pid})`);
+  backendAnswering = true;
+  windowVisibility.backendStarted();
   if (trayManager) {
     trayManager.setBackendPort(backendPort);
     trayManager.setBackendAlive(true);
@@ -907,6 +922,7 @@ function createWindow() {
     mainWindow = null;
     if (trayManager) trayManager.windowClosed();
   });
+  windowVisibility.watch(mainWindow);
 
   // Show window when ready (unless --minimized or startMinimized config)
   revealWhenReady(mainWindow, (via) => {
@@ -1247,6 +1263,12 @@ app.whenReady().then(async () => {
   // anything that can take time, so an install runs in plain sight.
   titleDownloadSaveDialogs();
   installBackendAuth(session.defaultSession, { getPort: () => spawnedBackendPort });
+  for (const ses of [session.defaultSession, session.fromPartition(PANE_PARTITION)]) {
+    keepSpellCheckLocal(ses, {
+      platform: process.platform,
+      dictionariesDir: path.join(app.getPath("userData"), "dictionaries"),
+    });
+  }
   // Before the window: the desktop ties a window to its launcher when it appears.
   if (app.isPackaged) {
     try {
@@ -1370,6 +1392,8 @@ app.whenReady().then(async () => {
     backendReady = await waitForBackend(STARTUP_TIMEOUT, () => !quitStarted());
     if (backendReady) {
       console.log("Backend API is ready on port", backendPort);
+      backendAnswering = true;
+      windowVisibility.backendStarted();
       enableBackendHealthMonitoring();
     } else {
       console.warn("Backend did not respond within timeout.");

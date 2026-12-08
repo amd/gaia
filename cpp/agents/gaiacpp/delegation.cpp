@@ -251,7 +251,11 @@ json GaiaAgent::delegateTasks(const json& args) {
     cfg.maxToolResultChars = (std::max)(cfg.maxToolResultChars, 60000);
 
     ModelCapacity capacity;
-    if (!isHostedModel(cfg.modelId, cfg.baseUrl)) capacity = lemonade().modelCapacity(cfg.modelId);
+    if (!cachedCloudProvider(cfg).empty()) {
+        capacity.recipe = "cloud";
+    } else if (!isHostedModel(cfg.modelId, cfg.baseUrl)) {
+        capacity = lemonade().modelCapacity(cfg.modelId);
+    }
     const HelperWidth width = helperWidth(cfg.modelId, cfg.baseUrl, capacity, options_.maxHelpers);
     // A task that names more files than one helper should read is shared out, the same brief to each:
     // a small model hands everything to one helper, and a large one writes the same brief sixteen times.

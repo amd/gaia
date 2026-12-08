@@ -5,6 +5,8 @@
 
 #include "gaia/json_utils.h"
 #include "gaia/keyring.h"
+#include "gaia/model_registry.h"
+#include "path_utils.h"
 
 #include <algorithm>
 #include <cctype>
@@ -54,20 +56,8 @@ std::string lower(std::string s) {
 }
 
 fs::path userHome() {
-#ifdef _WIN32
-    const std::string home = getEnvVar("USERPROFILE");
-#else
-    const std::string home = getEnvVar("HOME");
-#endif
+    const std::string home = paths::homeDir();
     return home.empty() ? fs::path() : fs::u8path(home);
-}
-
-fs::path expandUser(const std::string& raw) {
-    if (raw == "~" || raw.rfind("~/", 0) == 0 || raw.rfind("~\\", 0) == 0) {
-        const fs::path home = userHome();
-        if (!home.empty()) return raw.size() <= 2 ? home : home / fs::u8path(raw.substr(2));
-    }
-    return fs::u8path(raw);
 }
 
 bool pidAlive(long long pid) {
@@ -274,21 +264,59 @@ std::string sizeText(const json& entry) {
 }  // namespace
 
 fs::path gaiaLemonadeDir() {
-    const std::string home = trim(getEnvVar("GAIA_HOME"));
-    if (!home.empty()) return expandUser(home) / "lemonade";
+    const std::string home = paths::normalize(paths::envValue("GAIA_HOME"));
+    if (!home.empty()) return fs::u8path(home) / "lemonade";
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "lemonade";
 }
 
 fs::path gaiaConfigFile() {
-    const std::string file = trim(getEnvVar("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return expandUser(file);
+    const std::string file = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
+    if (!file.empty()) return fs::u8path(file);
     for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
-        const std::string dir = trim(getEnvVar(var));
-        if (!dir.empty()) return expandUser(dir) / "config.json";
+        const std::string dir = paths::normalize(paths::envValue(var));
+        if (!dir.empty()) return fs::u8path(dir) / "config.json";
     }
     const fs::path user = userHome();
     return user.empty() ? fs::path() : user / ".gaia" / "config.json";
+}
+
+std::string savedThinkingLevel(const std::string& modelId) {
+    // Lemonade lists a user-added model with and without its "user." prefix.
+    const auto key = [](std::string id) {
+        id = trim(id);
+        std::transform(id.begin(), id.end(), id.begin(), [](unsigned char c) { return std::tolower(c); });
+        return id.rfind("user.", 0) == 0 ? id.substr(5) : id;
+    };
+    const fs::path path = gaiaConfigFile();
+    const json cfg = readJsonObject(path);
+    const auto levels = cfg.find("thinking_levels");
+    if (levels == cfg.end() || levels->is_null() || modelId.empty()) return "";
+    const std::string fix = " Choose a thinking level under Settings > Agent & model, or remove \"thinking_levels\" "
+                            "from the file.";
+    if (!levels->is_object()) {
+        throw std::runtime_error("GAIA's settings at " + path.u8string() +
+                                 ": \"thinking_levels\" must map model ids to a level." + fix);
+    }
+    for (const auto& [name, level] : levels->items()) {
+        if (key(name) != key(modelId)) continue;
+        if (!level.is_string() || trim(level.get<std::string>()).empty() ||
+            !validReasoningEffort(trim(level.get<std::string>()))) {
+            throw std::runtime_error("GAIA's settings at " + path.u8string() + ": the thinking level for " + name +
+                                     " must be one word such as low or high, got " + level.dump() + "." + fix);
+        }
+        const std::string chosen = trim(level.get<std::string>());
+        const auto& taken = knownThinkingLevels(modelId);
+        if (std::find(taken.begin(), taken.end(), chosen) == taken.end()) {
+            std::string list;
+            for (const auto& l : taken) list += (list.empty() ? "" : ", ") + l;
+            throw std::runtime_error("The thinking level saved for " + name + " (\"" + chosen +
+                                     "\") is not one it takes (" + (list.empty() ? "it offers no choice" : list) +
+                                     "). Reset it, or choose another level, in Settings > Agent & model.");
+        }
+        return chosen;
+    }
+    return "";
 }
 
 GaiaServer runningGaiaServer() {

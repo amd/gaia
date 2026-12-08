@@ -97,6 +97,7 @@ from .routers import messaging as messaging_router_mod
 from .routers import onboarding as onboarding_router_mod
 from .routers import providers as providers_router_mod
 from .routers import resources as resources_router_mod
+from .routers import retention as retention_router_mod
 from .routers import run_modes as run_modes_router_mod
 from .routers import schedules as schedules_router_mod
 from .routers import sessions as sessions_router_mod
@@ -551,27 +552,7 @@ def create_app(
             at module level, which calls LemonadeManager.ensure_ready() and can
             trigger a model switch.
             """
-            import faiss  # noqa: F401  # pylint: disable=unused-import
-
-            # Log which SWIG backend faiss actually loaded.
-            # Order matters: check most-optimized first.
-            _swig_variants = [
-                ("faiss.swigfaiss_avx512_spr", "AVX-512 SPR"),
-                ("faiss.swigfaiss_avx512", "AVX-512"),
-                ("faiss.swigfaiss_sve", "SVE"),
-                ("faiss.swigfaiss_avx2", "AVX2"),
-            ]
-            opt = next(
-                (label for mod, label in _swig_variants if mod in sys.modules),
-                None,
-            )
-            if opt:
-                logger.info("faiss: loaded with %s support", opt)
-            else:
-                logger.info(
-                    "faiss: loaded (generic — no AVX2/AVX-512 SWIG module "
-                    "in this wheel; vector search still works, just slower)"
-                )
+            import numpy  # noqa: F401  # pylint: disable=unused-import
 
         def _load_model():
             """Pre-load the expected LLM model so the first prompt skips model loading.
@@ -755,6 +736,9 @@ def create_app(
         await monitor.start()
         logger.info("Document file monitor started (30s polling interval)")
         recovery_sweep = asyncio.create_task(sweep_interrupted_work(db))
+        retention_sweep = asyncio.create_task(
+            retention_router_mod.sweep_forever(app, db)
+        )
 
         # ── Connector activation watcher (issue #1226) ──────────────────
         # CLI/SDK activation writes land in the activations ledger from a
@@ -824,6 +808,7 @@ def create_app(
         await stop_watcher()
         logger.info("Connector activation watcher stopped")
         recovery_sweep.cancel()
+        retention_sweep.cancel()
         # Indexing writes to the database, so it ends before the database closes.
         pending = dict(indexing_tasks)
         for task in pending.values():
@@ -952,6 +937,7 @@ def create_app(
     app.include_router(images_router_mod.router)
     app.include_router(agents_router_mod.router)
     app.include_router(sessions_router_mod.router)
+    app.include_router(retention_router_mod.router)
     app.include_router(chat_router_mod.router)
     app.include_router(changes_router_mod.router)
     app.include_router(artifacts_router_mod.router)

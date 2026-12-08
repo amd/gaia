@@ -108,8 +108,15 @@ struct JsonEventOutputHandler::State {
 
     // `agent` is the caller when the attached agent asks; null for an embedder's own prompt.
     // `stop`, when set, is asked while the card waits: true refuses it.
-    ToolConfirmResult confirm(const std::string& tool, const json& args, Agent* agent,
+    ToolConfirmResult confirm(const std::string& tool, const json& asked, Agent* agent,
                               const std::function<bool()>& stop) {
+        // The registry's risk note goes under the summary, not in the arguments shown.
+        json args = asked;
+        std::string riskNote;
+        if (args.is_object() && args.contains("_risk_note")) {
+            if (args["_risk_note"].is_string()) riskNote = args["_risk_note"].get<std::string>();
+            args.erase("_risk_note");
+        }
         std::string id;
         {
             std::lock_guard<std::mutex> lock(m);
@@ -127,28 +134,35 @@ struct JsonEventOutputHandler::State {
                 state.open.erase(id);
             }
         } close{*this, id};
-        const std::function<ToolConfirmResult()> ask = [&] { return raise(id, tool, args, agent, stop); };
+        const std::function<ToolConfirmResult()> ask = [&] { return raise(id, tool, args, riskNote, agent, stop); };
         return policy ? policy(tool, args, ask) : ask();
     }
 
     // Send the card for the open approval `id` and wait for its answer.
-    ToolConfirmResult raise(const std::string& id, const std::string& tool, const json& args, Agent* agent,
-                            const std::function<bool()>& stop) {
+    ToolConfirmResult raise(const std::string& id, const std::string& tool, const json& args,
+                            const std::string& riskNote, Agent* agent, const std::function<bool()>& stop) {
         // "Always" is offered only where the grant is narrower than the tool; a chained line gets
         // it only as the programs it names, as gaiacpp --stdio does.
         const ToolInfo* info = agent ? agent->tools().findTool(tool) : nullptr;
         const std::string scope = info && info->grantScope ? info->grantScope(args) : "";
         const bool chained = info && isShellTool(tool) && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
-        const std::string key = info && !chained ? grantKeyOf(*info, args) : "";
+        // A note's grant could not cover what a later call carries, so "always" isn't offered.
+        const std::string key = info && !chained && riskNote.empty() ? grantKeyOf(*info, args) : "";
         const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
         const std::string extra = toolNote ? toolNote(tool) : "";
+        const std::string notes = (extra.empty() ? "" : "\n\n" + visible(extra, Shown::Line)) +
+                                  (riskNote.empty() ? "" : "\n\n" + visible(riskNote, Shown::Line));
         json event = {{"type", "needs_confirmation"},
                       {"run_id", ""},
                       {"action", visible(tool, Shown::Name)},
-                      {"summary", approvalSummary(tool, args, note) +
-                                      (extra.empty() ? "" : "\n\n" + visible(extra, Shown::Line))},
+                      {"summary", approvalSummary(tool, args, note) + notes},
                       {"confirm_id", id}};
+        // The summary cuts long text; the terminal UI shows this copy and asks for it to be read to the end.
+        const std::string uncut = approvalFullSummary(tool, args);
+        if (!uncut.empty()) {
+            event["full_summary"] = uncut + (note.empty() ? "" : "\n\n" + visible(note, Shown::Line)) + notes;
+        }
         if (tool != kPathAccessPrompt) event["risk"] = toolRisk(tool);
         if (!key.empty()) event["always_scope"] = grantLabel(key);
 

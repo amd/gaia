@@ -275,6 +275,9 @@ def check_memory_content(content: str) -> None:
 
 #: Maximum conversation turn length (chars) stored / injected into prompts.
 MAX_TURN_LENGTH: int = 4000
+
+#: How far from the end of its turn a deleted message's stored turn may be.
+TURN_MATCH_WINDOW_S: float = 120.0
 MAX_EXTRACTION_TURN_LENGTH: int = 256000
 
 #: Maximum FTS5 query length (chars).  Longer queries are pathological input.
@@ -751,7 +754,7 @@ CREATE TABLE IF NOT EXISTS procedures (
     provenance      TEXT,                       -- JSON {source:'synthesized', from_sessions:[...]}
     version         TEXT NOT NULL DEFAULT '1.0.0',
     enabled         INTEGER NOT NULL DEFAULT 1, -- disable without delete (blocks recall)
-    embedding       BLOB,                       -- over when_to_use; its OWN FAISS index
+    embedding       BLOB,                       -- over when_to_use; its OWN vector index
     superseded_by   TEXT,                       -- set on supersede (higher success rate)
     created_at      TEXT NOT NULL,
     last_used_at    TEXT
@@ -1238,8 +1241,8 @@ class MemoryStore:
     )
 
     #: Extended column list that includes the embedding BLOB.  Only used by
-    #: methods that need to return embeddings to the caller (e.g. for FAISS
-    #: index building or reconciliation).
+    #: methods that need to return embeddings to the caller (e.g. to build the
+    #: vector index, or for reconciliation).
     _KNOWLEDGE_COLS_WITH_EMBEDDING = (
         "id, category, content, domain, source, confidence, metadata, "
         "use_count, context, sensitive, entity, created_at, updated_at, "
@@ -1248,7 +1251,7 @@ class MemoryStore:
 
     #: Procedure column list (v3).  Excludes the ``embedding`` BLOB so routine
     #: queries stay light; ``_PROCEDURE_COLS_WITH_EMBEDDING`` appends it for the
-    #: FAISS-index builder.  Order matches ``_row_to_procedure_dict``.
+    #: vector-index builder.  Order matches ``_row_to_procedure_dict``.
     _PROCEDURE_COLS = (
         "id, name, when_to_use, markdown_body, tools_required, tool_sequence, "
         "success_count, attempt_count, provenance, version, enabled, "
@@ -2084,10 +2087,13 @@ class MemoryStore:
         context: str | None,
         limit: int = 10,
         newest_first: bool = False,
+        workspace: Optional[str] = None,
     ) -> List[Dict]:
         """Get non-sensitive knowledge by category for a specific context AND global.
 
-        ``context=None`` reads every context. Single query that replaces two
+        ``context=None`` reads every context; with *workspace* set, every
+        context except another workspace's (``workspace:...``), so their rows
+        don't use up *limit*. Single query that replaces two
         sequential get_by_category() calls in _get_context_items() — avoids the
         2-round-trips-per-category overhead during system prompt construction.
         ``newest_first`` orders by when a row was last confirmed instead of by
@@ -2097,13 +2103,22 @@ class MemoryStore:
             "updated_at DESC" if newest_first else "confidence DESC, updated_at DESC"
         )
         if context is None:
+            only_this_workspace = (
+                "AND (context IS NULL OR substr(context, 1, 10) != 'workspace:'"
+                " OR context = ?)"
+                if workspace is not None
+                else ""
+            )
             sql = f"""
                 SELECT {self._KNOWLEDGE_COLS} FROM knowledge
                 WHERE category = ? AND sensitive = 0 AND superseded_by IS NULL
+                      {only_this_workspace}
                 ORDER BY {order}
                 LIMIT ?
             """
-            params = (category, limit)
+            params = (
+                (category, limit) if workspace is None else (category, workspace, limit)
+            )
         elif context == "global":
             sql = f"""
                 SELECT {self._KNOWLEDGE_COLS} FROM knowledge
@@ -2621,6 +2636,18 @@ class MemoryStore:
             _mentions(stems, content_stems(c))
             for c, _ in self._forgotten_rows(said_before)
         )
+
+    def mentions_sensitive(self, text: str) -> bool:
+        """Whether *text*, such as a past turn, repeats a current sensitive memory."""
+        stems = content_stems(text)
+        if not stems:
+            return False
+        with self._locked():
+            rows = self._conn.execute(
+                "SELECT content FROM knowledge WHERE sensitive = 1 "
+                "AND superseded_by IS NULL"
+            ).fetchall()
+        return any(_mentions(stems, content_stems(r[0])) for r in rows)
 
     def is_current(
         self, content: str, category: str, context: Optional[str] = None
@@ -4022,7 +4049,7 @@ class MemoryStore:
                 ``{"source": "synthesized", "from_sessions": [...]}``.
             version: SemVer string; freshly synthesized procedures are "1.0.0".
             enabled: False disables recall without deleting the row.
-            embedding: 768-float32 BLOB over ``when_to_use`` (its own FAISS index).
+            embedding: 768-float32 BLOB over ``when_to_use`` (its own vector index).
             skill_id: existing procedure id to update; None inserts a new row.
             erase_count: :meth:`erase_count` when the work producing this
                 procedure began; if all memory was erased since, nothing is
@@ -4160,7 +4187,7 @@ class MemoryStore:
                 recall path passes this so a disabled procedure is never returned.
             include_superseded: when False (default) exclude superseded rows.
             with_embedding: when True include the ``embedding`` BLOB in each dict
-                (used to build the procedures FAISS index); otherwise omit it.
+                (used to build the procedures vector index); otherwise omit it.
             limit: maximum rows to return.
 
         Returns:
@@ -5319,6 +5346,8 @@ class MemoryStore:
                     self._conn.execute(f"INSERT INTO {fts}({fts}) VALUES('optimize')")
                 # No conversation is left to relearn from.
                 self._conn.execute("DELETE FROM forgotten")
+                # A suggestion nobody approved is still the user's own words.
+                self._conn.execute("DELETE FROM skill_deltas WHERE status = 'staged'")
                 # Session goals are the user's own first message; the marks
                 # stay so learned procedures are not distilled again.
                 self._conn.execute(
@@ -5404,6 +5433,13 @@ class MemoryStore:
                 tool_deleted = self._conn.execute(
                     "DELETE FROM tool_history WHERE session_id = ?", (session_id,)
                 ).rowcount
+                # A suggestion from this chat that nobody approved quotes it.
+                self._conn.execute(
+                    "DELETE FROM skill_deltas WHERE status = 'staged' AND "
+                    "CASE WHEN json_valid(provenance) "
+                    "THEN json_extract(provenance, '$.session') END = ?",
+                    (session_id,),
+                )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -5415,6 +5451,63 @@ class MemoryStore:
             tool_deleted,
         )
         return {"conversations": conv_deleted, "tool_history": tool_deleted}
+
+    def delete_turns(
+        self, session_id: str, turns: List[Tuple[str, List[str], datetime]]
+    ) -> int:
+        """Delete the stored turns matching messages deleted from a chat.
+
+        Each of *turns* is ``(role, texts, ended_at)``, *ended_at* being when
+        that message's turn finished, which is when memory stored it. A turn
+        matches only when stored within ``TURN_MATCH_WINDOW_S`` of it and its
+        content is one of *texts* (cut to the stored length), or for an answer
+        starts with one, since an answer may carry an appended note; of the
+        matches the closest in time goes. A message whose turn was never
+        stored (a private or memory-off turn) matches nothing, so an earlier
+        "yes" is never taken in its place. Returns how many were deleted.
+        """
+        with self._locked():
+            rows = self._conn.execute(
+                "SELECT id, role, content, timestamp FROM conversations "
+                "WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
+            doomed: List[int] = []
+            for role, texts, ended_at in turns:
+                probes = [t[:MAX_TURN_LENGTH] for t in texts if t and t.strip()]
+                matches = []
+                for r in rows:
+                    if r[0] in doomed or r[1] != role:
+                        continue
+                    gap = abs((_as_datetime(r[3]) - ended_at).total_seconds())
+                    # An answer may carry an appended note; a question never does.
+                    same = (
+                        (lambda c, p: c.startswith(p))
+                        if role == "assistant"
+                        else (lambda c, p: c == p)
+                    )
+                    if gap <= TURN_MATCH_WINDOW_S and any(
+                        same(r[2], p) for p in probes
+                    ):
+                        matches.append((gap, r[0]))
+                if matches:
+                    doomed.append(min(matches)[1])
+            if not doomed:
+                return 0
+            try:
+                self._conn.executemany(
+                    "DELETE FROM conversations WHERE id = ?", [(i,) for i in doomed]
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        logger.info(
+            "[MemoryStore] deleted %d conversation turn(s) of session %s",
+            len(doomed),
+            session_id,
+        )
+        return len(doomed)
 
     def seed_bulk(self, items: List[Dict]) -> List[str]:
         """Bulk-insert knowledge rows, bypassing dedup.

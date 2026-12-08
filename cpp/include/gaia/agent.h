@@ -16,6 +16,8 @@
 #include <atomic>
 #include <deque>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <chrono>
@@ -112,8 +114,17 @@ public:
     ///         "url" or "headers" of the wrong type or out of range. Nothing is started.
     bool connectMcpServer(const std::string& name, const json& config);
 
+    /// Connect every server in `registry` that `active` accepts, skipping the
+    /// ones marked `"disabled": true`. A server that can't be configured or
+    /// reached doesn't stop the others.
+    /// @return Why each server that failed is not connected, by id.
+    /// @throws MCPRegistryError when the registry's files can't be read at all.
+    std::map<std::string, std::string> connectMcpServers(
+        const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
+
     /// Connect to an MCP server named by its configured id, resolving the
-    /// launch config through MCPRegistry (`$GAIA_CONFIG_DIR`, else `~/.gaia`).
+    /// launch config through MCPRegistry (`$GAIA_HOME`, else
+    /// `$GAIA_CONFIG_DIR`, else `~/.gaia`).
     /// This is what backs a skill declaring `mcp:connect:<id>`.
     ///
     /// Resolution failures throw rather than returning false: an id that
@@ -311,6 +322,13 @@ public:
     /// Get the Lemonade client (for explicit model loading at startup).
     LemonadeClient& lemonade() { return lemonade_; }
 
+    /// Cloud provider reported by the server catalog for cfg's model ("" when local or unknown).
+    /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
+    std::string resolveCloudProvider(const AgentConfig& cfg);
+
+    /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
+    std::string cachedCloudProvider(const AgentConfig& cfg) const;
+
     // ---- Skill sets ----
 
     /// This agent's parsed `skills:` / `skill_sets:` declarations.
@@ -425,6 +443,10 @@ protected:
     /// Return agent-specific system prompt additions.
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
+
+    /// What differs from one session to the next (the folder, the date). It goes
+    /// after the tool list, so a model server can reuse everything before it.
+    virtual std::string getSystemPromptTail() const { return ""; }
 
     /// Selector hook: which skill set fits this launch's runtime state?
     ///
@@ -543,7 +565,7 @@ private:
     bool drainFollowupsOrSeal(std::vector<Message>& messages, bool canContinue);
 
     /// Whether to send native ``tools`` for cfg's model under the Auto policy:
-    /// the built-in table, else the ``tool-calling`` label in the server's catalog.
+    /// the built-in table, else ``tool-calling`` or cloud metadata in the server's catalog.
     bool autoNativeToolCalls(const AgentConfig& cfg);
 
     // ---- LLM Communication ----
@@ -615,6 +637,9 @@ private:
     /// Attempt to reconnect to a previously registered MCP server using its stored config.
     bool reconnectMcpServer(const std::string& name);
     void dropMcpServerTools(const std::string& name);
+
+    /// connectMcpServer(), with the reason for a failure in `why`.
+    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
 
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.
@@ -690,11 +715,20 @@ private:
     int totalPlanSteps_ = 0;
     int planIterations_ = 0;
 
+    struct ServerModelInfo {
+        bool toolCalling = false;
+        bool propsChecked = false;
+        bool cloud = false;
+        std::string cloudProvider;
+    };
+    std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg);
+
     std::vector<std::string> errorHistory_;
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
-    std::map<std::string, bool> serverToolCalling_;  // base URL + model id -> label seen
-    std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said
+    mutable std::mutex serverModelInfoMutex_;
+    std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
+    std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
     int turnStep_ = 0;
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.

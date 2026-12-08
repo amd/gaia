@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include "gaia/export.h"
+#include "gaia/visible_text.h"  // visible(), Shown
 
 namespace gaia {
 
@@ -20,22 +21,14 @@ using json = nlohmann::json;
 /// The action name of a prompt to let a path in: its card has no `risk` and no "always".
 constexpr const char* kPathAccessPrompt = "allow_path_access";
 
-/// How visible() writes a field. Prose keeps its line breaks; Line codes them.
-/// Name (a path, URL, id, program or "always allow" label) codes every character
-/// kept in prose and every variation selector too, CR included, as Python's
-/// visible_strict does; Command does the same to a command's words but keeps
-/// its tabs and line breaks.
-enum class Shown { Prose, Line, Name, Command };
-
-/// Characters that hide or reorder text written as [U+XXXX], as the Python agent's
-/// approval cards show them, so the card reads as the call. Bytes that aren't
-/// UTF-8 pass through unchanged. Every approval card goes through it.
-GAIA_API std::string visible(const std::string& raw, Shown how = Shown::Prose);
-
 /// The body of an approval card: what the call will do, with no tool name or JSON,
 /// and `shellNote` (see JsonEventOptions::shellNote) under a command.
 GAIA_API std::string approvalSummary(const std::string& tool, const json& args,
                                      const std::string& shellNote = "");
+
+/// The card's body with nothing cut, for a card's `full_summary`: the terminal UI shows this copy
+/// and asks for it to be read to the end. "" when approvalSummary() cut nothing. Notes are not in it.
+GAIA_API std::string approvalFullSummary(const std::string& tool, const json& args);
 
 /// A card's `risk`: execute, read or write.
 GAIA_API std::string toolRisk(const std::string& tool);

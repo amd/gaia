@@ -67,12 +67,18 @@ _NON_CHAT_LABELS = frozenset(
         "realtime-transcription",
     }
 )
-_NON_CHAT_RECIPES = frozenset({"whispercpp", "sd-cpp", "kokoro"})
+#: Engines GAIA has evaluated chat models on; setup offers no local chat model on another.
+TESTED_CHAT_RECIPES = frozenset({"llamacpp", "flm"})
 
 _NETWORK_RE = re.compile(
     r"connection|connect|timed out|timeout|network|reset by peer|"
-    r"temporarily unavailable|name resolution|unreachable|remote end closed",
+    r"temporarily unavailable|name resolution|unreachable|remote end closed|"
+    r"curl error|resolve host|\bssl\b|certificate|\bproxy\b|service unavailable",
     re.IGNORECASE,
+)
+# Reads as "can't reach the server" but waiting never clears it.
+_PERMANENT_NETWORK_RE = re.compile(
+    r"\bssl\b|certificate|\bproxy\b|unsupported protocol", re.IGNORECASE
 )
 # Windows' 260-character path limit; retrying can never get past it.
 _PATH_TOO_LONG_RE = re.compile(
@@ -104,8 +110,11 @@ def ids_match(a: Optional[str], b: Optional[str]) -> bool:
 
 def is_chat_catalog_entry(entry: Dict[str, Any]) -> bool:
     """True for a Lemonade ``/models`` entry that can be the chat model."""
+    from gaia.llm.lemonade_client import is_cloud_model_entry
+
     labels = {str(label).lower() for label in entry.get("labels") or []}
-    if str(entry.get("recipe") or "").lower() in _NON_CHAT_RECIPES:
+    recipe = str(entry.get("recipe") or "").lower()
+    if recipe and recipe not in TESTED_CHAT_RECIPES and not is_cloud_model_entry(entry):
         return False
     if "embed" in str(entry.get("id") or "").lower():
         return False
@@ -555,6 +564,8 @@ def pull_model(
         if downloaded:
             return True
         if keep_trying_s <= 0 or error_kind(last_error["message"]) != "network":
+            return False
+        if _PERMANENT_NETWORK_RE.search(last_error["message"] or ""):
             return False
         now = clock()
         deadline = deadline if deadline is not None else now + keep_trying_s

@@ -42,13 +42,19 @@ GAIA_API std::string redactFileText(const std::string& text);
 GAIA_API bool holdsCredentials(const std::string& text);
 
 /// True for a file the agent may not read by name: ".env", "id_rsa", "*.pem" and the like.
+/// On Windows the name is judged as Windows opens it, so ".env." and ".env::$DATA" count.
 GAIA_API bool isCredentialFileName(const std::string& name);
+
+/// "" when the agent may open @p path; else why a credential file stays closed. Judged by
+/// the real file's name, so a link called notes.txt to .env is refused too.
+GAIA_API std::string credentialFileReason(const std::string& path);
 
 /// @p text with each line a search printed from a credential file ("./.env:3:KEY=...")
 /// cut after its file-name prefix and ended with "[credential file content hidden]".
 GAIA_API std::string maskCredentialFileLines(const std::string& text);
 
-/// Command output: maskCredentialFileLines() then redactCredentials() on every string in @p value.
+/// Command output: maskCredentialFileLines(), a .netrc line's password and account, then redactCredentials()
+/// on every string in @p value.
 GAIA_API json redactToolOutput(json value);
 
 /// File content: redactFileText() on every string in @p value; lines are never hidden.
