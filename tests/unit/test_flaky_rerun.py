@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -242,66 +243,6 @@ def test_collect_skips_approval_runs_and_other_branches():
     )
 
 
-def test_fork_pull_request_by_an_outsider_is_not_rerun():
-    run = _run(
-        run_attempt=1,
-        head_repository={"full_name": "someone/gaia", "owner": {"login": "someone"}},
-    )
-    api = FakeApi(
-        {
-            UNIT_RUNS: {"workflow_runs": [run]},
-            "repos/amd/gaia/actions/runs/900/attempts/1/jobs": {
-                "jobs": [_job(1, "failure")]
-            },
-            "repos/amd/gaia/actions/jobs/1/logs": FAIL_LOG,
-            "repos/amd/gaia/pulls?": [{"user": {"login": "someone"}}],
-            "repos/amd/gaia/collaborators/someone/permission": {"permission": "read"},
-        }
-    )
-    plan = fr.collect("amd/gaia", SINCE, api, max_groups=5)
-    assert plan["groups"] == []
-    assert plan["records"][0]["reason"] == "fork pull request: not re-run"
-
-
-def test_fork_pull_request_by_a_member_is_rerun():
-    run = _run(
-        run_attempt=1,
-        head_repository={"full_name": "member/gaia", "owner": {"login": "member"}},
-    )
-    api = FakeApi(
-        {
-            UNIT_RUNS: {"workflow_runs": [run]},
-            "repos/amd/gaia/actions/runs/900/attempts/1/jobs": {
-                "jobs": [_job(1, "failure")]
-            },
-            "repos/amd/gaia/actions/jobs/1/logs": FAIL_LOG,
-            "repos/amd/gaia/pulls?": [{"user": {"login": "member"}}],
-            "repos/amd/gaia/collaborators/member/permission": {"permission": "write"},
-        }
-    )
-    [group] = fr.collect("amd/gaia", SINCE, api, max_groups=5)["groups"]
-    assert group["sha"] == MERGE  # the merge commit CI tested, not the PR head
-
-
-def test_fork_pull_request_by_a_trusted_author_is_rerun():
-    run = _run(
-        run_attempt=1,
-        head_repository={"full_name": "me/gaia", "owner": {"login": "me"}},
-    )
-    api = FakeApi(
-        {
-            UNIT_RUNS: {"workflow_runs": [run]},
-            "repos/amd/gaia/actions/runs/900/attempts/1/jobs": {
-                "jobs": [_job(1, "failure")]
-            },
-            "repos/amd/gaia/actions/jobs/1/logs": FAIL_LOG,
-            "repos/amd/gaia/pulls?": [{"user": {"login": "me"}}],
-        }
-    )
-    plan = fr.collect("amd/gaia", SINCE, api, 5, frozenset({"me"}))
-    assert len(plan["groups"]) == 1
-
-
 def test_pull_request_without_a_merge_commit_in_the_log_is_not_rerun():
     api = FakeApi(
         {
@@ -315,12 +256,6 @@ def test_pull_request_without_a_merge_commit_in_the_log_is_not_rerun():
     plan = fr.collect("amd/gaia", SINCE, api, max_groups=5)
     assert plan["groups"] == []
     assert "merge commit" in plan["records"][0]["reason"]
-
-
-def test_push_run_reruns_its_own_commit():
-    run = _run(run_attempt=1, event="push", head_branch="main")
-    log = _log("FAILED tests/a.py::t - x")
-    assert fr.tested_sha(run, log) == "a" * 40
 
 
 def test_self_hosted_and_mass_failures_are_not_rerun():
@@ -595,10 +530,251 @@ def test_aggregator_jobs_are_skipped_and_unreadable_logs_are_counted():
     assert not any("/jobs/2/logs" in c for c in api.calls)
 
 
-def test_a_hung_rerun_counts_as_a_failed_attempt(monkeypatch):
+# --- trust: fail closed ----------------------------------------------------
+
+
+class _Raising(FakeApi):
+    """A FakeApi whose listed path prefixes raise ApiError."""
+
+    def __init__(self, routes, failing=()):
+        super().__init__(routes)
+        self.failing = failing
+
+    def __call__(self, path):
+        if any(path.startswith(f) for f in self.failing):
+            raise fr.ApiError(f"gh api {path} failed: HTTP 502")
+        return super().__call__(path)
+
+
+FORK_RUN = _run(
+    run_attempt=1,
+    head_repository={"full_name": "dev/gaia", "owner": {"login": "dev"}},
+)
+PULL = "repos/amd/gaia/pulls/7"
+
+
+class Raw(str):
+    """A permission response body sent as-is, not wrapped in JSON."""
+
+
+def _trust_api(author="dev", commit_authors=("dev",), perms=None, failing=()):
+    routes = {
+        f"{PULL}/commits": [
+            {"author": None if a is None else {"login": a}} for a in commit_authors
+        ],
+        PULL: {"user": None if author is None else {"login": author}},
+    }
+    for login, perm in (perms or {}).items():
+        routes[f"repos/amd/gaia/collaborators/{login}/permission"] = (
+            str(perm) if isinstance(perm, Raw) else {"permission": perm}
+        )
+    return _Raising(routes, failing)
+
+
+def _trusted(api, authors=frozenset()):
+    return fr.is_trusted(FORK_RUN, "amd/gaia", api, authors, pr_number=7)
+
+
+def test_this_repos_own_branch_is_trusted_without_lookups():
+    api = FakeApi({})
+    assert fr.is_trusted(_run(), "amd/gaia", api)
+    assert api.calls == []
+
+
+@pytest.mark.parametrize("perm", ["write", "maintain", "admin"])
+def test_fork_pr_whose_author_can_write_is_trusted(perm):
+    assert _trusted(_trust_api(perms={"dev": perm}))
+
+
+def test_fork_pr_by_a_listed_author_needs_no_permission_lookup():
+    api = _trust_api()
+    assert _trusted(api, frozenset({"dev"}))
+    assert not any("collaborators" in c for c in api.calls)
+
+
+@pytest.mark.parametrize(
+    "api",
+    [
+        _trust_api(perms={"dev": "read"}),
+        _trust_api(perms={"dev": "triage"}),
+        _trust_api(perms={"dev": "superuser"}),
+        _trust_api(perms={"dev": Raw("not json")}),
+        _trust_api(perms={"dev": Raw("[]")}),
+        _trust_api(failing=("repos/amd/gaia/collaborators/",)),
+        _trust_api(failing=(PULL,)),
+        _trust_api(failing=(f"{PULL}/commits",)),
+        _trust_api(author="ghost", perms={"ghost": "write"}),
+        _trust_api(author=None),
+        _trust_api(commit_authors=()),
+    ],
+    ids=[
+        "read",
+        "triage",
+        "unknown-role",
+        "garbled-permission",
+        "non-object-permission",
+        "permission-lookup-errors",
+        "pull-lookup-errors",
+        "commit-lookup-errors",
+        "ghost-author",
+        "deleted-author",
+        "no-commits",
+    ],
+)
+def test_fork_pr_trust_fails_closed(api):
+    assert not _trusted(api)
+
+
+def test_a_commit_by_someone_without_write_access_untrusts_the_pr():
+    api = _trust_api(
+        commit_authors=("dev", "outsider"), perms={"dev": "write", "outsider": "read"}
+    )
+    assert not _trusted(api)
+
+
+def test_an_unlinked_commit_author_untrusts_the_pr():
+    assert not _trusted(
+        _trust_api(commit_authors=("dev", None), perms={"dev": "write"})
+    )
+
+
+def test_a_rate_limited_lookup_is_untrusted():
+    api = _Raising(
+        {f"{PULL}/commits": [], PULL: {}}, failing=("repos/amd/gaia/pulls/",)
+    )
+    assert not _trusted(api)
+
+
+def test_a_pr_without_a_number_or_a_non_pr_fork_run_is_untrusted():
+    api = _trust_api(perms={"dev": "write"})
+    assert not fr.is_trusted(FORK_RUN, "amd/gaia", api, pr_number=0)
+    push = dict(FORK_RUN, event="push")
+    assert not fr.is_trusted(push, "amd/gaia", api, pr_number=7)
+
+
+def test_collect_reruns_a_trusted_fork_pr_on_its_merge_commit():
+    api = _trust_api(perms={"dev": "write"})
+    api.routes = {
+        UNIT_RUNS: {"workflow_runs": [FORK_RUN]},
+        "repos/amd/gaia/actions/runs/900/attempts/1/jobs": {
+            "jobs": [_job(1, "failure")]
+        },
+        "repos/amd/gaia/actions/jobs/1/logs": FAIL_LOG,
+        **api.routes,
+    }
+    [group] = fr.collect("amd/gaia", SINCE, api, max_groups=5)["groups"]
+    assert group["sha"] == MERGE  # the merge CI tested, not the PR head
+
+
+def test_collect_skips_an_untrusted_fork_pr():
+    api = _trust_api(perms={"dev": "read"})
+    api.routes = {
+        UNIT_RUNS: {"workflow_runs": [FORK_RUN]},
+        "repos/amd/gaia/actions/runs/900/attempts/1/jobs": {
+            "jobs": [_job(1, "failure")]
+        },
+        "repos/amd/gaia/actions/jobs/1/logs": FAIL_LOG,
+        **api.routes,
+    }
+    plan = fr.collect("amd/gaia", SINCE, api, max_groups=5)
+    assert plan["groups"] == []
+    assert plan["records"][0]["reason"] == "fork pull request: not re-run"
+
+
+def test_tested_sha():
+    push = _run(event="push", head_branch="main")
+    assert fr.tested_sha(push, "") == ("a" * 40, 0)
+    assert fr.tested_sha(_run(), FAIL_LOG) == (MERGE, 7)
+    assert fr.tested_sha(_run(), _log("no checkout here")) == ("", 0)
+
+
+# --- timeouts --------------------------------------------------------------
+
+
+def test_a_hung_rerun_is_a_timeout_not_a_failure(monkeypatch):
     calls = iter([("PASSED tests/a.py::t\n", "", False), ("", "", True)])
     monkeypatch.setattr(fr, "run_captured", lambda argv, cwd: next(calls))
-    result = fr.rerun_group(
-        {"id": "g", "framework": "pytest", "tests": ["tests/a.py::t"]}, 2
+    group = {"id": "g", "framework": "pytest", "tests": ["tests/a.py::t"]}
+    result = fr.rerun_group(group, 2)
+    assert result["runs"] == [{"tests/a.py::t": "pass"}, {"tests/a.py::t": "timeout"}]
+
+
+def test_only_hung_reruns_are_unverified_with_a_reason():
+    rec = fr.classify(_record(), [{"t": "timeout"}] * 3)
+    assert rec["class"] == "unverified" and "hung" in rec["reason"]
+    assert (
+        fr.classify(_record(), [{"t": "timeout"}, {"t": "fail"}])["class"]
+        == "consistent"
     )
-    assert result["runs"] == [{"tests/a.py::t": "pass"}, {"tests/a.py::t": "fail"}]
+    assert fr.classify(_record(), [{"t": "timeout"}, {"t": "pass"}])["class"] == "flaky"
+
+
+def test_run_captured_reports_a_hang(monkeypatch):
+    def hang(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"], output=b"partial")
+
+    monkeypatch.setattr(fr.subprocess, "run", hang)
+    assert fr.run_captured(["x"], ".") == ("partial", "", True)
+
+
+def test_a_hung_gh_call_is_retried_then_raises(monkeypatch):
+    calls = []
+
+    def hang(argv, **kwargs):
+        calls.append(kwargs["timeout"])
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(fr, "_gh_allows_escapes", lambda: True)
+    monkeypatch.setattr(fr.subprocess, "run", hang)
+    monkeypatch.setattr(fr.time, "sleep", lambda s: None)
+    with pytest.raises(fr.ApiError, match="timed out"):
+        fr.gh_api("repos/x", retries=1)
+    assert calls == [fr.GH_TIMEOUT, fr.GH_TIMEOUT]
+
+
+# --- the re-run jobs run untrusted-looking code: no caches, read-only ---------
+
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "flaky_rerun.yml"
+RERUN_JOBS = ("rerun", "rerun-vitest")
+
+
+@pytest.fixture(scope="module")
+def workflow():
+    import yaml
+
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("job", RERUN_JOBS)
+def test_rerun_jobs_are_read_only(workflow, job):
+    perms = workflow["jobs"][job]["permissions"]
+    assert perms and set(perms.values()) == {"read"}
+    assert workflow["permissions"] == {}
+
+
+@pytest.mark.parametrize("job", RERUN_JOBS)
+def test_rerun_jobs_use_no_cache(workflow, job):
+    steps = workflow["jobs"][job]["steps"]
+    for step in steps:
+        uses = step.get("uses", "")
+        with_ = step.get("with") or {}
+        assert not uses.startswith(("actions/cache", "astral-sh/setup-uv")), uses
+        if uses.startswith("actions/setup-node"):
+            assert with_.get("package-manager-cache") is False and "cache" not in with_
+        if uses.startswith("actions/setup-go"):
+            assert with_.get("cache") is False
+        if uses.startswith("actions/setup-python"):
+            assert "cache" not in with_
+        if uses.startswith("actions/checkout"):
+            assert with_.get("persist-credentials") is False
+
+
+@pytest.mark.parametrize("job", RERUN_JOBS)
+def test_tested_checkout_names_its_trust_gate(job):
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert text.count("ref: ${{ matrix.sha }}") == len(RERUN_JOBS)
+    for block in text.split("ref: ${{ matrix.sha }}")[:-1]:
+        assert (
+            "is_trusted"
+            in block.rsplit("- uses: actions/checkout", 1)[0].rstrip().splitlines()[-1]
+        )

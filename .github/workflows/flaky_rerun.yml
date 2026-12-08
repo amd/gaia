@@ -145,6 +145,7 @@ jobs:
       - name: Keep the re-run tool outside the tested checkout
         run: cp flaky-tool/util/flaky_rerun.py "$RUNNER_TEMP/flaky_rerun.py"
 
+      # Trusted commits only: util/flaky_rerun.py is_trusted (write access, fails closed).
       - uses: actions/checkout@v7
         with:
           ref: ${{ matrix.sha }}
@@ -194,6 +195,7 @@ jobs:
         if: matrix.framework == 'jest'
         with:
           node-version: '22'
+          package-manager-cache: false
 
       - name: Install Electron test dependencies
         if: matrix.framework == 'jest'
@@ -245,6 +247,7 @@ jobs:
       - name: Keep the re-run tool outside the tested checkout
         run: cp flaky-tool/util/flaky_rerun.py "$RUNNER_TEMP/flaky_rerun.py"
 
+      # Trusted commits only: util/flaky_rerun.py is_trusted (write access, fails closed).
       - uses: actions/checkout@v7
         with:
           ref: ${{ matrix.sha }}
@@ -262,6 +265,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+          package-manager-cache: false
 
       - name: Install Agent UI dependencies
         working-directory: src/gaia/apps/webui

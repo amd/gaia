@@ -273,6 +273,9 @@ class Record:
 Fetch = Callable[[str], str]
 
 
+GH_TIMEOUT = 300
+
+
 class ApiError(RuntimeError):
     """A GitHub API call failed."""
 
@@ -306,21 +309,37 @@ def gh_api(path: str, retries: int = 0) -> str:
         # Job logs carry colour codes; newer gh refuses to print them without this.
         argv.insert(2, "--allow-escape-sequences")
     for attempt in range(retries + 1):
-        done = subprocess.run(
-            argv,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=300,
-        )
-        if done.returncode == 0:
-            return done.stdout
-        error = done.stderr.strip()
+        try:
+            done = subprocess.run(
+                argv,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=GH_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            error = f"timed out after {GH_TIMEOUT}s"
+        else:
+            if done.returncode == 0:
+                return done.stdout
+            error = done.stderr.strip()
         if attempt == retries or not _TRANSIENT.search(error):
             break
         time.sleep(10 * 3**attempt)
     raise ApiError(f"gh api {path} failed: {error}")
+
+
+def _pages_list(fetch: Fetch, path: str) -> list[dict]:
+    """Every item of a paginated endpoint that returns a bare JSON array."""
+    items: list[dict] = []
+    page = 1
+    while True:
+        batch = json.loads(fetch(f"{path}?per_page=100&page={page}"))
+        items.extend(batch)
+        if len(batch) < 100:
+            return items
+        page += 1
 
 
 def _pages(fetch: Fetch, path: str, key: str) -> list[dict]:
@@ -349,51 +368,76 @@ def runner_for(labels: list[str]) -> str:
 WRITE_PERMISSIONS = {"admin", "maintain", "write"}
 
 
-def is_trusted(
-    run: dict, repo: str, fetch: Fetch, trusted_authors: frozenset[str] = frozenset()
+def _can_write(
+    login: str, repo: str, fetch: Fetch, trusted_authors: frozenset[str], seen: dict
 ) -> bool:
-    """True when the run's commit may run in a scheduled job here.
+    """True only when ``login`` is listed or GitHub says it can write here."""
+    if not login:
+        return False
+    if login in trusted_authors:
+        return True
+    if login not in seen:
+        try:
+            perm = json.loads(fetch(f"repos/{repo}/collaborators/{login}/permission"))
+            seen[login] = perm.get("permission") in WRITE_PERMISSIONS
+        except (ApiError, ValueError, AttributeError) as e:
+            print(f"::warning::treating {login} as untrusted: {e}", file=sys.stderr)
+            seen[login] = False
+    return seen[login]
 
-    This repository's own branches are; a fork pull request is when its author
-    can write here or is listed in ``trusted_authors``.
+
+def is_trusted(
+    run: dict,
+    repo: str,
+    fetch: Fetch,
+    trusted_authors: frozenset[str] = frozenset(),
+    pr_number: int = 0,
+    seen: dict | None = None,
+) -> bool:
+    """True when the run's commit may run in a scheduled job here. Fails closed.
+
+    This repository's own branches are trusted: pushing to one takes write
+    access. A fork pull request is trusted only when its author and the author
+    of every one of its commits can write here or is in ``trusted_authors``. Any
+    lookup that errors, a deleted (ghost) author or an unlinked commit author
+    makes it untrusted.
     """
+    seen = {} if seen is None else seen
     head = (run.get("head_repository") or {}).get("full_name", "")
     if head == repo:
         return True
-    if run.get("event") != "pull_request":
+    if run.get("event") != "pull_request" or pr_number <= 0:
         return False
-    owner = (run.get("head_repository") or {}).get("owner", {}).get("login", "")
-    pulls = json.loads(
-        fetch(f"repos/{repo}/pulls?state=all&head={owner}:{run.get('head_branch', '')}")
+    try:
+        pull = json.loads(fetch(f"repos/{repo}/pulls/{pr_number}"))
+        commits = _pages_list(fetch, f"repos/{repo}/pulls/{pr_number}/commits")
+    except (ApiError, ValueError) as e:
+        print(
+            f"::warning::not re-running pull request #{pr_number}: {e}", file=sys.stderr
+        )
+        return False
+    logins = [(pull.get("user") or {}).get("login", "")]
+    logins += [(c.get("author") or {}).get("login", "") for c in commits]
+    if not commits or "ghost" in logins:
+        return False
+    return all(
+        _can_write(login, repo, fetch, trusted_authors, seen) for login in logins
     )
-    for author in {p.get("user", {}).get("login", "") for p in pulls} - {""}:
-        if author in trusted_authors:
-            return True
-        try:
-            perm = json.loads(fetch(f"repos/{repo}/collaborators/{author}/permission"))
-        except ApiError as e:
-            print(
-                f"::warning::not re-running {author}'s pull request: {e}",
-                file=sys.stderr,
-            )
-            continue
-        if perm.get("permission") in WRITE_PERMISSIONS:
-            return True
-    return False
 
 
-_MERGE_SHA = re.compile(r"\+([0-9a-f]{40}):refs/remotes/pull/\d+/merge")
+_MERGE_SHA = re.compile(r"\+([0-9a-f]{40}):refs/remotes/pull/(\d+)/merge")
 
 
-def tested_sha(run: dict, log: str) -> str:
-    """The commit CI tested: a pull request's merge commit, else the run's head.
+def tested_sha(run: dict, log: str) -> tuple[str, int]:
+    """The commit CI tested and its pull request number (0 when not a PR).
 
-    Returns ``""`` for a pull request whose checkout log names no merge commit.
+    For a pull request that is the merge commit its checkout fetched; ``""``
+    when the log names none.
     """
     if run.get("event") != "pull_request":
-        return run["head_sha"]
+        return run["head_sha"], 0
     match = _MERGE_SHA.search(log)
-    return match.group(1) if match else ""
+    return (match.group(1), int(match.group(2))) if match else ("", 0)
 
 
 def wanted(run: dict) -> bool:
@@ -424,6 +468,7 @@ def collect(
     ignored = 0
     log_errors: list[str] = []
     trust_cache: dict[int, bool] = {}
+    permissions: dict[str, bool] = {}
     for workflow in WORKFLOWS:
         runs = _pages(
             fetch,
@@ -460,7 +505,7 @@ def collect(
                         print(f"::warning::{e}", file=sys.stderr)
                         continue
                     framework, tests = parse_failures(log, workflow, job["name"])
-                    sha = tested_sha(run, log)
+                    sha, pr_number = tested_sha(run, log)
                     infra = infra_signal(log)
                     if not tests and not infra and not later_pass:
                         ignored += 1
@@ -487,7 +532,7 @@ def collect(
                     runner = runner_for(job.get("labels", []))
                     if run["id"] not in trust_cache:
                         trust_cache[run["id"]] = is_trusted(
-                            run, repo, fetch, trusted_authors
+                            run, repo, fetch, trusted_authors, pr_number, permissions
                         )
                     group_key = f"{framework}-{runner}-{sha[:12]}"
                     why_not = ""
@@ -724,9 +769,8 @@ def rerun_group(group: dict, attempts: int) -> dict:
                 print(f"::warning::attempt {attempt} hung past {RERUN_TIMEOUT}s")
                 timed_out = True
         if timed_out:
-            # A test that hung never reported; for this attempt it failed.
             for test in group["tests"]:
-                seen.setdefault(test, "fail")
+                seen.setdefault(test, "timeout")
         runs.append({test: seen[test] for test in group["tests"] if test in seen})
     return {"group": group["id"], "runs": runs}
 
@@ -749,8 +793,11 @@ def classify(record: dict, runs: list[dict[str, str]] | None) -> dict:
         record["class"] = "flaky"
         if not tries:
             record["reason"] = "passed when the job was re-run by hand"
-    elif tries:
+    elif "fail" in tries:
         record["class"] = "consistent"
+    elif tries:
+        record["class"] = "unverified"
+        record["reason"] = f"every re-run hung past {RERUN_TIMEOUT}s"
     elif infra:
         record["class"] = "infrastructure"
     else:
