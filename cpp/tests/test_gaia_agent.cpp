@@ -2601,6 +2601,12 @@ TEST(GaiaAgentTest, EveryWayOfHandingASiteAnotherAddressAsks) {
         {"https://r.jina.ai/+intranet.corp/plan", "intranet.corp/plan"},
         {"https://r.jina.ai/%2Bintranet.corp/plan", "intranet.corp/plan"},
         {"https://api.example.com/?u=example.com,intranet.corp", "intranet.corp"},
+        // Control characters and Unicode spaces a server may trim, in front of a bare host.
+        {"https://api.example.com/?url=%0Cintranet.corp/plan", "intranet.corp/plan"},
+        {"https://r.jina.ai/%0B10.0.0.5/x", "10.0.0.5/x"},
+        {"https://api.example.com/?url=%1F10.0.0.5/admin", "10.0.0.5/admin"},
+        {"https://api.example.com/?url=%C2%A010.0.0.5/admin", "10.0.0.5/admin"},
+        {"https://api.example.com/?url=%E3%80%80intranet.corp/plan", "intranet.corp/plan"},
     };
     const ToolInfo fetch = WebTools::webFetch();
     EXPECT_FALSE(fetch.allowAlways) << "a grant would cover addresses the card never showed";

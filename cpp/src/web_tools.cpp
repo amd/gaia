@@ -1301,12 +1301,34 @@ bool sameSite(const std::string& host, const std::string& site) {
            (host == site || under(host, site) || (host.find('.') != std::string::npos && under(site, host)));
 }
 
-// One decode pass, with what a lenient URL parser ignores or reads as a slash made plain.
+// Length of the UTF-8 space or BOM at `i`, which a server may trim like an ASCII space; 0 if none.
+size_t unicodeSpaceAt(const std::string& s, size_t i) {
+    auto at = [&s, i](size_t k) { return i + k < s.size() ? static_cast<unsigned char>(s[i + k]) : 0u; };
+    const unsigned char b0 = at(0), b1 = at(1), b2 = at(2);
+    if (b0 == 0xC2 && (b1 == 0x85 || b1 == 0xA0)) return 2;
+    if (b0 == 0xE1 && b1 == 0x9A && b2 == 0x80) return 3;
+    if (b0 == 0xE2 && b1 == 0x80 && ((b2 >= 0x80 && b2 <= 0x8A) || b2 == 0xA8 || b2 == 0xA9 || b2 == 0xAF)) return 3;
+    if (b0 == 0xE2 && b1 == 0x81 && b2 == 0x9F) return 3;
+    if (b0 == 0xE3 && b1 == 0x80 && b2 == 0x80) return 3;
+    if (b0 == 0xEF && b1 == 0xBB && b2 == 0xBF) return 3;
+    return 0;
+}
+
+// One decode pass, with what a lenient URL parser ignores, trims or reads as a slash made plain.
 std::string decodeOnce(const std::string& s) {
+    const std::string decoded = urlDecode(s, false);
     std::string out;
-    for (char c : urlDecode(s, false)) {
+    for (size_t i = 0; i < decoded.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(decoded[i]);
         if (c == '\t' || c == '\r' || c == '\n') continue;
-        out.push_back(c == '\\' ? '/' : c);
+        if (c < 0x20 || c == 0x7F) {
+            out.push_back(' ');
+        } else if (const size_t len = unicodeSpaceAt(decoded, i)) {
+            out.push_back(' ');
+            i += len - 1;
+        } else {
+            out.push_back(c == '\\' ? '/' : static_cast<char>(c));
+        }
     }
     return out;
 }
