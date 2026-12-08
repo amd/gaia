@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -606,15 +606,57 @@ async def get_messages(
     )
 
 
+def _stored_time(stamp: str) -> datetime:
+    """A message's stored time; the database's own default is naive UTC."""
+    dt = datetime.fromisoformat(stamp)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+async def _forget_deleted_turns(
+    db: ChatDatabase, session_id: str, message_id: int, and_below: bool
+) -> None:
+    """Delete from memory the turns of the messages about to be deleted.
+
+    First, like a chat delete, so a failure leaves the messages in place to
+    delete again rather than gone from the chat but still searchable.
+    """
+    from gaia.agents.base.memory import MemoryMixin
+
+    # A question with no saved answer has no turn end to match against.
+    turns = [
+        (
+            m["role"],
+            [MemoryMixin._mask_credentials(m["content"] or ""), m["content"] or ""],
+            _stored_time(m["turn_ended_at"]),
+        )
+        for m in db.get_conversation_messages(session_id, message_id, and_below)
+        if m["turn_ended_at"]
+    ]
+    if not turns:
+        return
+    try:
+        await asyncio.to_thread(get_memory_store().delete_turns, session_id, turns)
+    except (sqlite3.Error, OSError) as e:
+        logger.error("Could not delete the memory of %s: %s", session_id, e)
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"The message was not deleted: its copy in Memory could not be "
+                f"removed ({e}). Try again; the GAIA log has the details."
+            ),
+        ) from e
+
+
 @router.delete("/api/sessions/{session_id}/messages/{message_id}")
 async def delete_message(
     session_id: str, message_id: int, db: ChatDatabase = Depends(get_db)
 ):
-    """Delete a single message from a session."""
+    """Delete a single message from a session, and its turn in memory."""
     session = db.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    await _forget_deleted_turns(db, session_id, message_id, and_below=False)
     if not db.delete_message(session_id, message_id):
         raise HTTPException(status_code=404, detail="Message not found")
     return {"deleted": True}
@@ -633,6 +675,7 @@ async def delete_messages_from(
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    await _forget_deleted_turns(db, session_id, message_id, and_below=True)
     count = db.delete_messages_from(session_id, message_id)
     if count == 0:
         raise HTTPException(status_code=404, detail="Message not found")

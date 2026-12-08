@@ -100,6 +100,11 @@ def _remove_download(path: str) -> None:
 
 UNAUTHORIZED_REPLY = "Sorry — you're not authorized to use this bot."
 
+PRIVATE_CHAT_ONLY_REPLY = (
+    "I only answer in a private chat, so others in a group can't read your "
+    "answers. Message me directly instead."
+)
+
 #: Posted when the final reply edit could not be delivered. It deliberately
 #: repeats neither the answer nor the Bot API error: both can carry private
 #: file contents, tool output or credentials from an error.
@@ -166,6 +171,18 @@ def require_allowed(handler):
                 len(self.allowed_users),
             )
             await update.message.reply_text(UNAUTHORIZED_REPLY)
+            return None
+        # A group would show every member the answer, memories included.
+        chat_type = getattr(update.message, "chat_type", None)
+        if chat_type != "private":
+            log.warning(
+                "Refused Telegram message from user %s in a %s chat (handler=%s): "
+                "GAIA answers only in a private chat with the bot",
+                user.id,
+                chat_type or "unknown",
+                handler.__name__,
+            )
+            await update.message.reply_text(PRIVATE_CHAT_ONLY_REPLY)
             return None
         log.debug("Authorized Telegram user %s for %s", user.id, handler.__name__)
         return await handler(self, update, context)
