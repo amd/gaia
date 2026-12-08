@@ -369,7 +369,7 @@ func failureLine(kind, name, drive string, doneGB, leftGB float64) string {
 		return fmt.Sprintf("Ran out of disk space on %s after %s of %s. Free %s and press r. Nothing was lost; the download continues from where it stopped.",
 			drive, textutil.FormatGB(doneGB), name, textutil.FormatGB(leftGB))
 	case "network":
-		return "The connection dropped while downloading " + name + ". Press r to continue from where it stopped."
+		return "GAIA couldn’t reach the download server for " + name + ". Check your internet connection or proxy, then press r. Anything already downloaded is kept."
 	case "verify":
 		return name + " downloaded but didn't load. Press r to delete it and download it again."
 	case "memory":

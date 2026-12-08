@@ -71,11 +71,22 @@ def scans(tool_name: str) -> bool:
     return tool_name in SCANNED_TOOLS or tool_name.startswith(_MCP_PREFIX)
 
 
+# A web call can carry data out in its URL or query, so it counts as acting.
+_WEB_CALLS = frozenset(
+    {
+        "fetch_page",
+        "fetch_webpage",
+        "search_web",
+        "search_documentation",
+        "browser_open",
+    }
+)
+
 # Tools that only look. Any other call after a flag may have carried out the
 # planted text (an unknown, MCP or newly added tool included), so the note
 # never claims inaction it cannot vouch for.
 _LOOK_ONLY_TOOLS = (
-    (SCANNED_TOOLS - SHELL_TOOLS - {"browser_click", "browser_type"})
+    (SCANNED_TOOLS - SHELL_TOOLS - _WEB_CALLS - {"browser_click", "browser_type"})
     | READ_TOOLS
     | {
         "analyze_data_file",
@@ -97,7 +108,6 @@ _LOOK_ONLY_TOOLS = (
         "list_recent_files",
         "list_skills",
         "list_tables",
-        "list_windows",
         "load_skill",
         "load_tools",
         "rag_status",

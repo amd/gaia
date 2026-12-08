@@ -172,9 +172,22 @@ std::string previewOf(const std::string& tool, const json& result) {
     return clip(dumps(result), 200);
 }
 
+// Set while building a prompt's uncut copy, which the terminal UI scrolls through.
+thread_local bool tUncut = false;
+
+struct UncutPrompt {
+    UncutPrompt() { tUncut = true; }
+    ~UncutPrompt() { tUncut = false; }
+    UncutPrompt(const UncutPrompt&) = delete;
+    UncutPrompt& operator=(const UncutPrompt&) = delete;
+};
+
+// The uncut copy is bounded too; past this its cut is announced like any other.
+constexpr size_t kFullSummaryBytes = 256 * 1024;
+
 // Cut to about n bytes and count what was left out: a bare "…" reads as the whole value.
 std::string clipCounted(const std::string& s, size_t n) {
-    if (s.size() <= n) return s;
+    if (tUncut || s.size() <= n) return s;
     size_t cut = n;
     while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
     long long hidden = 0;
@@ -189,7 +202,7 @@ std::string shownBlock(const std::string& text) {
     size_t lines = 0, start = 0;
     while (start < text.size()) {
         const size_t end = (std::min)(text.find('\n', start), text.size());
-        if (++lines <= kLines) {
+        if (++lines <= kLines || tUncut) {
             std::string line = text.substr(start, end - start);
             if (!line.empty() && line.back() == '\r') line.pop_back();
             std::string spaced;
@@ -198,7 +211,7 @@ std::string shownBlock(const std::string& text) {
         }
         start = end + 1;
     }
-    if (lines > kLines) {
+    if (lines > kLines && !tUncut) {
         out += "    … [+" + counted(static_cast<long long>(lines - kLines), "more line", "more lines") + " not shown]\n";
     }
     if (!out.empty()) out.pop_back();
@@ -228,8 +241,11 @@ std::string promptSummary(const std::string& tool, const json& args) {
         return one("path") + "\n\nBefore:\n" + shownBlock(argOf(args, "old_string")) + "\n\nAfter:\n" +
                shownBlock(argOf(args, "new_string"));
     }
-    if (tool == "web_fetch") return one("url");
+    if (tool == "web_fetch" || tool == "open_url") return one("url");
     if (tool == "web_search") return one("query");
+    if (tool.rfind("git_", 0) == 0) {
+        return "This repository's own git settings name a program for git to start. Run git here anyway?";
+    }
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
@@ -255,7 +271,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
 
 // Same as sidecar.cpp's toolRisk and grantLabel; this label's text goes through visible().
 std::string toolRisk(const std::string& tool) {
-    if (isShellTool(tool)) return "execute";
+    if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }
@@ -808,14 +824,21 @@ ToolConfirmResult StdioServer::confirm(const std::string& tool, const json& args
     const std::string confirmId = randomHex(16);
     // The terminal UI shows the summary as the card's body, so the warning goes under the command.
     const std::string undelivered = agent_.automationDeliveryWarning(tool);
-    const std::string summary = promptSummary(tool, args) +
-                                (unchecked.empty() ? "" : "\n\n" + visible(unchecked, Shown::Line)) +
-                                (undelivered.empty() ? "" : "\n\n" + undelivered);
+    const std::string notes = (unchecked.empty() ? "" : "\n\n" + visible(unchecked, Shown::Line)) +
+                              (undelivered.empty() ? "" : "\n\n" + undelivered);
+    const std::string body = promptSummary(tool, args);
+    std::string uncut;
+    {
+        UncutPrompt scope;
+        uncut = promptSummary(tool, args);
+    }
     json event = {{"type", "needs_confirmation"},
                   {"run_id", runId_},
                   {"action", tool},
-                  {"summary", summary},
+                  {"summary", body + notes},
                   {"confirm_id", confirmId}};
+    // The summary cuts long text; the terminal UI shows this copy and asks for it to be read to the end.
+    if (uncut != body) event["full_summary"] = clipCounted(uncut, kFullSummaryBytes) + notes;
     // The terminal UI labels the folder prompt by its action.
     if (!pathAccess) event["risk"] = toolRisk(tool);
     if (!key.empty()) event["always_scope"] = grantLabel(key);
@@ -1068,6 +1091,12 @@ int StdioServer::run() {
         agent_.setToolConfirmCallback(
             [this](const std::string& tool, const json& args) { return confirm(tool, args); });
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
+        if (options_.preApproveTools) {
+            agent_.setPreApproval([this] {
+                std::lock_guard<std::mutex> lock(mutex_);
+                return !fullAccess_;
+            });
+        }
         // A cancel that lands before the agent resets its own flag still holds.
         agent_.setCancelCheck([this] { return cancelled_.load(); });
         if (options_.fullAccess) {

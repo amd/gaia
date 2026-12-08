@@ -315,19 +315,23 @@ class TestNeverKillsAStranger:
         assert 13305 in table, "the user's Lemonade on another port was touched"
 
 
+TASKKILL = r"C:\Windows\System32\taskkill.exe"
+
+
 class TestKillTargets:
     """The exact processes signalled, per OS."""
 
     def test_windows_kills_the_tree_of_the_recorded_pid(self, monkeypatch):
         calls = []
         monkeypatch.setattr(embedded_mod.platform, "system", lambda: "Windows")
+        monkeypatch.setattr(embedded_mod, "taskkill_exe", lambda: TASKKILL)
         monkeypatch.setattr(
             embedded_mod.subprocess,
             "run",
             lambda argv, **kw: calls.append(argv),
         )
         EmbeddedLemonade._kill_tree(PID)
-        assert calls == [["taskkill", "/PID", str(PID), "/T", "/F"]]
+        assert calls == [[TASKKILL, "/PID", str(PID), "/T", "/F"]]
 
     def test_linux_kills_the_process_group_lemond_leads(self, monkeypatch):
         monkeypatch.setattr(embedded_mod.platform, "system", lambda: "Linux")

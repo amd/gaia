@@ -838,6 +838,42 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
     for (auto& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return tail == kSuffix;
 }
+
+// The text inside <think>...</think> in a streamed reply, one token at a time. A tag split
+// across tokens is held back until the next token completes or rules it out.
+class ThinkTagReader {
+public:
+    std::string insideOf(const std::string& token) {
+        std::string text = held_ + token;
+        held_.clear();
+        std::string inside;
+        size_t i = 0;
+        while (i < text.size()) {
+            const std::string marker = inThink_ ? "</think>" : "<think>";
+            const size_t at = text.find(marker, i);
+            if (at == std::string::npos) {
+                size_t keep = 0;
+                for (size_t k = (std::min)(marker.size() - 1, text.size() - i); k > 0; --k) {
+                    if (text.compare(text.size() - k, k, marker, 0, k) == 0) {
+                        keep = k;
+                        break;
+                    }
+                }
+                if (inThink_) inside += text.substr(i, text.size() - i - keep);
+                held_ = text.substr(text.size() - keep);
+                break;
+            }
+            if (inThink_) inside += text.substr(i, at - i);
+            inThink_ = !inThink_;
+            i = at + marker.size();
+        }
+        return inside;
+    }
+
+private:
+    bool inThink_ = false;
+    std::string held_;
+};
 } // namespace
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
@@ -943,9 +979,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         size_t reasonedWords = 0;
         bool inWord = false;
         auto nextReport = std::chrono::steady_clock::now();  // the first piece says reasoning began
-        lemonade_.setReasoningCallback([&](const std::string& piece) {
-            if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
-            console_->printReasoningDelta(piece);
+        auto countReasoning = [&](const std::string& piece) {
             for (const unsigned char ch : piece) {
                 const bool space = std::isspace(ch) != 0;
                 if (!space && !inWord) ++reasonedWords;
@@ -955,7 +989,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             if (now < nextReport) return;
             nextReport = now + std::chrono::seconds(2);
             console_->printReasoningProgress(reasonedWords);
+        };
+        lemonade_.setReasoningCallback([&](const std::string& piece) {
+            if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
+            console_->printReasoningDelta(piece);
+            countReasoning(piece);
         });
+        // A server that leaves the thinking in the reply text, inside <think> tags, gets the same progress.
+        ThinkTagReader thinkTags;
         // A file being written shows as it grows rather than only once it is saved.
         ToolDraftReporter drafts(
             [this](const std::string& name) {
@@ -981,9 +1022,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
-                [this, &accumulated](const std::string& token) {
+                [this, &accumulated, &thinkTags, &countReasoning](const std::string& token) {
                     if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
                     accumulated += token;
+                    const std::string thought = thinkTags.insideOf(token);
+                    if (!thought.empty()) countReasoning(thought);
                     console_->printStreamToken(token);
                 },
                 streamedToolCalls,
@@ -1690,6 +1733,26 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
 // ---- MCP Integration ----
 
 bool Agent::connectMcpServer(const std::string& name, const json& config) {
+    std::string why;
+    return connectMcpServer(name, config, why);
+}
+
+std::map<std::string, std::string> Agent::connectMcpServers(
+    const MCPRegistry& registry, const std::function<bool(const std::string&)>& active) {
+    std::map<std::string, std::string> failed;
+    for (const auto& id : registry.listServers()) {
+        if (registry.isDisabled(id) || !active(id)) continue;
+        try {
+            std::string why;
+            if (!connectMcpServer(id, registry.require(id), why)) failed[id] = why;
+        } catch (const MCPRegistryError& e) {
+            failed[id] = e.what();
+        }
+    }
+    return failed;
+}
+
+bool Agent::connectMcpServer(const std::string& name, const json& config, std::string& why) {
     bool debugMode;
     {
         std::lock_guard<std::mutex> lock(configMutex_);
@@ -1698,7 +1761,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
     try {
         auto client = std::make_unique<MCPClient>(MCPClient::fromConfig(name, config, 30, debugMode));
         if (!client->connect()) {
-            console_->printError("Failed to connect to MCP server '" + name + "': " + client->lastError());
+            why = client->lastError();
+            console_->printError("Failed to connect to MCP server '" + name + "': " + why);
             return false;
         }
 
@@ -1745,7 +1809,8 @@ bool Agent::connectMcpServer(const std::string& name, const json& config) {
         return true;
 
     } catch (const std::exception& e) {
-        console_->printError("Error connecting to MCP server '" + name + "': " + e.what());
+        why = e.what();
+        console_->printError("Error connecting to MCP server '" + name + "': " + why);
         return false;
     }
 }
@@ -2608,8 +2673,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool loopWarned = false;
     bool emptyNudged = false;
     ToolCallWindow warnedLoop;  // the calls of the loop last warned about
+    bool anyToolSucceeded = false;
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     auto toolSucceeded = [&](const std::string& name, const json& args) {
+        anyToolSucceeded = true;
         emptyNudged = false;
         if (loopWarned && std::none_of(warnedLoop.begin(), warnedLoop.end(), [&](const auto& c) {
                 return c.first == name && c.second == args;
@@ -2636,7 +2703,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     constexpr size_t kMaxToolCallsPerReply = 24;
     int malformedStreak = 0;
-    std::string stopReason;  // why the loop ended without an answer: loop | empty
+    std::string stopReason;  // why the loop ended without an answer: loop | empty | tool_call_format
+    std::string malformedReport;  // why the turn gave up, when a closing answer is asked for instead
+    // With a result in hand, the closing answer uses it rather than discarding the turn.
+    auto giveUpOnMalformed = [&](const std::string& report) {
+        if (anyToolSucceeded) {
+            malformedReport = report;
+            stopReason = "tool_call_format";
+        } else {
+            finalAnswer = report;
+            failed = true;
+        }
+    };
     // A reply that stopped at the length limit is the answer so far, not the whole of it.
     const auto markCutOff = [&](const std::string& finishReason) {
         if (finishReason != "length") return;
@@ -2695,7 +2773,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::string notes;
         if (answerSentBack) {
             const std::optional<std::string> still = unresolvedClaims(answer);
-            if (still && !still->empty()) notes = *still;
+            if (still && !still->empty()) {
+                notes = *still;
+                // A claim still untrue after the send-back is not a finished task either.
+                incomplete = true;
+            }
         }
         const std::optional<std::string> unconfirmed = unconfirmedClaims(answer);
         if (unconfirmed && !unconfirmed->empty()) {
@@ -2912,12 +2994,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // Nothing ran: answer every call with the problem so the model can resend.
             if (!decodeError.empty()) {
                 console_->printWarning("Malformed tool call: " + decodeError);
-                if (++malformedStreak > 2) {
-                    finalAnswer = "Unable to complete task: the model sent malformed tool "
-                                  "arguments three times in a row (" + decodeError + ").";
-                    failed = true;
-                    break;
-                }
                 bool explained = false;
                 for (const auto& tc : llmResult.toolCalls) {
                     Message reply;
@@ -2935,6 +3011,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                             .dump(-1, ' ', false, json::error_handler_t::replace);
                     explained = true;
                     messages.push_back(reply);
+                }
+                // Checked after the replies: a closing call needs every advertised call answered.
+                if (++malformedStreak > 2) {
+                    giveUpOnMalformed("Unable to complete task: the model sent malformed tool "
+                                      "arguments three times in a row (" + decodeError + ").");
+                    break;
                 }
                 continue;
             }
@@ -3139,9 +3221,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (parsed.malformedToolCall.has_value()) {
             console_->printWarning("Malformed tool call: " + *parsed.malformedToolCall);
             if (++malformedStreak > 2) {
-                finalAnswer = "Unable to complete task: the model wrote a tool call that could "
-                              "not be run three times in a row (" + *parsed.malformedToolCall + ")";
-                failed = true;
+                giveUpOnMalformed("Unable to complete task: the model wrote a tool call that could "
+                                  "not be run three times in a row (" + *parsed.malformedToolCall + ")");
                 break;
             }
             Message retry;
@@ -3285,6 +3366,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const char* why = stopReason == "loop"  ? "[Stopped: repeated tool calls]"
                           : stopReason == "empty" ? "[Stopped: empty replies]"
                           : stopReason == "error" ? "[Stopped: your last reply could not be used]"
+                          : stopReason == "tool_call_format" ? "[Stopped: your tool calls could not be read]"
                                                   : "[Step limit reached]";
         console_->printWarning(std::string(why) + " Asking for a closing answer.");
         if (cfg.stepBudgetNotices) {
@@ -3330,6 +3412,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (finalAnswer.empty()) {
             finalAnswer = stopReason == "loop"
                               ? "Task stopped due to repeated tool call loop."
+                          : stopReason == "tool_call_format"
+                              ? malformedReport
                           : stopReason == "error"
                               ? llmFailure()
                           : stopReason == "empty"

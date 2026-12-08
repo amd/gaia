@@ -946,7 +946,13 @@ class SlackAdapter:
             SlackPostError: Slack refused the post or returned no timestamp.
         """
         web = self._build_web_client()
-        kwargs: Dict[str, Any] = {"channel": channel, "text": _truncate(text)}
+        # No previews: Slack fetching a URL in a reply would send it out.
+        kwargs: Dict[str, Any] = {
+            "channel": channel,
+            "text": _truncate(text),
+            "unfurl_links": False,
+            "unfurl_media": False,
+        }
         if thread_ts:
             kwargs["thread_ts"] = thread_ts
         if blocks is not None:

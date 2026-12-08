@@ -9,6 +9,7 @@ this tunnel may be stopped, by PID. Every process here is a fake.
 
 from __future__ import annotations
 
+import ntpath
 import subprocess
 
 import psutil
@@ -64,7 +65,8 @@ async def test_never_kills_ngrok_by_name(machine):
 
     await TunnelManager(port=4200)._kill_stale_ngrok()
 
-    assert not any(argv[0] in ("taskkill", "pkill") for argv in calls), calls
+    programs = {ntpath.basename(argv[0]).lower() for argv in calls}
+    assert not programs & {"taskkill", "taskkill.exe", "pkill"}, calls
     assert 11 not in killed and 12 not in killed and 13 not in killed
 
 

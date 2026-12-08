@@ -29,6 +29,10 @@ using ToolPreCheck = std::function<std::optional<json>(const ToolInfo& tool, con
 /// Runs before the pre-check and may correct the arguments the tool will get.
 using ToolArgRewrite = std::function<void(const ToolInfo& tool, json& args)>;
 
+/// Answers a gated call before the confirm callback: true runs it as approved,
+/// false puts it to the callback as usual.
+using ToolPreApproval = std::function<bool(const ToolInfo& tool, const json& args)>;
+
 /// The grant an "always" answer to this call records ("bash_execute:cmd:git status"),
 /// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
@@ -40,6 +44,9 @@ public:
 
     /// Install (or clear, with {}) the pre-confirmation check.
     void setPreCheck(ToolPreCheck check) { preCheck_ = std::move(check); }
+
+    /// Install (or clear, with {}) the pre-approval consulted before the confirm callback.
+    void setPreApproval(ToolPreApproval approve) { preApproval_ = std::move(approve); }
 
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
@@ -177,6 +184,7 @@ private:
 
     ToolPreCheck preCheck_;
     ToolArgRewrite argRewrite_;
+    ToolPreApproval preApproval_;
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;

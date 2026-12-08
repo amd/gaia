@@ -23,6 +23,7 @@ from gaia.agents.tools.browser_tools import PRIMARY_SOURCE_MARKER
 from gaia.llm.inference_location import InferenceLocation
 from gaia.logger import get_logger
 from gaia.upload_names import display_file_name
+from gaia.utils.markdown_text import strip_markdown_links
 
 logger = get_logger(__name__)
 
@@ -581,13 +582,16 @@ def upload_display_names(message: str) -> Dict[str, str]:
 
     root = os.path.normcase(str(uploads_dir().resolve())) + os.sep
     names: Dict[str, str] = {}
-    for match in re.finditer(
-        r"\[(?P<label>[^\]\n]+)\]\((?P<target>[^)\s]+)\)", message
-    ):
-        target = match.group("target")
+
+    def remember(label: str, target: str) -> None:
+        # The old pattern required a non-empty, single-line label.
+        if not label or "\n" in label:
+            return
         base = re.split(r"[\\/]", target)[-1]
         # A Windows link may use either slash and any letter case.
         local = os.path.normcase(os.path.normpath(target)).startswith(root)
         if local or target.startswith("/api/files/uploads/"):
-            names[base] = match.group("label").strip()
+            names[base] = label.strip()
+
+    strip_markdown_links(message, target_allows_whitespace=False, on_link=remember)
     return names

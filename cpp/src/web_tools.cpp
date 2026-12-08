@@ -801,10 +801,66 @@ void WebPageCache::clear() {
     bytes_ = 0;
 }
 
-void WebTools::registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache) {
+void WebTools::registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache,
+                           std::function<std::string()> userText) {
     registry.registerTool(webFetch(std::move(cache)));
     registry.registerTool(webSearch());
-    registry.registerTool(openUrl());
+    registry.registerTool(openUrl(nullptr, std::move(userText)));
+}
+
+namespace {
+
+// A link as a person names it: the scheme apart ("" when none), the host in lower case, no trailing '/'.
+struct NamedUrl {
+    std::string scheme;
+    std::string rest;
+};
+
+NamedUrl asNamed(std::string url) {
+    NamedUrl n;
+    for (const char* scheme : {"https", "http"}) {
+        const std::string prefix = std::string(scheme) + "://";
+        if (url.size() >= prefix.size() &&
+            std::equal(prefix.begin(), prefix.end(), url.begin(),
+                       [](char a, char b) { return a == std::tolower(static_cast<unsigned char>(b)); })) {
+            n.scheme = scheme;
+            url.erase(0, prefix.size());
+            break;
+        }
+    }
+    while (!url.empty() && url.back() == '/') url.pop_back();
+    const size_t slash = url.find('/');
+    std::transform(url.begin(), slash == std::string::npos ? url.end() : url.begin() + static_cast<std::ptrdiff_t>(slash),
+                   url.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    n.rest = std::move(url);
+    return n;
+}
+
+}  // namespace
+
+bool WebTools::urlTypedIn(const std::string& text, const std::string& url) {
+    const NamedUrl wanted = asNamed(trimAscii(url));
+    if (wanted.scheme.empty() || wanted.rest.empty()) return false;
+    const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+    const std::string opens = "([<\"'`";
+    // Sentence punctuation and closing brackets may follow a link without being part of it.
+    const std::string trailing = ".,;:!?)]>\"'`";
+    size_t at = 0;
+    while (at < text.size()) {
+        while (at < text.size() && space(text[at])) ++at;
+        size_t end = at;
+        while (end < text.size() && !space(text[end])) ++end;
+        size_t from = at, to = end;
+        while (from < to && opens.find(text[from]) != std::string::npos) ++from;
+        while (to > from && trailing.find(text[to - 1]) != std::string::npos) --to;
+        if (to > from) {
+            const NamedUrl typed = asNamed(text.substr(from, to - from));
+            // A typed scheme must be the one opened; a bare "example.com/x" may open either.
+            if (typed.rest == wanted.rest && (typed.scheme.empty() || typed.scheme == wanted.scheme)) return true;
+        }
+        at = end;
+    }
+    return false;
 }
 
 namespace {
@@ -828,7 +884,7 @@ bool openInBrowser(const std::string& url) {
 
 }  // namespace
 
-ToolInfo WebTools::openUrl(UrlOpener opener) {
+ToolInfo WebTools::openUrl(UrlOpener opener, std::function<std::string()> userText) {
     ToolInfo info;
     info.name = "open_url";
     info.description =
@@ -837,7 +893,14 @@ ToolInfo WebTools::openUrl(UrlOpener opener) {
     info.parameters = {{"url", ToolParamType::STRING, true, "Public http:// or https:// URL to open"}};
     if (!opener) opener = openInBrowser;
     info.callback = [opener](const json& args) { return doOpenUrl(args, opener); };
-    info.policy = ToolPolicy::ALLOW;
+    // The page loads in the user's own browser, signed in to their sites, so the user sees the link first,
+    // unless they typed it themselves this turn.
+    info.policy = ToolPolicy::CONFIRM;
+    if (userText) {
+        info.needsConfirm = [userText](const json& args) {
+            return !urlTypedIn(userText(), trimAscii(args.value("url", "")));
+        };
+    }
     return info;
 }
 
