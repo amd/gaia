@@ -141,7 +141,6 @@ python installer/scripts/fetch_lemonade_embeddable.py --platform win-x64 \
 | Script | Purpose |
 |---|---|
 | `bump-ui-version.mjs` | Sync `src/gaia/apps/webui/package.json` with `src/gaia/version.py`. `python util/release_versions.py --stamp` does the same and stamps every other version field too; prefer it for a release bump. |
-| `release-ui.mjs` | Release helper that tags and publishes a new Agent UI version. |
 
 Typical usage:
 
@@ -151,10 +150,9 @@ node installer/version/bump-ui-version.mjs --check
 
 # Sync package.json to match version.py
 node installer/version/bump-ui-version.mjs
-
-# Full release flow
-node installer/version/release-ui.mjs
 ```
+
+To cut a release, follow the `gaia-release` skill ([`.claude/skills/gaia-release/SKILL.md`](../.claude/skills/gaia-release/SKILL.md)); it runs the pre-tag checks before anything is tagged or pushed.
 
 See [`docs/plans/desktop-installer.mdx`](../docs/plans/desktop-installer.mdx) §8 for the full file-by-file layout and phase history.
 

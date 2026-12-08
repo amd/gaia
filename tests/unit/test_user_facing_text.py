@@ -120,14 +120,8 @@ KNOWN: dict[str, dict[str, tuple[int, str]]] = {
     "src/gaia/ui/setup_runner.py": {
         "terminal command": (3, "amd/gaia#7338"),
     },
-    "tui/internal/catalog/catalog.go": {
-        "removed feature": (1, "amd/gaia#7339"),
-    },
     "tui/internal/catalog/hub.go": {
         "removed feature": (2, "amd/gaia#7339"),
-    },
-    "tui/internal/client/negotiate.go": {
-        "removed feature": (1, "amd/gaia#7339"),
     },
 }
 
