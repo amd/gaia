@@ -515,20 +515,27 @@ export const stepTitle = (page: Page) => page.locator('#setup-title');
 
 /** The checks stop on what they found: check it is there, then Continue to the plan. */
 export async function pastChecks(page: Page, say: Say, timeout = 2 * 60_000): Promise<void> {
-    await expect(page.getByRole('region', { name: say('setup.found.title') })).toBeVisible({ timeout });
+    const found = page.getByRole('region', { name: say('setup.found.title') });
+    // A Lemonade already on this PC is offered before the checks finish or after,
+    // whichever it answers; its Continue keeps GAIA's own, as that user would.
+    const offer = page.getByRole('form', { name: say('setup.offer.label') });
     const next = page.getByRole('button', { name: say('setup.continue') });
-    await next.click();
-    // A Lemonade already on this PC's port 13305 is offered first, and that Continue
-    // only keeps GAIA's own; one more moves on, as it would for that user.
-    const keptOwn = page.getByRole('status').filter({ hasText: say('setup.offer.usingOwn') });
-    let pressed = false;
-    await expect(async () => {
-        if (!pressed && (await keptOwn.isVisible())) {
-            pressed = true;
-            await next.click();
-        }
-        await expect(stepTitle(page)).toHaveText(say('setup.plan.title'), { timeout: 1_000 });
-    }).toPass({ timeout: 30_000 });
+    await expect(found.or(offer).first()).toBeVisible({ timeout });
+    let most = 0;
+    const onePlace = () => expect(most, 'Continue buttons on screen at once').toBeLessThanOrEqual(1);
+    try {
+        await expect(async () => {
+            const shown = await next.count();
+            most = Math.max(most, shown);
+            // A click can land as the button goes; the next pass looks again.
+            if (shown === 1 && (await next.isEnabled())) await next.click({ timeout: 1_000 }).catch(() => undefined);
+            await expect(stepTitle(page)).toHaveText(say('setup.plan.title'), { timeout: 1_000 });
+        }).toPass({ timeout });
+    } catch (err) {
+        onePlace();
+        throw err;
+    }
+    onePlace();
 }
 
 /** From the plan: press Download and start, watch the bar move, end on Ready. */
