@@ -25,6 +25,20 @@ on:
       - 'src/gaia/daemon/**'
       # The shared TUI <-> flagship stdio wire fixture both languages test against.
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      # Other repo files the Go tests read to stay in step with their Python, C++ and doc twins.
+      - 'tests/fixtures/daemon/agent_read_timeout_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
+      - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/hardware/**'
+      - 'tests/fixtures/local_only_policy_cases.json'
+      - 'tests/fixtures/terminal_text_vectors.json'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/harness_modes.py'
+      - 'src/gaia/agents/base/model_switch.py'
+      - 'cpp/agents/gaiacpp/main.cpp'
+      - 'docs/guides/tui.mdx'
+      - 'docs/reference/cli.mdx'
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.
       - 'util/check_pe_resources.py'
@@ -72,6 +86,19 @@ on:
       - 'src/gaia/daemon/**'
       # The shared TUI <-> flagship stdio wire fixture both languages test against.
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/daemon/agent_read_timeout_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
+      - 'tests/fixtures/gaiacpp_tools.json'
+      - 'tests/fixtures/hardware/**'
+      - 'tests/fixtures/local_only_policy_cases.json'
+      - 'tests/fixtures/terminal_text_vectors.json'
+      - 'src/gaia/llm/lemonade_client.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/harness_modes.py'
+      - 'src/gaia/agents/base/model_switch.py'
+      - 'cpp/agents/gaiacpp/main.cpp'
+      - 'docs/guides/tui.mdx'
+      - 'docs/reference/cli.mdx'
       # Nothing else runs pre-release on these — the PE check this job invokes,
       # and the installers that package the binaries it builds.
       - 'util/check_pe_resources.py'
