@@ -66,6 +66,7 @@ on:
       - 'tests/integration/conftest.py'
       - 'tests/integration/test_media_live.py'
       - 'tests/integration/test_model_add_live.py'
+      - 'tests/integration/test_schedule_live.py'
       - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   pull_request:
@@ -127,6 +128,7 @@ on:
       - 'tests/integration/conftest.py'
       - 'tests/integration/test_media_live.py'
       - 'tests/integration/test_model_add_live.py'
+      - 'tests/integration/test_schedule_live.py'
       - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   merge_group:
@@ -514,6 +516,20 @@ jobs:
         run: |
           call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
           python -m pytest tests\integration\test_model_add_live.py -v -rs --tb=short --capture=sys
+          exit /b %ERRORLEVEL%
+
+      # Every other scheduler test fakes the agent: schedule a prompt a minute
+      # ahead, let `gaia schedule daemon` fire it, and read Gemma's answer from
+      # the file sink.
+      - name: A scheduled prompt fires and a real model answers
+        shell: cmd
+        timeout-minutes: 15
+        env:
+          PYTHONUTF8: 1
+          GAIA_RUN_SCHEDULE_LIVE: '1'
+        run: |
+          call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
+          python -m pytest tests\integration\test_schedule_live.py -v -rs --tb=short --capture=sys
           exit /b %ERRORLEVEL%
 
       - name: Debug GAIA Logs on Failure
