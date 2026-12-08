@@ -304,7 +304,8 @@ test('a Lemonade Server on another PC with two GPUs sets up and answers a first 
         env: { FAKE_LEMONADE_GPU: 'igpu+dgpu', FAKE_LEMONADE_LLAMACPP_BACKEND: 'vulkan' },
     });
     expect(journey.lemonadeUrl, 'the fake must be reached as another PC').not.toContain('127.0.0.1');
-    await journey.startBackend();
+    // A runner's own RAM would pick Light mode, which swaps in a text-only twin of the chat model.
+    await journey.startBackend({ GAIA_HARNESS_RAM_GB: '64' });
     await open();
     await expect(page.locator('main.setup')).toBeVisible({ timeout: 2 * 60_000 });
     await pastChecks(page, say);
