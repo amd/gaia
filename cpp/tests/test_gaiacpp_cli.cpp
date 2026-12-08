@@ -282,7 +282,8 @@ TEST_F(GaiacppCli, DisallowedToolsAreNeitherOfferedNorRunAndATypoStopsTheRun) {
 }
 
 // alwaysAllow lets a headless run use the tools it names; --disallowed-tools
-// still withholds one, and the rest still need --dangerously-skip-permissions.
+// still withholds one, and any other gated tool still ends the run unrun, naming
+// --dangerously-skip-permissions.
 TEST_F(GaiacppCli, AnMcpServersAlwaysAllowRunsItsToolsInAHeadlessRun) {
     bench::MockMcpToolsServer tools({"get_issue", "get_repo", "delete_repo"});
     const fs::path config = dir_ / "mcp.json";
@@ -293,15 +294,17 @@ TEST_F(GaiacppCli, AnMcpServersAlwaysAllowRunsItsToolsInAHeadlessRun) {
     mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
     const gaia::ProcessResult r =
         run(mock, "", " --mcp-config \"" + config.string() + "\" --disallowed-tools mcp_gh_get_repo");
-    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    // The pre-approved tool ran; the gated one stopped the run (exit 1) before it ran.
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
     EXPECT_EQ(tools.calls("get_issue"), 1) << r.stderr_output;
     EXPECT_EQ(tools.calls("delete_repo"), 0) << "not in alwaysAllow, and nobody could approve it";
     const auto bodies = mock.receivedBodies();
-    ASSERT_EQ(bodies.size(), 3u);
+    ASSERT_EQ(bodies.size(), 2u) << "the run ends at the refusal, without another model call";
     const auto offered = offeredTools(bodies[0]);
     EXPECT_TRUE(offered.count("mcp_gh_get_issue"));
     EXPECT_FALSE(offered.count("mcp_gh_get_repo")) << "withheld even though alwaysAllow names it";
-    EXPECT_NE(bodies[2].find("dangerously-skip-permissions"), std::string::npos) << bodies[2];
+    EXPECT_NE((r.stdout_output + r.stderr_output).find("dangerously-skip-permissions"), std::string::npos)
+        << r.stdout_output << r.stderr_output;
 
     // A malformed entry stops the run before any model call, naming the server.
     std::ofstream(config) << json{{"mcpServers", {{"gh", tools.config({{"alwaysAllow", "get_*"}})}}}}.dump();
