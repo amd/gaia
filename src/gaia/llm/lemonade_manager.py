@@ -238,7 +238,6 @@ def gpu_display_info(devices) -> Tuple[Optional[str], Optional[float]]:
     return name, _coerce_vram_gb(best.get("vram_gb"))
 
 
-
 def gpu_names(devices) -> List[str]:
     """Names of every available GPU in ``get_system_info()``'s ``devices``.
 
@@ -248,6 +247,7 @@ def gpu_names(devices) -> List[str]:
     available = [e for e in _iter_gpu_entries(devices) if _device_is_available(e)]
     ranked = sorted(available, key=_gpu_rank, reverse=True)
     return [n for n in (str(e.get("name") or "").strip() for e in ranked) if n]
+
 
 def _format_device_error(
     device: Optional[str], required_min_device: Optional[str], detected

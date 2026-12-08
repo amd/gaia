@@ -353,7 +353,8 @@ TEST(MemoryStoreTest, ForgetAndUpdateAskBeforeChangingAMemory) {
     for (const char* name : {"forget", "update_memory"}) {
         EXPECT_EQ(reg.findTool(name)->policy, ToolPolicy::CONFIRM) << name;
     }
-    EXPECT_EQ(reg.findTool("remember")->policy, ToolPolicy::ALLOW) << "saving a new fact still runs unasked";
+    // remember asks only for text a tool brought in; with no record of that, a save runs unasked.
+    EXPECT_EQ(reg.findTool("remember")->policy, ToolPolicy::CONFIRM);
     const json saved = reg.executeTool("remember", json{{"fact", "Likes oat milk"}});
     ASSERT_EQ(saved["status"], "success");
     const std::string id = saved["id"].get<std::string>();

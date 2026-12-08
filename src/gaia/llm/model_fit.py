@@ -290,9 +290,9 @@ def _device_name(gpu: Dict[str, Any]) -> Optional[str]:
     return (name.strip() or None) if isinstance(name, str) else None
 
 
-def gpu_available(devices: Dict[str, Any]) -> bool:
-    """Lemonade's ``devices`` list at least one GPU it can use."""
-    return bool(_gpu_entries(devices))
+def gpu_count(devices: Dict[str, Any]) -> int:
+    """How many GPUs Lemonade's ``devices`` list as usable."""
+    return len(_gpu_entries(devices))
 
 
 @dataclass(frozen=True)

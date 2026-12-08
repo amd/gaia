@@ -17,7 +17,9 @@ from gaia.llm.model_fit import (
     reported_gpus,
 )
 
-FIXTURE = Path(__file__).parents[1] / "fixtures" / "hardware" / "igpu_and_dgpu_linux.json"
+FIXTURE = (
+    Path(__file__).parents[1] / "fixtures" / "hardware" / "igpu_and_dgpu_linux.json"
+)
 IGPU = "AMD Radeon 8060S Graphics"
 DGPU = "AMD Radeon RX 7900 XTX"
 

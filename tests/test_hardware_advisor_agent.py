@@ -266,10 +266,37 @@ class TestLinuxGpuMemory:
         ]
         assert result["gpu_error"] is None
 
-    def test_an_unnamed_gpu_leaves_its_memory_unknown(self):
+    def test_an_unnamed_igpu_beside_a_named_card_leaves_memory_unknown(self):
+        """The iGPU's 63 GB must not be shown under lspci's 7900 XTX name."""
         result = self._hardware(
-            {"amd_dgpu": [{"available": True, "vram_gb": 24}]}
+            {
+                "amd_gpu": [
+                    {
+                        "available": True,
+                        "integrated": True,
+                        "vram_gb": 0.5,
+                        "virtual_mem_gb": 62.5,
+                    },
+                    {
+                        "name": "AMD Radeon RX 7900 XTX",
+                        "available": True,
+                        "integrated": False,
+                        "vram_gb": 24,
+                    },
+                ]
+            }
         )
+        gpu = result["amd_igpu"]
+        assert gpu["name"] == "AMD Radeon RX 7900 XTX"
+        assert gpu["memory_mb"] == 0
+        assert gpu["memory_source"] is None
+        assert [(g["name"], g["memory_gb"]) for g in result["gpus"]] == [
+            ("AMD GPU", 63.0),
+            ("AMD Radeon RX 7900 XTX", 24.0),
+        ]
+
+    def test_an_unnamed_gpu_leaves_its_memory_unknown(self):
+        result = self._hardware({"amd_dgpu": [{"available": True, "vram_gb": 24}]})
         gpu = result["amd_igpu"]
         assert gpu["name"] == "AMD Radeon RX 7900 XTX"  # lspci's, with no memory
         assert gpu["memory_mb"] == 0

@@ -48,6 +48,7 @@ from typing import (
 )
 from uuid import uuid4
 
+from gaia.home import make_private_dir, make_private_sqlite
 from gaia.utils.sqlite_wal import enable_wal
 
 logger = logging.getLogger(__name__)
@@ -963,8 +964,7 @@ def resolve_memory_db_path() -> Path:
         logger.info("[MemoryStore] using %s override: %s", env_var, candidate)
         return candidate
 
-    gaia_dir = Path.home() / ".gaia"
-    gaia_dir.mkdir(parents=True, exist_ok=True)
+    gaia_dir = make_private_dir(Path.home() / ".gaia")
     return gaia_dir / "memory.db"
 
 
@@ -995,6 +995,8 @@ class MemoryStore:
             db_path.parent.mkdir(parents=True, exist_ok=True)
 
         self._db_path = db_path
+        if str(db_path) != ":memory:":
+            make_private_sqlite(db_path)
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._lock = threading.Lock()
         self._closed = False
@@ -1019,6 +1021,8 @@ class MemoryStore:
             # prevents spurious errors when the dashboard REST singleton and
             # the ChatAgent instance share the same WAL file concurrently.
             self._conn.execute("PRAGMA busy_timeout=5000")
+            # Forgotten memories are zeroed in the file, not left in free pages.
+            self._conn.execute("PRAGMA secure_delete=ON")
             if self._schema_is_current_locked():
                 return
             # One write transaction, not one per statement: another process
@@ -5444,6 +5448,14 @@ class MemoryStore:
             except Exception:
                 self._conn.rollback()
                 raise
+            busy = self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            logger.warning(
+                "[MemoryStore] the deleted chat %s may stay in %s-wal until the "
+                "next checkpoint: another connection kept the log from being cleared.",
+                session_id,
+                self._db_path,
+            )
         logger.info(
             "[MemoryStore] deleted session %s: %d conversation turns, %d tool calls",
             session_id,

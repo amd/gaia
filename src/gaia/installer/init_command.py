@@ -644,6 +644,32 @@ def _snapshot_bytes(snapshot: Path) -> Optional[int]:
     return total
 
 
+def _unparsable_config():
+    """Why ``config.json`` isn't a JSON object, or None when it is or is absent.
+
+    A file that can't be read at all still raises :class:`GaiaConfigError`.
+    """
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    path = GaiaConfig.config_path()
+    text = GaiaConfig._read_text(path)
+    if text is None:
+        return None
+    try:
+        GaiaConfig._parse_doc(text, path)
+    except GaiaConfigError as e:
+        return e
+    return None
+
+
+def _is_loopback(base_url: Optional[str]) -> bool:
+    from gaia.llm.lemonade_client import _LOOPBACK_HOSTS
+
+    if not isinstance(base_url, str) or not base_url:
+        return False
+    return urlparse(base_url).hostname in _LOOPBACK_HOSTS
+
+
 def bytes_already_on_disk(client, model_ids, store_path: Optional[str]) -> dict:
     """Bytes of each model Lemonade's store already holds: finished files and
     the ``.partial`` ones an interrupted pull left. None for a model GAIA
@@ -654,9 +680,18 @@ def bytes_already_on_disk(client, model_ids, store_path: Optional[str]) -> dict:
     store = Path(store_path) if store_path else None
     try:
         readable = store is not None and store.is_dir()
+        # A local Lemonade creates its store on the first download.
+        fresh = (
+            store is not None
+            and not readable
+            and not store.exists()
+            and _is_loopback(getattr(client, "base_url", None))
+        )
     except OSError as e:
         log.warning("Cannot read Lemonade's model store %s: %s", store, e)
-        readable = False
+        readable = fresh = False
+    if fresh:
+        return {m: 0 for m in model_ids}
     if not readable:
         return {m: None for m in model_ids}
     catalog = client.list_models(show_all=True).get("data", [])
@@ -809,6 +844,7 @@ def check_setup_status(
         raise ValueError(f"Invalid profile '{profile}'. Valid profiles: {valid}")
 
     from gaia.llm.lemonade_client import (
+        LemonadeAuthError,
         LemonadeClient,
         LemonadeClientError,
         ModelListShapeError,
@@ -880,11 +916,16 @@ def check_setup_status(
     try:
         health = client.health_check()
     except LemonadeClientError as e:
+        refused = isinstance(e, LemonadeAuthError) or e.http_status in (401, 403)
+        problem = (
+            "refused GAIA's key (set LEMONADE_API_KEY to its key)"
+            if refused
+            else "is not reachable"
+        )
         return SetupStatus(
             ready=False,
             reasons=[
-                f"Lemonade Server at {redact_url_userinfo(base_url)} "
-                f"is not reachable: {e}"
+                f"Lemonade Server at {redact_url_userinfo(base_url)} {problem}: {e}"
             ],
             stage="server",
         )
@@ -1612,9 +1653,15 @@ class InitCommand:
         # setting can't stop the flag that fixes it.
         from gaia.llm.lemonade_client import configured_lemonade_url
 
-        self._lemonade_base_url = (
-            None if (lemonade_url or gaia_lemonade) else configured_lemonade_url()
-        )
+        self._lemonade_base_url = None
+        if not (lemonade_url or gaia_lemonade):
+            if _unparsable_config() is None:
+                self._lemonade_base_url = configured_lemonade_url()
+            else:
+                # The file holds no choice (run() sets it aside); the env still does.
+                from gaia.llm.lemonade_choice import _raw_env_url
+
+                self._lemonade_base_url = _raw_env_url()
         if self.remote and not self._lemonade_base_url:
             raise ValueError(
                 "--remote needs LEMONADE_BASE_URL set to the server to use, e.g. "
@@ -1862,6 +1909,31 @@ class InitCommand:
         self._print_success(f"Installed [{extras_str}] dependencies")
         return True
 
+    def _set_aside_unreadable_config(self) -> None:
+        """Move a config.json that won't parse out of the way, keeping a copy.
+
+        Every later step reads the config, and init is the recovery path. A
+        file that parses but holds a bad value still stops setup, naming it.
+        """
+        from gaia.config import GaiaConfig, GaiaConfigError
+
+        reason = _unparsable_config()
+        if reason is None:
+            return
+        path = GaiaConfig.config_path()
+        kept = path.with_name(path.name + ".unreadable")
+        try:
+            path.replace(kept)
+        except OSError as e:
+            raise GaiaConfigError(
+                f"{reason} gaia init couldn't move it aside to {kept} ({e}); "
+                "delete or fix it, then run `gaia init` again."
+            ) from e
+        self._print_warning(
+            f"Your GAIA settings at {path} couldn't be read, so setup starts "
+            f"from defaults. The old file is kept at {kept}."
+        )
+
     def run(self) -> int:
         """
         Execute the initialization workflow.
@@ -1882,6 +1954,7 @@ class InitCommand:
             return 1
 
         self._print_header()
+        self._set_aside_unreadable_config()
 
         profile_config = INIT_PROFILES[self.profile]
         has_pip_extras = (
@@ -2124,6 +2197,12 @@ class InitCommand:
                     f"failure above, then run `{self._flagship_install_command()}` "
                     "again."
                 )
+            else:
+                # The agent's success line must not read as the run's outcome.
+                self._print_error(
+                    "Setup did not finish: fix the problem above, then run "
+                    f"`{self._rerun_command()}` again."
+                )
         return 1
 
     def _choose_lemonade(self) -> bool:
@@ -2282,6 +2361,7 @@ class InitCommand:
         """Check the server ``LEMONADE_BASE_URL`` names: reachable and new enough."""
         from gaia.llm.lemonade_choice import switch_back_hint
         from gaia.llm.lemonade_client import (
+            LemonadeAuthError,
             LemonadeClient,
             LemonadeClientError,
             resolve_lemonade_base_url,
@@ -2291,8 +2371,15 @@ class InitCommand:
         try:
             health = LemonadeClient(base_url=url, verbose=self.verbose).health_check()
         except LemonadeClientError as e:
-            self._print_error(f"Lemonade Server at {url} is not reachable: {e}")
-            self._print(f"   Start that server, or {switch_back_hint()}.")
+            if isinstance(e, LemonadeAuthError) or e.http_status in (401, 403):
+                self._print_error(f"Lemonade Server at {url} refused GAIA's key: {e}")
+                self._print(
+                    "   Set LEMONADE_API_KEY to that server's key, or "
+                    f"{switch_back_hint()}."
+                )
+            else:
+                self._print_error(f"Lemonade Server at {url} is not reachable: {e}")
+                self._print(f"   Start that server, or {switch_back_hint()}.")
             return False
 
         too_old = configured_server_too_old(health, url)
@@ -2317,14 +2404,17 @@ class InitCommand:
         from gaia.llm.lemonade_embedded import (
             EmbeddedLemonade,
             EmbeddedLemonadeError,
+            EmbeddedLemonadeExitedError,
         )
 
         embedded = EmbeddedLemonade(progress_callback=self._download_progress)
         try:
             # is_installed() checks this version's own dist dir, so an older
             # binary left on disk after a version change does not count.
+            installed_now = False
             if not self.force_reinstall and not embedded.is_installed():
                 self._install_embedded(embedded)
+                installed_now = True
 
             current = embedded.status()
             ready = current.running and current.version == embedded.version
@@ -2356,8 +2446,25 @@ class InitCommand:
                 )
                 embedded.stop()
 
-            status = embedded.start(install_if_missing=False)
-        except EmbeddedLemonadeError as e:
+            try:
+                status = embedded.start(install_if_missing=False)
+            except (EmbeddedLemonadeExitedError, OSError) as e:
+                if installed_now or self.force_reinstall:
+                    raise
+                # Only lemond's presence marks it installed; damaged files
+                # otherwise fail every run the same way.
+                self._print_warning(
+                    f"Lemonade Server v{embedded.version} didn't start; "
+                    "reinstalling it in case its files are damaged..."
+                )
+                try:
+                    self._install_embedded(embedded, force=True)
+                    status = embedded.start(install_if_missing=False)
+                except (EmbeddedLemonadeError, OSError) as again:
+                    raise EmbeddedLemonadeError(
+                        f"{e}\nReinstalling it didn't help: {again}"
+                    ) from again
+        except (EmbeddedLemonadeError, OSError) as e:
             self._print_error(str(e))
             return False
 
@@ -2374,9 +2481,9 @@ class InitCommand:
         self._hand_server_to_daemon()
         return True
 
-    def _install_embedded(self, embedded) -> None:
+    def _install_embedded(self, embedded, force: bool = False) -> None:
         self._print(f"   Downloading Lemonade Server v{embedded.version}...")
-        embedded.install(force=self.force_reinstall)
+        embedded.install(force=force or self.force_reinstall)
         self._print("")
         self._print_success(
             f"Installed Lemonade Server v{embedded.version} in {embedded.dist_dir}"
@@ -2638,8 +2745,10 @@ class InitCommand:
             return True
 
         from gaia.llm.lemonade_client import (
+            NPU_BACKEND_INSTALL_TIMEOUT,
             LemonadeClient,
             LemonadeClientError,
+            npu_runtime_not_ready,
             split_backend_spec,
         )
 
@@ -2652,6 +2761,7 @@ class InitCommand:
             recipe_name = recipe or profile_config.get("recipe", spec_recipe)
             recipe_status = client.get_recipe_status(recipe_name)
 
+            backend_info = {}
             if recipe_status:
                 backends = recipe_status.get("backends", {})
                 backend_info = backends.get(backend_key, {})
@@ -2662,7 +2772,39 @@ class InitCommand:
 
             # Install the backend
             self._print(f"   Installing backend: {backend_spec}...")
-            client.install_backend(backend_spec)
+            if spec_recipe == "flm":
+                # A stale FLM backend hides every NPU model, so check it updated.
+                status = client.install_backend_current(
+                    backend_spec, timeout=NPU_BACKEND_INSTALL_TIMEOUT
+                )
+                if status.get("state") != "installed":
+                    self._print_error(npu_runtime_not_ready(status))
+                    return False
+            else:
+                # An older llama.cpp still runs models, so a failed update warns.
+                had_build = backend_info.get("state") in (
+                    "update_required",
+                    "update_available",
+                )
+                try:
+                    status = client.install_backend_current(backend_spec)
+                except LemonadeClientError as e:
+                    if not had_build:
+                        raise
+                    self._warn_kept_backend(backend_spec, backend_info, e)
+                    return True
+                # A Lemonade that reports no state is taken at its word, as before.
+                state = status.get("state") if isinstance(status, dict) else None
+                if state not in (None, "installed"):
+                    if not had_build:
+                        self._print_error(
+                            f"Backend '{backend_spec}' isn't ready after installing "
+                            f"it ({state}). "
+                            f"{self._server_problem_hint()}"
+                        )
+                        return False
+                    self._warn_kept_backend(backend_spec, status, None)
+                    return True
             self._print_success(f"Backend '{backend_spec}' installed")
             return True
 
@@ -2670,6 +2812,18 @@ class InitCommand:
             self._print_error(f"Failed to install backend '{backend_spec}': {e}")
             self._print_error(self._server_problem_hint())
             return False
+
+    def _warn_kept_backend(self, backend_spec, backend_info, error) -> None:
+        """Say Lemonade kept an older build of *backend_spec*, and why."""
+        version = str(backend_info.get("version") or "").strip()
+        build = f"its older build {version}" if version else "its older build"
+        why = f": {error}" if error else ""
+        self._print_warning(
+            f"Backend '{backend_spec}' wasn't updated, so Lemonade keeps {build} "
+            f"({backend_info.get('state')}){why}. Models still run on it. Check "
+            "that this PC can reach github.com, then run `gaia init` again to "
+            "update it."
+        )
 
     def _apply_profile_to(self, config) -> None:
         """Record this profile, its device and the chat model setup chose."""
@@ -2692,7 +2846,7 @@ class InitCommand:
         Records nothing when the pick is Gemma, which every agent already
         defaults to (unless free memory forced it), when setup did not
         download it (declined, or ``--skip-models``), or when setup could not
-        verify it, unless the pick is smaller than Gemma.
+        verify it, unless the pick is smaller than Gemma or the NPU's.
         """
         from gaia.llm.lemonade_client import (
             DEFAULT_MODEL_NAME,
@@ -2707,9 +2861,10 @@ class InitCommand:
         # An undownloaded default would make every agent's first load fail.
         if not self._chat_model_ready:
             return
-        # A failed verify records nothing, except a small PC's downloaded pick:
-        # without it every agent falls back to a Gemma that PC never downloaded.
-        if not self._setup_verified and not below_gemma(choice.model_id):
+        # A failed verify records nothing, except a downloaded pick no agent
+        # would fall back to: a small PC's, or the NPU's (its device is saved).
+        npu_pick = self.profile == "npu" and runs_on_npu(choice.model_id)
+        if not self._setup_verified and not (below_gemma(choice.model_id) or npu_pick):
             return
 
         def replaceable(model_id) -> bool:
@@ -2717,7 +2872,7 @@ class InitCommand:
                 model_id.startswith("claude-") or cloud_model_provider(model_id)
             )
 
-        if self.profile == "npu" and runs_on_npu(choice.model_id):
+        if npu_pick:
             if replaceable(config.default_model):
                 config.default_model = choice.model_id
             if replaceable(config.last_model):
@@ -2902,6 +3057,30 @@ class InitCommand:
             self._print(f"   Total download: about {total_gb:.1f} GB")
         self._print("")
 
+    def _delete_for_redownload(self, client, model_id: str) -> bool:
+        """Delete *model_id* for ``--force-models``; False when that failed."""
+        from gaia.llm.lemonade_client import LemonadeClientError
+
+        if not client.check_model_available(model_id):
+            return True
+        self._print(f"   Deleting (force re-download) {model_id}...")
+        try:
+            client.delete_model(model_id)
+        except LemonadeClientError as e:
+            self._print_error(
+                f"Couldn't delete {model_id} to download it again: {e}. "
+                f"{self._server_problem_hint()}"
+            )
+            return False
+        self._print_success(f"Deleted {model_id}")
+        return True
+
+    def _rerun_command(self) -> str:
+        command = "gaia init"
+        if self.profile != "gaia":
+            command += f" --profile {self.profile}"
+        return command + (" --yes" if self.yes else "")
+
     def _say_retrying(self, model_id: str, until: float) -> None:
         left = max(0, int(until - time.time()))
         self._print_warning(
@@ -2929,7 +3108,7 @@ class InitCommand:
             )
             return False
         try:
-            from gaia.llm.lemonade_client import LemonadeClient
+            from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
 
             client = LemonadeClient(verbose=self.verbose)
 
@@ -2957,7 +3136,6 @@ class InitCommand:
             disk_free_gb = None
             on_disk: dict = {}
             if total_gb:
-                from gaia.llm.lemonade_client import LemonadeClientError
                 from gaia.llm.model_fit import (
                     check_download_fits_disk,
                     model_store_free_gb,
@@ -3029,24 +3207,6 @@ class InitCommand:
                 self._print("   Skipping model downloads")
                 return True
 
-            # Force re-download: delete models first
-            if self.force_models:
-                for model_id in model_ids:
-                    if client.check_model_available(model_id):
-                        if RICH_AVAILABLE and self.console:
-                            self.console.print(
-                                f"   [dim]Deleting (force re-download)[/dim] [cyan]{model_id}[/cyan]..."
-                            )
-                        else:
-                            self._print(
-                                f"   Deleting (force re-download) {model_id}..."
-                            )
-                        try:
-                            client.delete_model(model_id)
-                            self._print_success(f"Deleted {model_id}")
-                        except Exception as e:
-                            self._print_error(f"Failed to delete {model_id}: {e}")
-
             # Download each model via LemonadeClient API.
             # NPU/FLM models (e.g. ``gemma4-it-e2b-FLM``) are built-in Lemonade
             # models — pull them by name only. Passing ``recipe`` makes Lemonade
@@ -3063,6 +3223,17 @@ class InitCommand:
             success = True
             for index, model_id in enumerate(model_ids, start=1):
                 self._print("")
+                if self.force_models:
+                    # Delete each model only as it is re-downloaded, and none
+                    # after a failure, so a dropped connection costs one model.
+                    if not success:
+                        self._print_warning(
+                            f"Kept {model_id} as it is: an earlier download failed."
+                        )
+                        continue
+                    if not self._delete_for_redownload(client, model_id):
+                        success = False
+                        continue
                 label = f"{model_id} (recipe={recipe})" if recipe else model_id
                 self.agent_console.print(
                     f"   [bold cyan]Downloading:[/bold cyan] {label}"
@@ -3103,8 +3274,24 @@ class InitCommand:
                             model=model_id,
                             message=f"Failed to download {model_id}",
                         )
-                    self._print(f"   {self._server_problem_hint()}")
                     success = False
+                    try:
+                        client.health_check()
+                    except LemonadeClientError as e:
+                        self._print_error(
+                            f"Lemonade stopped answering ({e}), so setup stopped "
+                            f"downloading. {self._server_problem_hint()}"
+                        )
+                        break
+                    self._print(
+                        f"   Run `{self._rerun_command()}` again to resume; finished "
+                        "files are kept."
+                        + (
+                            ""
+                            if self.keep_trying
+                            else " Add --keep-trying if the connection keeps dropping."
+                        )
+                    )
 
             skipped_chat = self._skipped_chat_model()
             if success and skipped_chat:
@@ -3477,8 +3664,8 @@ class InitCommand:
         return roles[0]
 
     def _vision_test_model(self, client) -> Optional[str]:
-        """The model setup leaves reading images; None on a cloud chat setup, or on
-        an NPU chat model that reads no images."""
+        """The model setup leaves reading images; None on a cloud chat setup, on
+        an NPU chat model that reads no images, or when the user skipped it."""
         from gaia.config import GaiaConfig
         from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, runs_on_npu
 
@@ -3490,7 +3677,11 @@ class InitCommand:
         chosen = GaiaConfig.load().vision_model
         if chosen:
             return chosen
-        return chat if model_choice.reads_images(chat) else DEFAULT_MODEL_NAME
+        if model_choice.reads_images(chat):
+            return chat
+        if model_choice.is_skipped(DEFAULT_MODEL_NAME, model_choice.skipped_models()):
+            return None
+        return DEFAULT_MODEL_NAME
 
     def _verify_setup(self) -> bool:
         """

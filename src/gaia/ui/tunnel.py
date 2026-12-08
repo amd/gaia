@@ -746,9 +746,13 @@ class TunnelManager:
 
         ``--log=stdout --log-format=logfmt`` makes ngrok emit structured logs so
         we can surface meaningful errors instead of staring at a hung process.
-        It also marks the agent as GAIA's: see :meth:`_kill_stale_ngrok`.
+        ``--inspect=false`` stops ngrok recording each request and response
+        (the access link, then every chat) for its unauthenticated :4040
+        inspector; the agent API GAIA reads the public URL from still answers.
+        The argument list also marks the agent as GAIA's: see
+        :meth:`_kill_stale_ngrok`.
         """
-        args = ["http", "--log=stdout", "--log-format=logfmt"]
+        args = ["http", "--log=stdout", "--log-format=logfmt", "--inspect=false"]
         if self.domain:
             args += ["--domain", self.domain]
         return [*args, str(self.port)]

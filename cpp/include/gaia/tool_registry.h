@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <functional>
 #include <map>
 #include <set>
 #include <memory>
@@ -33,9 +34,22 @@ using ToolArgRewrite = std::function<void(const ToolInfo& tool, json& args)>;
 /// false puts it to the callback as usual.
 using ToolPreApproval = std::function<bool(const ToolInfo& tool, const json& args)>;
 
+/// A risk note for this call, or "". A note sends the call through approval even when its
+/// policy allows it, shows the note as `_risk_note` in the args the confirm callback gets,
+/// and keeps the answer from saving an "always" grant.
+using ToolCallGate = std::function<std::string(const ToolInfo& tool, const json& args)>;
+
 /// The grant an "always" answer to this call records ("bash_execute:cmd:git status"),
 /// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
+
+/// The key an "always" answer saves and a later call is matched on, or "" when this call
+/// can't be granted. A tool with a scope rule is granted by grantKeyOf(); one without is
+/// granted whole, except a connector (MCP) tool, whose calls differ by what they act on.
+GAIA_API std::string standingGrantKey(const ToolInfo& tool, const json& args);
+
+/// Whether a prompt for this call may offer "always allow".
+inline bool offersAlways(const ToolInfo& tool, const json& args) { return !standingGrantKey(tool, args).empty(); }
 
 class GAIA_API ToolRegistry {
 public:
@@ -47,6 +61,9 @@ public:
 
     /// Install (or clear, with {}) the pre-approval consulted before the confirm callback.
     void setPreApproval(ToolPreApproval approve) { preApproval_ = std::move(approve); }
+
+    /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
+    void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
 
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
@@ -182,6 +199,7 @@ private:
     ToolPreCheck preCheck_;
     ToolArgRewrite argRewrite_;
     ToolPreApproval preApproval_;
+    ToolCallGate callGate_;
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;

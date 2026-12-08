@@ -109,6 +109,10 @@ export interface SetupCatalogEntry {
     support: 'verified' | 'untested' | null;
     /** GAIA reads images with this model itself, so no second model loads. */
     reads_images: boolean;
+    /** Lemonade labels it `vision`; GAIA may not have tested it for reading images. */
+    vision_label?: boolean;
+    /** An image model already on the server that setup offers beside SDXL-Turbo. */
+    image_choice?: boolean;
     /** `compact` withholds image creation and other tools. */
     feature_tier: 'compact' | 'full';
     /** Where it downloads from; null when the server doesn't say. */
@@ -311,7 +315,8 @@ export interface SetupNpuStatus {
 /** GET /api/setup/plan: what setup will use and download, before it starts. */
 export interface SetupPlan {
     /** `url` is null while GAIA's own server isn't running: it has no address yet. */
-    lemonade: { mode: 'gaia' | 'external'; url: string | null; reachable: boolean };
+    /** `remote`: the server is on another PC, so nothing about it is "this PC". */
+    lemonade: { mode: 'gaia' | 'external'; url: string | null; reachable: boolean; remote?: boolean };
     chat_model: { id: string; user_set: boolean; size_gb: number | null; downloaded: boolean | null };
     recommended_model: string | null;
     /** GAIA's own server isn't running yet, so the final pick comes once it is. */
@@ -341,6 +346,8 @@ export interface SetupPlan {
     components?: SetupComponent[];
     /** The model the user chose to read images; null is GAIA's choice. */
     vision_model?: string | null;
+    /** The image-creation model saved in Settings; null is SDXL-Turbo. */
+    image_model?: string | null;
 }
 
 /** A task a new chat offers, from what is set up on this PC. */

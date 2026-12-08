@@ -31,6 +31,7 @@ export interface ApiSchemas {
   CancelStreamRequest: CancelStreamRequest;
   ChatModelRequest: ChatModelRequest;
   ChatRequest: ChatRequest;
+  ChatRetentionSettings: ChatRetentionSettings;
   CloudUsageTokens: CloudUsageTokens;
   CommandOutputResponse: CommandOutputResponse;
   CommitRequest: CommitRequest;
@@ -533,6 +534,12 @@ export interface PickedRect {
   width: number;
   x: number;
   y: number;
+}
+/**
+ * ``days``: 0 keeps everything; otherwise chats older than this are deleted.
+ */
+export interface ChatRetentionSettings {
+  days: number;
 }
 export interface CloudUsageTokens {
   answers: number;

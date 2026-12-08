@@ -8,6 +8,7 @@ import * as api from '../../services/api';
 import type { MessageKey } from '../../i18n/registry';
 import type { PreflightReport, SetupDevice, SetupGaiaBuild, SetupPlan, SetupRole } from '../../types';
 import { formatSize, totalMemory } from './format';
+import { onDiskKey } from './ModelChecklist';
 
 /** A technical value: names, versions and paths read the same in every language. */
 const Tech = ({ children }: { children: ReactNode }) => <bdi dir="ltr">{children}</bdi>;
@@ -291,7 +292,7 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                                         </td>
                                         <td><Tech>{e.full_size_gb ?? e.size_gb ? formatSize((e.full_size_gb ?? e.size_gb) as number) : ''}</Tech></td>
                                         <td className={e.downloaded ? 'is-installed' : undefined}>
-                                            {t(e.downloaded ? 'setup.models.status.onPc' : 'setup.found.notDownloaded')}
+                                            {t(e.downloaded ? onDiskKey(plan.lemonade?.remote) : 'setup.found.notDownloaded')}
                                         </td>
                                     </tr>
                                 ))}
