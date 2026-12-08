@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -75,40 +77,48 @@ struct CleanCopy {
     std::string dir;    // the copy, "" when none was made
     std::string error;  // why not
     std::vector<std::string> untracked;  // files copied in that git doesn't track yet (relative)
-    std::vector<std::string> linked;     // what the copy links to in the project (ignored files and folders)
-    std::vector<std::string> notLinked;  // ignored files or folders that could not be linked (relative)
     std::string partial;  // why the copy lacks part of the project (submodules, LFS files); "" when whole
     // The ignored build folders a generator wrote (CMake, Ninja, configure, Meson) in the project ("."
     // for the project itself), nested ones too (out/build/<preset>). Their files name the project's
     // paths and a build rewrites them: the copy leaves them out (see makeCleanCopy).
     std::vector<std::string> generatedBuilds;
-    std::vector<std::string> leftOut;  // ignored entries not in the copy: builds, or too large (relative)
-    std::vector<std::string> missing;  // those of leftOut a run doesn't rebuild (a large data file, a tool)
+    std::vector<std::string> leftOut;  // ignored entries not in the copy: builds a run makes again (relative)
     std::vector<std::string> copied;   // ignored files and folders copied (relative)
+    std::uintmax_t copiedBytes = 0;    // their size
 };
 
 /// Whether an ignored folder (relative, '/'-separated) holds what a run reads and only an install
-/// writes: dependencies (node_modules, a virtualenv, vendor). The copy links these.
+/// writes: dependencies (node_modules, a virtualenv, vendor). Copied even inside a generated build.
 bool isDependencyPath(const std::string& relative);
 
-/// Whether an ignored folder is one a build or test run makes again when it is missing: target,
-/// build, obj, .gradle, .tox. Left out of the copy (too large to copy), it is not `missing`.
+/// Whether an ignored folder is build output a build or test run makes again when it is missing
+/// (target, obj, _build, .gradle, .tox, .nox, CMakeFiles, cmake-build-*): left out of the copy.
 bool isBuildOutput(const std::string& relative);
 
+/// The most the ignored files copied into a clean copy may come to; past it the project is not
+/// rechecked. Measured (round 14): a 30,000-file, 228 MB node_modules copies in 3 s on Linux (no
+/// reflink) and 22 s on Windows; an 8,000-file, 122 MB .venv in 0.8 s and 7 s. So 100,000 files is
+/// about 10 s on Linux and 70 s on Windows, and 2 GB holds a typical app's node_modules or .venv (one
+/// with a CUDA build of torch is over it).
+constexpr std::uintmax_t kMaxIgnoredCopyBytes = 2048ull * 1024 * 1024;
+constexpr size_t kMaxIgnoredCopyFiles = 100000;
+
 /// A copy of `root` as git would hand it on: HEAD, then the changes not committed yet, then the
-/// untracked files git doesn't ignore. What git ignores comes along so that a run in the copy never
-/// writes into the project through a link: dependency folders are linked (node_modules as a folder of
-/// links, without .vite and .cache), everything else is copied when small (CleanCopy::copied) and left
-/// out otherwise (leftOut), as are generated builds and, when the project itself is one (configure or
-/// CMake run in it), everything but dependencies; also those in `leaveOut` (relative paths) and rebuilt
-/// caches (isRebuiltCache). Where a symbolic link can't be
-/// made (Windows without the privilege), a folder is linked as a junction and a file as a hard link
-/// or a copy; remove the copy with removeTree, which leaves what a junction points to. The copy has
-/// no remote, and the change is applied to its index too (new files the agent staged are tracked). No copy (an error) for a repository
-/// with no commit or too large to copy in time, new files too large to copy, or a new file that could
-/// not be copied. With submodules or LFS files the copy is made without them and says so in `partial`.
-/// An ignored file or folder that could not be linked is left out and listed in `notLinked`.
-CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const std::vector<std::string>& leaveOut);
+/// untracked files git doesn't ignore, then what git ignores (dependencies, data), copied: nothing in
+/// the copy is a link into the project, so nothing run there writes into the project. On Linux and
+/// macOS each ignored entry is copied with `cp -a` (a reflink where the file system has them); a
+/// symbolic link that points into the project is pointed at the same place in the copy, as are a
+/// virtualenv's scripts and editable-install .pth files. Left out: build output (isBuildOutput),
+/// generated builds and, when the project itself is one (configure or CMake run in it), everything
+/// ignored but dependencies; also those in `leaveOut` (relative paths) and rebuilt caches
+/// (isRebuiltCache). The copy has no remote, and the change is applied to its index too (new files the
+/// agent staged are tracked). No copy (an error) for a repository with no commit or too large to copy
+/// in time, new files too large to copy, ignored files to copy over `maxIgnoredBytes` or
+/// `maxIgnoredFiles` or over the free disk space, or a file that could not be copied. With submodules
+/// or LFS files the copy is made without them and says so in `partial`.
+CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const std::vector<std::string>& leaveOut,
+                        std::uintmax_t maxIgnoredBytes = kMaxIgnoredCopyBytes,
+                        size_t maxIgnoredFiles = kMaxIgnoredCopyFiles);
 
 /// `command` with each mention of `root` (as a whole path or its start) pointed at `copy`.
 std::string movedCommand(const std::string& command, const std::string& root, const std::string& copy);

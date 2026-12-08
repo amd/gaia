@@ -49,7 +49,11 @@ std::map<std::string, std::string> ignoredState(const fs::path& root) {
             it.disable_recursion_pending();
             continue;
         }
-        if (it->is_regular_file(ec)) state[rel] = read(it->path());
+        if (it->is_symlink(ec)) {
+            state[rel] = "link:" + fs::read_symlink(it->path(), ec).u8string();
+        } else if (it->is_regular_file(ec)) {
+            state[rel] = read(it->path());
+        }
     }
     return state;
 }
@@ -438,9 +442,8 @@ TEST(FreshCheck, RemovingACopyLeavesWhatItsLinksPointTo) {
 }
 
 // Where only `*.pyc` is ignored, git (2.43 here) lists `__pycache__/` and the files in it: the folder is
-// linked once and the copy is made (linking a file through the linked folder failed, and no copy was
-// made). git 2.25 lists neither, and the copy is made without the cache.
-TEST(FreshCheck, AFolderGitListsWithFilesInsideIsLinkedOnce) {
+// taken once and the copy is made. git 2.25 lists neither, and the copy is made without the cache.
+TEST(FreshCheck, AFolderGitListsWithFilesInsideIsTakenOnce) {
     if (!haveGit()) GTEST_SKIP() << "git is not installed";
     const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_pyc");
     fs::remove_all(root);
@@ -453,7 +456,6 @@ TEST(FreshCheck, AFolderGitListsWithFilesInsideIsLinkedOnce) {
     const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
     const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
     EXPECT_FALSE(copy.dir.empty()) << copy.error;
-    EXPECT_TRUE(copy.notLinked.empty());
     EXPECT_TRUE(fs::exists(dest / "pkg" / "__init__.py"));
     fresh::removeTree(dest.u8string());
     EXPECT_TRUE(fs::exists(root / "pkg" / "__pycache__" / "__init__.cpython-312.pyc"));
@@ -461,9 +463,8 @@ TEST(FreshCheck, AFolderGitListsWithFilesInsideIsLinkedOnce) {
     fs::remove_all(root, ec);
 }
 
-// Caches a run only rebuilds are left out of the copy, not linked one by one (on Windows each folder
-// link was a process: 200 `__pycache__` folders took ~10 s). A dependency folder is still linked.
-TEST(FreshCheck, RebuiltCachesAreNotLinked) {
+// Caches a run only rebuilds are left out of the copy. A dependency folder is copied.
+TEST(FreshCheck, RebuiltCachesAreLeftOut) {
     if (!haveGit()) GTEST_SKIP() << "git is not installed";
     const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_caches");
     fs::remove_all(root);
@@ -480,10 +481,7 @@ TEST(FreshCheck, RebuiltCachesAreNotLinked) {
     const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
     const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
     ASSERT_FALSE(copy.dir.empty()) << copy.error;
-    for (const std::string& linked : copy.linked) {
-        EXPECT_FALSE(fresh::isRebuiltCache(fs::u8path(linked).generic_u8string())) << linked;
-    }
-    EXPECT_EQ(copy.linked.size(), 1u) << "node_modules only";
+    EXPECT_EQ(copy.copied, std::vector<std::string>{"node_modules"});
     EXPECT_FALSE(fs::exists(dest / "pkg0" / "__pycache__"));
     EXPECT_TRUE(fs::exists(dest / "node_modules" / "dep" / "index.js"));
     fresh::removeTree(dest.u8string());
@@ -538,9 +536,9 @@ TEST(FreshCheck, AGeneratedBuildFolderIsNamed) {
 
 // Round 12: a build in the project itself is named, configure's too: `make check` in the copy first
 // runs automake's rules, which rerun configure when configure.ac (checked out fresh) is newer than
-// config.status, and configure writes config.status through the link into the project, naming the
-// copy, which is removed. A rerun never changes the project: none runs with such a build linked.
-TEST(FreshCheck, AConfigureBuildInTheProjectIsNotRebuiltThroughItsLinks) {
+// config.status, and configure wrote config.status through the link into the project (round 12's
+// copy). A rerun never changes the project: none runs with such a build in the project.
+TEST(FreshCheck, AConfigureBuildInTheProjectIsNotRebuiltFromTheCopy) {
 #ifdef _WIN32
     GTEST_SKIP() << "make and symbolic links";
 #else
@@ -582,10 +580,11 @@ TEST(FreshCheck, AConfigureBuildInTheProjectIsNotRebuiltThroughItsLinks) {
 #endif
 }
 
-// Round 13: a run in the copy (a rerun, or the reviewer's commands) never writes into the project
-// through a link. Each command here writes where a real tool does: cargo's target/, a build folder
-// CMake generated, CMake's in-tree Makefiles (which name the project's paths), a header a rule writes
-// with `>`, vitest's cache in node_modules/.vite. The project's files are byte for byte as before.
+// Rounds 13-14: a run in the copy (a rerun, or the reviewer's commands) never writes into the project.
+// Each command here writes where a real tool does: cargo's target/, a build folder CMake generated,
+// CMake's in-tree Makefiles (which name the project's paths), a header a rule writes with `>`, vitest's
+// cache in node_modules/.vite, a package's file in node_modules and in the virtualenv (round 14: the
+// copy holds copies, not links). The project's files are byte for byte as before.
 TEST(FreshCheck, ARunInTheCopyNeverWritesIntoTheProject) {
 #ifdef _WIN32
     GTEST_SKIP() << "sh and symbolic links";
@@ -618,16 +617,16 @@ TEST(FreshCheck, ARunInTheCopyNeverWritesIntoTheProject) {
         const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
         ASSERT_FALSE(copy.dir.empty()) << copy.error;
         const fs::path c = fs::u8path(copy.dir);
-        // What a run reads is there: dependencies (linked), the rest copied; what is too large to copy
-        // is left out and said, and no rerun counts on the copy then.
+        // What a run reads is there, copied, large files too; build output a run makes again is left
+        // out, and the tests still rerun.
         EXPECT_EQ(read(c / "node_modules" / "pkg" / "index.js"), "module.exports = 1;\n");
         EXPECT_EQ(read(c / ".venv" / "lib" / "gaia_mod.py"), "x = 1\n");
         EXPECT_EQ(read(c / "gen.h"), "#define V 1\n");
         EXPECT_EQ(read(c / "app.db").size(), 2u * 1024 * 1024);
-        EXPECT_FALSE(fs::exists(c / "data.bin"));
-        EXPECT_EQ(copy.missing, std::vector<std::string>{"data.bin"}) << "cargo builds target/ again";
+        EXPECT_EQ(fs::file_size(c / "data.bin"), 21u * 1024 * 1024);
+        EXPECT_FALSE(fs::exists(c / "target"));
         EXPECT_NE(std::find(copy.leftOut.begin(), copy.leftOut.end(), "target"), copy.leftOut.end());
-        EXPECT_FALSE(GaiaAgent::rerunsInCopy(copy));
+        EXPECT_TRUE(GaiaAgent::rerunsInCopy(copy));
         // A test that runs an ignored tool (bin/) runs it in the copy too: no false failure.
         const ProcessResult tool = ProcessRunner::run("cd " + fresh::shellQuoted(copy.dir) + " && ./bin/tool", 30000);
         EXPECT_EQ(tool.exitCode, 0) << tool.stderr_output;
@@ -641,7 +640,9 @@ TEST(FreshCheck, ARunInTheCopyNeverWritesIntoTheProject) {
                 " && mkdir -p node_modules/.vite/vitest && echo new > node_modules/.vite/vitest/results.json"
                 " && mkdir -p node_modules/.cache/babel && echo new > node_modules/.cache/babel/x.json"
                 " && for f in logs tmp dist coverage instance; do echo new > $f/keep; echo new > $f/added; done"
-                " && echo more >> app.db",
+                " && echo more >> app.db && echo more >> data.bin"
+                " && echo 'module.exports = 2;' > node_modules/pkg/index.js && echo 'x = 2' > .venv/lib/gaia_mod.py"
+                " && echo new > node_modules/pkg/added.js && rm -rf node_modules/pkg",
             30000);
         EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
         if (ProcessRunner::run("python3 --version", 10000).exitCode == 0) {
@@ -675,6 +676,101 @@ TEST(FreshCheck, ARunInTheCopyNeverWritesIntoTheProject) {
     std::error_code ec;
     fs::remove_all(root, ec);
 #endif
+}
+
+// Round 14: the copy's dependencies are copies, and what in them names the project names the copy: a
+// virtualenv's scripts (`#!` and activate) and an editable install's .pth, and a symbolic link that
+// points into the project. A link outside the project (the virtualenv's python) is kept. Writing
+// through any of them in the copy leaves the project byte for byte as it was.
+TEST(FreshCheck, WhatTheCopiedDependenciesNameIsTheCopy) {
+#ifdef _WIN32
+    GTEST_SKIP() << "sh and symbolic links";
+#else
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_venv");
+    fs::remove_all(root);
+    write(root / ".gitignore", ".venv/\nnode_modules/\n");
+    write(root / "src" / "pkg.py", "x = 1\n");
+    git(root, "init -q");
+    git(root, "-c user.email=t@t -c user.name=t add -A");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    const std::string r = root.u8string();
+    write(root / ".venv" / "pyvenv.cfg", "home = /usr/bin\n");
+    write(root / ".venv" / "bin" / "tool", "#!" + r + "/.venv/bin/python\nimport sys\n");
+    write(root / ".venv" / "bin" / "activate", "VIRTUAL_ENV=\"" + r + "/.venv\"\n");
+    write(root / ".venv" / "lib" / "python3.12" / "site-packages" / "__editable__.pkg.pth", r + "/src\n");
+    write(root / ".venv" / "lib" / "python3.12" / "site-packages" / "other.py", "# " + r + "\n");
+    std::error_code ec;
+    fs::create_symlink("/usr/bin/python3", root / ".venv" / "bin" / "python", ec);
+    write(root / "node_modules" / "pkg" / "cli.js", "cli\n");
+    fs::create_directories(root / "node_modules" / ".bin");
+    fs::create_symlink(root / "node_modules" / "pkg" / "cli.js", root / "node_modules" / ".bin" / "abs", ec);
+    fs::create_symlink("../pkg/cli.js", root / "node_modules" / ".bin" / "rel", ec);
+    fs::create_directory_symlink(root / "src", root / "node_modules" / "src-link", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    const auto state = ignoredState(root);
+    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
+    const fresh::CleanCopy copy = fresh::makeCleanCopy(r, dest.u8string(), {});
+    ASSERT_FALSE(copy.dir.empty()) << copy.error;
+    const std::string d = copy.dir;
+    const fs::path c = fs::u8path(d);
+    EXPECT_EQ(read(c / ".venv" / "bin" / "tool"), "#!" + d + "/.venv/bin/python\nimport sys\n");
+    EXPECT_EQ(read(c / ".venv" / "bin" / "activate"), "VIRTUAL_ENV=\"" + d + "/.venv\"\n");
+    EXPECT_EQ(read(c / ".venv" / "lib" / "python3.12" / "site-packages" / "__editable__.pkg.pth"), d + "/src\n");
+    EXPECT_EQ(read(c / ".venv" / "lib" / "python3.12" / "site-packages" / "other.py"), "# " + r + "\n")
+        << "only scripts and .pth files are rewritten";
+    EXPECT_EQ(fs::read_symlink(c / ".venv" / "bin" / "python", ec), fs::path("/usr/bin/python3"));
+    EXPECT_EQ(fs::read_symlink(c / "node_modules" / ".bin" / "abs", ec), c / "node_modules" / "pkg" / "cli.js");
+    EXPECT_EQ(fs::read_symlink(c / "node_modules" / ".bin" / "rel", ec), fs::path("../pkg/cli.js"));
+    EXPECT_EQ(fs::read_symlink(c / "node_modules" / "src-link", ec), c / "src");
+    const ProcessResult w = ProcessRunner::run(
+        "cd " + fresh::shellQuoted(d) +
+            " && echo new >> node_modules/.bin/abs && echo new >> node_modules/.bin/rel"
+            " && echo new >> node_modules/src-link/pkg.py && echo new >> .venv/bin/activate",
+        30000);
+    EXPECT_EQ(w.exitCode, 0) << w.stderr_output;
+    EXPECT_EQ(ignoredState(root), state) << "a write in the copy reached the project";
+    EXPECT_EQ(read(root / "src" / "pkg.py"), "x = 1\n");
+    fresh::removeTree(d);
+    fs::remove_all(root, ec);
+#endif
+}
+
+// Round 14: ignored files over the limits are not copied, and no copy is made: a rerun without the
+// project's dependencies would fail for that, not for the change. Said in the error (logged as not
+// rechecked); never a link instead.
+TEST(FreshCheck, IgnoredFilesTooLargeToCopyMakeNoCopy) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_large");
+    fs::remove_all(root);
+    write(root / ".gitignore", "node_modules/\n");
+    write(root / "a.txt", "a\n");
+    git(root, "init -q");
+    git(root, "-c user.email=t@t -c user.name=t add -A");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    for (int i = 0; i < 5; ++i) write(root / "node_modules" / ("p" + std::to_string(i)) / "index.js", std::string(1000, 'x'));
+    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
+    {
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {}, 4000);
+        EXPECT_TRUE(copy.dir.empty());
+        EXPECT_NE(copy.error.find("too large to copy"), std::string::npos) << copy.error;
+        EXPECT_FALSE(fs::exists(dest / "node_modules"));
+    }
+    {
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {}, 1u << 20, 6);
+        EXPECT_TRUE(copy.dir.empty());
+        EXPECT_NE(copy.error.find("6 files"), std::string::npos) << copy.error;
+    }
+    {
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {}, 1u << 20, 100);
+        ASSERT_FALSE(copy.dir.empty()) << copy.error;
+        EXPECT_EQ(copy.copiedBytes, 5000u);
+        EXPECT_EQ(read(dest / "node_modules" / "p4" / "index.js").size(), 1000u);
+        fresh::removeTree(dest.u8string());
+    }
+    std::error_code ec;
+    fs::remove_all(dest, ec);
+    fs::remove_all(root, ec);
 }
 
 // The copy is a clone whose `origin` was the project: removed, so a command run in the copy (a
@@ -716,7 +812,7 @@ TEST(FreshCheck, UntrackedFilesFromBeforeTheTurnAreNotTheChange) {
     const std::string diff = fresh::changeDiff(copy, fresh::turnBase(root, start), 100000, untouched);
     EXPECT_NE(diff.find("+export const added = 1;"), std::string::npos) << diff;
     EXPECT_EQ(diff.find("the user's own notes"), std::string::npos) << diff;
-    EXPECT_FALSE(copy.linked.empty()) << "what the copy links to in the project is listed";
+    EXPECT_FALSE(copy.copied.empty()) << "what git ignores is copied, and listed";
     std::error_code ec;
     fs::remove_all(dest, ec);
 }

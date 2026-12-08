@@ -21,7 +21,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <winioctl.h>
 #endif
 
 namespace gaia::fresh {
@@ -35,12 +34,9 @@ constexpr size_t kListBytes = 16 * 1024 * 1024;
 // Limits on what is copied: past them the copy would take too long, and the check is skipped.
 constexpr size_t kMaxTrackedFiles = 100000;
 constexpr std::uintmax_t kMaxNewFileBytes = 20ull * 1024 * 1024;
-// An ignored file or folder at most this large is copied into the clean copy, up to a total; a larger
-// one is left out.
-constexpr std::uintmax_t kMaxCopiedEntryBytes = 20ull * 1024 * 1024;
-constexpr size_t kMaxCopiedEntryFiles = 5000;
-constexpr std::uintmax_t kMaxCopiedTotalBytes = 100ull * 1024 * 1024;
 constexpr std::uintmax_t kMaxNewFilesBytes = 200ull * 1024 * 1024;
+// Free space left on the disk after the copy of the ignored files.
+constexpr std::uintmax_t kFreeSpaceMargin = 1024ull * 1024 * 1024;
 
 struct GitOut {
     int exitCode = -1;
@@ -113,126 +109,165 @@ void collectChanged(const fs::path& root, const fs::path& entry, fs::file_time_t
     }
 }
 
-#ifdef _WIN32
-// A junction at `dst` (a new folder) to the folder `src`, made in this process: one `mklink /J` process
-// each would take a minute for a node_modules of a thousand packages, linked one by one.
-bool makeJunction(const fs::path& src, const fs::path& dst) {
-    std::error_code ec;
-    const std::wstring target = fs::absolute(src, ec).make_preferred().wstring();
-    if (ec || target.empty()) return false;
-    const std::wstring substitute = L"\\??\\" + target;
-    if (!CreateDirectoryW(dst.wstring().c_str(), nullptr)) return false;
-    HANDLE h = CreateFileW(dst.wstring().c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-                           FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        RemoveDirectoryW(dst.wstring().c_str());
-        return false;
+// Where a copied link should point: one into the project points at the same place in the copy, so
+// nothing reached through the copy is the project's. Any other target is kept.
+fs::path movedTarget(const fs::path& target, const fs::path& root, const fs::path& dest) {
+    if (!target.is_absolute()) return target;
+    const std::string t = target.generic_u8string();
+    const std::string r = root.generic_u8string();
+    if (t == r) return dest;
+    if (t.size() > r.size() && t.compare(0, r.size(), r) == 0 && t[r.size()] == '/') {
+        return dest / fs::u8path(t.substr(r.size() + 1));
     }
-    // REPARSE_DATA_BUFFER's mount point form: tag, data length, reserved, then the substitute and print
-    // names' offsets and lengths (bytes) and the two names, each ending in a null.
-    const size_t pathBytes = (substitute.size() + 1 + target.size() + 1) * sizeof(wchar_t);
-    std::vector<unsigned char> buffer(8 + 8 + pathBytes, 0);
-    const auto put16 = [&](size_t at, size_t v) {
-        buffer[at] = static_cast<unsigned char>(v & 0xFF);
-        buffer[at + 1] = static_cast<unsigned char>((v >> 8) & 0xFF);
-    };
-    const DWORD tag = IO_REPARSE_TAG_MOUNT_POINT;
-    std::memcpy(buffer.data(), &tag, sizeof(tag));
-    put16(4, 8 + pathBytes);
-    put16(8, 0);
-    put16(10, substitute.size() * sizeof(wchar_t));
-    put16(12, (substitute.size() + 1) * sizeof(wchar_t));
-    put16(14, target.size() * sizeof(wchar_t));
-    std::memcpy(buffer.data() + 16, substitute.c_str(), substitute.size() * sizeof(wchar_t));
-    std::memcpy(buffer.data() + 16 + (substitute.size() + 1) * sizeof(wchar_t), target.c_str(),
-                target.size() * sizeof(wchar_t));
-    DWORD returned = 0;
-    const bool ok = DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, buffer.data(), static_cast<DWORD>(buffer.size()),
-                                    nullptr, 0, &returned, nullptr) != 0;
-    CloseHandle(h);
-    if (!ok) RemoveDirectoryW(dst.wstring().c_str());
-    return ok;
+    return target;
 }
-#endif
 
-// `src` at `dst` as a link. A symbolic link needs a privilege on Windows: there a folder is linked as
-// a junction, and a file as a hard link or else copied. The copy is removed with removeTree, which
-// removes a junction without going into it (fs::remove_all would delete the project's folder).
-bool linkOne(const fs::path& src, const fs::path& dst) {
+// A symbolic link at `dst` like the one at `src`, retargeted by movedTarget.
+bool copyLink(const fs::path& src, const fs::path& dst, const fs::path& root, const fs::path& dest) {
     std::error_code ec;
-    fs::create_directories(dst.parent_path(), ec);
-    const bool folder = fs::is_directory(src, ec);
-    ec.clear();
-    if (folder) {
-        fs::create_directory_symlink(src, dst, ec);
+    const fs::path target = fs::read_symlink(src, ec);
+    if (ec) return false;
+    const fs::path moved = movedTarget(target, root, dest);
+    if (fs::is_directory(src, ec)) {
+        fs::create_directory_symlink(moved, dst, ec);
     } else {
-        fs::create_symlink(src, dst, ec);
+        fs::create_symlink(moved, dst, ec);
     }
-    if (!ec) return true;
 #ifdef _WIN32
-    if (folder) {
-        if (makeJunction(src, dst)) return true;
-        return ProcessRunner::run("cmd /c mklink /J " + shellQuoted(dst.u8string()) + " " + shellQuoted(src.u8string()),
-                                  30000)
-                   .exitCode == 0;
+    // No privilege for a symbolic link: what it points to, copied.
+    if (ec) {
+        ec.clear();
+        fs::copy(src, dst, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
     }
-    ec.clear();
-    fs::create_hard_link(src, dst, ec);
-    if (!ec) return true;
-    ec.clear();
-    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
-    return !ec;
-#else
-    return false;
 #endif
+    return !ec;
 }
 
-// Links `src` at `dst`, or, where something under it is left out, makes the folder and links
-// each of its entries except those. Each link made is added to `linked`; false when one couldn't be.
-// Copies `src` to `dst` (a symbolic link as a link), but what `leaveOut` names under it; false when a
+// Copies `src` to `dst` in this process, but what `leaveOut` names under it (`rel` is `src` relative to
+// the project). A junction (pnpm's links on Windows) is copied as the folder it shows. False when a
 // part couldn't be copied.
-bool copyTree(const fs::path& src, const fs::path& dst, const std::string& rel, const std::vector<std::string>& leaveOut) {
+bool copyTree(const fs::path& src, const fs::path& dst, const std::string& rel, const std::vector<std::string>& leaveOut,
+              const fs::path& root, const fs::path& dest) {
     for (const auto& out : leaveOut) {
         if (within(rel, out)) return true;
     }
     std::error_code ec;
-    if (fs::is_directory(fs::symlink_status(src, ec))) {
+    const fs::file_status st = fs::symlink_status(src, ec);
+    if (ec) return false;
+    if (fs::is_symlink(st)) return copyLink(src, dst, root, dest);
+    if (fs::is_directory(st)) {
         fs::create_directories(dst, ec);
         if (ec) return false;
         for (fs::directory_iterator it(src, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
              it.increment(ec)) {
             const std::string name = it->path().filename().u8string();
-            if (!copyTree(it->path(), dst / it->path().filename(), rel + "/" + name, leaveOut)) return false;
+            if (!copyTree(it->path(), dst / it->path().filename(), rel + "/" + name, leaveOut, root, dest)) return false;
         }
         return !ec;
     }
-    fs::copy(src, dst, fs::copy_options::copy_symlinks | fs::copy_options::overwrite_existing, ec);
+#ifdef _WIN32
+    // The system's copy: several times faster than copy_file here (round 14: 8,000 files of 16 KB).
+    return CopyFileW(src.wstring().c_str(), dst.wstring().c_str(), FALSE) != 0;
+#else
+    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
     return !ec;
+#endif
 }
 
-bool linkTree(const fs::path& src, const fs::path& dst, const std::string& rel, const std::vector<std::string>& leaveOut,
-              std::vector<std::string>& linked) {
+// Copies the ignored entry `rel` of `root` to the same place in `dest`. On Linux and macOS with `cp -a`
+// (a reflink where the file system has them: no data copied), then each link into the project is
+// pointed at the copy; elsewhere, or with something under it left out, copyTree.
+bool copyEntry(const fs::path& root, const fs::path& dest, const std::string& rel, const std::vector<std::string>& leaveOut) {
+    const fs::path src = root / fs::u8path(rel);
+    const fs::path dst = dest / fs::u8path(rel);
     std::error_code ec;
-    for (const auto& out : leaveOut) {
-        if (within(rel, out)) return true;  // left out whole
-    }
+    fs::create_directories(dst.parent_path(), ec);
+#ifndef _WIN32
     const bool holdsLeftOut = std::any_of(leaveOut.begin(), leaveOut.end(), [&](const std::string& out) {
         return within(out, rel) && out != rel;
     });
-    if (!holdsLeftOut || !fs::is_directory(src, ec) || fs::is_symlink(src, ec)) {
-        if (!linkOne(src, dst)) return false;
-        linked.push_back(src.u8string());
-        return true;
+    if (!holdsLeftOut) {
+#ifdef __APPLE__
+        const std::string cp = "cp -a -c ";
+#else
+        const std::string cp = "cp -a --reflink=auto ";
+#endif
+        if (ProcessRunner::run(cp + "-- " + shellQuoted(src.u8string()) + " " + shellQuoted(dst.u8string()), kGitTimeoutMs)
+                .exitCode == 0) {
+            std::vector<fs::path> links;
+            if (fs::is_symlink(fs::symlink_status(dst, ec))) links.push_back(dst);
+            for (auto it = fs::recursive_directory_iterator(dst, fs::directory_options::skip_permission_denied, ec);
+                 !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                if (it->is_symlink(ec)) links.push_back(it->path());
+            }
+            for (const fs::path& link : links) {
+                const fs::path target = fs::read_symlink(link, ec);
+                if (ec) return false;
+                const fs::path moved = movedTarget(target, root, dest);
+                if (moved == target) continue;
+                const bool folder = fs::is_directory(link, ec);
+                fs::remove(link, ec);
+                if (folder) {
+                    fs::create_directory_symlink(moved, link, ec);
+                } else {
+                    fs::create_symlink(moved, link, ec);
+                }
+                if (ec) return false;
+            }
+            return true;
+        }
+        removeTree(dst.u8string());
     }
-    fs::create_directories(dst, ec);
-    for (fs::directory_iterator it(src, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
-         it.increment(ec)) {
-        const std::string name = it->path().filename().u8string();
-        if (!linkTree(it->path(), dst / it->path().filename(), rel + "/" + name, leaveOut, linked)) return false;
-    }
-    return true;
+#endif
+    return copyTree(src, dst, rel, leaveOut, root, dest);
 }
 
+// A virtualenv copied from the project still names the project's virtualenv in its scripts (each
+// `#!` line, activate's VIRTUAL_ENV) and the project's source in an editable install's .pth: run from
+// the copy, they would start the project's Python and import the project's files. Pointed at the
+// copy. Files with a null byte (the .exe launchers on Windows) are left as they are.
+void pointVirtualenvAtCopy(const fs::path& venv, const fs::path& root, const fs::path& dest) {
+    std::error_code ec;
+    if (!fs::exists(venv / "pyvenv.cfg", ec)) return;
+    std::vector<std::pair<std::string, std::string>> names = {{root.u8string(), dest.u8string()}};
+    fs::path r = root, d = dest;
+    if (r.make_preferred().u8string() != root.u8string()) names.emplace_back(r.u8string(), d.make_preferred().u8string());
+    if (root.generic_u8string() != root.u8string()) names.emplace_back(root.generic_u8string(), dest.generic_u8string());
+    const auto rewrite = [&](const fs::path& file) {
+        if (!fs::is_regular_file(fs::symlink_status(file, ec)) || fs::file_size(file, ec) > 1024 * 1024) return;
+        std::string text;
+        {
+            std::ifstream in(file, std::ios::binary);
+            text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        if (text.find('\0') != std::string::npos) return;
+        bool changed = false;
+        for (const auto& [from, to] : names) {
+            for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+                text.replace(at, from.size(), to);
+                changed = true;
+            }
+        }
+        if (changed) std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
+    };
+    for (const char* scripts : {"bin", "Scripts"}) {
+        for (fs::directory_iterator it(venv / scripts, ec), end; !ec && it != end; it.increment(ec)) rewrite(it->path());
+        ec.clear();
+    }
+    std::vector<fs::path> sitePackages = {venv / "Lib" / "site-packages"};
+    for (fs::directory_iterator it(venv / "lib", ec), end; !ec && it != end; it.increment(ec)) {
+        sitePackages.push_back(it->path() / "site-packages");
+    }
+    ec.clear();
+    for (const fs::path& site : sitePackages) {
+        for (fs::directory_iterator it(site, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string name = it->path().filename().u8string();
+            const std::string ext = it->path().extension().u8string();
+            if (ext == ".pth" || ext == ".egg-link" || name.rfind("__editable__", 0) == 0) rewrite(it->path());
+        }
+        ec.clear();
+    }
+}
 }  // namespace
 
 std::string shellQuoted(const std::string& path) {
@@ -500,8 +535,7 @@ bool isDependencyPath(const std::string& relative) {
 }
 
 bool isBuildOutput(const std::string& relative) {
-    static const std::set<std::string> folders = {"target", "build", "_build", "builddir", "obj",
-                                                  ".gradle", ".tox",  ".nox",   "CMakeFiles"};
+    static const std::set<std::string> folders = {"target", "_build", "obj", ".gradle", ".tox", ".nox", "CMakeFiles"};
     const std::string name = lastPart(relative);
     return folders.count(name) > 0 || name.rfind("cmake-build-", 0) == 0;
 }
@@ -541,7 +575,8 @@ std::vector<std::string> changedIgnoredFiles(const std::string& root, fs::file_t
 // The generated build folders at or under the ignored entry `rel` of `root` (see CleanCopy).
 void generatedBuildsIn(const std::string& root, const std::string& rel, std::vector<std::string>& found);
 
-CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const std::vector<std::string>& leaveOut) {
+CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const std::vector<std::string>& leaveOut,
+                        std::uintmax_t maxIgnoredBytes, size_t maxIgnoredFiles) {
     CleanCopy copy;
     const std::string head = headCommit(root);
     if (head.empty()) {
@@ -620,12 +655,10 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         }
         copy.untracked.push_back(rel);
     }
-    // What git ignores, as it is in the project (dependencies, builds), less what this run changed.
-    // git can list a folder and files inside it (`__pycache__/` and its `.pyc` files when only `*.pyc`
-    // is ignored): what is inside a linked folder is already there. One that can't be linked is left
-    // out and said: the copy is still made, and what needs it (a rerun) is skipped. Caches a run only
-    // rebuilds are left out: a project can hold hundreds of `__pycache__` folders, each a junction
-    // (one process) on Windows.
+    // What git ignores, as it is in the project (dependencies, builds), less what this run changed:
+    // copied, never linked, so nothing a run in the copy does can reach the project. git can list a
+    // folder and files inside it (`__pycache__/` and its `.pyc` files when only `*.pyc` is ignored):
+    // what is inside a copied folder is already there. Caches a run only rebuilds are left out.
     const GitOut ignored = git(root, "ls-files -z --others --ignored --exclude-standard --directory");
     std::vector<std::string> done;
     for (const auto& entry : splitNul(ignored.out)) {
@@ -635,67 +668,69 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         done.push_back(rel);
         if (!isScratchPath(rel)) generatedBuildsIn(root, rel, copy.generatedBuilds);
     }
-    // A run in the copy must never write into the project through a link, so only dependency folders
-    // (which only an install writes, and the reviewer may not install) are linked: node_modules as a
-    // folder of links, so a cache a runner makes there (vitest's .vite, babel's .cache) is the copy's.
-    // Everything else ignored is copied when small, and otherwise left out. Left out too, at any size:
-    // generated builds, whose files name the project's paths (a build there builds the project;
-    // automake's rules rewrite config.status), and, with the project itself a generated build, all of
-    // its ignored files but dependencies. What is left out that a run doesn't rebuild is `missing`.
+    // Left out: build output a run makes again (target, .gradle, .tox), and generated builds, whose
+    // files name the project's paths (a build there builds the project; automake's rules rewrite
+    // config.status), and, with the project itself a generated build, all of its ignored files but
+    // dependencies.
     const bool inTree = std::find(copy.generatedBuilds.begin(), copy.generatedBuilds.end(), ".") !=
                         copy.generatedBuilds.end();
-    std::uintmax_t copiedBytes = 0;
+    std::vector<std::string> take;
     for (const auto& rel : done) {
-        const fs::path from = fs::u8path(root) / fs::u8path(rel);
-        const fs::path to = fs::u8path(dest) / fs::u8path(rel);
         if (std::any_of(leaveOut.begin(), leaveOut.end(), [&](const std::string& o) { return within(rel, o); })) continue;
-        if (isDependencyPath(rel)) {
-            std::vector<std::string> out = leaveOut;
-            if (lastPart(rel) == "node_modules") {
-                for (const char* cache : {".vite", ".cache"}) out.push_back(rel + "/" + cache);
-            }
-            if (!linkTree(from, to, rel, out, copy.linked)) copy.notLinked.push_back(rel);
-            continue;
-        }
         const bool holdsBuild = std::any_of(copy.generatedBuilds.begin(), copy.generatedBuilds.end(),
                                             [&](const std::string& b) { return b != "." && within(b, rel); });
-        if (inTree || holdsBuild) {
+        if (!isDependencyPath(rel) && (inTree || holdsBuild || isBuildOutput(rel))) {
             copy.leftOut.push_back(rel);
-            continue;
+        } else {
+            take.push_back(rel);
         }
-        // Its size, counted only as far as the limits.
-        std::uintmax_t bytes = 0;
-        size_t files = 0;
+    }
+    // Sized first, counted only as far as the limits: past them the copy is not made (a check that
+    // reran in a copy lacking the dependencies would fail for that, not for the change).
+    std::uintmax_t bytes = 0;
+    size_t files = 0;
+    const auto tooLarge = [&] { return bytes > maxIgnoredBytes || files > maxIgnoredFiles; };
+    for (const auto& rel : take) {
+        const fs::path from = fs::u8path(root) / fs::u8path(rel);
         const fs::file_status status = fs::symlink_status(from, ec);
+        ++files;
         if (fs::is_directory(status)) {
             for (auto it = fs::recursive_directory_iterator(from, fs::directory_options::skip_permission_denied, ec);
-                 !ec && it != fs::recursive_directory_iterator() && files <= kMaxCopiedEntryFiles &&
-                 bytes <= kMaxCopiedEntryBytes;
-                 it.increment(ec)) {
+                 !ec && it != fs::recursive_directory_iterator() && !tooLarge(); it.increment(ec)) {
                 ++files;
-                if (it->is_regular_file(ec)) bytes += it->file_size(ec);
+                if (it->is_regular_file(ec) && !it->is_symlink(ec)) bytes += it->file_size(ec);
                 ec.clear();
             }
-        } else {
-            files = 1;
-            bytes = fs::is_regular_file(status) ? fs::file_size(from, ec) : 0;
+        } else if (fs::is_regular_file(status)) {
+            bytes += fs::file_size(from, ec);
         }
         ec.clear();
-        const bool small = files <= kMaxCopiedEntryFiles && bytes <= kMaxCopiedEntryBytes &&
-                           copiedBytes + bytes <= kMaxCopiedTotalBytes;
-        if (small) {
-            fs::create_directories(to.parent_path(), ec);
-            if (copyTree(from, to, rel, leaveOut)) {
-                copiedBytes += bytes;
-                copy.copied.push_back(rel);
-                continue;
-            }
-            ec.clear();
-            removeTree(to.u8string());
-        }
-        copy.leftOut.push_back(rel);
-        if (!isBuildOutput(rel)) copy.missing.push_back(rel);
+        if (tooLarge()) break;
     }
+    if (tooLarge()) {
+        copy.error = "the project's ignored files (dependencies, data) are too large to copy: over " +
+                     std::to_string(maxIgnoredBytes >> 20) + " MB or " + std::to_string(maxIgnoredFiles) + " files";
+        removeTree(dest);
+        return copy;
+    }
+    const fs::space_info space = fs::space(fs::u8path(dest), ec);
+    if (!ec && space.available < bytes + kFreeSpaceMargin) {
+        copy.error = "not enough free disk space to copy the project's ignored files (" + std::to_string(bytes >> 20) +
+                     " MB)";
+        removeTree(dest);
+        return copy;
+    }
+    ec.clear();
+    for (const auto& rel : take) {
+        if (!copyEntry(fs::u8path(root), fs::u8path(dest), rel, leaveOut)) {
+            copy.error = "could not copy the ignored " + rel;
+            removeTree(dest);
+            return copy;
+        }
+        copy.copied.push_back(rel);
+        if (isDependencyPath(rel)) pointVirtualenvAtCopy(fs::u8path(dest) / fs::u8path(rel), fs::u8path(root), fs::u8path(dest));
+    }
+    copy.copiedBytes = bytes;
     copy.dir = dest;
     return copy;
 }

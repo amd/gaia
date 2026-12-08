@@ -200,15 +200,15 @@ public:
     static std::string freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff,
                                         const std::string& missing = "");
     /// What the clean copy lacks, for the reviewer's brief: "" when whole. Its submodules or LFS files,
-    /// and the ignored entries left out of it (builds, and what was too large to copy).
+    /// and the ignored entries left out of it (build output).
     static std::string copyLacks(const fresh::CleanCopy& copy);
     /// Whether the passing tests may be run again in the copy: not when it lacks something a run may
-    /// read and doesn't rebuild (a folder that could not be linked, a large ignored file, submodules),
+    /// read and doesn't rebuild (submodules, LFS files),
     /// since a run would fail for that, not for the change.
     static bool rerunsInCopy(const fresh::CleanCopy& copy);
     /// What a command run in the clean copy (a rerun, the reviewer's) gets in its environment, so that
-    /// it writes nothing into the dependency folders linked from the project: no Python bytecode, no
-    /// `uv run` syncing the virtualenv.
+    /// it leaves the copied dependencies as they were: no Python bytecode, no `uv run` syncing the
+    /// virtualenv.
     static std::vector<std::pair<std::string, std::string>> cleanCopyEnvironment();
 
     /// The latest run of each test command that passed after the last code change, as
@@ -227,18 +227,18 @@ public:
     /// none failed (or it wrote or ran none).
     static std::optional<std::string> reviewerOpenFailure(const std::vector<CallSeen>& calls);
     /// Why the fresh reviewer may not run `command`, "" when it may: a package install, which would
-    /// change the project's dependencies (linked into its copy) or the user's environment.
+    /// change the user's environment, and which the project's own install would not have.
     static std::string reviewerRefusal(const std::string& command);
     /// The part of a passing test command to run again in a clean copy: the part that starts the
     /// runner, with the setup steps (`cd`, `export`, `source`) and known builds before it; what follows
     /// (`| tail`, `&& git commit`) and the steps before it known not to matter (a look around, an
     /// install, an edit, a linter) left out. nullopt when no runner starts it, a step before it is
     /// none of these, what would run uses git or edits files, names a place outside `root` (an
-    /// absolute, `~`, `$` or `..` path), or, with `linkedBuilds` (the copy's generated build folders,
+    /// absolute, `~`, `$` or `..` path), or, with `generatedBuilds` (the copy's generated build folders,
     /// see fresh::CleanCopy), builds, runs from one of them or by a preset: a rerun must change nothing
     /// outside the copy.
     static std::optional<std::string> rerunPart(const std::string& command, const std::string& root,
-                                                const std::vector<std::string>& linkedBuilds = {});
+                                                const std::vector<std::string>& generatedBuilds = {});
     /// The calls a claim is judged on: not those run in `copyDir` (the fresh check's clean copy, gone
     /// once the check ends), whatever they printed.
     static std::vector<CallSeen> callsOutside(const std::vector<CallSeen>& calls, const std::string& copyDir);

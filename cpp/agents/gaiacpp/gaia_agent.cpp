@@ -4135,9 +4135,9 @@ std::string GaiaAgent::reviewerRefusal(const std::string& command) {
         R"((?:^|[\s;&|(`])(?:\S*/)?(?:bash|sh|zsh|dash|ksh)(?:\s+-\w+)*\s+-\w*c\w*\s+(['"])((?:(?!\1)[\s\S])*)\1)"
         R"(|(?:^|[\s;&|(`])eval\s+(['"])((?:(?!\3)[\s\S])*)\3)");
     const std::string refusal =
-        "Not run: a reviewer doesn't install or remove packages. The project's dependency folders are linked into "
-        "this copy, so an install would change the project itself (or this user's environment). Test with what is "
-        "installed; a missing package is not a finding about the change.";
+        "Not run: a reviewer doesn't install or remove packages: an install can change this user's environment, "
+        "and the project's own install would not have it. Test with what is installed; a missing package is not a "
+        "finding about the change.";
     const std::string runs = withoutInertText(command);
     for (const std::string& segment : shellSegments(runs)) {
         if (std::regex_search(segment, installs)) return refusal;
@@ -5628,7 +5628,7 @@ std::string GaiaAgent::copyLacks(const fresh::CleanCopy& copy) {
 }
 
 bool GaiaAgent::rerunsInCopy(const fresh::CleanCopy& copy) {
-    return copy.notLinked.empty() && copy.partial.empty() && copy.missing.empty();
+    return copy.partial.empty();
 }
 
 std::vector<std::pair<std::string, std::string>> GaiaAgent::cleanCopyEnvironment() {
@@ -5850,7 +5850,7 @@ bool namesPlaceOutside(const std::string& step, const std::string& root, const s
 }  // namespace
 
 std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, const std::string& root,
-                                                const std::vector<std::string>& linkedBuilds) {
+                                                const std::vector<std::string>& generatedBuilds) {
     const std::optional<RunnerAt> runner = runnerAt(command);
     if (!runner) return std::nullopt;
     const std::string text = withoutInertText(command);
@@ -5930,17 +5930,16 @@ std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, cons
         return std::nullopt;  // a step it doesn't know may matter: no rerun rather than one without it
     }
     if (!found) return std::nullopt;
-    // Build folders generated in the project and linked into the copy: a build there builds the
-    // project (or fails on its cache), and a run from one (by its path, or a preset that names it)
-    // runs the project's programs.
-    if (!linkedBuilds.empty()) {
+    // Build folders generated in the project are left out of the copy (their files name the project's
+    // paths): a build, or a run from one (by its path, or a preset that names it), would fail there for
+    // that, or reach the project.
+    if (!generatedBuilds.empty()) {
         if (builds || out.find("--preset") != std::string::npos) return std::nullopt;
-        // A build tool runs the build's own rules first: automake's rerun configure, which writes
-        // config.status, CMake's rerun cmake. What they write goes through the links into the project,
-        // and then names the copy, which is removed. None runs, wherever it is pointed.
+        // A build tool runs the build's own rules first (automake's rerun configure, CMake's rerun
+        // cmake), from files the copy doesn't have. None runs, wherever it is pointed.
         static const std::regex buildTool(R"((?:^|[\s/;&|(])(?:make|gmake|ninja|meson)(?:\s|$))");
         if (std::regex_search(out, buildTool)) return std::nullopt;
-        for (const std::string& folder : linkedBuilds) {
+        for (const std::string& folder : generatedBuilds) {
             if (folder == ".") {
                 // In the project itself: ctest runs the project's programs.
                 static const std::regex ctest(R"((?:^|[\s/;&|(])ctest(?:\s|$))");
@@ -6004,11 +6003,14 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
     const fresh::CleanCopy copy = fresh::makeCleanCopy(root, dest, ignored);
     struct RemoveCopy {
         std::string dir;
-        ~RemoveCopy() { fresh::removeTree(dir); }  // links are removed, never what they point to
+        ~RemoveCopy() { fresh::removeTree(dir); }
     } removeCopy{dest};
     logStep({{"kind", "fresh_check"}, {"copy", copy.dir}, {"error", copy.error}, {"ignored_changed", ignored.size()},
-             {"passing_runs", runs.size()}, {"not_linked", copy.notLinked.size()},
-             {"left_out", copy.leftOut.size()}, {"missing", copy.missing.size()}, {"copied", copy.copied.size()}});
+             {"passing_runs", runs.size()}, {"left_out", copy.leftOut.size()}, {"copied", copy.copied.size()},
+             {"copied_mb", copy.copiedBytes >> 20}});
+    // Not rechecked: no copy (the project's ignored files too large to copy, say). Said in the log, not
+    // to the agent: the change may be fine, and the agent can't make the project smaller.
+    if (copy.dir.empty()) logStep({{"kind", "fresh_check"}, {"not_rechecked", copy.error}});
 
     if (!copy.dir.empty()) {
         // 3. The tests that passed in the project, run again in the copy: not where it lacks what a run may
@@ -6060,12 +6062,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
         // Untracked files that were there before the turn and are untouched are not its change.
         const std::vector<std::string> notChanged =
             fresh::untouchedSince(turnTree_, fresh::treeState(turnGitRoot_));
-        // Not where a folder the project needs (dependencies) could not be linked into the copy: its
-        // tests would fail for that, not for the change.
-        const bool folderMissing = std::any_of(copy.notLinked.begin(), copy.notLinked.end(), [&](const std::string& rel) {
-            return fs::is_directory(fs::u8path(root) / fs::u8path(rel), ec);
-        });
-        std::string diff = reviewSeconds >= kReviewMinSeconds && !isCancelled() && reviewerCanRun && !folderMissing
+        std::string diff = reviewSeconds >= kReviewMinSeconds && !isCancelled() && reviewerCanRun
                                ? fresh::changeDiff(copy, turnBaseCommit_, kReviewDiffChars, notChanged)
                                : "";
         // Nor for a change only to docs: there is no behaviour to test.
@@ -6095,16 +6092,13 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             ro.documents = false;
             ro.vision = false;
             ro.maxHelpers = 0;
-            // Its file tools refuse paths outside the copy (and what the copy links to in the project:
-            // dependencies and builds, which it can therefore write), and its commands may not name such
-            // paths. What a program it runs does is not checked: unlike another confined unattended agent,
+            // Its file tools refuse paths outside the copy, and its commands may not name such paths. What a program it runs does is not checked: unlike another confined unattended agent,
             // it may run programs GAIA can't see into (it must, to run tests), so a test script it writes
             // can write anywhere this user can. A guard against mistakes, not a sandbox.
             ro.fullAccess = false;
             ro.unattended = true;
             ro.reviewer = true;
             ro.workspaceRoots = {copy.dir};
-            for (const std::string& linked : copy.linked) ro.workspaceRoots.push_back(linked);
             ro.shell = BashTools::newSession(copy.dir);
             for (const auto& [name, value] : cleanCopyEnvironment()) ro.shell->setEnv(name, value);
             std::string answer;

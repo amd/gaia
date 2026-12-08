@@ -5027,9 +5027,9 @@ TEST(GaiaAgentTest, AReviewerInstallsNoPackages) {
     }
 }
 
-// Round 14: what a run in the copy needs and the copy lacks. A large ignored file or folder a run doesn't
-// rebuild is left out and `missing`: no rerun (it would fail for that, not the change), and the brief
-// names what is left out. Commands in the copy write no Python bytecode and don't sync a virtualenv.
+// Round 14: what the copy lacks. Build output a run makes again is left out and the tests still rerun;
+// without its submodules or LFS files a run may fail for that, not the change: no rerun. The brief names
+// what is left out. Commands in the copy write no Python bytecode and don't sync a virtualenv.
 TEST(GaiaAgentTest, ARerunNeedsWhatTheCopyLacks) {
     fresh::CleanCopy copy;
     EXPECT_TRUE(GaiaAgent::rerunsInCopy(copy));
@@ -5038,10 +5038,9 @@ TEST(GaiaAgentTest, ARerunNeedsWhatTheCopyLacks) {
     EXPECT_TRUE(GaiaAgent::rerunsInCopy(copy)) << "cargo builds target/ again";
     EXPECT_EQ(GaiaAgent::copyLacks(copy), "it lacks the ignored target");
     copy.leftOut = {"target", "data"};
-    copy.missing = {"data"};
-    EXPECT_FALSE(GaiaAgent::rerunsInCopy(copy));
     EXPECT_EQ(GaiaAgent::copyLacks(copy), "it lacks the ignored target, data");
     copy.partial = "the repository has submodules";
+    EXPECT_FALSE(GaiaAgent::rerunsInCopy(copy));
     EXPECT_EQ(GaiaAgent::copyLacks(copy), "the repository has submodules; it lacks the ignored target, data");
     const std::string brief = GaiaAgent::freshReviewBrief("/tmp/c", "Fix it.", "diff", GaiaAgent::copyLacks(copy));
     EXPECT_NE(brief.find("The copy is incomplete (the repository has submodules; it lacks the ignored target, data)"),
