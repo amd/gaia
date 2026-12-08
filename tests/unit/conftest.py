@@ -325,13 +325,11 @@ def _guard_real_gaia_home_writes():
 def _patch_default_gaia_home(mp, default_gaia_home) -> None:
     from gaia import config as config_mod
     from gaia import home as home_mod
-    from gaia.connectors import _refresh_lock
 
-    # gaia_home() lives in gaia.home; config re-exports it.
+    # gaia_home() lives in gaia.home; config re-exports it. The connector
+    # locks and vault resolve through gaia.home.default_account_home.
     mp.setattr(home_mod, "default_gaia_home", default_gaia_home)
     mp.setattr(config_mod, "default_gaia_home", default_gaia_home)
-    # Bound at import; the connector lock is the one writer among those names.
-    mp.setattr(_refresh_lock, "default_gaia_home", default_gaia_home)
 
 
 # Session scope: module- and class-scoped fixtures build agents (and their
@@ -369,6 +367,31 @@ def _session_gaia_home(tmp_path_factory):
 def _isolate_gaia_home(_session_gaia_home, monkeypatch):
     """Re-applied per test: a test that reloads ``gaia.config`` drops the patch."""
     _patch_default_gaia_home(monkeypatch, _session_gaia_home)
+
+
+@pytest.fixture(autouse=True)
+def _no_accounts_in_the_shared_home(_session_gaia_home, monkeypatch):
+    """Keep the session's shared GAIA home a PC without accounts (#10108).
+
+    A test that starts the Agent UI server or launcher would otherwise move the
+    shared home's data into a first account, and every later test in the worker
+    would run as that account. A test with a GAIA home of its own (GAIA_HOME at
+    ``tmp_path``) still gets the real migration.
+    """
+    from gaia import home as home_mod
+    from gaia.accounts import cli as accounts_cli
+    from gaia.accounts import migrate, process
+
+    real = migrate.ensure_accounts
+
+    def ensure_accounts(*args, **kwargs):
+        shared = _session_gaia_home()
+        if home_mod.machine_home().resolve() == shared.resolve():
+            return None
+        return real(*args, **kwargs)
+
+    for module in (migrate, process, accounts_cli):
+        monkeypatch.setattr(module, "ensure_accounts", ensure_accounts)
 
 
 @pytest.fixture

@@ -34,7 +34,7 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
     setConfig: (cfg) => ipcRenderer.invoke("tray:set-config", cfg),
     // What GAIA is doing, for the tray icon, tooltip and menu.
     setActivity: (activity) => ipcRenderer.invoke("tray:set-activity", activity),
-    // Tray menu actions: open-chat, new-chat, open-settings, refresh-status.
+    // Tray menu actions: open-chat, new-chat, open-settings, refresh-status, open-account.
     onCommand: (cb) => onEvent("tray:command", cb),
     onNavigate: (cb) => onEvent("tray:navigate", cb),
   },
@@ -68,6 +68,12 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
     getState: () => ipcRenderer.invoke("backend:get-state"),
     restart: () => ipcRenderer.invoke("backend:restart"),
     onState: (cb) => onEvent("backend:state", cb),
+  },
+
+  // ── Accounts (#10108): move the window to another account's backend ───
+  accounts: {
+    switchTo: (target) => ipcRenderer.invoke("accounts:switch", target),
+    setCurrent: (info) => ipcRenderer.invoke("accounts:set-current", info),
   },
 });
 

@@ -947,6 +947,11 @@ def resolve_memory_db_path() -> Path:
                 f"the default ~/.gaia/memory.db."
             )
         resolved = Path(os.path.expandvars(os.path.expanduser(raw.strip())))
+        if env_var == GAIA_HOME_ENV:
+            from gaia.home import gaia_home
+
+            # GAIA_HOME is the machine home; the account in use keeps memory.
+            resolved = gaia_home()
         candidate = resolved / "memory.db" if env_var == GAIA_HOME_ENV else resolved
         if candidate.is_dir():
             raise ValueError(
@@ -964,7 +969,9 @@ def resolve_memory_db_path() -> Path:
         logger.info("[MemoryStore] using %s override: %s", env_var, candidate)
         return candidate
 
-    gaia_dir = make_private_dir(Path.home() / ".gaia")
+    from gaia.home import default_account_home
+
+    gaia_dir = make_private_dir(default_account_home())
     return gaia_dir / "memory.db"
 
 

@@ -143,7 +143,7 @@ def test_status_json_is_machine_readable(monkeypatch, tmp_path):
 
 
 def test_stop_without_a_running_bridge_is_not_an_error(monkeypatch, tmp_path):
-    monkeypatch.setattr(cli, "PID_PATH", tmp_path / "slack.pid")
+    monkeypatch.setattr(cli, "pid_path", lambda: tmp_path / "slack.pid")
     lines = []
     assert cli.run_stop(emit=lines.append) == 0
     assert any("No backgrounded" in line for line in lines)
@@ -155,7 +155,7 @@ def test_stop_clears_a_stale_pid_file(monkeypatch, tmp_path):
     # PID 1 is init; a kill from a normal user raises PermissionError, so use a
     # pid that genuinely cannot exist instead.
     pid_file.write_text("999999999", encoding="utf-8")
-    monkeypatch.setattr(cli, "PID_PATH", pid_file)
+    monkeypatch.setattr(cli, "pid_path", lambda: pid_file)
     lines = []
     assert cli.run_stop(emit=lines.append) == 0
     assert not pid_file.exists()
@@ -412,7 +412,7 @@ def test_stop_does_not_signal_a_process_that_is_not_a_bridge(monkeypatch, tmp_pa
     try:
         pid_file = tmp_path / "slack.pid"
         pid_file.write_text(str(proc.pid), encoding="utf-8")
-        monkeypatch.setattr(cli, "PID_PATH", pid_file)
+        monkeypatch.setattr(cli, "pid_path", lambda: pid_file)
 
         lines = []
         assert cli.run_stop(emit=lines.append) == 0

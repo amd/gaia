@@ -47,6 +47,7 @@ from pydantic import BaseModel, Field
 
 import gaia.connectors as connections
 import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import
+from gaia.accounts.restrictions import CONNECTORS
 from gaia.connectors.accounts import list_accounts
 from gaia.connectors.activations import (
     ActivationsLedgerCorrupt,
@@ -102,6 +103,7 @@ from gaia.connectors.store import (
     retry_keyring,
 )
 
+from ..security import require_allowed
 from ..security import require_ui_header as _require_ui_header
 
 logger = logging.getLogger(__name__)
@@ -928,7 +930,10 @@ async def get_connector(connector_id: str) -> Dict[str, Any]:
 # ─────────────────────────────────────────────────────────────────
 
 
-@router.post("/{connector_id}/configure", dependencies=[Depends(_require_ui_header)])
+@router.post(
+    "/{connector_id}/configure",
+    dependencies=[Depends(_require_ui_header), Depends(require_allowed(CONNECTORS))],
+)
 async def configure_connector(
     request: Request, connector_id: str, body: ConfigureRequest
 ) -> Dict[str, Any]:
@@ -1134,7 +1139,10 @@ async def _set_connector_enabled(connector_id: str, enabled: bool) -> Dict[str, 
     return _connector_summary(connector_id)
 
 
-@router.post("/{connector_id}/enable", dependencies=[Depends(_require_ui_header)])
+@router.post(
+    "/{connector_id}/enable",
+    dependencies=[Depends(_require_ui_header), Depends(require_allowed(CONNECTORS))],
+)
 async def enable_connector(connector_id: str) -> Dict[str, Any]:
     """Enable a previously-disabled MCP connector; open chats get it next message."""
     return await _set_connector_enabled(connector_id, True)
@@ -1146,7 +1154,10 @@ async def disable_connector(connector_id: str) -> Dict[str, Any]:
     return await _set_connector_enabled(connector_id, False)
 
 
-@router.post("/{connector_id}/authorize", dependencies=[Depends(_require_ui_header)])
+@router.post(
+    "/{connector_id}/authorize",
+    dependencies=[Depends(_require_ui_header), Depends(require_allowed(CONNECTORS))],
+)
 async def authorize(
     request: Request, connector_id: str, body: AuthorizeRequest
 ) -> Dict[str, Any]:
@@ -1184,7 +1195,8 @@ _device_poll_tasks: set = set()
 
 
 @router.post(
-    "/{connector_id}/authorize-device", dependencies=[Depends(_require_ui_header)]
+    "/{connector_id}/authorize-device",
+    dependencies=[Depends(_require_ui_header), Depends(require_allowed(CONNECTORS))],
 )
 async def authorize_device(
     request: Request, connector_id: str, body: AuthorizeRequest
@@ -1268,7 +1280,8 @@ async def cancel_flow_endpoint(flow_id: str) -> Response:
 
 
 @router.put(
-    "/{connector_id}/grants/{agent_id:path}", dependencies=[Depends(_require_ui_header)]
+    "/{connector_id}/grants/{agent_id:path}",
+    dependencies=[Depends(_require_ui_header), Depends(require_allowed(CONNECTORS))],
 )
 async def put_grant(
     connector_id: str, agent_id: str, body: GrantRequest
@@ -1320,7 +1333,7 @@ async def delete_grant(connector_id: str, agent_id: str) -> Response:
 
 @router.put(
     "/{connector_id}/activations/{agent_id:path}",
-    dependencies=[Depends(_require_ui_header)],
+    dependencies=[Depends(_require_ui_header), Depends(require_allowed(CONNECTORS))],
 )
 async def put_activation(
     connector_id: str, agent_id: str, body: ActivationRequest

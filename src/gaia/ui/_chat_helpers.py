@@ -440,9 +440,9 @@ def _model_key(model_id: str) -> str:
 
 
 def _owned_models_path() -> Path:
-    from gaia.config import gaia_home
+    from gaia.home import machine_home
 
-    return gaia_home() / "ui" / "loaded_models.json"
+    return machine_home() / "ui" / "loaded_models.json"
 
 
 def _owned_models() -> set:

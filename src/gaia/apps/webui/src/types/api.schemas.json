@@ -3490,6 +3490,24 @@
     "title": "LoadedModelInfo",
     "type": "object"
   },
+  "LockBody": {
+    "properties": {
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "secret": {
+        "title": "Secret",
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "secret"
+    ],
+    "title": "LockBody",
+    "type": "object"
+  },
   "LogFileInfo": {
     "description": "One log file a source offers.",
     "properties": {
@@ -4228,6 +4246,85 @@
     "title": "NetworkUsage",
     "type": "object"
   },
+  "NewAccountBody": {
+    "properties": {
+      "admin_lock": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/LockBody"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "color": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Color"
+      },
+      "copy_preferences_from": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Copy Preferences From"
+      },
+      "lock": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/LockBody"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "restrictions": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/RestrictionsBody"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "ui_preferences": {
+        "anyOf": [
+          {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Ui Preferences"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "title": "NewAccountBody",
+    "type": "object"
+  },
   "OpenFileRequest": {
     "description": "Request to open a file or folder in the system file explorer.",
     "properties": {
@@ -4261,6 +4358,22 @@
       "path"
     ],
     "title": "OpenFileRequest",
+    "type": "object"
+  },
+  "OrderBody": {
+    "properties": {
+      "ids": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Ids",
+        "type": "array"
+      }
+    },
+    "required": [
+      "ids"
+    ],
+    "title": "OrderBody",
     "type": "object"
   },
   "PageElement": {
@@ -4897,6 +5010,19 @@
     "title": "RateCard",
     "type": "object"
   },
+  "RemoveBody": {
+    "properties": {
+      "confirm_name": {
+        "title": "Confirm Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "confirm_name"
+    ],
+    "title": "RemoveBody",
+    "type": "object"
+  },
   "RemoveModelRequest": {
     "properties": {
       "model_id": {
@@ -5067,6 +5193,67 @@
       }
     },
     "title": "RestartRequest",
+    "type": "object"
+  },
+  "RestrictionsBody": {
+    "properties": {
+      "cloud_models": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Cloud Models"
+      },
+      "connectors": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Connectors"
+      },
+      "full_access": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Full Access"
+      },
+      "internet": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Internet"
+      },
+      "skill_installs": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Skill Installs"
+      }
+    },
+    "title": "RestrictionsBody",
     "type": "object"
   },
   "RetryChoiceRequest": {
@@ -5481,6 +5668,19 @@
     "title": "SearchSnippet",
     "type": "object"
   },
+  "SecretBody": {
+    "properties": {
+      "secret": {
+        "title": "Secret",
+        "type": "string"
+      }
+    },
+    "required": [
+      "secret"
+    ],
+    "title": "SecretBody",
+    "type": "object"
+  },
   "SelectModeRequest": {
     "properties": {
       "chat": {
@@ -5780,6 +5980,35 @@
       "snippet"
     ],
     "title": "SessionSearchResult",
+    "type": "object"
+  },
+  "SetLockBody": {
+    "properties": {
+      "current_secret": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Current Secret"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "secret": {
+        "title": "Secret",
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "secret"
+    ],
+    "title": "SetLockBody",
     "type": "object"
   },
   "SettingsResponse": {
@@ -7438,6 +7667,55 @@
       "status"
     ],
     "title": "UnloadModelResponse",
+    "type": "object"
+  },
+  "UpdateBody": {
+    "properties": {
+      "color": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Color"
+      },
+      "idle_lock_minutes": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Idle Lock Minutes"
+      },
+      "name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Name"
+      },
+      "restrictions": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/RestrictionsBody"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "title": "UpdateBody",
     "type": "object"
   },
   "UpdateScheduleRequest": {

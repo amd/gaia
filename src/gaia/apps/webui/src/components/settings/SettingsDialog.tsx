@@ -24,6 +24,8 @@ import { useT } from '../../i18n/useT';
 import { SetupSettings } from './SetupSettings';
 import { AboutSettings } from './AboutSettings';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { useAccountStore } from '../../stores/accountStore';
+import { AccountsSettings, MyAccountSettings } from '../accounts/AccountsSettings';
 
 // The heaviest panes, and ones most people never open, load on first open.
 const ConnectorsPane = lazy(() => import('./ConnectorsPane').then((m) => ({ default: m.ConnectorsPane })));
@@ -32,9 +34,16 @@ const AutomationsPane = lazy(() => import('./AutomationsSettings').then((m) => (
 const AdvancedPane = lazy(() => import('./AdvancedSettings').then((m) => ({ default: m.AdvancedSettings })));
 const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
-const SECTIONS: SettingsSection[] = [
+const BASE_SECTIONS: SettingsSection[] = [
     'general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
 ];
+
+/** The sections this account sees: Accounts for the administrator, My account for a guest. */
+function sectionsFor(enabled: boolean, isAdmin: boolean): SettingsSection[] {
+    if (!enabled) return BASE_SECTIONS;
+    const at = BASE_SECTIONS.indexOf('privacy');
+    return [...BASE_SECTIONS.slice(0, at), isAdmin ? 'accounts' : 'myAccount', ...BASE_SECTIONS.slice(at)];
+}
 
 /** One settings window with a section list on the left. */
 export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => void }) {
@@ -45,6 +54,13 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const jump = useChatStore((s) => s.settingsJump);
     const panel = useRef<HTMLDivElement>(null);
     const scroller = useRef<HTMLDivElement>(null);
+    const accountsOn = useAccountStore((s) => s.enabled);
+    const isAdmin = useAccountStore((s) => s.isAdmin);
+    const SECTIONS = sectionsFor(accountsOn, isAdmin);
+    // A link to Accounts (the chat's app help, say) lands a guest on My account, and back.
+    const ownSection = section === 'accounts' && !isAdmin ? 'myAccount'
+        : section === 'myAccount' && isAdmin ? 'accounts' : null;
+    useEffect(() => { if (accountsOn && ownSection) open(ownSection); }, [accountsOn, ownSection, open]);
 
     const isOpen = section !== null;
     useEscapeToClose(isOpen, close);
@@ -140,6 +156,8 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'advanced': return <AdvancedPane />;
             case 'developer': return <DeveloperPane />;
             case 'about': return <AboutSettings />;
+            case 'accounts': return <AccountsSettings />;
+            case 'myAccount': return <MyAccountSettings />;
         }
     })();
 

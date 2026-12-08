@@ -430,6 +430,7 @@ class TrayManager {
       unread: this._notificationCount,
       attention: this._attentionCount,
     });
+    this._view.accounts = this._accounts || [];
     const trayAlive =
       this.tray &&
       !(typeof this.tray.isDestroyed === "function" && this.tray.isDestroyed());
@@ -449,6 +450,7 @@ class TrayManager {
         this._view.recent,
         this._view.canFreeMemory,
         this._view.freeMemoryHint,
+        this._view.accounts,
       ]);
       if (menuKey !== this._menuKey) {
         this._menuKey = menuKey;
@@ -500,6 +502,7 @@ class TrayManager {
         });
       },
       openSettings: () => this._command({ type: "open-settings", section: "general" }),
+      openAccount: (accountId) => this._command({ type: "open-account", accountId }),
       quit: () => this._quit(),
     };
   }
@@ -827,6 +830,12 @@ class TrayManager {
   }
 
   /** The tray exists before the backend does; its port is known once it starts. */
+  /** The accounts on this PC, for the menu's list with a check on the open one (#10108). */
+  setAccounts(info) {
+    this._accounts = info.accounts;
+    this._render();
+  }
+
   setBackendPort(port) {
     this._backendPort = port;
   }

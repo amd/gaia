@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { useAllowed } from '../../stores/accountStore';
 import { useCallback, useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import * as api from '../../services/api';
@@ -22,6 +23,7 @@ const REPORT_CLASSES: ReportClasses = {
 
 /** Where data lives and goes, and how to delete it. */
 export function PrivacySettings() {
+    const cloudAllowed = useAllowed('cloud_models');
     const t = useT();
     const sessions = useChatStore((s) => s.sessions);
     const removeSession = useChatStore((s) => s.removeSession);
@@ -136,13 +138,14 @@ export function PrivacySettings() {
                                 aria-describedby="privacy-local-only-hint"
                                 onChange={() => void toggleLocalOnly()}
                                 // Stays enabled while saving so keyboard focus is not dropped.
-                                disabled={localOnly === null}
+                                disabled={localOnly === null || !cloudAllowed}
                                 aria-busy={savingPolicy}
                             />
                             <span className="toggle-track" />
                         </span>
                     </label>
                     <p className="settings-hint" id="privacy-local-only-hint">{t('settings.privacy.localOnlyHint')}</p>
+                    {!cloudAllowed && <p className="acct-held-note" role="note">{t('accounts.restricted')}</p>}
                 </div>
                 {policyResult && (
                     <p className={policyResult.ok ? 'settings-ok' : 'settings-error'} role={policyResult.ok ? 'status' : 'alert'}>

@@ -48,10 +48,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Iterator, Optional
 
-from gaia import config as gaia_config
 from gaia.connectors import _refresh_lock
 from gaia.connectors.errors import ConnectorsError
 from gaia.daemon.lock import try_lock, unlock
+from gaia.home import default_account_home
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +90,7 @@ def vault_path() -> Path:
     override = (os.environ.get(VAULT_FILE_ENV_VAR) or "").strip()
     if override:
         return Path(os.path.expandvars(os.path.expanduser(override)))
-    return gaia_config.default_gaia_home() / "connectors" / "vault.enc"
+    return default_account_home() / "connectors" / "vault.enc"
 
 
 def lock_path() -> Path:

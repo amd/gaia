@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "accounts.h"
 #include "gaia/session.h"
 #include "gaia/json_utils.h"
 
@@ -74,7 +75,8 @@ std::string nowIdTimestamp() {
 // ---------------------------------------------------------------------------
 
 std::string SessionStore::defaultDir() {
-    const std::string home = gaiaHome();
+    // The account's own folder once the PC has accounts (#10108).
+    const std::string home = accounts::homeUnder(gaiaHome());
     if (home.empty()) {
         // A shared folder such as /tmp would let another account read saved chats.
         throw std::runtime_error("Neither GAIA_HOME nor the home folder variable is set, so there is no private "

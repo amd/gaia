@@ -320,9 +320,9 @@ def _http_get(url: str, headers: Optional[Dict[str, str]] = None):
 
 
 def _arch_cache_path(tag: str) -> Path:
-    from gaia.config import gaia_home
+    from gaia.home import machine_home
 
-    return gaia_home() / "cache" / "llamacpp-arch" / f"{tag}.json"
+    return machine_home() / "cache" / "llamacpp-arch" / f"{tag}.json"
 
 
 def supported_architectures(tag: str) -> frozenset:
@@ -431,9 +431,9 @@ def _flm_builds(doc: Any) -> List[Dict[str, Any]]:
 
 
 def _flm_cache_path(tag: str) -> Path:
-    from gaia.config import gaia_home
+    from gaia.home import machine_home
 
-    return gaia_home() / "cache" / "flm-models" / f"{tag}.json"
+    return machine_home() / "cache" / "flm-models" / f"{tag}.json"
 
 
 def flm_builds(tag: str) -> List[Dict[str, Any]]:

@@ -17,9 +17,10 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from gaia.automations import files, outbox, runner, store, tick
+from gaia.home import use_account
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -49,26 +50,41 @@ def _check_env() -> Optional[Dict[str, str]]:
     return agent_env()
 
 
+def _account_ids() -> List[Optional[str]]:
+    """Every account on this PC, or ``[None]`` on a PC without accounts."""
+    from gaia.accounts import registry
+
+    doc = registry.load()
+    return [None] if doc is None else [a.id for a in doc.ordered()]
+
+
 class AutomationsTick:
     """One daemon's automations pass; says each new problem once, not every pass."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._said = ""
+        self._said_by: Dict[str, str] = {}
+        self._account: Optional[str] = None
 
     def __call__(self, now: Optional[float] = None) -> None:
         if not self._lock.acquire(blocking=False):
             log.info("Previous automations pass still running; skipping this one")
             return
         try:
-            self._pass(time.time() if now is None else now)
+            now = time.time() if now is None else now
+            # Every account's automations run, whichever account is open.
+            for account_id in _account_ids():
+                with use_account(account_id):
+                    self._account = account_id
+                    self._pass(now)
         finally:
             self._lock.release()
 
     def _say(self, problem: str) -> None:
-        if problem and problem != self._said:
-            log.error(problem)
-        self._said = problem
+        key = self._account or ""
+        if problem and problem != self._said_by.get(key):
+            log.error("%s%s", f"[account {key}] " if key else "", problem)
+        self._said_by[key] = problem
 
     def _pass(self, now: float) -> None:
         try:

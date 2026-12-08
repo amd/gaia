@@ -230,13 +230,15 @@ def apply_change(before: hm.HarnessSetup, after: hm.HarnessSetup, db=None) -> li
     Returns what could not be freed (see :func:`_free`).
     """
     from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.home import scoped_agent_id
     from gaia.ui._chat_helpers import evict_all_session_agents
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.sidecar import daemon_client
 
     evict_all_session_agents()
     try:
-        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+        # This account's copy only: the setting is the account's.
+        daemon_client.stop_sidecar(scoped_agent_id(FLAGSHIP_AGENT_ID))
     except SidecarError as e:
         raise HTTPException(
             status_code=500,

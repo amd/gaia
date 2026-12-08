@@ -32,6 +32,9 @@ on:
       - 'tests/fixtures/gaia/mcp_stub/**'
       # The suite reads the Agent UI's title prompt from here.
       - 'src/gaia/ui/_chat_helpers.py'
+      # The harness contract world reads account homes and the account config keys.
+      - 'src/gaia/home.py'
+      - 'src/gaia/accounts/keys.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
@@ -45,6 +48,9 @@ on:
       - 'tests/fixtures/gaia/mcp_stub/**'
       # The suite reads the Agent UI's title prompt from here.
       - 'src/gaia/ui/_chat_helpers.py'
+      # The harness contract world reads account homes and the account config keys.
+      - 'src/gaia/home.py'
+      - 'src/gaia/accounts/keys.py'
   merge_group:
   workflow_dispatch:
   # publish.yml builds the release's gaiacpp here and attaches it to the GitHub

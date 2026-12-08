@@ -105,9 +105,9 @@ def desktop_setup_error() -> Optional[str]:
     The desktop app opens even when that run failed, so the UI says why
     before the first message does.
     """
-    from gaia.config import gaia_home
+    from gaia.home import machine_home
 
-    path = gaia_home() / DESKTOP_INSTALL_STATE
+    path = machine_home() / DESKTOP_INSTALL_STATE
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -479,9 +479,9 @@ def write_report(record: Dict[str, Any]) -> Path:
     Returns the bundle: setup's record, every GAIA log and a system snapshot,
     secret environment variables redacted, as ``gaia diagnostics`` writes it.
     """
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
-    home = gaia_home()
+    home = machine_home()
     try:
         home.mkdir(parents=True, exist_ok=True)
         (home / SETUP_REPORT).write_text(

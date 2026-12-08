@@ -20,7 +20,7 @@ from gaia.logger import get_logger
 from .. import setup_plan as plan_api
 from ..database import ChatDatabase
 from ..dependencies import get_db
-from ..security import require_local_pc, require_ui_header
+from ..security import require_admin, require_local_pc, require_ui_header
 from ..setup_plan import (
     CantRunHere,
     ServerNotRunning,
@@ -130,7 +130,11 @@ def setup_npu_recheck() -> Dict[str, Any]:
 # Starts a root step on this PC, so only someone at this PC may ask for it.
 @router.post(
     "/api/setup/npu/memlock-fix",
-    dependencies=[Depends(require_ui_header), Depends(require_local_pc)],
+    dependencies=[
+        Depends(require_ui_header),
+        Depends(require_local_pc),
+        Depends(require_admin),
+    ],
 )
 def setup_npu_memlock_fix() -> Dict[str, Any]:
     """Raise the locked-memory limit FastFlowLM needs, behind the desktop's own
@@ -225,9 +229,9 @@ def setup_report() -> Dict[str, Any]:
 @router.get("/api/setup/report/{name}", dependencies=[Depends(require_ui_header)])
 def setup_report_file(name: str) -> FileResponse:
     """A troubleshooting report written by ``POST /api/setup/report``."""
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
-    path = gaia_home() / name
+    path = machine_home() / name
     if not REPORT_NAME_RE.fullmatch(name) or not path.is_file():
         raise HTTPException(status_code=404, detail=f"No report named {name}.")
     return FileResponse(path, media_type="application/gzip", filename=name)
@@ -254,7 +258,10 @@ class SkipModelRequest(BaseModel):
     skipped: bool = True
 
 
-@router.post("/api/setup/models/skip", dependencies=[Depends(require_ui_header)])
+@router.post(
+    "/api/setup/models/skip",
+    dependencies=[Depends(require_ui_header), Depends(require_admin)],
+)
 def setup_skip_model(
     body: SkipModelRequest, skip_chat_model: Optional[bool] = None
 ) -> Dict[str, Any]:
@@ -281,7 +288,7 @@ class DownloadModelRequest(BaseModel):
 @router.post(
     "/api/setup/models/download",
     status_code=202,
-    dependencies=[Depends(require_ui_header)],
+    dependencies=[Depends(require_ui_header), Depends(require_admin)],
 )
 def setup_download_model(body: DownloadModelRequest) -> Dict[str, Any]:
     """Download one model now: Retry, Resume, or one skipped at setup.
@@ -310,7 +317,10 @@ class RemoveModelRequest(BaseModel):
     model_id: str
 
 
-@router.post("/api/setup/models/remove", dependencies=[Depends(require_ui_header)])
+@router.post(
+    "/api/setup/models/remove",
+    dependencies=[Depends(require_ui_header), Depends(require_admin)],
+)
 def setup_remove_model(
     body: RemoveModelRequest, skip_chat_model: Optional[bool] = None
 ) -> Dict[str, Any]:
@@ -353,7 +363,7 @@ class SetupRunRequest(BaseModel):
     upgrade_embedded: bool = False
 
 
-@router.post("/api/setup/run")
+@router.post("/api/setup/run", dependencies=[Depends(require_admin)])
 def setup_run(
     body: SetupRunRequest, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:
@@ -432,7 +442,7 @@ class CancelRequest(BaseModel):
     model_id: Optional[str] = None
 
 
-@router.post("/api/setup/cancel")
+@router.post("/api/setup/cancel", dependencies=[Depends(require_admin)])
 def setup_cancel(body: Optional[CancelRequest] = None) -> Dict[str, Any]:
     """Stop the running setup, or one model's download. Finished models and
     partial files are kept, so a later run or download resumes."""

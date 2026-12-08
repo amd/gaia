@@ -1974,10 +1974,17 @@ def agent_env() -> Dict[str, str]:
     added: putting the interpreter's folder on PATH would hand the agent GAIA's
     own ``python`` and ``pip``. The token stays out of every shell it runs.
     """
+    from gaia.home import ACCOUNT_ENV, current_account_id
     from gaia.messaging.discord.credentials import BOT_TOKEN_ENV_VAR
 
     env = {k: v for k, v in os.environ.items() if k != BOT_TOKEN_ENV_VAR}
     env["PATH"] = str(_gaia_shim_dir()) + os.pathsep + env.get("PATH", "")
+    # The account the work is for, even when the daemon (every account's) runs it.
+    account_id = current_account_id()
+    if account_id is None:
+        env.pop(ACCOUNT_ENV, None)
+    else:
+        env[ACCOUNT_ENV] = account_id
     return env
 
 

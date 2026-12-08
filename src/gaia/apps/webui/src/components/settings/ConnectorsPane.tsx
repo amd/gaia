@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { RestrictedArea } from '../accounts/Restricted';
 import { useT } from '../../i18n/useT';
 import { ConnectorsSection } from '../ConnectorsSection';
 import '../ConnectorsSection.css';
@@ -12,7 +13,7 @@ export function ConnectorsPane() {
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.connectors')}</h2>
-            <ConnectorsSection />
+            <RestrictedArea restriction="connectors"><ConnectorsSection /></RestrictedArea>
         </div>
     );
 }

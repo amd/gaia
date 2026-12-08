@@ -12,7 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, withAccounts, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState, appShown } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
@@ -67,6 +67,7 @@ async function open(page: Page, hash = '', locale = 'ar', before?: (page: Page) 
     await useLocale(page, locale);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto(`/${hash}`);
+    await appShown(page);
     await page.evaluate(() => document.fonts.ready);
 }
 
@@ -797,6 +798,7 @@ for (const locale of ['en', 'ar']) {
 
         // Another chat is not affected; its own chip is an icon in the crowded box.
         await page.goto(`/#${ANSWER_SESSION}`);
+        await appShown(page);
         const inChat = page.locator('main .composer-chip-research').first();
         await expect(inChat).toHaveAttribute('aria-pressed', 'false');
         await expect(inChat.locator('.composer-chip-label')).toHaveCount(0);
@@ -10313,3 +10315,72 @@ test("with the switch off the window tells the desktop app so, and shows no GAIA
     await expect.poll(async () => (await gaiaRecord(page)).switched).toEqual([false]);
     await expect(page.locator('.terminal-toggle')).not.toHaveClass(/is-running/);
 });
+
+// Accounts (#10108): the switcher, the lock screen, the welcome and both settings panes.
+for (const locale of ['ar', 'en']) {
+    test.describe(`accounts (${locale})`, () => {
+        test('the switcher lists every account with its counts', async ({ page }) => {
+            await open(page, '', locale, (p) => withAccounts(p));
+            await page.locator('.acct-switcher-btn').click();
+            const menu = page.getByRole('menu');
+            await expect(menu.getByRole('menuitem')).not.toHaveCount(0);
+            await shot(page, `accounts-switcher-${locale}`);
+            expect(await audit(page)).toEqual([]);
+        });
+
+        test('the switcher fits a phone', async ({ page }) => {
+            await page.setViewportSize({ width: 390, height: 800 });
+            await open(page, '', locale, (p) => withAccounts(p));
+            await page.locator('.sidebar-toggle').click();
+            await page.locator('.acct-switcher-btn').first().click();
+            await expect(page.getByRole('menu')).toBeVisible();
+            await shot(page, `accounts-switcher-phone-${locale}`);
+            expect(await audit(page)).toEqual([]);
+        });
+
+        test('a locked account asks for its PIN and says when it is wrong', async ({ page }) => {
+            await open(page, '', locale, (p) => withAccounts(p, { guest: true, locked: true }));
+            const screen = page.locator('.acct-lock');
+            await expect(screen).toBeVisible();
+            await shot(page, `accounts-lock-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            await screen.locator('input').fill('1111');
+            await screen.locator('button[type="submit"]').click();
+            await expect(screen.getByRole('alert')).toBeVisible();
+            await shot(page, `accounts-lock-wrong-${locale}`);
+            expect(await audit(page)).toEqual([]);
+        });
+
+        test('a new account opens on its welcome', async ({ page }) => {
+            await open(page, '', locale, (p) => withAccounts(p, { guest: true, welcome: true }));
+            await expect(page.locator('.acct-welcome')).toBeVisible();
+            await shot(page, `accounts-welcome-${locale}`);
+            expect(await audit(page)).toEqual([]);
+        });
+
+        test('Settings > Accounts lists every account for the administrator', async ({ page }) => {
+            await open(page, '', locale, async (p) => { await withSettingsPanes(p); await withAccounts(p); });
+            await page.getByRole('button', { name: /Settings/ }).first().click();
+            await page.getByRole('dialog').locator('[data-section="accounts"]').click();
+            await expect(page.locator('.settings-pane-title')).toBeVisible();
+            await expect(page.locator('.loading-text, .spin')).toHaveCount(0);
+            await shot(page, `accounts-settings-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            await scrollPane(page, 'bottom');
+            await shot(page, `accounts-settings-${locale}-bottom`);
+            expect(await audit(page)).toEqual([]);
+        });
+
+        for (const section of ['myAccount', 'skills', 'privacy']) {
+            test(`a guest's ${section} pane shows what the administrator turned off`, async ({ page }) => {
+                await open(page, '', locale, async (p) => { await withSettingsPanes(p); await withAccounts(p, { guest: true }); });
+                await page.getByRole('button', { name: /Settings/ }).first().click();
+                await page.getByRole('dialog').locator(`[data-section="${section}"]`).click();
+                await expect(page.locator('.settings-pane-title')).toBeVisible();
+                await expect(page.locator('.loading-text, .spin')).toHaveCount(0);
+                await shot(page, `accounts-guest-${section}-${locale}`);
+                expect(await audit(page)).toEqual([]);
+            });
+        }
+    });
+}

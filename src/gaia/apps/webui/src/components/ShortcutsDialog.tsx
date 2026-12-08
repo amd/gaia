@@ -8,18 +8,20 @@ import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import type { MessageKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
+import { useAccountStore } from '../stores/accountStore';
 import { browserPaneApi } from '../stores/browserPaneStore';
 import { formatShortcut } from '../utils/platform';
 import './ShortcutsDialog.css';
 
 /** Every shortcut the app answers; the one list the sheet and Settings both show. */
-export const SHORTCUTS: ReadonlyArray<{ label: MessageKey; keys: string; desktopOnly?: boolean }> = [
+export const SHORTCUTS: ReadonlyArray<{ label: MessageKey; keys: string; desktopOnly?: boolean; accountsOnly?: boolean }> = [
     { label: 'shortcuts.newChat', keys: 'Mod+Shift+O' },
     { label: 'shortcuts.search', keys: 'Mod+K' },
     { label: 'shortcuts.sidebar', keys: 'Mod+B' },
     { label: 'shortcuts.settings', keys: 'Mod+,' },
     { label: 'shortcuts.sheet', keys: 'Mod+/' },
     { label: 'shortcuts.browserPane', keys: 'Mod+Shift+B', desktopOnly: true },
+    { label: 'shortcuts.accounts', keys: 'Mod+Shift+A', accountsOnly: true },
     { label: 'shortcuts.send', keys: 'Enter' },
     { label: 'shortcuts.newLine', keys: 'Shift+Enter' },
     { label: 'shortcuts.editLast', keys: '↑' },
@@ -29,7 +31,9 @@ export const SHORTCUTS: ReadonlyArray<{ label: MessageKey; keys: string; desktop
 /** The shortcuts this window answers; the browser pane exists only in the desktop app. */
 export function visibleShortcuts() {
     const desktop = !!browserPaneApi();
-    return SHORTCUTS.filter((s) => desktop || !s.desktopOnly);
+    // The account switcher answers only on a PC with more than one account.
+    const accounts = useAccountStore.getState().accounts.length > 1;
+    return SHORTCUTS.filter((s) => (desktop || !s.desktopOnly) && (accounts || !s.accountsOnly));
 }
 
 /** The keyboard shortcuts sheet (Ctrl+/ or ⌘/). */

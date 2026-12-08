@@ -90,10 +90,12 @@ class SidecarProxy:
         session=None,
         timeout: float | None = None,
         auth_token: str | None = None,
+        route_id: str | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.agent_id = agent_id
-        self.prefix = f"/v1/{agent_id}"
+        # Through the daemon's relay, an account's copy is ``gaia@<account>``.
+        self.prefix = f"/v1/{route_id or agent_id}"
         self.timeout = (
             timeout
             if timeout is not None

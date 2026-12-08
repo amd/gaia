@@ -193,6 +193,33 @@ class SidecarRegistry:
         daemon's digest as ``binary_lock_sha256``.
         """
         spec = self._spec(agent_id)
+        if spec.account_id is not None:
+            from gaia.home import use_account
+
+            # An account's copy is set up from that account's settings (its
+            # chosen harness, its sign-ins), not the account opened last.
+            with use_account(spec.account_id):
+                return self._ensure(
+                    agent_id,
+                    spec,
+                    mode,
+                    dev_src_dir,
+                    binary_lock_sha256,
+                    binary_lock_path,
+                )
+        return self._ensure(
+            agent_id, spec, mode, dev_src_dir, binary_lock_sha256, binary_lock_path
+        )
+
+    def _ensure(
+        self,
+        agent_id: str,
+        spec: AgentSidecarSpec,
+        mode: Optional[str],
+        dev_src_dir: Optional[str],
+        binary_lock_sha256: Optional[str],
+        binary_lock_path: Optional[str],
+    ) -> dict:
         with self._lock:
             holder = self._managers.get(agent_id)
             if holder is None:
@@ -476,6 +503,12 @@ class SidecarRegistry:
         with self._lock:
             managers = dict(self._managers)
         entries = []
+        # Each account's own copy (``gaia@<account>``), while it runs.
+        scoped = sorted(a for a in managers if a not in self._specs)
+        for agent_id in scoped:
+            manager = managers[agent_id][0]
+            if manager.is_running:
+                entries.append(self._entry(agent_id, manager, include_token=False))
         for agent_id in sorted(self._specs):
             holder = managers.get(agent_id)
             manager = holder[0] if holder is not None else None
@@ -510,6 +543,18 @@ class SidecarRegistry:
         survivor into a loud failure the caller can act on.
         """
         self._spec(agent_id)
+        from gaia.home import AGENT_ACCOUNT_SEP
+
+        if AGENT_ACCOUNT_SEP not in agent_id:
+            # Updating or removing an agent stops every account's copy of it.
+            with self._lock:
+                copies = [
+                    a
+                    for a in self._managers
+                    if a.startswith(agent_id + AGENT_ACCOUNT_SEP)
+                ]
+            for copy in copies:
+                self.stop(copy)
         with self._lock:
             holder = self._managers.get(agent_id)
         if holder is None:
@@ -636,7 +681,8 @@ class SidecarRegistry:
                 manager.shutdown()
 
     def _dev_src_dir(self, agent_id: str) -> Optional[str]:
-        spec = self._specs[agent_id]
+        # `agent_id` may be `<agent>@<account>`; `_specs` holds only the base id.
+        spec = self._spec(agent_id)
         return str(spec.dev_src_dir) if spec.dev_src_dir is not None else None
 
     def _entry(self, agent_id: str, manager, *, include_token: bool) -> dict:

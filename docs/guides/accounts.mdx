@@ -1,0 +1,101 @@
+---
+title: "Accounts"
+description: "Separate GAIAs on one PC, for family members or for work and private life, with quick switching"
+icon: "users"
+---
+
+One GAIA install can hold several accounts. Each account is its own GAIA: its own chats, memory, documents, sign-ins and settings. The PC shares the downloaded models, the model server and machine settings, so a second account costs no extra disk or GPU memory.
+
+One account is open in the window at a time. The work of every account keeps running in the background: a chat that is still answering finishes, and schedules and automations run on time.
+
+## Add an account
+
+The account that set GAIA up is the **administrator**. Every account added after it is a **guest**.
+
+1. Open the account switcher at the top of the sidebar and choose **Add account**, or go to **Settings → Accounts**.
+2. Give the account a name and an avatar colour, and choose what it may do.
+3. Optionally lock it with a PIN or passphrase, and copy preferences from another account.
+
+The first time you add a guest, GAIA asks you to lock the administrator account. Without a lock, anyone using a guest account could switch to yours and change their own limits.
+
+A new account starts empty. The first time it opens, it asks a few short questions: something about you, and whether to keep every model on this PC (Local only). Hardware and models are already set up for the whole PC.
+
+**Copy preferences from** copies only language, theme, model choice, permission mode and Internet / Local only. When the new account isn't allowed one of them, GAIA uses the nearest one it is allowed and says so.
+
+## Switch accounts
+
+- Click the avatar at the top of the sidebar, or press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> (<kbd>⌘</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> on macOS). Inside the menu, <kbd>1</kbd>–<kbd>9</kbd> pick an account.
+- In the desktop app, the tray menu lists the accounts with a check on the open one.
+
+The window moves to the account's last open chat. Unsent text and open panes stay with each account and come back when you switch back. The account's colour shows as a thin line along the sidebar, and its name is in the window title, so it is always clear whose GAIA is open.
+
+While you are in one account, the switcher shows what the others need: a reply still running, an approval waiting, a reminder. Their notifications name the account and nothing else, because the person in front of the PC may not own it. A permission prompt from another account's background work never shows in the open account: the work waits until someone opens that account and answers.
+
+## Locks
+
+A lock is a PIN (4 to 12 digits) or a passphrase (6 or more characters). A locked account asks for it when you switch to it, when GAIA starts, and after it sits idle for the time you choose (**Settings → My account**, or **Settings → Accounts** for the administrator).
+
+GAIA keeps only a salted hash of the PIN or passphrase. A lock stops people at GAIA's screens. It does not stop someone with full access to this PC's files, so for real separation between people, use separate user accounts on the operating system.
+
+- **A guest forgot its PIN:** the administrator resets it in **Settings → Accounts**. The guest sees a notice the next time it opens.
+- **The administrator forgot theirs:** run `gaia account reset-admin` in a terminal on this PC, then set a new one.
+
+## What the administrator controls
+
+Only the administrator can:
+
+- add, rename, recolour, restrict, reorder and remove guests, and reset their PINs;
+- change machine settings: models, the model server, backend, device and updates;
+- download or remove models.
+
+Managing an account never means reading it. The administrator sees each guest's name, avatar, when it was last used and how much space it uses, never its chats, memory, documents or sign-ins.
+
+For each guest, the administrator chooses whether it may:
+
+| Option | Default |
+|---|---|
+| Turn on Full access | No |
+| Use the internet (web search and pages) | Yes |
+| Use cloud models | Yes |
+| Connect apps and accounts | Yes |
+| Install skills | Yes |
+
+An option a guest may not use stays visible, marked "Your administrator turned this off".
+
+## Remove an account
+
+**Settings → Accounts → Remove** names everything that will be deleted and asks you to type the account's name. Its chats, memory, documents, sign-ins and schedules are deleted from this PC, and its connected apps are signed out. To keep a copy, open the account first and use **Settings → My account → Export my data**. A guest can delete its own account the same way. The administrator account can't be removed.
+
+## In the terminal
+
+Every `gaia` command takes `--account NAME` and runs for that account; without it, commands run for the account opened last.
+
+```bash
+gaia account list                 # the accounts on this PC
+gaia account add Sam --no-internet
+gaia account use Work             # the default for gaia commands and the app
+gaia -p "Summarize my notes" --account Work
+gaia account remove Sam
+gaia account reset-admin          # forgot the administrator's PIN
+```
+
+The terminal UI takes `--account` too. With several accounts and no `--account`, it asks which one to open, and the header names the account.
+
+Each account has its own mobile access link and QR code; a phone paired with one account never sees another.
+
+## Where the data lives
+
+Your GAIA folder (`~/.gaia`, or `GAIA_HOME`) keeps what the PC shares at the top, and each account's data in `accounts/<id>/`. The first launch after updating moves today's data into the first account, named from your memory if GAIA knows your name, else "Me".
+
+| Kept by the PC | Kept by each account |
+|---|---|
+| `accounts`, `accounts.json` (the list of accounts) | chats, memory, documents and indexed folders |
+| `config.json` (machine settings) | the account's own `config.json` (model choice, permission mode, features) |
+| `lemonade`, `models`, `bin`, `agents`, `agent-manifest.json`, `venv`, `seeder`, `catalog-cache.json`, `mcp` | connectors, sign-ins and their vault |
+| `host` (the background service), `backends`, `app-core` | skills and learned lessons |
+| `gpu_memory.json`, `setup-report.json`, `electron-install-state.json` | automations and schedules |
+| `update-config.json`, `update-attempt.json`, `last-working-version.json` | notifications |
+| `tray-config.json`, `crash-log.json`, `backend-pids`, `backend.pid` | `policy.json` (Internet / Local only) |
+| `agent-ui-token`, `logs`, `eval` | everything else |
+
+Secrets in the system's credential store are kept per account as well.

@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "accounts.h"
 #include "gaia/mcp_registry.h"
 #include "gaia/keyring.h"
 #include "gaia/json_utils.h"
@@ -112,7 +113,7 @@ std::string MCPRegistry::configDir() {
     // Python's mcp_servers_path() lives under gaia_home(): GAIA_HOME, then
     // GAIA_CONFIG_DIR, then ~/.gaia. The shared resolver trims whitespace and
     // expands ~, $VAR / ${VAR} and %VAR% the same way everywhere else does.
-    const std::string home = paths::gaiaHome();
+    const std::string home = accounts::home();
     if (!home.empty()) return home;
 #ifdef _WIN32
     return "C:\\Users\\Default\\.gaia";
@@ -458,7 +459,7 @@ const std::vector<std::string>& connectorCatalogIds() {
 }
 
 std::string mcpActivationsPath() {
-    const std::string home = paths::gaiaHome();
+    const std::string home = accounts::home();
     if (home.empty()) {
         throw MCPRegistryError(
             "Can't find the activations ledger for MCP servers: neither GAIA_HOME nor the home "

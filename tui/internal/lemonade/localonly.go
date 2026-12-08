@@ -19,6 +19,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/amd/gaia/tui/internal/accounts"
 	"github.com/amd/gaia/tui/internal/gaiahome"
 )
 
@@ -54,7 +55,8 @@ func PolicyPathFromLookup(lookup func(string) (string, bool), homeDir func() (st
 		for _, name := range []string{"GAIA_HOME", "GAIA_CONFIG_DIR"} {
 			if raw, ok := lookup(name); ok {
 				if dir := strings.TrimSpace(raw); dir != "" {
-					return filepath.Join(gaiahome.ExpandPathWith(dir, lookup, homeDir), "policy.json")
+					// Each account keeps its own policy (#10108).
+					return filepath.Join(accounts.DirFor(gaiahome.ExpandPathWith(dir, lookup, homeDir), lookup), "policy.json")
 				}
 			}
 		}
@@ -63,7 +65,7 @@ func PolicyPathFromLookup(lookup func(string) (string, bool), homeDir func() (st
 	if err != nil || home == "" {
 		return ""
 	}
-	return filepath.Join(home, ".gaia", "policy.json")
+	return filepath.Join(accounts.DirFor(filepath.Join(home, ".gaia"), lookup), "policy.json")
 }
 
 // Limits every policy file must meet before it is parsed; Python's reader

@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Optional, TextIO
 
-from gaia.home import gaia_home
+from gaia.home import machine_home
 
 FAULT_LOG_NAME = "backend-faults.log"
 _MAX_BYTES = 1024 * 1024
@@ -31,7 +31,7 @@ def enable_fault_log(logs_dir: Optional[Path] = None) -> Path:
     the backend may start without it.
     """
     global _fault_file  # pylint: disable=global-statement
-    logs_dir = logs_dir if logs_dir is not None else gaia_home() / "logs"
+    logs_dir = logs_dir if logs_dir is not None else machine_home() / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     path = logs_dir / FAULT_LOG_NAME
     if path.exists() and path.stat().st_size > _MAX_BYTES:

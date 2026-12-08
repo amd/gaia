@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { AdminArea } from '../accounts/Restricted';
 import { useEffect, useState, useRef, useCallback, type ReactNode } from 'react';
 import { ChevronDown, Loader2, CheckCircle2, AlertCircle, ScrollText } from 'lucide-react';
 import * as api from '../../services/api';
@@ -279,8 +280,10 @@ export function AdvancedSettings() {
             <LogsCard />
 
             <SettingsDisclosure title={t('settings.advanced.serverTitle')} hint={t('settings.advanced.serverHint')} targetId="model-server">
-                <ModelServerPanel />
-                <LemonadeServerSection />
+                <AdminArea>
+                    <ModelServerPanel />
+                    <LemonadeServerSection />
+                </AdminArea>
             </SettingsDisclosure>
 
             <SettingsDisclosure title={t('settings.advanced.customTitle')} hint={savedCustomModel ? isolate(savedCustomModel, 'ltr') : t('settings.advanced.customHint')} targetId="custom-model">

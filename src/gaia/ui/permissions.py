@@ -43,10 +43,23 @@ MODES = (MODE_ASK, MODE_FULL_ACCESS)
 CONFIRM_TIMEOUT_SECONDS = 600
 
 
+def full_access_allowed() -> bool:
+    """False for a guest whose administrator turned Full access off."""
+    from gaia.accounts import restrictions
+
+    return restrictions.allowed(restrictions.FULL_ACCESS)
+
+
+def _require_full_access_allowed() -> None:
+    from gaia.accounts import restrictions
+
+    restrictions.require(restrictions.FULL_ACCESS)
+
+
 def _default_full_access() -> bool:
     from gaia.config import GaiaConfig
 
-    return bool(GaiaConfig.load().full_access)
+    return bool(GaiaConfig.load().full_access) and full_access_allowed()
 
 
 def default_mode() -> str:
@@ -76,6 +89,8 @@ class SessionPermissions:
                 f"Unknown permission mode {mode!r}. Known: {', '.join(MODES)}."
             )
         enabled = mode == MODE_FULL_ACCESS
+        if enabled:
+            _require_full_access_allowed()
         with self._lock:
             self._full_access = enabled
             if self._handler is not None:
@@ -181,6 +196,8 @@ def seed_new_session(session_id: str, mode: str) -> SessionPermissions:
         raise ValueError(
             f"Unknown permission mode {mode!r}. Known: {', '.join(MODES)}."
         )
+    if mode == MODE_FULL_ACCESS:
+        _require_full_access_allowed()
     perms = SessionPermissions(full_access=mode == MODE_FULL_ACCESS)
     with _registry_lock:
         _registry[session_id] = perms

@@ -39,6 +39,7 @@ from starlette.convertors import PathConvertor, register_url_convertor
 from gaia.agents.install_hints import agent_wheel_failed_message
 from gaia.client_hangups import quiet_client_hangups
 from gaia.config import GaiaConfigError, UnsafeGaiaHomeError
+from gaia.home import current_account_id
 from gaia.listener_guard import keep_listening_after_client_resets
 from gaia.ports import AGENT_UI_PORT
 from gaia.security import AllowedPathsEnvError, env_allowed_paths
@@ -61,10 +62,11 @@ from ._chat_helpers import (
     env_working_dir,
     writing_tool_registry,
 )
-from .agent_loop import agent_loop
-from .csp import content_security_policy
 
 # pylint: enable=unused-import
+from .account_session import AccountLockMiddleware, AccountSession
+from .agent_loop import agent_loop
+from .csp import content_security_policy
 from .database import ChatDatabase
 from .document_copies import move_library_files_out_of_shared_folder
 from .document_monitor import DocumentMonitor
@@ -74,6 +76,7 @@ from .restart_recovery import (
     recover_interrupted_work,
     sweep_interrupted_work,
 )
+from .routers import accounts as accounts_router_mod
 from .routers import agent_programs as agent_programs_router_mod
 from .routers import agents as agents_router_mod
 from .routers import artifacts as artifacts_router_mod
@@ -434,6 +437,28 @@ def _tripwire_sweep() -> None:
         )
 
 
+def _start_account_backend(app: FastAPI, account_id: str) -> None:
+    """Record this backend as *account_id*'s, follow its owner, and finish
+    guests' own deletes if this is the administrator."""
+    import signal
+
+    from gaia.accounts import backends as account_backends
+    from gaia.accounts import registry as account_registry
+    from gaia.accounts import service as account_service
+
+    account_backends.register(account_id, app.state.port)
+    # A backend another one started stops with the app that owns it.
+    account_backends.watch_owner(lambda: signal.raise_signal(signal.SIGINT))
+    doc = account_registry.load()
+    if doc is not None and doc.pending_removals() and doc.get(account_id).is_admin:
+        threading.Thread(
+            target=account_service.finish_pending_removals,
+            args=(account_id,),
+            name="account-removals",
+            daemon=True,
+        ).start()
+
+
 def create_app(
     db_path: str = None, webui_dist: str = None, port: int = DEFAULT_PORT
 ) -> FastAPI:
@@ -475,6 +500,9 @@ def create_app(
         quiet_client_hangups(asyncio.get_running_loop())
         # A client resetting a queued connection must not close the listener.
         keep_listening_after_client_resets(asyncio.get_running_loop())
+        account_id = app.state.account_session.account_id
+        if account_id is not None:
+            _start_account_backend(app, account_id)
         _eval_provider_kwargs()
         try:
             harness_router_mod.settle(free_models=False)
@@ -790,6 +818,10 @@ def create_app(
         yield
 
         # Shutdown
+        if account_id is not None:
+            from gaia.accounts import backends as account_backends
+
+            account_backends.unregister(account_id)
         remove_local_work(active_turns_in_flight)
         # ngrok is its own process: left running, it keeps the public URL open.
         await tunnel.stop()
@@ -845,6 +877,10 @@ def create_app(
     # those namespaces an approved preflight -- including for the
     # X-Gaia-UI header the CSRF guard depends on. Other local ports are
     # left out too: any project's dev server may be listening there.
+    # A locked account answers only its lock screen. Innermost, so the token
+    # check and the guard refuse first, and CORS still answers its 423.
+    app.add_middleware(AccountLockMiddleware)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins(DEFAULT_PORT),
@@ -868,6 +904,8 @@ def create_app(
 
     # Store shared state on app.state so routers can access via Depends
     app.state.db = db
+    app.state.port = port
+    app.state.account_session = AccountSession(current_account_id())
     app.state.ui_api_token = api_token.load_or_create_token()
     app.state.launch_codes = api_token.LaunchCodes()
     app.state.indexing_tasks = indexing_tasks
@@ -900,6 +938,29 @@ def create_app(
         logger.error("%s %s: %s", request.method, request.url.path, exc)
         return JSONResponse(status_code=500, content={"detail": str(exc)})
 
+    from gaia.accounts.restrictions import AdminOnlyError, RestrictedError
+
+    @app.exception_handler(RestrictedError)
+    async def _restricted_handler(_request: Request, exc: RestrictedError):
+        # A guest's option the administrator turned off: say so, by name.
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": {
+                    "code": exc.code,
+                    "restriction": exc.restriction,
+                    "message": str(exc),
+                }
+            },
+        )
+
+    @app.exception_handler(AdminOnlyError)
+    async def _admin_only_handler(_request: Request, exc: AdminOnlyError):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": {"code": exc.code, "message": str(exc)}},
+        )
+
     @app.exception_handler(Exception)
     async def _global_exception_handler(request: Request, exc: Exception):
         logger.error(
@@ -918,6 +979,7 @@ def create_app(
 
     # ── Include Routers ──────────────────────────────────────────────────
     app.include_router(system_router_mod.router)
+    app.include_router(accounts_router_mod.router)
     app.include_router(agent_programs_router_mod.router)
     app.include_router(onboarding_router_mod.router)
     app.include_router(setup_router_mod.router)
@@ -1287,9 +1349,26 @@ def main():
             "folder the server is started in)"
         ),
     )
+    parser.add_argument(
+        "--account",
+        default=None,
+        help="The account (name or id) this backend serves; default: the "
+        "account opened last",
+    )
     args = parser.parse_args()
     if args.working_dir:
         os.environ[WORKING_DIR_ENV] = args.working_dir
+    from gaia.accounts.migrate import MigrationError
+    from gaia.accounts.process import pin_process_account
+    from gaia.accounts.registry import AccountsError
+
+    try:
+        # Before anything opens a file: the first launch moves today's data
+        # into the first account.
+        pin_process_account(args.account, migrate=True)
+    except (MigrationError, AccountsError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(64) from exc
 
     log_level = "debug" if args.debug else "info"
     print(f"Starting GAIA Agent UI server on http://{args.host}:{args.port}")

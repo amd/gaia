@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { useAllowed } from '../stores/accountStore';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { Popover } from './Popover';
@@ -23,6 +24,7 @@ export const MODES: Array<{ mode: PermissionMode; label: MessageKey; note: Messa
  * (the new-chat screen) the choice is held and applied when the chat is made.
  */
 export function PermissionModeChip({ sessionId, disabled }: { sessionId: string | null; disabled?: boolean }) {
+    const fullAccessAllowed = useAllowed('full_access');
     const t = useT();
     const draftMode = useChatStore((s) => s.draftPermissionMode);
     const setDraftMode = useChatStore((s) => s.setDraftPermissionMode);
@@ -113,11 +115,14 @@ export function PermissionModeChip({ sessionId, disabled }: { sessionId: string 
                         className="popover-item"
                         onClick={() => apply(m.mode)}
                         aria-pressed={mode === m.mode}
+                        disabled={m.mode === 'full_access' && !fullAccessAllowed && mode !== m.mode}
                     >
                         <span className="popover-item-check" aria-hidden="true">{mode === m.mode && <Check size={13} />}</span>
                         <span className="popover-item-body">
                             <span className="popover-item-title">{t(m.label)}</span>
-                            <span className="popover-item-note">{t(m.note)}</span>
+                            <span className="popover-item-note">
+                                {m.mode === 'full_access' && !fullAccessAllowed ? t('accounts.restricted') : t(m.note)}
+                            </span>
                         </span>
                     </button>
                 ))}

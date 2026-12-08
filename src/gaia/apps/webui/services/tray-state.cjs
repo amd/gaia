@@ -207,6 +207,23 @@ function buildMenuTemplate(view, actions) {
     items.push({ type: "separator" });
   }
 
+  if (Array.isArray(view.accounts) && view.accounts.length > 1) {
+    items.push({ label: "Accounts", enabled: false });
+    for (const account of view.accounts) {
+      const notes = [];
+      if (account.busy) notes.push("answering");
+      if (account.badge > 0) notes.push("needs you");
+      const label = notes.length ? `${account.name} — ${notes.join(", ")}` : account.name;
+      items.push({
+        label: menuText(label),
+        type: "checkbox",
+        checked: !!account.current,
+        click: () => actions.openAccount(account.id),
+      });
+    }
+    items.push({ type: "separator" });
+  }
+
   items.push({ label: "New chat", click: () => actions.newChat() });
   if (view.recent.length > 0) {
     items.push({ label: "Recent", enabled: false });

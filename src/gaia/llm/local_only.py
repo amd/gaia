@@ -184,6 +184,11 @@ def effective_policy() -> NetworkPolicy:
     length and Windows mtimes are coarse, so a stat-keyed cache can miss a
     switch to Local only. The file is tiny and inference calls are not.
     """
+    from gaia.accounts import restrictions
+
+    if not restrictions.allowed(restrictions.CLOUD_MODELS):
+        # The administrator turned cloud models off for this account.
+        return NetworkPolicy.LOCAL_AI_ONLY
     try:
         path = policy_path()
     except Exception as e:  # no home directory: the policy can't be read
@@ -211,6 +216,10 @@ def set_policy(value: str) -> NetworkPolicy:
             "its non-AI network features, so it would promise more than it "
             "enforces. Use 'local_ai_only' to block every cloud AI model."
         )
+    if policy is NetworkPolicy.CLOUD_ALLOWED:
+        from gaia.accounts import restrictions
+
+        restrictions.require(restrictions.CLOUD_MODELS)
     path = policy_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     data: dict = {}

@@ -24,6 +24,7 @@ from gaia.env import load_env
 from gaia.eval.config import DEFAULT_AGENT_TYPE, DEFAULT_EVAL_MODEL
 from gaia.harness_cli import CLI_DEFAULT_HARNESS
 from gaia.harnesses import HARNESSES
+from gaia.home import gaia_home
 from gaia.llm import create_client
 from gaia.llm.lemonade_client import (
     DEFAULT_LEMONADE_URL,
@@ -997,7 +998,19 @@ def _launch_agent_ui(
 
     _ensure_webui_built(log=log)
 
+    from gaia.accounts.migrate import MigrationError
+    from gaia.accounts.process import pin_process_account
+    from gaia.accounts.registry import AccountsError
     from gaia.config import UnsafeGaiaHomeError
+
+    try:
+        # Before anything opens a file: the first launch moves today's data
+        # into the first account, then this backend serves one account.
+        pin_process_account(None, migrate=True)
+    except (MigrationError, AccountsError) as e:
+        log.error(f"Agent UI can't start: {e}")
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(64)
 
     try:
         from gaia.ui.server import (
@@ -3907,6 +3920,11 @@ afterwards (or `swebench <run_dir>` does, later).
 
     skills_cli.add_subparser(subparsers)
 
+    # gaia account {list|add|remove|use|reset-admin} (#10108)
+    from gaia.accounts import cli as accounts_cli
+
+    accounts_cli.add_subparser(subparsers)
+
     # gaia project trust {list|add|decline|forget}, alias gaia trust
     from gaia import project_trust_cli
 
@@ -5171,11 +5189,58 @@ def _init_model_choices(args, profile: str):
     return 0
 
 
+ACCOUNT_FLAG = "--account"
+
+
+def take_account_flag(argv):
+    """``(account, argv without it)`` for ``--account NAME`` anywhere in *argv*.
+
+    Every command takes it, so it is read before the parser, not added to each
+    subcommand. Arguments after ``--`` are left alone.
+    """
+    rest, account, i = [], None, 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            rest.extend(argv[i:])
+            break
+        if arg == ACCOUNT_FLAG:
+            if i + 1 >= len(argv) or not argv[i + 1].strip():
+                raise SystemExit(f"gaia: error: {ACCOUNT_FLAG} needs an account name")
+            account = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith(ACCOUNT_FLAG + "="):
+            account = arg.split("=", 1)[1]
+            if not account.strip():
+                raise SystemExit(f"gaia: error: {ACCOUNT_FLAG} needs an account name")
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+    return account, rest
+
+
+def _pin_cli_account() -> None:
+    """Run this command for ``--account NAME``, else the account used last."""
+    from gaia.accounts.process import pin_process_account
+    from gaia.accounts.registry import AccountsError
+    from gaia.home import AccountsFileError
+
+    account, sys.argv[1:] = take_account_flag(sys.argv[1:])
+    try:
+        pin_process_account(account)
+    except (AccountsError, AccountsFileError) as e:
+        raise SystemExit(f"gaia: error: {e}") from e
+
+
 def main(argv=None):
     from gaia.platform_guard import avoid_wmi
 
     # Before anything asks `platform`: a timed-out WMI query crashes the process.
     avoid_wmi()
+    # Before any data is read, so every path below is the account's.
+    _pin_cli_account()
     from gaia.logger import configure
 
     log_manager = configure()
@@ -5510,7 +5575,7 @@ def main(argv=None):
             import contextlib
             import signal
 
-            pid_path = os.path.expanduser("~/.gaia/telegram.pid")
+            pid_path = str(gaia_home() / "telegram.pid")
             if not os.path.exists(pid_path):
                 print("Telegram adapter is not running (no PID file).")
                 return
@@ -5599,7 +5664,7 @@ def main(argv=None):
 
             from gaia.messaging.telegram import is_adapter_process
 
-            pid_path = os.path.expanduser("~/.gaia/telegram.pid")
+            pid_path = str(gaia_home() / "telegram.pid")
             pid = None
             if os.path.exists(pid_path):
                 try:
@@ -6331,8 +6396,7 @@ Let me know your answer!
             from gaia.eval.session_eval import TUIDriver
 
             control = args.control or os.path.join(
-                os.environ.get("GAIA_TUI_HOME")
-                or os.path.join(os.path.expanduser("~"), ".gaia", "tui"),
+                os.environ.get("GAIA_TUI_HOME") or str(gaia_home() / "tui"),
                 "control.json",
             )
             if not Path(control).is_file():
@@ -6412,8 +6476,7 @@ Let me know your answer!
                 return
 
             control = args.control or os.path.join(
-                os.environ.get("GAIA_TUI_HOME")
-                or os.path.join(os.path.expanduser("~"), ".gaia", "tui"),
+                os.environ.get("GAIA_TUI_HOME") or str(gaia_home() / "tui"),
                 "control.json",
             )
             if not Path(control).is_file():
@@ -6517,6 +6580,11 @@ Let me know your answer!
 
         rc = connectors_cli.handle(args)
         sys.exit(rc)
+
+    if args.action == "account":
+        from gaia.accounts import cli as accounts_cli  # pylint: disable=reimported
+
+        sys.exit(accounts_cli.handle(args))
 
     # Handle Skills command (issue #888)
     if args.action == "skill":
@@ -9246,12 +9314,12 @@ def handle_diagnostics_command(args):
         sys.exit(1)
 
     log_files = _diag_log_files(gaia_dir)
-    from gaia.home import gaia_home
+    from gaia.home import machine_home
 
     state_files = [
         gaia_dir / "electron-install-state.json",
         # First-run setup's record: its run, plan and every stage's log.
-        gaia_home() / "setup-report.json",
+        machine_home() / "setup-report.json",
     ]
     from gaia.llm.failure_record import recent_records
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/amd/gaia/tui/internal/accounts"
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/event"
@@ -234,6 +235,10 @@ func harnessSetup() (catalog.HarnessSetup, error) {
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return catalog.HarnessSetup{}, err
+	}
+	// The features are the account's own (#10108).
+	if raw, err = accounts.MergedConfig(path, raw, os.ReadFile); err != nil {
 		return catalog.HarnessSetup{}, err
 	}
 	setup, err := catalog.HarnessSetupFromConfig(raw, lemonade.IsProviderCloudID)

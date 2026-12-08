@@ -275,5 +275,20 @@ def test_mismatch_after_stop_does_not_silently_reattach_the_stale_manager(
     assert _entries(reg)["toy-dev"]["state"] == "stopped"
 
 
+# ===========================================================================
+# Account-scoped ids (`<agent>@<account>`) resolve through the base spec
+# ===========================================================================
+
+
+def test_account_scoped_ensure_reports_dev_src_dir_without_key_error():
+    """`_entry()` looks the spec up for `dev_src_dir`; an account-scoped id
+    (`gaia@<account>`) is not a key in `_specs`, so a direct lookup raised
+    KeyError and the daemon answered HTTP 500 to every account's ensure."""
+    reg = _registry()
+    result = reg.ensure("toy-dev@abc123", mode="dev")
+    assert result["state"] == "running"
+    assert result["dev_src_dir"] == str(_CHECKOUT_A)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

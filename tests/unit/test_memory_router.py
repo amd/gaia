@@ -1677,7 +1677,9 @@ class TestMemorySettingsFile:
         settings_path = tmp_path / "memory_settings.json"
         malformed = "{not valid json"
         settings_path.write_text(malformed, encoding="utf-8")
-        monkeypatch.setattr(memory_module, "_MEMORY_SETTINGS_PATH", settings_path)
+        monkeypatch.setattr(
+            memory_module, "_memory_settings_path", lambda: settings_path
+        )
 
         with pytest.raises(RuntimeError, match="Could not read memory settings"):
             memory_module._save_memory_settings({"system_context_enabled": False})
@@ -1689,7 +1691,9 @@ class TestMemorySettingsFile:
 
         settings_path = tmp_path / "memory_settings.json"
         settings_path.write_text("[1, 2]", encoding="utf-8")
-        monkeypatch.setattr(memory_module, "_MEMORY_SETTINGS_PATH", settings_path)
+        monkeypatch.setattr(
+            memory_module, "_memory_settings_path", lambda: settings_path
+        )
 
         with pytest.raises(RuntimeError, match="must be an object"):
             memory_module._save_memory_settings({"system_context_enabled": True})
@@ -1702,9 +1706,8 @@ class TestMemorySettingsFile:
 
         blocker = tmp_path / "not_a_dir"
         blocker.write_text("", encoding="utf-8")
-        monkeypatch.setattr(
-            memory_module, "_MEMORY_SETTINGS_PATH", blocker / "memory_settings.json"
-        )
+        target = blocker / "memory_settings.json"
+        monkeypatch.setattr(memory_module, "_memory_settings_path", lambda: target)
 
         with pytest.raises(RuntimeError, match="Could not"):
             memory_module._save_memory_settings({"system_context_enabled": True})
@@ -1713,7 +1716,9 @@ class TestMemorySettingsFile:
         from gaia.agents.base import memory as memory_module
 
         settings_path = tmp_path / "sub" / "memory_settings.json"
-        monkeypatch.setattr(memory_module, "_MEMORY_SETTINGS_PATH", settings_path)
+        monkeypatch.setattr(
+            memory_module, "_memory_settings_path", lambda: settings_path
+        )
 
         memory_module._save_memory_settings({"onboarding_completed_at": "t0"})
         memory_module._save_memory_settings({"system_context_enabled": True})
@@ -1751,7 +1756,9 @@ class TestMemorySettingsFile:
 
         settings_path = tmp_path / "memory_settings.json"
         settings_path.write_text('{"keep": 1}', encoding="utf-8")
-        monkeypatch.setattr(memory_module, "_MEMORY_SETTINGS_PATH", settings_path)
+        monkeypatch.setattr(
+            memory_module, "_memory_settings_path", lambda: settings_path
+        )
 
         resp = client.put(
             "/api/memory/settings", json={"system_discovery_consent": False}

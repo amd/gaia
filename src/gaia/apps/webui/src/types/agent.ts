@@ -108,7 +108,9 @@ export type TrayCommand =
   | { type: 'open-chat'; sessionId: string }
   | { type: 'new-chat' }
   | { type: 'open-settings'; section: 'general' }
-  | { type: 'refresh-status' };
+  | { type: 'refresh-status' }
+  /** The tray's account list, or another account's banner (#10108). */
+  | { type: 'open-account'; accountId: string };
 
 /** services/backend-supervisor.cjs state, plus the API base for its port. */
 export interface BackendLifecycle {
@@ -133,7 +135,7 @@ export interface GaiaElectronAPI {
     respondPermission: (id: string, action: 'allow' | 'deny', remember: boolean) => Promise<void>;
     onNotification: (cb: (data: GaiaNotification) => void) => () => void;
     /** OS banner for a chat event; resolves false when the OS has no notifications. */
-    show: (payload: { title: string; body: string; sessionId: string }) => Promise<boolean>;
+    show: (payload: { title: string; body: string; sessionId: string; account?: { id: string; name: string } }) => Promise<boolean>;
     /** Flash the taskbar button until the window is focused. */
     flash: () => Promise<boolean>;
     /** Chats needing the user, shown on the tray / dock badge. */
@@ -164,6 +166,19 @@ export interface GaiaElectronAPI {
     /** `session:<id>` when an OS banner for that chat is clicked. */
     onNavigate: (cb: (target: string) => void) => () => void;
   };
+  /** Accounts (#10108): the window's account, the tray's list, switching. */
+  accounts?: {
+    /** Load the window for this account's backend. */
+    switchTo: (target: { port: number; accountId: string }) => Promise<void>;
+    /** The open account and the others, for the tray menu and notifications. */
+    setCurrent: (info: DesktopAccountsInfo) => Promise<void>;
+  };
+}
+
+/** What the desktop app shows of the accounts: names, avatars and badges, no content. */
+export interface DesktopAccountsInfo {
+  current: { id: string; name: string; color: string; isAdmin: boolean };
+  accounts: Array<{ id: string; name: string; color: string; busy: boolean; badge: number }>;
 }
 
 // Augment Window to include gaiaAPI when running in Electron

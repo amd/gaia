@@ -1853,7 +1853,7 @@ class InitCommand:
 
         It is ``gaia-cli``; an install from before that name has ``gaia-tui``.
         """
-        from gaia.config import gaia_home
+        from gaia.home import machine_home
 
         suffix = ".exe" if sys.platform == "win32" else ""
         install_dir = (
@@ -1862,7 +1862,7 @@ class InitCommand:
         for command in ("gaia-cli", "gaia-tui"):
             if shutil.which(command) is not None:
                 return command
-            if (gaia_home() / "bin" / f"{command}{suffix}").is_file():
+            if (machine_home() / "bin" / f"{command}{suffix}").is_file():
                 return command
             if (
                 install_dir is not None

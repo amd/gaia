@@ -6,6 +6,7 @@
 #include "gaia/json_utils.h"
 #include "gaia/keyring.h"
 #include "gaia/model_registry.h"
+#include "accounts.h"
 #include "path_utils.h"
 
 #include <algorithm>
@@ -290,7 +291,8 @@ std::string savedThinkingLevel(const std::string& modelId) {
         return id.rfind("user.", 0) == 0 ? id.substr(5) : id;
     };
     const fs::path path = gaiaConfigFile();
-    const json cfg = readJsonObject(path);
+    // The account's own choices (model, thinking levels) over the PC's (#10108).
+    const json cfg = accounts::mergeConfig(path, readJsonObject(path));
     const auto levels = cfg.find("thinking_levels");
     if (levels == cfg.end() || levels->is_null() || modelId.empty()) return "";
     const std::string fix = " Choose a thinking level under Settings > Agent & model, or remove \"thinking_levels\" "
@@ -419,7 +421,8 @@ std::string resolveHybridModel(const std::string& modelId) {
 
 std::string resolveGaiaModel(ModelOrder order) {
     const fs::path path = gaiaConfigFile();
-    const json cfg = readJsonObject(path);
+    // The account's own choices (model, thinking levels) over the PC's (#10108).
+    const json cfg = accounts::mergeConfig(path, readJsonObject(path));
     const bool lastFirst = order == ModelOrder::LastPickFirst;
     for (const char* key : {lastFirst ? "last_model" : "default_model", lastFirst ? "default_model" : "last_model"}) {
         std::string model = stringSetting(cfg, key, path);
