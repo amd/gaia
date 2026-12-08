@@ -10,7 +10,8 @@ through the API, not any job's result, and names each promised file it lacks.
 
 The promise is what docs/guides/install.mdx, the release notes and the website
 name. A final's terminal packages follow its flagship lock, the rule
-publish.yml's tui-installers-complete applies; an RC needs all of them.
+publish.yml's tui-installers-complete applies; an RC needs all of them, unless
+its tag allowed some to be missing (``--allow-missing``, from that job).
 
 The desktop app's update manifests (latest*.yml) are read too: every file one
 names must be attached at the size it records. Through v0.25.4-rc4,
@@ -106,6 +107,16 @@ def promised_assets(rel: ReleaseTag, windows_setup: bool = True) -> list[str]:
         if rel.is_rc or artifacts.platform_has_sidecar(platform):
             names += [n for n, _ in artifacts.artifacts_for(platform, rel.npm_version)]
     return names
+
+
+def terminal_installers(rel: ReleaseTag) -> list[str]:
+    """The .pkg/.deb/.rpm names an RC may be allowed to publish without."""
+    return [
+        n
+        for platform in sorted(artifacts.ARTIFACTS)
+        if platform != WINDOWS_SETUP_PLATFORM
+        for n, _ in artifacts.artifacts_for(platform, rel.npm_version)
+    ]
 
 
 def _ready(assets: list[dict]) -> dict[str, int]:
@@ -282,6 +293,14 @@ def main(argv: list[str] | None = None) -> int:
         help="an RC only: its notes say the setup failed to build, so none is promised",
     )
     ap.add_argument(
+        "--allow-missing",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="an RC only: a terminal installer its tag allowed to be missing "
+        "([allow missing installers]); repeat for each",
+    )
+    ap.add_argument(
         "--dir",
         type=Path,
         help="check only the update manifests in this directory against its files",
@@ -289,8 +308,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.dir is not None:
-        if args.repo or args.tag or args.skip_windows_setup:
-            ap.error("--dir takes no --repo, --tag or --skip-windows-setup")
+        if args.repo or args.tag or args.skip_windows_setup or args.allow_missing:
+            ap.error(
+                "--dir takes no --repo, --tag, --skip-windows-setup or --allow-missing"
+            )
         return _main_dir(args.dir)
     if not (args.repo and args.tag):
         ap.error("give --repo and --tag, or --dir")
@@ -302,7 +323,31 @@ def main(argv: list[str] | None = None) -> int:
             "final, whose notes promise the Windows setup unconditionally."
         )
 
-    promised = promised_assets(rel, windows_setup=not args.skip_windows_setup)
+    if args.allow_missing:
+        if not rel.is_rc:
+            raise SystemExit(
+                f"::error::--allow-missing is for release candidates; {args.tag} is a "
+                "final, which must carry every installer."
+            )
+        allowed = terminal_installers(rel)
+        stray = [n for n in args.allow_missing if n not in allowed]
+        if stray:
+            raise SystemExit(
+                f"::error::--allow-missing names {' '.join(stray)}, which is not one of "
+                f"{args.tag}'s terminal installers ({' '.join(allowed)}). Only those "
+                "may be excused."
+            )
+
+    promised = [
+        n
+        for n in promised_assets(rel, windows_setup=not args.skip_windows_setup)
+        if n not in args.allow_missing
+    ]
+    if args.allow_missing:
+        print(
+            f"::notice::{args.tag} was allowed to publish without "
+            f"{' '.join(args.allow_missing)}; not checking for them."
+        )
     assets = fetch_assets(args.repo, args.tag)
     missing = missing_assets(promised, assets)
     ready = _ready(assets)

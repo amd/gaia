@@ -520,7 +520,10 @@ approval, and keeps the result off every stable channel:
   setup (`gaia-X.Y.Z-rc.N-win-x64-setup.exe`), the desktop app installers, the
   terminal binaries, and the wheel attached. If the Windows setup fails to build
   or fails its smoke test, the pre-release still ships without it, its notes say
-  so, and the run fails.
+  so, and the run fails. A missing terminal package (`.pkg`, `.deb`, `.rpm`)
+  stops the candidate, unless its annotated tag message carries
+  `[allow missing installers]`: then it ships without the packages that did not
+  build and its notes name them. A final always needs every installer.
 - **GAIA agent** — the flagship `gaia-agent` binaries, frozen from the
   candidate's commit and attached to the pre-release with
   `gaia-agent-release.json`. The candidate's `gaia init`
