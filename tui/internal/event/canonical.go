@@ -227,6 +227,10 @@ type CanonicalNeedsConfirmationEvent struct {
 	// NeedsPerson is set when only a person may approve this call: no standing
 	// grant and no pre-approval answers it for them.
 	NeedsPerson bool `json:"needs_person,omitempty"`
+	// FullSummary is Summary with nothing cut, sent only when Summary cuts
+	// something (long code, a long command). The card shows it and asks for it
+	// to be read to the end before y counts.
+	FullSummary string `json:"full_summary,omitempty"`
 }
 
 // CanonicalNeedsInputEvent — the run pauses on a QUESTION and resumes on this

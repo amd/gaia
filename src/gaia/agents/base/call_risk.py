@@ -421,6 +421,21 @@ CODE_RISK_NOTE = (
 )
 
 
+#: The line a prompt shows for a tool gated for what it reads or where it goes,
+#: not for what it changes on disk.
+TOOL_NOTES = {
+    "take_screenshot": "Captures everything on your screens, on every monitor.",
+    "read_clipboard": "Reads whatever you last copied, such as a password.",
+    "write_clipboard": "Replaces what you paste next.",
+    "list_windows": "Reads the titles of your open windows and running programs.",
+    "open_url": "Opens the page in your own browser, signed in as you.",
+    "search_documentation": (
+        "Downloads and runs a documentation tool, and sends your query to "
+        "context7.com."
+    ),
+}
+
+
 def plain_risk_note(risk: Optional[str]) -> str:
     """One plain sentence for *risk* on a command prompt, or "" when none is due."""
     return _PLAIN_NOTES.get(risk or "", "")
@@ -437,6 +452,7 @@ __all__ = [
     "RISK_NOTE_ARG",
     "SCRIPT_ARG",
     "SHELL_TOOLS",
+    "TOOL_NOTES",
     "WRITE",
     "call_risk",
     "plain_risk_note",

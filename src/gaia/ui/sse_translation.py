@@ -68,6 +68,7 @@ Spec open questions surfaced in this file:
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -80,6 +81,7 @@ from gaia.agents.base.call_risk import (
     RERUN_QUESTION_ARG,
     RISK_NOTE_ARG,
     SCRIPT_ARG,
+    TOOL_NOTES,
     plain_risk_note,
 )
 from gaia.agents.base.person_approval import visible, visible_line, visible_strict
@@ -612,7 +614,7 @@ class CanonicalTranslator:
             # prompt's, that its text holds characters that don't show.
             note = str(args.get(RISK_NOTE_ARG) or "")
         else:
-            note = ""
+            note = TOOL_NOTES.get(tool, "")
         if note:
             summary = f"{summary}\n{note}"
         # confirm_url omitted: stateless stop-and-hand-off (D1, spec §5 / Q4).
@@ -655,6 +657,9 @@ class CanonicalTranslator:
             canonical["rerun_question"] = rerun_question
         if event.get("needs_person") is True:
             canonical["needs_person"] = True
+        full_summary = self._uncut_summary(tool, args, summary)
+        if full_summary:
+            canonical["full_summary"] = full_summary
         # The call itself, so a front-end can show all of what it is approving
         # (the summary shortens code) and word a path prompt for what is there.
         call_args = _model_call_args(event, args)
@@ -751,6 +756,22 @@ class CanonicalTranslator:
         return [{"type": "speed", "tokens": tokens, "ms": ms}]
 
     # -- confirmation summary ----------------------------------------------
+
+    def _uncut_summary(self, tool: str, args: Dict[str, Any], summary: str) -> str:
+        """*summary* with nothing cut, or "" when the summary already shows it all.
+
+        A front-end that can scroll shows this instead, so no line of the call
+        is approved unseen.
+        """
+        cut = self._render_args_summary(tool, args)
+        token = _UNCUT.set(True)
+        try:
+            uncut = self._render_args_summary(tool, args)
+        finally:
+            _UNCUT.reset(token)
+        if uncut == cut or not summary.startswith(cut):
+            return ""
+        return uncut + summary[len(cut) :]
 
     def _render_args_summary(self, tool: str, args: Dict[str, Any]) -> str:
         """Render a human-readable confirmation prompt for a gated tool call.
@@ -898,6 +919,12 @@ SUMMARY_LOCATION_CHARS = 48
 SUMMARY_CODE_LINES = 12
 
 
+#: Set while rendering a prompt's uncut copy (``full_summary``): nothing is elided.
+_UNCUT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "gaia_prompt_uncut", default=False
+)
+
+
 #: Longest one argument value a ``needs_confirmation`` carries in ``args``.
 #: Generous on purpose: this is what the user reads before approving code.
 PROMPT_ARG_VALUE_CHARS = 64_000
@@ -958,7 +985,7 @@ def bounded_prompt_args(args: Dict[str, Any]) -> "tuple[Dict[str, Any], bool]":
 
 def _elide_middle(text: str, limit: int) -> str:
     """Keep the head and the tail of *text*, saying how much was cut."""
-    if len(text) <= limit:
+    if len(text) <= limit or _UNCUT.get():
         return text
     head = limit * 3 // 5
     tail = limit - head
@@ -982,7 +1009,7 @@ def _short_location(path: str, workspace: str) -> str:
     shown = os.path.normpath(path)
     if home and os.path.normcase(shown).startswith(os.path.normcase(home) + os.sep):
         shown = "~" + shown[len(home) :]
-    if len(shown) <= SUMMARY_LOCATION_CHARS:
+    if len(shown) <= SUMMARY_LOCATION_CHARS or _UNCUT.get():
         return shown
     parts = shown.replace("\\", "/").split("/")
     if len(parts) <= 4:
@@ -1045,11 +1072,10 @@ def _code_summary(code: str, unseen: int = 0, where: str = "") -> str:
     ]
     read_it = f": open {where} to read them" if where else ""
     if unseen:
-        hidden = max(len(lines) - SUMMARY_CODE_LINES, 0) + unseen
-        lines = lines[:SUMMARY_CODE_LINES] + [
-            f"…[{hidden} more lines not shown{read_it}]"
-        ]
-    elif len(lines) > SUMMARY_CODE_LINES:
+        keep = len(lines) if _UNCUT.get() else SUMMARY_CODE_LINES
+        hidden = max(len(lines) - keep, 0) + unseen
+        lines = lines[:keep] + [f"…[{hidden} more lines not shown{read_it}]"]
+    elif len(lines) > SUMMARY_CODE_LINES and not _UNCUT.get():
         hidden = len(lines) - SUMMARY_CODE_LINES
         lines = (
             lines[: SUMMARY_CODE_LINES - 4]

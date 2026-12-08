@@ -17,6 +17,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from gaia.llm.model_server_info import (
+    _USABLE_STATES,
     default_llamacpp_backend,
     describe_loaded_model,
 )
@@ -34,9 +35,6 @@ _BACKEND_LABELS = {
     "ryzenai": "Ryzen AI",
     "npu": "NPU",
 }
-
-#: ``/system-info`` backend states a load can use (installed now, or fetched on first use).
-_USABLE_STATES = frozenset({"installed", "installable", "update_required"})
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:

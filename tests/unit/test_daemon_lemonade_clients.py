@@ -251,6 +251,51 @@ class TestSidecarAgentsDoNotPinTheModels:
         clients.sweep()
         world.owner.stop.assert_called_once()
 
+    def test_the_idle_timeout_stops_an_agent_a_command_started(self, world):
+        """No app was ever open: the agent must not outlive the server."""
+        clients = world.clients()
+        cli = clients.register("cli", [world.spawn(20)], "gaia -p")["client_id"]
+        world.sidecar(500)
+        clients.release(cli)
+        world.stop_agents.assert_not_called()
+
+        order = []
+        world.stop_agents.side_effect = lambda: order.append("agents")
+        world.owner.stop.side_effect = lambda **_: order.append("server") or True
+        world.now += world.timeout + 1
+        clients.sweep()
+
+        assert order == ["agents", "server"]
+
+    def test_the_idle_timeout_leaves_an_agent_with_an_open_turn(self, world):
+        clients = world.clients()
+        world.sidecar(500)
+        world.busy = True
+        world.now += world.timeout + 1
+        clients.sweep()
+
+        world.stop_agents.assert_not_called()
+        world.owner.stop.assert_not_called()
+
+    def test_the_idle_timeout_stops_no_agent_before_it_is_due(self, world):
+        clients = world.clients()
+        world.sidecar(500)
+        world.now += world.timeout - 1
+        clients.sweep()
+
+        world.stop_agents.assert_not_called()
+
+    def test_an_agent_that_will_not_stop_still_lets_the_server_stop(self, world):
+        from gaia.daemon.sidecars.errors import StopFailedError
+
+        clients = world.clients()
+        world.sidecar(500)
+        world.stop_agents.side_effect = StopFailedError("pid 500 survived")
+        world.now += world.timeout + 1
+        clients.sweep()
+
+        world.owner.stop.assert_called_once()
+
     def test_an_agents_lease_does_not_count_as_connected(self, world):
         clients = world.clients()
         result = clients.register("cli", [world.sidecar(500)], "gaia-agent")

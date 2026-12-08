@@ -65,6 +65,10 @@ std::filesystem::path gaiaLemonadeDir();
 /// GAIA's config.json: GAIA_CONFIG_FILE, then GAIA_CONFIG_DIR, then GAIA_HOME, then ~/.gaia.
 std::filesystem::path gaiaConfigFile();
 
+/// The thinking level saved for `modelId` in GAIA's config.json (`thinking_levels`), or "".
+/// Throws when the entry is not a one-word level, naming the file.
+std::string savedThinkingLevel(const std::string& modelId);
+
 /// GAIA's running server alone (<GAIA_HOME>/lemonade/state.json, its process
 /// alive): runningPort and runningKey, or 0 and "" when none runs.
 GaiaServer runningGaiaServer();
@@ -80,6 +84,14 @@ enum class ModelOrder {
     LastPickFirst,      // a run of its own (-p, the REPL, serve): last_model, as gaia -p reopens on it
     SavedDefaultFirst,  // a child an app starts (--stdio, the daemon's sidecar): default_model
 };
+
+/// True when `modelId` selects the hybrid model ("hybrid", ignoring case and outer whitespace).
+bool isHybridModel(const std::string& modelId);
+
+/// Resolves "hybrid" to GAIA's configured `hybrid_cheap_model` (or its default when unset);
+/// returns any other model id unchanged. Throws if config.json is unreadable or sets
+/// `hybrid_cheap_model` to "hybrid".
+std::string resolveHybridModel(const std::string& modelId);
 
 /// The chat model a run uses when nothing chose one: config.json's last_model
 /// (the model last picked in the TUI or Agent UI) and default_model, in `order`,

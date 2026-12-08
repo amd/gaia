@@ -28,7 +28,7 @@ from gaia.eval.scorecard import build_scorecard
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GEMMA = "Gemma-4-E4B-it-GGUF"
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 JUDGE = "claude-sonnet-4-6"
 
 

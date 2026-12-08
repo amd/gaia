@@ -381,7 +381,7 @@ export function DownloadProgress({ status, names, freeGb = null, onCancel, onRet
         active && overallEstimate?.speed ? ltrIn(t.locale, formatSpeed(overallEstimate.speed)) : null,
         waitingOnPart
             ? say('setup.progress.waitingFor', { name: say(`setup.component.${comingPart}`) })
-            : active ? (overallEstimate?.eta != null ? say('setup.progress.left', { eta: formatEta(overallEstimate.eta, say) }) : say('setup.progress.estimating')) : null,
+            : active && pct < 100 ? (overallEstimate?.eta != null ? say('setup.progress.left', { eta: formatEta(overallEstimate.eta, say) }) : say('setup.progress.estimating')) : null,
         failed > 0 ? say('setup.progress.failedCount', { n: String(failed) }) : null,
     ].filter(Boolean).join(' · '));
 

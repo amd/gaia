@@ -16,6 +16,8 @@
 #include <atomic>
 #include <deque>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <chrono>
@@ -101,8 +103,17 @@ public:
     /// @return true if connection succeeded
     bool connectMcpServer(const std::string& name, const json& config);
 
+    /// Connect every server in `registry` that `active` accepts, skipping the
+    /// ones marked `"disabled": true`. A server that can't be configured or
+    /// reached doesn't stop the others.
+    /// @return Why each server that failed is not connected, by id.
+    /// @throws MCPRegistryError when the registry's files can't be read at all.
+    std::map<std::string, std::string> connectMcpServers(
+        const MCPRegistry& registry, const std::function<bool(const std::string&)>& active);
+
     /// Connect to an MCP server named by its configured id, resolving the
-    /// launch config through MCPRegistry (`$GAIA_CONFIG_DIR`, else `~/.gaia`).
+    /// launch config through MCPRegistry (`$GAIA_HOME`, else
+    /// `$GAIA_CONFIG_DIR`, else `~/.gaia`).
     /// This is what backs a skill declaring `mcp:connect:<id>`.
     ///
     /// Resolution failures throw rather than returning false: an id that
@@ -371,6 +382,10 @@ protected:
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
 
+    /// What differs from one session to the next (the folder, the date). It goes
+    /// after the tool list, so a model server can reuse everything before it.
+    virtual std::string getSystemPromptTail() const { return ""; }
+
     /// Selector hook: which skill set fits this launch's runtime state?
     ///
     /// Called only when no explicit set was requested — an explicit choice must
@@ -431,6 +446,10 @@ protected:
     /// Called once when processQueryInternal exits (normal return or exception),
     /// to clear any per-turn state installed by prepareTurnMessages().
     virtual void onTurnEnd() {}
+
+    /// Called with each tool result once secrets are masked and before anything reads it, so a
+    /// subclass can note or flag what the tool brought in. `name` is the resolved tool name.
+    virtual void onToolResult(const std::string& /*name*/, const json& /*args*/, json& /*result*/) {}
 
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
@@ -552,6 +571,9 @@ private:
 
     /// Attempt to reconnect to a previously registered MCP server using its stored config.
     bool reconnectMcpServer(const std::string& name);
+
+    /// connectMcpServer(), with the reason for a failure in `why`.
+    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
 
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.

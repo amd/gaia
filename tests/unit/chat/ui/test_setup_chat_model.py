@@ -22,7 +22,7 @@ from gaia.ui.routers import providers
 from gaia.ui.sidecar import daemon_client
 
 CLOUD = "fireworks.deepseek-v4p1-flash"
-QWEN = "Qwen3.6-35B-A3B-GGUF"
+QWEN = "Qwen4-35B-A3B-GGUF"
 
 
 @pytest.fixture(autouse=True)
@@ -332,6 +332,16 @@ def test_a_failed_chat_names_where_the_model_runs_not_always_the_gpu(
     assert f"loads on {where}" in error
     if device != "gpu":
         assert "GPU" not in error
+
+
+def test_a_failed_chat_on_a_server_on_another_pc_names_that_server(monkeypatch):
+    from gaia.ui import warmup
+
+    monkeypatch.setenv("LEMONADE_BASE_URL", "http://192.168.1.50:13305/api/v1")
+    monkeypatch.setattr(warmup, "_device_for", lambda _c, _model: "gpu")
+    error = sr._agent_turn_failure(DEFAULT_MODEL_NAME)
+    assert "loads on your model server's GPU" in error
+    assert "this PC" not in error
 
 
 # ── Which agent the failure blames ─────────────────────────────────────────

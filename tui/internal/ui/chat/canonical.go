@@ -237,7 +237,8 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 
 		cm := components.NewConfirmationModel(e.RunID, e.Action, e.Summary, e.ConfirmURL).
 			WithRisk(e.Risk).
-			WithRerunQuestion(e.RerunQuestion)
+			WithRerunQuestion(e.RerunQuestion).
+			WithFullSummary(e.FullSummary)
 		if m.canRespondToPermission() {
 			cm = cm.WithLiveChannel(e.ConfirmID, e.AlwaysScope)
 		}
