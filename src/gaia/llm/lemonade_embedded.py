@@ -156,6 +156,8 @@ def _lemond_config(ctx_size: Optional[int] = None) -> Dict[str, object]:
 
 
 _HEALTH_PATH = "/api/v1/health"
+# Long enough for a slow link to download and unpack the embeddable artifact.
+_INSTALL_LOCK_TIMEOUT = 1800.0
 # lemond's liveness route: no auth, and unlike /health it takes no router lock,
 # so it still answers while a model load or eviction holds that lock.
 _LIVE_PATH = "/live"
@@ -984,7 +986,49 @@ class EmbeddedLemonade:
         if self.is_installed() and not force:
             log.debug("Embedded Lemonade %s already installed", self.version)
             return self.dist_dir
+        with self._install_lock():
+            # Another GAIA process may have finished it while this one waited.
+            if self.is_installed() and not force:
+                return self.dist_dir
+            return self._install_locked(force)
 
+    @contextmanager
+    def _install_lock(self, timeout: float = _INSTALL_LOCK_TIMEOUT):
+        """Hold the cross-process lock over unpacking this version.
+
+        Two installs at once (setup in the Agent UI and in a terminal) both
+        unpack into ``dist_dir``; on Windows one then fails on a locked
+        ``lemond.exe`` and the folder is left half-filled.
+
+        Raises:
+            EmbeddedLemonadeError: Another GAIA process held it past *timeout*.
+        """
+        from gaia.daemon.lock import try_lock, unlock
+
+        self.root.mkdir(parents=True, exist_ok=True)
+        path = self.root / "install.lock"
+        fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            deadline = time.monotonic() + timeout
+            if not try_lock(fd):
+                log.info("Waiting for another GAIA process installing Lemonade")
+                while not try_lock(fd):
+                    if time.monotonic() >= deadline:
+                        raise EmbeddedLemonadeError(
+                            f"Another GAIA process has been installing Lemonade "
+                            f"Server for {timeout:.0f}s and holds {path}. Wait "
+                            "for it to finish, then run `gaia init` again."
+                        )
+                    time.sleep(0.5)
+            try:
+                yield
+            finally:
+                unlock(fd)
+        finally:
+            os.close(fd)
+
+    def _install_locked(self, force: bool) -> Path:
+        """:meth:`install`, under :meth:`_install_lock`."""
         if force and self.is_installed():
             running = self.status()
             if running.running or running.unresponsive_pid:

@@ -282,6 +282,38 @@ def test_keep_trying_gives_up_after_two_minutes():
     assert len(client.calls) == 1 + 120 // 5
 
 
+def test_keep_trying_reports_only_the_failure_it_gives_up_on():
+    seen, clock = [], _Clock()
+    client = _FlakyClient(["Connection reset"] * 1000)
+    assert not mc.pull_model(
+        client, QWEN, seen.append, keep_trying_s=120, sleep=clock.sleep, clock=clock
+    )
+    assert [e["event"] for e in seen] == ["error"]
+
+
+def test_keep_trying_a_retried_failure_is_never_shown_once_it_downloads():
+    seen, clock = [], _Clock()
+    client = _FlakyClient(["Connection reset"] * 3)
+    assert mc.pull_model(
+        client, QWEN, seen.append, keep_trying_s=120, sleep=clock.sleep, clock=clock
+    )
+    assert seen == []
+
+
+def test_a_shared_budget_waits_once_for_a_network_that_stays_down():
+    clock, budget = _Clock(), mc.RetryBudget(120)
+    first = _FlakyClient(["Connection reset"] * 1000)
+    assert not mc.pull_model(
+        first, QWEN, lambda e: None, sleep=clock.sleep, clock=clock, budget=budget
+    )
+    second = _FlakyClient(["Connection reset"] * 1000)
+    assert not mc.pull_model(
+        second, QWEN, lambda e: None, sleep=pytest.fail, clock=clock, budget=budget
+    )
+    assert clock.now == pytest.approx(120)
+    assert len(second.calls) == 1
+
+
 def test_keep_trying_never_retries_a_full_disk():
     client = _FlakyClient(["No space left on device"])
     assert not mc.pull_model(

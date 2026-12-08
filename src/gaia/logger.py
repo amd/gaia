@@ -36,6 +36,15 @@ def _home_log_file():
         return None
 
 
+def _same_path(a: Path, b: Path) -> bool:
+    """Whether *a* and *b* name one file; a path that won't resolve (a symlink
+    loop) counts as the same, so the broken one isn't tried twice."""
+    try:
+        return a.resolve() == b.resolve()
+    except (OSError, RuntimeError):
+        return True
+
+
 def configure_console_encoding():
     """Configure console encoding to support Unicode characters on Windows."""
     if sys.platform.startswith("win"):
@@ -155,9 +164,8 @@ class GaiaLogger:
             fallback_candidates = []
 
             home_fallback = _home_log_file()
-            if (
-                home_fallback is not None
-                and Path(self.log_file).resolve() != home_fallback.resolve()
+            if home_fallback is not None and not _same_path(
+                Path(self.log_file), home_fallback
             ):
                 fallback_candidates.append(home_fallback)
 

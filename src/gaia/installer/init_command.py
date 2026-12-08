@@ -29,6 +29,7 @@ import threading
 import time
 import wave
 import zlib
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
@@ -642,6 +643,40 @@ def _snapshot_bytes(snapshot: Path) -> Optional[int]:
             if path.is_file():
                 total += path.stat().st_size
     return total
+
+
+def _require_home_dir() -> Path:
+    """GAIA's home folder, created if missing.
+
+    Raises:
+        GaiaConfigError: The path is a file, a symlink loop, or can't be made.
+    """
+    from gaia.config import GaiaConfigError, gaia_home
+
+    home = gaia_home()
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        is_dir = home.is_dir()
+    except FileExistsError:
+        is_dir = False
+    except OSError as e:
+        raise GaiaConfigError(
+            f"GAIA keeps its settings in {home}, but can't use that folder ({e}). "
+            "Fix or remove it, or set GAIA_HOME to another folder, then run "
+            "`gaia init` again."
+        ) from e
+    if not is_dir:
+        what = (
+            "a link that doesn't lead to a folder"
+            if home.is_symlink()
+            else "a file, not a folder"
+        )
+        raise GaiaConfigError(
+            f"GAIA keeps its settings in {home}, but that is {what}. Rename or "
+            "remove it, or set GAIA_HOME to another folder, then run `gaia init` "
+            "again."
+        )
+    return home
 
 
 def _unparsable_config():
@@ -1405,7 +1440,7 @@ class _DownloadProgress:
                 return
             if now - self._last_time > 0.5 and done > self._last_bytes:
                 self._speed_mbps = (
-                    (done - self._last_bytes) / (now - self._last_time) / 1024**2
+                    (done - self._last_bytes) / (now - self._last_time) / 1000**2
                 )
                 self._last_bytes, self._last_time = done, now
             self._drawn_at = now
@@ -1954,6 +1989,44 @@ class InitCommand:
             return 1
 
         self._print_header()
+        try:
+            with self._setup_lock():
+                return self._run_setup()
+        except KeyboardInterrupt:
+            self._print("")
+            self._print("Initialization cancelled by user.")
+            return 130
+
+    @contextmanager
+    def _setup_lock(self):
+        """Hold ``init.lock`` in GAIA's home for the whole run; wait while
+        another setup has it.
+
+        Two setups at once (the Agent UI's and a terminal's) would unpack
+        GAIA's Lemonade into the same folder and download each model twice.
+        """
+        from gaia.daemon.lock import try_lock, unlock
+
+        path = _require_home_dir() / "init.lock"
+        fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if not try_lock(fd):
+                self._print_warning(
+                    "Another GAIA setup is running on this PC (the Agent UI's "
+                    "setup or `gaia init` in another terminal). Waiting for it "
+                    "to finish; press Ctrl+C to stop waiting."
+                )
+                while not try_lock(fd):
+                    time.sleep(1)
+            try:
+                yield
+            finally:
+                unlock(fd)
+        finally:
+            os.close(fd)
+
+    def _run_setup(self) -> int:
+        """Every step of :meth:`run` after the header, under the setup lock."""
         self._set_aside_unreadable_config()
 
         profile_config = INIT_PROFILES[self.profile]
@@ -3061,7 +3134,11 @@ class InitCommand:
             )
             return False
         try:
-            from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+            from gaia.llm.lemonade_client import (
+                LemonadeClient,
+                LemonadeClientError,
+                runs_on_npu,
+            )
 
             client = LemonadeClient(verbose=self.verbose)
 
@@ -3173,6 +3250,9 @@ class InitCommand:
             # the model registry so the pull request is valid (#1745 auto-label bug
             # is avoided by passing ``embedding=True`` explicitly).
             recipe = profile_config.get("recipe")
+            retry_budget = model_choice.RetryBudget(
+                model_choice.KEEP_TRYING_S if self.keep_trying else 0
+            )
             success = True
             for index, model_id in enumerate(model_ids, start=1):
                 self._print("")
@@ -3187,7 +3267,18 @@ class InitCommand:
                     if not self._delete_for_redownload(client, model_id):
                         success = False
                         continue
-                label = f"{model_id} (recipe={recipe})" if recipe else model_id
+                unknown = self._unknown_default_model(client, model_id)
+                if unknown:
+                    self._print_error(unknown)
+                    self.events.emit("error", model=model_id, message=unknown)
+                    success = False
+                    continue
+                # Only the NPU's models run on the profile's recipe.
+                label = (
+                    f"{model_id} (recipe={recipe})"
+                    if recipe and runs_on_npu(model_id)
+                    else model_id
+                )
                 self.agent_console.print(
                     f"   [bold cyan]Downloading:[/bold cyan] {label}"
                 )
@@ -3206,7 +3297,7 @@ class InitCommand:
                     client,
                     model_id,
                     progress,
-                    keep_trying_s=model_choice.KEEP_TRYING_S if self.keep_trying else 0,
+                    budget=retry_budget,
                     on_retry=lambda until, m=model_id: self._say_retrying(m, until),
                     **model_choice.pull_kwargs_for(model_id),
                 ):
@@ -3256,6 +3347,35 @@ class InitCommand:
             self._print_error(f"Error downloading models: {e}")
             self.events.emit("error", message=f"Error downloading models: {e}")
             return False
+
+    def _unknown_default_model(self, client, model_id: str) -> Optional[str]:
+        """Why the user's ``default_model`` *model_id* can't download, when
+        neither GAIA nor this Lemonade Server knows it; else None."""
+        from gaia.config import GaiaConfig
+        from gaia.llm.lemonade_client import (
+            LemonadeClientError,
+            _model_ids_match,
+            find_model_requirement,
+        )
+
+        choice = self._chat_choice
+        if not (choice and choice.user_set and choice.model_id == model_id):
+            return None
+        if find_model_requirement(model_id) is not None:
+            return None
+        try:
+            catalog = client.list_models(show_all=True).get("data", [])
+        except LemonadeClientError:
+            return None  # The pull reports why the server can't answer.
+        if any(_model_ids_match(m.get("id"), model_id) for m in catalog):
+            return None
+        return (
+            f"Your default_model in {GaiaConfig.config_path()} is {model_id}, "
+            "a model neither GAIA nor this Lemonade Server knows, so it can't "
+            "download. Pick another with `gaia init --use-model <id>`, or clear "
+            'it with `gaia config set default_model ""` to use the one GAIA '
+            "picks for this PC."
+        )
 
     def _test_model_inference(self, client, model_id: str) -> tuple:
         """
@@ -3769,6 +3889,7 @@ class InitCommand:
             models_failed = []
             extras_failed = []
             models_ctx_unverified = []
+            vision_tested, vision_failed = False, None
             chat_id = None if self.skip_chat_model else self._chat_model(client)
 
             try:
@@ -3848,11 +3969,17 @@ class InitCommand:
                         client,
                         vision,
                     )
-                    if not success:
+                    vision_tested = True
+                    if success:
+                        models_passed += 1
+                    else:
                         self.console.print(
                             f"   [red]❌[/red] [cyan]{vision}[/cyan] [dim]- {error}[/dim]"
                         )
                         models_failed.append((vision, error))
+                        # It loaded and answered; it's the image test that failed.
+                        if not isinstance(error, (MemoryShortfall, CheckTimedOut)):
+                            vision_failed = (vision, error)
                 elif vision:
                     self._emit_test(model_choice.ROLE_VISION, vision, "skipped")
 
@@ -3863,8 +3990,8 @@ class InitCommand:
                 # propagate to run()'s own KeyboardInterrupt handler.
                 raise
 
-            # Summary
-            total = len(model_ids)
+            # Summary: each model's load test, plus the image test when it ran.
+            total = len(model_ids) + (1 if vision_tested else 0)
             self.console.print()
             short_of_memory = [
                 (m, e) for m, e in models_failed if isinstance(e, MemoryShortfall)
@@ -3874,9 +4001,20 @@ class InitCommand:
                 (m, e)
                 for m, e in models_failed
                 if not isinstance(e, (MemoryShortfall, CheckTimedOut))
+                and (m, e) != vision_failed
             ]
             if models_failed:
-                self._print_warning(f"Models verified: {models_passed}/{total} passed")
+                self._print_warning(f"Checks passed: {models_passed} of {total}")
+            if vision_failed:
+                self.console.print()
+                self.console.print(
+                    f"   [bold]{vision_failed[0]} loaded but failed the image "
+                    "test, so reading images may not work.[/bold]"
+                )
+                self.console.print(
+                    "   [dim]Its files are fine; nothing needs re-downloading. "
+                    "Update Lemonade Server, then re-run `gaia init`.[/dim]"
+                )
             if short_of_memory:
                 names = ", ".join(m for m, _ in short_of_memory)
                 self.console.print()
@@ -3997,6 +4135,13 @@ class InitCommand:
                     "The model server stopped answering while testing "
                     f"{', '.join(m for m, _ in stuck)}. Restart it, or the PC, "
                     "then run setup again; nothing needs re-downloading."
+                )
+                return False
+            if vision_failed:
+                self.console.print()
+                self._print_error(
+                    f"{vision_failed[0]} failed the image test. Update Lemonade "
+                    "Server, then re-run `gaia init`; nothing needs re-downloading."
                 )
                 return False
 
@@ -4738,6 +4883,8 @@ def run_init(
     Returns:
         Exit code (0 for success, non-zero for failure)
     """
+    from gaia.config import GaiaConfigError
+
     try:
         cmd = InitCommand(
             profile=profile,
@@ -4759,6 +4906,9 @@ def run_init(
             server_only=server_only,
         )
         return cmd.run()
+    except GaiaConfigError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        return 1
     except ValueError as e:
         print(f"❌ Error: {e}", file=sys.stderr)
         return 1

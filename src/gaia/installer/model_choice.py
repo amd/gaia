@@ -52,6 +52,19 @@ VISION_ONLY_MODELS = ("Qwen3-VL-4B-Instruct-GGUF",)
 KEEP_TRYING_S = 120
 _RETRY_PAUSE_S = 5.0
 
+
+class RetryBudget:
+    """One ``--keep-trying`` window shared by a run's downloads.
+
+    It opens at the first dropped connection, so a network that stays down
+    costs the run *seconds* once, not once per model.
+    """
+
+    def __init__(self, seconds: float):
+        self.seconds = seconds
+        self.deadline: Optional[float] = None
+
+
 #: Lemonade model labels that never make a chat model.
 _NON_CHAT_LABELS = frozenset(
     {
@@ -520,29 +533,44 @@ def pull_model(
     on_retry: Optional[Callable[[float], None]] = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    budget: Optional[RetryBudget] = None,
     **pull_kwargs,
 ) -> bool:
     """Pull *model_id*; with *keep_trying_s*, wait out a dropped connection.
 
     The wait is opt-in and bounded: only a network failure is retried, for at
     most *keep_trying_s* after it first fails, and Lemonade resumes from the
-    partial file. *on_retry* is told the deadline before each wait.
+    partial file. *budget* replaces *keep_trying_s* with a window shared across
+    calls. *on_retry* is told the deadline before each wait; *on_progress*
+    sees only the failure it gives up on, not each one it retried.
     """
     from gaia.llm.lemonade_client import (
         LemonadeClientError,
         ModelDownloadCancelledError,
     )
 
+    if budget is None:
+        budget = RetryBudget(keep_trying_s)
     last_error: Dict[str, Optional[str]] = {"message": None}
+    held: List[Dict[str, Any]] = []
 
     def track(event: Dict[str, Any]) -> None:
         if event.get("event") == "error":
             last_error["message"] = str(event.get("error") or "")
+            if budget.seconds > 0:
+                # Shown only if this is the failure setup gives up on.
+                held.append(event)
+                return
         on_progress(event)
 
-    deadline = None
+    def give_up() -> bool:
+        for event in held:
+            on_progress(event)
+        return False
+
     while True:
         last_error["message"] = None
+        held.clear()
         try:
             downloaded = client.ensure_model_downloaded(
                 model_id, on_progress=track, **pull_kwargs
@@ -554,19 +582,19 @@ def pull_model(
             # old installer contract here so retry and per-model setup can
             # classify the failure and continue with later models.
             if not last_error["message"]:
-                last_error["message"] = str(exc)
-                on_progress({"event": "error", "error": str(exc)})
+                track({"event": "error", "error": str(exc)})
             downloaded = False
         if downloaded:
             return True
-        if keep_trying_s <= 0 or error_kind(last_error["message"]) != "network":
-            return False
+        if budget.seconds <= 0 or error_kind(last_error["message"]) != "network":
+            return give_up()
         if _PERMANENT_NETWORK_RE.search(last_error["message"] or ""):
-            return False
+            return give_up()
         now = clock()
-        deadline = deadline if deadline is not None else now + keep_trying_s
-        if now >= deadline:
-            return False
+        if budget.deadline is None:
+            budget.deadline = now + budget.seconds
+        if now >= budget.deadline:
+            return give_up()
         if on_retry is not None:
-            on_retry(time.time() + (deadline - now))
-        sleep(min(_RETRY_PAUSE_S, deadline - now))
+            on_retry(time.time() + (budget.deadline - now))
+        sleep(min(_RETRY_PAUSE_S, budget.deadline - now))

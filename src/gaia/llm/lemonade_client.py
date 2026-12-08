@@ -12051,10 +12051,22 @@ class LemonadeClient:
                 if _admin_key_required(response.status_code, body):
                     raise LemonadeAuthError(ADMIN_KEY_REQUIRED)
                 raise LemonadeClientError(
-                    f"Request failed with status {response.status_code}: {body}"
+                    f"Request failed with status {response.status_code}: "
+                    f"{_brief_body(body, self.base_url)}"
                 )
 
             return response.json()
+
+        except (
+            requests.exceptions.InvalidSchema,
+            requests.exceptions.MissingSchema,
+        ) as e:
+            raise LemonadeClientError(
+                f"The Lemonade address {redact_url_userinfo(self.base_url)} has no "
+                "http:// or https://. Give the full address, for example "
+                "http://localhost:13305, wherever it was set (LEMONADE_BASE_URL, "
+                "--lemonade-url or `gaia lemonade connect`)."
+            ) from e
 
         except requests.exceptions.ReadTimeout as e:
             if method.lower() != "get":
@@ -12070,8 +12082,22 @@ class LemonadeClient:
             raise LemonadeClientError(f"Request failed: {str(e)}") from e
         except json.JSONDecodeError as e:
             raise LemonadeClientError(
-                f"Failed to parse response as JSON: {http_body_text(response)}"
+                "Failed to parse response as JSON: "
+                f"{_brief_body(http_body_text(response), self.base_url)}"
             ) from e
+
+
+_HTML_BODY_RE = re.compile(r"^\s*<(!doctype\s+html|html)\b", re.IGNORECASE)
+
+
+def _brief_body(body: str, base_url: str) -> str:
+    """*body* for an error message; a web page is named, not dumped."""
+    if _HTML_BODY_RE.match(body or ""):
+        return (
+            f"{redact_url_userinfo(base_url)} answered with a web page, not "
+            "Lemonade's API. Check that the address points at a Lemonade Server."
+        )
+    return body
 
 
 def create_lemonade_client(
