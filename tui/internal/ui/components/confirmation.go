@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/amd/gaia/tui/internal/textutil"
 	"github.com/amd/gaia/tui/internal/ui/theme"
 )
 
@@ -439,6 +440,9 @@ type ConfirmationModel struct {
 	action    string
 	summary   string
 	confirmID string
+	// fullSummary is the call uncut, when the agent's summary cut part of it.
+	// Shown in its place, and read to the end before y counts.
+	fullSummary string
 	// confirmURL is the resume-model seam (spec §5); deliverable is the
 	// live-channel one (the stdio control channel). Either makes the decision
 	// real; neither makes the modal a record of intent.
@@ -509,6 +513,27 @@ func (m ConfirmationModel) WithRisk(risk string) ConfirmationModel {
 	return m
 }
 
+// WithFullSummary takes the uncut text of a call whose summary hid part of it.
+// The card shows it instead and, when it doesn't fit, scrolls and holds y until
+// the end has been on screen, as an email does. Full access never shows a card,
+// so this costs it nothing.
+func (m ConfirmationModel) WithFullSummary(full string) ConfirmationModel {
+	if strings.TrimSpace(full) != "" && full != m.summary {
+		m.fullSummary = full
+	}
+	return m
+}
+
+// body is the text the card shows: the uncut call when there is one, never
+// carrying a terminal control from the agent.
+func (m ConfirmationModel) body() string {
+	text := m.summary
+	if m.fullSummary != "" {
+		text = m.fullSummary
+	}
+	return textutil.SanitizeTerminal(strings.TrimSpace(text))
+}
+
 // SetModeHint sets the line that names the permission mode on this prompt.
 func (m *ConfirmationModel) SetModeHint(hint string) { m.modeHint = hint }
 
@@ -565,7 +590,7 @@ func (m *ConfirmationModel) SetMaxRows(rows int) {
 }
 
 func (m ConfirmationModel) textLines() []string {
-	return strings.Split(WrapText(strings.TrimSpace(m.summary), m.innerWidth()), "\n")
+	return strings.Split(WrapText(m.body(), m.innerWidth()), "\n")
 }
 
 func (m ConfirmationModel) innerWidth() int {
@@ -577,7 +602,7 @@ func (m ConfirmationModel) innerWidth() int {
 
 // scrolls reports whether this prompt is shown as a window over its text.
 func (m ConfirmationModel) scrolls() bool {
-	return m.state == ConfirmationPending && wholeTextActions[m.action] &&
+	return m.state == ConfirmationPending && (wholeTextActions[m.action] || m.fullSummary != "") &&
 		m.maxRows > 0 && lipgloss.Height(m.fullView()) > m.maxRows
 }
 
@@ -872,7 +897,7 @@ func (m ConfirmationModel) fullView() string {
 	}
 
 	// The call itself, once. The title already says what kind of action it is.
-	summary := strings.TrimSpace(m.summary)
+	summary := m.body()
 	if m.action == "continue_long_turn" {
 		summary = longTurnSummary(summary)
 	}
