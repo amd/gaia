@@ -117,16 +117,14 @@ endif()
 # A request or response may carry at most 100 header lines of 8 KiB each.
 # EXPECT_100_THRESHOLD=0: the client sends a request body at once, with no
 # "Expect: 100-continue" round trip (and up to a second's wait) before each model call.
-# The two DISABLE switches keep HTTPS trust where it was, in OpenSSL's own store,
-# instead of this release's new defaults (Schannel on Windows; the Keychain on
-# macOS, which also needs the Security and CoreFoundation frameworks linked).
+# HTTPS trust uses cpp-httplib's platform defaults (macOS Keychain via Security +
+# CoreFoundation; Windows Schannel via crypt32; OpenSSL default verify paths on Linux)
+# so static OpenSSL builds trust the same roots as the host OS.
 add_compile_definitions(
     CPPHTTPLIB_LISTEN_BACKLOG=128
     CPPHTTPLIB_HEADER_MAX_LENGTH=8192
     CPPHTTPLIB_HEADER_MAX_COUNT=100
     CPPHTTPLIB_EXPECT_100_THRESHOLD=0
-    CPPHTTPLIB_DISABLE_WINDOWS_AUTOMATIC_ROOT_CERTIFICATES_UPDATE
-    CPPHTTPLIB_DISABLE_MACOSX_AUTOMATIC_ROOT_CERTIFICATES
 )
 
 # yaml-cpp (private dependency -- SKILL.md frontmatter parsing).
@@ -279,6 +277,8 @@ add_library(gaia_core
     src/json_utils.cpp
     src/http_client.cpp
     src/lemonade_client.cpp
+    src/local_only.cpp
+    src/planted_instructions.cpp
     src/agent.cpp
     src/agent_events.cpp
     src/run_budget.cpp
@@ -426,13 +426,33 @@ if(OpenSSL_FOUND AND OPENSSL_VERSION VERSION_LESS 3.0)
         "-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON.")
 endif()
 if(OpenSSL_FOUND)
+    # Platform trust-store libraries used by cpp-httplib's OpenSSL client
+    # (Keychain on macOS, CryptoAPI/Schannel on Windows).
+    set(GAIA_SSL_PLATFORM_LIBS)
+    if(APPLE)
+        list(APPEND GAIA_SSL_PLATFORM_LIBS "-framework CoreFoundation" "-framework Security")
+    elseif(WIN32)
+        list(APPEND GAIA_SSL_PLATFORM_LIBS crypt32)
+    endif()
     target_compile_definitions(gaia_core PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-    target_link_libraries(gaia_core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_link_libraries(gaia_core PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
     set(GAIA_REQUIRE_FIND_OPENSSL TRUE)
     message(STATUS "GAIA SSL: enabled")
 else()
     set(GAIA_REQUIRE_FIND_OPENSSL FALSE)
     message(STATUS "GAIA SSL: not available (HTTP only)")
+endif()
+
+# gzip Content-Encoding support — auto-detected so web_fetch can decode compressed pages.
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+    target_compile_definitions(gaia_core PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+    target_link_libraries(gaia_core PRIVATE ZLIB::ZLIB)
+    set(GAIA_REQUIRE_FIND_ZLIB TRUE)
+    message(STATUS "GAIA ZLIB: enabled")
+else()
+    set(GAIA_REQUIRE_FIND_ZLIB FALSE)
+    message(STATUS "GAIA ZLIB: not available (gzip responses unsupported)")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -493,7 +513,26 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/gaia_setup.cpp
+        agents/gaiacpp/embedded_skills.cpp
     )
+    # The starter skills ride inside the binary, so every install has them.
+    option(GAIACPP_EMBED_SKILLS "Carry the starter skills (hub/skills) inside gaiacpp" ON)
+    if(GAIACPP_EMBED_SKILLS)
+        set(GAIACPP_SKILLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../hub/skills" CACHE PATH
+            "The starter skills gaiacpp carries")
+        set(_embedded_skills "${CMAKE_CURRENT_BINARY_DIR}/embedded_skills_data.cpp")
+        file(GLOB_RECURSE _starter_skill_files CONFIGURE_DEPENDS "${GAIACPP_SKILLS_DIR}/*")
+        add_custom_command(
+            OUTPUT "${_embedded_skills}"
+            COMMAND ${CMAKE_COMMAND} "-DSKILLS_DIR=${GAIACPP_SKILLS_DIR}" "-DOUT=${_embedded_skills}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
+            DEPENDS ${_starter_skill_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSkills.cmake"
+            COMMENT "Embedding the starter skills"
+            VERBATIM)
+        target_sources(gaiacpp PRIVATE "${_embedded_skills}")
+        target_include_directories(gaiacpp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/agents/gaiacpp")
+        target_compile_definitions(gaiacpp PRIVATE GAIACPP_EMBED_SKILLS)
+    endif()
     # The environment-path helper is shared with gaia_core but stays internal.
     target_include_directories(gaiacpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     # A GAIA release stamps its own version (0.25.4, 0.25.4-rc.1); the daemon
@@ -523,7 +562,11 @@ if(GAIA_BUILD_GAIA_AGENT)
     # httplib's classes must match gaia_core's build of them (ODR).
     if(OpenSSL_FOUND)
         target_compile_definitions(gaiacpp PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(gaiacpp PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(gaiacpp PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(gaiacpp PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(gaiacpp PRIVATE ZLIB::ZLIB)
     endif()
     if(WIN32)
         target_link_libraries(gaiacpp PRIVATE psapi ws2_32)
@@ -613,10 +656,12 @@ if(GAIA_BUILD_TESTS)
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp
         tests/test_skill_signing.cpp
+        tests/test_embedded_skills.cpp
         tests/test_media_tools.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
+        agents/gaiacpp/embedded_skills.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
@@ -656,6 +701,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_redteam3.cpp
         tests/test_redteam4.cpp
         tests/test_web_fetch_limits.cpp
+        tests/test_parity_guards.cpp
     )
 
     if(NOT TARGET gaia_testing)
@@ -677,7 +723,11 @@ if(GAIA_BUILD_TESTS)
     endif()
     if(OpenSSL_FOUND)
         target_compile_definitions(tests_mock PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(tests_mock PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(tests_mock PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(tests_mock PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(tests_mock PRIVATE ZLIB::ZLIB)
     endif()
 
     target_compile_definitions(tests_mock PRIVATE
@@ -715,6 +765,9 @@ if(GAIA_BUILD_TESTS)
         target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
         target_compile_definitions(tests_mock PRIVATE GAIACPP_BIN="$<TARGET_FILE:gaiacpp>")
+        if(GAIACPP_EMBED_SKILLS)
+            target_compile_definitions(tests_mock PRIVATE GAIACPP_BIN_HAS_EMBEDDED_SKILLS=1)
+        endif()
         add_dependencies(tests_mock gaiacpp)
     endif()
 
@@ -799,10 +852,14 @@ if(GAIA_BUILD_BENCHMARKS)
             $<TARGET_PROPERTY:httplib::httplib,INTERFACE_INCLUDE_DIRECTORIES>)
     endif()
 
-    # OpenSSL defines must match gaia_core for httplib header consistency
+    # OpenSSL / ZLIB defines must match gaia_core for httplib header consistency
     if(OpenSSL_FOUND)
         target_compile_definitions(gaia_benchmarks PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
-        target_link_libraries(gaia_benchmarks PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_link_libraries(gaia_benchmarks PRIVATE OpenSSL::SSL OpenSSL::Crypto ${GAIA_SSL_PLATFORM_LIBS})
+    endif()
+    if(ZLIB_FOUND)
+        target_compile_definitions(gaia_benchmarks PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)
+        target_link_libraries(gaia_benchmarks PRIVATE ZLIB::ZLIB)
     endif()
 
     # Windows: psapi for GetProcessMemoryInfo

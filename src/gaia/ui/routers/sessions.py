@@ -53,7 +53,12 @@ from ..models import (
 )
 from ..run_manager import run_manager
 from ..security import flagship_only
-from ..utils import UPLOAD_LINK_RE, message_to_response, session_to_response
+from ..utils import (
+    UPLOAD_LINK_RE,
+    forget_document_cache,
+    message_to_response,
+    session_to_response,
+)
 from .memory import _get_store as get_memory_store
 
 logger = logging.getLogger(__name__)
@@ -514,6 +519,7 @@ async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
                 f"could not be removed ({e}). Try again; the GAIA log has "
                 f"the details."
             ) from e
+        uploads = db.session_upload_hashes(session_id)
         if not db.delete_session(session_id):
             return False
         session_locks.pop(session_id, None)
@@ -537,6 +543,17 @@ async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
     except OSError as e:
         # The chat is gone; its undo copies expire with the retention limit.
         logger.error("Could not remove undo history of %s: %s", session_id, e)
+    # An upload no document or other chat still holds leaves no search cache.
+    for file_hash in db.unreferenced_hashes(uploads):
+        try:
+            await asyncio.to_thread(forget_document_cache, file_hash)
+        except (OSError, ValueError) as e:
+            logger.error(
+                "Could not remove the search cache of a file from %s: %s. "
+                "Delete GAIA's cache/rag folder to remove it.",
+                session_id,
+                e,
+            )
     return True
 
 

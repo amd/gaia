@@ -6,6 +6,7 @@ import re
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
@@ -395,12 +396,21 @@ async def test_a_mid_stream_edit_failure_stays_tolerant(monkeypatch, caplog):
     )
 
 
+def _assert_private_download(downloaded_file, folder, suffix):
+    """The upload went to a fresh random name, never one built from its file id."""
+    downloaded_file.download_to_drive.assert_awaited_once()
+    path = Path(downloaded_file.download_to_drive.await_args.args[0])
+    assert path.parent == folder
+    assert path.name.startswith("gaia_telegram_") and path.suffix == suffix
+    assert downloaded_file.file_id not in path.name
+    assert not path.exists(), "the temp copy is removed after ingest"
+
+
 @pytest.mark.asyncio
 async def test_photo_ingest_is_included_in_session_input(monkeypatch, tmp_path):
     adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
     streamed_reply = AsyncMock()
     reply_text = AsyncMock(return_value=streamed_reply)
-    downloaded_path = tmp_path / "gaia_telegram_photo-1.jpg"
     downloaded_file = SimpleNamespace(
         file_id="photo-1",
         download_to_drive=AsyncMock(),
@@ -436,7 +446,7 @@ async def test_photo_ingest_is_included_in_session_input(monkeypatch, tmp_path):
 
     await adapter._handle_message(update, None)
 
-    downloaded_file.download_to_drive.assert_awaited_once_with(str(downloaded_path))
+    _assert_private_download(downloaded_file, tmp_path, ".jpg")
     assert sent_inputs == [
         "What is shown here? [photo uploaded and processed] - A red bicycle"
     ]
@@ -486,9 +496,7 @@ async def test_document_ingest_failure_is_visible_in_session_input(
 
     await adapter._handle_message(update, None)
 
-    downloaded_file.download_to_drive.assert_awaited_once_with(
-        str(tmp_path / "gaia_telegram_document-1.pdf")
-    )
+    _assert_private_download(downloaded_file, tmp_path, ".pdf")
     assert sent_inputs == ["Summarize this [file uploaded: notes.pdf - index failed]"]
 
 
@@ -532,9 +540,7 @@ async def test_photo_ingest_failure_is_visible_in_session_input(monkeypatch, tmp
 
     await adapter._handle_message(update, None)
 
-    downloaded_file.download_to_drive.assert_awaited_once_with(
-        str(tmp_path / "gaia_telegram_photo-2.jpg")
-    )
+    _assert_private_download(downloaded_file, tmp_path, ".jpg")
     assert sent_inputs == ["Describe this [photo uploaded - VLM failed]"]
 
 
@@ -582,9 +588,7 @@ async def test_document_ingest_success_is_included_in_session_input(
 
     await adapter._handle_message(update, None)
 
-    downloaded_file.download_to_drive.assert_awaited_once_with(
-        str(tmp_path / "gaia_telegram_document-2.pdf")
-    )
+    _assert_private_download(downloaded_file, tmp_path, ".pdf")
     assert sent_inputs == ["Review this [file indexed: report.pdf]"]
 
 
@@ -747,10 +751,11 @@ def _document_update(file_id, file_name, download):
 @pytest.mark.asyncio
 async def test_document_is_indexed_into_the_users_own_session(monkeypatch, tmp_path):
     adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
-    download_path = tmp_path / "gaia_telegram_document-3.txt"
+    written = []
 
     async def download(path):
-        download_path.write_text("quarterly numbers")
+        written.append(Path(path))
+        Path(path).write_text("quarterly numbers")
 
     indexed = []
 
@@ -780,7 +785,8 @@ async def test_document_is_indexed_into_the_users_own_session(monkeypatch, tmp_p
     )
 
     assert indexed == [(session, ["quarterly numbers"])]
-    assert not download_path.exists(), "the temp download was left behind"
+    assert written[0].parent == tmp_path and "document-3" not in written[0].name
+    assert not written[0].exists(), "the temp download was left behind"
 
 
 @pytest.mark.asyncio
@@ -788,10 +794,11 @@ async def test_document_index_error_is_reported_and_download_removed(
     monkeypatch, tmp_path
 ):
     adapter = TelegramAdapter(token="fake-token", allowed_users={12345})
-    download_path = tmp_path / "gaia_telegram_document-4.pdf"
+    written = []
 
     async def download(path):
-        download_path.write_text("x")
+        written.append(Path(path))
+        Path(path).write_text("x")
 
     sent_inputs = []
 
@@ -816,7 +823,7 @@ async def test_document_index_error_is_reported_and_download_removed(
     )
 
     assert sent_inputs == ["[file uploaded: bad.pdf - index failed]"]
-    assert not download_path.exists()
+    assert not written[0].exists()
 
 
 @pytest.mark.asyncio

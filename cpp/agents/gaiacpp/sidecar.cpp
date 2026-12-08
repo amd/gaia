@@ -40,6 +40,7 @@
 #include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
+#include "embedded_skills.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "stdio_server.h"
@@ -762,7 +763,8 @@ private:
     }
 
     std::string defaultModel() const {
-        return opts_.defaultModel.empty() ? resolveGaiaModel(ModelOrder::SavedDefaultFirst) : opts_.defaultModel;
+        return opts_.defaultModel.empty() ? resolveGaiaModel(ModelOrder::SavedDefaultFirst)
+                                          : resolveHybridModel(opts_.defaultModel);
     }
 
     // Build (or rebuild, when the chat's folders or attached documents changed) the session's agent.
@@ -985,6 +987,7 @@ private:
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
                                     : pathAccess             ? approvalSummary(tool, args)
+                                    : tool == "web_fetch"    ? forwardingQuestion(args)
                                     : !learnSummary.empty() ? learnSummary
                                     : !autoSummary.empty()  ? autoSummary
                                                             : "Use " + shownTool;
@@ -1006,6 +1009,10 @@ private:
         }
         if (!s.workingDirectory.empty()) ev["prompt_context"] = {{"working_directory", s.workingDirectory}};
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
+        if (tool == "web_fetch") {
+            const std::string note = forwardingNote(args.value("url", ""));
+            if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
+        }
         const std::string undelivered = s.agent ? s.agent->automationDeliveryWarning(tool) : "";
         if (!undelivered.empty()) ev["prompt_context"]["risk_note"] = undelivered;
         if (!riskNote.empty()) ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
@@ -1554,7 +1561,7 @@ private:
 
     void skillsList(httplib::Response& res) {
         try {
-            SkillLibrary lib;
+            SkillLibrary lib(gaiacppSkillRoots());
             json skills = json::array();
             for (const auto& [name, s] : lib.skills()) {
                 skills.push_back({{"name", s.name}, {"description", s.description},
@@ -1848,6 +1855,7 @@ private:
             const auto t0 = std::chrono::steady_clock::now();
             json terminal;
             std::vector<std::string> withheld;
+            std::string routedModel;
             if (!started) {
                 terminal = {{"type", "final"}, {"answer", ""}};
             } else try {
@@ -1869,7 +1877,8 @@ private:
                 if (s->temporary) {
                     // A launch flag withholds as much as the run's own.
                     if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
-                    if ((s->noSkills || opts_.noSkills) && !SkillLibrary().skills().empty()) {
+                    if ((s->noSkills || opts_.noSkills) &&
+                        (hasEmbeddedSkills() || !SkillLibrary().skills().empty())) {
                         withheld.insert(withheld.end(), {"list_skills", "load_skill"});
                     }
                     if (opts_.noMemory) withheld.insert(withheld.end(), {"forget", "recall", "remember", "update_memory"});
@@ -1925,7 +1934,14 @@ private:
                 const std::string unreadable = indexDocuments(*s, documents, hasDocuments);
                 if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
                 AgentConfig cfg = s->agent->config();
-                if (!model.empty()) cfg.modelId = model;
+                const bool requestedHybrid =
+                    isHybridModel(model) || (model.empty() && isHybridModel(opts_.defaultModel));
+                if (requestedHybrid) {
+                    cfg.modelId = resolveHybridModel(model.empty() ? opts_.defaultModel : model);
+                    routedModel = cfg.modelId;
+                } else if (!model.empty()) {
+                    cfg.modelId = model;
+                }
                 // One turn's choice never carries into the next. With none, and none at launch,
                 // the level saved for this model in Settings.
                 cfg.reasoningEffort = !effort.empty()            ? effort
@@ -2073,6 +2089,14 @@ private:
                 terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}, {"status", 500}};
             }
             if (!run->refusedAction.empty()) terminal = unattendedRefusal(*run);
+            if (!routedModel.empty() && terminal.value("type", "") == "final") {
+                terminal["route"] = {{"model", routedModel},
+                                     {"reason", "Uses the fast hybrid model."},
+                                     {"classified", false},
+                                     {"sticky", false},
+                                     {"degraded", false},
+                                     {"notice", ""}};
+            }
             if (!withheld.empty() && terminal.value("type", "") == "final") terminal["withheld_tools"] = withheld;
             if (s->console) s->console->detach();
             {

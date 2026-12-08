@@ -723,15 +723,13 @@ TEST(MCPConfirmationTest, UnprefixedToolNameStillHitsTheGate) {
     EXPECT_EQ(result["status"], "denied");
 }
 
-TEST(MCPConfirmationTest, AlwaysAllowStoreKeysOnTheServerAndTheToolApart) {
-    // security.mdx tells users to pre-approve mcpGrantKey(server, tool): verify
-    // that is in fact the key the registry checks.
+TEST(MCPConfirmationTest, ASavedGrantNeverPreApprovesAnMcpTool) {
+    // An MCP call can do something different every time, so a stored grant for its name still asks.
     const std::string dir =
         (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_mcp_gate_test")).string();
     std::filesystem::remove_all(dir);
     auto store = std::make_shared<AllowedToolsStore>(dir);
-    EXPECT_EQ(mcpGrantKey("srv", "delete_file"), "mcp:3:srv:delete_file");
-    store->addAlwaysAllowed(mcpGrantKey("srv", "delete_file"));
+    store->addAlwaysAllowed("mcp_srv_delete_file");
 
     bool executed = false;
     int prompts = 0;
@@ -745,31 +743,11 @@ TEST(MCPConfirmationTest, AlwaysAllowStoreKeysOnTheServerAndTheToolApart) {
 
     json result = registry.executeTool("mcp_srv_delete_file", json::object());
 
-    EXPECT_TRUE(executed);
-    EXPECT_EQ(prompts, 0) << "pre-approved MCP tool should not prompt";
-    EXPECT_EQ(result["status"], "success");
+    EXPECT_FALSE(executed);
+    EXPECT_EQ(prompts, 1) << "a saved grant must not skip the MCP tool's approval";
+    EXPECT_NE(result["status"], "success");
 
     std::filesystem::remove_all(dir);
-}
-
-// The prefixed name is one two servers can spell ("s_a"+"b" and "s"+"a_b"), so a grant saved
-// under it approves no MCP tool.
-TEST(MCPConfirmationTest, AGrantUnderThePrefixedNameApprovesNoMcpTool) {
-    auto store = std::make_shared<AllowedToolsStore>("");
-    store->addAlwaysAllowed("mcp_srv_delete_file");
-    bool executed = false;
-    int prompts = 0;
-    ToolRegistry registry;
-    registry.setAllowedToolsStore(store);
-    registry.registerTool(mcpToolWithCanary("delete_file", json::object(), &executed));
-    registry.setConfirmCallback([&](const std::string&, const json&) {
-        ++prompts;
-        return ToolConfirmResult::DENY;
-    });
-    const json result = registry.executeTool("mcp_srv_delete_file", json::object());
-    EXPECT_FALSE(executed);
-    EXPECT_EQ(prompts, 1);
-    EXPECT_EQ(result["status"], "denied");
 }
 
 TEST(MCPConfirmationTest, StricterPolicyNeverWeakensTheVerdict) {

@@ -29,6 +29,7 @@
 
 #include "cli_setup.h"
 #include "gaia_agent.h"
+#include "gaia_setup.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -618,12 +619,20 @@ json StdioServer::runModelCommand(const std::string& arg) {
     if (!listError.empty()) {
         return {{"type", "error"}, {"detail", "Could not switch to " + arg + ". " + listError + " The model was not changed."}};
     }
+    std::string wanted = arg;
+    if (isHybridModel(arg)) {
+        try {
+            wanted = resolveHybridModel(arg);
+        } catch (const std::exception& e) {
+            return {{"type", "error"}, {"detail", e.what()}};
+        }
+    }
     std::string target;
     for (const auto& id : models) {
         const std::string name = id.get<std::string>();
         // The server's own spelling: it lists a registered user.X as X, or the other way round.
-        if (name == arg) target = name;
-        else if (target.empty() && ("user." + name == arg || name == "user." + arg)) target = name;
+        if (name == wanted) target = name;
+        else if (target.empty() && ("user." + name == wanted || name == "user." + wanted)) target = name;
     }
     if (target.empty()) {
         std::string names;
@@ -632,8 +641,17 @@ json StdioServer::runModelCommand(const std::string& arg) {
                 {"detail", "Unknown model '" + arg + "'. Models this server can run now: " +
                                (names.empty() ? std::string("(none downloaded)") : names) + "."}};
     }
+    std::string nextEffort = options_.launchEffort;
+    if (nextEffort.empty()) {
+        try {
+            nextEffort = savedThinkingLevel(target);
+        } catch (const std::exception& e) {
+            return {{"type", "error"}, {"detail", e.what()}};
+        }
+    }
     AgentConfig cfg = current;
     cfg.modelId = target;
+    cfg.reasoningEffort = nextEffort;
     const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
                                                                   : agent_.resolveCloudProvider(cfg);
     applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
@@ -729,6 +747,16 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                 terminal = runModelCommand(at == std::string::npos ? "" : trimmed.substr(at));
             } else {
                 declinedPaths_.clear();
+                // One turn's level never carries into the next: with none at launch, the level
+                // saved for this model in Settings.
+                if (options_.launchEffort.empty()) {
+                    AgentConfig cfg = agent_.config();
+                    const std::string saved = savedThinkingLevel(cfg.modelId);
+                    if (cfg.reasoningEffort != saved) {
+                        cfg.reasoningEffort = saved;
+                        agent_.setConfig(cfg);
+                    }
+                }
                 const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
                 turn = agent_.processQuery(query);
             }

@@ -394,16 +394,35 @@ GaiaServer resolveGaiaServer() {
     return s;
 }
 
+namespace {
+
+std::string resolveHybridInConfig(const json& cfg, const fs::path& path) {
+    const std::string cheap = trim(stringSetting(cfg, "hybrid_cheap_model", path));
+    if (isHybridModel(cheap)) {
+        throw std::runtime_error("GAIA's settings at " + path.u8string() +
+                                 ": \"hybrid_cheap_model\" is 'hybrid', which would route to itself. "
+                                 "Set it to another model id.");
+    }
+    return cheap.empty() ? std::string(kHybridCheapModel) : cheap;
+}
+
+}  // namespace
+
+bool isHybridModel(const std::string& modelId) { return lower(trim(modelId)) == "hybrid"; }
+
+std::string resolveHybridModel(const std::string& modelId) {
+    if (!isHybridModel(modelId)) return modelId;
+    const fs::path path = gaiaConfigFile();
+    return resolveHybridInConfig(readJsonObject(path), path);
+}
+
 std::string resolveGaiaModel(ModelOrder order) {
     const fs::path path = gaiaConfigFile();
     const json cfg = readJsonObject(path);
     const bool lastFirst = order == ModelOrder::LastPickFirst;
     for (const char* key : {lastFirst ? "last_model" : "default_model", lastFirst ? "default_model" : "last_model"}) {
         std::string model = stringSetting(cfg, key, path);
-        if (lower(model) == "hybrid") {
-            model = stringSetting(cfg, "hybrid_cheap_model", path);
-            if (model.empty()) model = kHybridCheapModel;
-        }
+        if (isHybridModel(model)) model = resolveHybridInConfig(cfg, path);
         // Lemonade can't run a Claude id (resolve_local_chat_model skips it too).
         if (model.empty() || model.rfind("claude-", 0) == 0) continue;
         return model;

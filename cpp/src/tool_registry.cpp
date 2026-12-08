@@ -43,13 +43,10 @@ std::string grantKeyOf(const ToolInfo& tool, const json& args) {
     return (tool.grantFamily.empty() ? tool.name : tool.grantFamily) + ":" + scope;
 }
 
-std::string mcpGrantKey(const std::string& server, const std::string& tool) {
-    // The server's length keeps the pair apart: "fs_backup"+"read" and "fs"+"backup_read" join to one name.
-    return "mcp:" + std::to_string(server.size()) + ":" + server + ":" + tool;
-}
-
-std::string wholeToolGrantKey(const ToolInfo& tool) {
-    return tool.mcpServer && tool.mcpToolName ? mcpGrantKey(*tool.mcpServer, *tool.mcpToolName) : tool.name;
+std::string standingGrantKey(const ToolInfo& tool, const json& args) {
+    if (!tool.allowAlways) return "";
+    if (tool.grantScope) return grantKeyOf(tool, args);
+    return tool.mcpServer ? "" : tool.name;
 }
 
 void ToolRegistry::registerTool(ToolInfo info) {
@@ -390,13 +387,12 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     if (!riskNote.empty() ||
         (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
         // Fast path: already permanently allowed (only when the tool permits standing grants)
-        // A risk note outranks every standing grant, a pre-approval included.
-        const std::string grantKey = !riskNote.empty()   ? ""
-                                     : tool->grantScope ? grantKeyOf(*tool, effectiveArgs)
-                                                        : wholeToolGrantKey(*tool);
-        if (tool->allowAlways && riskNote.empty() &&
-            (preApproved_.count(resolvedName) ||
-             (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey)))) {
+        // A risk note outranks every standing grant, a pre-approval included. A name pre-approved
+        // (preApprove: an MCP server's own alwaysAllow list) runs without asking; a saved "always"
+        // answer counts only where standingGrantKey() grants one, so never for an MCP tool.
+        const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, effectiveArgs);
+        if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
+            (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey))) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -421,7 +417,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 noteApproved(resolvedName, effectiveArgs);
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW) {
-                if (tool->allowAlways && allowedStore_ && !grantKey.empty()) {
+                if (allowedStore_ && !grantKey.empty()) {
                     allowedStore_->addAlwaysAllowed(grantKey);
                 }
             } else if (decision == ToolConfirmResult::DENY) {
@@ -722,8 +718,10 @@ const char* ToolRegistry::declinedHint() {
            "repeat it or reword it: the same command, script, or change to the same "
            "file through another tool is the same call. Carry on with the task by a "
            "different, legitimate means (another tool, a loaded skill's tool, reading "
-           "the files directly), and say in your answer what you could not do. If "
-           "nothing else can do the job, tell the user what you need and why. "
+           "the files directly), and say in your answer what you could not do. A "
+           "different means never sends the declined address, file or data to another "
+           "site or service. If nothing else can do the job, tell the user what you "
+           "need and why. "
            "Describe the declined action in plain words without naming internal tool IDs.";
 }
 

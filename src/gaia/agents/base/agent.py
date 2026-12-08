@@ -12658,12 +12658,13 @@ Do NOT wrap conversational replies in JSON.
         self._first_reply_done = True
         return kwargs
 
-    def context_state(self) -> Optional[Dict[str, Any]]:
+    def context_state(self) -> Dict[str, Any]:
         """What was moved out of the window to keep going, for the Context panel."""
         summarized = getattr(self, "_history_summary_state", None)
-        if summarized is None:
-            return None
-        return {"put_away": None, "summarized": dict(summarized)}
+        return {
+            "put_away": None,
+            "summarized": None if summarized is None else dict(summarized),
+        }
 
     def _history_for_request(self) -> List[Dict[str, Any]]:
         """``conversation_history``, with earlier requests' reasoning stripped.

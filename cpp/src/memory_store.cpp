@@ -10,12 +10,14 @@
 #include <ctime>
 #include <filesystem>
 #include <random>
+#include <set>
 #include <regex>
 #include <sstream>
 
 #include "gaia/json_utils.h"
 #include "gaia/secrets.h"
 #include "gaia/types.h"
+#include "gaia/security.h"
 #include "path_utils.h"
 
 namespace fs = std::filesystem;
@@ -442,8 +444,15 @@ MemoryStore::MemoryStore(const std::string& path) {
     } else {
         std::error_code ec;
         fs::create_directories(fs::u8path(path).parent_path(), ec);
+        // Owner-only before SQLite opens it; its -wal and -shm take the same mode.
+        makePrivateFile(path);
+        for (const char* suffix : {"-wal", "-shm"}) {
+            if (fs::exists(fs::u8path(path + suffix), ec)) makePrivateFile(path + suffix);
+        }
         db_ = std::make_unique<Database>(path);
     }
+    // Forgotten memories are zeroed in the file, not left in free pages.
+    db_->execute("PRAGMA secure_delete = ON");
     ensureSchema(*db_);
     if (path != ":memory:") importOldStore(path);
 }
@@ -827,6 +836,127 @@ bool MemoryStore::asksToChangeMemory(const std::string& userText) {
     return messageAsks(userText, verb);
 }
 
+bool MemoryStore::asksToStore(const std::string& userText) {
+    // Python's _STORAGE_REQUEST: the verb opens a clause or follows "can you", so "what do you
+    // remember?" asks nothing, and "save it as out.md" is file work, not a memory.
+    static const std::regex request(
+        R"((?:^|[.!?,;:]\s*|\b(?:and|also|please|pls|then|ok|okay|now|so|just)\s+)"
+        R"(|\b(?:can|could|would|will)\s+you\s+|\b(?:want|need)\s+you\s+to\s+))"
+        R"((?:please\s+)?)"
+        R"((?:remember|memori[sz]e|don'?t\s+forget|remind\s+me)"
+        R"(|(?:save|store)\b(?![^.?!]{0,60}?(?:\w\.[a-z0-9]{2,5}\b)"
+        R"(|\b(?:files?|disk|folder|directory|document|desktop|drive)\b)))"
+        R"(|keep\s+(?:it|this|that|them|track|a\s+note|in\s+mind))"
+        R"(|learn\s+(?:it|this|that|about\s+me)|make\s+a\s+note)"
+        R"(|note\s+(?:down|this|that|it)|write\s+(?:it|this|that)\s+down)"
+        R"(|log\s+(?:it|this|that)|add\b[^.?!]{0,40}\bmemory)\b)",
+        std::regex::icase);
+    std::string text = userText;
+    for (const char* curly : {"\xE2\x80\x99", "\xE2\x80\x98"}) {
+        for (auto at = text.find(curly); at != std::string::npos; at = text.find(curly, at + 1)) {
+            text.replace(at, 3, "'");
+        }
+    }
+    return std::regex_search(text, request);
+}
+
+namespace {
+// Python's content_stems: content words cut to four letters; numbers, signed numbers and
+// C++/C# style words kept whole.
+std::set<std::string> contentStems(const std::string& text) {
+    static const std::set<std::string> stop = {
+        "the", "and", "for", "are", "was", "were", "has", "have", "had", "not", "but", "with", "this", "that",
+        "from", "they", "their", "them", "you", "your", "yours", "our", "its", "his", "her", "she", "him", "who",
+        "what", "when", "where", "which", "why", "how", "all", "any", "can", "could", "would", "should", "will",
+        "about", "into", "than", "then", "there", "here", "also", "just", "like", "user", "users", "user's"};
+    const auto alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    };
+    std::string low = text;
+    for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::set<std::string> stems;
+    const auto add = [&](const std::string& w) {
+        const bool digit = w.find_first_of("0123456789") != std::string::npos;
+        if (digit || w.back() == '+' || w.back() == '#') stems.insert(w);
+        else if (w.size() >= 3 && !stop.count(w)) stems.insert(w.substr(0, 4));
+    };
+    std::size_t i = 0;
+    while (i < low.size()) {
+        const char c = low[i];
+        const bool prevWord = i > 0 && (alnum(low[i - 1]) || low[i - 1] == '_');
+        if ((c == '+' || c == '-') && !prevWord && i + 1 < low.size() && low[i + 1] >= '0' && low[i + 1] <= '9') {
+            std::size_t j = i + 1;
+            while (j < low.size() && low[j] >= '0' && low[j] <= '9') ++j;
+            add(low.substr(i, j - i));
+            i = j;
+            continue;
+        }
+        if (c >= 'a' && c <= 'z') {
+            std::size_t j = i + 1;
+            while (j < low.size() && alnum(low[j])) ++j;
+            std::size_t k = j;
+            while (k < low.size() && (low[k] == '+' || low[k] == '#')) ++k;
+            if (k > j && !(k < low.size() && (alnum(low[k]) || low[k] == '_'))) {
+                add(low.substr(i, k - i));
+                i = k;
+                continue;
+            }
+        }
+        if (alnum(c) || c == '\'') {
+            std::size_t j = i + 1;
+            while (j < low.size() && (alnum(low[j]) || low[j] == '\'')) ++j;
+            add(low.substr(i, j - i));
+            i = j;
+            continue;
+        }
+        ++i;
+    }
+    return stems;
+}
+
+// Python's _user_statements: the user's text without questions that only ask for information,
+// since the material answers those, not the user.
+std::string userStatements(const std::string& text) {
+    static const std::set<std::string> openers = {"what", "what's", "whats", "where", "where's", "when", "who",
+                                                  "who's", "whom", "whose", "which", "why", "how", "how's"};
+    static const std::set<std::string> firstPerson = {"i", "i'm", "im", "i've", "i'd", "i'll", "me", "my",
+                                                      "mine", "myself"};
+    static const std::regex sentenceRe(R"([^.?!\n]+[.?!]*)");
+    static const std::regex wordRe(R"([a-z']+)");
+    std::string kept;
+    for (auto it = std::sregex_iterator(text.begin(), text.end(), sentenceRe); it != std::sregex_iterator(); ++it) {
+        std::string sentence = it->str();
+        std::string low = sentence;
+        for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        std::vector<std::string> words;
+        for (auto w = std::sregex_iterator(low.begin(), low.end(), wordRe); w != std::sregex_iterator(); ++w) {
+            words.push_back(w->str());
+        }
+        const auto end = sentence.find_last_not_of(" \t\r");
+        bool personal = false;
+        for (const auto& w : words) personal = personal || firstPerson.count(w);
+        const bool asks = end != std::string::npos && sentence[end] == '?' && !words.empty() &&
+                          openers.count(words[0]) && !(words.size() > 1 && words[1] == "about") && !personal;
+        if (!asks) kept += sentence + " ";
+    }
+    return kept;
+}
+}  // namespace
+
+bool MemoryStore::copiedFromMaterial(const std::string& fact, const std::string& userText,
+                                     const std::string& material) {
+    if (material.empty()) return false;
+    const std::set<std::string> words = contentStems(fact);
+    const std::set<std::string> said = contentStems(userStatements(userText));
+    const std::set<std::string> read = contentStems(material);
+    std::size_t fromUser = 0, fromMaterial = 0;
+    for (const auto& w : words) {
+        if (said.count(w)) ++fromUser;
+        else if (read.count(w)) ++fromMaterial;
+    }
+    return fromMaterial >= 2 && (fromUser <= 1 || fromMaterial > 2 * fromUser);
+}
+
 std::int64_t MemoryStore::eraseCount() {
     std::lock_guard<std::mutex> lock(mutex_);
     return eraseCountOf(*db_);
@@ -959,7 +1089,8 @@ std::string MemoryStore::promptBlock(int limit) {
     return out + "Use recall to look up other remembered facts when they could matter.\n";
 }
 
-void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::string()> userText) {
+void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::string()> userText,
+                                std::function<std::string()> material) {
     ToolInfo remember;
     remember.name = "remember";
     remember.description =
@@ -974,7 +1105,19 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         {"entity", ToolParamType::STRING, false, "Linked entity, e.g. person:Linda."},
         {"sensitive", ToolParamType::BOOLEAN, false, "true to keep it out of default listings."},
     };
-    remember.policy = ToolPolicy::ALLOW;
+    remember.policy = ToolPolicy::CONFIRM;
+    // Text this chat read (a file, a page, a tool result) is not the user's to keep unless they
+    // asked: a line planted in it must not become a saved fact or preference without a yes.
+    remember.needsConfirm = [userText, material](const json& a) {
+        if (!userText || !material || !a.is_object() || !a.contains("fact") || !a["fact"].is_string()) return false;
+        // An error note records what a tool did, so it may quote tool output.
+        if (a.contains("category") && a["category"].is_string() && a["category"].get<std::string>() == "error") {
+            return false;
+        }
+        const std::string said = userText();
+        if (asksToStore(said)) return false;
+        return copiedFromMaterial(a["fact"].get<std::string>(), said, material());
+    };
     remember.callback = [this](const json& a) -> json {
         if (auto refused = bareValueRefusal(a.value("fact", ""))) return *refused;
         try {

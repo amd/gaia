@@ -214,6 +214,8 @@ protected:
     std::string turnContext() const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
+    /// Keeps the result for remember's source check and flags instructions planted in it.
+    void onToolResult(const std::string& name, const json& args, json& result) override;
 
     UsageStats sideUsage() const override;
 
@@ -403,6 +405,8 @@ private:
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::unique_ptr<SkillLibrary> skills_;
     mutable std::mutex shownCardsMu_;
+    mutable std::mutex toolMaterialMu_;
+    std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded
     mutable std::map<std::string, std::string> shownCards_;  // suggestion id -> the approval card last built for it
     mutable std::mutex learnedNotesMu_;
     mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged

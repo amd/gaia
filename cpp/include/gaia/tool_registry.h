@@ -43,14 +43,13 @@ using ToolCallGate = std::function<std::string(const ToolInfo& tool, const json&
 /// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
 
-/// The key an MCP tool's standing grant is stored under in AllowedToolsStore:
-/// "mcp:<length of server>:<server>:<tool>", which no other server and tool can spell. The
-/// registered name mcp_<server>_<tool> is not used: two servers can spell one.
-GAIA_API std::string mcpGrantKey(const std::string& server, const std::string& tool);
+/// The key an "always" answer saves and a later call is matched on, or "" when this call
+/// can't be granted. A tool with a scope rule is granted by grantKeyOf(); one without is
+/// granted whole, except a connector (MCP) tool, whose calls differ by what they act on.
+GAIA_API std::string standingGrantKey(const ToolInfo& tool, const json& args);
 
-/// The grant an "always" answer records for a tool with no scope rule: its name, or mcpGrantKey()
-/// for an MCP tool.
-GAIA_API std::string wholeToolGrantKey(const ToolInfo& tool);
+/// Whether a prompt for this call may offer "always allow".
+inline bool offersAlways(const ToolInfo& tool, const json& args) { return !standingGrantKey(tool, args).empty(); }
 
 class GAIA_API ToolRegistry {
 public:

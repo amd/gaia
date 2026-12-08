@@ -4201,12 +4201,9 @@ python util/release_versions.py --check
 
 # Sync package.json, and every other version field, to version.py
 python util/release_versions.py --stamp
-
-# Full release (sync, commit, tag, push)
-node installer/version/release-ui.mjs
 ```
 
-Tags matching `v*` trigger the automated npm publish workflow.
+Tags matching `v*` trigger the automated npm publish workflow. A tag is pushed only by the release process, after its pre-tag checks.
 
 ---
 

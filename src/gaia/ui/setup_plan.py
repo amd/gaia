@@ -683,6 +683,8 @@ def build_plan(
             round(model_choice.to_decimal_gb(capacity.memory_gb)) if capacity else None
         ),
         "memory_source": capacity.memory_source if capacity else None,
+        # The GPU that memory is; None for system RAM or an unnamed GPU.
+        "gpu_name": capacity.gpu_name if capacity else None,
         "capacity_gb": (
             round(model_choice.to_decimal_gb(capacity.memory_gb), 1)
             if capacity
@@ -775,6 +777,26 @@ def check_extra_models(model_ids: List[str]) -> List[str]:
     return out
 
 
+def extra_model_fit_warnings(model_ids: List[str]) -> List[str]:
+    """One line for each of *model_ids* the plan says may not fit this PC."""
+    if not model_ids:
+        return []
+    catalog = build_plan()["catalog"]
+    out = []
+    for model_id in model_ids:
+        entry = next(
+            (e for e in catalog if model_choice.ids_match(e["id"], model_id)), None
+        )
+        if entry is not None and entry.get("fits") is False:
+            reason = entry.get("fit_reason")
+            out.append(
+                f"{_display_name(entry['id'])} may not fit this PC"
+                + (f" ({reason})" if reason else "")
+                + ". Setup downloads it anyway, since you asked for it by name."
+            )
+    return out
+
+
 def _require_client(action: str):
     """A client for the server setup uses; raises when it isn't running yet."""
     client = _client(_lemonade()["url"])
@@ -818,6 +840,7 @@ def choose_chat_model(
         LemonadeClientError,
         below_gemma,
         recommend_default_chat_model,
+        runs_on_npu,
     )
 
     client = _require_client("check this PC's memory for that model")
@@ -837,6 +860,12 @@ def choose_chat_model(
         ),
         None,
     )
+    if entry is None and runs_on_npu(model_id):
+        # The plan lists NPU models only on a PC whose NPU can run them.
+        raise CantRunHere(
+            f"{_display_name(model_id)} runs only on a Ryzen AI NPU, and this PC "
+            "has none GAIA can use. Choose another chat model."
+        )
     if entry is None or not entry["chat_choice"]:
         raise UnknownModel(
             f"{model_id} is not a chat model GAIA knows or one this Lemonade "

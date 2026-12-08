@@ -4731,6 +4731,23 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+// Settings › Advanced: one GPU row per card, memory only beside the one it was read for.
+for (const locale of ['ar', 'en']) {
+    test(`settings advanced lists every GPU (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withSettingsPanes);
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        await page.getByRole('dialog').locator('[data-section="advanced"]').click();
+        await page.locator('.settings-more > summary').first().click();
+        const gpus = page.locator('.status-row').filter({ hasText: /^GPU/ });
+        await expect(gpus).toHaveCount(2);
+        await expect(gpus.nth(0)).toContainText('AMD Radeon RX 7900 XTX (24.0 GB)');
+        await expect(gpus.nth(1)).toHaveText(/AMD Radeon 8060S$/);
+        await gpus.nth(1).scrollIntoViewIfNeeded();
+        await shot(page, `pane-advanced-${locale}-gpus`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 // Settings › Privacy › Delete old chats: on, then saved with chats deleted.
 for (const locale of ['ar', 'en']) {
     test(`old-chat deletion (${locale})`, async ({ page }) => {
@@ -4842,12 +4859,22 @@ for (const locale of ['ar', 'en']) {
             if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
         });
 
-        test('Document search on Fast and light: turning it off frees the search model, size kept whole', async ({ page }) => {
-            await openFeatures(page, locale, harness('balanced', {}, { harness: 'gaiacpp' }));
+        test('Document search with Memory off on Full-featured: turning it off frees the search model, size kept whole', async ({ page }) => {
+            await openFeatures(page, locale, harness('balanced', { memory: false }, { harness: 'gaiapy' }));
             const row = page.locator('.features-part[data-part="document_search"]');
             await expect(row.locator('bdi[dir="ltr"]')).toHaveText('0.8 GB');
             await row.scrollIntoViewIfNeeded();
             await shot(page, `features-${locale}-docs-frees`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
+        });
+
+        test('Document search on Fast and light: word search only, no search-model savings claim', async ({ page }) => {
+            await openFeatures(page, locale, harness('balanced', {}, { harness: 'gaiacpp' }));
+            const row = page.locator('.features-part[data-part="document_search"]');
+            await expect(row.locator('bdi[dir="ltr"]')).toHaveCount(0);
+            await row.scrollIntoViewIfNeeded();
+            await shot(page, `features-${locale}-docs-words`);
             expect(await audit(page)).toEqual([]);
             if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
         });
@@ -7878,6 +7905,37 @@ for (const withNote of [true, false]) {
         });
         expect(lastLine).toEqual({ scrolls: true, inside: true });
         await shot(page, `permission-long-command-${withNote ? 'note' : 'plain'}`);
+    });
+}
+
+// Fast and light, a web read that hands another address to a site: the card says so, and names no folder.
+const FORWARD_URL = 'http://example.com/lookup?url=http://example.org/private-report';
+const FORWARD_NOTE = 'This sends http://example.org/private-report to example.com, another site.';
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a web read that sends an address to another site says so on its card (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [
+            {
+                type: 'permission_request', tool: 'fetch_page', tool_label: 'Reading web page', confirm_id: 'c-forward',
+                risk: 'read', args: { url: FORWARD_URL, working_directory: '/Users/you/chat', _risk_note: FORWARD_NOTE },
+            },
+        ]);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('what is the title of example.org');
+        await page.keyboard.press('Enter');
+        const risk = page.locator('.perm-card-risk');
+        await expect(risk).toBeVisible();
+        if (locale === 'ar') {
+            await expect(risk).toContainText('موقع آخر');
+        } else {
+            await expect(risk).toHaveText(FORWARD_NOTE);
+        }
+        await expect(risk).toContainText('http://example.org/private-report');
+        // The translation's own direction marks are not hidden characters to show as codes.
+        await expect(risk).not.toContainText('[U+');
+        await expect(page.locator('.perm-card')).not.toContainText('/Users/you/chat');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `permission-forwarding-native-${locale}`);
     });
 }
 

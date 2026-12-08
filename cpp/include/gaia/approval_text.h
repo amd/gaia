@@ -30,6 +30,14 @@ GAIA_API std::string approvalSummary(const std::string& tool, const json& args,
 /// and asks for it to be read to the end. "" when approvalSummary() cut nothing. Notes are not in it.
 GAIA_API std::string approvalFullSummary(const std::string& tool, const json& args);
 
+/// The Agent UI card's question for a web_fetch that hands another site's address on
+/// (WebTools::forwardedUrl): what goes where, with both one line each.
+GAIA_API std::string forwardingQuestion(const json& args);
+
+/// The card's risk line for a fetch that hands another address to a site; "" for a plain read.
+/// The Agent UI matches this wording (riskNote.ts) to show it in the user's language.
+GAIA_API std::string forwardingNote(const std::string& url);
+
 /// A card's `risk`: execute, read or write.
 GAIA_API std::string toolRisk(const std::string& tool);
 

@@ -13,6 +13,7 @@
 #include "gaia/file_tools.h"
 #include "gaia/shell_guard.h"
 #include "gaia/utf8.h"
+#include "gaia/web_tools.h"
 
 namespace gaia {
 
@@ -155,7 +156,11 @@ std::string promptSummary(const std::string& tool, const json& args) {
         return one("path") + "\n\nBefore:\n" + shownBlock(argOf(args, "old_string")) + "\n\nAfter:\n" +
                shownBlock(argOf(args, "new_string"));
     }
-    if (tool == "web_fetch" || tool == "open_url") return one("url");
+    if (tool == "web_fetch") {
+        const std::string passed = WebTools::forwardedUrl(argOf(args, "url"));
+        return passed.empty() ? one("url") : "Send " + visible(passed, Shown::Name) + " to another site: " + one("url");
+    }
+    if (tool == "open_url") return one("url");
     if (tool == "web_search") return one("query");
     if (tool.rfind("git_", 0) == 0) {
         return "This repository's own git settings name a program for git to start. Run git here anyway?";
@@ -199,6 +204,21 @@ std::string approvalFullSummary(const std::string& tool, const json& args) {
         uncut = promptSummary(tool, args);
     }
     return uncut == body ? "" : clipCounted(uncut, kFullSummaryBytes);
+}
+
+std::string forwardingQuestion(const json& args) {
+    const std::string url = argOf(args, "url");
+    return "Send " + visible(WebTools::forwardedUrl(url), Shown::Name) + " to another site? GAIA would fetch " +
+           visible(url, Shown::Name);
+}
+
+std::string forwardingNote(const std::string& url) {
+    const std::string passed = WebTools::forwardedUrl(url);
+    if (passed.empty()) return "";
+    const size_t from = url.find("://") + 3;
+    std::string site = url.substr(from, url.find_first_of("/?#", from) - from);
+    if (const size_t at = site.rfind('@'); at != std::string::npos) site.erase(0, at + 1);
+    return "This sends " + visible(passed, Shown::Name) + " to " + visible(site, Shown::Name) + ", another site.";
 }
 
 std::string toolRisk(const std::string& tool) {
