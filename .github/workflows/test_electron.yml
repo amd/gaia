@@ -90,7 +90,7 @@ jobs:
           python3 util/coverage_areas.py lcov tests/electron/coverage/lcov.info --lang jest \
             --base-dir tests/electron --out coverage-areas-jest.json
           mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
-          python3 util/coverage_ratchet.py check --baseline tests/coverage-baseline.json \
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
             --current coverage-areas-jest.json --head "$GITHUB_SHA" "${mode[@]}"
 
       - name: Upload coverage by area
@@ -176,7 +176,7 @@ jobs:
           python3 util/coverage_areas.py lcov src/gaia/apps/webui/coverage/lcov.info --lang vitest \
             --base-dir src/gaia/apps/webui --out coverage-areas-vitest.json
           mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
-          python3 util/coverage_ratchet.py check --baseline tests/coverage-baseline.json \
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
             --current coverage-areas-vitest.json --head "$GITHUB_SHA" "${mode[@]}"
 
       - name: Upload coverage by area

@@ -486,7 +486,7 @@ jobs:
           set -euo pipefail
           python util/coverage_areas.py cobertura coverage.xml --lang python --out coverage-areas-python.json
           mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
-          python util/coverage_ratchet.py check --baseline tests/coverage-baseline.json \
+          python util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
             --current coverage-areas-python.json --head "$GITHUB_SHA" "${mode[@]}"
 
       - name: Upload coverage by area
@@ -833,7 +833,7 @@ jobs:
           # one is needed. A missing one skips files that Linux runs.
           uv pip install --system pytest pytest-asyncio pytest-mock pytest-timeout pytest-xdist \
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
-                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk
+                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
           uv pip install --system -e ".[api]"
 
       - name: Validate packaging integrity
@@ -918,7 +918,7 @@ jobs:
           # one is needed.
           uv pip install --system pytest pytest-asyncio pytest-mock pytest-timeout pytest-xdist \
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
-                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk
+                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
           uv pip install --system -e ".[api]"
 
       - name: Validate packaging integrity

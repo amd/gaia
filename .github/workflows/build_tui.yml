@@ -360,7 +360,7 @@ jobs:
           set -euo pipefail
           python3 util/coverage_areas.py go tui/coverage.out --lang go --out coverage-areas-go.json
           mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
-          python3 util/coverage_ratchet.py check --baseline tests/coverage-baseline.json \
+          python3 util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
             --current coverage-areas-go.json --head "$GITHUB_SHA" "${mode[@]}"
 
       - name: Upload coverage by area
