@@ -2598,7 +2598,7 @@ const messages: Messages = {
     'setup.agent.gaiacppMore': 'O Rápido e leve ({name}) inicia em uma fração de segundo e usa poucos megabytes de memória. Ele está em beta, é menos testado, e mudar para ele altera estas coisas:',
     'setup.agent.diff.undo': 'As alterações de arquivos que ele faz não podem ser desfeitas pela conversa.',
     'setup.agent.diff.search': 'A pesquisa em documentos encontra palavras, não significados.',
-    'setup.agent.diff.media': 'Ele não consegue criar imagens, transcrever áudio nem transformar um documento em fala.',
+    'setup.agent.diff.media': 'Ele não consegue criar imagens nem transcrever áudio.',
     'setup.agent.diff.context': 'O medidor de contexto não mostra quão cheia está a conversa.',
     'setup.agent.notInstalledMore': 'Ele não está instalado neste PC, então não pode ser escolhido.',
     'setup.agent.cantDownload': 'Ele não está neste PC e não pode ser baixado aqui: {reason}',

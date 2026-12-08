@@ -889,6 +889,8 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.vision = !cli.noVision;
     o.visionOff = cli.noVision;
     o.screenshots = cli.screenshots;
+    o.audioFolder = [] { return gaia::gaiaAudioFolder().u8string(); };
+    o.savedVoice = gaia::savedReadAloud;
     o.fullAccess = cli.fullAccess;
     o.maxHelpers = settings.maxHelpers;
     std::error_code ec;

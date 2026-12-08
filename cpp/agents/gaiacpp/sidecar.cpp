@@ -836,6 +836,8 @@ private:
         o.documentsOff = opts_.noDocuments;
         o.vision = !opts_.noVision;
         o.visionOff = opts_.noVision;
+        o.audioFolder = [] { return gaiaAudioFolder().u8string(); };
+        o.savedVoice = savedReadAloud;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;

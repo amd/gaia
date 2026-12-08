@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gaia/agent.h>
@@ -64,6 +65,10 @@ public:
         std::string audioBaseUrl;    // empty = the agent's endpoint
         std::string imageModel;      // empty = no generate_image
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
+        // text_to_speech and dictate_document: GAIA's audio folder, which the Agent UI plays
+        // recordings from, and the read-aloud voice and speed the user saved. Unset = no speech tools.
+        std::function<std::string()> audioFolder;
+        std::function<std::pair<std::string, double>()> savedVoice;
         // The shell this agent's commands run in; unset = one per process.
         std::shared_ptr<ShellSession> shell;
         // Read on every call, so a chat can flip them mid-turn. Unset = on.
@@ -433,6 +438,7 @@ private:
     HelperTotals helperTotals_;
 
     void registerVisionTool(std::shared_ptr<const Workspace> ws);
+    void registerSpeechTools(std::shared_ptr<const Workspace> ws);
 };
 
 } // namespace gaia

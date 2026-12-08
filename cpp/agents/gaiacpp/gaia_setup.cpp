@@ -280,6 +280,46 @@ fs::path gaiaConfigFile() {
     return user.empty() ? fs::path() : user / ".gaia" / "config.json";
 }
 
+fs::path gaiaAudioFolder() {
+    fs::path dir;
+    for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
+        const std::string chosen = paths::normalize(paths::envValue(var));
+        if (!chosen.empty()) {
+            dir = fs::u8path(chosen);
+            break;
+        }
+    }
+    if (dir.empty()) {
+        const fs::path user = userHome();
+        if (user.empty()) return {};
+        dir = user / ".gaia";
+    }
+    return dir / "cache" / "audio" / "generations";
+}
+
+std::pair<std::string, double> savedReadAloud() {
+    const fs::path path = gaiaConfigFile();
+    const json cfg = readJsonObject(path);
+    const std::string fix = " Choose them again under Settings > Read aloud in the GAIA app, or remove them from the file.";
+    std::string voice;
+    if (const auto v = cfg.find("read_aloud_voice"); v != cfg.end() && !v->is_null()) {
+        if (!v->is_string()) {
+            throw std::runtime_error("GAIA's settings at " + path.u8string() + ": \"read_aloud_voice\" must be a voice name." + fix);
+        }
+        voice = v->get<std::string>();
+    }
+    double speed = 1.0;
+    if (const auto s = cfg.find("read_aloud_speed"); s != cfg.end() && !s->is_null()) {
+        // A percentage of normal speed, 50 to 200, as Python's check_read_aloud_speed takes it.
+        if (!s->is_number_integer() || s->get<long long>() < 50 || s->get<long long>() > 200) {
+            throw std::runtime_error("GAIA's settings at " + path.u8string() +
+                                     ": \"read_aloud_speed\" must be a whole percentage from 50 to 200." + fix);
+        }
+        speed = static_cast<double>(s->get<long long>()) / 100.0;
+    }
+    return {voice, speed};
+}
+
 std::string savedThinkingLevel(const std::string& modelId) {
     // Lemonade lists a user-added model with and without its "user." prefix.
     const auto key = [](std::string id) {

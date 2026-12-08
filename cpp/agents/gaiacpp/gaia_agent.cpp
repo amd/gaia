@@ -24,6 +24,7 @@
 #include <gaia/process.h>
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
+#include <gaia/speech_tools.h>
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
@@ -756,6 +757,7 @@ void GaiaAgent::registerTools() {
         }
         if (ws) m.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
         MediaTools::registerAll(toolRegistry(), std::move(m));
+        if (options_.audioFolder) registerSpeechTools(ws);
         if (options_.screenshots) {
             toolRegistry().registerTool(MediaTools::screenshotTool(
                 ws ? std::function<std::string(const std::string&)>(
@@ -1893,6 +1895,43 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         }
     };
     toolRegistry().registerTool(std::move(info));
+}
+
+void GaiaAgent::registerSpeechTools(std::shared_ptr<const Workspace> ws) {
+    SpeechToolsOptions s;
+    s.endpoint = [this] {
+        const AgentConfig c = this->config();
+        LemonadeClient normalize(LemonadeClientConfig{c.baseUrl});
+        return MediaEndpoint{normalize.baseUrl(), resolveApiKey(c)};
+    };
+    if (ws) s.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
+    s.audioFolder = options_.audioFolder;
+    s.savedVoice = options_.savedVoice;
+    s.cancelled = [this] { return isCancelled(); };
+    s.progress = [this](const std::string& message) { console().printToolProgress("dictation", message); };
+    // The listening rewrite runs on the agent's own model, one part per request, with thinking off.
+    s.ask = [this](const std::string& system, const std::string& prompt) -> std::string {
+        const AgentConfig c = this->config();
+        LemonadeClient client;
+        client.setBaseUrl(c.baseUrl);
+        client.setApiKey(resolveApiKey(c));
+        json body = {{"model", c.modelId},
+                     {"max_tokens", dictation::kRewriteMaxTokens},
+                     {"messages", json::array({{{"role", "system"}, {"content", system}},
+                                               {{"role", "user"}, {"content", prompt}}})}};
+        if (knownThinking(c.modelId)) body["chat_template_kwargs"] = {{"enable_thinking", false}};
+        const json resp = json::parse(client.chatCompletions(body));
+        const json& choice = resp.at("choices").at(0);
+        if (choice.value("finish_reason", json()).is_string() && choice["finish_reason"].get<std::string>() == "length") {
+            throw dictation::DictationError(
+                "The model ran out of room part-way through the listening script, so it would be cut short. "
+                "Dictate the document as written, or in smaller page ranges.");
+        }
+        const json& msg = choice.at("message");
+        return msg.contains("content") && msg["content"].is_string() ? stripReasoning(msg["content"].get<std::string>())
+                                                                      : std::string();
+    };
+    SpeechTools::registerAll(toolRegistry(), std::move(s));
 }
 
 namespace {
