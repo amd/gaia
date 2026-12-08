@@ -136,6 +136,12 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"remove_skill":        RiskWrite,
 	// Erases every memory and past conversation; nothing brings them back.
 	"forget_everything": RiskDestructive,
+	// Private data on screen or clipboard, or a page in the user's own browser.
+	"read_clipboard":       RiskRead,
+	"list_windows":         RiskRead,
+	"write_clipboard":      RiskWrite,
+	"open_url":             RiskWrite,
+	"search_documentation": RiskExecute,
 	// gaiacpp's names for its gated tools.
 	"bash_execute":      RiskDestructive,
 	"file_write":        RiskWrite,
@@ -182,6 +188,11 @@ var actionTitles = map[string]string{
 	"install_cli":          "Install this command line tool?",
 	"remove_skill":         "Remove this skill?",
 	"forget_everything":    "Erase all of GAIA's memory?",
+	"read_clipboard":       "Read your clipboard?",
+	"write_clipboard":      "Replace your clipboard?",
+	"list_windows":         "List your open windows?",
+	"open_url":             "Open this page in your browser?",
+	"search_documentation": "Search documentation online?",
 	"allow_path_access":    "Allow access to this location?",
 	"trust_project_folder": "Trust this folder's instructions and skills?",
 	"continue_long_turn":   "Keep going?",

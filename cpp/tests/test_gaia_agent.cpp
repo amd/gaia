@@ -1840,6 +1840,7 @@ TEST(GaiaAgentTest, ABareOutputNoRunWroteIsStillMissing) {
     t.mock.pushResponse(answer("I did not create recon_tables.xlsx."));
     json r = t.run("Read " + (t.kx / "reconciliation.md").string() + " and make recon_tables.xlsx from it.");
     EXPECT_EQ(r["result"], "I did not create recon_tables.xlsx.");
+    EXPECT_EQ(r["status"], "success") << "an answer corrected after the send-back is a finished turn";
     ASSERT_EQ(t.mock.receivedBodies().size(), 3u);
     EXPECT_NE(t.mock.receivedBodies()[2].find("no such file exists"), std::string::npos);
 }
@@ -1854,6 +1855,7 @@ TEST(GaiaAgentTest, ASaveStillClaimedAfterTheSendBackIsCorrectedForTheUser) {
     const std::string result = r["result"];
     EXPECT_EQ(result.rfind("I have now created recon_tables.xlsx.", 0), 0u) << result;
     EXPECT_NE(result.find("no such file exists"), std::string::npos) << result;
+    EXPECT_EQ(r["status"], "incomplete") << "a caller of gaiacpp -p must not read it as a success";
     ASSERT_EQ(t.mock.receivedBodies().size(), 4u) << "one send-back, then one push to call the tool";
     EXPECT_NE(t.mock.receivedBodies()[3].find("called no tool"), std::string::npos);
 }
@@ -1960,6 +1962,18 @@ TEST(GaiaAgentTest, ShellStateAndResetFollowSessionDirectory) {
 
     json afterReset = agent.toolRegistry().executeTool("get_shell_state", json::object());
     EXPECT_EQ(afterReset["cwd"], startCwd);
+}
+
+// A vague "clean it up" read the old "clean slate" wording as a match (#5025).
+TEST(GaiaAgentTest, ResetShellSessionIsNotOfferedAsACleanup) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const ToolInfo* reset = agent.toolRegistry().findTool("reset_shell_session");
+    ASSERT_NE(reset, nullptr);
+    EXPECT_EQ(reset->description.find("clean slate"), std::string::npos);
+    EXPECT_NE(reset->description.find("cleans up no files"), std::string::npos);
+    EXPECT_NE(reset->description.find("ask the user first"), std::string::npos);
 }
 
 // ---- compact models ----
@@ -3709,6 +3723,7 @@ TEST(GaiaAgentTest, AnAnswerThatSaysItWroteASourceFileNothingWroteIsNotASuccess)
     json r = agent.processQuery("write primes.c, compile it and run it");
     EXPECT_GE(mock.receivedBodies().size(), 2u) << "sent back before it is believed";
     EXPECT_NE(r.value("result", "").find("primes.c was saved, but no such file exists"), std::string::npos) << r.dump();
+    EXPECT_EQ(r.value("status", ""), "incomplete") << r.dump();
 }
 
 TEST(GaiaAgentTest, ATestsPassClaimIsSeenThroughAnAdverbOrAClosingRemark) {

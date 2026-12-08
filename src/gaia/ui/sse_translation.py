@@ -79,6 +79,7 @@ from gaia.agents.base.call_risk import (
     NEEDS_PERSON_ARG,
     RISK_NOTE_ARG,
     SCRIPT_ARG,
+    TOOL_NOTES,
     plain_risk_note,
 )
 from gaia.agents.base.person_approval import visible, visible_line, visible_strict
@@ -611,7 +612,7 @@ class CanonicalTranslator:
             # prompt's, that its text holds characters that don't show.
             note = str(args.get(RISK_NOTE_ARG) or "")
         else:
-            note = ""
+            note = TOOL_NOTES.get(tool, "")
         if note:
             summary = f"{summary}\n{note}"
         # confirm_url omitted: stateless stop-and-hand-off (D1, spec §5 / Q4).

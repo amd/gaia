@@ -449,11 +449,18 @@ class UploadStaticFiles(StaticFiles):
 
 # One upload name as the browser link carries it: the characters
 # ``quote(name, safe="")`` leaves alone, or a byte escape. Mirrors
-# UPLOAD_NAME in the web UI's markdown.ts.
-_UPLOAD_NAME_PATTERN = r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+"
+# UPLOAD_NAME in the web UI's markdown.ts. The bound is far above any real
+# file name and keeps a missing ``)`` from backtracking across a long message.
+_UPLOAD_NAME_PATTERN = r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2}){1,4096}"
+
+# A label may hold one level of bracketed text (a file named report[1].pdf),
+# but a bare ``[`` cannot start a scan to the end of the message.
+_UPLOAD_LABEL_PATTERN = r"(?:[^\[\]\n]|\[[^\[\]\n]*\])*"
 
 UPLOAD_LINK_RE = re.compile(
-    r"(?P<bang>!?)\[(?P<label>[^\]\n]*)\]\("
+    r"(?P<bang>!?)\[(?P<label>"
+    + _UPLOAD_LABEL_PATTERN
+    + r")\]\("
     + re.escape(UPLOAD_URL_PREFIX)
     + rf"(?P<name>{_UPLOAD_NAME_PATTERN})\)"
 )
