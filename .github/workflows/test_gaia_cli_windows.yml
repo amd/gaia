@@ -63,6 +63,8 @@ on:
       - 'tests/integration/test_llm.py'
       - 'tests/unit/test_asr.py'
       - 'tests/unit/test_lemonade_speech.py'
+      - 'tests/integration/test_media_live.py'
+      - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
@@ -120,6 +122,8 @@ on:
       - 'tests/integration/test_llm.py'
       - 'tests/unit/test_asr.py'
       - 'tests/unit/test_lemonade_speech.py'
+      - 'tests/integration/test_media_live.py'
+      - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   merge_group:
   workflow_dispatch:
@@ -476,6 +480,21 @@ jobs:
               echo [SUCCESS] Lemonade client integration tests passed successfully
               echo ================================================================
           )
+
+      # The speech tests above mock Lemonade; this sends real audio to real
+      # Whisper and Kokoro and checks the words come back.
+      - name: Speech in and out on real models
+        shell: cmd
+        timeout-minutes: 30
+        env:
+          PYTHONUTF8: 1
+          GAIA_RUN_MEDIA_LIVE: '1'
+          HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+        run: |
+          call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
+          python -m pytest tests\integration\test_media_live.py -k "whisper" -v -rs --tb=short --capture=sys
+          exit /b %ERRORLEVEL%
 
       - name: Debug GAIA Logs on Failure
         if: failure()

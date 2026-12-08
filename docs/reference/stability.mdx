@@ -44,6 +44,8 @@ commit being tagged**.
 | CLI tests on Linux | The `gaia` commands run end to end |
 | Release dry run on the candidate | The wheel, source package, npm package, desktop app, terminal app and Windows installer build, install on clean machines, and carry the right checksums and version |
 | Agent chat on a Ryzen AI NPU (Windows) | One real turn through the desktop app on the NPU's default model |
+| First setup on a fresh Strix Halo (Windows) | `gaia init` from nothing downloads the models and answers a real prompt |
+| Images on a Strix Halo (Windows) | SDXL-Turbo creates an image and Gemma reads the text on one |
 
 Then the publish workflow itself:
 
@@ -55,7 +57,7 @@ Then the publish workflow itself:
 Release candidates are not held by the test checks above: those run and are
 reported, so a candidate with a failing test can still reach testers. A candidate's
 own builds and install smoke tests do have to pass. The NPU chat
-on Linux is reported but does not hold a stable release today.
+and the Linux Strix Halo checks are reported but do not hold a stable release today.
 
 ### Agent evals
 

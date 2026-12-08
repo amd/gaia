@@ -122,6 +122,9 @@ def test_the_rc_report_lists_the_linux_suite_first_and_on_its_own():
         ("release_train_dryrun.yml", ()),
         ("test_npu_agent_chat.yml", (NPU_ROWS[0],)),
         ("test_npu_agent_chat.yml", (NPU_ROWS[1],)),
+        ("test_gaia_init_hw.yml", ()),
+        ("test_sd.yml", ()),
+        ("test_linux_strix_halo.yml", ()),
     ]
 
 
@@ -130,12 +133,22 @@ def test_the_final_requires_windows_npu_and_only_reports_linux():
     required = [c.jobs for c in crc.FINAL_REQUIRED if c.workflow.startswith("test_npu")]
     advisory = [(c.workflow, c.jobs) for c in crc.FINAL_ADVISORY]
     assert required == [(NPU_ROWS[0],)]
-    assert advisory == [("test_npu_agent_chat.yml", (NPU_ROWS[1],))]
+    assert advisory == [
+        ("test_npu_agent_chat.yml", (NPU_ROWS[1],)),
+        ("test_linux_strix_halo.yml", ()),
+    ]
+
+
+def test_a_final_requires_cold_setup_and_images_on_real_hardware():
+    required = {c.workflow for c in crc.FINAL_REQUIRED}
+    assert {"test_gaia_init_hw.yml", "test_sd.yml"} <= required
+    # A persistent, shared lab box: reported, never holding the release.
+    assert "test_linux_strix_halo.yml" not in required
 
 
 def test_a_push_run_that_skipped_the_linux_npu_row_does_not_pass_as_it():
     # A main push starts only the Windows row; the Linux row is skipped.
-    (linux,) = crc.FINAL_ADVISORY
+    (linux,) = [c for c in crc.FINAL_ADVISORY if c.workflow.startswith("test_npu")]
     jobs = {1: [job(NPU_ROWS[0]), job(NPU_ROWS[1], "skipped")]}
     v = crc.judge(linux, [run("success")], "amd/gaia", "v1.0.0", _jobs_for(jobs))
     assert v.state == "failed"

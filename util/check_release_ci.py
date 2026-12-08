@@ -85,6 +85,14 @@ _NPU_WHY = (
     "and the gaia-agent sidecar, on Windows and Linux Strix Halo (#6632)"
 )
 
+# Real models on real hardware, from the state a new user starts in.
+_INIT_HW_WHY = "a cold `gaia init` on a fresh Strix Halo, then a real prompt (#1655)"
+_MEDIA_HW_WHY = "creating an image with SDXL-Turbo and reading one with Gemma"
+_LINUX_HALO_WHY = (
+    "a fresh Linux install, the daemon, the memory guard and both agent "
+    "programs on a real Strix Halo"
+)
+
 # Which test_unit.yml runs count. Pull requests and the merge queue select tests
 # on every system, and a push to main selects them on Windows and macOS. An RC
 # report, which never dispatches, still reads push runs; a final needs the full
@@ -119,6 +127,9 @@ RC_REPORTED = (
     Check("release_train_dryrun.yml", remedy_args="-f rc_tag={tag}", why=_DRY_RUN_WHY),
     Check("test_npu_agent_chat.yml", jobs=(_NPU_WINDOWS,), why=_NPU_WHY),
     Check("test_npu_agent_chat.yml", jobs=(_NPU_LINUX,), why=_NPU_WHY),
+    Check("test_gaia_init_hw.yml", why=_INIT_HW_WHY),
+    Check("test_sd.yml", why=_MEDIA_HW_WHY),
+    Check("test_linux_strix_halo.yml", why=_LINUX_HALO_WHY),
 )
 
 # The dry run takes an RC name, so the gate never starts one for a final: run
@@ -134,11 +145,18 @@ FINAL_REQUIRED = (
         why=_DRY_RUN_WHY,
     ),
     Check("test_npu_agent_chat.yml", jobs=(_NPU_WINDOWS,), why=_NPU_WHY),
+    Check("test_gaia_init_hw.yml", why=_INIT_HW_WHY),
+    Check("test_sd.yml", why=_MEDIA_HW_WHY),
 )
 
 # The Linux NPU row goes back into FINAL_REQUIRED once the Linux Strix Halo
 # runners lock enough memory for the NPU model (#6764).
-FINAL_ADVISORY = (Check("test_npu_agent_chat.yml", jobs=(_NPU_LINUX,), why=_NPU_WHY),)
+# The Linux Strix Halo pool is a persistent, shared lab box, so its run is
+# reported like the Linux NPU row, not required.
+FINAL_ADVISORY = (
+    Check("test_npu_agent_chat.yml", jobs=(_NPU_LINUX,), why=_NPU_WHY),
+    Check("test_linux_strix_halo.yml", why=_LINUX_HALO_WHY),
+)
 
 # Jobs in publish.yml itself that approve-publish requires on a candidate: they
 # build the candidate and smoke-test those artifacts. Listed here so the whole
@@ -285,7 +303,9 @@ def _api(url: str, token: str, body: dict | None = None):
             limited = _rate_limited(e, detail)
             if limited is not None:
                 raise limited from e
-            hint = " The job needs `actions: write` permission." if e.code == 403 else ""
+            hint = (
+                " The job needs `actions: write` permission." if e.code == 403 else ""
+            )
             raise RuntimeError(
                 f"{req.get_method()} {url} returned HTTP {e.code}: {detail!r}.{hint}"
             ) from e
