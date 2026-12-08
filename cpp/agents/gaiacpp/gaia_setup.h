@@ -9,7 +9,9 @@
 
 #include <filesystem>
 #include <iosfwd>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "gaia/lemonade_client.h"
 #include "gaia/types.h"
@@ -160,5 +162,41 @@ DownloadPrompt terminalPrompt();
 /// Endpoints that are not Lemonade, and cloud models, are left to the server.
 void checkServerAndModel(LemonadeClient& client, const std::string& model, const ServerOrigin& origin,
                          bool yes, const DownloadPrompt& prompt);
+
+/// Minimum Lemonade Server version required by GAIA (pinned from src/gaia/version.py).
+const char* minLemonadeVersion();
+
+/// Parse a dotted release or CalVer string (e.g. "2026.50.3", "2026.44.1~12.abc",
+/// "v11.9.0") into up to 3 integer components, matching gaia.version.parse_version().
+std::optional<std::vector<int>> parseLemonadeVersion(const std::string& version);
+
+/// True when `found` >= `minimum`, false when older, std::nullopt when either
+/// version is missing or unparseable (indeterminate, never a fake pass).
+std::optional<bool> lemonadeVersionMeetsMin(const std::string& found, const std::string& minimum);
+
+/// Compare two Lemonade model IDs tolerating case and a leading "user." prefix
+/// (mirrors Python's _model_ids_match).
+bool modelIdsMatch(const std::string& a, const std::string& b);
+
+/// Read-only readiness probe result backing GET /v1/gaia/init.
+struct InitProbeResult {
+    bool ready = false;
+    bool reachable = false;
+    std::string baseUrl;
+    std::optional<std::string> version;
+    std::string minVersion;
+    std::optional<bool> compatible;
+    std::string modelId;
+    bool modelPresent = false;
+    std::optional<bool> modelLoadable;
+    std::optional<int> ctxSize;
+    std::optional<std::string> hint;
+};
+
+/// Read-only readiness check: verifies the server answers, its Lemonade version
+/// clears `minVersion`, and `modelId` is present in its /models catalog.
+InitProbeResult probeInitReadiness(LemonadeClient& client, const ServerOrigin& origin,
+                                   const std::string& modelId,
+                                   const std::string& minVersion = minLemonadeVersion());
 
 }  // namespace gaia
