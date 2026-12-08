@@ -3311,6 +3311,29 @@ bool onlyFindsOrShows(const std::string& command) {
     return any;
 }
 
+bool onlyShowsText(const std::string& command);
+
+// A command that only asks git about the repository: each part a `cd`, text shown, or a git command
+// that reads (`git status`, `cd repo && git log -1`, `GIT_PAGER=cat git diff`). `git submodule
+// foreach 'make test'` or `git bisect run pytest` run something else.
+bool onlyAsksGit(const std::string& command) {
+    static const std::regex reads(
+        R"(^\s*(?:[A-Za-z_]\w*=\S*\s+)*git(?:\s+(?:-C|-c)\s+\S+|\s+--no-pager|\s+--git-dir=\S+)*\s+)"
+        R"((?:status|diff|log|show|branch|rev-parse|ls-files|remote|describe|blame|reflog|shortlog|tag|config\s+--get))"
+        R"((?:\s|$))");
+    static const std::regex cd(R"(^\s*(?:cd|pushd|popd)(?:\s|$))");
+    bool asks = false;
+    for (const std::string& segment : shellSegments(command)) {
+        if (segment.find_first_not_of(" \t\r") == std::string::npos) continue;
+        if (std::regex_search(segment, reads)) {
+            asks = true;
+            continue;
+        }
+        if (!std::regex_search(segment, cd) && !onlyShowsText(segment)) return false;
+    }
+    return asks;
+}
+
 // Printing text or an old log shows a summary without running anything: `echo "4 passed in 0.1s"`,
 // `cat pytest.log | tail -3`, `echo done && echo "4 passed"`, `python -c "print('4 passed')"`,
 // `tail -50 "$(ls -t logs/*.log | head -1)"`.
@@ -3698,9 +3721,8 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
             runner && onlySetsUpRunner(command.substr(runner->partFrom, runner->partTo - runner->partFrom));
         // A command the claim names counts by its exit code, unless it exited 0 having printed nothing,
         // or only shows text, finds a file or asks git (`echo ok`, `cat pytest.log`, `git status`).
-        static const std::regex gitCommand(R"(^\s*git\s)");
         const bool claimsRun = namedByClaim(command) && !onlyShowsText(command) && !onlyFindsOrShows(command) &&
-                               !std::regex_search(command, gitCommand) &&
+                               !onlyAsksGit(command) &&
                                ((run.exitCode && *run.exitCode != 0) ||
                                                          run.text.find_first_not_of(" \t\r\n") != std::string::npos);
         if (!ranTests && !claimsRun && (!runner || setsUp || onlyShowsText(command))) {
