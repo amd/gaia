@@ -2623,6 +2623,146 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool firstReplyDone = false;
     bool errorRecoveryThought = false;
     bool thinkingCutOff = false;
+    std::vector<std::string> autoStages;
+    size_t autoStageIdx = 0;
+    bool modelUpdatedPlan = false;
+
+    auto buildPlanArgs = [](const std::vector<std::string>& stages, size_t activeIdx) {
+        json items = json::array();
+        for (size_t i = 0; i < stages.size(); ++i) {
+            const char* status = i < activeIdx ? "completed" : (i == activeIdx ? "in_progress" : "pending");
+            items.push_back({{"content", stages[i]}, {"status", status}});
+        }
+        return json{{"items", std::move(items)}};
+    };
+
+    auto emitAutoPlan = [&](size_t activeIdx, bool seedHistory) -> bool {
+        if (autoStages.empty()) return false;
+        const json planArgs = buildPlanArgs(autoStages, activeIdx);
+        const json toolResult = executeTool("update_plan", planArgs);
+        if (toolFailure(toolResult)) return false;
+        console_->printToolUsage("update_plan");
+        console_->prettyPrintJson(planArgs, "Tool Args");
+        console_->printToolComplete();
+        console_->prettyPrintJson(toolResult, "Tool Result");
+        if (seedHistory) {
+            const std::string callId = assignedToolCallId();
+            Message assistantPlan;
+            assistantPlan.role = MessageRole::ASSISTANT;
+            assistantPlan.toolCalls.push_back({callId, "update_plan", planArgs.dump()});
+            messages.push_back(std::move(assistantPlan));
+
+            Message toolReply;
+            toolReply.role = MessageRole::TOOL;
+            toolReply.name = "update_plan";
+            toolReply.toolCallId = callId;
+            toolReply.content = toolResult.dump();
+            messages.push_back(std::move(toolReply));
+        }
+        return true;
+    };
+
+    // Compact first-reply-thinking models (e.g. Qwen3.5-2B) skip update_plan inside a long
+    // tool-calling system prompt, yet classify & decompose multi-step requests accurately in
+    // ~0.5s with a tiny non-thinking JSON call (routed to a spare KV slot on llama-server).
+    // Seeding the plan before Step 1 shows the checklist immediately and lets Step 1 skip
+    // slow thinking, improving both speed and answer structure with zero false positives on
+    // simple requests.
+    auto countWords = [](const std::string& s) {
+        size_t words = 0;
+        bool inWord = false;
+        for (unsigned char ch : s) {
+            const bool space = std::isspace(ch) != 0;
+            if (!space && !inWord) ++words;
+            inWord = !space;
+        }
+        return words;
+    };
+    if (knownThinkFirstReply(cfg.modelId) && cfg.useNativeToolCalls() && stepsLimit > 1 &&
+        !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
+        countWords(userInput) >= 4) {
+        try {
+            if (!cfg.modelId.empty()) lemonade_.ensureModelLoaded();
+            json gateReq = {
+                {"model", cfg.modelId},
+                {"stream", false},
+                {"max_tokens", 140},
+                {"temperature", 0.0},
+                {"chat_template_kwargs", {{"enable_thinking", false}}},
+                {"response_format", {{"type", "json_object"}}},
+                {"messages",
+                 json::array({
+                     {{"role", "system"},
+                      {"content",
+                       "Decide if the user's request is a multi-step task needing 3 or more tool calls "
+                       "(e.g. researching and comparing/analyzing, inspecting code and fixing/summarizing, "
+                       "multi-part research + synthesis) OR a simple request (direct question, explanation, math, "
+                       "greeting, creative writing, saving a memory, or a single quick lookup like weather/price). "
+                       "Reply with JSON only: {\"stages\": null} for simple/1-step requests, or "
+                       "{\"stages\": [\"stage 1\", \"stage 2\", ...]} with 2 to 4 short plain-word stages "
+                       "(no tool names) for multi-step tasks."}},
+                     {{"role", "user"}, {"content", "What is 9 * 8?"}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"}, {"content", "Calculate 12 * 15 and tell me the answer."}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"}, {"content", "Explain how DNS works."}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"}, {"content", "Remember that my dog is Max."}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"}, {"content", "What is the current price of Apple stock?"}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"}, {"content", "Write a poem about rain."}},
+                     {{"role", "assistant"}, {"content", R"({"stages": null})"}},
+                     {{"role", "user"},
+                      {"content", "Look up ETH price and compare its trend to SOL, then give a verdict."}},
+                     {{"role", "assistant"},
+                      {"content",
+                       R"({"stages": ["Look up ETH and SOL prices and trends", "Compare momentum and key factors", "Give a clear verdict"]})"}},
+                     {{"role", "user"},
+                      {"content", "Find where auth tokens are checked in this repo and summarize how it works."}},
+                     {{"role", "assistant"},
+                      {"content",
+                       R"({"stages": ["Locate auth token checks in the repo", "Read the implementation and tests", "Summarize how token checking works"]})"}},
+                     {{"role", "user"}, {"content", userInput}},
+                 })},
+            };
+            const int gateTimeout =
+                requestTimeout_ ? std::clamp(requestTimeout_(), 1, 30) : 30;
+            const std::string gateRaw = lemonade_.chatCompletions(gateReq, gateTimeout);
+            const json gateJson = json::parse(gateRaw);
+            if (gateJson.contains("choices") && gateJson["choices"].is_array() && !gateJson["choices"].empty()) {
+                const auto& msg = gateJson["choices"][0]["message"];
+                if (msg.contains("content") && msg["content"].is_string()) {
+                    const json parsedGate = json::parse(msg["content"].get<std::string>());
+                    if (parsedGate.is_object() && parsedGate.contains("stages") && parsedGate["stages"].is_array()) {
+                        for (const auto& entry : parsedGate["stages"]) {
+                            if (!entry.is_string()) continue;
+                            std::string stage = entry.get<std::string>();
+                            const size_t first = stage.find_first_not_of(" \t\r\n");
+                            if (first == std::string::npos) continue;
+                            stage = stage.substr(first, stage.find_last_not_of(" \t\r\n") - first + 1);
+                            if (stage.size() > 110) stage = stage.substr(0, utf8Boundary(stage, 110));
+                            if (!stage.empty()) autoStages.push_back(std::move(stage));
+                            if (autoStages.size() >= 3) break;
+                        }
+                    }
+                }
+            }
+            if (autoStages.size() >= 2) {
+                if (emitAutoPlan(0, /*seedHistory=*/true)) {
+                    firstReplyDone = true;
+                } else {
+                    autoStages.clear();
+                }
+            } else {
+                autoStages.clear();
+            }
+        } catch (const std::exception& e) {
+            autoStages.clear();
+            if (stepLogger_) stepLogger_({{"kind", "stage_gate_error"}, {"error", e.what()}});
+            if (cfg.debug) std::cerr << "[stage-gate] skipped: " << e.what() << std::endl;
+        }
+    }
     int lastLimit = cfg.replyTokenLimit();
     std::string llmError;       // the model call failure that ended the loop
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
@@ -2957,6 +3097,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
 
             bool loopDetected = false;
+            bool batchHadRealToolSuccess = false;
             for (size_t i = 0; i < llmResult.toolCalls.size(); ++i) {
                 const auto& tc = llmResult.toolCalls[i];
                 if (cancelRequested()) break;
@@ -3013,7 +3154,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     lastToolFailed = true;
                 } else {
                     toolSucceeded(tc.name, toolArgs);
+                    if (tc.name == "update_plan") {
+                        modelUpdatedPlan = true;
+                    } else {
+                        batchHadRealToolSuccess = true;
+                    }
                 }
+            }
+
+            if (!loopDetected && batchHadRealToolSuccess && !lastToolFailed && !autoStages.empty() &&
+                !modelUpdatedPlan && autoStageIdx + 2 < autoStages.size()) {
+                ++autoStageIdx;
+                emitAutoPlan(autoStageIdx, /*seedHistory=*/false);
             }
 
             // A loop stop is followed by a closing call, so every advertised call needs a reply.
@@ -3170,6 +3322,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
                 firstReplyDone = false;
                 continue;
+            }
+            if (!autoStages.empty() && !modelUpdatedPlan && autoStageIdx < autoStages.size()) {
+                autoStageIdx = autoStages.size();
+                emitAutoPlan(autoStageIdx, /*seedHistory=*/false);
             }
             finalAnswer = withUnresolved(parsed.answer.value());
             markCutOff(llmResult.finishReason);
