@@ -422,12 +422,14 @@ class _Lemonade(LemonadeClient):
         self.sent.append((method, verb, data))
         if verb == "install":
             self.install_timeouts.append(timeout)
+            recipe = self.info["recipes"].get(data["recipe"], {})
+            entry = recipe.get("backends", {}).get(data["backend"], {})
             if data.get("force"):
                 if self.force_error:
                     raise LemonadeClientError(self.force_error)
-                self._flm()["state"] = self.after_force
+                entry["state"] = self.after_force
             else:
-                self._flm()["state"] = self.after_install
+                entry["state"] = self.after_install
         if verb == "pull" and self._flm()["state"] != "installed":
             raise LemonadeClientError(
                 "When registering a new model, the model name must include the "
@@ -610,16 +612,92 @@ def test_setup_leaves_an_installed_npu_runtime_alone(monkeypatch):
     assert _installs(client) == []
 
 
-def test_setup_installs_a_stale_llamacpp_once_as_before(monkeypatch):
-    # A stale llama.cpp still loads models, so an offline re-run must not fail.
+def _llamacpp(state, version="b11393"):
     info = _system_info()
     info["recipes"]["llamacpp"] = {
-        "backends": {"vulkan": {"state": "update_required", "version": "b11393"}}
+        "backends": {"vulkan": {"state": state, "version": version}}
     }
-    client = _Lemonade(info)
+    return info
+
+
+def _setup_warnings(monkeypatch, client):
     cmd, errors = _setup(monkeypatch, client)
+    warnings = []
+    monkeypatch.setattr(cmd, "_print_warning", warnings.append)
+    return cmd, errors, warnings
+
+
+def test_setup_forces_a_llamacpp_update_lemonade_deferred(monkeypatch):
+    client = _Lemonade(_llamacpp("update_required"), after_install="update_required")
+    cmd, errors, warnings = _setup_warnings(monkeypatch, client)
     assert cmd._install_backend("llamacpp:vulkan", "llamacpp") is True
-    assert _installs(client) == [{"recipe": "llamacpp", "backend": "vulkan"}]
+    assert errors == [] and warnings == []
+    assert _installs(client)[-1] == {
+        "recipe": "llamacpp",
+        "backend": "vulkan",
+        "force": True,
+    }
+
+
+def test_setup_keeps_a_working_old_llamacpp_when_the_update_fails(monkeypatch):
+    # Offline: the old build still runs models, so setup goes on and says why.
+    client = _Lemonade(
+        _llamacpp("update_required"),
+        after_install="update_required",
+        force_error="Couldn't connect to server",
+    )
+    cmd, errors, warnings = _setup_warnings(monkeypatch, client)
+    assert cmd._install_backend("llamacpp:vulkan", "llamacpp") is True
+    assert errors == []
+    assert len(warnings) == 1
+    assert "b11393" in warnings[0] and "Couldn't connect to server" in warnings[0]
+    assert "Models still run on it" in warnings[0]
+
+
+def test_setup_says_an_old_llamacpp_was_kept_after_forcing(monkeypatch):
+    client = _Lemonade(
+        _llamacpp("update_available"),
+        after_install="update_available",
+        after_force="update_available",
+    )
+    cmd, errors, warnings = _setup_warnings(monkeypatch, client)
+    assert cmd._install_backend("llamacpp:vulkan", "llamacpp") is True
+    assert errors == [] and len(warnings) == 1
+    assert "update_available" in warnings[0]
+    assert len(_installs(client)) == 2
+
+
+def test_setup_fails_when_a_first_llamacpp_install_never_lands(monkeypatch):
+    # No old build to fall back on: models can't run, so setup stops.
+    client = _Lemonade(
+        _llamacpp("installable", version=""),
+        after_install="installable",
+        after_force="installable",
+    )
+    cmd, errors, warnings = _setup_warnings(monkeypatch, client)
+    assert cmd._install_backend("llamacpp:vulkan", "llamacpp") is False
+    assert warnings == [] and len(errors) == 1
+    assert "isn't ready after installing" in errors[0]
+
+
+def test_setup_trusts_a_lemonade_that_reports_no_llamacpp_state(monkeypatch):
+    # Older Lemonades list no recipes; the install's own success stands.
+    client = _Lemonade(_system_info())
+    cmd, errors, warnings = _setup_warnings(monkeypatch, client)
+    assert cmd._install_backend("llamacpp:vulkan", "llamacpp") is True
+    assert errors == [] and warnings == []
+
+
+def test_setup_fails_when_a_first_llamacpp_download_errors(monkeypatch):
+    client = _Lemonade(
+        _llamacpp("installable", version=""),
+        after_install="installable",
+        force_error="Couldn't connect to server",
+    )
+    cmd, errors, warnings = _setup_warnings(monkeypatch, client)
+    assert cmd._install_backend("llamacpp:vulkan", "llamacpp") is False
+    assert warnings == []
+    assert "Couldn't connect to server" in errors[0]
 
 
 @pytest.mark.parametrize(
