@@ -276,6 +276,8 @@ add_library(gaia_core
     src/json_utils.cpp
     src/http_client.cpp
     src/lemonade_client.cpp
+    src/local_only.cpp
+    src/planted_instructions.cpp
     src/agent.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
@@ -576,6 +578,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_database.cpp
         tests/test_api_server.cpp
         tests/test_web_fetch_limits.cpp
+        tests/test_parity_guards.cpp
     )
 
     target_link_libraries(tests_mock PRIVATE

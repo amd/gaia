@@ -64,6 +64,14 @@ GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
 /// Workspace::readsStayInside(). Anything uncertain is false.
 GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell = true);
 
+/// Why `command` may not run because it reads a credential file, or "" when it names none.
+/// Counts a file given to a program that prints, searches, copies, encodes or uploads it
+/// (cat, grep, sed, cp, base64, openssl, Get-Content, curl -F x=@f...), one read with `<`,
+/// and one sourced. Relative words resolve against `cwd` ("" = the current folder); a bare
+/// word counts only when that file exists, since grep's pattern is no file. A wildcard
+/// is left to the workspace check, which asks. No approval lifts this refusal.
+GAIA_API std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd);
+
 struct ToolInfo;
 
 /// Why `tool` must not run while the internet is off for a chat, or "" when

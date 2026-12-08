@@ -191,7 +191,7 @@ When a tool's policy is `CONFIRM`, the registry calls a `ToolConfirmCallback` be
 ```cpp
 enum class ToolConfirmResult {
     ALLOW_ONCE,    // Execute this one call; ask again next time
-    ALWAYS_ALLOW,  // Execute and remember the permission permanently
+    ALWAYS_ALLOW,  // Execute and remember the permission (see below)
     DENY,          // Reject this call; return an error to the LLM
 };
 
@@ -307,6 +307,8 @@ auto names = store.allAllowed();                 // list
 ```
 
 The store is global — all GAIA agents on the machine share one allowed set.
+
+A grant is keyed on what the call can do. A tool with a `grantScope` is granted for that scope only; an MCP tool, or a tool with `allowAlways = false` (such as `generate_image`), is never granted, so its "always" answer allows that one call and the next call asks again. `offersAlways(tool, args)` in `<gaia/tool_registry.h>` says whether a card should offer "always" at all. The GAIA agent (`gaiacpp`) keeps its grants in memory, for one run only, and never reads this file.
 
 <Warning>
   **Known limitation:** Permissions are stored by tool name only, with no per-agent namespacing. If two agents both register a tool named `read_file`, a user's "Always Allow" decision for one agent applies to both. Use distinct tool names if you need per-agent permission boundaries.
