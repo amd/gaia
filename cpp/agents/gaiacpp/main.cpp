@@ -169,6 +169,9 @@ struct Cli {
     bool acceptEdits = false;
     std::vector<std::string> allowDirs;
     std::vector<std::string> disallowedTools;
+    std::vector<std::string> allowedTools;
+    std::optional<double> maxTurnSeconds;
+    std::optional<long long> maxTurnTokens;
     std::string skillManifest, skillSet;
     bool debug = false;
     bool dev = false;
@@ -240,6 +243,12 @@ void printUsage() {
         "                            on disk (otherwise asked; refused with no terminal)\n"
         "  --cwd DIR                 Work in DIR\n"
         "  --max-steps N             Step budget (default 1000; 0 = no limit)\n"
+        "  --max-turn-seconds S      End a turn once it has run S seconds (decimals allowed;\n"
+        "                            0 = no limit; settings \"maxTurnSeconds\"). The result\n"
+        "                            is incomplete, with stop_reason time_limit_reached\n"
+        "  --max-turn-tokens N       End a turn once its model calls have used N tokens\n"
+        "                            (0 = no limit; settings \"maxTurnTokens\"); stop_reason\n"
+        "                            token_limit_reached\n"
         "  --max-helpers N           Read-only helpers delegate_task runs at once. Default:\n"
         "                            what the model serves (its slot count up to 4 locally,\n"
         "                            8 on a cloud model). 0 turns the tool off\n"
@@ -275,6 +284,11 @@ void printUsage() {
         "  --disallowed-tools TOOLS  Tools the agent may not see or call, comma- or\n"
         "                            space-separated, with * globs (e.g. 'web_*,mcp_github_*').\n"
         "                            Repeatable. A name that matches no tool is an error\n"
+        "  --allowed-tools TOOLS     The only tools the agent may see or call, written as for\n"
+        "                            --disallowed-tools. Any other tool, including one an MCP\n"
+        "                            server or skill adds later, is withheld; a tool both lists\n"
+        "                            name is withheld. Repeatable; with \"allowedTools\" in\n"
+        "                            the settings file, it narrows that list\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory\n"
         "  --full-access             Let the tools reach any path the user can, and run\n"
@@ -367,6 +381,33 @@ int contextSizeFromEnv() {
 
 bool validTemperature(double t) { return std::isfinite(t) && t >= 0.0 && t <= 2.0; }
 
+// --max-turn-seconds: what "maxTurnSeconds" takes, 0 (no limit) to 1e9.
+double toTurnSeconds(const std::string& flag, const std::string& v) {
+    double s = std::numeric_limits<double>::quiet_NaN();
+    try {
+        size_t used = 0;
+        s = std::stod(v, &used);
+        if (used != v.size()) s = std::numeric_limits<double>::quiet_NaN();
+    } catch (const std::exception&) {
+    }
+    // A comparison, not isfinite: it refuses NaN and infinity too.
+    if (!(s >= 0.0 && s <= 1e9)) {
+        usageError(flag + " needs a number of seconds from 0 (no limit) to 1e9, got '" + v + "'");
+    }
+    return s;
+}
+
+// --max-turn-tokens: what "maxTurnTokens" takes, a whole number, 0 for no limit.
+long long toTurnTokens(const std::string& flag, const std::string& v) {
+    try {
+        size_t used = 0;
+        const long long n = std::stoll(v, &used);
+        if (used == v.size() && n >= 0) return n;
+    } catch (const std::exception&) {
+    }
+    usageError(flag + " needs a whole number of tokens, 0 for no limit, got '" + v + "'");
+}
+
 double toTemperature(const std::string& flag, const std::string& v) {
     double t = std::numeric_limits<double>::quiet_NaN();
     try {
@@ -416,7 +457,7 @@ void applyYolo(Cli& cli) {
 }
 
 // Comma- or space-separated tool names or globs, as the Python agent's --disallowed-tools takes.
-void addToolPatterns(std::vector<std::string>& out, const std::string& value) {
+void addToolPatterns(std::vector<std::string>& out, const std::string& value, const std::string& flag) {
     const size_t before = out.size();
     std::string cur;
     for (const char c : value + ",") {
@@ -427,7 +468,7 @@ void addToolPatterns(std::vector<std::string>& out, const std::string& value) {
             cur += c;
         }
     }
-    if (out.size() == before) usageError("--disallowed-tools needs at least one tool name");
+    if (out.size() == before) usageError(flag + " needs at least one tool name");
 }
 
 // --bare: none of the features that reach past the model, the files and the shell. The shell
@@ -529,7 +570,10 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-documents") cli.noDocuments = true;
         else if (a == "--no-vision") cli.noVision = true;
         else if (a == "--screenshots") cli.screenshots = true;
-        else if (a == "--disallowed-tools") addToolPatterns(cli.disallowedTools, need(i, a));
+        else if (a == "--disallowed-tools") addToolPatterns(cli.disallowedTools, need(i, a), a);
+        else if (a == "--allowed-tools") addToolPatterns(cli.allowedTools, need(i, a), a);
+        else if (a == "--max-turn-seconds") cli.maxTurnSeconds = toTurnSeconds(a, need(i, a));
+        else if (a == "--max-turn-tokens") cli.maxTurnTokens = toTurnTokens(a, need(i, a));
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
         else if (a == "--full-access") cli.fullAccess = true;
         else if (a == "--dangerously-skip-permissions") cli.skipPermissions = true;
@@ -630,12 +674,18 @@ void checkRoleKeys(const gaia::json& j, const std::string& where) {
     for (const char* key : {"skillSet", "skillManifest"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
     }
-    if (!j.contains("disallowedTools")) return;
-    const gaia::json& tools = j["disallowedTools"];
-    const bool ok = tools.is_array() && std::all_of(tools.begin(), tools.end(), [](const gaia::json& t) {
-        return t.is_string() && t.get<std::string>().find_first_not_of(" \t\r\n") != std::string::npos;
-    });
-    if (!ok) fail("disallowedTools", "a list of tool names or globs, such as [\"web_*\"]");
+    for (const char* key : {"disallowedTools", "allowedTools"}) {
+        if (!j.contains(key)) continue;
+        const gaia::json& tools = j[key];
+        const bool ok = tools.is_array() && std::all_of(tools.begin(), tools.end(), [](const gaia::json& t) {
+            return t.is_string() && t.get<std::string>().find_first_not_of(" \t\r\n") != std::string::npos;
+        });
+        if (!ok) fail(key, "a list of tool names or globs, such as [\"web_*\"]");
+    }
+    // An empty allow-list would read as no list at all: said, not guessed.
+    if (j.contains("allowedTools") && j["allowedTools"].empty()) {
+        fail("allowedTools", "at least one tool name or glob (leave the key out to allow every tool)");
+    }
 }
 
 // Edits that turn `a` into `b`, letter case aside.
@@ -836,6 +886,7 @@ void applyRole(gaia::SidecarOptions& so, const Cli& cli) {
     so.skillManifest = role.value("skillManifest", "");
     so.skillSet = role.value("skillSet", "");
     so.disallowedTools = role.value("disallowedTools", std::vector<std::string>{});
+    so.allowedTools = role.value("allowedTools", std::vector<std::string>{});
     so.settingsFile = file.string();
 }
 
@@ -939,6 +990,8 @@ Settings buildSettings(const Cli& cli) {
     if (cli.ctxSize > 0) merged["contextSize"] = cli.ctxSize;
     if (cli.maxTokens > 0) merged["maxTokens"] = cli.maxTokens;
     if (cli.maxSteps > 0) merged["maxSteps"] = cli.maxSteps;
+    if (cli.maxTurnSeconds) merged["maxTurnSeconds"] = *cli.maxTurnSeconds;
+    if (cli.maxTurnTokens) merged["maxTurnTokens"] = *cli.maxTurnTokens;
     if (!cli.effort.empty()) merged["reasoningEffort"] = cli.effort;
     if (cli.temperature) merged["temperature"] = *cli.temperature;
     if (cli.temperature) userTemperature = true;
@@ -1178,7 +1231,8 @@ void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli, const Settings& s
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
         ~ToStderr() { std::cout.rdbuf(saved); }
     } redirect;
-    agent.applyLaunchConfig(cli.disallowedTools, settings.file.empty() ? "" : "settings file " + settings.file);
+    agent.applyLaunchConfig(cli.disallowedTools, settings.file.empty() ? "" : "settings file " + settings.file,
+                            nullptr, cli.allowedTools);
 }
 
 std::string readAll(std::istream& in) {
@@ -1725,6 +1779,8 @@ int runPrint(const Cli& cli) {
         out["max_steps"] = stepsLimit == (std::numeric_limits<int>::max)() ? gaia::json(nullptr) : gaia::json(stepsLimit);
         out["step_limit_reached"] = status != "success" && result.value("steps_taken", 0) >= stepsLimit;
     }
+    // What ended an incomplete turn early, such as time_limit_reached; absent when nothing did.
+    if (result.contains("stop_reason") && result["stop_reason"].is_string()) out["stop_reason"] = result["stop_reason"];
     if (!cli.noSessionPersistence) {
         if (sessionSaveError.empty()) {
             out["session_id"] = session.id;
@@ -2021,6 +2077,18 @@ int main(int argc, char** argv) {
             if (!cli.disallowedTools.empty()) {
                 usageError("--disallowed-tools doesn't apply to the GAIA daemon's agent: set \"disallowedTools\" "
                            "in its settings file, or send disallowed_tools with each /query instead");
+            }
+            if (!cli.allowedTools.empty()) {
+                usageError("--allowed-tools doesn't apply to the GAIA daemon's agent: set \"allowedTools\" "
+                           "in its settings file, or send allowed_tools with each /query instead");
+            }
+            if (cli.maxTurnSeconds) {
+                usageError("--max-turn-seconds doesn't apply to the GAIA daemon's agent: "
+                           "send time_limit with each /query instead");
+            }
+            if (cli.maxTurnTokens) {
+                usageError("--max-turn-tokens doesn't apply to the GAIA daemon's agent, which has no per-turn "
+                           "token limit; only a time limit (time_limit on each /query) is available there");
             }
             gaia::SidecarOptions so;
             so.host = cli.host;

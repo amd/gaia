@@ -224,7 +224,7 @@ rebuild against each release.
 |---|---|
 | Stable | `agent.h`, `types.h`, `tool_registry.h`, `console.h`, `security.h`, `export.h` |
 | Experimental | Every other header under `gaia/`, including `gaia/testing/mock_llm_server.h` |
-| Experimental for this release, though in a stable header | Events (`postEvent`, `processEvents`, `setEventReadyCallback`, `eventInbox`, `adoptEvents`), the run budget (`maxTurnTokens`, `maxTurnSeconds`, `stopReason`, `countTokensToward`), `addCancelCheck`, and `withholdTools` / `withheldPatterns` / `isWithheld` / `preApprove` / `AgentConfig::disallowedTools` |
+| Experimental for this release, though in a stable header | Events (`postEvent`, `processEvents`, `setEventReadyCallback`, `eventInbox`, `adoptEvents`), the run budget (`maxTurnTokens`, `maxTurnSeconds`, `stopReason`, `countTokensToward`), `addCancelCheck`, and `withholdTools` / `withheldPatterns` / `allowOnlyTools` / `allowedPatternSets` / `isWithheld` / `preApprove` / `AgentConfig::disallowedTools` / `AgentConfig::allowedTools` |
 
 The other additions of this release sit in experimental headers already: the MCP
 progress, cancel and `alwaysAllow` hooks (`mcp_client.h`), `JsonEventOutputHandler`'s

@@ -67,9 +67,11 @@ HelperWidth helperWidth(const std::string& modelId, const std::string& baseUrl,
 // ---- HelperAgent ----
 
 HelperAgent::HelperAgent(const AgentConfig& config, std::shared_ptr<const Workspace> workspace,
-                         const std::vector<std::string>& withheld)
+                         const std::vector<std::string>& withheld,
+                         const std::vector<std::vector<std::string>>& allowed)
     : Agent(config), workspace_(std::move(workspace)) {
     toolRegistry().withholdTools(withheld, false);
+    for (const auto& list : allowed) toolRegistry().allowOnlyTools(list, false);
     // The parent's settings as they are, not as this process's environment would reset them.
     setConfig(config);
     setOutputHandler(std::make_unique<SilentConsole>(true));
@@ -349,6 +351,7 @@ json GaiaAgent::delegateTasks(const json& args) {
     releaseNpu();
 
     const std::vector<std::string> withheld = tools().withheldPatterns();
+    const std::vector<std::vector<std::string>> allowed = tools().allowedPatternSets();
     const auto began = std::chrono::steady_clock::now();
     std::vector<json> records(tasks.size());
     std::vector<UsageStats> usages(tasks.size());
@@ -368,7 +371,7 @@ json GaiaAgent::delegateTasks(const json& args) {
             if (const std::string why = stopReason(); !why.empty()) {
                 fail(why, "");
             } else {
-                HelperAgent helper(cfg, workspace_, withheld);
+                HelperAgent helper(cfg, workspace_, withheld, allowed);
                 const auto deadline = t0 + std::chrono::seconds(options_.helperTimeoutSeconds);
                 std::atomic<bool> timedOut{false};
                 // The run budget is this turn's: each helper's tokens count toward it as they are spent.

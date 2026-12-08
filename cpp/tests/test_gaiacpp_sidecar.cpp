@@ -3248,7 +3248,7 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
 
 TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract232) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
-    const std::vector<std::string> want = {"time_limit", "disallowed_tools", "no_web",
+    const std::vector<std::string> want = {"time_limit", "disallowed_tools", "allowed_tools", "no_web",
                                            "no_skills", "skip_permissions", "full_access"};
     for (const char* path : {"/v1/gaia/version", "/version"}) {
         auto r = client().Get(path);
@@ -3443,6 +3443,7 @@ TEST_F(GaiacppSidecar, OneShotFieldsBesideASessionOrOfTheWrongTypeAre422) {
     const std::vector<json> withSession = {
         {{"time_limit", 60}},         {{"disallowed_tools", {"file_write"}}}, {{"no_web", true}},
         {{"no_skills", true}},        {{"skip_permissions", true}},           {{"full_access", true}},
+        {{"allowed_tools", {"file_read"}}},
     };
     for (const auto& field : withSession) {
         json body = queryBody("r-one", "hi", {{"session_id", "chat-one"}});
@@ -3458,6 +3459,8 @@ TEST_F(GaiacppSidecar, OneShotFieldsBesideASessionOrOfTheWrongTypeAre422) {
         {{"time_limit", 0}},           {{"time_limit", "60"}},   {{"time_limit", 1.5}},
         {{"disallowed_tools", "x"}},   {{"disallowed_tools", {""}}}, {{"disallowed_tools", {5}}},
         {{"no_web", "yes"}},           {{"skip_permissions", 1}},    {{"full_access", "true"}},
+        {{"allowed_tools", "x"}},      {{"allowed_tools", {""}}},    {{"allowed_tools", {5}}},
+        {{"allowed_tools", json::array()}},
     };
     for (const auto& field : badTypes) {
         json body = queryBody("r-bad", "hi");
@@ -3697,6 +3700,50 @@ TEST_F(GaiacppSidecar, DisallowedToolsAreWithheldAndNamedOnTheFinal) {
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "error")) << bad.describe();
     EXPECT_EQ(events.back()["status"], 400);
     EXPECT_NE(events.back()["detail"].get<std::string>().find("No tool matches no_such_tool*"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, AllowedToolsKeepOnlyTheListedOnesAndNameTheRestOnTheFinal) {
+    const fs::path target = work_ / "blocked.md";
+    mock().pushResponse(toolReply("file_write", writeArgs(target, "x")));
+    mock().pushResponse(answerReply("Could not write."));
+    mock().pushResponse(answerReply("Every tool is back."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    {
+        Turn t(port_, queryBody("run-allow", "write it",
+                                {{"skip_permissions", true},
+                                 {"allowed_tools", {"file_read", "file_w*"}},
+                                 {"disallowed_tools", {"file_write"}},
+                                 {"allowed_paths", json::array({work_.string()})}}));
+        ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const auto withheld = events.back()["withheld_tools"].get<std::vector<std::string>>();
+        for (const char* off : {"file_write", "bash_execute", "git_log"}) {
+            EXPECT_NE(std::find(withheld.begin(), withheld.end(), off), withheld.end()) << off << t.describe();
+        }
+        EXPECT_EQ(std::find(withheld.begin(), withheld.end(), "file_read"), withheld.end()) << t.describe();
+    }
+    EXPECT_FALSE(fs::exists(target)) << "a tool both lists name never runs";
+    {
+        // The list lasts that one run.
+        Turn t(port_, queryBody("run-allow-after", "hi"));
+        ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+    }
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_NE(bodies.front().find("- file_read("), std::string::npos) << "the listed tool is offered";
+    EXPECT_EQ(bodies.front().find("- bash_execute("), std::string::npos) << "an unlisted one isn't";
+    EXPECT_EQ(bodies.front().find("- file_write("), std::string::npos) << "nor one both lists name";
+    EXPECT_NE(bodies.back().find("- bash_execute("), std::string::npos);
+
+    Turn bad(port_, queryBody("run-allow-bad", "hi", {{"allowed_tools", {"file_read", "no_such_tool*"}}}));
+    ASSERT_TRUE(bad.waitDone(seconds(30))) << bad.describe();
+    auto events = bad.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "error")) << bad.describe();
+    EXPECT_EQ(events.back()["status"], 400);
+    const std::string detail = events.back()["detail"].get<std::string>();
+    EXPECT_NE(detail.find("allowed_tools: No tool matches no_such_tool*"), std::string::npos) << detail;
 }
 
 TEST_F(GaiacppSidecar, NoWebLeavesOutWebFetchAndTellsTheModel) {
@@ -5018,6 +5065,66 @@ TEST_F(GaiacppSidecarRole, AConfigGlobOverToolsAnotherSwitchLeftOutDoesNotFailTh
     EXPECT_EQ(countOf(readFile(root_ / "sidecar.stderr"), "names 'web_*', which matches no tool"), 1u);
 }
 
+TEST_F(GaiacppSidecarRole, ConfigAllowedToolsApplyToEveryChatAndAQueryOnlyNarrowsThem) {
+    for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(settings({{"allowedTools", {"file_*", "git_log", "no_such_tool"}}})));
+    {
+        Turn t(port_, queryBody("run-allow-chat", "hello", {{"session_id", "chat-allow"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    }
+    const auto chat = chatTools("chat-allow");
+    EXPECT_TRUE(chat.count("file_read"));
+    EXPECT_TRUE(chat.count("git_log"));
+    for (const char* off : {"bash_execute", "git_diff", "web_fetch"}) EXPECT_FALSE(chat.count(off)) << off;
+    {
+        // A query's own list narrows the config's; naming a tool the config left out adds nothing back.
+        Turn t(port_, queryBody("run-allow-once", "hello", {{"allowed_tools", {"file_read", "bash_execute"}}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const auto withheld = events.back()["withheld_tools"].get<std::vector<std::string>>();
+        for (const char* off : {"git_log", "bash_execute", "file_write"}) {
+            EXPECT_NE(std::find(withheld.begin(), withheld.end(), off), withheld.end()) << off << t.describe();
+        }
+    }
+    {
+        Turn t(port_, queryBody("run-allow-plain", "hello"));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    const auto bodies = mock().receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    for (const auto& b : bodies) EXPECT_EQ(b.find("- bash_execute("), std::string::npos) << "out of every turn";
+    EXPECT_EQ(bodies[1].find("- git_log("), std::string::npos) << "the query's narrower list";
+    EXPECT_NE(bodies[2].find("- git_log("), std::string::npos) << "which lasts that one run";
+    const std::string log = readFile(root_ / "sidecar.stderr");
+    EXPECT_EQ(countOf(log, "\"allowedTools\" in settings file"), 1u) << log;
+    EXPECT_NE(log.find("names 'no_such_tool', which matches no tool of a chat's agent, so it lets no tool through"),
+              std::string::npos)
+        << log;
+}
+
+TEST_F(GaiacppSidecarRole, ToolListAndTurnLimitFlagsAreRefusedWithWhatToUseInstead) {
+    const auto refusal = [&](const std::vector<std::string>& args) {
+        spawn(baseEnv(mock().baseUrl()), args);
+        const bool exited = waitUntil([&] { return !child_->running(); }, seconds(30));
+        const std::string log = readFile(root_ / "sidecar.stderr");
+        EXPECT_TRUE(exited) << "the sidecar kept running: " << log;
+        if (exited) EXPECT_EQ(child_->exitCode(), 2) << log;
+        child_.reset();
+        return log;
+    };
+    EXPECT_NE(refusal({"--allowed-tools", "file_read"}).find("set \"allowedTools\" in its settings file"),
+              std::string::npos);
+    EXPECT_NE(refusal({"--max-turn-seconds", "5"}).find("send time_limit with each /query instead"),
+              std::string::npos);
+    const std::string tokens = refusal({"--max-turn-tokens", "100"});
+    EXPECT_NE(tokens.find("has no per-turn token limit"), std::string::npos) << tokens;
+    EXPECT_EQ(tokens.find("send time_limit with each /query instead"), std::string::npos)
+        << "a time limit is not a token limit: " << tokens;
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
 TEST_F(GaiacppSidecarRole, ASettingsFileThatCannotBeAppliedStopsTheLaunch) {
     EXPECT_NE(startupFailure(settings({{"disallowedTools", "web_*"}}))
                   .find("\"disallowedTools\" must be a list of tool names or globs"),
@@ -5025,6 +5132,11 @@ TEST_F(GaiacppSidecarRole, ASettingsFileThatCannotBeAppliedStopsTheLaunch) {
     const std::string settingsPath = (root_ / "deploy" / "settings.json").string();
     EXPECT_NE(startupFailure(settings({{"disallowedTools", {std::string(300, 'a')}}}))
                   .find("\"disallowedTools\" in settings file " + settingsPath + ": The tool glob"),
+              std::string::npos);
+    EXPECT_NE(startupFailure(settings({{"allowedTools", {std::string(300, 'a')}}}))
+                  .find("\"allowedTools\" in settings file " + settingsPath + ": The tool glob"),
+              std::string::npos);
+    EXPECT_NE(startupFailure(settings({{"allowedTools", json::array()}})).find("\"allowedTools\" must be at least one"),
               std::string::npos);
     {
         // The Agent UI shows this line: it names the file and what to do about it.

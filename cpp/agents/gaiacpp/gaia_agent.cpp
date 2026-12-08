@@ -103,9 +103,15 @@ bool GaiaAgent::checkSkillConfig(const std::string& manifest, const std::string&
     return true;
 }
 
+std::string GaiaAgent::noToolsLeftWarning(const std::string& where) {
+    return "together, --allowed-tools, --disallowed-tools and \"allowedTools\" / \"disallowedTools\" in " + where +
+           " withhold every tool, so the agent can only answer in text. Check the names in each list.";
+}
+
 std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::string>& flagDisallowed,
                                                       const std::string& settingsFile,
-                                                      std::vector<std::string>* unmatched) {
+                                                      std::vector<std::string>* unmatched,
+                                                      const std::vector<std::string>& flagAllowed) {
     const AgentConfig cfg = config();
     if (checkSkillConfig(cfg.skillManifest, cfg.skillSet)) {
         if (!skills_) {
@@ -127,8 +133,24 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         }
         rebuildSystemPrompt();
     };
-    const std::string fromConfig =
-        "\"disallowedTools\" in " + (settingsFile.empty() ? std::string("the settings") : settingsFile);
+    const std::string where = settingsFile.empty() ? std::string("the settings") : settingsFile;
+    // The allow-lists first: each narrows what the next may name, and none is undone by a later one.
+    // A config list may name nothing here when `unmatched` is set; a flag's must always match.
+    const auto allowOnly = [&](const std::vector<std::string>& patterns, const std::string& from,
+                               std::vector<std::string>* misses) {
+        if (patterns.empty()) return;
+        try {
+            for (const auto& name : toolRegistry().allowOnlyTools(patterns, misses == nullptr, misses)) {
+                withheld.insert(name);
+            }
+        } catch (const std::invalid_argument& e) {
+            throw std::runtime_error(from + ": " + e.what());
+        }
+        rebuildSystemPrompt();
+    };
+    allowOnly(cfg.allowedTools, "\"allowedTools\" in " + where, unmatched);
+    allowOnly(flagAllowed, "--allowed-tools", nullptr);
+    const std::string fromConfig = "\"disallowedTools\" in " + where;
     if (unmatched) {
         // One glob at a time, so the ones that match nothing here can be told apart.
         for (const std::string& pattern : cfg.disallowedTools) {
@@ -144,6 +166,12 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         withhold(cfg.disallowedTools, true, fromConfig);
     }
     withhold(flagDisallowed, true, "--disallowed-tools");
+    // Fails closed, but says so: lists that share no tool leave the agent nothing to call.
+    const bool listed = !cfg.allowedTools.empty() || !flagAllowed.empty() || !cfg.disallowedTools.empty() ||
+                        !flagDisallowed.empty();
+    if (listed && !unmatched && toolRegistry().size() == 0) {
+        std::cerr << "gaiacpp: warning: " << noToolsLeftWarning(where) << "\n";
+    }
     return {withheld.begin(), withheld.end()};
 }
 

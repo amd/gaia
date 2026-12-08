@@ -730,6 +730,10 @@ if(GAIA_BUILD_TESTS)
         GTest::gtest_main
         GTest::gmock
     )
+    # The larger test files exceed COFF's default section limit in a Debug build.
+    if(MSVC)
+        target_compile_options(tests_mock PRIVATE /bigobj)
+    endif()
 
     # VLM tests need httplib (mock LLM server) and the fixtures directory.
     if(httplib_FOUND)
