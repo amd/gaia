@@ -780,7 +780,8 @@ private:
     // Only called while the session holds its busy flag.
     void ensureAgent(Session& s, const ModelServer& server) {
         const std::set<std::string> roots = s.effectiveRoots();
-        if (s.agent && s.builtWith == roots) {
+        // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
+        if (s.agent && s.builtWith == roots && !s.agent->mcpSettingsChanged()) {
             AgentConfig cfg = s.agent->config();
             cfg.baseUrl = server.baseUrl;
             cfg.apiKey = server.apiKey;
@@ -850,6 +851,7 @@ private:
             agent->setConfig(pinned);
         }
         s.launchCtx = agent->config().contextSize;
+        agent->connectUserMcpServers();
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
@@ -857,6 +859,13 @@ private:
         agent->setAllowedToolsStore(s.grants);
         agent->setToolConfirmCallback(
             [this, raw](const std::string& tool, const json& args) { return confirm(*raw, tool, args); });
+        if (opts_.preApproveTools) {
+            agent->setPreApproval([raw] {
+                if (raw->bypass.load()) return false;
+                std::lock_guard<std::mutex> lock(raw->currentMu);
+                return !(raw->current && raw->current->skipPermissions);
+            });
+        }
         // Stop holds even when it lands before the run resets its own flag.
         agent->setCancelCheck([raw] {
             std::lock_guard<std::mutex> lock(raw->currentMu);

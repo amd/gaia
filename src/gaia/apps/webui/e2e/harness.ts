@@ -32,6 +32,7 @@ export const GAIACPP = process.env.GAIA_E2E_GAIACPP || '';
 const START_TIMEOUT_MS = 120_000;
 
 const uiToken = createRequire(import.meta.url)('../services/ui-token.cjs') as { uiTokenPath: (opts?: { env?: NodeJS.ProcessEnv }) => string };
+const { taskkillExe } = createRequire(import.meta.url)('../services/process-tree.cjs') as { taskkillExe: () => string };
 
 export const CHAT_MODEL = 'Gemma-4-E4B-it-GGUF';
 export const EMBEDDER = 'user.embeddinggemma-300m-GGUF';
@@ -147,7 +148,7 @@ class Service {
                 if ((e as NodeJS.ErrnoException).code !== 'ESRCH') throw e;
             }
         } else if (pid && !this.exited) {
-            spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' });
+            spawnSync(taskkillExe(), ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' });
         }
         if (pid) {
             const deadline = Date.now() + 10_000;

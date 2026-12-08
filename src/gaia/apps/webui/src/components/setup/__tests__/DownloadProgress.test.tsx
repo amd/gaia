@@ -227,7 +227,7 @@ describe('DownloadProgress', () => {
     });
 
     it.each([
-        ['network', 'The connection dropped while downloading Qwen3.6-35B-A3B. Press Retry to continue from where it stopped.'],
+        ['network', 'GAIA couldn’t reach the download server for Qwen3.6-35B-A3B. Check your internet connection or proxy, then press Retry. Anything already downloaded is kept.'],
         ['disk_full', 'Ran out of disk space after 14.2 GB of Qwen3.6-35B-A3B. Free 7.1 GB and press Retry. Nothing was lost; the download continues from where it stopped.'],
         ['lemonade', 'GAIA couldn’t download Qwen3.6-35B-A3B. Details has the reason.'],
         ['path_too_long', "Windows couldn't save Qwen3.6-35B-A3B: the path to the models folder is too long. Turn on long file paths in Windows, or use a models folder with a shorter path, then press Retry."],

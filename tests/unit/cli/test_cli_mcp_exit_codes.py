@@ -209,6 +209,10 @@ class TestFailuresExitOne:
         pid_file.write_text("4242", encoding="utf-8")
         monkeypatch.setattr(cli.sys, "platform", "win32")
         monkeypatch.setattr(cli, "_is_mcp_bridge_process", lambda _pid: True)
+        monkeypatch.setattr(
+            "gaia.utils.process_tree.taskkill_exe",
+            lambda: r"C:\Windows\System32\taskkill.exe",
+        )
 
         def run(cmd, **_kwargs):
             raise cli.subprocess.CalledProcessError(1, cmd)
