@@ -255,6 +255,14 @@ async def test_plain_text_streams_into_the_thinking_placeholder(
     assert {(e["chat_id"], e["message_id"]) for e in edits} == {(ALLOWED, 5001)}
 
 
+def _assert_private_temp(path, tmp_path, suffix):
+    """A fresh, unguessable name in the temp folder, never the Telegram file id."""
+    name = os.path.basename(path)
+    assert os.path.dirname(path) == str(tmp_path)
+    assert name.startswith("gaia_telegram_") and name.endswith(suffix)
+    assert "large" not in name and "doc-1" not in name
+
+
 async def test_photo_downloads_the_largest_size_to_the_same_tmp_path(
     adapter, fake, stub_session, monkeypatch, tmp_path
 ):
@@ -281,8 +289,9 @@ async def test_photo_downloads_the_largest_size_to_the_same_tmp_path(
 
     assert fake.of("getFile") == [{"file_id": "large"}]
     assert fake.downloads == ["photos/file_7.jpg"]
-    expected = os.path.join(str(tmp_path), "gaia_telegram_large.jpg")
-    assert ingested == [(expected, b"\xff\xd8jpeg-bytes")]
+    [(path, data)] = ingested
+    assert data == b"\xff\xd8jpeg-bytes"
+    _assert_private_temp(path, tmp_path, ".jpg")
     assert stub_session == ["what is this [photo uploaded and processed] - A cat"]
 
 
@@ -307,8 +316,9 @@ async def test_document_downloads_and_is_indexed(
 
     assert fake.of("getFile") == [{"file_id": "doc-1"}]
     assert fake.downloads == ["documents/file_3.pdf"]
-    expected = os.path.join(str(tmp_path), "gaia_telegram_doc-1.pdf")
-    assert ingested == [(expected, b"%PDF-1.7")]
+    [(path, data)] = ingested
+    assert data == b"%PDF-1.7"
+    _assert_private_temp(path, tmp_path, ".pdf")
     assert stub_session == ["[file indexed: notes.pdf]"]
 
 

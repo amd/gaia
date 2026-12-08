@@ -1762,7 +1762,18 @@ def build_parser():
     t_start = telegram_subparsers.add_parser(
         "start", help="Start the Telegram adapter (polling)"
     )
-    t_start.add_argument("--token", required=True, help="Telegram bot token")
+    t_start.add_argument(
+        "--token",
+        help=(
+            "Telegram bot token. Prefer --token-stdin or GAIA_TELEGRAM_TOKEN: "
+            "other accounts on this PC can read a token on the command line."
+        ),
+    )
+    t_start.add_argument(
+        "--token-stdin",
+        action="store_true",
+        help="Read the bot token from the first line of stdin",
+    )
     # Not argparse-required: the adapter's own refusal explains *why* an
     # allowlist is mandatory and how to build one, which "the following
     # arguments are required" does not.
@@ -5362,9 +5373,10 @@ def main():
                 # A bad GAIA_STREAM_TIMEOUT: the remedy, not a traceback.
                 print(f"❌ {e}", file=sys.stderr)
                 sys.exit(2)
+            token = _resolve_telegram_token(args)
             try:
                 run_telegram(
-                    token=args.token,
+                    token=token,
                     allowed_users=allowed,
                     background=getattr(args, "background", False),
                     health_port=getattr(args, "health_port", TELEGRAM_HEALTH_PORT),
@@ -7308,6 +7320,38 @@ def _report_unavailable_gateway_model(manager, model_id: str) -> None:
     if candidates:
         print(f"   For example: {', '.join(candidates)}", file=sys.stderr)
     print("   See every model with `gaia gateway models`.", file=sys.stderr)
+
+
+def _resolve_telegram_token(args) -> str:
+    """The bot token from ``--token-stdin``, ``--token`` or ``GAIA_TELEGRAM_TOKEN``.
+
+    Exits with a remedy when none is given. ``--token`` still works but is
+    warned about: argv is readable by every account through the process list.
+    """
+    if getattr(args, "token_stdin", False):
+        token = sys.stdin.readline().strip()
+        if not token:
+            print("❌ --token-stdin read an empty line.", file=sys.stderr)
+            sys.exit(2)
+        return token
+    token = getattr(args, "token", None)
+    if token:
+        print(
+            "⚠️  --token put the bot token in your shell history and the process "
+            "list.\n   Prefer --token-stdin or GAIA_TELEGRAM_TOKEN.",
+            file=sys.stderr,
+        )
+        return token
+    env_token = (os.environ.get("GAIA_TELEGRAM_TOKEN") or "").strip()
+    if env_token:
+        return env_token
+    print(
+        "❌ A Telegram bot token is required. Set GAIA_TELEGRAM_TOKEN, or pipe it in with "
+        "--token-stdin.\n   Get one from @BotFather; see "
+        "https://amd-gaia.ai/docs/guides/telegram-adapter",
+        file=sys.stderr,
+    )
+    sys.exit(2)
 
 
 def _resolve_gateway_token(args, *, prompt: str) -> str:

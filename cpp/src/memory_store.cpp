@@ -16,6 +16,7 @@
 
 #include "gaia/secrets.h"
 #include "gaia/types.h"
+#include "gaia/security.h"
 #include "path_utils.h"
 
 namespace fs = std::filesystem;
@@ -442,8 +443,15 @@ MemoryStore::MemoryStore(const std::string& path) {
     } else {
         std::error_code ec;
         fs::create_directories(fs::u8path(path).parent_path(), ec);
+        // Owner-only before SQLite opens it; its -wal and -shm take the same mode.
+        makePrivateFile(path);
+        for (const char* suffix : {"-wal", "-shm"}) {
+            if (fs::exists(fs::u8path(path + suffix), ec)) makePrivateFile(path + suffix);
+        }
         db_ = std::make_unique<Database>(path);
     }
+    // Forgotten memories are zeroed in the file, not left in free pages.
+    db_->execute("PRAGMA secure_delete = ON");
     ensureSchema(*db_);
     if (path != ":memory:") importOldStore(path);
 }

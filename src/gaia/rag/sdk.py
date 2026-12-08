@@ -22,7 +22,7 @@ import time
 import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
@@ -796,6 +796,57 @@ def split_for_embedding(text: str, max_chars: int = EMBED_MAX_CHARS) -> List[str
 def default_rag_cache_dir() -> str:
     """Absolute default RAG cache directory: ``<GAIA_CONFIG_DIR>/cache/rag``."""
     return str(Path(gaia_config.GAIA_CONFIG_DIR) / "cache" / "rag")
+
+
+def _vectors_file_name(embedding_model: str, chunks: List[str]) -> str:
+    """``vectors_<digest>.npy`` for *chunks* embedded by *embedding_model*."""
+    digest = hashlib.sha256(embedding_model.encode("utf-8"))
+    for chunk in chunks:
+        digest.update(b"\x1e" + search_form(chunk).encode("utf-8"))
+    return f"vectors_{digest.hexdigest()[:24]}.npy"
+
+
+def forget_cached_document(
+    file_hash: str,
+    embedding_models: Iterable[str],
+    cache_dir: Optional[str] = None,
+) -> List[Path]:
+    """Delete the RAG cache files made from a document's bytes.
+
+    *file_hash* is the document's SHA-256 hex digest. Its extracted text, its
+    chunk caches (under any path and chunking) and the vectors
+    *embedding_models* made of those chunks are removed. Returns the removed
+    paths.
+
+    Raises:
+        ValueError: When *file_hash* is not a SHA-256 hex digest.
+        OSError: When a cache file cannot be read or removed.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", file_hash or ""):
+        raise ValueError(f"not a SHA-256 hex digest: {file_hash!r}")
+    folder = Path(cache_dir or default_rag_cache_dir())
+    if not folder.is_dir():
+        return []
+    content = file_hash[:32]
+    owned = re.compile(
+        rf"^[0-9a-f]{{16}}_{content}(?:_[0-9a-f]{{8}})?\.json(?:\.sig)?$"
+        rf"|^[0-9a-f]{{16}}_{content}_extracted\.md$"
+    )
+    removed: List[Path] = []
+    with file_lock(folder / _CACHE_LOCK_NAME):
+        entries = sorted(e for e in folder.iterdir() if owned.match(e.name))
+        vectors = set()
+        for entry in entries:
+            if entry.suffix != ".json" or entry.is_symlink():
+                continue
+            chunks = json.loads(entry.read_text(encoding="utf-8")).get("chunks", [])
+            for model in embedding_models:
+                vectors.add(folder / _vectors_file_name(model, chunks))
+        for path in [*entries, *sorted(vectors)]:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+                removed.append(path)
+    return removed
 
 
 @dataclass
@@ -3757,11 +3808,9 @@ These positions indicate where to split the text."""
         embedded, so different text never reads them and the same text, indexed
         again from a new temp copy, adds no second file.
         """
-        digest = hashlib.sha256(self.config.embedding_model.encode("utf-8"))
-        for chunk in chunks:
-            digest.update(b"\x1e" + search_form(chunk).encode("utf-8"))
         return os.path.join(
-            self.config.cache_dir, f"vectors_{digest.hexdigest()[:24]}.npy"
+            self.config.cache_dir,
+            _vectors_file_name(self.config.embedding_model, chunks),
         )
 
     def _load_vectors(self, path: str, count: int) -> Optional["np.ndarray"]:

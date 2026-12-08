@@ -27,9 +27,12 @@
 #   include <direct.h>
 #   include "win_utf8.h"
 #else
+#   include <cerrno>
 #   include <climits>
 #   include <cstdlib>
+#   include <fcntl.h>
 #   include <sys/stat.h>
+#   include <unistd.h>
 #endif
 
 #include <nlohmann/json.hpp>
@@ -177,6 +180,87 @@ ToolConfirmCallback makeStdinConfirmCallback() {
 
 std::string gaiaHome() { return paths::gaiaHome(); }
 
+// ---------------------------------------------------------------------------
+// Owner-only data (Linux and macOS; Windows profiles are private already)
+// ---------------------------------------------------------------------------
+
+namespace {
+#ifndef _WIN32
+[[noreturn]] void failPrivate(const std::string& path, int err) {
+    throw std::runtime_error("Could not make " + path + " private to your account: " + std::strerror(err) +
+                             ". Run `chmod -R go-rwx " + path + "` and try again.");
+}
+
+// Clears the group and other bits; a link is left alone, never followed.
+void dropGroupAndOther(const std::string& path) {
+    struct stat st {};
+    if (::lstat(path.c_str(), &st) != 0) {
+        if (errno == ENOENT) return;
+        failPrivate(path, errno);
+    }
+    if (S_ISLNK(st.st_mode) || (st.st_mode & 077) == 0) return;
+    if (::chmod(path.c_str(), st.st_mode & 07700) != 0) failPrivate(path, errno);
+}
+
+void tightenTree(const std::string& root) {
+    namespace fs = std::filesystem;
+    struct stat st {};
+    if (::lstat(root.c_str(), &st) != 0 || S_ISLNK(st.st_mode)) return;
+    dropGroupAndOther(root);
+    if (!S_ISDIR(st.st_mode)) return;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(fs::u8path(root), ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        dropGroupAndOther(it->path().u8string());
+    }
+}
+#endif
+}  // namespace
+
+void makePrivateDir(const std::string& dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(fs::u8path(dir), ec);
+    if (ec && !fs::is_directory(fs::u8path(dir))) {
+        throw std::runtime_error("Could not create " + dir + ": " + ec.message());
+    }
+#ifndef _WIN32
+    dropGroupAndOther(dir);
+#endif
+}
+
+void makePrivateFile(const std::string& path) {
+#ifndef _WIN32
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        ::close(fd);
+        return;
+    }
+    if (errno != EEXIST) failPrivate(path, errno);
+    dropGroupAndOther(path);
+#else
+    (void)path;
+#endif
+}
+
+std::vector<std::string> hardenGaiaHome() {
+    std::vector<std::string> homes;
+#ifndef _WIN32
+    for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome()}) {
+        if (home.empty() || std::find(homes.begin(), homes.end(), home) != homes.end()) continue;
+        struct stat st {};
+        if (::lstat(home.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid()) continue;
+        homes.push_back(home);
+        dropGroupAndOther(home);
+        for (const char* name : {"chat", "documents", "sessions", "logs", "memory.db", "memory.db-wal",
+                                 "memory.db-shm", "gaia.log"}) {
+            tightenTree((std::filesystem::u8path(home) / name).u8string());
+        }
+    }
+#endif
+    return homes;
+}
+
 std::optional<std::vector<std::string>> envAllowedPaths() {
     namespace fs = std::filesystem;
 #ifdef _WIN32
@@ -318,6 +402,12 @@ void AllowedToolsStore::save() const {
     }
     // Write beside the file and rename, so a crash never leaves half a list.
     const std::string tmp = filePath_ + ".tmp";
+    try {
+        makePrivateFile(tmp);
+    } catch (const std::exception& e) {
+        std::cerr << "[gaia] warning: could not write allowed_tools store: " << e.what() << "\n";
+        return;
+    }
     {
         std::ofstream f(std::filesystem::u8path(tmp), std::ios::trunc);
         f << j.dump(2) << "\n";
