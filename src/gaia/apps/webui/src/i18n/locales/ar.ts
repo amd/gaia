@@ -405,6 +405,7 @@ const messages: Messages = {
     'msg.sent': 'أُرسلت في {time}',
     'msg.images': 'الصور في هذه الرسالة',
     'msg.imageOpen': 'فتح {name} بالحجم الكامل',
+    'md.remoteImage': 'رابط صورة: يُفتح في المتصفح ولا يُحمَّل هنا',
     'imageViewer.dialog': 'عارض الصور',
     'imageViewer.close': 'إغلاق',
     'imageViewer.prev': 'الصورة السابقة',

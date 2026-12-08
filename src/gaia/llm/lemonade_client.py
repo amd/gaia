@@ -3262,6 +3262,43 @@ OPTIONAL_CHAT_MODELS = (
 
 NPU_BACKEND_SPEC = "flm:npu"
 
+#: FLM backend states Lemonade fixes itself through ``/install``.
+_NPU_BACKEND_FIXABLE_STATES = frozenset(
+    {"installable", "update_required", "update_available"}
+)
+
+
+def _flm_npu_backend(system_info: Any) -> Dict[str, Any]:
+    """``recipes.flm.backends.npu`` from ``/system-info``, or ``{}``."""
+    recipes = system_info.get("recipes") if isinstance(system_info, dict) else None
+    recipe = (recipes or {}).get("flm") if isinstance(recipes, dict) else None
+    backends = recipe.get("backends") if isinstance(recipe, dict) else None
+    backend = backends.get("npu") if isinstance(backends, dict) else None
+    return backend if isinstance(backend, dict) else {}
+
+
+def _npu_backend_not_ready(model_name: str, backend: Dict[str, Any]) -> str:
+    """Why *model_name* can't download while Lemonade's FLM backend isn't ready."""
+    version = str(backend.get("version") or "").strip()
+    runtime = f"FastFlowLM {version}" if version else "FastFlowLM"
+    state = str(backend.get("state") or "not reported")
+    detail = str(backend.get("message") or "").strip().rstrip(".")
+    said = f"{state}: {detail}" if detail else state
+    release = str(backend.get("release_url") or "").strip()
+    if state in _NPU_BACKEND_FIXABLE_STATES:
+        todo = (
+            f"Install the FastFlowLM release Lemonade needs ({release}), then "
+            if release
+            else "Update FastFlowLM to the release Lemonade needs, then "
+        ) + "restart Lemonade and try again"
+    else:
+        todo = "Restart Lemonade and try again"
+    return (
+        f"{model_name} can't download: Lemonade's NPU runtime ({runtime}) isn't "
+        f"ready ({said}). {todo}; if it still fails, Lemonade's log names the "
+        "reason, and https://amd-gaia.ai/docs/guides/npu has the setup steps."
+    )
+
 
 def optional_chat_models_that_fit(capacity: Any) -> List[str]:
     """``OPTIONAL_CHAT_MODELS`` that fit *capacity*, KV cache at their floor
@@ -9442,11 +9479,14 @@ class LemonadeClient:
             ) from e
 
     def ensure_npu_backend(self, model_name: str) -> None:
-        """Install the FLM backend *model_name* needs, if it is an FLM model.
+        """Make the FLM backend *model_name* needs ready, if it is an FLM model.
 
-        Lemonade knows no FLM model until the backend is in, and answers a pull
-        for one with a misleading ``user`` namespace error. Raises
-        :class:`LemonadeClientError` on a PC that cannot run the backend.
+        Lemonade lists FLM models only while its backend state is exactly
+        ``installed``, and answers a pull for an unlisted one with a misleading
+        ``user`` namespace error. So the backend is installed or updated when
+        Lemonade can do that, then checked again. Raises
+        :class:`LemonadeClientError` on a PC that cannot run the backend, or
+        when it is still not ready.
         """
         from gaia.llm.model_device import recipe_unavailable_reason
 
@@ -9456,10 +9496,12 @@ class LemonadeClient:
         reason = recipe_unavailable_reason("flm", info)
         if reason:
             raise LemonadeClientError(f"{model_name} {reason}.")
-        recipe = (info.get("recipes") or {}).get("flm") or {}
-        backend = (recipe.get("backends") or {}).get("npu") or {}
-        if backend.get("state") in ("installable", "update_required"):
+        backend = _flm_npu_backend(info)
+        if backend.get("state") in _NPU_BACKEND_FIXABLE_STATES:
             self.install_backend(NPU_BACKEND_SPEC, timeout=NPU_BACKEND_INSTALL_TIMEOUT)
+            backend = _flm_npu_backend(self.get_system_info())
+        if backend.get("state") != "installed":
+            raise LemonadeClientError(_npu_backend_not_ready(model_name, backend))
 
     def get_recipe_status(self, recipe: str) -> Optional[Dict[str, Any]]:
         """Get the status of a specific recipe from system-info.

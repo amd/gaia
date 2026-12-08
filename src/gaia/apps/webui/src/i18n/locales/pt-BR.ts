@@ -378,6 +378,7 @@ const messages: Messages = {
     'msg.sent': 'Enviada {time}',
     'msg.images': 'Imagens nesta mensagem',
     'msg.imageOpen': 'Abrir {name} em tamanho real',
+    'md.remoteImage': 'Link de imagem: abre no seu navegador e não carrega aqui',
     'imageViewer.dialog': 'Visualizador de imagens',
     'imageViewer.close': 'Fechar',
     'imageViewer.prev': 'Imagem anterior',

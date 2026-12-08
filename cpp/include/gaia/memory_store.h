@@ -124,8 +124,14 @@ public:
     /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none); one line per entry.
     std::string promptBlock(int limit = 10);
 
-    /// remember, recall, update_memory, forget, search_past_conversations.
-    void registerTools(ToolRegistry& registry);
+    /// remember, recall, update_memory, forget, search_past_conversations. update_memory and
+    /// forget ask first, unless `userText` (the user's own message this turn) asked for them.
+    void registerTools(ToolRegistry& registry, std::function<std::string()> userText = {});
+
+    /// Whether the user's message asks to forget something ("forget my old address").
+    static bool asksToForget(const std::string& userText);
+    /// Whether the user's message asks to change something or states that it changed.
+    static bool asksToChangeMemory(const std::string& userText);
 
     /// `iso` as the Python store writes a due date: with a time and the local
     /// offset. Throws std::invalid_argument when it is not an ISO 8601 date.
