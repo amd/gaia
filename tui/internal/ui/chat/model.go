@@ -22,6 +22,7 @@ import (
 	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/event"
 	"github.com/amd/gaia/tui/internal/gaiainit"
+	"github.com/amd/gaia/tui/internal/textutil"
 	"github.com/amd/gaia/tui/internal/ui/agents"
 	"github.com/amd/gaia/tui/internal/ui/components"
 	"github.com/amd/gaia/tui/internal/ui/developer"
@@ -2812,7 +2813,7 @@ func (m *ChatModel) updateViewport() {
 	// — same indent, same wrap — so the text does not jump when `final` replaces
 	// the streamed tokens with the authoritative copy.
 	if buf := withoutThinking(m.buffer); m.streaming && buf != "" {
-		sb.WriteString(answerPanelStyle.Width(m.answerWidth()).Render(buf))
+		sb.WriteString(answerPanelStyle.Width(m.answerWidth()).Render(textutil.SanitizeTerminal(buf)))
 		sb.WriteString("\n")
 	}
 
@@ -3029,7 +3030,7 @@ func (m ChatModel) renderMessage(msg *Message) string {
 		return userStyle.Render(prefix + strings.ReplaceAll(body, "\n", "\n"+indent))
 
 	case RoleAssistant:
-		content := msg.Content
+		content := textutil.SanitizeTerminal(msg.Content)
 		if msg.Rendered != "" {
 			if wrap := m.answerWidth() - 2; msg.renderedWrap != wrap {
 				msg.Rendered = components.RenderMarkdown(msg.Content)

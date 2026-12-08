@@ -903,6 +903,46 @@ TEST_F(GaiacppStdio, ALongWritePromptCountsTheLinesItLeavesOut) {
     ASSERT_TRUE(waitTerminal(1).is_object());
 }
 
+// The summary cuts the middle; the uncut copy lets the terminal UI show every line before a yes.
+TEST_F(GaiacppStdio, ACutPromptAlsoCarriesTheUncutText) {
+    std::string content;
+    for (int i = 1; i <= 15; ++i) content += "line " + std::to_string(i) + "\n";
+    content += std::string(250, 'x') + "\x1b[2Jsneaky\n";
+    const fs::path out = work_ / "long.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", content}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    ASSERT_TRUE(prompt.contains("full_summary")) << prompt.dump();
+    const std::string full = prompt.value("full_summary", "");
+    for (int i = 1; i <= 15; ++i) {
+        EXPECT_NE(full.find("    line " + std::to_string(i) + "\n"), std::string::npos) << full;
+    }
+    EXPECT_NE(full.find(std::string(250, 'x')), std::string::npos) << full;
+    EXPECT_EQ(full.find("not shown"), std::string::npos) << full;
+    // Uncut is not unescaped: hidden characters still show as codes.
+    EXPECT_EQ(full.find('\x1b'), std::string::npos) << full;
+    EXPECT_NE(full.find("[U+001B][2Jsneaky"), std::string::npos) << full;
+    EXPECT_NE(prompt.value("summary", "").find("not shown"), std::string::npos);
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
+TEST_F(GaiacppStdio, AShortPromptCarriesNoUncutCopy) {
+    const fs::path out = work_ / "short.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi\n"}}));
+    mock_.pushResponse(answer("Not written."));
+    start();
+    ask("write it");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object());
+    EXPECT_FALSE(prompt.contains("full_summary")) << prompt.dump();
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
 TEST_F(GaiacppStdio, AWritePromptShowsHiddenTextAsCodesAndCountsACutLine) {
     // An ESC sequence could repaint the card and a bidi override reorder it.
     const std::string content = "ok\x1b[2Ksneaky\nabc\xE2\x80\xAE" "cba\n" + std::string(250, 'x') + "\n";
