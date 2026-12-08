@@ -518,6 +518,36 @@ TEST(FreshCheck, AGeneratedBuildFolderIsNamed) {
     fs::remove_all(root, ec);
 }
 
+// Round 11: a build in the project itself is named only for a generator that writes absolute paths
+// (CMake's cache at the top); configure's relative Makefiles build the copy (`make check`).
+TEST(FreshCheck, AnInTreeBuildIsNamedOnlyForCMake) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_intree");
+    fs::remove_all(root);
+    write(root / ".gitignore", "config.status\nCMakeCache.txt\n");
+    write(root / "main.c", "int main(void) { return 0; }\n");
+    git(root, "init -q");
+    git(root, "-c user.email=t@t -c user.name=t add -A");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    write(root / "config.status", "#!/bin/sh\n");
+    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
+    {
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
+        ASSERT_FALSE(copy.dir.empty()) << copy.error;
+        EXPECT_TRUE(copy.generatedBuilds.empty()) << "configure in the project";
+        fresh::removeTree(dest.u8string());
+    }
+    write(root / "CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + root.u8string() + "\n");
+    {
+        const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
+        ASSERT_FALSE(copy.dir.empty()) << copy.error;
+        EXPECT_EQ(copy.generatedBuilds, std::vector<std::string>{"."});
+        fresh::removeTree(dest.u8string());
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 // The copy is a clone whose `origin` was the project: removed, so a command run in the copy (a
 // replayed `git push`, `git fetch`) can't reach the project through it. What changeDiff staged is
 // listed by path.

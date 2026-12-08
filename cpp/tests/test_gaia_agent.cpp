@@ -4943,6 +4943,10 @@ TEST(GaiaAgentTest, TheRerunKeepsTheBuildAndNothingItDoesntKnow) {
     EXPECT_EQ(inTree("go test ./..."), "go test ./...");
     EXPECT_EQ(inTree("make && pytest -q"), "<none>");
     EXPECT_EQ(inTree("ctest --output-on-failure"), "<none>");
+    // Round 11: CMake's own test target is `cd <project> && ctest`.
+    EXPECT_EQ(inTree("make test"), "<none>");
+    EXPECT_EQ(inTree("make test ARGS=-V"), "<none>");
+    EXPECT_EQ(inTree("ninja test"), "<none>");
     EXPECT_EQ(withBuild("cmake --build build && ctest --test-dir build"), "<none>");
     EXPECT_EQ(withBuild("cd build && ctest"), "<none>");
     EXPECT_EQ(withBuild("make && pytest -q"), "<none>");
@@ -5077,6 +5081,45 @@ TEST(GaiaAgentTest, AStoppedReviewersFailingRunIsKept) {
                                   "# example.com/m/pkg [example.com/m/pkg.test]\n"
                                   "pkg/gaia_review_x_test.go:12:5: undefined: foo\nFAIL\texample.com/m/pkg [build failed]\n");
     EXPECT_TRUE(GaiaAgent::reviewerOpenFailure({goWrote, goBroken}).has_value()) << "a compile error";
+    // Round 11: one rule for locations: inside the failure block a runner opened, never inside what a
+    // test printed. Rust, tsc --pretty and node --test failures are found; a passing test that logs a
+    // caught error is not failing.
+    const C rsWrote{"file_write", json{{"path", "/tmp/c/clean/tests/gaia_review_x.rs"}, {"content", "#[test] fn gaia_a() {}"}},
+                    "{}", true};
+    const auto reported = [&](const C& wrote, const std::string& command, const std::string& output) {
+        return GaiaAgent::reviewerOpenFailure({wrote, shellRunIn("/tmp/c/clean", "cd /tmp/c/clean && " + command, 1, output)})
+            .has_value();
+    };
+    EXPECT_TRUE(reported(rsWrote, "cargo test",
+                         "running 1 test\ntest gaia_a ... FAILED\n\nfailures:\n\n---- gaia_a stdout ----\n\n"
+                         "thread 'gaia_a' panicked at tests/gaia_review_x.rs:5:3:\nassertion `left == right` failed\n"
+                         "test result: FAILED. 0 passed; 1 failed\n"))
+        << "a Rust panic";
+    EXPECT_TRUE(reported(rsWrote, "cargo test",
+                         "error[E0425]: cannot find value `foo` in this scope\n --> tests/gaia_review_x.rs:3:13\n  |\n"
+                         "3 |     assert!(foo);\n  |             ^^^ not found in this scope\n"))
+        << "a Rust compile error";
+    EXPECT_TRUE(reported(jsWrote, "npx tsc --noEmit -p . && npx jest",
+                         "src/__tests__/gaia_review_x.test.ts:3:5 - error TS2322: Type 'string' is not assignable.\n"))
+        << "tsc --pretty";
+    EXPECT_TRUE(reported(jsWrote, "npx tsc --noEmit -p . && npx jest",
+                         "src/__tests__/gaia_review_x.test.ts(3,5): error TS2322: Type 'string' is not assignable.\n"))
+        << "tsc";
+    EXPECT_TRUE(reported(jsWrote, "node --test",
+                         "TAP version 13\nnot ok 1 - gaia adds\n  ---\n  duration_ms: 1.2\n"
+                         "  location: '/tmp/c/clean/test/gaia_review_x.test.mjs:3:1'\n  failureType: 'testCodeFailure'\n"
+                         "  ...\n1..1\n# fail 1\n"))
+        << "node --test";
+    EXPECT_FALSE(reported(jsWrote, "npx jest",
+                          " PASS  src/__tests__/gaia_review_x.test.ts\n  ● Console\n\n    console.error\n"
+                          "      TypeError: bad input\n\n      at Object.<anonymous> (src/__tests__/gaia_review_x.test.ts:7:15)\n\n"
+                          " FAIL  src/other.test.ts\n  ● other › boom\n\n    Error: boom\n\nTests:       1 failed, 2 passed\n"))
+        << "jest console.error of a caught error";
+    EXPECT_FALSE(reported(jsWrote, "npx vitest run",
+                          " FAIL  src/other.test.ts > other > boom\nAssertionError: expected 1 to be 2\n\n"
+                          "stderr | src/__tests__/gaia_review_x.test.ts > parse > rejects bad input\nError: handled\n"
+                          "    at /tmp/c/clean/src/__tests__/gaia_review_x.test.ts:5:3\n"))
+        << "vitest stderr of a caught error";
     // A file not named as its brief asks (test.py) is no reason to take every run for its own.
     const C plain{"file_write", json{{"path", "/tmp/c/clean/test.py"}, {"content", "x"}}, "{}", true};
     EXPECT_FALSE(GaiaAgent::reviewerOpenFailure({plain, suite}).has_value());
