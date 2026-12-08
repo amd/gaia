@@ -51,7 +51,7 @@ def test_spec_is_a_pinned_stdio_server():
     assert _CLOUDISH.mcp_env_keys == (KEY_VAR,)
     assert _CLOUDISH.mcp_command == "npx"
     assert _CLOUDISH.mcp_args[0] == "-y"
-    assert _CLOUDISH.mcp_args[1] == "cloudish-mcp@0.1.1"
+    assert _CLOUDISH.mcp_args[1] == "cloudish-mcp@0.1.2"
 
 
 @pytest.mark.asyncio
@@ -79,4 +79,6 @@ async def test_get_credential_returns_key_under_server_var():
 @pytest.mark.asyncio
 async def test_configure_refuses_a_value_that_is_not_a_cloudish_key():
     with pytest.raises(InvalidConfigValueError, match="should start with cld_"):
-        await McpServerHandler().configure(_CLOUDISH, {KEY_VAR: "sk-not-a-cloudish-key"})
+        await McpServerHandler().configure(
+            _CLOUDISH, {KEY_VAR: "sk-not-a-cloudish-key"}
+        )

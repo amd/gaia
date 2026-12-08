@@ -3514,6 +3514,7 @@ const messages: Messages = {
     'connectors.mcp-discord.description': 'قراءة الرسائل وإرسالها في خوادم Discord التي انضم إليها البوت الخاص بك.',
     'connectors.mcp-notion.description': 'البحث في صفحات وقواعد بيانات Notion التي تشاركها مع GAIA وقراءتها وتعديلها.',
     'connectors.mcp-brave-search.description': 'بحث في الويب وبحث محلي عبر واجهة Brave Search البرمجية.',
+    'connectors.mcp-cloudish.description': 'انشر مشروعًا على استضافة Cloudish، ثم اطّلع على حالته وسجلاته.',
     'connectors.mcp-github.GITHUB_PERSONAL_ACCESS_TOKEN.label': 'رمز الوصول الشخصي إلى GitHub',
     'connectors.mcp-github.GITHUB_PERSONAL_ACCESS_TOKEN.help': 'أنشئ [رمزًا كلاسيكيًا](https://github.com/settings/tokens) بالصلاحيتين `repo` و`workflow`.',
     'connectors.mcp-tavily.TAVILY_API_KEY.label': 'مفتاح واجهة Tavily البرمجية',
@@ -3526,6 +3527,8 @@ const messages: Messages = {
     'connectors.mcp-notion.NOTION_TOKEN.help': 'أنشئ تكاملًا داخليًا من [notion.so/profile/integrations](https://www.notion.so/profile/integrations)، ثم شارك معه الصفحات التي يُسمح لـ GAIA باستخدامها.',
     'connectors.mcp-brave-search.BRAVE_API_KEY.label': 'مفتاح واجهة Brave Search البرمجية',
     'connectors.mcp-brave-search.BRAVE_API_KEY.help': 'احصل على مفتاح من [لوحة تحكم Brave Search](https://api-dashboard.search.brave.com/).',
+    'connectors.mcp-cloudish.CLOUDISH_API_KEY.label': 'مفتاح واجهة Cloudish البرمجية',
+    'connectors.mcp-cloudish.CLOUDISH_API_KEY.help': 'أنشئ مفتاحًا في [cloudish.ai](https://cloudish.ai). المفتاح المجاني يكفي لتجربة نشر.',
 
     // The connection banner
     'banner.serverStopped': 'خادم النماذج لا يستجيب.',

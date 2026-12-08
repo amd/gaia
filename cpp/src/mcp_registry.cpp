@@ -442,6 +442,7 @@ const std::vector<std::string>& connectorCatalogIds() {
     static const std::vector<std::string> kCatalogIds = {
         "google",
         "mcp-brave-search",
+        "mcp-cloudish",
         "mcp-discord",
         "mcp-git",
         "mcp-github",
