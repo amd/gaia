@@ -392,6 +392,58 @@ TEST(MemoryStoreTest, ForgetAndUpdateAskBeforeChangingAMemory) {
     EXPECT_EQ(m.count(), 0u);
 }
 
+// When the user's own message this turn asked to forget or change a memory, that request is the
+// consent: no card. A change the model chose on its own, or one the user didn't ask for, still asks.
+TEST(MemoryStoreTest, AChangeTheUserAskedForRunsWithoutACard) {
+    MemoryStore m(":memory:");
+    std::string typed;
+    ToolRegistry reg;
+    m.registerTools(reg, [&] { return typed; });
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::UNATTENDED;
+    });
+    const std::string id = m.remember("Lives in Lisbon");
+
+    typed = "Tell me a joke.";
+    EXPECT_NE(reg.executeTool("update_memory", json{{"id", id}, {"fact", "Lives in Austin"}})["status"], "success");
+    EXPECT_NE(reg.executeTool("forget", json{{"id", id}})["status"], "success");
+    EXPECT_EQ(cards, 2) << "a change nobody asked for must ask";
+
+    typed = "Actually I moved to Austin.";
+    EXPECT_EQ(reg.executeTool("update_memory", json{{"id", id}, {"fact", "Lives in Austin"}})["status"], "success");
+    EXPECT_NE(reg.executeTool("forget", json{{"id", id}})["status"], "success") << "a change is not a forget";
+    EXPECT_EQ(cards, 3);
+
+    typed = "Please forget where I live.";
+    EXPECT_EQ(reg.executeTool("forget", json{{"id", id}})["status"], "success");
+    EXPECT_EQ(cards, 3);
+    EXPECT_EQ(m.count(), 0u);
+}
+
+TEST(MemoryStoreTest, OnlyARealRequestCountsAsAskingToForget) {
+    for (const char* text : {"forget my old address", "Please delete that memory.", "Could you forget my phone number?",
+                             "Never mind, forget my mango allergy.", "Erase what I said about Bob",
+                             "I don\xE2\x80\x99t like it. Remove it."}) {
+        EXPECT_TRUE(MemoryStore::asksToForget(text)) << text;
+    }
+    for (const char* text : {"", "Did you forget my birthday?", "Don't forget my allergy.",
+                             "Never forget that I'm vegan", "I don\xE2\x80\x99t want you to forget this",
+                             "What do you remember about me?", "I forgot my keys again"}) {
+        EXPECT_FALSE(MemoryStore::asksToForget(text)) << text;
+    }
+    for (const char* text : {"Actually I moved to Austin.", "Update my address to 5 Elm St",
+                             "I no longer drink coffee", "My job is now at AMD", "Change my email please",
+                             "I've switched to tea"}) {
+        EXPECT_TRUE(MemoryStore::asksToChangeMemory(text)) << text;
+    }
+    for (const char* text : {"", "Tell me a joke", "Did my address change?", "Don't change my address",
+                             "Remember I like tea"}) {
+        EXPECT_FALSE(MemoryStore::asksToChangeMemory(text)) << text;
+    }
+}
+
 // The Memory page lists up to 1000; the model's own recall tool stays at 100.
 TEST(MemoryStoreTest, AListingReachesPastAHundredButTheModelsRecallDoesNot) {
     MemoryStore m(":memory:");

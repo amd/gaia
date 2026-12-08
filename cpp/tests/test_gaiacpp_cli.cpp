@@ -1641,3 +1641,27 @@ TEST_F(GaiacppCli, ApprovalsHoldAHeadlessRunAndEverySkipFlagRunsThemUnasked) {
         }
     }
 }
+
+// `gaiacpp -p "forget ..."` needs no skip flag: the user's own request is the consent.
+TEST_F(GaiacppCli, AHeadlessRunChangesAMemoryTheUserAskedToChange) {
+    const auto reply = [&](const std::string& prompt, const std::string& tool, const json& args) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(toolCall(tool, args.dump()), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+        std::string bin = GAIACPP_BIN;
+        if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+        const std::string cmd = bin + " -p \"" + prompt + "\" -m mock-model --base-url " + mock.baseUrl() +
+                                " --native-tools always --output-format json --no-skills";
+        const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, dir_.string(), isolated());
+        EXPECT_EQ(r.exitCode, 0) << prompt << ": " << r.stderr_output;
+        const auto bodies = mock.receivedBodies();
+        return bodies.size() == 2u ? bodies[1] : std::string();
+    };
+    const std::string forgot = reply("Please forget my old address", "forget", {{"id", "mem-0001"}});
+    EXPECT_NE(forgot.find("No memory with id"), std::string::npos) << "a requested forget was held: " << forgot;
+    const std::string changed =
+        reply("Actually I moved to Austin", "update_memory", {{"id", "mem-0001"}, {"fact", "Lives in Austin"}});
+    EXPECT_NE(changed.find("No memory with id"), std::string::npos) << "a requested change was held: " << changed;
+    const std::string unasked = reply("Tell me a joke", "forget", {{"id", "mem-0001"}});
+    EXPECT_NE(unasked.find("nobody could give it"), std::string::npos) << "an unasked forget ran: " << unasked;
+}

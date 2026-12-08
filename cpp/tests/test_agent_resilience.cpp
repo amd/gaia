@@ -699,6 +699,22 @@ TEST(WebToolsTest, AUserTypedLinkMustAppearWhole) {
     EXPECT_FALSE(WebTools::urlTypedIn("open https://a.example/p", ""));
 }
 
+// A link typed the way people write it still counts: no scheme, a trailing '/', a capitalised host.
+TEST(WebToolsTest, AUserTypedLinkMatchesAsAPersonWouldNameIt) {
+    for (const char* text : {"open a.example/p", "open a.example/p/", "open https://a.example/p/",
+                             "open HTTPS://A.Example/p", "go to (a.example/p)."}) {
+        EXPECT_TRUE(WebTools::urlTypedIn(text, "https://a.example/p")) << text;
+    }
+    EXPECT_TRUE(WebTools::urlTypedIn("open a.example", "https://a.example/"));
+    EXPECT_TRUE(WebTools::urlTypedIn("open a.example/p", "http://a.example/p")) << "no scheme typed, either opens";
+    for (const char* text : {"open https://a.example/p", "open a.example/P", "open a.example/p/x", "open b.example/p",
+                             "open xa.example/p"}) {
+        EXPECT_FALSE(WebTools::urlTypedIn(text, "http://a.example/p")) << text;
+    }
+    EXPECT_FALSE(WebTools::urlTypedIn("open a.example/p", "ftp://a.example/p"));
+    EXPECT_FALSE(WebTools::urlTypedIn("open a.example/p", "a.example/p")) << "the model's link needs a scheme";
+}
+
 TEST(AgentResilience, EmptyReplyIsRetriedOnce) {
     bench::MockLlmServer mock;
     mock.pushResponse(answer("<think>long reasoning cut off by max_tokens"));

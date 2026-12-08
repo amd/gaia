@@ -473,7 +473,7 @@ void GaiaAgent::registerTools() {
         skills_->registerTools(toolRegistry());
         skillToolsRegistered_ = true;
     }
-    if (memory_) memory_->registerTools(toolRegistry());
+    if (memory_) memory_->registerTools(toolRegistry(), [this] { return turnRequest(); });
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(checkCliSetupTool());
     {

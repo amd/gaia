@@ -3523,7 +3523,7 @@ TEST_F(GaiacppStdio, WithoutFullAccessChangingAMemoryAsksFirst) {
     Start s;
     s.memory = true;
     start(s);
-    ask("forget that");
+    ask("tidy up my memories");
     const json prompt = waitFor("needs_confirmation");
     ASSERT_TRUE(prompt.is_object()) << "forget ran without asking";
     EXPECT_EQ(prompt.value("action", ""), "forget");
