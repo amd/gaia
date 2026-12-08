@@ -42,6 +42,9 @@ from tests.unit.real_home_guard import account_home, is_temporary_home, is_withi
 
 REPO_ROOT = Path(__file__).resolve().parent
 
+# @pytest.mark.quarantine(issue=N, since=...) and its 14-day check.
+pytest_plugins = ["tests.quarantine"]
+
 
 def _source_roots():
     """Directories to shadow with, newest-wins order handled by the caller.
