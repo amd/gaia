@@ -3489,17 +3489,11 @@ bool isDocPath(const std::string& path) {
     return std::regex_search(path, markup) || (std::regex_search(path, docFile) && std::regex_search(path, docsFolder));
 }
 
-bool underTempFolder(const std::string& rawPath);
-
 // A write a test run could depend on; docs and notes leave an earlier run standing.
 bool changesCode(const GaiaAgent::CallSeen& c) {
     if ((c.name != "file_write" && c.name != "file_edit") || !c.succeeded) return false;
     if (!c.args.is_object() || !c.args.contains("path") || !c.args["path"].is_string()) return true;
-    // A doc, or a note in a temp folder (a checklist), leaves the code as it was. Code there is still
-    // code: the reviewer's copy is in a temp folder.
-    static const std::regex note(R"(\.(?:md|txt)$)", std::regex::icase);
-    const std::string path = c.args["path"].get<std::string>();
-    return !isDocPath(path) && !(std::regex_search(path, note) && underTempFolder(path));
+    return !isDocPath(c.args["path"].get<std::string>());
 }
 
 std::string comparablePath(std::string p) {

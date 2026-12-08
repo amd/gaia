@@ -5054,13 +5054,13 @@ TEST(GaiaAgentTest, OnlyDocsAreDocs) {
         EXPECT_TRUE(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit(code)}).empty()) << code;
     }
     EXPECT_EQ(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit("/p/README.md")}).size(), 1u);
-    // Round 8: the same rule for stale runs. Data files are not docs; a checklist in a temp folder
-    // leaves the code as it was.
+    // Round 8: the same rule for stale runs: data files are not docs. (A checklist in a temp folder is
+    // outside the run's folder, so it never made the run stale.)
     for (const char* data : {"/p/requirements/base.txt", "/p/src/templates/email.txt", "/p/golden/expected.txt",
                              "/p/e2e/expected.txt", "/p/VERSION.txt", "/p/src/pkg/data/words.txt"}) {
         EXPECT_TRUE(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit(data)}).empty()) << data;
     }
-    const std::string checklist = (fs::temp_directory_path() / "gaia-check-x" / "checklist.md").generic_u8string();
+    const std::string checklist = (fs::temp_directory_path() / "gaia-check-x" / "checklist.txt").generic_u8string();
     for (const std::string& doc :
          {std::string("/p/docs/guide.md"), std::string("/p/NOTES.md"), std::string("/p/LICENSE"), checklist}) {
         EXPECT_EQ(GaiaAgent::passingTestRuns({shellRunIn("/p", "pytest -q", 0, ok), edit(doc)}).size(), 1u) << doc;
