@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/session.h"
+#include "gaia/json_utils.h"
 
 #include "gaia/security.h"
 #include "replace_file.h"
@@ -246,7 +247,7 @@ std::vector<Message> SessionStore::load(const std::string& id) const {
 
     json j;
     try {
-        f >> j;
+        j = parseBoundedJson(f);
     } catch (const json::parse_error& e) {
         throw std::runtime_error(
             "Failed to parse session file '" + path + "': " + e.what());
@@ -303,7 +304,7 @@ std::vector<SessionInfo> SessionStore::list() const {
             std::ifstream f(entry.path());
             if (!f.is_open()) throw std::runtime_error("the file could not be opened");
 
-            json j = json::parse(f);
+            json j = parseBoundedJson(f);
 
             SessionInfo info;
             info.id = j.value("id", entry.path().stem().u8string());

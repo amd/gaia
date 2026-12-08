@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/media_tools.h"
+#include "gaia/json_utils.h"
 
 #include <algorithm>
 #include <cctype>
@@ -52,7 +53,7 @@ HttpClient clientFor(const MediaEndpoint& ep, int timeoutSec) {
 
 std::string serverMessage(const HttpError& e) {
     try {
-        const json body = json::parse(e.body());
+        const json body = parseBoundedJson(e.body());
         if (body.contains("error")) {
             const json& err = body["error"];
             return err.is_object() ? err.value("message", err.dump()) : err.dump();
@@ -206,7 +207,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
             const MediaEndpoint ep = opts->audioEndpoint ? opts->audioEndpoint() : opts->chatEndpoint();
             try {
                 HttpClient http = clientFor(ep, 600);
-                const json r = json::parse(http.postMultipart("/audio/transcriptions", parts).body);
+                const json r = parseBoundedJson(http.postMultipart("/audio/transcriptions", parts).body);
                 return {{"status", "success"}, {"model", opts->transcribeModel},
                         {"text", r.value("text", "")}};
             } catch (const HttpError& e) {
@@ -247,7 +248,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                          {"response_format", "b64_json"}};
             try {
                 HttpClient http = clientFor(ep, 600);
-                const json r = json::parse(http.post("/images/generations", body.dump()).body);
+                const json r = parseBoundedJson(http.post("/images/generations", body.dump()).body);
                 const std::string b64 = r.at("data").at(0).value("b64_json", "");
                 if (b64.empty()) {
                     return {{"status", "error"}, {"error", "The server returned no image data."}};

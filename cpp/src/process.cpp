@@ -153,56 +153,61 @@ bool changeCwd(const std::string& dir) {
 
 #endif
 
-/// Set environment variables for the current process.
-/// Returns the previous values so they can be restored.
-std::map<std::string, std::string> setEnvVars(
-        const std::map<std::string, std::string>& env) {
-    std::map<std::string, std::string> previous;
-    for (const auto& kv : env) {
 #ifdef _WIN32
-        // Save previous value (use getenv — _dupenv_s is MSVC-only, unavailable in MinGW)
-        const char* oldVal = std::getenv(kv.first.c_str());
-        if (oldVal) {
-            previous[kv.first] = std::string(oldVal);
-        } else {
-            previous[kv.first] = "";  // mark as absent
+/// The environment block CreateProcessW takes: this process's variables with `env` over them.
+/// Built for the one child, so commands started from several threads never see each other's.
+/// An empty value removes the variable, as on this platform it always has.
+std::wstring childEnvironment(const std::map<std::string, std::string>& env) {
+    struct NoCase {
+        bool operator()(const std::wstring& a, const std::wstring& b) const { return _wcsicmp(a.c_str(), b.c_str()) < 0; }
+    };
+    std::map<std::wstring, std::wstring, NoCase> vars;
+    if (LPWCH block = GetEnvironmentStringsW()) {
+        for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
+            const std::wstring entry(p);
+            // From 1: cmd.exe's per-drive folders are kept as "=C:=C:\\dir".
+            const size_t eq = entry.find(L'=', 1);
+            if (eq != std::wstring::npos) vars[entry.substr(0, eq)] = entry.substr(eq + 1);
         }
-        _putenv_s(kv.first.c_str(), kv.second.c_str());
-#else
-        const char* oldVal = std::getenv(kv.first.c_str());
-        if (oldVal) {
-            previous[kv.first] = std::string(oldVal);
-        } else {
-            previous[kv.first] = "";  // mark as absent
-        }
-        setenv(kv.first.c_str(), kv.second.c_str(), 1);
-#endif
+        FreeEnvironmentStringsW(block);
     }
-    return previous;
-}
-
-/// Restore environment variables to their previous values.
-void restoreEnvVars(const std::map<std::string, std::string>& previous,
-                    const std::map<std::string, std::string>& env) {
     for (const auto& kv : env) {
-        auto it = previous.find(kv.first);
-        if (it != previous.end() && !it->second.empty()) {
-            // Restore previous value
-#ifdef _WIN32
-            _putenv_s(kv.first.c_str(), it->second.c_str());
-#else
-            setenv(kv.first.c_str(), it->second.c_str(), 1);
-#endif
-        } else {
-            // Variable was not set before — unset it
-#ifdef _WIN32
-            _putenv_s(kv.first.c_str(), "");
-#else
-            unsetenv(kv.first.c_str());
-#endif
-        }
+        if (kv.second.empty()) vars.erase(widen(kv.first));
+        else vars[widen(kv.first)] = widen(kv.second);
     }
+    std::wstring out;
+    for (const auto& kv : vars) {
+        out += kv.first;
+        out += L'=';
+        out += kv.second;
+        out.push_back(L'\0');
+    }
+    if (vars.empty()) out.push_back(L'\0');
+    out.push_back(L'\0');
+    return out;
 }
+#else
+/// "NAME=value" for execve: this process's variables with `env` over them. Built before the
+/// fork, for the one child, so commands started from several threads never see each other's.
+std::vector<std::string> childEnvironment(const std::map<std::string, std::string>& env) {
+    std::map<std::string, std::string> vars;
+#   ifdef __APPLE__
+    char** current = *_NSGetEnviron();
+#   else
+    char** current = environ;
+#   endif
+    for (; current && *current; ++current) {
+        const std::string entry(*current);
+        const size_t eq = entry.find('=');
+        if (eq != std::string::npos && eq > 0) vars[entry.substr(0, eq)] = entry.substr(eq + 1);
+    }
+    for (const auto& kv : env) vars[kv.first] = kv.second;
+    std::vector<std::string> out;
+    out.reserve(vars.size());
+    for (const auto& kv : vars) out.push_back(kv.first + "=" + kv.second);
+    return out;
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Simple (no-timeout) execution via popen
@@ -300,7 +305,8 @@ void restoreEnvVars(const std::map<std::string, std::string>& previous,
 
 ProcessResult runWithTimeout(const std::string& command,
                              int timeoutMs,
-                             size_t maxOutputBytes) {
+                             size_t maxOutputBytes,
+                             const std::map<std::string, std::string>& env) {
     ProcessResult result;
 
     // Create pipes for stdout and stderr
@@ -394,6 +400,7 @@ ProcessResult runWithTimeout(const std::string& command,
 
     // Build command line: cmd /c <command>. CreateProcessW needs a mutable buffer.
     std::wstring cmdLine = L"cmd /c " + widen(command);
+    std::wstring environment = env.empty() ? std::wstring() : childEnvironment(env);
 
     BOOL created = CreateProcessW(
         cmdExe.c_str(),
@@ -403,8 +410,8 @@ ProcessResult runWithTimeout(const std::string& command,
         TRUE,          // inherit handles: only the three listed above
         // Suspended so it joins the job before it runs. Its own hidden console:
         // a command must not draw on, read from or re-encode the user's terminal.
-        CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-        nullptr,       // use parent environment
+        CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+        env.empty() ? nullptr : environment.data(),  // nullptr: this process's own
         nullptr,       // use parent working directory
         &si,
         &pi
@@ -533,7 +540,8 @@ ProcessResult runWithTimeout(const std::string& command,
 
 ProcessResult runWithTimeout(const std::string& command,
                              int timeoutMs,
-                             size_t maxOutputBytes) {
+                             size_t maxOutputBytes,
+                             const std::map<std::string, std::string>& env) {
     ProcessResult result;
 
     // Create pipes for stdout and stderr
@@ -558,6 +566,13 @@ ProcessResult runWithTimeout(const std::string& command,
     // Read before the fork: the child may only make async-signal-safe calls.
     long maxFd = sysconf(_SC_OPEN_MAX);
     if (maxFd < 0 || maxFd > 65536) maxFd = 65536;
+    std::vector<std::string> environment;
+    std::vector<char*> envp;
+    if (!env.empty()) {
+        environment = childEnvironment(env);
+        for (auto& entry : environment) envp.push_back(entry.data());
+        envp.push_back(nullptr);
+    }
 
     pid_t pid = fork();
 
@@ -602,7 +617,11 @@ ProcessResult runWithTimeout(const std::string& command,
         const pid_t shell = fork();
         if (shell < 0) _exit(126);
         if (shell == 0) {
-            execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+            if (envp.empty()) {
+                execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+            } else {
+                execle("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr), envp.data());
+            }
             _exit(127);
         }
         for (;;) {
@@ -620,7 +639,11 @@ ProcessResult runWithTimeout(const std::string& command,
             _exit(128 + sig);
         }
 #else
-        execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+        if (envp.empty()) {
+            execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+        } else {
+            execle("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr), envp.data());
+        }
         _exit(127);  // exec failed
 #endif
     }
@@ -648,7 +671,8 @@ ProcessResult runWithTimeout(const std::string& command,
             std::chrono::steady_clock::now() - startTime).count();
 
         const bool cancelled = cancelRequestedHere();
-        if (cancelled || elapsed >= timeoutMs) {
+        // No limit at 0 or below: a command with its own variables and no timeout runs here too.
+        if (cancelled || (timeoutMs > 0 && elapsed >= timeoutMs)) {
             result.cancelled = cancelled;
             result.timedOut = !cancelled;
             result.exitCode = -1;
@@ -749,6 +773,16 @@ ProcessResult ProcessRunner::run(
         const std::map<std::string, std::string>& env,
         size_t maxOutputBytes) {
 
+    // A name holding '=' or a NUL anywhere would set some other variable in the child.
+    for (const auto& kv : env) {
+        if (kv.first.empty() || kv.first.find('=') != std::string::npos ||
+            kv.first.find('\0') != std::string::npos || kv.second.find('\0') != std::string::npos) {
+            throw std::invalid_argument("ProcessRunner::run: environment variable '" +
+                                        kv.first.substr(0, kv.first.find('\0')) +
+                                        "' needs a name with no '=' and no NUL byte in its name or value.");
+        }
+    }
+
     // Handle empty command
     if (command.empty()) {
         ProcessResult result;
@@ -769,28 +803,18 @@ ProcessResult ProcessRunner::run(
         }
     }
 
-    // Set environment variables
-    std::map<std::string, std::string> previousEnv;
-    if (!env.empty()) {
-        previousEnv = setEnvVars(env);
-    }
-
-    // Run the command
+    // Run the command. `env` goes to the child alone: this process's own variables are not touched.
     ProcessResult result;
     if (timeoutMs > 0) {
-        result = runWithTimeout(command, timeoutMs, maxOutputBytes);
+        result = runWithTimeout(command, timeoutMs, maxOutputBytes, env);
     } else {
 #ifdef _WIN32
         // _popen would hand the command this process's stdin; -1 waits without a limit.
-        result = runWithTimeout(command, -1, maxOutputBytes);
+        result = runWithTimeout(command, -1, maxOutputBytes, env);
 #else
-        result = runSimple(command, maxOutputBytes);
+        // popen can't give the child variables of its own.
+        result = env.empty() ? runSimple(command, maxOutputBytes) : runWithTimeout(command, 0, maxOutputBytes, env);
 #endif
-    }
-
-    // Restore environment variables
-    if (!env.empty()) {
-        restoreEnvVars(previousEnv, env);
     }
 
     // Restore working directory
