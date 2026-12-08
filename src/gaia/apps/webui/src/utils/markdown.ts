@@ -44,7 +44,7 @@ export const SAFE_DISALLOWED_ELEMENTS: ReadonlyArray<string> = [
  * `quote(name, safe="")` leaves alone, or a byte escape. Spaces and non-Latin
  * text travel percent-encoded because a Markdown link ends at a space.
  */
-const UPLOAD_NAME = String.raw`(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+`;
+const UPLOAD_NAME = String.raw`(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2}){1,4096}`;
 
 /** A chat attachment the composer linked: one plain file name, no path. */
 const UPLOAD_URL_RE = new RegExp(`^/api/files/uploads/(${UPLOAD_NAME})$`);
@@ -55,8 +55,10 @@ export interface AttachmentLink {
     markdown: string;
 }
 
+const ATTACHMENT_LABEL = String.raw`(?:[^\[\]\n]|\[[^\[\]\n]*\])*`;
+
 const ATTACHMENT_LINE_RE = new RegExp(
-    `^!?\\[([^\\]\\n]*)\\]\\((/api/files/uploads/${UPLOAD_NAME})\\)$`,
+    `^!?\\[(${ATTACHMENT_LABEL})\\]\\((/api/files/uploads/${UPLOAD_NAME})\\)$`,
 );
 
 /**
