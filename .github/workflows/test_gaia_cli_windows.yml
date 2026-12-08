@@ -67,6 +67,7 @@ on:
       - 'tests/integration/test_media_live.py'
       - 'tests/integration/test_model_add_live.py'
       - 'tests/integration/test_schedule_live.py'
+      - 'tests/integration/test_browser_use_agent_live.py'
       - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   pull_request:
@@ -129,6 +130,7 @@ on:
       - 'tests/integration/test_media_live.py'
       - 'tests/integration/test_model_add_live.py'
       - 'tests/integration/test_schedule_live.py'
+      - 'tests/integration/test_browser_use_agent_live.py'
       - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   merge_group:
@@ -530,6 +532,23 @@ jobs:
         run: |
           call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
           python -m pytest tests\integration\test_schedule_live.py -v -rs --tb=short --capture=sys
+          exit /b %ERRORLEVEL%
+
+      # The live-browser driver is tested in real Chromium, but nothing showed a
+      # model choosing the browser tools: one gaiapy turn on Gemma opens a local
+      # page, clicks, and must report the code word the click reveals.
+      - name: A real model drives the live browser
+        shell: cmd
+        timeout-minutes: 30
+        env:
+          PYTHONUTF8: 1
+          GAIA_RUN_BROWSER_AGENT_LIVE: '1'
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\playwright-browsers
+        run: |
+          call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
+          python -m pip install "playwright>=1.45.0" || exit /b 1
+          python -m playwright install chromium || exit /b 1
+          python -m pytest tests\integration\test_browser_use_agent_live.py -v -rs --tb=short --capture=sys
           exit /b %ERRORLEVEL%
 
       - name: Debug GAIA Logs on Failure
