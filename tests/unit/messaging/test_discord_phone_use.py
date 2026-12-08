@@ -529,16 +529,50 @@ def test_an_unasked_reply_that_is_only_files_says_why_nothing_came(tmp_path):
     assert "a.txt" in _texts(ad)[-1] and "b.txt" in _texts(ad)[-1]
 
 
-def test_a_scheduled_run_sends_no_file_from_a_send_line(tmp_path):
-    """No user message started it, so nobody asked for a file."""
+def _run_automation(ad, prompt):
+    da._DiscordSink(ad).start_turn(prompt, "**Weekly report**", quiet=False)
+    return ad._agent().turns[-1]
+
+
+def test_an_automation_that_asks_for_a_file_sends_it(tmp_path):
+    """The automation's prompt is the user's own words."""
+    doc = tmp_path / "report.pdf"
+    doc.write_bytes(b"%PDF")
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    turn = _run_automation(ad, "every Monday send me the report PDF")
+    ad._on_agent_event({"type": "final", "answer": f"Done.\n[[send: {doc}]]"}, turn)
+
+    assert _files(ad) == [doc.resolve()]
+
+
+def test_an_automation_that_asked_for_no_file_sends_none(tmp_path):
     doc = tmp_path / "a.txt"
     doc.write_text("x")
     ad, clock = make(upload_roots=[str(tmp_path)])
     ad.on_ready()
-    target = da.ReplyTarget(channel_id="D1", message_id="", question="")
-    ad._finish(target, f"Done.\n[[send: {doc}]]")
+    turn = _run_automation(ad, "summarise the news every morning")
+    ad._on_agent_event({"type": "final", "answer": f"Done.\n[[send: {doc}]]"}, turn)
 
     assert _files(ad) == []
+    assert "Not sent" in _texts(ad)[-1]
+
+
+def test_a_follow_up_folded_into_a_waiting_message_can_ask_for_the_file(tmp_path):
+    doc = tmp_path / "plan.pdf"
+    doc.write_bytes(b"%PDF")
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    ad.handle_message(message(clock, "first"))  # running
+    ad._agent().ahead = 1
+    clock.now += 0.001
+    ad.handle_message(message(clock, "find my project plan"))
+    clock.now += 0.001
+    ad.handle_message(message(clock, "and send me the PDF"))
+    turn = ad._agent().turns[1]
+    ad._on_agent_event({"type": "final", "answer": f"[[send: {doc}]]"}, turn)
+
+    assert _files(ad) == [doc.resolve()]
 
 
 def test_a_windows_path_names_only_the_file_in_the_note(tmp_path):

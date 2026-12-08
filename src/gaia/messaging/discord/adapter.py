@@ -615,6 +615,9 @@ class ReplyTarget:
     #: The tool whose result is awaited, and the question that started the turn.
     last_tool: str = ""
     question: str = ""
+    #: Everything the user asked for in this turn, an automation's own prompt
+    #: included: what a ``[[send: …]]`` line is checked against.
+    asked: str = ""
     #: A line put above the answer (a scheduled run's name).
     heading: str = ""
     #: The user stopped it; whatever the cancelled turn ends with is not shown.
@@ -1273,6 +1276,7 @@ class DiscordAdapter:
                 self._waiting = None
                 return False
             questions.append(question)
+            target.asked = f"{target.asked}\n{question}"
         self._update(
             target,
             f"-# Queued — I'll answer your {len(questions)} messages together "
@@ -1298,6 +1302,7 @@ class DiscordAdapter:
             quiet=quiet,
             answer_filter=answer_filter,
             question=question if message_id else "",
+            asked=question,
         )
         if placeholder is not None and not quiet:
             target.reply_id = self._send(channel_id, placeholder, buttons=STOP_BUTTONS)
@@ -1783,7 +1788,7 @@ class DiscordAdapter:
             asked = [raw.strip("`\"' ") for raw in SEND_MARK.findall(answer)]
             answer = re.sub(r"\n{3,}", "\n\n", SEND_MARK.sub("", answer)).strip()
             # Full access sends what the model names, as it runs any tool.
-            if FILE_ASK.search(target.question) or auto_approve_env_enabled():
+            if FILE_ASK.search(target.asked) or auto_approve_env_enabled():
                 only_files = not answer
                 answer = answer or "-# Sent."
             else:
