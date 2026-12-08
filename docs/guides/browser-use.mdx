@@ -42,13 +42,15 @@ Signing in is a hand-off, not something GAIA does for you:
 2. A **visible** browser window opens on the sign-in page.
 3. You sign in — password manager, passkey, MFA, whatever the site uses.
 4. GAIA detects success and saves the **session** (cookies), encrypted.
-5. Later runs reuse it silently. No second sign-in until it expires.
+5. Later runs reuse it. The first time a chat would open the site with that
+   saved sign-in, GAIA asks you once, unless your own message names the
+   address. No second sign-in until it expires.
 
 ## Tools
 
 | Tool | What it does | Needs approval |
 |---|---|---|
-| `browser_open(url)` | Open a page, return its elements | no |
+| `browser_open(url)` | Open a page, return its elements | the first time a chat uses a saved sign-in for that site, and when signed in |
 | `browser_snapshot()` | Re-read the current page | no (in the browser pane: other sites, and frames from sites not yet approved) |
 | `browser_click(ref)` | Click an element; `ref` is a snapshot ref like `g2e5`, or `p1` for an element the user [picked in the pane](/guides/agent-ui/desktop#send-page-elements-to-the-chat) | only when signed in |
 | `browser_type(ref, text, press_enter)` | Fill a field or pick an option | only when signed in |
@@ -164,6 +166,12 @@ navigation, since an unsubscribe or delete link is a GET — happens inside your
 account, and a web page can contain text aimed at talking the model into
 something. Those calls go through GAIA's normal approval prompt.
 
+**Using a saved sign-in asks once per site.** The first `browser_open` in a
+chat that would open a site with its saved sign-in asks first, since from then
+on the agent reads your account's pages there. After you allow it, that site
+does not ask again in that chat. When your own message names the exact
+address, that request is the approval. Full access never asks.
+
 Whether a page counts as signed-in is answered by the **browser**, not by the
 address you signed in at: cookies are context-wide, so a login at
 `accounts.google.com` makes `mail.google.com` gated too. If the browser cannot
@@ -178,10 +186,16 @@ drive a local dev server, opt in explicitly:
 export GAIA_BROWSER_ALLOW_PRIVATE=1
 ```
 
+The opt-in opens loopback and private LAN addresses (`127.0.0.1`, `10.x`,
+`192.168.x`, `fd00::/8`) and nothing else: link-local addresses (the cloud
+metadata endpoint), multicast and reserved addresses, blocked ports and
+non-`http(s)` schemes stay refused. GAIA logs a warning once when it is set.
+
 Every top-level navigation is screened, not just the URL the agent names — so a
 redirect, or a link the model clicks, is checked too. Subresources are not:
 they inherit the document's origin, and validating each image would put a DNS
-lookup in front of every asset on the page.
+lookup in front of every asset on the page. If the check itself fails, the
+navigation is refused, not let through, and the agent is told what happened.
 
 **Sessions are encrypted at rest.** A cookie jar is far too large for the OS
 credential store (Windows caps entries near 1280 characters), so GAIA keeps the
@@ -203,7 +217,7 @@ automation, the agent says so.
 | Variable | Default | Effect |
 |---|---|---|
 | `GAIA_BROWSER_HEADLESS` | unset (headless) | Run without a window. `browser_login` always shows one. |
-| `GAIA_BROWSER_ALLOW_PRIVATE` | unset | Allow private/loopback addresses. |
+| `GAIA_BROWSER_ALLOW_PRIVATE` | unset | Allow loopback and private LAN addresses; every other check stays on. |
 
 ## When not to use it
 
