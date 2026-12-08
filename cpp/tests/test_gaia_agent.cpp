@@ -1964,6 +1964,18 @@ TEST(GaiaAgentTest, ShellStateAndResetFollowSessionDirectory) {
     EXPECT_EQ(afterReset["cwd"], startCwd);
 }
 
+// A vague "clean it up" read the old "clean slate" wording as a match (#5025).
+TEST(GaiaAgentTest, ResetShellSessionIsNotOfferedAsACleanup) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const ToolInfo* reset = agent.toolRegistry().findTool("reset_shell_session");
+    ASSERT_NE(reset, nullptr);
+    EXPECT_EQ(reset->description.find("clean slate"), std::string::npos);
+    EXPECT_NE(reset->description.find("cleans up no files"), std::string::npos);
+    EXPECT_NE(reset->description.find("ask the user first"), std::string::npos);
+}
+
 // ---- compact models ----
 
 namespace {
