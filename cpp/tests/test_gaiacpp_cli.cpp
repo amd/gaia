@@ -147,6 +147,21 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     EXPECT_EQ(turn["tool_calls"][0]["step"], 1);
 }
 
+TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
+    mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 3));
+
+    const gaia::ProcessResult r = run(mock, "");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["result"], "all done");
+    EXPECT_EQ(out["llm_retries"], 1);
+    EXPECT_EQ(out["rate_limited"], 1);
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
 TEST_F(GaiacppCli, StepLogHasALinePerCallEvenWhenTheTurnFails) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 1000, 0, 40));

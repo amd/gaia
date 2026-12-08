@@ -1778,6 +1778,8 @@ int runPrint(const Cli& cli) {
                       {"num_llm_calls", result.value("llm_calls", 0)},
                       {"num_tool_calls", result.value("tool_calls", 0)},
                       {"error_count", result.value("tool_errors", 0)},
+                      {"llm_retries", result.value("llm_retries", 0)},
+                      {"rate_limited", result.value("rate_limited", 0)},
                       {"input_tokens", usage.value("prompt_tokens", 0)},
                       {"cached_tokens", usage.value("cached_tokens", 0)},
                       {"output_tokens", usage.value("completion_tokens", 0)},
@@ -2174,7 +2176,8 @@ int main(int argc, char** argv) {
                         const gaia::json out = {{"status", "error"}, {"is_error", true},
                                                 {"result", std::string(e.what())},
                                                 {"steps", 0}, {"num_steps", 0}, {"num_llm_calls", 0},
-                                                {"num_tool_calls", 0}, {"error_count", 0}};
+                                                {"num_tool_calls", 0}, {"error_count", 0},
+                                                {"llm_retries", 0}, {"rate_limited", 0}};
                         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace)
                                   << std::endl;
                     }
