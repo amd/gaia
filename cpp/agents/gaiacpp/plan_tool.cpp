@@ -78,7 +78,8 @@ ToolInfo updatePlanTool() {
     info.description =
         "Show the user the stages of a task that will take several tool calls, and tick them off. Send the whole "
         "list each time: 2 to 5 short stages in plain words (what you are finding out or doing, not which tool "
-        "you call), each pending, in_progress or completed.";
+        "you call), each pending, in_progress or completed. Send it with the next stage's first tool call, never "
+        "alone; the final answer closes the last stage.";
     info.policy = ToolPolicy::ALLOW;
     ToolParameter items;
     items.name = "items";

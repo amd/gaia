@@ -205,9 +205,10 @@ describe('the stage list', () => {
 });
 
 describe('stage states', () => {
-    it('ticks a finished turn\'s stages the model ticked off or worked under, and no others', () => {
-        expect(stageItemStatuses(['completed', 'in_progress', 'pending'], false, false)).toEqual(['done', 'pending', 'pending']);
-        expect(stageItemStatuses(['completed', 'in_progress', 'pending'], false, false, undefined, [false, true, false])).toEqual(['done', 'done', 'pending']);
+    it('ticks a finished turn\'s stages the model ticked off, worked under, or answered in, and no others', () => {
+        expect(stageItemStatuses(['completed', 'in_progress', 'pending'], false, false)).toEqual(['done', 'done', 'pending']);
+        expect(stageItemStatuses(['pending', 'pending', 'pending'], false, false, undefined, [true, false, false])).toEqual(['done', 'pending', 'pending']);
+        expect(stageItemStatuses(['completed', 'pending', 'pending'], false, false, undefined, [false, false, true])).toEqual(['done', 'done', 'done']);
     });
 
     it('marks the stage a stopped turn was on, and leaves the rest unstarted', () => {

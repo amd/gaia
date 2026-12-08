@@ -952,7 +952,7 @@ std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::
 }
 
 std::string GaiaAgent::toolCallRule() const {
-    return R"(**STAGES (required):** When answering will take three or more tool calls (looking something up and weighing it, comparing sources, looking around a project, a change across files), your FIRST tool call is update_plan with 2 to 5 short stages in plain words (what you are finding out or doing, not which tool you call), the first one in_progress, like items: [{"content": "Find the current price", "status": "in_progress"}, {"content": "Weigh the evidence", "status": "pending"}]. Each time a stage is finished, call update_plan again with the whole list, that stage completed and the next in_progress. This is not "planning text": it is how the user follows your work. Skip it only when one or two calls answer the request.)";
+    return R"(**STAGES (required):** When answering will take three or more tool calls (looking something up and weighing it, comparing sources, looking around a project, a change across files), your FIRST tool call is update_plan with 2 to 5 short stages in plain words (what you are finding out or doing, not which tool you call), the first one in_progress, like items: [{"content": "Find the current price", "status": "in_progress"}, {"content": "Weigh the evidence", "status": "pending"}]. Tick a finished stage by resending the whole list (it completed, next in_progress) with the next stage's first tool call, never alone. This is not "planning text": it is how the user follows your work. Skip it only when one or two calls answer the request.)";
 }
 
 std::string GaiaAgent::getSystemPrompt() const {

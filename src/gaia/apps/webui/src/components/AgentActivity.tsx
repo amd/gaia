@@ -568,8 +568,9 @@ function cutShort(calls: AgentStep[]): boolean {
 
 /**
  * The model's stage list as the checklist shows it. Once the turn is over a stage is
- * done only if the model ticked it off or work ran under it (`worked`); the rest were
- * never started. A failed stage shows failed, and the stage a turn stopped on shows stopped.
+ * done if the model ticked it off, work ran under it (`worked`), or it was the one under
+ * way when the answer came (the answer closes it); the rest were never started. A failed
+ * stage shows failed, and the stage a turn stopped on shows stopped.
  */
 export function stageItemStatuses(
     statuses: StageStatus[],
@@ -584,7 +585,7 @@ export function stageItemStatuses(
         if (!running && failedIndices?.[i]) return 'failed';
         if (s === 'completed') return 'done';
         if (running) return s === 'in_progress' ? 'running' : 'pending';
-        if (stoppedShort && !anyFailed && i === activeIndex) return 'stopped';
+        if (i === activeIndex && !anyFailed) return stoppedShort ? 'stopped' : 'done';
         return worked?.[i] ? 'done' : 'pending';
     });
 }

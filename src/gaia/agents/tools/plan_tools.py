@@ -25,10 +25,10 @@ PLAN_RULE = (
     "across files), your FIRST tool call is `update_plan` with 2 to 5 short stages in plain "
     "words (what you are finding out or doing, not which tool you call), the first one "
     'in_progress, like items: [{"content": "Find the current price", "status": '
-    '"in_progress"}, {"content": "Weigh the evidence", "status": "pending"}]. Each time a '
-    "stage is finished, call `update_plan` again with the whole list, that stage completed "
-    'and the next in_progress. This is not "planning text": it is how the user follows '
-    "your work. Skip it only when one or two calls answer the request.\n\n"
+    '"in_progress"}, {"content": "Weigh the evidence", "status": "pending"}]. Tick a '
+    "finished stage by resending the whole list (it completed, next in_progress) with the "
+    'next stage\'s first tool call, never alone. This is not "planning text": it is how '
+    "the user follows your work. Skip it only when one or two calls answer the request.\n\n"
 )
 
 _MULTI_STEP_EXAMPLE = """**To create a multi-step plan:**
@@ -113,6 +113,8 @@ class PlanToolsMixin:
         @tool(display_label="Updating the plan")
         def update_plan(items: List[Dict[str, str]]) -> Dict[str, Any]:
             """Show the user the stages of a task that will take several tool calls, and tick them off.
+
+            Send it with the next stage's first tool call, never alone; the final answer closes the last stage.
 
             Args:
                 items: The whole list each time: 2 to 5 short stages in plain words, not tool names, each {"content": "...", "status": "pending" | "in_progress" | "completed"}.
