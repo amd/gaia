@@ -122,9 +122,9 @@ async function liveLine(text: string) {
 }
 
 describe('ChatView live status', () => {
-    it('says Thinking... until a phase event arrives, then shows the latest phase', async () => {
+    it('says Thinking until a phase event arrives, then shows the latest phase', async () => {
         await driveSend();
-        await liveLine('Thinking...');
+        await liveLine('Thinking');
 
         act(() => {
             capturedCallbacks!.onAgentEvent({
@@ -135,11 +135,11 @@ describe('ChatView live status', () => {
 
         act(() => {
             capturedCallbacks!.onAgentEvent({
-                type: 'status', status: 'working', phase: 'reasoning', message: 'Reasoning — 38 words so far', words: 38,
+                type: 'status', status: 'working', phase: 'reasoning', message: 'Thinking it through — 38 words so far', words: 38,
             } as unknown as StreamEvent);
         });
-        await liveLine('Reasoning — 38 words so far');
-        expect(useChatStore.getState().liveStatus).toBe('Reasoning — 38 words so far');
+        await liveLine('Thinking it through — 38 words so far');
+        expect(useChatStore.getState().liveStatus).toBe('Thinking it through — 38 words so far');
     });
 
     it('words the tool-list re-read itself, so it reaches the user in their language', async () => {
@@ -185,7 +185,7 @@ describe('one progress readout per turn', () => {
             } as unknown as StreamEvent);
         });
 
-        await liveLine('Thinking...');
+        await liveLine('Thinking');
         expect(useChatStore.getState().agentSteps).toEqual([]);
         expect(screen.queryByText(/Model is processing/)).toBeNull();
         expect(document.querySelector('.agent-timeline')).toBeNull();
@@ -223,7 +223,7 @@ describe('one progress readout per turn', () => {
             capturedCallbacks!.onAgentEvent({ type: 'tool_end', success: true } as unknown as StreamEvent);
         });
 
-        await liveLine('Thinking...');
+        await liveLine('Thinking');
     });
 
     it('takes a narration that arrives with the arguments', async () => {

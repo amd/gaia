@@ -62,6 +62,34 @@ def written_file_path(tool: str, args: Any) -> Optional[str]:
     return raw if isinstance(raw, str) else ""
 
 
+#: The agent's stage list: 2 to 5 stages it ticks off as it works. A progress
+#: line shows the stage being worked on, never the tool. Contract with
+#: ``gaia.agents.tools.plan_tools.PLAN_TOOL``.
+PLAN_TOOL = "update_plan"
+
+
+def stage_line(args: Any) -> Optional[str]:
+    """The line for an ``update_plan`` call: ``Stage 2 of 3: Compare the sources``.
+
+    None when the list can't be read (the agent refuses it and the model sends
+    it again) or every stage is done, so the line already shown stays.
+    """
+    items = args.get("items") if isinstance(args, dict) else None
+    if not isinstance(items, list) or not items:
+        return None
+    stages = []
+    for item in items:
+        content = item.get("content") if isinstance(item, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            return None
+        stages.append((" ".join(content.split()), item.get("status")))
+    for wanted in ("in_progress", "pending"):
+        for i, (content, status) in enumerate(stages, 1):
+            if status == wanted:
+                return f"Stage {i} of {len(stages)}: {content}"
+    return None
+
+
 #: Tells the agent which front-end it serves; without it the agent answers as
 #: the terminal app. Contract with ``gaiapy.stdio.SURFACE_ENV``.
 SURFACE_ENV = "GAIA_AGENT_SURFACE"

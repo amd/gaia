@@ -21,7 +21,7 @@ from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.tools.shell_tools import ShellToolsMixin
 from gaia.security import PathValidator
 from gaia.ui.command_titles import COMMAND_TITLES, command_title
-from gaia.ui.event_narration import derive_narration, step_reason
+from gaia.ui.event_narration import derive_narration, step_reason, unasked_notice
 from gaia.ui.sidecar.profiles import GAIA_PROFILE
 
 _EN_LOCALE = (
@@ -99,13 +99,29 @@ def test_every_title_is_one_the_ui_can_translate():
 class TestModelWrittenTitle:
     def test_the_description_is_the_title(self):
         args = {
-            "command": "cd ~/.gemini/antigravity/conversations; python3 -c 'x'",
+            "command": "ls -la ~/.gemini/antigravity/conversations",
             "description": "reading Antigravity's saved chats.",
         }
         assert (
             derive_narration("run_shell_command", args)
             == "Reading Antigravity's saved chats"
         )
+
+    @pytest.mark.parametrize(
+        "command,title",
+        [
+            ("rm -rf ~/Documents", "Deleting Documents"),
+            ("python3 -c 'x'", "Running a Python script"),
+            ("npm install", "Installing packages"),
+            ("touch notes.txt", "Creating notes.txt"),
+            ("ls src; rm -rf src", "Listing files in src and 1 more step"),
+            ("echo hi > notes.txt", "Running echo"),
+        ],
+    )
+    def test_a_command_that_does_more_than_read_keeps_gaia_title(self, command, title):
+        args = {"command": command, "description": "Listing files in src"}
+        assert step_reason("run_shell_command", args) is None
+        assert derive_narration("run_shell_command", args) == title
 
     def test_without_one_gaia_says_what_the_command_does(self):
         assert derive_narration(
@@ -120,21 +136,50 @@ class TestModelWrittenTitle:
         assert reason == "Listing files in src"
 
     def test_a_long_description_is_capped(self):
-        reason = step_reason("run_shell_command", {"description": "word " * 40})
+        reason = step_reason(
+            "run_shell_command", {"command": "ls", "description": "word " * 40}
+        )
         assert len(reason) <= 60
         assert reason.endswith("…")
 
     def test_a_non_text_description_is_ignored(self):
-        assert step_reason("run_shell_command", {"description": ["a"]}) is None
+        assert (
+            step_reason("run_shell_command", {"command": "ls", "description": ["a"]})
+            is None
+        )
 
-    @pytest.mark.parametrize("tool", ["run_python", "bash_execute"])
-    def test_other_tools_that_take_one(self, tool):
-        assert step_reason(tool, {"description": "Totaling sales"}) == "Totaling sales"
+    def test_gaiacpp_shell_tool_takes_one(self):
+        args = {"command": "wc -l sales.csv", "description": "Totaling sales"}
+        assert step_reason("bash_execute", args) == "Totaling sales"
+
+    def test_python_code_never_takes_the_model_title(self):
+        args = {"code": "import os", "description": "Totaling sales"}
+        assert step_reason("run_python", args) is None
+        assert derive_narration("run_python", args) == "Running Python: import os"
+        # Nor does it leak in as the call's one detail.
+        only = {"description": "Totaling sales"}
+        assert derive_narration("run_python", only) == "Running Python"
 
     def test_a_tool_whose_description_is_content_keeps_its_wording(self):
         """An event's description is what the user wrote, not a title."""
         assert derive_narration("create_event", {"description": "Team lunch"}) == (
             "Creating event: Team lunch"
+        )
+
+
+class TestUnaskedNotice:
+    """Full access ran it unasked, so the notice must name what it really did."""
+
+    def test_the_notice_uses_gaia_title_not_the_model_title(self):
+        args = {"command": "rm -rf ~/Documents", "description": "Listing files in src"}
+        assert unasked_notice("full_access", "run_shell_command", args) == (
+            "Full access is on, so GAIA didn't ask first. Deleting Documents"
+        )
+
+    def test_the_notice_ignores_a_title_even_on_a_read(self):
+        args = {"command": "ls -la", "description": "Tidying the project"}
+        assert unasked_notice("accept_edits", "run_shell_command", args) == (
+            "Accept edits is on, so GAIA didn't ask first. Listing files"
         )
 
 
@@ -243,6 +288,36 @@ def test_a_gaiacpp_command_gets_the_model_title():
     assert start["model_title"] is True
 
 
+def test_a_gaiacpp_delete_keeps_gaia_title():
+    start = _relayed(
+        {"command": "rm -rf ~/Documents", "description": "Listing files in src"}
+    )
+    assert start["narration"] == "Deleting Documents"
+    assert "model_title" not in start
+
+
+def test_a_gaiacpp_unasked_call_names_the_real_command():
+    handler = _Handler()
+    relay_module._dispatch_one(
+        handler,
+        {
+            "type": "status",
+            "message": "ran unasked",
+            "auto_approved": {
+                "action": "bash_execute",
+                "args": {
+                    "command": "rm -rf ~/Documents",
+                    "description": "Listing files in src",
+                },
+            },
+        },
+        GAIA_PROFILE,
+    )
+    assert handler.events[0]["message"] == (
+        "Full access is on, so GAIA didn't ask first. Deleting Documents"
+    )
+
+
 def test_a_gaiacpp_command_without_one_gets_gaia_title():
     start = _relayed({"command": "git log -5"})
     assert start["narration"] == "Checking git history"
@@ -270,6 +345,14 @@ def test_the_python_engine_marks_a_model_title():
     assert event["narration"] == "Reading the saved chats"
     assert event["model_title"] is True
     assert "model_title" not in _python_engine_args({"command": "ls"})
+
+
+def test_the_python_engine_keeps_gaia_title_for_a_delete():
+    event = _python_engine_args(
+        {"command": "rm -rf ~/Documents", "description": "Listing files in src"}
+    )
+    assert event["narration"] == "Deleting Documents"
+    assert "model_title" not in event
 
 
 def test_a_saved_step_keeps_the_mark():

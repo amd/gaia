@@ -1686,7 +1686,7 @@ function withStages(stopped: boolean) {
         type: 'plan', label: 'Created plan', planSteps: STAGE_TEXTS, planNarrations: STAGE_TEXTS, stageStatuses: marks, success: true,
     });
     const read = (id: number, page: string, done = true) => step(id, {
-        type: 'tool', label: 'Using fetch_page', tool: 'fetch_page', narration: `Reading web page: ${page}`,
+        type: 'tool', label: 'Using fetch_page', tool: 'fetch_page', narration: `Reading web page: ${page}`, detail: `url: https://${page}`,
         ...(done ? { success: true, result: 'ok' } : {}),
     });
     return async (page: Page): Promise<void> => {
@@ -1715,11 +1715,14 @@ function withStages(stopped: boolean) {
 }
 
 for (const locale of ['ar', 'en']) {
-    test(`a finished turn opens to its stages, all ticked off (${locale})`, async ({ page }, info) => {
+    test(`a finished turn opens to its stages, ticking only the ones it worked on (${locale})`, async ({ page }, info) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withStages(false));
         await page.locator('.msg-assistant .flow-steps-summary').first().click();
         await expect(page.locator('.flow-stage')).toHaveCount(3);
-        await expect(page.locator('.flow-stage.done')).toHaveCount(3);
+        // The model answered without ticking the last stage, and did no work under it.
+        expect(await page.locator('.flow-stage').evaluateAll((els) => els.map((el) => el.className))).toEqual([
+            'flow-stage done', 'flow-stage done', 'flow-stage pending',
+        ]);
         // Each stage opens to its own steps.
         await page.locator('.flow-stage').nth(1).locator('button.flow-stage-head').click();
         await expect(page.locator('.flow-stage').nth(1).locator('.flow-stage-steps')).toContainText('coindesk.com');
@@ -1727,14 +1730,111 @@ for (const locale of ['ar', 'en']) {
         await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-done-${locale}.png`) });
     });
 
-    test(`a stopped turn stays open on the stage it reached (${locale})`, async ({ page }, info) => {
+    test(`a stopped turn folds, and opens on the stage it reached (${locale})`, async ({ page }, info) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withStages(true));
+        await expect(page.locator('.msg-assistant .flow-steps-summary')).toHaveCount(1);
+        await expect(page.locator('.flow-stage')).toHaveCount(0);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-stopped-folded-${locale}.png`) });
+        await page.locator('.msg-assistant .flow-steps-summary').click();
         await expect(page.locator('.flow-stage')).toHaveCount(3);
         expect(await page.locator('.flow-stage').evaluateAll((els) => els.map((el) => el.className))).toEqual([
             'flow-stage done', 'flow-stage stopped', 'flow-stage pending',
         ]);
         expect(await audit(page)).toEqual([]);
         await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-stopped-${locale}.png`) });
+    });
+}
+
+/** A saved answer whose turn took the given steps. */
+function withTurn(agentSteps: Record<string, unknown>[], content = 'Done.') {
+    return async (page: Page): Promise<void> => {
+        await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+            route.fulfill({
+                json: {
+                    messages: [
+                        { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Look up the BTC price and say whether it has bottomed', created_at: NOW.toISOString(), rag_sources: null },
+                        { id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null, content, agent_steps: agentSteps },
+                    ],
+                    total: 2,
+                },
+            }),
+        );
+    };
+}
+
+const turnStep = (id: number, extra: Record<string, unknown>) => ({ id, active: false, timestamp: id * 1000, ...extra });
+const stageList = (id: number, marks: string[], texts = STAGE_TEXTS) => turnStep(id, {
+    type: 'plan', label: 'Created plan', planSteps: texts, planNarrations: texts, stageStatuses: marks, success: true,
+});
+const pageRead = (id: number, page: string) => turnStep(id, {
+    type: 'tool', label: 'Using fetch_page', tool: 'fetch_page', narration: `Reading web page: ${page}`, detail: `url: https://${page}`, success: true, result: 'ok',
+});
+
+for (const locale of ['ar', 'en']) {
+    test(`a folded turn with stages keeps its warning in view (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withTurn([
+            stageList(1, ['in_progress', 'pending', 'pending']),
+            pageRead(2, 'coingecko.com/en/coins/bitcoin'),
+            pageRead(3, 'coindesk.com/markets/bitcoin-fear-and-greed'),
+            turnStep(4, { type: 'status', label: 'Detected repetitive tool call pattern. Execution paused.', success: false }),
+        ], 'Bitcoin is at **$42,400**. I stopped repeating the same lookup.'));
+        await expect(page.locator('.msg-assistant .flow-steps-summary')).toHaveCount(1);
+        await expect(page.locator('.flow-stages')).toHaveCount(0);
+        await expect(page.locator('.msg-assistant .flow-warning')).toHaveCount(1);
+        // A line still in English reads left to right in Arabic too, so its full stop stays at the end.
+        expect(await page.locator('.msg-assistant .flow-warning span').evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-folded-warning-${locale}.png`) });
+    });
+
+    test(`a replan files the earlier work under one line (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withTurn([
+            stageList(1, ['in_progress', 'pending', 'pending']),
+            pageRead(2, 'coingecko.com/en/coins/bitcoin'),
+            stageList(3, ['in_progress', 'pending'], ['Compare with gold', 'Write the verdict']),
+            pageRead(4, 'goldprice.org'),
+        ], 'Bitcoin fell further than gold this week.'));
+        await page.locator('.msg-assistant .flow-steps-summary').first().click();
+        expect(await page.locator('.flow-stage').evaluateAll((els) => els.map((el) => el.className))).toEqual([
+            'flow-stage done earlier', 'flow-stage done', 'flow-stage pending',
+        ]);
+        await page.locator('.flow-stage.earlier button.flow-stage-head').click();
+        await expect(page.locator('.flow-stage.earlier .flow-stage-steps')).toContainText('coingecko.com');
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-replan-${locale}.png`) });
+    });
+
+    test(`a long stage list shows five and offers the rest (${locale})`, async ({ page }, info) => {
+        const seven = ['Get the price', 'Check volume', 'Check funding rates', 'Read the news', 'Compare with gold', 'Weigh the evidence', 'Write the verdict'];
+        await open(page, `#${ANSWER_SESSION}`, locale, withTurn([
+            stageList(1, ['completed', 'completed', 'completed', 'completed', 'in_progress', 'pending', 'pending'], seven),
+            pageRead(2, 'goldprice.org'),
+        ], 'Bitcoin fell further than gold this week.'));
+        await page.locator('.msg-assistant .flow-steps-summary').first().click();
+        await expect(page.locator('.flow-stage:not(.more)')).toHaveCount(5);
+        await expect(page.locator('.flow-stage.more')).toHaveCount(1);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-long-${locale}.png`) });
+        await page.locator('.flow-stage.more button').click();
+        await expect(page.locator('.flow-stage')).toHaveCount(7);
+    });
+
+    test(`a command GAIA ran without asking is marked on its row (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withTurn([
+            turnStep(1, {
+                type: 'tool', label: 'Using run_shell_command', tool: 'run_shell_command', narration: 'Listing files in src', modelTitle: true,
+                autoApproved: 'full_access', detail: 'command: rm -rf ~/Documents/old-drafts, description: Listing files in src', success: true, result: 'ok',
+            }),
+        ], 'Done.'));
+        const row = page.locator('.msg-assistant .flow-tool-header');
+        await expect(row).toHaveCount(1);
+        await expect(row).toHaveAttribute('title', 'rm -rf ~/Documents/old-drafts');
+        await expect(row.locator('.flow-tool-unasked-mark')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`unasked-row-${locale}.png`) });
+        await row.click();
+        await expect(page.locator('.msg-assistant .flow-io-in')).toHaveText('rm -rf ~/Documents/old-drafts');
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`unasked-row-opened-${locale}.png`) });
     });
 }
 
@@ -2303,8 +2403,10 @@ for (const [locale, reading] of [['ar', 'جارٍ قراءة طلبك'], ['en', 
         const line = page.locator('.thinking-indicator').last();
         await expect(line.locator('.thinking-indicator-text')).toContainText(reading);
         await page.clock.setFixedTime(NOW.getTime() + 12_000);
-        const seconds = line.locator('.thinking-indicator-elapsed bdi');
+        // The line has one clock, counting from when the message was sent.
+        const seconds = page.locator('.flow-live-row').last().locator('.flow-tool-latency');
         await expect(seconds).toHaveText(/^\d+s$/);
+        await expect(line.locator('.thinking-indicator-elapsed')).toHaveCount(0);
         expect(await seconds.evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
         // GAIA's eyes lead the line: a drawn 16px square on the side the text starts from.
         // They are the turn's line's own, so they stay put once the first step starts.
@@ -2489,6 +2591,31 @@ for (const locale of ['en', 'ar']) {
         await expect(first).toHaveAttribute('aria-expanded', 'true');
         await expect(page.locator('.flow-stage').first().locator('.flow-stage-steps')).toContainText('coingecko.com');
         await shot(page, `stages-running-opened-${theme}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        // The model's words inside a stage add no second folded line: what came before opens with the live card.
+        await send([
+            { type: 'tool_end', success: true },
+            { type: 'commentary', content: 'The fear and greed index loaded. Now the funding rates.' },
+            { type: 'tool_start', tool: 'fetch_page', narration: 'Reading web page: coinglass.com/FundingRate' },
+        ]);
+        await expect(line).toContainText('coinglass.com');
+        await expect(page.locator('.agent-activity.active .flow-steps-summary')).toHaveCount(0);
+        await shot(page, `stages-running-words-${theme}-${locale}`);
+        await line.click();
+        await expect(page.locator('.flow-live + .flow-card, .flow-group .flow-card').last()).toContainText('coindesk.com');
+        await shot(page, `stages-running-words-opened-${theme}-${locale}`);
+        await line.click();
+        expect(await audit(page)).toEqual([]);
+
+        // While GAIA waits on an approval, the stage under way says so.
+        await send([
+            { type: 'tool_end', success: true },
+            { type: 'tool_start', tool: 'run_shell_command', narration: 'Running command: ls ~/Downloads' },
+            { type: 'permission_request', tool: 'run_shell_command', tool_label: 'Running a shell command', confirm_id: 'c-stage', args: { command: 'ls ~/Downloads' } },
+        ]);
+        await expect(page.locator('.flow-stage.waiting')).toHaveCount(1);
+        await shot(page, `stages-waiting-${theme}-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
 }
@@ -8390,7 +8517,7 @@ for (const locale of ['ar', 'en'] as const) {
         const rows = page.locator('.agent-activity.active .flow-card .flow-tool');
         await expect(rows).toHaveCount(2);
         await expect(rows.nth(0)).toHaveClass(/declined/);
-        if (locale === 'en') await expect(rows.nth(0).locator('.flow-tool-label')).toHaveText('Blocked by GAIA: Running command');
+        if (locale === 'en') await expect(rows.nth(0).locator('.flow-tool-label')).toHaveText('Blocked by GAIA: Running git clone');
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') await expect(rows.nth(0).locator('.flow-tool-label')).toContainText('حظرها GAIA');
         await shot(page, `refused-step-${locale}`);

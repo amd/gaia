@@ -100,19 +100,21 @@ interface MessageBubbleProps {
     latest?: boolean;
     /** Total wall-clock latency in ms (time from user message to response completion). */
     latencyMs?: number;
-    /** The model's current phase while streaming; null shows "Thinking...". */
+    /** The model's current phase while streaming; null shows "Thinking". */
     liveStatus?: string | null;
     /** What a running tool's own model calls are doing; shown on that tool's row. */
     toolStatus?: string | null;
     /** The run is blocked on the user's approval or answer; the indicator says so instead of timing the model. */
     awaitingUser?: boolean;
+    /** When the running turn began, so its live clock counts from there after a chat switch too. */
+    turnStartedAt?: number;
 }
 
 
 
 /**
  * Live status next to GAIA's name: the model's current phase ("Reading your request",
- * "Reasoning — 38 words so far"), or "Thinking..." until the first one arrives.
+ * "Reasoning — 38 words so far"), or "Thinking" until the first one arrives.
  * One calm line in the UI font; the whole label shows at once.
  */
 function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain' }: { active: boolean; label?: string | null; awaitingUser?: boolean; glyph?: EyesGlyph }) {
@@ -639,7 +641,7 @@ function MessageEditor({ original, draft, onDraft, onSend, onCancel, confirming 
 
 const SCHEDULE_RUN_MARKER = /^\[schedule-run\] Run #(\d+) \u00b7 (.+)$/;
 
-export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, liveStatus, toolStatus, awaitingUser }: MessageBubbleProps) {
+export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
     const echo = useMemo(() => {
@@ -700,7 +702,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     // A turn that ended short stays open, so the user sees what happened.
     const endedShort = message.role === 'assistant' && !isStreaming
         && turnEnding(message.content, stopState, isError || Boolean(endedBy)) !== undefined;
-    const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent, endedShort), [echo.steps, cleanedContent, endedShort]);
+    const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent), [echo.steps, cleanedContent]);
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
     // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
     const stoppedNotes = useMemo(
@@ -862,6 +864,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             answer={isStreaming ? undefined : cleanedContent}
                             workedMs={latencyMs}
                             keepOpen={endedShort}
+                            startedAt={isStreaming ? turnStartedAt : undefined}
                             liveLine={isStreaming && (
                                 <ThinkingIndicator active={!!agentStepsActive || !cleanedContent} label={liveStatus} awaitingUser={awaitingUser} glyph={final} />
                             )}

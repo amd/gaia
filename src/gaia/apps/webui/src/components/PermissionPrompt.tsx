@@ -566,7 +566,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     <ChangePreview args={args} />
                 </div>
                 {remaining !== null && !expired && (
-                    <span className="perm-card-timer" title={t('prompt.timer')}>{formatCountdown(remaining)}</span>
+                    <span className="perm-card-timer" title={t('prompt.timer')}>{t('prompt.timeLeft', { time: formatCountdown(remaining) })}</span>
                 )}
             </div>
             {hasArgs && !exactText && (

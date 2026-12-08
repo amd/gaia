@@ -48,6 +48,7 @@ from gaia.agents.base.tool_grants import (
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
 )
+from gaia.agents.base.tools import reasoning_progress_message
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui.event_narration import (
@@ -455,6 +456,14 @@ def _dispatch_one(
         for key in ("phase", "words", "chars", "queue"):
             if key in event:
                 status[key] = event[key]
+        words = event.get("words")
+        if (
+            event.get("phase") == "reasoning"
+            and isinstance(words, int)
+            and not isinstance(words, bool)
+        ):
+            # gaiacpp words its count its own way; both engines say it the same.
+            status["message"] = reasoning_progress_message(words)
         if event.get("phase") == COMMAND_OUTPUT_PHASE:
             lines = event.get("lines")
             if not isinstance(lines, list) or not all(

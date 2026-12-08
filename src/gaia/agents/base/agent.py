@@ -7582,7 +7582,7 @@ Do NOT wrap conversational replies in JSON.
         reasoning paragraph that is only released once it is finished. Each of
         those is reported as it actually starts, never on a timer.
         """
-        reading = "Reading the tool results" if after_tools else "Reading your request"
+        reading = "Going over what it found" if after_tools else "Reading your request"
         phase = "reading"
         if self._tool_list_notice():
             phase, reading = "loading_tools", "Loading more tools"

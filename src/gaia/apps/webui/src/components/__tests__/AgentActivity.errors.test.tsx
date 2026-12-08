@@ -60,7 +60,8 @@ it('does not head a run whose only memory call failed "Saved to memory"', () => 
     ];
     render(<AgentActivity steps={steps} isActive={false} />);
 
-    expect(screen.getByRole('button', { name: /Saving to memory failed/ })).toBeInTheDocument();
+    // The turn went on and answered, so the line says it calmly; the row still says it failed.
+    expect(screen.getByRole('button', { name: /^Tried saving to memory/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Saved to memory/ })).toBeNull();
 });
 

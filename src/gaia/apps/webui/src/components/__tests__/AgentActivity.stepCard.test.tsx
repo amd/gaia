@@ -88,12 +88,12 @@ describe('while the turn runs', () => {
 });
 
 describe('once the turn ends', () => {
-    it('folds to one muted line with the counts, the time last, and no check mark', () => {
+    it('folds to one muted line with a check, the counts, and the time last', () => {
         const { container } = render(<AgentActivity steps={done} isActive={false} workedMs={130_000} />);
 
         const line = screen.getByRole('button', { name: /^Ran 5 commands · 2m 10s$/ });
         expect(line).toHaveAttribute('aria-expanded', 'false');
-        expect(line.querySelector('.lucide-circle-check, .lucide-check-circle-2')).toBeNull();
+        expect(line.querySelector('.lucide-circle-check, .lucide-check-circle-2')).not.toBeNull();
         expect(within(line).getByText('2m 10s').tagName).toBe('BDI');
         expect(container.querySelector('.flow-card')).toBeNull();
 
@@ -107,15 +107,15 @@ describe('once the turn ends', () => {
     it('counts a failed step in the line and marks its row', () => {
         const steps = [...done.slice(0, 2), shell(3, 'cat gone.txt', { success: false, result: 'No such file' })];
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
-        fireEvent.click(screen.getByRole('button', { name: /^Ran 3 commands, 1 failed$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Ran 3 commands, 1 didn't work$/ }));
         const failed = container.querySelector('.flow-tool.error')!;
         expect(within(failed as HTMLElement).getByText('failed')).toHaveClass('flow-tool-failure');
     });
 
-    it('stays open when it was stopped or failed', () => {
+    it('folds when it was stopped too, and says where it stopped without calling it a failure', () => {
         const { container } = render(<AgentActivity steps={done} isActive={false} workedMs={130_000} keepOpen />);
-        expect(container.querySelector('.flow-steps-summary')).toBeNull();
-        expect(container.querySelectorAll('.flow-card .flow-tool')).toHaveLength(5);
+        expect(screen.getByRole('button', { name: /^Ran 5 commands · 2m 10s$/ })).toHaveAttribute('aria-expanded', 'false');
+        expect(container.querySelector('.flow-card')).toBeNull();
     });
 
     it('shows thinking as a row of the card', () => {
@@ -175,6 +175,7 @@ describe('once the turn ends', () => {
 describe('one step opened', () => {
     it('shows the command and its output, with the rest behind Details', () => {
         render(<AgentActivity steps={done} isActive={false} keepOpen />);
+        fireEvent.click(screen.getByRole('button', { name: /^Ran 5 commands$/ }));
         fireEvent.click(screen.getByRole('button', { name: /^Ran command: cat README\.md/ }));
 
         const body = document.querySelector('.flow-tool-detail')!;

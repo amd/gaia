@@ -5,7 +5,7 @@
 
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AgentActivity, stageItemStatuses, stagesOf } from '../AgentActivity';
+import { AgentActivity, stageItemStatuses, stagesOf, timelineShowsFinalGlyph } from '../AgentActivity';
 import { useChatStore } from '../../stores/chatStore';
 import { agentEventToStep } from '../../utils/streamSteps';
 import type { AgentStep, StageStatus, StreamEvent } from '../../types';
@@ -16,9 +16,9 @@ afterEach(() => useChatStore.setState({ locale: 'en' }));
 
 const STAGES = ['Get the price', 'Check market signals', 'Reason about a bottom'];
 
-function stages(id: number, marks: StageStatus[]): AgentStep {
+function stages(id: number, marks: StageStatus[], texts = STAGES): AgentStep {
     return {
-        id, type: 'plan', label: 'Created plan', planSteps: STAGES, planNarrations: STAGES,
+        id, type: 'plan', label: 'Created plan', planSteps: texts, planNarrations: texts,
         stageStatuses: marks, active: false, success: true, timestamp: id,
     };
 }
@@ -125,8 +125,8 @@ describe('the stage list', () => {
         }
     });
 
-    it('folds a finished turn to one line that opens to the stages, all done', () => {
-        // The model ticked the first stage off and answered without ticking the rest.
+    it('folds a finished turn to one line that opens to the stages it worked on, ticked', () => {
+        // The model ticked the first stage off and answered without ticking the rest; the third saw no work.
         const steps = [...midTurn().slice(0, 5), read(6, 'coindesk.com')];
         render(<AgentActivity steps={steps} isActive={false} running={false} workedMs={102_000} />);
 
@@ -135,12 +135,14 @@ describe('the stage list', () => {
         expect(line.textContent).toMatch(/Searched the web 2 times, read 2 web pages.*1m 42s/);
 
         fireEvent.click(line);
-        expect(stageLines().map(([status]) => status)).toEqual(['done', 'done', 'done']);
+        expect(stageLines().map(([status]) => status)).toEqual(['done', 'done', 'pending']);
     });
 
-    it('keeps a stopped turn open on the stage it was on', () => {
+    it('folds a stopped turn, and opens it on the stage it was on', () => {
         const steps = [...midTurn().slice(0, 5), read(6, 'coindesk.com', { active: false, success: undefined, result: undefined })];
         render(<AgentActivity steps={steps} isActive={false} running={false} keepOpen />);
+        expect(stageLines()).toEqual([]);
+        fireEvent.click(document.querySelector('.flow-steps-summary')!);
 
         expect(stageLines().map(([status]) => status)).toEqual(['done', 'stopped', 'pending']);
         expect([...document.querySelectorAll('.flow-stage-icon')].map((el) => el.getAttribute('aria-label'))).toEqual(['Done', 'Stopped', 'Not started']);
@@ -177,6 +179,9 @@ describe('the stage list', () => {
             { id: 4, type: 'error', label: 'Error', detail: 'Network timeout', active: false, success: false, timestamp: 4000 },
         ];
         render(<AgentActivity steps={steps} isActive={false} running={false} keepOpen />);
+        // The error shows under the folded line, and the stages open to where it failed.
+        expect(document.body.textContent).toContain('Network timeout');
+        fireEvent.click(document.querySelector('.flow-steps-summary')!);
 
         expect(stageLines().map(([status]) => status)).toEqual(['done', 'failed', 'pending']);
         expect([...document.querySelectorAll('.flow-stage-icon')].map((el) => el.getAttribute('aria-label'))).toEqual(['Done', 'Failed', 'Not started']);
@@ -192,13 +197,17 @@ describe('the stage list', () => {
         ];
         render(<AgentActivity steps={steps} isActive={false} running={false} keepOpen finalGlyph="question" />);
 
-        expect(document.querySelector('.flow-stage-steps .final-glyph[data-glyph="question"]')).not.toBeNull();
+        // The icon sits on the folded line, as on a finished turn, and stays there once opened.
+        expect(document.querySelector('.flow-steps-summary .final-glyph[data-glyph="question"]')).not.toBeNull();
+        fireEvent.click(document.querySelector('.flow-steps-summary')!);
+        expect(document.querySelectorAll('.final-glyph[data-glyph="question"]')).toHaveLength(1);
     });
 });
 
 describe('stage states', () => {
-    it('ticks every stage off a finished turn, even ones the model left open', () => {
-        expect(stageItemStatuses(['completed', 'in_progress', 'pending'], false, false)).toEqual(['done', 'done', 'done']);
+    it('ticks a finished turn\'s stages the model ticked off or worked under, and no others', () => {
+        expect(stageItemStatuses(['completed', 'in_progress', 'pending'], false, false)).toEqual(['done', 'pending', 'pending']);
+        expect(stageItemStatuses(['completed', 'in_progress', 'pending'], false, false, undefined, [false, true, false])).toEqual(['done', 'done', 'pending']);
     });
 
     it('marks the stage a stopped turn was on, and leaves the rest unstarted', () => {
@@ -220,4 +229,145 @@ it('reads each stage\'s state off a plan event', () => {
         stage_statuses: ['completed', 'in_progress', 'pending'],
     } as StreamEvent;
     expect(agentEventToStep(event, { current: 6 })).toMatchObject({ type: 'plan', planSteps: STAGES, stageStatuses: ['completed', 'in_progress', 'pending'] });
+});
+
+const thought = (id: number, detail: string): AgentStep => ({ id, type: 'thinking', label: 'Thinking', detail, active: false, timestamp: id * 1000 });
+const running = (step: AgentStep): AgentStep => ({ ...step, active: true, success: undefined, result: undefined });
+
+describe('a stage the model never did', () => {
+    it('draws no checklist for a plan followed by a direct answer', () => {
+        const steps = [stages(1, ['in_progress', 'pending', 'pending']), thought(2, 'I will just answer')];
+        expect(stagesOf(steps, false, false)).toBeNull();
+        render(<AgentActivity steps={steps} isActive={false} running={false} workedMs={4000} />);
+        expect(document.querySelector('.flow-stages')).toBeNull();
+        expect(document.querySelector('.flow-plan')).toBeNull();
+        expect(document.body.textContent).not.toMatch(/Made a plan|Get the price/);
+    });
+
+    it('still shows the plan while the turn runs, before any work', () => {
+        render(<AgentActivity steps={[stages(1, ['in_progress', 'pending', 'pending'])]} isActive running />);
+        expect(stageLines()).toEqual([['running', 'Get the price'], ['pending', 'Check market signals'], ['pending', 'Reason about a bottom']]);
+    });
+
+    it('leaves a stage with no steps unticked on a finished turn', () => {
+        const steps = [stages(1, ['in_progress', 'pending', 'pending']), search(2, 'a'), thought(3, 'That will do')];
+        expect(stagesOf(steps, false, false)!.statuses).toEqual(['done', 'pending', 'pending']);
+    });
+});
+
+describe('a folded turn with stages', () => {
+    const body = (...rest: AgentStep[]) => [stages(1, ['in_progress', 'pending', 'pending']), search(2, 'a'), search(3, 'b'), ...rest];
+
+    it('keeps a warning in view under its line', () => {
+        const warn: AgentStep = { id: 4, type: 'status', label: 'Detected repetitive tool call pattern. Execution paused.', success: false, timestamp: 4000 };
+        render(<AgentActivity steps={body(warn)} isActive={false} running={false} />);
+        expect(document.querySelector('.flow-stages')).toBeNull();
+        expect(document.querySelector('.flow-warning')?.textContent).toMatch(/Execution paused/);
+    });
+
+    it('keeps an error the turn recovered from in view under its line', () => {
+        const err: AgentStep = { id: 4, type: 'error', label: 'Error', detail: 'The model server restarted', timestamp: 4000 };
+        render(<AgentActivity steps={body(err, search(5, 'c'))} isActive={false} running={false} />);
+        expect(document.querySelector('.flow-stages')).toBeNull();
+        expect(document.querySelector('.flow-error')?.textContent).toContain('The model server restarted');
+    });
+
+    it('keeps the vision model offer in view under its line', () => {
+        const img: AgentStep = { id: 4, type: 'tool', label: 'Using tool', tool: 'analyze_image', narration: 'Looking at the image', active: false, success: false, result: 'no vision model', needsModel: 'vision', timestamp: 4000 };
+        render(<AgentActivity steps={body(img)} isActive={false} running={false} />);
+        expect(screen.getByRole('button', { name: 'Get the vision model' })).toBeInTheDocument();
+    });
+});
+
+describe("GAIA's icon on a turn with stages", () => {
+    it('shows once, off the line, when the turn ended on a call', () => {
+        const steps = [stages(1, ['in_progress', 'pending', 'pending']), search(2, 'a'), search(3, 'b')];
+        render(<AgentActivity steps={steps} isActive={false} running={false} finalGlyph="question" />);
+        expect(document.querySelector('.flow-steps-summary .step-glyph')).toBeNull();
+        expect(timelineShowsFinalGlyph(steps, 'Want me to go on?')).toBe(false);
+    });
+
+    it('shows on the line, and only there, when the turn ended on a thought', () => {
+        const steps = [stages(1, ['in_progress', 'pending', 'pending']), search(2, 'a'), thought(3, 'Ask if they want more')];
+        render(<AgentActivity steps={steps} isActive={false} running={false} finalGlyph="question" />);
+        expect(document.querySelector('.flow-steps-summary .final-glyph[data-glyph="question"]')).not.toBeNull();
+        expect(timelineShowsFinalGlyph(steps, 'Want me to go on?')).toBe(true);
+    });
+});
+
+describe('a replan', () => {
+    it('files the work done before it under one earlier line, not under the new stages', () => {
+        const steps = [
+            stages(1, ['in_progress', 'pending', 'pending'], ['A', 'B', 'C']), search(2, 'under-A', { detail: 'query: under-A' }),
+            stages(3, ['completed', 'in_progress', 'pending'], ['A', 'B', 'C']), search(4, 'under-B', { detail: 'query: under-B' }),
+            stages(5, ['in_progress', 'pending'], ['Rethink X', 'Do Y']), search(6, 'under-X', { detail: 'query: under-X' }),
+        ];
+        const view = stagesOf(steps, false, false)!;
+        expect(view.earlier.map((s) => s.id)).toEqual([2, 4]);
+        expect(view.segments.map((s) => s.map((step) => step.id))).toEqual([[6], []]);
+
+        render(<AgentActivity steps={steps} isActive={false} running={false} />);
+        fireEvent.click(document.querySelector('.flow-steps-summary')!);
+        expect(stageLines()).toEqual([['done earlier', 'Before the plan changed'], ['done', 'Rethink X'], ['pending', 'Do Y']]);
+        fireEvent.click(screen.getByRole('button', { name: /Before the plan changed/ }));
+        const earlier = document.querySelector('.flow-stage.earlier .flow-stage-steps')!;
+        expect(earlier.textContent).toContain('under-A');
+        expect(earlier.textContent).toContain('under-B');
+        expect(earlier.textContent).not.toContain('under-X');
+    });
+
+    it('keeps work with a stage the new list kept by name', () => {
+        const steps = [
+            stages(1, ['completed', 'in_progress', 'pending'], ['A', 'B', 'C']), search(2, 'under-B'),
+            stages(3, ['in_progress', 'pending'], ['B', 'D']), search(4, 'still-B'),
+        ];
+        const view = stagesOf(steps, false, false)!;
+        expect(view.earlier).toEqual([]);
+        expect(view.segments.map((s) => s.map((step) => step.id))).toEqual([[2, 4], []]);
+    });
+});
+
+describe('the live card', () => {
+    it('stays open as a stage is ticked off', () => {
+        const a = [stages(1, ['in_progress', 'pending', 'pending']), search(2, 'a'), running(search(3, 'b'))];
+        const { rerender } = render(<AgentActivity steps={a} isActive running />);
+        fireEvent.click(document.querySelector('.flow-live-row')!);
+        expect(document.querySelector('.flow-live-row')!.getAttribute('aria-expanded')).toBe('true');
+
+        const b = [...a.slice(0, 2), search(3, 'b'), stages(4, ['completed', 'in_progress', 'pending']), running(search(5, 'c'))];
+        rerender(<AgentActivity steps={b} isActive running />);
+        expect(document.querySelector('.flow-live-row')!.getAttribute('aria-expanded')).toBe('true');
+        expect(document.querySelector('.agent-activity:not(.staged) .flow-card')?.textContent).toContain('c');
+    });
+});
+
+describe('how many stages show', () => {
+    it('draws no checklist for a plan of one stage', () => {
+        const steps = [stages(1, ['in_progress'], ['Look it up']), running(search(2, 'x'))];
+        expect(stagesOf(steps, true, false)).toBeNull();
+        render(<AgentActivity steps={steps} isActive running />);
+        expect(document.querySelector('.flow-stages')).toBeNull();
+        expect(document.querySelector('.flow-plan')).toBeNull();
+        expect(document.querySelector('.flow-live-row')!.textContent).toContain('x');
+    });
+
+    it('shows five of a longer list, around the stage under way, and the rest on request', () => {
+        const seven = ['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7'];
+        const marks: StageStatus[] = ['completed', 'completed', 'completed', 'completed', 'in_progress', 'pending', 'pending'];
+        render(<AgentActivity steps={[stages(1, marks, seven), running(search(2, 'x'))]} isActive running />);
+        expect(stageLines()).toEqual([
+            ['more', '2 more in the plan'],
+            ['done', 'S3'], ['done', 'S4'], ['running', 'S5'], ['pending', 'S6'], ['pending', 'S7'],
+        ]);
+        fireEvent.click(screen.getByRole('button', { name: '2 more in the plan' }));
+        expect(stageLines().map(([, text]) => text)).toEqual(seven);
+    });
+});
+
+describe('a stage waiting on the user', () => {
+    it('shows the stage under way as waiting while GAIA waits for an approval', () => {
+        render(<AgentActivity steps={midTurn()} isActive running awaitingUser />);
+        expect(stageLines().map(([status]) => status)).toEqual(['done', 'waiting', 'pending']);
+        expect(document.querySelectorAll('.flow-stage-icon')[1].getAttribute('aria-label')).toBe('Waiting for you');
+    });
 });

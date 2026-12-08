@@ -9,13 +9,14 @@
  */
 
 import { useMemo } from 'react';
-import { consolidateSteps, stagesOf, type PlanItemStatus } from '../AgentActivity';
+import { consolidateSteps, stagesOf, withoutStageLists, type PlanItemStatus } from '../AgentActivity';
 import { isErrorContent, SERVER_CANCELLED_TEXT, turnEnding } from '../MessageBubble';
 import { railState, turnHasDetails } from '../SideRail';
 import { useChatStore } from '../../stores/chatStore';
 import { useScheduleStore } from '../../stores/scheduleStore';
 import { useSessionPanelStore, type PanelSectionId } from '../../stores/sessionPanelStore';
 import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
+import { commandArg } from '../../utils/commandArg';
 import type { AgentStep, CommandOutput, Document, Message, Schedule } from '../../types';
 import type { ScopeEntry } from '../../types/sessionPanel';
 
@@ -67,7 +68,8 @@ export function sameFile(a: string, b: string): boolean {
 function planOf(steps: AgentStep[], running: boolean, stoppedShort = false): LivePlan | null {
     const stages = stagesOf(steps, running, stoppedShort);
     if (stages) return { steps: stages.texts, statuses: stages.statuses };
-    const rows = consolidateSteps(steps, running);
+    // A stage list the transcript doesn't draw (one stage, or no work done under it) is no plan here either.
+    const rows = consolidateSteps(withoutStageLists(steps), running);
     for (let i = rows.length - 1; i >= 0; i--) {
         const row = rows[i];
         if (row.type !== 'plan' || !row.planSteps || row.planSteps.length === 0) continue;
@@ -167,23 +169,10 @@ export interface RanCommand {
 
 const SHELL_TOOL = 'run_shell_command';
 
-/**
- * The shell tool's arguments, as a step shows them: `key: value` joined by
- * ", " for one or two, by newlines for more, in whatever order the model sent.
- */
-const COMMAND_ARG = /(?:^|,[ \t]*|\n)[ \t]*command:[ \t]?/;
-/** Where the command's value ends: the next argument (the model's short reason is one). A timeout (Fast and light's is in ms) is a number, so a script line about one is not it. */
-const NEXT_ARG = /(?:,[ \t]*|\n)[ \t]*(?:working_directory:[ \t]|description:[ \t]|timeout(?:_ms)?:[ \t]?\d+[ \t]*(?:,|\n|$))/;
-
 /** The command line of a shell step: its output's own record, else the argument the step was shown with. */
 function commandLine(step: AgentStep): string | null {
     if (step.commandOutput?.command) return step.commandOutput.command;
-    const detail = step.detail ?? '';
-    const start = COMMAND_ARG.exec(detail);
-    if (!start) return null;
-    const value = detail.slice(start.index + start[0].length);
-    const end = NEXT_ARG.exec(value);
-    return (end ? value.slice(0, end.index) : value).trim() || null;
+    return commandArg(step.detail ?? '');
 }
 
 function commandState(step: AgentStep): CommandState {

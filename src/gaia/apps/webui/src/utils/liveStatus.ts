@@ -2,15 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 import { enMessages } from '../i18n/locales/en';
-import { ref, stripIsolates, type MessageKey, type MessageRef, type Param } from '../i18n/registry';
+import { isMessageKey, ref, stripIsolates, type MessageKey, type MessageRef, type Param } from '../i18n/registry';
 import type { Translate } from '../i18n/useT';
 import { placeInLine } from './chatAlerts';
 
 let toolActions: Map<string, MessageKey> | null = null;
 
+/** The backend's own words for a tool where they differ from the UI's ("Searching the web" for "Searching web"). */
+export const TOOL_ACTION_ALIASES: Record<string, MessageKey> = {
+    'Searching the web': 'tool.search_web.active',
+};
+
 function toolActionMap(): Map<string, MessageKey> {
     if (!toolActions) {
-        toolActions = new Map();
+        toolActions = new Map(Object.entries(TOOL_ACTION_ALIASES));
         for (const [key, english] of Object.entries(enMessages)) {
             if (/^tool\..+\.active$/.test(key) && !english.includes('{') && !toolActions.has(english)) {
                 toolActions.set(english, key as MessageKey);
@@ -112,20 +117,34 @@ function commandTitleRef(title: string, strict = false): MessageRef | null {
 }
 
 /**
- * "Listing files in src" in the chosen language; null for a line that is no title of GAIA's.
+ * "Listing files in src" in the chosen language, or once it ran (`done`) "Listed files in src";
+ * null for a line that is no title of GAIA's.
  * Call it only for a title GAIA wrote: a model's "Reading the saved chats" fits "Reading {target}".
  */
-export function localizeCommandTitle(t: Translate, title: string): string | null {
+export function localizeCommandTitle(t: Translate, title: string, done = false): string | null {
     const message = commandTitleRef(title);
-    return message ? t(message.ref, message.params) : null;
+    if (!message) return null;
+    const said = done ? doneTitle(message) : message;
+    return t(said.ref, said.params);
+}
+
+/** A title's past-tense form, `activity.cmdDone.*`, with the same params; "and 2 more steps" keeps its count. */
+function doneTitle(message: MessageRef): MessageRef {
+    const inner = message.params?.title;
+    if (message.ref === 'activity.cmd.more.other' && inner && typeof inner === 'object') {
+        return ref('activity.cmd.more.other', { ...message.params, title: doneTitle(inner as MessageRef) });
+    }
+    const key = message.ref.replace(/^activity\.cmd\./, 'activity.cmdDone.');
+    if (!isMessageKey(key)) throw new Error(`liveStatus: ${message.ref} has no past-tense form ${key} in src/i18n/locales/en.ts.`);
+    return ref(key, message.params);
 }
 
 /** Live status lines the backend and ChatView write in English, matched whole. */
 const EXACT: Record<string, Parameters<Translate>[0]> = {
     'Thinking...': 'msg.thinking',
     'Reading your request': 'live.readingRequest',
-    'Reading the tool results': 'live.readingResults',
-    'Reasoning': 'live.reasoning',
+    'Going over what it found': 'live.readingResults',
+    'Thinking it through': 'live.reasoning',
     'Reconnecting to the model server…': 'live.reconnectingServer',
     'Waiting for GAIA to start this answer…': 'live.waitingStart',
     'The model server stopped. GAIA is restarting it…': 'live.serverRestarting',
@@ -160,7 +179,7 @@ export function localizeLiveStatus(t: Translate, label: string): string {
     }
     let m = /^(Full access|Accept edits) is on, so GAIA didn't ask first\. (.+)$/s.exec(label);
     if (m) return t(m[1] === 'Full access' ? 'live.fullAccessAuto' : 'live.acceptEditsAuto', { action: narrationParam(m[2]) });
-    m = /^Reasoning — ([\d,]+) words? so far$/.exec(label);
+    m = /^Thinking it through — ([\d,]+) words? so far$/.exec(label);
     if (m) return m[1] === '1' ? t.plural('chat.reasoningWords', 1, { n: m[1] }) : t('live.reasoningWords', { n: m[1] });
     m = /^Connection lost\. Reconnecting \(attempt (\d+) of (\d+)\)…$/.exec(label);
     if (m) return t('live.reconnectingStream', { attempt: m[1], max: m[2] });

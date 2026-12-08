@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from unittest.mock import patch
 
@@ -131,6 +132,16 @@ def test_lines_cut_off_at_the_top_of_the_window_are_dropped():
     assert console.sent[-1] == [f"line {i:05d}" for i in range(4995, 5000)]
 
 
+def test_a_new_process_shows_its_output_though_shorter_than_the_last():
+    console = _Console()
+    live = LiveOutput(console)
+    live.update(b"a" * 50 + b"\n", None)
+    live.start_process()
+    live.update(b"second\n", None)
+
+    assert console.sent[-1] == ["a" * 50, "second"]
+
+
 # ── The shell tool ──────────────────────────────────────────────────────────
 
 
@@ -178,6 +189,35 @@ def test_a_running_command_reports_its_lines_before_it_ends(tmp_path):
     assert first[0] == "token [redacted]"
     assert all(GHP not in " ".join(lines) for _, lines in sent)
     assert started < first_at
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows readers hand output over only at the end"
+)
+def test_each_step_of_a_chained_line_shows_its_own_lines(tmp_path):
+    saved = dict(_TOOL_REGISTRY)
+    sent = []
+    step = "{py} -c \"import time; print('{text}', flush=True); time.sleep(0.8)\""
+    command = " && ".join(
+        step.format(py=sys.executable, text=text) for text in ("a" * 50, "second")
+    )
+    try:
+        with patch("gaia.agents.base.agent.AgentSDK"):
+            agent = _ShellAgent(silent_mode=True, skip_lemonade=True)
+        agent.console.full_access = True
+        agent.console.auto_approve_gated_tools = True
+        agent.console.report_tool_output = lambda lines: sent.append(list(lines))
+        result = agent._execute_tool(
+            "run_shell_command",
+            {"command": command, "working_directory": str(tmp_path)},
+        )
+    finally:
+        _TOOL_REGISTRY.clear()
+        _TOOL_REGISTRY.update(saved)
+
+    assert result["status"] == "success", result
+    assert ["a" * 50] in sent, sent
+    assert sent[-1] == ["a" * 50, "second"], sent
 
 
 # ── On the wire ─────────────────────────────────────────────────────────────

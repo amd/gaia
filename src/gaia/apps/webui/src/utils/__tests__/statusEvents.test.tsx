@@ -129,12 +129,12 @@ it('translates gaiacpp reasoning progress and uses singular for 1 word', () => {
     } as StreamEvent;
 
     applyStatusEvent(oneWord, { current: 0 });
-    expect(useChatStore.getState().liveStatus).toBe('Reasoning — 1 word so far');
+    expect(useChatStore.getState().liveStatus).toBe('Thinking it through — 1 word so far');
 
     useChatStore.setState({ locale: 'ar' });
     applyStatusEvent(oneWord, { current: 0 });
     const arOne = stripIsolates(useChatStore.getState().liveStatus ?? '');
-    expect(arOne).toBe('جارٍ الاستدلال — كلمة واحدة حتى الآن (Reasoning — 1 word so far)');
+    expect(arOne).toBe('جارٍ التفكير في الأمر — كلمة واحدة حتى الآن (Thinking it through — 1 word so far)');
     expect(arOne).not.toContain('1 words');
 
     applyStatusEvent({
@@ -144,7 +144,7 @@ it('translates gaiacpp reasoning progress and uses singular for 1 word', () => {
         message: 'Reasoning - 1234 words so far',
     } as StreamEvent, { current: 0 });
     expect(stripIsolates(useChatStore.getState().liveStatus ?? ''))
-        .toBe('جارٍ الاستدلال — الكلمات حتى الآن: 1,234 (Reasoning — 1,234 words so far)');
+        .toBe('جارٍ التفكير في الأمر — الكلمات حتى الآن: 1,234 (Thinking it through — 1,234 words so far)');
 });
 
 const unasked = "Full access is on, so GAIA didn't ask first. Running command: ls";

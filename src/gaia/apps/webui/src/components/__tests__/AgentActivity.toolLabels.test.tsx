@@ -142,7 +142,8 @@ it('says GAIA did not run a call its own rule stopped, not that the user decline
     };
     const { container } = render(<AgentActivity steps={[refused]} isActive={false} />);
 
-    expect(screen.getByText('Blocked by GAIA: Running command')).toBeInTheDocument();
+    // It keeps the plain title of what would have run.
+    expect(screen.getByText('Blocked by GAIA: Running git clone')).toBeInTheDocument();
     expect(screen.queryByText(/failed|declined/i)).toBeNull();
     expect(container.querySelector('.flow-tool')).not.toHaveClass('error');
 });
@@ -165,7 +166,7 @@ it('says how many of a folded run of calls failed, not only how many ran', () =>
     ];
     render(<AgentActivity steps={steps} isActive={false} />);
 
-    expect(screen.getByRole('button', { name: /^Ran 3 commands, 1 failed$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Ran 3 commands, 1 didn't work$/ })).toBeInTheDocument();
 });
 
 it('says a call nobody answered timed out and never ran', () => {
@@ -175,7 +176,7 @@ it('says a call nobody answered timed out and never ran', () => {
     };
     const { container } = render(<AgentActivity steps={[timedOut]} isActive={false} />);
 
-    expect(screen.getByText('Timed out, nothing ran: Running command')).toBeInTheDocument();
+    expect(screen.getByText('Timed out, nothing ran: Running ls')).toBeInTheDocument();
     expect(screen.queryByText(/failed|declined|Nobody answered/)).toBeNull();
     expect(container.querySelector('.flow-tool')).not.toHaveClass('error');
 });
@@ -187,7 +188,7 @@ it('says GAIA skipped a call it turned down unasked, not that the user declined'
     };
     const { container } = render(<AgentActivity steps={[skipped]} isActive={false} />);
 
-    expect(screen.getByText('Not run, not needed for this request: Running command')).toBeInTheDocument();
+    expect(screen.getByText('Not run, not needed for this request: Running echo')).toBeInTheDocument();
     expect(screen.queryByText(/You declined|failed/)).toBeNull();
     expect(container.querySelector('.flow-tool')).not.toHaveClass('error');
 });
@@ -221,8 +222,9 @@ it('names a declined call in a folded summary', () => {
     render(<AgentActivity steps={steps} isActive={false} />);
 
     const summary = screen.getByRole('button', { name: /^Read 1 file, you declined a step$/ });
-    // The words say it; the line carries no status icon.
-    expect(summary.querySelector('.lucide-circle-check, .lucide-ban')).toBeNull();
+    // A step that never ran wears the not-run mark, never the done check.
+    expect(summary.querySelector('.lucide-circle-check')).toBeNull();
+    expect(summary.querySelector('.lucide-ban')).not.toBeNull();
 });
 
 it('summarizes automation tools in past tense and gives completed rows past-tense labels with Clock/Bell icons', () => {

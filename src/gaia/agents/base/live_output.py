@@ -58,6 +58,11 @@ class LiveOutput:
         self._shown: Optional[List[str]] = None
         self._dirty = False
 
+    def start_process(self) -> None:
+        """A new process on the same line: count its output from zero, keep the lines shown."""
+        self._seen.clear()
+        self._decoders.clear()
+
     def update(self, stdout: Any, stderr: Any) -> None:
         grew = False
         for key, data in (("stdout", stdout), ("stderr", stderr)):

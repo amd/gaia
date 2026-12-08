@@ -558,9 +558,13 @@ def tool_call_progress_message(tool: Optional[str], chars: int) -> str:
     return f"{label} — {chars:,} characters so far"
 
 
+#: The live line while a thinking model works something out before it answers.
+REASONING_LINE = "Thinking it through"
+
+
 def reasoning_progress_message(words: int) -> str:
     """Progress line for a thought still being held back: how long it is so far."""
-    return f"Reasoning — {words:,} {'word' if words == 1 else 'words'} so far"
+    return f"{REASONING_LINE} — {words:,} {'word' if words == 1 else 'words'} so far"
 
 
 _JSON_ESCAPES = {

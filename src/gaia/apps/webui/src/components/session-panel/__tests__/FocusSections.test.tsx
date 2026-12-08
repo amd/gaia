@@ -600,6 +600,19 @@ describe('finishedPlan with stage checklists', () => {
         });
     });
 
+    it('ticks only the stages the model ticked off or worked under once the turn is done', () => {
+        const done: Message = { id: 2, session_id: SID, role: 'assistant', content: 'Here it is.', created_at: '', rag_sources: null, agentSteps: baseSteps };
+        expect(finishedPlan([QUESTION, done])).toEqual({ steps: stages, statuses: ['done', 'done', 'pending'], finished: true });
+    });
+
+    it('keeps no plan for a turn that listed stages and then answered directly', () => {
+        const direct: Message = {
+            id: 2, session_id: SID, role: 'assistant', content: 'Here it is.', created_at: '', rag_sources: null,
+            agentSteps: [{ ...baseSteps[0], stageStatuses: ['in_progress', 'pending', 'pending'] }],
+        };
+        expect(finishedPlan([QUESTION, direct])).toBeNull();
+    });
+
     it('marks the failed stage failed when a staged turn hits a turn error', () => {
         const failed: Message = {
             id: 2, session_id: SID, role: 'assistant', content: 'Request failed',

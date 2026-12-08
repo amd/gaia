@@ -260,6 +260,9 @@ interface ChatState {
      *  Used when switching sessions so the incoming view never mirrors the
      *  previous session's in-flight stream (issue #1580). */
     resetStreaming: () => void;
+    /** When each chat's running turn began, so its clock survives leaving the chat and the replay on return. */
+    turnStarts: Record<string, number>;
+    setTurnStart: (sessionId: string, at: number) => void;
 
     // Agent activity (steps during current response)
     agentSteps: AgentStep[];
@@ -614,6 +617,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     setStreaming: (streaming) => set(streaming ? { isStreaming: true, gaiaMood: null } : { isStreaming: false }),
     setStreamContent: (content) => set({ streamingContent: content }),
     clearStreamContent: () => set({ streamingContent: '' }),
+    turnStarts: {},
+    setTurnStart: (sessionId, at) => set((state) => ({ turnStarts: { ...state.turnStarts, [sessionId]: at } })),
     resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], gaiaMood: null, liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
 
     // Agent activity

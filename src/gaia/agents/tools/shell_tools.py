@@ -6741,6 +6741,65 @@ def _read_all(files: list) -> str:
     return b"".join(chunks).decode("utf-8", errors="replace")
 
 
+def line_only_reads(
+    command: str, granted: frozenset = frozenset(), windows_reads: bool = False
+) -> bool:
+    """Return whether *command* is read-only under the ordinary policy.
+
+    Full access changes whether a command may run, not whether it can write.
+    Reparse under the normal policy so redirections and other shell-only
+    constructs still count as untracked changes. *granted* names the
+    skill-granted CLIs to judge as granted, since their confirmable writes
+    pass the whitelist. *windows_reads* also counts the ways a Windows
+    line reads a file: double-quoted paths, ``type``, ``certutil
+    -hashfile`` and one PowerShell read cmdlet (:data:`_POWERSHELL_READ`).
+    It says only that the line reads, not that it may run unasked.
+    """
+    cmd = _pipe_dialect() == "cmd"
+    if windows_reads and cmd and _POWERSHELL_READ.fullmatch(command):
+        return True
+    # Full access hands the raw line to sh, which expands $ and backticks
+    # even inside double quotes; the shell-less parse sees only text.
+    if _pipe_dialect() == "posix" and ("$" in command or "`" in command):
+        return False
+    # Braces and globs can expand into a write flag (`find . {-delete,}`):
+    # sh does it off Windows, Git's GNU tools do it to their own argv on it.
+    if any(char in command for char in "{*?["):
+        return False
+    # cmd.exe strips quotes and rewrites ^, %VAR% and !VAR! before the
+    # program runs, so only a line of plain characters can be judged read-only.
+    if cmd and not _CMD_PLAIN_LINE.fullmatch(command):
+        # A backslash before a quote escapes it for the program, not for GAIA.
+        quoted = windows_reads and '\\"' not in command
+        if not (quoted and _CMD_QUOTED_LINE.fullmatch(command)):
+            return False
+    # A PowerShell body can run any cmdlet inside a subexpression; never a read.
+    if "powershell" in command.lower() or "pwsh" in command.lower():
+        return False
+    steps, parse_error = _parse_line(command, bypass_gates=False)
+    if parse_error is not None or not steps:
+        return False
+    for step in steps:
+        if step.is_cd:
+            return False
+        for segment in step.segments:
+            if windows_reads and cmd and segment and _windows_read_segment(segment):
+                continue
+            if (
+                not segment
+                or _interpreter_name(segment[0]) == "powershell"
+                or ShellToolsMixin._validate_command(
+                    segment[0].lower(),
+                    segment,
+                    shlex.join(segment),
+                    granted_binaries=granted,
+                )
+                is not None
+            ):
+                return False
+    return True
+
+
 class ShellToolsMixin:
     """
     Mixin providing shell command execution tools with rate limiting.
@@ -7538,61 +7597,9 @@ class ShellToolsMixin:
     def _line_is_read_only(
         self, command: str, honour_grants: bool = True, windows_reads: bool = False
     ) -> bool:
-        """Return whether *command* is read-only under the ordinary policy.
-
-        Full access changes whether a command may run, not whether it can write.
-        Reparse under the normal policy so redirections and other shell-only
-        constructs still count as untracked changes. *honour_grants* False
-        judges a skill-granted CLI as ungranted, since its confirmable writes
-        pass the whitelist. *windows_reads* also counts the ways a Windows
-        line reads a file: double-quoted paths, ``type``, ``certutil
-        -hashfile`` and one PowerShell read cmdlet (:data:`_POWERSHELL_READ`).
-        It says only that the line reads, not that it may run unasked.
-        """
-        cmd = _pipe_dialect() == "cmd"
-        if windows_reads and cmd and _POWERSHELL_READ.fullmatch(command):
-            return True
-        # Full access hands the raw line to sh, which expands $ and backticks
-        # even inside double quotes; the shell-less parse sees only text.
-        if _pipe_dialect() == "posix" and ("$" in command or "`" in command):
-            return False
-        # Braces and globs can expand into a write flag (`find . {-delete,}`):
-        # sh does it off Windows, Git's GNU tools do it to their own argv on it.
-        if any(char in command for char in "{*?["):
-            return False
-        # cmd.exe strips quotes and rewrites ^, %VAR% and !VAR! before the
-        # program runs, so only a line of plain characters can be judged read-only.
-        if cmd and not _CMD_PLAIN_LINE.fullmatch(command):
-            # A backslash before a quote escapes it for the program, not for GAIA.
-            quoted = windows_reads and '\\"' not in command
-            if not (quoted and _CMD_QUOTED_LINE.fullmatch(command)):
-                return False
-        # A PowerShell body can run any cmdlet inside a subexpression; never a read.
-        if "powershell" in command.lower() or "pwsh" in command.lower():
-            return False
-        steps, parse_error = _parse_line(command, bypass_gates=False)
-        if parse_error is not None or not steps:
-            return False
+        """:func:`line_only_reads`; *honour_grants* False judges a granted CLI as ungranted."""
         granted = shell_granted_binaries(self) if honour_grants else frozenset()
-        for step in steps:
-            if step.is_cd:
-                return False
-            for segment in step.segments:
-                if windows_reads and cmd and segment and _windows_read_segment(segment):
-                    continue
-                if (
-                    not segment
-                    or _interpreter_name(segment[0]) == "powershell"
-                    or self._validate_command(
-                        segment[0].lower(),
-                        segment,
-                        shlex.join(segment),
-                        granted_binaries=granted,
-                    )
-                    is not None
-                ):
-                    return False
-        return True
+        return line_only_reads(command, granted, windows_reads)
 
     def _read_only_line_runs_unasked(self, tool_args: Dict[str, Any]) -> bool:
         """Whether this call only reads, inside the allowed folders, so nobody is asked.
@@ -8828,6 +8835,9 @@ class ShellToolsMixin:
                 tree and reports the timeout.
         """
         deadline = time.monotonic() + timeout
+        if live is not None:
+            # Each step of a line is a new process whose output starts empty.
+            live.start_process()
         while True:
             if self._cancel_requested():
                 stdout, stderr = terminate_process_tree(process)

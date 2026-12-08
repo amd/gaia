@@ -218,4 +218,4 @@ def test_after_a_plan_runs_the_live_line_says_it_reads_the_results(agent):
         for c in agent.console.report_phase.call_args_list
         if c.args[0] == "reading"
     ]
-    assert readings == ["Reading your request", "Reading the tool results"]
+    assert readings == ["Reading your request", "Going over what it found"]

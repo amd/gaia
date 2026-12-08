@@ -35,6 +35,7 @@ from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
 from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
 from gaia.agents.base.tools import (
+    REASONING_LINE,
     get_tool_display_label,
     get_tool_metadata,
     reasoning_progress_message,
@@ -987,6 +988,17 @@ class SSEOutputHandler(OutputHandler):
             )
 
     def print_plan(self, plan: List[Any], current_step: int = None):
+        # The stage list shows as its own checklist, never as a step of this one.
+        kept = [
+            i
+            for i, step in enumerate(plan)
+            if not (isinstance(step, dict) and step.get("tool") == PLAN_TOOL)
+        ]
+        if not kept:
+            return
+        if current_step is not None:
+            current_step = kept.index(current_step) if current_step in kept else None
+        plan = [plan[i] for i in kept]
         # Convert plan items to strings for JSON serialization
         plan_strs = []
         narrations = []
@@ -2146,7 +2158,7 @@ class SSEOutputHandler(OutputHandler):
                         self._in_thinking = True
                         # Inline <think> carries no word count, but it does
                         # prove the model has moved on from reading the prompt.
-                        self.report_phase("reasoning", "Reasoning")
+                        self.report_phase("reasoning", REASONING_LINE)
                         continue
                     else:
                         break  # No more <think> tags

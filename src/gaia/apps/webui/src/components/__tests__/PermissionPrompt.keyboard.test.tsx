@@ -82,10 +82,10 @@ describe('PermissionPrompt countdown', () => {
         vi.useFakeTimers();
         raise(600);
         render(<PermissionPrompt sessionId="s" />);
-        expect(screen.getByText('10:00')).toBeInTheDocument();
+        expect(screen.getByText('10:00 left')).toBeInTheDocument();
 
         act(() => { vi.advanceTimersByTime(599_000); });
-        expect(screen.getByText('1s')).toBeInTheDocument();
+        expect(screen.getByText('1s left')).toBeInTheDocument();
 
         act(() => { vi.advanceTimersByTime(1_000); });
         expect(screen.getByText('Timed out with no answer. Nothing ran.')).toBeInTheDocument();
@@ -103,7 +103,7 @@ describe('PermissionPrompt countdown', () => {
             vi.advanceTimersByTime(1_000);
         });
 
-        expect(screen.getByText('4:59')).toBeInTheDocument();
+        expect(screen.getByText('4:59 left')).toBeInTheDocument();
     });
 
     it('keeps counting from the original deadline when the prompt comes back after a reload', () => {
@@ -111,8 +111,8 @@ describe('PermissionPrompt countdown', () => {
         raise(600, Date.now() + 90_000);
         render(<PermissionPrompt sessionId="s" />);
 
-        expect(screen.getByText('1:30')).toBeInTheDocument();
-        expect(screen.queryByText('10:00')).not.toBeInTheDocument();
+        expect(screen.getByText('1:30 left')).toBeInTheDocument();
+        expect(screen.queryByText('10:00 left')).not.toBeInTheDocument();
     });
 
     it('shows no countdown when the backend sent no timeout', () => {

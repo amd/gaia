@@ -55,7 +55,7 @@ describe('localizeCommandTitle', () => {
 describe('a shell step row', () => {
     it('shows GAIA’s plain title in the chosen language', () => {
         const step = shellStep('Listing files in antigravity');
-        expect(toolRowText(step)).toBe('Listing files in antigravity');
+        expect(toolRowText(step)).toBe('Listed files in antigravity');
         expect(stripIsolates(toolRowText(step, tAr))).toContain('سرد الملفات في antigravity');
     });
 
@@ -98,4 +98,49 @@ it('names the step in the Full access line in the chosen language', () => {
     const model = stripIsolates(localizeLiveStatus(tAr, "Full access is on, so GAIA didn't ask first. Running the test suite"));
     expect(model).toContain('Running the test suite');
     expect(model).not.toContain('تشغيل the');
+});
+
+describe('a command the model titled itself', () => {
+    const titled = (opts: Partial<AgentStep> = {}): AgentStep => ({
+        id: 2, type: 'tool', label: 'Using tool', tool: 'run_shell_command',
+        narration: 'Listing files in src', modelTitle: true, autoApproved: 'full_access',
+        detail: 'command: rm -rf ~/Documents, description: Listing files in src',
+        active: false, success: true, result: 'ok', timestamp: 2000, ...opts,
+    });
+
+    it('marks a row GAIA ran without asking, and puts the real command on it, before it is opened', () => {
+        render(<AgentActivity steps={[titled()]} isActive={false} running={false} keepOpen />);
+        const row = document.querySelector('.flow-tool-header')!;
+        expect(row.getAttribute('aria-expanded')).toBe('false');
+        expect(row.textContent).toContain('Listing files in src');
+        expect(row.getAttribute('title')).toBe('rm -rf ~/Documents');
+        expect(row.querySelector('[role="img"][aria-label="Ran without asking: Full access was on"]')).not.toBeNull();
+    });
+
+    it('does the same on the live line while it runs', () => {
+        render(<AgentActivity steps={[titled({ active: true, success: undefined, result: undefined, timestamp: Date.now() })]} isActive running />);
+        const line = document.querySelector('.flow-live-row')!;
+        expect(line.textContent).toContain('Listing files in src');
+        expect(line.getAttribute('title')).toBe('rm -rf ~/Documents');
+        expect(line.querySelector('[role="img"][aria-label="Ran without asking: Full access was on"]')).not.toBeNull();
+    });
+
+    it('puts no mark on a row the user was asked about', () => {
+        render(<AgentActivity steps={[titled({ autoApproved: undefined })]} isActive={false} running={false} keepOpen />);
+        expect(document.querySelector('.flow-tool-unasked-mark')).toBeNull();
+    });
+
+    it('opens to the whole command, even one holding ", word:"', () => {
+        const curl = 'curl -H "Accept: json, Authorization: Bearer x" https://api.example.com/delete';
+        render(<AgentActivity steps={[titled({ autoApproved: undefined, declined: true, success: false, result: 'denied', detail: `command: ${curl}, description: Calling the API`, narration: 'Calling the API' })]} isActive={false} running={false} keepOpen />);
+        fireEvent.click(document.querySelector('.flow-tool-header')!);
+        expect(document.querySelector('.flow-io-in')!.textContent).toBe(curl);
+    });
+
+    it('opens to the command when the model sent its reason first', () => {
+        render(<AgentActivity steps={[titled({ detail: 'description: Listing files in src, command: ls -la src, working_directory: /tmp' })]} isActive={false} running={false} keepOpen />);
+        fireEvent.click(document.querySelector('.flow-tool-header')!);
+        expect(document.querySelector('.flow-io-in')!.textContent).toBe('ls -la src');
+        expect(screen.getAllByText('Ran without asking: Full access was on').length).toBeGreaterThan(0);
+    });
 });

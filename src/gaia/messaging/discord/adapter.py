@@ -51,9 +51,11 @@ from gaia.messaging.bridge import (
     DECISION_ALLOW,
     DECISION_ALWAYS,
     DECISION_DENY,
+    PLAN_TOOL,
     AgentChannel,
     Turn,
     resolve_agent_argv,
+    stage_line,
     written_file_path,
 )
 from gaia.messaging.discord import github_watch, state
@@ -1561,6 +1563,12 @@ class DiscordAdapter:
             # names tools only, so nothing half-thought reaches the DM.
             if not target.reply_id:
                 self._update(target, "-# Working…")
+        elif etype == "tool_call" and event.get("tool") == PLAN_TOOL:
+            # The stage list is how the user follows the work, not a step of it.
+            target.text = ""
+            line = stage_line(event.get("args"))
+            if line:
+                self._update(target, f"-# {neutralize(line)}…")
         elif etype == "tool_call":
             tool = str(event.get("tool") or "a tool")
             if tool not in target.tools:
@@ -1569,6 +1577,8 @@ class DiscordAdapter:
             target.last_tool = tool
             self._update(target, f"-# {neutralize(tool_words(tool))}…")
             self._remember_written_file(target, tool, event.get("args"))
+        elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
+            pass
         elif etype == "tool_result":
             self._maybe_upload(target, event)
         elif etype == "needs_confirmation":

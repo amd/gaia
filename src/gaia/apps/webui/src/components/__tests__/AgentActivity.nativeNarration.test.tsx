@@ -53,15 +53,15 @@ describe('a gaiacpp step line', () => {
     it('words a file write in Arabic, the file name kept as sent', () => {
         const text = rowText(nativeCall('write_file', 'Writing file: ui_made.txt'));
 
-        expect(text).toContain('كتابة ملف');
+        expect(text).toContain('كتب ملفًا');
         expect(text).toContain(`${FSI}ui_made.txt${PDI}`);
         expect(text).not.toMatch(/^Writing file/);
     });
 
-    it('reads the same as before in English', () => {
+    it('reads in the past tense in English once the write is done', () => {
         useChatStore.setState({ locale: 'en' });
 
-        expect(rowText(nativeCall('write_file', 'Writing file: ui_made.txt'))).toBe('Writing file: ui_made.txt');
+        expect(rowText(nativeCall('write_file', 'Writing file: ui_made.txt'))).toBe('Wrote file: ui_made.txt');
     });
 
     it('leaves a narration GAIA has no label for as sent', () => {

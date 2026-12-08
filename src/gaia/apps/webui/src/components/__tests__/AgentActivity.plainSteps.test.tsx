@@ -142,7 +142,7 @@ describe('identical calls', () => {
         const steps = [failedRead(1), retryThought(2), failedRead(3), retryThought(4), failedRead(5)];
         render(<AgentActivity steps={steps} isActive={false} />);
         // All three failed, so the heading must not read as if a page was read.
-        fireEvent.click(screen.getByRole('button', { name: /^Reading web page failed 3 times$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Tried reading web page 3 times$/ }));
 
         expect(screen.getAllByText('Reading web page: go.nps.gov/RainierWeather')).toHaveLength(1);
         expect(screen.getByLabelText('3 identical calls')).toHaveTextContent('3 times');
@@ -151,10 +151,11 @@ describe('identical calls', () => {
     it('marks a group whose every call failed as failed, not done', () => {
         const steps = [failedRead(1), retryThought(2), failedRead(3)];
         render(<AgentActivity steps={steps} isActive={false} />);
-        const summary = screen.getByRole('button', { name: /^Reading web page failed 2 times$/ });
+        const summary = screen.getByRole('button', { name: /^Tried reading web page 2 times$/ });
 
-        // The words say it failed; no check claims it went fine.
+        // No check claims it went fine.
         expect(summary.querySelector('.lucide-circle-check')).toBeNull();
+        expect(summary.querySelector('.is-error')).not.toBeNull();
     });
 
     it('keeps the done check on a group where a call worked', () => {
@@ -182,13 +183,13 @@ describe('plain step lines', () => {
     it('shows the narration, not the raw tool name, by default', () => {
         render(<AgentActivity steps={[call(1, 'Reading file: notes.txt', { tool: 'read_file' })]} isActive={false} />);
 
-        expect(screen.getByText('Reading file: notes.txt')).toBeInTheDocument();
+        expect(screen.getByText('Read file: notes.txt')).toBeInTheDocument();
         expect(screen.queryByText('read_file')).toBeNull();
     });
 
     it('puts what the step was asked one click deeper, and the raw tool name behind Details', () => {
         render(<AgentActivity steps={[call(1, 'Reading file: notes.txt', { tool: 'read_file' })]} isActive={false} />);
-        const row = screen.getByRole('button', { name: /Reading file: notes.txt/ });
+        const row = screen.getByRole('button', { name: /Read file: notes.txt/ });
         expect(row).toHaveAttribute('aria-expanded', 'false');
 
         fireEvent.click(row);
@@ -304,14 +305,14 @@ describe('plain step lines', () => {
         expect(timelineShowsFinalGlyph(steps)).toBe(true);
     });
 
-    it('shows no icon on the folded line when the reply settles on the brain', () => {
+    it('shows only the done check on the folded line when the reply settles on the brain', () => {
         const steps: AgentStep[] = [
             call(1, 'Reading file: notes.txt'),
             { id: 2, type: 'thinking', label: 'Thinking', detail: 'Three dates.', active: false, timestamp: Date.now() },
         ];
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
         expect(container.querySelector('.flow-steps-summary .step-glyph')).toBeNull();
-        expect(container.querySelector('.flow-steps-summary .lucide-circle-check')).toBeNull();
+        expect(container.querySelector('.flow-steps-summary .lucide-circle-check')).not.toBeNull();
         expect(container.querySelector('.flow-steps-summary .final-glyph')).toBeNull();
     });
 
@@ -446,7 +447,7 @@ describe('reasoning', () => {
         // No mark on the row; the reasoning opens with the call.
         expect(container.querySelectorAll('.flow-tool')).toHaveLength(2);
 
-        fireEvent.click(screen.getByRole('button', { name: /Reading file: a\.txt/ }));
+        fireEvent.click(screen.getByRole('button', { name: /Read file: a\.txt/ }));
         // The reasoning waits behind its own toggle, so the step leads with what ran.
         expect(container.querySelector('.flow-thought-hacker')).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: /Thought/ }));
@@ -570,11 +571,11 @@ describe('timeline', () => {
             'Checking the forecast first.',
             'Read 1 web page, read 1 file',
             'Now the minutes.',
-            'Reading file: minutes.html',
+            'Read file: minutes.html',
         ]);
         fireEvent.click(screen.getByRole('button', { name: /^Read 1 web page, read 1 file$/ }));
         const opened = [...container.querySelector('.flow-card')!.children].map((el) => el.textContent);
-        expect(opened).toEqual(['Reading web page: nps.gov', 'Reading file: a.txt']);
+        expect(opened).toEqual(['Read web page: nps.gov', 'Read file: a.txt']);
     });
 
     it('shows a lone finished step as a quiet line, with no box around it', () => {
@@ -582,7 +583,7 @@ describe('timeline', () => {
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
         fireEvent.click(container.querySelector('.flow-steps-summary')!);
         expect(container.querySelectorAll('.flow-card.lone')).toHaveLength(1);
-        expect(container.querySelector('.flow-card.lone')).toHaveTextContent('Reading file: a.txt');
+        expect(container.querySelector('.flow-card.lone')).toHaveTextContent('Read file: a.txt');
         expect(activityCss).toMatch(/\.flow-card\.lone \{\s*border-color: transparent;/);
     });
 
@@ -607,7 +608,7 @@ describe('timeline', () => {
         const first = [note(1, 'Looking around.'), call(2, 'Reading file: a.txt'), call(3, 'Reading file: b.txt')];
         const { rerender } = render(<AgentActivity steps={first} isActive={false} running />);
         openLive();
-        expect(screen.getByText('Reading file: a.txt')).toBeInTheDocument();
+        expect(screen.getByText('Read file: a.txt')).toBeInTheDocument();
 
         // The model speaks again: its earlier words and steps fold behind one line, and only the newest words stay out.
         rerender(<AgentActivity steps={[...first, note(4, 'Found it.')]} isActive={false} running />);
@@ -619,7 +620,7 @@ describe('timeline', () => {
         // Opened, the earlier run is still open as it was.
         fireEvent.click(line);
         expect(screen.getByText('Looking around.')).toBeInTheDocument();
-        expect(screen.getByText('Reading file: a.txt')).toBeInTheDocument();
+        expect(screen.getByText('Read file: a.txt')).toBeInTheDocument();
     });
 
     it('leaves out a note the answer repeats', () => {
@@ -667,7 +668,7 @@ describe('timeline review fixes', () => {
 
         expect(thoughtDurations(steps).get(3)).toBe(8_000);
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
-        fireEvent.click(screen.getByRole('button', { name: /Reading file: a\.txt/ }));
+        fireEvent.click(screen.getByRole('button', { name: /Read file: a\.txt/ }));
         expect(container.querySelector('.flow-tool-thought')).toHaveTextContent(/^Thought for 8s/);
     });
 
@@ -681,12 +682,12 @@ describe('timeline review fixes', () => {
     it('filters a lone call between notes like any other', () => {
         const many = [1, 2, 3, 4, 5, 6].map((i) => call(i, `Reading file: ${i}.txt`, i === 1 ? { success: false } : {}));
         render(<AgentActivity steps={[...many, note(7, 'One more.'), call(8, 'Reading file: last.txt')]} isActive={false} />);
-        fireEvent.click(screen.getByRole('button', { name: /^Read 7 files, 1 failed$/ }));
-        expect(screen.getByText('Reading file: last.txt')).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: /^Read 6 files, 1 failed$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Read 7 files, 1 didn't work$/ }));
+        expect(screen.getByText('Read file: last.txt')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /^Read 6 files, 1 didn't work$/ }));
 
         fireEvent.change(screen.getByLabelText('Filter by status'), { target: { value: 'error' } });
-        expect(screen.queryByText('Reading file: last.txt')).toBeNull();
+        expect(screen.queryByText('Read file: last.txt')).toBeNull();
         expect(screen.getByText('Reading file: 1.txt')).toBeInTheDocument();
     });
 

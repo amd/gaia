@@ -321,6 +321,14 @@
     flex-shrink: 0;
     color: var(--text-muted);
 }
+.flow-tool-icon.is-error {
+    color: color-mix(in srgb, var(--danger) 70%, var(--text-muted));
+}
+/* A folded line's mark when its steps went as they should. */
+.flow-steps-done {
+    flex-shrink: 0;
+    color: var(--text-muted);
+}
 
 .flow-tool-label {
     white-space: nowrap;
@@ -364,6 +372,12 @@
 }
 .flow-tool-failure {
     color: color-mix(in srgb, var(--danger) 70%, var(--text-muted));
+}
+/* A row GAIA ran without asking says so before it is opened. */
+.flow-tool-unasked-mark {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--text-muted);
 }
 
 /* A running command's last lines, under its row until it ends. Only as wide as
@@ -483,7 +497,9 @@
 
 /* Tool latency */
 .flow-tool-latency {
-    font-family: var(--font-mono);
+    /* The UI's own figures, each digit one width so the count doesn't jiggle. */
+    font-family: inherit;
+    font-variant-numeric: tabular-nums;
     font-size: 12px;
     color: var(--text-muted);
     white-space: nowrap;
@@ -713,6 +729,18 @@ button.flow-stage-head:focus-visible .flow-stage-text {
     color: var(--text-muted);
 }
 .stage-icon-running { color: var(--text-primary); }
+/* The stage under way while GAIA waits on the user's answer. */
+.flow-stage.waiting .flow-stage-text {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+.stage-icon-waiting { color: var(--accent); }
+/* Stages a long list keeps out of view, one click from showing. */
+.flow-stage.more .flow-stage-text {
+    padding-inline-start: 22px;
+    font-size: 12px;
+    color: var(--text-muted);
+}
 /* A stage's steps sit under its words, lined up with the text past the mark. */
 .flow-stage-steps {
     margin-top: 4px;

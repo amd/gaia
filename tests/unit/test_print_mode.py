@@ -593,6 +593,46 @@ def test_run_text_prints_only_the_answer(stub_env, capsys):
     assert agent.console.silence_final_answer is True
 
 
+class _StagedAgent(_StubAgent):
+    """Runs a stage list call through the real headless console, as the agent does."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        from gaia.agents.base.console import SilentConsole
+
+        self.console = SilentConsole()
+
+    def process_query(self, text):
+        stages = {"items": [{"content": "Find the price", "status": "in_progress"}]}
+        console = self.console
+        console.print_plan([{"tool": "update_plan", "tool_args": stages}], 0)
+        console.print_tool_usage("update_plan")
+        console.pretty_print_json(stages, title="Arguments")
+        console.print_tool_complete()
+        console.pretty_print_json({"status": "success"}, title="Result")
+        console.print_final_answer("pong")
+        return {
+            "status": "success",
+            "result": "pong",
+            "conversation": [{"role": "tool", "name": "update_plan"}],
+        }
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_a_stage_list_never_shows_in_gaia_p_output(stub_env, monkeypatch, capsys, fmt):
+    monkeypatch.setattr(sys.modules["gaiapy.agent"], "GaiaAgent", _StagedAgent)
+    assert print_mode.run("say pong", model="m1", output_format=fmt) == 0
+    captured = capsys.readouterr()
+    assert "plan" not in captured.err.lower()
+    if fmt == "text":
+        assert captured.out == "pong\n"
+    else:
+        record = json.loads(captured.out)
+        assert record["result"] == "pong"
+        # Counted as a call in the metadata, never shown as a line.
+        assert record["num_tool_calls"] == 1
+
+
 def test_run_json_prints_one_parseable_object(stub_env, capsys):
     _StubAgent.result = {
         "status": "success",
