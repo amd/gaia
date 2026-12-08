@@ -30,7 +30,7 @@ const FLASH: ModelPrice = {
 };
 const REPORT: SpendingReport = {
     month: '2026-10', total_usd: 1.25, turns: 12, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit',
-    by_model: [], price_source: 'Fireworks AI list price',
+    by_model: [], price_source: 'Fireworks AI list price', may_raise: true,
 };
 const LOCAL_ACTIVE: ActiveModel = {
     provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma', remote: false, is_default: true,
@@ -150,6 +150,20 @@ describe('SpendingLimit', () => {
         fireEvent.click(within(alert).getByRole('button', { name: 'Allow more this month' }));
         await waitFor(() => expect(mockedApi.allowSpendingThisMonth).toHaveBeenCalled());
         expect(await screen.findByText(/you allowed more for this month/)).toBeInTheDocument();
+    });
+
+    it('on a phone, offers only a lower limit and says where to raise it', async () => {
+        mockedApi.getSpending.mockResolvedValue({ ...REPORT, limit_usd: 1, state: 'reached', may_raise: false });
+        render(<SpendingLimit />);
+        expect(await screen.findByText(/Raise or remove it on the PC running GAIA/)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Allow more this month' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Remove limit' })).toBeNull();
+        const input = screen.getByLabelText('Monthly limit ($)');
+        fireEvent.change(input, { target: { value: '5' } });
+        expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+        fireEvent.change(input, { target: { value: '0.5' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+        await waitFor(() => expect(mockedApi.setSpendingLimit).toHaveBeenLastCalledWith(0.5));
     });
 });
 

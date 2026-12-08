@@ -3320,8 +3320,23 @@ def _add_serve_args(parser) -> None:
         action="store_true",
         help="Serve the HTTP sidecar (implied by --host/--port).",
     )
-    parser.add_argument("--host", default=DEFAULT_HOST, help="Bind host.")
+    parser.add_argument(
+        "--host", default=DEFAULT_HOST, help="Bind host (loopback only)."
+    )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bind port.")
+
+
+def _is_loopback_host(host: str) -> bool:
+    """Whether binding *host* keeps the sidecar on this machine."""
+    import ipaddress
+
+    host = (host or "").strip().strip("[]").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def serve_http(argv: List[str]) -> int:
@@ -3336,6 +3351,14 @@ def serve_http(argv: List[str]) -> int:
     )
     _add_serve_args(parser)
     args = parser.parse_args(argv)
+    if not _is_loopback_host(args.host):
+        print(
+            f"gaia-agent: refusing --host {args.host!r}: the sidecar only binds "
+            "loopback (127.0.0.1, ::1 or localhost). Reach it from another "
+            "device through the GAIA daemon or Agent UI instead.",
+            file=sys.stderr,
+        )
+        return 2
 
     # The warm-up swallows agent-build errors, so a stale GAIA_SKILL_SET or a
     # bad GAIA_ALLOWED_PATHS would otherwise leave a healthy-looking sidecar.

@@ -226,6 +226,8 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                         {"output_path", ToolParamType::STRING, true, "Where to save the .png."},
                         {"size", ToolParamType::STRING, false, "WIDTHxHEIGHT, e.g. 512x512 (default)."}};
         g.policy = ToolPolicy::CONFIRM;  // writes a file
+        // Each image is its own prompt and file, so one yes never stands for the next.
+        g.allowAlways = false;
         g.callback = [opts](const json& a) -> json {
             const std::string out = a.value("output_path", "");
             if (opts->checkPath) {

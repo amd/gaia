@@ -723,9 +723,8 @@ TEST(MCPConfirmationTest, UnprefixedToolNameStillHitsTheGate) {
     EXPECT_EQ(result["status"], "denied");
 }
 
-TEST(MCPConfirmationTest, AlwaysAllowStoreKeysOnThePrefixedName) {
-    // security.mdx tells users to pre-approve "mcp_<server>_<tool>" — verify
-    // that is in fact the key the registry checks.
+TEST(MCPConfirmationTest, ASavedGrantNeverPreApprovesAnMcpTool) {
+    // An MCP call can do something different every time, so a stored grant for its name still asks.
     const std::string dir =
         (std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_mcp_gate_test")).string();
     std::filesystem::remove_all(dir);
@@ -744,9 +743,9 @@ TEST(MCPConfirmationTest, AlwaysAllowStoreKeysOnThePrefixedName) {
 
     json result = registry.executeTool("mcp_srv_delete_file", json::object());
 
-    EXPECT_TRUE(executed);
-    EXPECT_EQ(prompts, 0) << "pre-approved MCP tool should not prompt";
-    EXPECT_EQ(result["status"], "success");
+    EXPECT_FALSE(executed);
+    EXPECT_EQ(prompts, 1) << "a saved grant must not skip the MCP tool's approval";
+    EXPECT_NE(result["status"], "success");
 
     std::filesystem::remove_all(dir);
 }
