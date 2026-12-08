@@ -1828,6 +1828,36 @@ def test_plan_on_system_ram_names_no_gpu(no_server):
     assert sp.build_plan()["gpu_name"] is None
 
 
+def test_choosing_an_npu_model_on_a_pc_without_one_says_it_needs_an_npu(running):
+    """`gaia init --use-model <FLM>` on a GPU-only PC named no NPU before."""
+    from gaia.llm.lemonade_client import NPU_DEFAULT_MODEL_NAME
+
+    fake = running(SMALL_GPU)
+    report = fake.get_system_info
+
+    def no_npu(timeout=None):
+        out = report(timeout)
+        out["devices"]["amd_npu"] = {"available": False}
+        return out
+
+    fake.get_system_info = no_npu
+    with pytest.raises(sp.CantRunHere) as raised:
+        sp.choose_chat_model(NPU_DEFAULT_MODEL_NAME, acknowledge_no_fit=True)
+    assert "Ryzen AI NPU" in str(raised.value)
+    assert "not a chat model GAIA knows" not in str(raised.value)
+
+
+def test_a_download_asked_for_by_name_that_may_not_fit_is_warned_about(running):
+    running(SMALL_GPU)
+    warnings = sp.extra_model_fit_warnings(
+        [LARGE_DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME]
+    )
+    assert len(warnings) == 1
+    assert "may not fit this PC" in warnings[0]
+    assert "asked for it by name" in warnings[0]
+    assert sp.extra_model_fit_warnings([]) == []
+
+
 def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
     """A model Lemonade labels vision is described as such, never used for images."""
     fake = flm_box()
