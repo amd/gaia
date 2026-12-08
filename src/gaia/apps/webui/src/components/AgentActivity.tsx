@@ -569,8 +569,10 @@ function cutShort(calls: AgentStep[]): boolean {
 /**
  * The model's stage list as the checklist shows it. Once the turn is over a stage is
  * done if the model ticked it off, work ran under it (`worked`), or it was the one under
- * way when the answer came (the answer closes it); the rest were never started. A failed
- * stage shows failed, and the stage a turn stopped on shows stopped.
+ * way when the answer came (the answer closes it); the rest were never started. A list
+ * the model posted once and never ticked (`neverTicked`) says nothing about which stages
+ * it did, so an answer closes all of them. A failed stage shows failed, and the stage a
+ * turn stopped on shows stopped.
  */
 export function stageItemStatuses(
     statuses: StageStatus[],
@@ -578,6 +580,7 @@ export function stageItemStatuses(
     stoppedShort: boolean,
     failedIndices?: boolean[],
     worked?: boolean[],
+    neverTicked = false,
 ): PlanItemStatus[] {
     const activeIndex = stageUnderWay(statuses);
     const anyFailed = !running && Boolean(failedIndices?.some(Boolean));
@@ -585,6 +588,7 @@ export function stageItemStatuses(
         if (!running && failedIndices?.[i]) return 'failed';
         if (s === 'completed') return 'done';
         if (running) return s === 'in_progress' ? 'running' : 'pending';
+        if (neverTicked && !stoppedShort && !anyFailed) return 'done';
         if (i === activeIndex && !anyFailed) return stoppedShort ? 'stopped' : 'done';
         return worked?.[i] ? 'done' : 'pending';
     });
@@ -664,9 +668,11 @@ export function stagesOf(steps: AgentStep[], running: boolean, stoppedShort: boo
     const earlierFailed = failedIn(earlier);
     const worked = segments.map((segment) => segment.some(isStageWork));
     const cut = stoppedShort || failed.some(Boolean) || (!running && cutShort(steps.filter((s) => s.type === 'tool')));
+    const lists = steps.filter(isStageList);
+    const neverTicked = lists.length === 1 && !lists[0].stageStatuses!.includes('completed');
     return {
         texts,
-        statuses: stageItemStatuses(latest.stageStatuses!, running, cut, failed, worked),
+        statuses: stageItemStatuses(latest.stageStatuses!, running, cut, failed, worked, neverTicked),
         segments,
         failed,
         current: placeOf(latest),

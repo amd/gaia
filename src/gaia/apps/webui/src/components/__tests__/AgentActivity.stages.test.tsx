@@ -250,9 +250,19 @@ describe('a stage the model never did', () => {
         expect(stageLines()).toEqual([['running', 'Get the price'], ['pending', 'Check market signals'], ['pending', 'Reason about a bottom']]);
     });
 
-    it('leaves a stage with no steps unticked on a finished turn', () => {
-        const steps = [stages(1, ['in_progress', 'pending', 'pending']), search(2, 'a'), thought(3, 'That will do')];
-        expect(stagesOf(steps, false, false)!.statuses).toEqual(['done', 'pending', 'pending']);
+    it('leaves a stage with no steps unticked on a finished turn whose list the model kept up', () => {
+        const steps = [
+            stages(1, ['in_progress', 'pending', 'pending']), search(2, 'a'),
+            stages(3, ['completed', 'in_progress', 'pending']), search(4, 'b'), thought(5, 'That will do'),
+        ];
+        expect(stagesOf(steps, false, false)!.statuses).toEqual(['done', 'done', 'pending']);
+    });
+
+    it('closes every stage of a list posted once and never ticked, when the turn answered', () => {
+        const steps = [stages(1, ['in_progress', 'pending', 'pending']), search(2, 'a'), search(3, 'b'), thought(4, 'Done')];
+        expect(stagesOf(steps, false, false)!.statuses).toEqual(['done', 'done', 'done']);
+        // Stopped, it still shows where it stopped.
+        expect(stagesOf(steps, false, true)!.statuses).toEqual(['stopped', 'pending', 'pending']);
     });
 });
 
