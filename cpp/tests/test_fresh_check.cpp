@@ -789,22 +789,24 @@ TEST(FreshCheck, IgnoredFilesTooLargeToCopyMakeNoCopy) {
     fs::remove_all(root, ec);
 }
 
-// Rounds 15-16: a virtualenv's launchers (Scripts\*.exe on Windows) name the interpreter they start
-// inside a binary, in whatever format made them: pip's in a `#!` line before the zip of the script,
-// uv's in a resource or before its length and "UVSC", ended by a NUL, a line end or the zip itself. The
-// project's part of each is written as the copy's place from the launcher's own folder, the same length,
-// so nothing in the binary moves and what follows is kept: `<launcher_dir>`
-// after a `#!` where the launcher knows the word, otherwise relative (uv reads it from its own folder).
-// A binary that names the project otherwise is removed and said (left out).
+// Rounds 15-17: a virtualenv's launchers (Scripts\*.exe on Windows) name the interpreter they start
+// inside a binary, in whatever format made them: pip's in a `#!` line (quoted when the path has a space)
+// before the zip of the script, uv's in a resource or before its length and "UVSC", ended by a NUL, a
+// quote, a line end or the zip itself. The project's part of each is written as the copy's place from
+// the launcher's own folder, the same length, so nothing in the binary moves and what follows is kept:
+// `<launcher_dir>` in a `#!` line where the launcher knows the word, otherwise relative (uv reads it
+// from its own folder). A `#!` line too short for that grows. A binary that names the project otherwise
+// (another path, UTF-16) is removed and said (left out).
 TEST(FreshCheck, AVirtualenvsLaunchersStartTheCopysPython) {
     if (!haveGit()) GTEST_SKIP() << "git is not installed";
     const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_launch");
     fs::remove_all(root);
-    write(root / ".gitignore", ".venv/\n");
+    write(root / ".gitignore", ".venv/\ndeep/\n");
     write(root / "a.py", "x = 1\n");
     git(root, "init -q");
     git(root, "-c user.email=t@t -c user.name=t add -A");
     git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
     const std::string sep(1, static_cast<char>(fs::path::preferred_separator));
     const std::string r = root.u8string();
     const std::string stub("MZ\0\0stub", 8);
@@ -812,15 +814,22 @@ TEST(FreshCheck, AVirtualenvsLaunchersStartTheCopysPython) {
     for (const char ch : std::string("<launcher_dir>")) knows += std::string{ch, '\0'};
     const std::string zip = std::string("PK\x03\x04" "local!", 10) + std::string("PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 22);
     const std::string python = sep + ".venv" + sep + "Scripts" + sep + "python.exe";
-    // The copy's place from the launcher's folder (.venv/Scripts), padded to the project's length after
-    // `head`; what follows the project's part is kept.
-    const std::string up = ".." + sep + "..";
-    const auto padded = [&](const std::string& head) {
+    // The copy's place from the launcher's folder (`in`, .venv/Scripts by default), after `head`, padded to
+    // the project's length, or longer where it can't be; what follows the project's part (`rest`) is kept.
+    const auto placed = [&](const std::string& head, const fs::path& in, const std::string& rest) {
+        const std::string up = dest.lexically_relative(dest / in).make_preferred().u8string();
+        if (head.size() + up.size() > r.size()) return head + up + rest;
         const size_t pad = r.size() - head.size() - up.size();
         std::string fill;
         for (size_t i = 0; i + 1 < pad; i += 2) fill += "." + sep;
-        return head + fill + up + (pad % 2 ? sep : "") + python;
+        return head + fill + up + (pad % 2 ? sep : "") + rest;
     };
+    const auto padded = [&](const std::string& head) { return placed(head, fs::path(".venv") / "Scripts", python); };
+    std::string wide;  // the interpreter's path as UTF-16
+    for (const char ch : r + python) wide += std::string{ch, '\0'};
+    fs::path deep = "deep";  // a launcher too deep for its `#!` line to keep its length
+    for (int i = 0; i < 24; ++i) deep /= "d";
+    const std::string deepPython = sep + (deep / ".venv" / "Scripts" / "python.exe").make_preferred().u8string();
     const std::string le32 = std::string("\x40\0\0\0", 4);
     write(root / ".venv" / "pyvenv.cfg", "home = /usr/bin\n");
     write(root / ".venv" / "Scripts" / "pip.exe", stub + knows + "#!" + r + python + "\r\n" + zip);
@@ -829,8 +838,11 @@ TEST(FreshCheck, AVirtualenvsLaunchersStartTheCopysPython) {
     write(root / ".venv" / "Scripts" / "uv13.exe", stub + r + python + zip);  // uv 0.13.8: the zip right after
     write(root / ".venv" / "Scripts" / "other.exe", stub + r + "2" + sep + "x" + std::string("\0tail", 5));
     write(root / ".venv" / "Scripts" / "plain.exe", stub + "no path here");
+    write(root / ".venv" / "Scripts" / "pip-quoted.exe", stub + knows + "#!\"" + r + python + "\"\r\n" + zip);
+    write(root / ".venv" / "Scripts" / "wide.exe", stub + wide + std::string("\0\0", 2));
+    write(root / deep / ".venv" / "pyvenv.cfg", "home = /usr/bin\n");
+    write(root / deep / ".venv" / "Scripts" / "pip.exe", stub + knows + "#!" + r + deepPython + "\r\n" + zip);
     const auto state = ignoredState(root);
-    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
     const fresh::CleanCopy copy = fresh::makeCleanCopy(r, dest.u8string(), {});
     ASSERT_FALSE(copy.dir.empty()) << copy.error;
     const fs::path s = fs::u8path(copy.dir) / ".venv" / "Scripts";
@@ -840,6 +852,11 @@ TEST(FreshCheck, AVirtualenvsLaunchersStartTheCopysPython) {
     EXPECT_EQ(read(s / "uv13.exe"), stub + padded("") + zip);
     EXPECT_FALSE(fs::exists(s / "other.exe"));
     EXPECT_EQ(read(s / "plain.exe"), stub + "no path here");
+    EXPECT_EQ(read(s / "pip-quoted.exe"), stub + knows + "#!\"" + padded("<launcher_dir>" + sep) + "\"\r\n" + zip);
+    EXPECT_FALSE(fs::exists(s / "wide.exe"));
+    EXPECT_NE(std::find(copy.leftOut.begin(), copy.leftOut.end(), ".venv/Scripts/wide.exe"), copy.leftOut.end());
+    EXPECT_EQ(read(fs::u8path(copy.dir) / deep / ".venv" / "Scripts" / "pip.exe"),
+              stub + knows + "#!" + placed("<launcher_dir>" + sep, deep / ".venv" / "Scripts", deepPython) + "\r\n" + zip);
     EXPECT_NE(std::find(copy.leftOut.begin(), copy.leftOut.end(), ".venv/Scripts/other.exe"), copy.leftOut.end());
     EXPECT_EQ(ignoredState(root), state) << "the project's launchers changed";
     fresh::removeTree(copy.dir);
@@ -847,9 +864,11 @@ TEST(FreshCheck, AVirtualenvsLaunchersStartTheCopysPython) {
     fs::remove_all(root, ec);
 }
 
-// Round 16: a Python environment is known by what makes one (pyvenv.cfg, conda-meta), whatever its
-// folder is called (.venv311, direnv's .direnv/python-3.12, env.d), ignored or new: each is pointed at
-// the copy. A run through any of them in the copy leaves the project byte for byte as it was.
+// Rounds 16-17: a Python environment is known by what makes one (pyvenv.cfg, conda-meta), seen as the
+// copy walks each entry: so every one, whatever its folder is called and however deep (.venv311,
+// .direnv/python-3.12, a conda env, tools/py/envs/dev, node_modules/@scope/pkg/.venv, hatch's
+// .hatch/env/virtual/<name>/dev), ignored or new, is pointed at the copy. A run through any of them in
+// the copy leaves the project byte for byte as it was.
 TEST(FreshCheck, EveryPythonEnvironmentIsPointedAtTheCopyWhateverItsName) {
 #ifdef _WIN32
     GTEST_SKIP() << "sh";
@@ -857,13 +876,15 @@ TEST(FreshCheck, EveryPythonEnvironmentIsPointedAtTheCopyWhateverItsName) {
     if (!haveGit()) GTEST_SKIP() << "git is not installed";
     const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_envs");
     fs::remove_all(root);
-    write(root / ".gitignore", ".venv311/\n.direnv/\nenv.d/\nconda/\n");
+    write(root / ".gitignore", ".venv311/\n.direnv/\nenv.d/\nconda/\ntools/\nnode_modules/\n.hatch/\n");
     write(root / "src" / "pkg.py", "x = 1\n");
     git(root, "init -q");
     git(root, "-c user.email=t@t -c user.name=t add -A");
     git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
     const std::string r = root.u8string();
-    for (const char* env : {".venv311", ".direnv/python-3.12", "env.d", "conda", "newenv"}) {
+    const auto envs = {".venv311", ".direnv/python-3.12", "env.d", "conda", "newenv", "tools/py/envs/dev",
+                       "node_modules/@scope/pkg/.venv", ".hatch/env/virtual/vnpkg/dev"};
+    for (const char* env : envs) {
         const fs::path e = root / fs::u8path(env);
         if (std::string(env) == "conda") {
             write(e / "conda-meta" / "history", "");
@@ -878,7 +899,7 @@ TEST(FreshCheck, EveryPythonEnvironmentIsPointedAtTheCopyWhateverItsName) {
     const fresh::CleanCopy copy = fresh::makeCleanCopy(r, dest.u8string(), {});
     ASSERT_FALSE(copy.dir.empty()) << copy.error;
     const std::string d = copy.dir;
-    for (const char* env : {".venv311", ".direnv/python-3.12", "env.d", "conda", "newenv"}) {
+    for (const char* env : envs) {
         const fs::path e = fs::u8path(d) / fs::u8path(env);
         EXPECT_EQ(read(e / "bin" / "tool"), "#!" + d + "/" + env + "/bin/python\n") << env;
         EXPECT_EQ(read(e / "lib" / "python3.12" / "site-packages" / "__editable__.pkg.pth"), d + "/src\n") << env;
@@ -891,6 +912,39 @@ TEST(FreshCheck, EveryPythonEnvironmentIsPointedAtTheCopyWhateverItsName) {
     std::error_code ec;
     fs::remove_all(root, ec);
 #endif
+}
+
+// Round 17: build output the copy leaves out is copied in when asked (a rerun failed without it),
+// within the copy's limits; what can't be copied in (a generated build, whose files name the project)
+// stays left out.
+TEST(FreshCheck, LeftOutBuildOutputIsAddedWithinTheLimits) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_add");
+    fs::remove_all(root);
+    write(root / ".gitignore", "target/\nbuild/\nnode_modules/\n");
+    write(root / "a.txt", "a\n");
+    git(root, "init -q");
+    git(root, "-c user.email=t@t -c user.name=t add -A");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    for (int i = 0; i < 5; ++i) write(root / "target" / "debug" / ("t" + std::to_string(i)), std::string(1000, 'x'));
+    write(root / "build" / "CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=" + root.u8string() + "\n");
+    write(root / "node_modules" / "p" / "index.js", std::string(1000, 'x'));
+    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
+    fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
+    ASSERT_FALSE(copy.dir.empty()) << copy.error;
+    EXPECT_EQ(copy.leftOut, (std::vector<std::string>{"build", "target"}));
+    EXPECT_EQ(copy.buildOutput, std::vector<std::string>{"target"});
+    EXPECT_FALSE(fresh::addLeftOut(copy, root.u8string(), {}, copy.copiedBytes + 4000)) << "over the limit";
+    EXPECT_EQ(copy.leftOut, (std::vector<std::string>{"build", "target"}));
+    EXPECT_TRUE(fresh::addLeftOut(copy, root.u8string(), {}));
+    EXPECT_EQ(read(dest / "target" / "debug" / "t4").size(), 1000u);
+    EXPECT_EQ(copy.leftOut, std::vector<std::string>{"build"});
+    EXPECT_FALSE(fs::exists(dest / "build")) << "a generated build is never copied in";
+    EXPECT_EQ(copy.copiedBytes, 6000u);
+    EXPECT_FALSE(fresh::addLeftOut(copy, root.u8string(), {})) << "nothing more to add";
+    fresh::removeTree(copy.dir);
+    std::error_code ec;
+    fs::remove_all(root, ec);
 }
 
 // Round 15: a run that was killed leaves its check folder (with a copy of up to 2 GB): those older than

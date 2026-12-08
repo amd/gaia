@@ -5642,41 +5642,46 @@ std::string GaiaAgent::copyLacks(const fresh::CleanCopy& copy) {
     return lacks;
 }
 
-std::string GaiaAgent::leftOutNamed(std::string text, const std::vector<std::string>& leftOut) {
-    std::replace(text.begin(), text.end(), '\\', '/');
-    const auto word = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-'; };
-    // `name` in `text` where it starts a word and what follows is one of `after` (or the end).
-    const auto mentions = [&](const std::string& name, const std::string& after) {
-        for (size_t at = text.find(name); at != std::string::npos; at = text.find(name, at + 1)) {
-            const size_t end = at + name.size();
-            if ((at == 0 || !word(text[at - 1])) && (end == text.size() || after.find(text[end]) != std::string::npos)) {
-                return true;
-            }
-        }
-        return false;
-    };
-    for (const std::string& entry : leftOut) {
-        const std::string name = fs::u8path(entry).filename().u8string();
-        const size_t dot = name.rfind('.');
-        const bool file = dot != std::string::npos && dot > 0;
-        // A folder by a path into it (`target/release/tool`); a file by its name, or a module by its
-        // quoted stem (`No module named 'gen'`).
-        const std::string after = file ? " \t\n'\":;,)" : "/";
-        if (mentions(entry, after) || mentions(name, after) ||
-            (file && (text.find("'" + name.substr(0, dot) + "'") != std::string::npos ||
-                      text.find("\"" + name.substr(0, dot) + "\"") != std::string::npos))) {
-            return entry;
-        }
-    }
-    return "";
-}
-
 bool GaiaAgent::rerunsInCopy(const fresh::CleanCopy& copy) {
     return copy.partial.empty();
 }
 
 std::vector<std::pair<std::string, std::string>> GaiaAgent::cleanCopyEnvironment() {
-    return {{"UV_NO_SYNC", "1"}};
+    return {{"UV_NO_SYNC", "1"}, {"PYTHONDONTWRITEBYTECODE", "1"}};
+}
+
+std::string GaiaAgent::copyImportPath(ShellSession& shell, const std::string& root, const std::string& copyDir) {
+    // Where Python imports from (sys.path, and the folders an editable install's finder maps), as the
+    // shell's python3 or python sees it.
+    const std::string probe =
+        " -c \"import sys,os;m=[getattr(sys.modules.get(getattr(f,'__module__','')),'MAPPING',{}) for f in "
+        "sys.meta_path];print(chr(10).join([p for p in sys.path if p]+[os.path.dirname(str(v)) for d in m if "
+        "isinstance(d,dict) for v in d.values()]))\"";
+    ProcessResult r = shell.run("python3" + probe, 20000, 200000);
+    if (r.exitCode != 0) r = shell.run("python" + probe, 20000, 200000);
+    if (r.exitCode != 0) return "";
+    const fs::path base = fs::u8path(root).lexically_normal();
+    std::vector<std::string> inCopy;
+    std::istringstream lines(r.stdout_output);
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const fs::path p = fs::u8path(line).lexically_normal();
+        const fs::path rel = p.lexically_relative(base);
+        if (line.empty() || rel.empty() || *rel.begin() == "..") continue;
+        const std::string moved = (fs::u8path(copyDir) / rel).lexically_normal().u8string();
+        if (std::find(inCopy.begin(), inCopy.end(), moved) == inCopy.end()) inCopy.push_back(moved);
+    }
+    if (inCopy.empty()) return "";
+#ifdef _WIN32
+    const char sep = ';';
+#else
+    const char sep = ':';
+#endif
+    std::string path;
+    for (const std::string& p : inCopy) path += (path.empty() ? "" : std::string(1, sep)) + p;
+    const auto env = shell.environment();
+    const auto old = env.find("PYTHONPATH");
+    return old == env.end() || old->second.empty() ? path : path + sep + old->second;
 }
 
 std::string GaiaAgent::freshReviewBrief(const std::string& copyDir, const std::string& request, const std::string& diff,
@@ -6044,7 +6049,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
     std::error_code ec;
     if (turnCheckDir_.empty()) return std::nullopt;
     const std::string dest = (fs::u8path(turnCheckDir_) / "clean").u8string();
-    const fresh::CleanCopy copy = fresh::makeCleanCopy(root, dest, ignored);
+    fresh::CleanCopy copy = fresh::makeCleanCopy(root, dest, ignored);
     struct RemoveCopy {
         std::string dir;
         ~RemoveCopy() { fresh::removeTree(dir); }
@@ -6053,7 +6058,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
              {"passing_runs", runs.size()}, {"left_out", copy.leftOut.size()}, {"copied", copy.copied.size()},
              {"copied_mb", copy.copiedBytes >> 20}});
     // What could not be checked, a line each: no copy (the project's ignored files too large to copy, say),
-    // or a rerun that failed in a copy without what it leaves out.
+    // or a rerun that failed in a copy that can't hold all the project has.
     std::vector<std::string> notRechecked;
     if (copy.dir.empty()) {
         logStep({{"kind", "fresh_check"}, {"not_rechecked", copy.error}});
@@ -6061,54 +6066,78 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
     }
 
     if (!copy.dir.empty()) {
+        // A shell in `where` like the agent's (bash where there is one), with what it exported pointed at
+        // the copy, and the copy's own Python files ahead of any the project installed outside it.
+        const ShellSession& agentShell = options_.shell ? *options_.shell : BashTools::defaultSession();
+        const auto copyShell = [&](const std::string& where) {
+            const std::shared_ptr<ShellSession> session = BashTools::newSession(where);
+            for (const auto& [name, value] : agentShell.environment()) {
+                session->setEnv(name, fresh::movedCommand(value, root, copy.dir));
+            }
+            for (const auto& [name, value] : cleanCopyEnvironment()) session->setEnv(name, value);
+            if (const std::string path = copyImportPath(*session, root, copy.dir); !path.empty()) {
+                session->setEnv("PYTHONPATH", path);
+            }
+            return session;
+        };
         // 3. The tests that passed in the project, run again in the copy: not where it lacks what a run may
         // read (a run would fail for that, not for the change).
+        bool completed = false;
         for (const auto& [command, folder] : rerunsInCopy(copy) ? runs : decltype(runs){}) {
             const int budget = (std::min)(600, secondsLeft() / 2);
             if (budget < 30 || isCancelled()) break;
             const std::string where = folder.empty() ? copy.dir : fresh::movedCommand(folder, root, copy.dir);
             if (where.rfind(copy.dir, 0) != 0) continue;  // ran outside the project
-            // The agent's shell (bash where there is one), with what it exported, pointed at the copy.
-            const std::shared_ptr<ShellSession> session = BashTools::newSession(where);
-            ShellSession& shell = *session;
-            const ShellSession& agentShell = options_.shell ? *options_.shell : BashTools::defaultSession();
-            for (const auto& [name, value] : agentShell.environment()) {
-                shell.setEnv(name, fresh::movedCommand(value, root, copy.dir));
-            }
-            for (const auto& [name, value] : cleanCopyEnvironment()) shell.setEnv(name, value);
             const std::optional<std::string> part = rerunPart(command, root, copy.generatedBuilds);
             if (!part) {
                 logStep({{"kind", "fresh_check"}, {"rerun_skipped", headOf(command, 200)}});
                 continue;
             }
             const std::string moved = fresh::movedCommand(*part, root, copy.dir);
-            const ProcessResult r = shell.run(moved, budget * 1000, 400000);
-            const json shown = {{"cwd", shell.cwd()},
-                                {"exit_code", r.exitCode},
-                                {"stdout", r.stdout_output},
-                                {"stderr", r.stderr_output},
-                                {"timed_out", r.timedOut}};
-            const ShellRun run = readShellRun(shown.dump(-1, ' ', false, json::error_handler_t::replace));
-            const RunVerdict verdict = testRunVerdict(moved, run, r.exitCode == 0 && !r.timedOut,
-                                                      readRunnerSummary(run.text, moved));
-            logStep({{"kind", "fresh_check"}, {"rerun", headOf(moved, 200)}, {"exit_code", r.exitCode},
-                     {"passed", verdict == RunVerdict::Passed}, {"timed_out", r.timedOut}});
+            struct Rerun {
+                ProcessResult r;
+                ShellRun run;
+                RunVerdict verdict;
+            };
+            const auto rerun = [&] {
+                const ProcessResult r = copyShell(where)->run(moved, budget * 1000, 400000);
+                const json shown = {{"cwd", where},
+                                    {"exit_code", r.exitCode},
+                                    {"stdout", r.stdout_output},
+                                    {"stderr", r.stderr_output},
+                                    {"timed_out", r.timedOut}};
+                const ShellRun run = readShellRun(shown.dump(-1, ' ', false, json::error_handler_t::replace));
+                const RunVerdict verdict = testRunVerdict(moved, run, r.exitCode == 0 && !r.timedOut,
+                                                          readRunnerSummary(run.text, moved));
+                logStep({{"kind", "fresh_check"}, {"rerun", headOf(moved, 200)}, {"exit_code", r.exitCode},
+                         {"passed", verdict == RunVerdict::Passed}, {"timed_out", r.timedOut}});
+                return Rerun{r, run, verdict};
+            };
+            Rerun x = rerun();
+            // A failure in a copy without the build output an earlier command made (a `target/release/tool`
+            // a pytest runs) is run again, once, with that put in. Not when the run changed ignored files:
+            // the failure is then what the check is for.
+            if (x.verdict != RunVerdict::Passed && !x.r.timedOut && !completed && ignored.empty()) {
+                completed = true;
+                if (fresh::addLeftOut(copy, root, ignored)) x = rerun();
+            }
             // Out of time is not checked, not failed: the copy may just be slower to build from cold.
-            if (verdict == RunVerdict::Passed || r.timedOut) continue;
-            // A failure whose command or output names what the copy leaves out (build output the rerun
-            // doesn't make) may be that: not rechecked. Any other is the change's.
-            if (const std::string lacking = leftOutNamed(moved + "\n" + run.text, copy.leftOut); !lacking.empty()) {
-                logStep({{"kind", "fresh_check"}, {"not_rechecked", headOf(moved, 200)}, {"names", lacking}});
-                notRechecked.push_back("`" + headOf(command, 200) + "` was not rechecked: it failed in a clean copy, and "
-                                       "what it ran names the ignored " + lacking + ", which the copy leaves out.");
+            if (x.verdict == RunVerdict::Passed || x.r.timedOut) continue;
+            // Not rechecked only when the run changed no ignored files and the copy still lacks what it
+            // can't hold (a generated build, a launcher it can't point at itself, build output over the
+            // limits). Any other failure is the change's.
+            if (ignored.empty() && !copy.leftOut.empty()) {
+                logStep({{"kind", "fresh_check"}, {"not_rechecked", headOf(moved, 200)}});
+                notRechecked.push_back("`" + headOf(command, 200) + "` was not rechecked: it failed in a clean copy, but " +
+                                       copyLacks(copy) + ".");
                 continue;
             }
             if (!ignoredNote.empty()) parts.push_back(std::exchange(ignoredNote, std::string()));
             parts.push_back("`" + headOf(command, 200) +
                             "` passed in your project, but run again in a clean copy of your change (what git "
                             "tracks, your uncommitted edits and new files, and the ignored files as they were before "
-                            "this run) it exited " + std::to_string(r.exitCode) + ". Its output ends:\n" +
-                            tailOf(run.text, 800));
+                            "this run) it exited " + std::to_string(x.r.exitCode) + ". Its output ends:\n" +
+                            tailOf(x.run.text, 800));
         }
 
         // 4. A reviewer that knows only the task and the diff writes and runs tests in the copy. Not for
@@ -6157,6 +6186,9 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             ro.workspaceRoots = {copy.dir};
             ro.shell = BashTools::newSession(copy.dir);
             for (const auto& [name, value] : cleanCopyEnvironment()) ro.shell->setEnv(name, value);
+            if (const std::string path = copyImportPath(*ro.shell, root, copy.dir); !path.empty()) {
+                ro.shell->setEnv("PYTHONPATH", path);
+            }
             std::string answer;
             json result;
             // Stopped early once its own tests pass after its last edit and a few more calls turn up

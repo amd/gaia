@@ -88,11 +88,14 @@ struct CleanCopy {
     // for the project itself), nested ones too (out/build/<preset>). Their files name the project's
     // paths and a build rewrites them: the copy leaves them out (see makeCleanCopy).
     std::vector<std::string> generatedBuilds;
-    // Ignored entries not in the copy (relative): build output, and virtualenv launchers that would
-    // start the project's Python. A rerun that fails without them is not rechecked, not failed.
+    // Ignored entries not in the copy (relative): build output, generated builds, and launchers that
+    // can't be pointed at the copy (they would start the project's Python).
     std::vector<std::string> leftOut;
+    // Those of leftOut that are build output alone, which addLeftOut can still copy in.
+    std::vector<std::string> buildOutput;
     std::vector<std::string> copied;   // ignored files and folders copied (relative)
     std::uintmax_t copiedBytes = 0;    // their size
+    size_t copiedFiles = 0;            // and how many files
 };
 
 /// Whether an ignored folder (relative, '/'-separated) holds what a run reads and only an install
@@ -115,7 +118,8 @@ constexpr size_t kMaxIgnoredCopyFiles = 100000;
 /// untracked files git doesn't ignore, then what git ignores (dependencies, data), copied: nothing in
 /// the copy is a link into the project, so nothing run there writes into the project. Each file keeps
 /// its time; a symbolic link that points into the project is pointed at the same place in the copy,
-/// as are a virtualenv's scripts, launchers and editable-install .pth files. Left out: build output (isBuildOutput),
+/// and so is each file that names the project (any environment's scripts, launchers and .pth files, at
+/// any depth: see copyTree). Left out: build output (isBuildOutput),
 /// generated builds and, when the project itself is one (configure or CMake run in it), everything
 /// ignored but dependencies; also those in `leaveOut` (relative paths) and rebuilt caches
 /// (isRebuiltCache). The copy has no remote, and the change is applied to its index too (new files the
@@ -126,6 +130,11 @@ constexpr size_t kMaxIgnoredCopyFiles = 100000;
 CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const std::vector<std::string>& leaveOut,
                         std::uintmax_t maxIgnoredBytes = kMaxIgnoredCopyBytes,
                         size_t maxIgnoredFiles = kMaxIgnoredCopyFiles);
+
+/// The copy's build output left out (CleanCopy::buildOutput), copied in after all, within the same
+/// limits and free space as makeCleanCopy (`leaveOut` under it still left out). True when it was.
+bool addLeftOut(CleanCopy& copy, const std::string& root, const std::vector<std::string>& leaveOut,
+                std::uintmax_t maxIgnoredBytes = kMaxIgnoredCopyBytes, size_t maxIgnoredFiles = kMaxIgnoredCopyFiles);
 
 /// `command` with each mention of `root` (as a whole path or its start) pointed at `copy`.
 std::string movedCommand(const std::string& command, const std::string& root, const std::string& copy);

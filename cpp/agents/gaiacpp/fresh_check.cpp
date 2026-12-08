@@ -145,39 +145,6 @@ bool copyLink(const fs::path& src, const fs::path& dst, const fs::path& root, co
     return !ec;
 }
 
-// Copies `src` to `dst` in this process, but what `leaveOut` names under it (`rel` is `src` relative to
-// the project), keeping each file's time (a make in the copy rebuilds what it would in the project). A
-// junction (pnpm's links on Windows) is copied as the folder it shows. False when a part couldn't be
-// copied.
-bool copyTree(const fs::path& src, const fs::path& dst, const std::string& rel, const std::vector<std::string>& leaveOut,
-              const fs::path& root, const fs::path& dest) {
-    for (const auto& out : leaveOut) {
-        if (within(rel, out)) return true;
-    }
-    std::error_code ec;
-    const fs::file_status st = fs::symlink_status(src, ec);
-    if (ec) return false;
-    if (fs::is_symlink(st)) return copyLink(src, dst, root, dest);
-    if (fs::is_directory(st)) {
-        fs::create_directories(dst, ec);
-        if (ec) return false;
-        for (fs::directory_iterator it(src, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
-             it.increment(ec)) {
-            const std::string name = it->path().filename().u8string();
-            if (!copyTree(it->path(), dst / it->path().filename(), rel + "/" + name, leaveOut, root, dest)) return false;
-        }
-        return !ec;
-    }
-#ifdef _WIN32
-    // The system's copy, which keeps the time: several times faster than copy_file here.
-    return CopyFileW(src.wstring().c_str(), dst.wstring().c_str(), FALSE) != 0;
-#else
-    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
-    if (!ec) fs::last_write_time(dst, fs::last_write_time(src, ec), ec);
-    return !ec;
-#endif
-}
-
 // Where `path` is in `text` from `from` on (ignoring case on Windows, where paths do); npos when not.
 size_t findPath(const std::string& text, const std::string& path, size_t from) {
 #ifdef _WIN32
@@ -192,38 +159,50 @@ size_t findPath(const std::string& text, const std::string& path, size_t from) {
 #endif
 }
 
-// Each `from` in `text` replaced by its `to`; how many.
-size_t replacePaths(std::string& text, const std::vector<std::pair<std::string, std::string>>& names) {
-    size_t count = 0;
-    for (const auto& [from, to] : names) {
-        for (size_t at = findPath(text, from, 0); at != std::string::npos; at = findPath(text, from, at + to.size())) {
-            text.replace(at, from.size(), to);
-            ++count;
-        }
-    }
-    return count;
+// `text` as UTF-16 (little-endian), as a binary may hold a path.
+std::string utf16(const std::string& text) {
+    std::string out;
+    for (const char16_t c : fs::u8path(text).u16string()) out += {static_cast<char>(c & 0xff), static_cast<char>(c >> 8)};
+    return out;
 }
 
-// A launcher (a binary in a virtualenv's bin or Scripts, whatever made it: pip, uv) names the
+// The ways a file may name the project's root (as given, with the system's separators, with '/'), each
+// with the copy's in the same form.
+using Names = std::vector<std::pair<std::string, std::string>>;
+Names rootNames(const fs::path& root, const fs::path& dest) {
+    Names names = {{root.u8string(), dest.u8string()}};
+    fs::path r = root, d = dest;
+    if (r.make_preferred().u8string() != root.u8string()) names.emplace_back(r.u8string(), d.make_preferred().u8string());
+    if (root.generic_u8string() != root.u8string()) names.emplace_back(root.generic_u8string(), dest.generic_u8string());
+    return names;
+}
+
+// A launcher (a binary in an environment's bin or Scripts, whatever made it: pip, uv) names the
 // interpreter it starts by its full path in the project, ended however its format ends it (a NUL, a
-// line end, the zip that follows). Only the project's part of each such path is rewritten: as where the
-// copy is seen from the launcher's own folder, padded with "./" to the same length, so nothing in the
-// binary moves and what follows is untouched, whatever the format: after a `#!`, where the launcher
-// knows the word, as `<launcher_dir>/…` (pip's), otherwise relative (uv's read it from their own folder).
-// False when the project is named in a way that can't be rewritten so.
-bool repointLauncher(std::string& bin, const fs::path& file, const fs::path& dest,
-                     const std::vector<std::pair<std::string, std::string>>& names) {
+// quote, a line end, the zip that follows). Only the project's part of each such path is rewritten,
+// as where the copy is seen from the launcher's own folder, so what follows is untouched: in a `#!`
+// line (quoted or not) of a launcher that knows the word, `<launcher_dir>/…` (pip's; a relative path
+// there is read from the working folder), otherwise relative (uv's read it from their own folder).
+// Padded with "./" to the same length, so nothing in the binary moves; a `#!` line too short for it
+// grows (it is text the launcher reads to its end, before a zip that is found from the file's end).
+// False when the project is still named (also as UTF-16): the launcher would start its Python.
+bool repointLauncher(std::string& bin, const fs::path& file, const fs::path& dest, const Names& names) {
     const std::string sep(1, static_cast<char>(fs::path::preferred_separator));
-    std::string wide;  // "<launcher_dir>" as UTF-16, as a launcher's own messages hold it
-    for (const char ch : std::string("<launcher_dir>")) wide += std::string{ch, '\0'};
-    const bool knowsDir = bin.find("<launcher_dir>") != std::string::npos || bin.find(wide) != std::string::npos;
+    const bool knowsDir = bin.find("<launcher_dir>") != std::string::npos || bin.find(utf16("<launcher_dir>")) != std::string::npos;
     const std::string rel = dest.lexically_relative(file.parent_path()).make_preferred().u8string();
     for (const auto& [from, to] : names) {
         for (size_t at = findPath(bin, from, 0); at != std::string::npos; at = findPath(bin, from, at + 1)) {
             const size_t end = at + from.size();
             if (end >= bin.size() || (bin[end] != '/' && bin[end] != '\\')) continue;  // another name that starts so
-            const std::string head = at >= 2 && bin.compare(at - 2, 2, "#!") == 0 && knowsDir ? "<launcher_dir>" + sep : "";
-            if (rel.empty() || head.size() + rel.size() > from.size()) return false;
+            const size_t quote = at >= 1 && bin[at - 1] == '"' ? 1 : 0;
+            const bool shebang = at >= 2 + quote && bin.compare(at - 2 - quote, 2, "#!") == 0;
+            const std::string head = shebang && knowsDir ? "<launcher_dir>" + sep : "";
+            if (rel.empty()) return false;
+            if (head.size() + rel.size() > from.size()) {
+                if (!shebang) return false;
+                bin.replace(at, from.size(), head + rel);
+                continue;
+            }
             const size_t pad = from.size() - head.size() - rel.size();
             std::string fill;
             for (size_t i = 0; i + 1 < pad; i += 2) fill += "." + sep;
@@ -231,8 +210,47 @@ bool repointLauncher(std::string& bin, const fs::path& file, const fs::path& des
             bin.replace(at, from.size(), head + fill + rel + (pad % 2 ? sep : ""));
         }
     }
-    return std::all_of(names.begin(), names.end(),
-                       [&](const auto& n) { return findPath(bin, n.first, 0) == std::string::npos; });
+    return std::none_of(names.begin(), names.end(), [&](const auto& n) {
+        return findPath(bin, n.first, 0) != std::string::npos || findPath(bin, utf16(n.first), 0) != std::string::npos;
+    });
+}
+
+// Copies `src` to `dst` in this process, but what `leaveOut` names under it (`rel` is `src` relative to
+// the project), keeping each file's time (a make in the copy rebuilds what it would in the project). A
+// junction (pnpm's links on Windows) is copied as the folder it shows. Each folder copied that is a
+// Python environment (it holds a pyvenv.cfg or conda-meta), at any depth and whatever its name, is
+// added to `environments` (as it is in the copy): the walk sees every entry, so none is missed. False
+// when a part couldn't be copied.
+bool copyTree(const fs::path& src, const fs::path& dst, const std::string& rel, const std::vector<std::string>& leaveOut,
+              const fs::path& root, const fs::path& dest, std::vector<fs::path>& environments) {
+    for (const auto& out : leaveOut) {
+        if (within(rel, out)) return true;
+    }
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(src, ec);
+    if (ec) return false;
+    if (fs::is_symlink(st)) return copyLink(src, dst, root, dest);
+    if (fs::is_directory(st)) {
+        fs::create_directories(dst, ec);
+        if (ec) return false;
+        for (fs::directory_iterator it(src, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+             it.increment(ec)) {
+            const std::string name = it->path().filename().u8string();
+            if (name == "pyvenv.cfg" || name == "conda-meta") environments.push_back(dst);
+            if (!copyTree(it->path(), dst / it->path().filename(), rel + "/" + name, leaveOut, root, dest, environments)) {
+                return false;
+            }
+        }
+        return !ec;
+    }
+#ifdef _WIN32
+    // The system's copy, which keeps the time: several times faster than copy_file here.
+    return CopyFileW(src.wstring().c_str(), dst.wstring().c_str(), FALSE) != 0;
+#else
+    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+    if (!ec) fs::last_write_time(dst, fs::last_write_time(src, ec), ec);
+    return !ec;
+#endif
 }
 
 // A Python environment copied from the project (a virtualenv, a conda environment) still names the
@@ -240,13 +258,10 @@ bool repointLauncher(std::string& bin, const fs::path& file, const fs::path& des
 // project's source in an editable install's .pth: run from the copy, they would start the project's
 // Python and import the project's files. Pointed at the copy; a launcher that can't be is removed, and
 // returned (relative to `dest`).
-std::vector<std::string> pointEnvironmentAtCopy(const fs::path& venv, const fs::path& root, const fs::path& dest) {
+std::vector<std::string> pointEnvironmentAtCopy(const fs::path& env, const fs::path& root, const fs::path& dest) {
     std::vector<std::string> removed;
     std::error_code ec;
-    std::vector<std::pair<std::string, std::string>> names = {{root.u8string(), dest.u8string()}};
-    fs::path r = root, d = dest;
-    if (r.make_preferred().u8string() != root.u8string()) names.emplace_back(r.u8string(), d.make_preferred().u8string());
-    if (root.generic_u8string() != root.u8string()) names.emplace_back(root.generic_u8string(), dest.generic_u8string());
+    const Names names = rootNames(root, dest);
     const auto rewrite = [&](const fs::path& file) {
         if (!fs::is_regular_file(fs::symlink_status(file, ec))) return;
         std::string text;
@@ -255,57 +270,83 @@ std::vector<std::string> pointEnvironmentAtCopy(const fs::path& venv, const fs::
             text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         }
         const std::string was = text;
-        if (text.find('\0') == std::string::npos) {
-            replacePaths(text, names);
-        } else if (!repointLauncher(text, file, dest, names)) {
-            fs::remove(file, ec);
-            removed.push_back(file.lexically_relative(dest).generic_u8string());
-            return;
+        if (text.find('\0') != std::string::npos) {
+            if (!repointLauncher(text, file, dest, names)) {
+                fs::remove(file, ec);
+                removed.push_back(file.lexically_relative(dest).generic_u8string());
+                return;
+            }
+        } else {
+            for (const auto& [from, to] : names) {
+                for (size_t at = findPath(text, from, 0); at != std::string::npos; at = findPath(text, from, at + to.size())) {
+                    text.replace(at, from.size(), to);
+                }
+            }
         }
         if (text != was) std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
     };
-    for (const char* scripts : {"bin", "Scripts"}) {
-        for (fs::directory_iterator it(venv / scripts, ec), end; !ec && it != end; it.increment(ec)) rewrite(it->path());
+    std::vector<fs::path> folders = {env / "bin", env / "Scripts", env / "Lib" / "site-packages"};
+    for (fs::directory_iterator it(env / "lib", ec), end; !ec && it != end; it.increment(ec)) {
+        folders.push_back(it->path() / "site-packages");
+    }
+    for (const fs::path& folder : folders) {
         ec.clear();
-    }
-    std::vector<fs::path> sitePackages = {venv / "Lib" / "site-packages"};
-    for (fs::directory_iterator it(venv / "lib", ec), end; !ec && it != end; it.increment(ec)) {
-        sitePackages.push_back(it->path() / "site-packages");
-    }
-    ec.clear();
-    for (const fs::path& site : sitePackages) {
-        for (fs::directory_iterator it(site, ec), end; !ec && it != end; it.increment(ec)) {
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
             const std::string name = it->path().filename().u8string();
             const std::string ext = it->path().extension().u8string();
-            if (ext == ".pth" || ext == ".egg-link" || name.rfind("__editable__", 0) == 0) rewrite(it->path());
+            if (folder.filename() != "site-packages" || ext == ".pth" || ext == ".egg-link" ||
+                name.rfind("__editable__", 0) == 0) {
+                rewrite(it->path());
+            }
         }
-        ec.clear();
     }
     return removed;
 }
 
-// The Python environments at or under `top` (two levels down: .direnv/python-3.12), by what makes one:
-// a pyvenv.cfg, or conda-meta.
-std::vector<fs::path> environmentsIn(const fs::path& top) {
-    std::vector<fs::path> found;
+// Adds up the files under `entries` of `root` into `bytes` and `files`, as far as the limits; false
+// past them.
+bool sizeUp(const fs::path& root, const std::vector<std::string>& entries, std::uintmax_t& bytes, size_t& files,
+            std::uintmax_t maxBytes, size_t maxFiles) {
     std::error_code ec;
-    const auto isEnvironment = [&](const fs::path& dir) {
-        return fs::is_regular_file(dir / "pyvenv.cfg", ec) || fs::is_directory(dir / "conda-meta", ec);
-    };
-    if (!fs::is_directory(fs::symlink_status(top, ec))) return found;
-    if (isEnvironment(top)) return {top};
-    size_t seen = 0;
-    for (auto it = fs::recursive_directory_iterator(top, fs::directory_options::skip_permission_denied, ec);
-         !ec && it != fs::recursive_directory_iterator() && ++seen < 20000; it.increment(ec)) {
-        if (!it->is_directory(ec) || it->is_symlink(ec)) continue;
-        if (isEnvironment(it->path())) {
-            found.push_back(it->path());
-            it.disable_recursion_pending();
-        } else if (it.depth() >= 1) {
-            it.disable_recursion_pending();
+    const auto tooLarge = [&] { return bytes > maxBytes || files > maxFiles; };
+    for (size_t i = 0; i < entries.size() && !tooLarge(); ++i) {
+        const fs::path from = root / fs::u8path(entries[i]);
+        ++files;
+        if (fs::is_regular_file(fs::symlink_status(from, ec))) bytes += fs::file_size(from, ec);
+        if (!fs::is_directory(fs::symlink_status(from, ec))) continue;
+        for (auto it = fs::recursive_directory_iterator(from, fs::directory_options::skip_permission_denied, ec);
+             !ec && it != fs::recursive_directory_iterator() && !tooLarge(); it.increment(ec)) {
+            ++files;
+            if (it->is_regular_file(ec) && !it->is_symlink(ec)) bytes += it->file_size(ec);
+        }
+        ec.clear();
+    }
+    return !tooLarge();
+}
+
+// Copies `entries` of `root` into the copy (`leaveOut` under them left out), each added to `into`;
+// then points each environment among them at the copy, a launcher that can't be added to `leftOut`.
+// "" or why not.
+std::string copyEntries(CleanCopy& copy, const std::string& root, const std::vector<std::string>& entries,
+                        const std::vector<std::string>& leaveOut, std::vector<std::string>& into) {
+    std::error_code ec;
+    std::vector<fs::path> environments;
+    for (const auto& rel : entries) {
+        const fs::path to = fs::u8path(copy.dir) / fs::u8path(rel);
+        fs::create_directories(to.parent_path(), ec);
+        if (fs::u8path(rel).filename() == "pyvenv.cfg") environments.push_back(to.parent_path());  // a new one
+        if (!copyTree(fs::u8path(root) / fs::u8path(rel), to, rel, leaveOut, fs::u8path(root), fs::u8path(copy.dir),
+                      environments)) {
+            return "could not copy " + rel;
+        }
+        into.push_back(rel);
+    }
+    for (const fs::path& env : environments) {
+        for (std::string& gone : pointEnvironmentAtCopy(env, fs::u8path(root), fs::u8path(copy.dir))) {
+            copy.leftOut.push_back(std::move(gone));
         }
     }
-    return found;
+    return "";
 }
 }  // namespace
 
@@ -718,25 +759,13 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
                                             [&](const std::string& b) { return b != "." && within(b, rel); });
         const bool out = !isDependencyPath(rel) && (inTree || holdsBuild || isBuildOutput(rel));
         (out ? copy.leftOut : take).push_back(rel);
+        if (out && !inTree && !holdsBuild) copy.buildOutput.push_back(rel);
     }
     // Sized first, counted only as far as the limits: past them, or past the free space, no copy (a rerun
     // in a copy without the dependencies would fail for that, not for the change).
     std::uintmax_t bytes = 0;
     size_t files = 0;
-    const auto tooLarge = [&] { return bytes > maxIgnoredBytes || files > maxIgnoredFiles; };
-    for (size_t i = 0; i < take.size() && !tooLarge(); ++i) {
-        const fs::path from = fs::u8path(root) / fs::u8path(take[i]);
-        ++files;
-        if (fs::is_regular_file(fs::symlink_status(from, ec))) bytes += fs::file_size(from, ec);
-        if (!fs::is_directory(fs::symlink_status(from, ec))) continue;
-        for (auto it = fs::recursive_directory_iterator(from, fs::directory_options::skip_permission_denied, ec);
-             !ec && it != fs::recursive_directory_iterator() && !tooLarge(); it.increment(ec)) {
-            ++files;
-            if (it->is_regular_file(ec) && !it->is_symlink(ec)) bytes += it->file_size(ec);
-        }
-        ec.clear();
-    }
-    if (tooLarge()) {
+    if (!sizeUp(fs::u8path(root), take, bytes, files, maxIgnoredBytes, maxIgnoredFiles)) {
         copy.error = "the project's ignored files (dependencies, data) are too large to copy: over " +
                      std::to_string(maxIgnoredBytes >> 20) + " MB or " + std::to_string(maxIgnoredFiles) + " files";
         return copy;
@@ -781,42 +810,36 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
     fs::remove(patch, ec);
     // New files, then what git ignores. A copy missing a new file would fail its tests for a reason
     // that isn't the change.
-    for (const auto& rel : added) {
-        const fs::path to = fs::u8path(dest) / fs::u8path(rel);
-        fs::create_directories(to.parent_path(), ec);
-        if (!copyTree(fs::u8path(root) / fs::u8path(rel), to, rel, {}, fs::u8path(root), fs::u8path(dest))) {
-            copy.error = "could not copy " + rel;
-            return copy;
-        }
-        copy.untracked.push_back(rel);
-    }
-    for (const auto& rel : take) {
-        const fs::path to = fs::u8path(dest) / fs::u8path(rel);
-        fs::create_directories(to.parent_path(), ec);
-        if (!copyTree(fs::u8path(root) / fs::u8path(rel), to, rel, leaveOut, fs::u8path(root), fs::u8path(dest))) {
-            copy.error = "could not copy the ignored " + rel;
-            removeTree(dest);
-            return copy;
-        }
-        copy.copied.push_back(rel);
-    }
-    // Every Python environment in the copy, whatever its folder is called (.venv311, .direnv/python-3.12),
-    // ignored or new, is pointed at the copy: none starts the project's Python.
-    std::vector<fs::path> environments;
-    for (const auto& rel : take) {
-        for (const fs::path& env : environmentsIn(fs::u8path(dest) / fs::u8path(rel))) environments.push_back(env);
-    }
-    for (const auto& rel : added) {
-        if (fs::u8path(rel).filename() == "pyvenv.cfg") environments.push_back((fs::u8path(dest) / fs::u8path(rel)).parent_path());
-    }
-    for (const fs::path& env : environments) {
-        for (std::string& gone : pointEnvironmentAtCopy(env, fs::u8path(root), fs::u8path(dest))) {
-            copy.leftOut.push_back(std::move(gone));
-        }
+    copy.dir = dest;
+    copy.error = copyEntries(copy, root, added, {}, copy.untracked);
+    if (copy.error.empty()) copy.error = copyEntries(copy, root, take, leaveOut, copy.copied);
+    if (!copy.error.empty()) {
+        removeTree(dest);
+        copy.dir.clear();
+        return copy;
     }
     copy.copiedBytes = bytes;
-    copy.dir = dest;
+    copy.copiedFiles = files;
     return copy;
+}
+
+bool addLeftOut(CleanCopy& copy, const std::string& root, const std::vector<std::string>& leaveOut,
+                std::uintmax_t maxIgnoredBytes, size_t maxIgnoredFiles) {
+    if (copy.dir.empty() || copy.buildOutput.empty()) return false;
+    std::uintmax_t bytes = copy.copiedBytes;
+    size_t files = copy.copiedFiles;
+    std::error_code ec;
+    const fs::space_info space = fs::space(fs::u8path(copy.dir), ec);
+    if (!sizeUp(fs::u8path(root), copy.buildOutput, bytes, files, maxIgnoredBytes, maxIgnoredFiles) ||
+        (!ec && space.available < bytes - copy.copiedBytes + kFreeSpaceMargin) ||
+        !copyEntries(copy, root, copy.buildOutput, leaveOut, copy.copied).empty()) {
+        return false;
+    }
+    for (const auto& rel : copy.buildOutput) copy.leftOut.erase(std::find(copy.leftOut.begin(), copy.leftOut.end(), rel));
+    copy.buildOutput.clear();
+    copy.copiedBytes = bytes;
+    copy.copiedFiles = files;
+    return true;
 }
 
 void generatedBuildsIn(const std::string& root, const std::string& rel, std::vector<std::string>& found) {

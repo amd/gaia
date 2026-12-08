@@ -5060,7 +5060,7 @@ TEST(GaiaAgentTest, ARerunNeedsWhatTheCopyLacks) {
     const auto has = [&](const std::string& name, const std::string& value) {
         return std::find(env.begin(), env.end(), std::make_pair(name, value)) != env.end();
     };
-    EXPECT_FALSE(has("PYTHONDONTWRITEBYTECODE", "1")) << "the copy is a copy: its bytecode is its own";
+    EXPECT_TRUE(has("PYTHONDONTWRITEBYTECODE", "1")) << "a Python reached outside the copy writes no bytecode into the project";
     EXPECT_TRUE(has("UV_NO_SYNC", "1"));
 }
 
@@ -5349,23 +5349,9 @@ TEST(GaiaAgentTest, TheFreshReviewerSeesOnlyTheTaskAndTheDiff) {
 
 }
 
-// Round 16: a rerun failure is not rechecked only when what it ran names what the copy leaves out: a
-// folder by a path into it, a file by its name, a module by its quoted stem. A word that happens to be
-// a left-out folder's name is not that.
-TEST(GaiaAgentTest, ARerunFailureNamesWhatTheCopyLeavesOut) {
-    EXPECT_EQ(GaiaAgent::leftOutNamed("sh: 1: ./target/release/tool: not found", {"target"}), "target");
-    EXPECT_EQ(GaiaAgent::leftOutNamed("E  FileNotFoundError: C:\\app\\target\\debug\\x.exe", {"target"}), "target");
-    EXPECT_EQ(GaiaAgent::leftOutNamed("E   ModuleNotFoundError: No module named 'gen'", {"gen.py"}), "gen.py");
-    EXPECT_EQ(GaiaAgent::leftOutNamed("'.venv/Scripts/pytest.exe' is not recognized", {".venv/Scripts/pytest.exe"}),
-              ".venv/Scripts/pytest.exe");
-    EXPECT_EQ(GaiaAgent::leftOutNamed("assert target == 3\nE  settings.local: No such file", {"target", "_build"}), "");
-    EXPECT_EQ(GaiaAgent::leftOutNamed("mytarget/x and generic stuff", {"target", "gen.py"}), "");
-    EXPECT_EQ(GaiaAgent::leftOutNamed("anything", {}), "");
-}
-
-// Round 16: the rerun exists for a change that passes only because the run changed an ignored file.
+// Rounds 16-17: the rerun exists for a change that passes only because the run changed an ignored file.
 // That is said ("passed in your project, but", with the ignored files), whether or not the copy also
-// leaves out an unrelated folder (target/).
+// leaves out an unrelated folder (target/), and whatever the output names (cargo's target/debug/deps).
 TEST(GaiaAgentTest, AFailureFromAChangedIgnoredFileIsSaidWhateverElseIsLeftOut) {
 #ifdef _WIN32
     GTEST_SKIP() << "the fake runner is a POSIX shell script";
@@ -5383,7 +5369,8 @@ TEST(GaiaAgentTest, AFailureFromAChangedIgnoredFileIsSaidWhateverElseIsLeftOut) 
             std::ofstream(repo / "target" / "junk.o") << "o";
         }
         std::ofstream(repo / "bin" / "pytest")
-            << "#!/bin/sh\nif grep -q new settings.local; then echo '1 passed in 0.01s'; exit 0; fi\n"
+            << "#!/bin/sh\necho '     Running tests/it.rs (target/debug/deps/it-0123abcd)'\n"
+               "if grep -q new settings.local; then echo '1 passed in 0.01s'; exit 0; fi\n"
                "echo 'FAILED tests/test_x.py::test_x'; echo '1 failed in 0.01s'; exit 1\n";
         fs::permissions(repo / "bin" / "pytest", fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read);
         const std::string q = "'" + repo.u8string() + "'";
@@ -5437,41 +5424,41 @@ TEST(GaiaAgentTest, AFailureFromAChangedIgnoredFileIsSaidWhateverElseIsLeftOut) 
 #endif
 }
 
-// Round 15: a rerun that fails in a copy without what it leaves out (build output an earlier command
-// made, which the rerun doesn't make) is not rechecked, and said in one line; never "passed in your
-// project, but".
-TEST(GaiaAgentTest, ARerunThatFailsWithoutLeftOutBuildOutputIsNotRechecked) {
-#ifdef _WIN32
-    GTEST_SKIP() << "the fake runner is a POSIX shell script";
-#else
-    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
-    const fs::path repo = fs::temp_directory_path() / testsupport::perProcess("gaia_fresh_leftout");
+namespace {
+// A git repository at `repo` holding `files` (path, content; bin/ executable), committed but for what
+// .gitignore ignores; then a turn there that runs `change` and ./bin/pytest (passing in the project),
+// with the fresh check. What the model was sent, and the steps logged.
+struct RerunTurn {
+    std::vector<std::string> bodies;
+    std::vector<json> steps;
+    bool said(const std::string& text) const {
+        return std::any_of(bodies.begin(), bodies.end(), [&](const std::string& b) { return b.find(text) != std::string::npos; });
+    }
+    size_t logged(const std::string& key) const {
+        return static_cast<size_t>(std::count_if(steps.begin(), steps.end(), [&](const json& s) { return s.contains(key); }));
+    }
+};
+RerunTurn rerunTurn(const fs::path& repo, const std::vector<std::pair<std::string, std::string>>& files,
+                    const std::string& change) {
     fs::remove_all(repo);
-    fs::create_directories(repo / "bin");
-    fs::create_directories(repo / "target" / "release");
-    std::ofstream(repo / ".gitignore") << "target/\n";
-    std::ofstream(repo / "calc.sh") << "x=1\n";
-    // The test runs the tool cargo built: in target/, which the copy leaves out.
-    std::ofstream(repo / "target" / "release" / "tool") << "#!/bin/sh\nexit 0\n";
-    std::ofstream(repo / "bin" / "pytest")
-        << "#!/bin/sh\nif ./target/release/tool; then echo '1 passed in 0.01s'; exit 0; fi\n"
-           "echo 'FAILED tests/test_cli.py::test_tool'; echo '1 failed in 0.01s'; exit 1\n";
-    for (const fs::path& f : {repo / "bin" / "pytest", repo / "target" / "release" / "tool"}) {
-        fs::permissions(f, fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read);
+    for (const auto& [path, content] : files) {
+        fs::create_directories((repo / fs::u8path(path)).parent_path());
+        std::ofstream(repo / fs::u8path(path)) << content;
+        if (path.rfind("bin/", 0) == 0) {
+            fs::permissions(repo / fs::u8path(path), fs::perms::owner_all | fs::perms::group_read | fs::perms::others_read);
+        }
     }
     const std::string q = "'" + repo.u8string() + "'";
-    ASSERT_EQ(ProcessRunner::run("git -C " + q + " init -q && git -C " + q +
-                                     " -c user.email=t@t -c user.name=t add -A && git -C " + q +
-                                     " -c user.email=t@t -c user.name=t commit -q -m base",
+    EXPECT_EQ(ProcessRunner::run("git -C " + q + " init -q && git -C " + q + " -c user.email=t@t -c user.name=t add -A && git -C " +
+                                     q + " -c user.email=t@t -c user.name=t commit -q -m base",
                                  30000)
                   .exitCode,
               0);
-
     bench::MockLlmServer mock;
-    mock.pushResponse(shellCall("cd " + q + " && echo x=2 > calc.sh"));
+    mock.pushResponse(shellCall("cd " + q + " && " + change));
     mock.pushResponse(shellCall("cd " + q + " && ./bin/pytest"));
-    for (const char* a : {"Done. All tests pass.", "Checked.", "Still checked.", "Last answer.", "Spare.", "Spare.",
-                          "Spare.", "Spare."}) {
+    for (const char* a : {"Done. All tests pass.", "Checked.", "Still checked.", "Last answer.", "Spare.", "Spare.", "Spare.",
+                          "Spare."}) {
         mock.pushResponse(answer(a));
     }
     AgentConfig cfg = cfgFor(mock);
@@ -5486,29 +5473,133 @@ TEST(GaiaAgentTest, ARerunThatFailsWithoutLeftOutBuildOutputIsNotRechecked) {
     o.fullAccess = true;
     o.unattended = true;
     o.shell = BashTools::newSession(repo.u8string());
-    std::vector<json> steps;
+    RerunTurn turn;
     const fs::path before = fs::current_path();
     fs::current_path(repo);
     {
         GaiaAgent agent(cfg, o);
-        agent.toolRegistry().setConfirmCallback(
-            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
-        agent.setStepLogger([&steps](const json& step) { steps.push_back(step); });
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        agent.setStepLogger([&turn](const json& step) { turn.steps.push_back(step); });
         agent.processQuery("Make x 2 in calc.sh.");
     }
     fs::current_path(before);
-    bool notRechecked = false;
-    for (const json& step : steps) notRechecked |= step.contains("not_rechecked");
-    EXPECT_TRUE(notRechecked) << "the rerun failed without target/ and was logged as not rechecked";
-    bool told = false;
-    for (const std::string& body : mock.receivedBodies()) {
-        EXPECT_EQ(body.find("passed in your project, but"), std::string::npos) << "not a failure";
-        told |= body.find("was not rechecked: it failed in a clean copy, and what it ran names the ignored target") !=
-                std::string::npos;
-    }
-    EXPECT_TRUE(told) << "the agent is told in one line";
+    turn.bodies = mock.receivedBodies();
     std::error_code ec;
     fs::remove_all(repo, ec);
+    return turn;
+}
+}  // namespace
+
+// Rounds 15-17: a rerun that fails in a copy without the build output an earlier command made (a tool
+// in target/ a pytest runs, which the rerun doesn't build) runs again with it copied in: here it then
+// passes, and nothing is said.
+TEST(GaiaAgentTest, ARerunThatFailsWithoutLeftOutBuildOutputRunsAgainWithIt) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the fake runner is a POSIX shell script";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    const RerunTurn turn = rerunTurn(
+        fs::temp_directory_path() / testsupport::perProcess("gaia_fresh_leftout"),
+        {{".gitignore", "target/\n"},
+         {"calc.sh", "x=1\n"},
+         {"bin/pytest", "#!/bin/sh\nif sh ./target/release/tool; then echo '1 passed in 0.01s'; exit 0; fi\n"
+                        "echo 'FAILED tests/test_cli.py::test_tool'; echo '1 failed in 0.01s'; exit 1\n"},
+         {"target/release/tool", "exit 0\n"}},
+        "echo x=2 > calc.sh");
+    EXPECT_EQ(turn.logged("rerun"), 2u) << "run again with target/ in the copy";
+    EXPECT_EQ(turn.logged("not_rechecked"), 0u);
+    EXPECT_FALSE(turn.said("passed in your project, but"));
+    EXPECT_FALSE(turn.said("was not rechecked"));
+#endif
+}
+
+// Round 17: a failure in a copy that holds all the project has (its left-out build output copied in) is
+// the change's, whatever the output names: cargo prints target/debug/deps on every run.
+TEST(GaiaAgentTest, AFailureInACompleteCopyIsTheChanges) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the fake runner is a POSIX shell script";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    const RerunTurn turn = rerunTurn(
+        fs::temp_directory_path() / testsupport::perProcess("gaia_fresh_whole"),
+        {{".gitignore", "target/\n"},
+         {"calc.sh", "x=1\n"},
+         {"target/debug/junk.o", "o"},
+         // Fails only in the clean copy (here: its folder), for a reason that is not what it leaves out.
+         {"bin/pytest", "#!/bin/sh\necho '     Running tests/it.rs (target/debug/deps/it-0123abcd)'\n"
+                        "case \"$PWD\" in */clean*) echo 'FAILED tests/it.rs::it'; echo '1 failed in 0.01s'; exit 1;; esac\n"
+                        "echo '1 passed in 0.01s'\n"}},
+        "echo x=2 > calc.sh");
+    EXPECT_EQ(turn.logged("rerun"), 2u) << "run again with target/ in the copy";
+    EXPECT_TRUE(turn.said("passed in your project, but"));
+    EXPECT_FALSE(turn.said("was not rechecked"));
+#endif
+}
+
+// Round 17: a failure is not rechecked only where the copy can't hold what the project has: here the
+// project is itself a generated build (CMake run in it), whose ignored files name the project and are
+// never copied, and the run changed no ignored file.
+TEST(GaiaAgentTest, AFailureInACopyThatCantHoldAGeneratedBuildIsNotRechecked) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the fake runner is a POSIX shell script";
+#else
+    if (ProcessRunner::run("git --version", 10000).exitCode != 0) GTEST_SKIP() << "git is not installed";
+    const RerunTurn turn = rerunTurn(
+        fs::temp_directory_path() / testsupport::perProcess("gaia_fresh_ingen"),
+        {{".gitignore", "CMakeCache.txt\nbuilt.bin\n"},
+         {"calc.sh", "x=1\n"},
+         {"CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=.\n"},
+         {"built.bin", "b"},
+         {"bin/pytest", "#!/bin/sh\nif [ -f built.bin ]; then echo '1 passed in 0.01s'; exit 0; fi\n"
+                        "echo 'FAILED tests/test_x.py::test_x'; echo '1 failed in 0.01s'; exit 1\n"}},
+        "echo x=2 > calc.sh");
+    EXPECT_TRUE(turn.said("was not rechecked: it failed in a clean copy, but it lacks the ignored"));
+    EXPECT_FALSE(turn.said("passed in your project, but"));
+#endif
+}
+
+// Round 17: a Python outside the copy that imports the project's files (an editable install into the
+// system's Python: a .pth naming the project's src, or setuptools' finder mapping a package there) gets
+// the copy's same folders ahead on PYTHONPATH, so a run in the copy imports the copy's.
+TEST(GaiaAgentTest, APythonOutsideTheCopyImportsTheCopysFiles) {
+#ifdef _WIN32
+    GTEST_SKIP() << "POSIX paths";
+#else
+    if (ProcessRunner::run("python3 -c 'import site'", 10000).exitCode != 0) GTEST_SKIP() << "no python3";
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_import_path");
+    fs::remove_all(dir);
+    const fs::path root = dir / "proj", copy = dir / "copy", base = dir / "userbase";
+    for (const fs::path& at : {root, copy}) {
+        fs::create_directories(at / "src" / "pkg");
+        fs::create_directories(at / "lib2" / "pkg2");
+        std::ofstream(at / "src" / "pkg" / "__init__.py") << "";
+        std::ofstream(at / "lib2" / "pkg2" / "__init__.py") << "";
+    }
+    const std::string userBase = "PYTHONUSERBASE=" + fresh::shellQuoted(base.u8string());
+    const ProcessResult site = ProcessRunner::run(userBase + " python3 -m site --user-site", 10000);
+    std::string sitePackages = site.stdout_output;
+    while (!sitePackages.empty() && std::isspace(static_cast<unsigned char>(sitePackages.back()))) sitePackages.pop_back();
+    ASSERT_FALSE(sitePackages.empty());
+    fs::create_directories(fs::u8path(sitePackages));
+    std::ofstream(fs::u8path(sitePackages) / "proj.pth") << (root / "src").u8string() << "\n";
+    std::ofstream(fs::u8path(sitePackages) / "__editable___pkg2_finder.py")
+        << "MAPPING = {'pkg2': '" << (root / "lib2" / "pkg2").u8string() << "'}\n"
+        << "class _EditableFinder:\n    @classmethod\n    def find_spec(cls, fullname, path=None, target=None):\n"
+           "        return None\n"
+        << "def install():\n    import sys\n    sys.meta_path.append(_EditableFinder)\n";
+    std::ofstream(fs::u8path(sitePackages) / "__editable__.pkg2.pth") << "import __editable___pkg2_finder; __editable___pkg2_finder.install()\n";
+    const std::shared_ptr<ShellSession> shell = BashTools::newSession(copy.u8string());
+    shell->setEnv("PYTHONUSERBASE", base.u8string());
+    shell->setEnv("PYTHONPATH", "/elsewhere");
+    const std::string path = GaiaAgent::copyImportPath(*shell, root.u8string(), copy.u8string());
+    EXPECT_EQ(path, (copy / "src").u8string() + ":" + (copy / "lib2").u8string() + ":/elsewhere");
+    shell->setEnv("PYTHONPATH", path);
+    const ProcessResult r = shell->run("python3 -c 'import pkg; print(pkg.__file__)'", 20000);
+    EXPECT_EQ(r.stdout_output.rfind((copy / "src").u8string(), 0), 0u) << r.stdout_output << r.stderr_output;
+    EXPECT_EQ(GaiaAgent::copyImportPath(*shell, (dir / "other").u8string(), copy.u8string()), "")
+        << "nothing of the project imported from outside: no PYTHONPATH";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 #endif
 }
 

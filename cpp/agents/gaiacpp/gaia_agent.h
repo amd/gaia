@@ -205,14 +205,15 @@ public:
     /// Whether the passing tests may be run again in the copy: not without its submodules or LFS files,
     /// since a run would fail for that, not for the change.
     static bool rerunsInCopy(const fresh::CleanCopy& copy);
-    /// The entry of `leftOut` (the clean copy's left-out ignored entries) that `text` (a rerun's command
-    /// and output) names: a folder by a path into it (`target/release/tool`), a file by its name or a
-    /// module by its quoted stem (`No module named 'gen'`); "" when none. A rerun failure that names
-    /// one is not rechecked; any other is the change's.
-    static std::string leftOutNamed(std::string text, const std::vector<std::string>& leftOut);
     /// What a command run in the clean copy (a rerun, the reviewer's) gets in its environment: no `uv
-    /// run` syncing the virtualenv, so a rerun runs with the dependencies the project had.
+    /// run` syncing the virtualenv, so a rerun runs with the dependencies the project had; and no
+    /// bytecode written, so a Python reached outside the copy writes nothing into the project.
     static std::vector<std::pair<std::string, std::string>> cleanCopyEnvironment();
+    /// PYTHONPATH for `shell` (pointed at the copy): the folders of the project that its python3 (or
+    /// python) imports from outside the copy (an editable install into the system's Python: a .pth, or
+    /// setuptools' finder), as the same folders in the copy, ahead of its PYTHONPATH; "" when none. So a
+    /// run in the copy imports the copy's files.
+    static std::string copyImportPath(ShellSession& shell, const std::string& root, const std::string& copyDir);
 
     /// The latest run of each test command that passed after the last code change, as
     /// {command, folder it ran in}: what a clean copy of the change should pass too.
