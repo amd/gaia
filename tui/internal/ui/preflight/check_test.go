@@ -272,7 +272,6 @@ func realCommands() []string {
 		"gaia daemon start-agent ",
 		"gaia daemon stop-agent ",
 		"gaia daemon agents",
-		"gaia hub install ",
 		"gaia init",
 		// Reached only when the machine cannot name Lemonade's launcher
 		// (lemonadeRestartRemedy, !l.Found) — so it fires on a runner with no
