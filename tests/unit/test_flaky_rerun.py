@@ -171,7 +171,7 @@ def _run(**over):
         "run_attempt": 2,
         "event": "pull_request",
         "status": "completed",
-        "conclusion": "success",
+        "conclusion": "failure",
         "head_branch": "feat/x",
         "head_sha": "a" * 40,
         "created_at": "2026-12-07T09:00:00Z",
@@ -227,6 +227,7 @@ def test_collect_skips_approval_runs_and_other_branches():
                 "workflow_runs": [
                     _run(id=1, conclusion="action_required"),
                     _run(id=2, event="push", head_branch="release/x"),
+                    _run(id=3, run_attempt=1, conclusion="success"),
                 ]
             }
         }
@@ -517,3 +518,34 @@ def test_report_schema_and_summary(tmp_path):
         and "| flaky | `t` |" in text
         and "fork pull request" in text
     )
+
+
+def test_an_echoed_script_is_not_an_infrastructure_error():
+    script = (
+        TS + "\x1b[36;1m$load = [regex]::Match($log, 'Failed to load model')\x1b[0m"
+    )
+    assert fr.infra_signal(script + "\n" + _log("##[error]Process completed")) == ""
+
+
+class _Unreadable(FakeApi):
+    def __call__(self, path):
+        if path.endswith("/logs"):
+            raise fr.ApiError(f"gh api {path} failed: HTTP 403")
+        return super().__call__(path)
+
+
+def test_aggregator_jobs_are_skipped_and_unreadable_logs_are_counted():
+    api = _Unreadable(
+        {
+            UNIT_RUNS: {"workflow_runs": [_run(run_attempt=1)]},
+            "repos/amd/gaia/actions/runs/900/attempts/1/jobs": {
+                "jobs": [
+                    _job(1, "failure"),
+                    _job(2, "failure", name="Unit Tests Result"),
+                ]
+            },
+        }
+    )
+    plan = fr.collect("amd/gaia", SINCE, api, max_groups=5)
+    assert plan["unreadable_logs"] == 1 and plan["records"] == []
+    assert not any("/jobs/2/logs" in c for c in api.calls)

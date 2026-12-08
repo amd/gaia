@@ -69,6 +69,9 @@ MAX_TESTS_PER_JOB = 25
 
 CLASSES = ("flaky", "consistent", "infrastructure", "unverified")
 
+#: Jobs that only gather other jobs' results; their failure names nothing new.
+_AGGREGATOR = re.compile(r"\b(result|summary)\b", re.IGNORECASE)
+
 _TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -226,7 +229,9 @@ def parse_failures(log: str, workflow: str, job: str) -> tuple[str, list[str]]:
 
 def infra_signal(log: str) -> str:
     """Return the first infrastructure error near the failure, or ``""``."""
-    lines = clean_lines(log)
+    # A step's own script is echoed in cyan; a pattern in it is not an error.
+    raw = [line for line in log.splitlines() if "\x1b[36;1m" not in line]
+    lines = clean_lines("\n".join(raw))
     tail = lines[-200:] + [line for line in lines if "##[error]" in line]
     for line in tail:
         for pattern in INFRA_PATTERNS:
@@ -343,8 +348,14 @@ def is_trusted(run: dict, repo: str, fetch: Fetch) -> bool:
 
 
 def wanted(run: dict) -> bool:
-    """Main, merge-queue and pull-request runs; never an approval-pending one."""
-    if run.get("conclusion") == "action_required":
+    """A failed or re-run main, merge-queue or pull-request run.
+
+    A first-attempt success has nothing to re-run, and an approval-pending
+    fork run (action_required) is not a failure.
+    """
+    if run.get("status") != "completed" or run.get("conclusion") == "action_required":
+        return False
+    if run.get("conclusion") != "failure" and int(run.get("run_attempt", 1)) < 2:
         return False
     if run.get("event") in ("pull_request", "merge_group"):
         return True
@@ -356,6 +367,7 @@ def collect(repo: str, since: datetime, fetch: Fetch, max_groups: int) -> dict:
     records: list[Record] = []
     groups: dict[str, dict] = {}
     ignored = 0
+    log_errors: list[str] = []
     trust_cache: dict[int, bool] = {}
     for workflow in WORKFLOWS:
         runs = _pages(
@@ -364,7 +376,7 @@ def collect(repo: str, since: datetime, fetch: Fetch, max_groups: int) -> dict:
             "workflow_runs",
         )
         for run in runs:
-            if not wanted(run) or run.get("status") != "completed":
+            if not wanted(run):
                 continue
             jobs_by_attempt = {}
             for attempt in range(1, int(run.get("run_attempt", 1)) + 1):
@@ -375,7 +387,9 @@ def collect(repo: str, since: datetime, fetch: Fetch, max_groups: int) -> dict:
                 )
             for attempt, jobs in jobs_by_attempt.items():
                 for job in jobs:
-                    if job.get("conclusion") != "failure":
+                    if job.get("conclusion") != "failure" or _AGGREGATOR.search(
+                        job["name"]
+                    ):
                         continue
                     later_pass = any(
                         j.get("name") == job["name"]
@@ -387,8 +401,9 @@ def collect(repo: str, since: datetime, fetch: Fetch, max_groups: int) -> dict:
                     try:
                         log = fetch(f"repos/{repo}/actions/jobs/{job['id']}/logs")
                     except ApiError as e:
-                        # An expired or missing log names no test; record why, keep going.
-                        log = f"##[error]job log unavailable: {e}"
+                        log_errors.append(str(e))
+                        print(f"::warning::{e}", file=sys.stderr)
+                        continue
                     framework, tests = parse_failures(log, workflow, job["name"])
                     infra = infra_signal(log)
                     if not tests and not infra and not later_pass:
@@ -454,6 +469,7 @@ def collect(repo: str, since: datetime, fetch: Fetch, max_groups: int) -> dict:
         "groups": list(groups.values()),
         "records": [r.to_json() for r in records],
         "ignored_jobs": ignored,
+        "unreadable_logs": len(log_errors),
     }
 
 
@@ -671,6 +687,7 @@ def build_report(plan: dict, results: list[dict], generated: datetime) -> dict:
         "generated_at": f"{generated:%Y-%m-%dT%H:%M:%SZ}",
         "since": plan["since"],
         "ignored_jobs": plan["ignored_jobs"],
+        "unreadable_logs": plan.get("unreadable_logs", 0),
         "records": records,
     }
 
@@ -685,6 +702,11 @@ def summary_markdown(report: dict) -> str:
         " · ".join(f"**{counts[c]}** {c}" for c in CLASSES),
         "",
     ]
+    if report["unreadable_logs"]:
+        lines.append(
+            f"**{report['unreadable_logs']} failed job log(s) could not be read**; "
+            "their tests are missing from this report.\n"
+        )
     if report["ignored_jobs"]:
         lines.append(
             f"{report['ignored_jobs']} failed job(s) named no test and showed no "
@@ -754,6 +776,9 @@ def main(argv: list[str] | None = None) -> int:
         since = datetime.now(timezone.utc) - timedelta(hours=args.hours)
         fetch = partial(gh_api, retries=args.api_retries)
         plan = collect(args.repo, since, fetch, args.max_groups)
+        failed = plan["unreadable_logs"]
+        if failed and failed == failed + plan["ignored_jobs"] + len(plan["records"]):
+            raise SystemExit(f"none of the {failed} failed job logs could be read")
         args.out.write_text(json.dumps(plan, indent=2), encoding="utf-8")
         matrix = [
             {k: g[k] for k in ("id", "framework", "runner", "sha")}
