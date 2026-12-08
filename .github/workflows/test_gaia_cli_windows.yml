@@ -68,6 +68,7 @@ on:
       - 'tests/integration/test_model_add_live.py'
       - 'tests/integration/test_schedule_live.py'
       - 'tests/integration/test_browser_use_agent_live.py'
+      - 'tests/integration/test_telegram_live.py'
       - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   pull_request:
@@ -131,6 +132,7 @@ on:
       - 'tests/integration/test_model_add_live.py'
       - 'tests/integration/test_schedule_live.py'
       - 'tests/integration/test_browser_use_agent_live.py'
+      - 'tests/integration/test_telegram_live.py'
       - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
   merge_group:
@@ -549,6 +551,20 @@ jobs:
           python -m pip install "playwright>=1.45.0" || exit /b 1
           python -m playwright install chromium || exit /b 1
           python -m pytest tests\integration\test_browser_use_agent_live.py -v -rs --tb=short --capture=sys
+          exit /b %ERRORLEVEL%
+
+      # The Telegram adapter's tests fake the model: run the real adapter and
+      # Bot API client against a fake Bot API on loopback, and require Gemma's
+      # streamed answer to be what the chat is left showing.
+      - name: A Telegram message is answered by a real model
+        shell: cmd
+        timeout-minutes: 15
+        env:
+          PYTHONUTF8: 1
+          GAIA_RUN_TELEGRAM_LIVE: '1'
+        run: |
+          call "%GITHUB_WORKSPACE%\.venv\Scripts\activate.bat"
+          python -m pytest tests\integration\test_telegram_live.py -v -rs --tb=short --capture=sys
           exit /b %ERRORLEVEL%
 
       - name: Debug GAIA Logs on Failure
