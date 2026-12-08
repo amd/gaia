@@ -17,6 +17,7 @@
 #include <gaia/agent.h>
 #include <gaia/automation_store.h>
 #include <gaia/document_index.h>
+#include <gaia/egress.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/process.h>
@@ -425,6 +426,11 @@ private:
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
+    std::mutex egressMu_;     // guards the two below
+    EgressGuard egress_;      // this turn's private reads and what web tools sent; reset each turn
+    size_t egressNoted_ = 0;  // turnToolCalls() already given to egress_
+    /// Ask before a web or MCP call carries text this turn read from a private source.
+    void installEgressGate(std::shared_ptr<const Workspace> startRoots);
     std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;

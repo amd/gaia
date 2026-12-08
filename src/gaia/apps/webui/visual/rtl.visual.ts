@@ -4731,6 +4731,27 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+// Settings › Privacy › Delete old chats: on, then saved with chats deleted.
+for (const locale of ['ar', 'en']) {
+    test(`old-chat deletion (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withSettingsPanes);
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+        const section = page.locator('.settings-disclosure', { has: page.locator('#retention-days') });
+        await section.locator('summary').click();
+        const days = page.locator('#retention-days');
+        await expect(days).toHaveValue('30');
+        await expect(page.locator('#retention-enabled')).toBeChecked();
+        await shot(page, `privacy-retention-${locale}-on`);
+        await days.fill('90');
+        await section.locator('.btn-primary').click();
+        await expect(section.locator('.settings-ok[role="status"]')).toContainText(locale === 'en' ? 'Deleted 4 chats older than 90 days' : '90');
+        await section.locator('.settings-ok').scrollIntoViewIfNeeded();
+        await shot(page, `privacy-retention-${locale}-saved`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 // Settings › Features: the mode cards, the part switches and their notes, in each state.
 async function openFeatures(page: Page, locale: string, view: Record<string, unknown>, put?: { status: number; json: unknown }): Promise<void> {
     await open(page, '', locale, (p) => withHarness(p, view, put));

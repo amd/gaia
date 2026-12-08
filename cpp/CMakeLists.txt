@@ -301,6 +301,7 @@ add_library(gaia_core
     src/skill_signing.cpp
     src/database.cpp
     src/api_server.cpp
+    src/egress.cpp
     src/web_tools.cpp
     src/workspace.cpp
     src/shell_guard.cpp
@@ -528,6 +529,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_http.cpp
         tests/test_agent_resilience.cpp
         tests/test_web_text.cpp
+        tests/test_egress.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
         tests/test_skill_overlay.cpp
