@@ -20,6 +20,8 @@ export interface Selection {
     chatChosen: boolean;
     /** The model that reads images; null is GAIA's choice, `VISION_NONE` none for now. */
     vision: string | null;
+    /** An image model already on the server to create images with, instead of SDXL-Turbo. */
+    image?: string | null;
 }
 
 export const VISION_NONE = 'none';
@@ -85,6 +87,42 @@ export function pickVision(sel: Selection, catalog: SetupCatalogEntry[], id: str
     return applyVision({ ...sel, vision: id }, catalog);
 }
 
+/** SDXL-Turbo: GAIA's own image model, the one setup can download. */
+export const sdxlOf = (catalog: SetupCatalogEntry[]) => catalog.find((e) => isOptional(e) && e.roles.includes('image_creation') && !e.image_choice);
+
+/** Image models already on the server, offered beside SDXL-Turbo. */
+export const imageChoices = (catalog: SetupCatalogEntry[]) => catalog.filter((e) => e.image_choice);
+
+/** Create images with *id*, one already on the server; null goes back to SDXL-Turbo
+ *  (ticked or not by *sdxlOn*), so it downloads only when picked. */
+export function pickImage(sel: Selection, catalog: SetupCatalogEntry[], id: string | null, sdxlOn = false): Selection {
+    const sdxl = sdxlOf(catalog);
+    const ticked = new Set(sel.ticked);
+    const unticked = new Set(sel.unticked);
+    if (sdxl) {
+        if (id === null && sdxlOn) {
+            ticked.add(sdxl.id);
+            unticked.delete(sdxl.id);
+        } else {
+            ticked.delete(sdxl.id);
+            unticked.add(sdxl.id);
+        }
+    }
+    return { ...sel, ticked, unticked, image: id };
+}
+
+/** The image model to save, or null when the saved one stands. */
+export function savedImage(plan: SetupPlan, sel: Selection): string | null {
+    const catalog = catalogOf(plan);
+    const chat = catalog.find((e) => e.id === sel.defaultChat);
+    if (!canCreateImages(chat)) return null;
+    const saved = plan.image_model ?? null;
+    if (sel.image) return sel.image === saved ? null : sel.image;
+    // Back on SDXL-Turbo after a server model was saved.
+    const sdxl = sdxlOf(catalog);
+    return saved && sdxl && sel.ticked.has(sdxl.id) && catalog.some((e) => e.image_choice && e.id === saved) ? sdxl.id : null;
+}
+
 /** What to save as `vision_model`: nothing when the chat model does the job. */
 export function savedVision(catalog: SetupCatalogEntry[], sel: Selection): string | null {
     if (sel.vision === VISION_NONE) return null;
@@ -119,8 +157,9 @@ export function initialSelection(plan: SetupPlan): Selection {
     );
     const chat = catalog.find((e) => e.id === plan.chat_model.id);
     const visionSkipped = !chat?.reads_images && catalog.some((e) => isVision(e) && e.gaia_model && e.skipped);
+    const image = catalog.find((e) => e.image_choice && e.id === plan.image_model)?.id ?? null;
     return applyVision(
-        { ticked, defaultChat: plan.chat_model.id, unticked: new Set(), chatChosen: plan.chat_model.user_set, vision: plan.vision_model ?? (visionSkipped ? VISION_NONE : null) },
+        { ticked, defaultChat: plan.chat_model.id, unticked: new Set(), chatChosen: plan.chat_model.user_set, vision: plan.vision_model ?? (visionSkipped ? VISION_NONE : null), image },
         catalog,
     );
 }
@@ -230,18 +269,20 @@ export function visionSkipped(catalog: SetupCatalogEntry[], sel: Selection): Set
 export function skipChanges(plan: SetupPlan, sel: Selection): Array<{ id: string; skipped: boolean }> {
     const changes: Array<{ id: string; skipped: boolean }> = [];
     for (const e of catalogOf(plan)) {
-        if (!e.planned) {
+        // The chat model in use is never skipped: setup would then have none.
+        if (e.id === plan.chat_model.id) {
+            if (e.skipped && (e.planned || sel.ticked.has(e.id))) changes.push({ id: e.id, skipped: false });
+            continue;
+        }
+        // Skip for now leaves a vision model on disk ticked, planned or not: say so, or setup tests it.
+        const visionOff = sel.vision === VISION_NONE && isVision(e) && e.downloaded;
+        if (!e.planned && !visionOff) {
             // A model removed earlier is on the skip list, which drops it from
             // every download: ticking it again takes it off.
             if (e.skipped && sel.ticked.has(e.id)) changes.push({ id: e.id, skipped: false });
             continue;
         }
-        // The chat model in use is never skipped: setup would then have none.
-        if (e.id === plan.chat_model.id) {
-            if (e.skipped) changes.push({ id: e.id, skipped: false });
-            continue;
-        }
-        const want = sel.ticked.has(e.id);
+        const want = sel.ticked.has(e.id) && !visionOff;
         if (!want && !e.skipped) changes.push({ id: e.id, skipped: true });
         if (want && e.skipped) changes.push({ id: e.id, skipped: false });
     }

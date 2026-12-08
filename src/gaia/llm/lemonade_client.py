@@ -7118,11 +7118,14 @@ class LemonadeClient:
     def _token_tables_go_on_gpu(self, backend: Optional[str]) -> bool:
         """Whether a load on *backend* (None: Lemonade's default) has a GPU for its tables.
 
-        Without a GPU, Lemonade's Vulkan build runs on the CPU and naming
-        ``Vulkan0`` stops llama-server from starting.
+        ``Vulkan0`` must name the one GPU there is, or llama-server won't start:
+        so not with no GPU, not with several, and not on a server GAIA doesn't
+        run here, whose devices and driver limits it can't vouch for.
         """
-        from gaia.llm.model_fit import gpu_available
+        from gaia.llm.model_fit import gpu_count
 
+        if self.is_users_server() or not _is_local_url(self.base_url):
+            return False
         try:
             info = self.get_system_info(timeout=15)
         except LemonadeAuthError:
@@ -7136,7 +7139,7 @@ class LemonadeClient:
         if backend is None:
             llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
             backend = llamacpp.get("default_backend")
-        return backend == "vulkan" and gpu_available(info.get("devices") or {})
+        return backend == "vulkan" and gpu_count(info.get("devices") or {}) == 1
 
     def _post_embedder_load(
         self,

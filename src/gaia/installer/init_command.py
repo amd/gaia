@@ -3477,8 +3477,8 @@ class InitCommand:
         return roles[0]
 
     def _vision_test_model(self, client) -> Optional[str]:
-        """The model setup leaves reading images; None on a cloud chat setup, or on
-        an NPU chat model that reads no images."""
+        """The model setup leaves reading images; None on a cloud chat setup, on
+        an NPU chat model that reads no images, or when the user skipped it."""
         from gaia.config import GaiaConfig
         from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME, runs_on_npu
 
@@ -3490,7 +3490,11 @@ class InitCommand:
         chosen = GaiaConfig.load().vision_model
         if chosen:
             return chosen
-        return chat if model_choice.reads_images(chat) else DEFAULT_MODEL_NAME
+        if model_choice.reads_images(chat):
+            return chat
+        if model_choice.is_skipped(DEFAULT_MODEL_NAME, model_choice.skipped_models()):
+            return None
+        return DEFAULT_MODEL_NAME
 
     def _verify_setup(self) -> bool:
         """

@@ -70,14 +70,39 @@ def _model_choice(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
-def image_model_choices(catalog: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def unsupported_recipes(system_info: Optional[Dict[str, Any]]) -> frozenset:
+    """Engines Lemonade says can't run on its machine: every backend ``unsupported``.
+
+    TheNoise on Windows is one: its only backend, ROCm, needs Linux.
+    """
+    recipes = (system_info or {}).get("recipes") or {}
+    return frozenset(
+        name
+        for name, recipe in recipes.items()
+        if isinstance(recipe, dict)
+        and (recipe.get("backends") or {})
+        and all(
+            isinstance(b, dict) and b.get("state") == "unsupported"
+            for b in recipe["backends"].values()
+        )
+    )
+
+
+def image_model_choices(
+    catalog: Iterable[Dict[str, Any]],
+    system_info: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     """The models a user may pick to create images.
 
     A model qualifies when it is downloaded, or is a legacy SD model the SD
-    client downloads on first use. Upscalers are left out. Downloaded ones
-    come first.
+    client downloads on first use, and its engine can run on the server's
+    machine (*system_info* from Lemonade's ``/system-info``). Upscalers are
+    left out. Downloaded ones come first.
     """
-    choices = [c for c in map(_model_choice, catalog) if c]
+    cannot_run = unsupported_recipes(system_info)
+    choices = [
+        c for c in map(_model_choice, catalog) if c and c["recipe"] not in cannot_run
+    ]
     usable = [c for c in choices if c["downloaded"] or c["downloads_on_first_use"]]
     return sorted(usable, key=lambda c: (not c["downloaded"], c["id"].lower()))
 
