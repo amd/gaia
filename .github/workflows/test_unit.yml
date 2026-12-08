@@ -231,6 +231,12 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Changed Python lines a PR's selected tests must run, in percent. Set
+  # DIFF_COVERAGE_ENFORCE to 'true' to fail below it instead of warning.
+  DIFF_COVERAGE_MIN: '80'
+  DIFF_COVERAGE_ENFORCE: 'false'
+
 jobs:
   select:
     name: Select unit tests
@@ -364,6 +370,9 @@ jobs:
       GAIA_ENFORCE_REAL_HOME_GUARD: "1"
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Diff coverage diffs the PR's merge commit against its first parent.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -451,19 +460,54 @@ jobs:
           GAIA_MEMORY_DISABLED: "1"
           FULL: ${{ needs.select.outputs.linux_full }}
           # The nightly run records which test ran which line, for the map.
-          CONTEXTS: ${{ github.event_name == 'schedule' && '--cov=hub/agents --cov-context=test' || '' }}
+          CONTEXTS: ${{ github.event_name == 'schedule' && '--cov-context=test' || '' }}
+          # A PR measures its selected tests too, for diff coverage.
+          SELECTED_COV: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          cov=(--cov=src/gaia --cov=hub/agents/gaia/python --cov-report=xml:coverage.xml)
           # One worker per vCPU; worksteal evens out the few long tests.
           if [ "$FULL" = "true" ]; then
             # shellcheck disable=SC2086
             pytest tests/unit/ -n logical --dist=worksteal -v --tb=short --durations=50 \
-              --cov=src/gaia $CONTEXTS --cov-report=term-missing --cov-report=xml:coverage.xml
+              "${cov[@]}" $CONTEXTS --cov-report=term-missing
           elif [ -s linux.txt ]; then
-            pytest @linux.txt -n logical --dist=worksteal -v --tb=short --durations=50
+            if [ "$SELECTED_COV" != true ]; then cov=(); fi
+            pytest @linux.txt -n logical --dist=worksteal -v --tb=short --durations=50 "${cov[@]}"
           else
             echo "No unit-test file can reach this change; see the Select unit tests job."
           fi
+
+      # Main pushes and the nightly hold each area at its baseline; a dispatch
+      # (a branch, or the release gate) only reports.
+      - name: Check coverage by area
+        if: needs.select.outputs.linux_full == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        env:
+          ENFORCE: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        run: |
+          set -euo pipefail
+          python util/coverage_areas.py cobertura coverage.xml --lang python --out coverage-areas-python.json
+          mode=(); if [ "$ENFORCE" != true ]; then mode=(--report-only); fi
+          python util/coverage_ratchet.py check --baseline=tests/coverage-baseline.json \
+            --current coverage-areas-python.json --head "$GITHUB_SHA" "${mode[@]}"
+
+      - name: Upload coverage by area
+        if: needs.select.outputs.linux_full == 'true' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-areas-python
+          path: coverage-areas-python.json
+          if-no-files-found: error
+          # The admin dashboard reads the latest one from main.
+          retention-days: 90
+
+      - name: Diff coverage
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          enforce=(); if [ "$DIFF_COVERAGE_ENFORCE" = true ]; then enforce=(--enforce); fi
+          python util/diff_coverage.py --base HEAD^1 --coverage coverage.xml \
+            --min "$DIFF_COVERAGE_MIN" "${enforce[@]}"
 
       # A failing test still recorded what it ran, so the map is still good.
       - name: Build the test coverage map
@@ -791,7 +835,7 @@ jobs:
           # one is needed. A missing one skips files that Linux runs.
           uv pip install --system pytest pytest-asyncio pytest-mock pytest-timeout pytest-xdist \
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
-                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk
+                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
           uv pip install --system -e ".[api]"
 
       - name: Validate packaging integrity
@@ -876,7 +920,7 @@ jobs:
           # one is needed.
           uv pip install --system pytest pytest-asyncio pytest-mock pytest-timeout pytest-xdist \
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
-                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk
+                                  pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
           uv pip install --system -e ".[api]"
 
       - name: Validate packaging integrity
@@ -991,6 +1035,21 @@ jobs:
         with:
           path: .unit-tests-green
           key: unit-tests-green-main-${{ github.sha }}
+
+  # Opens or updates a bot PR when an area rose past the baseline.
+  coverage-raise:
+    name: Raise the Python coverage baseline
+    needs: unit-tests
+    if: >-
+      !cancelled() && needs.unit-tests.result == 'success' && github.ref == 'refs/heads/main' &&
+      github.repository == 'amd/gaia' &&
+      (github.event_name == 'push' || github.event_name == 'schedule')
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/coverage_raise.yml
+    with:
+      lang: python
 
   # The nightly full run on main is what catches anything the selection on a
   # PR or in the merge queue left out, so a red one files an issue.

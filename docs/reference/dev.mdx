@@ -415,6 +415,34 @@ Key fixtures live in `tests/conftest.py` (`api_client`, `api_server`,
 `require_lemonade`, `lemonade_available`). The `require_lemonade` fixture
 auto-skips integration tests when no Lemonade server is running.
 
+### Coverage: what CI holds you to
+
+Coverage may never drop in an area, and new code must arrive tested.
+
+- **A pull request** gets a *Diff coverage* table in the Linux unit-test job's
+  summary: the share of changed Python lines under `src/gaia` and `hub/agents`
+  that the PR's selected tests run, with the uncovered line numbers. The
+  minimum is 80%. `DIFF_COVERAGE_ENFORCE` at the top of `test_unit.yml`
+  decides whether a shortfall warns or fails.
+- **Main pushes and the nightly** compare each area's line coverage with
+  [`tests/coverage-baseline.json`](https://github.com/amd/gaia/blob/main/tests/coverage-baseline.json):
+  Python per package, the TUI, the Electron shell and the Agent UI. A drop of
+  more than 0.1 point fails the job and names the area and the commits since
+  the baseline was measured. Fix it by adding tests; lower an area by hand only
+  when code left with its tests, and say so in the PR.
+- **A rise** opens a `bot/coverage-baseline-<lang>` pull request that raises
+  the floor. Merge it so the new level holds.
+
+To see the areas for a local run:
+
+```bash
+python -m pytest tests/unit/ --cov=src/gaia --cov=hub/agents/gaia/python --cov-report=xml:coverage.xml
+python util/coverage_areas.py cobertura coverage.xml --lang python --out areas.json
+python util/coverage_ratchet.py check --baseline tests/coverage-baseline.json --current areas.json --report-only
+```
+
+C++ is not measured yet.
+
 ### Verifying the download-server publish pipeline
 
 Publishing to the hub is **irreversible** — `hub.amd-gaia.ai` has no unpublish
