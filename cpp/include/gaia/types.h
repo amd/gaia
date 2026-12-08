@@ -13,6 +13,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -492,16 +493,24 @@ struct AgentConfig {
     /// hook decides, else the manifest's `default_skill_set`. A name the
     /// manifest does not declare throws; it is never downgraded to the default.
     ///
-    /// Read when the agent calls Agent::loadSkillSet() — the base Agent does
-    /// not call it for you, so setting this alone loads nothing. See
-    /// gaia/skill_sets.h.
+    /// Read by Agent::loadSkillSet(). An agent built on the library calls that
+    /// itself once its skill loader is installed: the base Agent never does, so
+    /// there this field alone loads nothing. gaiacpp calls it at start-up when
+    /// this or skillManifest is set. See gaia/skill_sets.h.
     std::string skillSet;
 
     /// Path to the agent's gaia-agent.yaml, whose `skills:` / `skill_sets:` /
-    /// `default_skill_set` blocks this agent loads. Empty auto-detects one
-    /// beside the running executable (then its parent directory), which is the
-    /// layout a packaged agent ships.
+    /// `default_skill_set` blocks Agent::loadSkillSet() loads. Empty
+    /// auto-detects one beside the running executable (then its parent
+    /// directory), which is the layout a packaged agent ships.
     std::string skillManifest;
+
+    /// Experimental. Tools this agent may not see or call: names or globs, as
+    /// ToolRegistry::withholdTools() takes. The host applies it once every tool
+    /// is registered (after MCP servers connect), because a pattern matching no
+    /// tool is an error; the base Agent does not. gaiacpp applies it at
+    /// start-up, joined with --disallowed-tools.
+    std::vector<std::string> disallowedTools;
 
     /// Value sent as ``tool_choice`` when native tool calling is active.
     /// "auto" lets the model decide; "required" forces a call. To disable
@@ -513,6 +522,11 @@ struct AgentConfig {
     /// never writes it. Empty resolves apiKeyEnv, then GAIA_API_KEY, then
     /// LEMONADE_API_KEY (loopback endpoints only) at Agent construction.
     std::string apiKey;
+
+    /// Header the key is sent in. Empty sends `Authorization: Bearer <key>`;
+    /// a name such as `api-key` sends `<name>: <key>` with no prefix and no
+    /// Authorization header, for gateways that check a named header.
+    std::string apiKeyHeader;
 
     /// Name of an environment variable holding the key. A config file names
     /// the variable instead of carrying the secret; an unset variable that is
@@ -531,6 +545,15 @@ struct AgentConfig {
     /// Tell the model how many steps remain as the budget runs low, and ask
     /// for a tool-free closing answer when it runs out.
     bool stepBudgetNotices = true;
+
+    /// Run budget for one processQuery() turn; 0 = no limit. Tokens are input plus output,
+    /// summed over the turn's model calls (helpers' calls included), checked before each
+    /// model call; the reply that crosses the budget still has its tool calls run. Seconds
+    /// count from the turn's start and also end a model call or command in flight. A trip
+    /// ends the turn with status "incomplete" and stop_reason "token_limit_reached" or
+    /// "time_limit_reached"; each turn starts with the whole budget again.
+    long long maxTurnTokens = 0;
+    double maxTurnSeconds = 0;
 
     /// "auto" (by model: isCompactModel), "full" or "compact". A compact model
     /// is offered fewer tools and no prose copy of the tool list.
@@ -581,6 +604,16 @@ struct AgentConfig {
 /// empty throws), else GAIA_API_KEY, else LEMONADE_API_KEY when baseUrl is a
 /// loopback address, else "".
 GAIA_API std::string resolveApiKey(const AgentConfig& config);
+
+/// The request header that carries @p key: {"Authorization", "Bearer <key>"}
+/// when @p headerName is empty, else {headerName, key}. Throws
+/// std::invalid_argument when @p headerName fails validApiKeyHeader().
+GAIA_API std::pair<std::string, std::string> apiKeyHeaderFor(const std::string& key,
+                                                             const std::string& headerName);
+
+/// True when @p name is an HTTP header name (RFC 9110 token characters) a key
+/// can travel in: not one that frames the request, such as Content-Type or Host.
+GAIA_API bool validApiKeyHeader(const std::string& name);
 
 /// True for http(s)://localhost, 127.x.x.x or [::1]: the only addresses the
 /// local Lemonade's key is sent to.

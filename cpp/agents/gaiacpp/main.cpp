@@ -8,24 +8,31 @@
 //   gaiacpp serve [--host H] [--port N]      OpenAI-compatible server (for Lemonade / apps)
 //   gaiacpp --stdio                          The GAIA terminal UI's agent child (JSON Lines)
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <mutex>
 #include <optional>
+#include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <gaia/json_utils.h>
 #include <gaia/api_server.h>
 #include <gaia/clean_console.h>
 #include <gaia/console.h>
@@ -37,6 +44,7 @@
 #include <gaia/session.h>
 
 #include "auto_approve.h"
+#include "embedded_skills.h"
 #include "gaia/security.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
@@ -46,6 +54,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #include <psapi.h>
 #else
 #include <poll.h>
@@ -110,11 +120,18 @@ struct Cli {
     enum class Mode { Interactive, Print, Serve, Mcp, Stdio } mode = Mode::Interactive;
     std::optional<std::string> prompt;
     std::string promptFile;
+    std::optional<std::string> appendSystemPrompt;  // --append-system-prompt
+    std::string appendSystemPromptFile;              // --append-system-prompt-file
+    std::string resume;                              // --resume ID
+    bool resumeGiven = false;                        // --resume was passed, even empty
+    bool continueLast = false;                       // --continue
+    bool noSessionPersistence = false;               // --no-session-persistence
     std::string outputFormat = "text";
     std::string model;
     std::string baseUrl;
     std::string provider;
     std::string apiKeyEnv;
+    std::optional<std::string> apiKeyHeader;  // "" resets a settings-file apiKeyHeader to Bearer
     std::string nativeTools;
     std::string featureTier;
     std::string cwd;
@@ -149,6 +166,8 @@ struct Cli {
     bool fullAccess = false;
     bool acceptEdits = false;
     std::vector<std::string> allowDirs;
+    std::vector<std::string> disallowedTools;
+    std::string skillManifest, skillSet;
     bool debug = false;
     bool dev = false;
     bool exposeToolRoutes = false;
@@ -181,6 +200,9 @@ void printUsage() {
         "                            FIREWORKS_API_KEY, else the one saved in GAIA)\n"
         "  --api-key-env VAR         Variable holding the endpoint key (default\n"
         "                            GAIA_API_KEY, then LEMONADE_API_KEY)\n"
+        "  --api-key-header NAME     Send the key as 'NAME: <key>' instead of\n"
+        "                            'Authorization: Bearer <key>' (e.g. api-key;\n"
+        "                            \"\" for Bearer)\n"
         "  --native-tools MODE       auto | always | never (OpenAI tool calls)\n"
         "  --feature-tier TIER       auto | full | compact: compact offers fewer tools\n"
         "                            for a shorter prompt (env GAIA_FEATURE_TIER)\n"
@@ -197,6 +219,17 @@ void printUsage() {
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
         "  --prompt-file FILE        Read the prompt from FILE (not with an inline PROMPT)\n"
+        "  --append-system-prompt TEXT\n"
+        "                            Add TEXT to the end of the agent's own instructions,\n"
+        "                            apart from the task (settings file\n"
+        "                            \"appendSystemPrompt\"; -p only)\n"
+        "  --append-system-prompt-file FILE\n"
+        "                            The same, read from FILE\n"
+        "  --resume ID               Carry on the saved session ID: its conversation comes\n"
+        "                            first. Every -p run saves one; --output-format json\n"
+        "                            reports it as session_id\n"
+        "  --continue                Carry on the last session saved in this folder\n"
+        "  --no-session-persistence  Don't save this run's session (no session_id)\n"
         "  --output-format FMT       text (default) or json\n"
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
@@ -218,7 +251,12 @@ void printUsage() {
         "                            ~/.config/gaiacpp/config.json when present;\n"
         "                            %APPDATA%\\gaiacpp\\config.json on Windows)\n"
         "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
-        "  --no-skills               Leave out installed SKILL.md skills\n"
+        "  --no-skills               Leave out installed SKILL.md skills (a skill set named by\n"
+        "                            --skill-manifest / --skill-set still loads)\n"
+        "  --skill-manifest FILE     A gaia-agent.yaml whose skills: and skill_sets: load at start\n"
+        "                            (experimental; \"skillManifest\" in the settings file)\n"
+        "  --skill-set NAME          Which of its skill_sets to load (\"skillSet\"); default: the\n"
+        "                            manifest's default_skill_set\n"
         "  --no-learned-skills       Run skills as written, without corrections saved in memory\n"
         "  --learning                As the daemon's sidecar: while idle, suggest skill corrections\n"
         "                            from what you typed; nothing applies until you approve it\n"
@@ -229,6 +267,9 @@ void printUsage() {
         "  --no-vision               No image reading: leave out analyze_image and refuse image\n"
         "                            attachments (for a text-only chat model)\n"
         "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
+        "  --disallowed-tools TOOLS  Tools the agent may not see or call, comma- or\n"
+        "                            space-separated, with * globs (e.g. 'web_*,mcp_github_*').\n"
+        "                            Repeatable. A name that matches no tool is an error\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory\n"
         "  --full-access             Let the tools reach any path the user can, and run\n"
@@ -369,6 +410,21 @@ void applyYolo(Cli& cli) {
     cli.skipPermissions = true;
 }
 
+// Comma- or space-separated tool names or globs, as the Python agent's --disallowed-tools takes.
+void addToolPatterns(std::vector<std::string>& out, const std::string& value) {
+    const size_t before = out.size();
+    std::string cur;
+    for (const char c : value + ",") {
+        if (c == ',' || std::isspace(static_cast<unsigned char>(c))) {
+            if (!cur.empty()) out.push_back(cur);
+            cur.clear();
+        } else {
+            cur += c;
+        }
+    }
+    if (out.size() == before) usageError("--disallowed-tools needs at least one tool name");
+}
+
 // --bare: none of the features that reach past the model, the files and the shell. The shell
 // keeps the network (that is --no-web's job), so a task that downloads still can.
 void applyBare(Cli& cli) {
@@ -422,11 +478,26 @@ Cli parseArgs(int argc, char** argv) {
                            "Python agent (gaia-agent) for Claude.");
         }
         else if (a == "--prompt-file") { setMode(Cli::Mode::Print, a); cli.promptFile = need(i, a); }
+        else if (a == "--append-system-prompt") {
+            if (cli.appendSystemPrompt) usageError("--append-system-prompt is given twice; pass it once");
+            cli.appendSystemPrompt = need(i, a);
+        } else if (a == "--append-system-prompt-file") {
+            if (!cli.appendSystemPromptFile.empty()) {
+                usageError("--append-system-prompt-file is given twice; pass it once");
+            }
+            cli.appendSystemPromptFile = need(i, a);
+        }
+        else if (a == "--resume") {
+            cli.resume = need(i, a);
+            cli.resumeGiven = true;
+        } else if (a == "--continue") cli.continueLast = true;
+        else if (a == "--no-session-persistence") cli.noSessionPersistence = true;
         else if (a == "--output-format") cli.outputFormat = need(i, a);
         else if (a == "-m" || a == "--model") cli.model = need(i, a);
         else if (a == "--base-url") cli.baseUrl = need(i, a);
         else if (a == "--provider") cli.provider = need(i, a);
         else if (a == "--api-key-env") cli.apiKeyEnv = need(i, a);
+        else if (a == "--api-key-header") cli.apiKeyHeader = need(i, a);
         else if (a == "--native-tools") cli.nativeTools = need(i, a);
         else if (a == "--feature-tier") cli.featureTier = need(i, a);
         else if (a == "--ctx-size") cli.ctxSize = toPositiveInt(a, need(i, a));
@@ -444,12 +515,15 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--config") cli.configFile = need(i, a);
         else if (a == "--no-web") cli.noWeb = true;
         else if (a == "--no-skills") cli.noSkills = true;
+        else if (a == "--skill-manifest") cli.skillManifest = need(i, a);
+        else if (a == "--skill-set") cli.skillSet = need(i, a);
         else if (a == "--no-learned-skills") cli.noLearnedSkills = true;
         else if (a == "--learning") cli.learning = true;
         else if (a == "--no-memory") cli.noMemory = true;
         else if (a == "--no-documents") cli.noDocuments = true;
         else if (a == "--no-vision") cli.noVision = true;
         else if (a == "--screenshots") cli.screenshots = true;
+        else if (a == "--disallowed-tools") addToolPatterns(cli.disallowedTools, need(i, a));
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
         else if (a == "--full-access") cli.fullAccess = true;
         else if (a == "--dangerously-skip-permissions") cli.skipPermissions = true;
@@ -470,6 +544,35 @@ Cli parseArgs(int argc, char** argv) {
     }
     if (cli.prompt && !cli.promptFile.empty()) {
         usageError("pass a prompt argument or --prompt-file, not both");
+    }
+    if (cli.appendSystemPrompt && !cli.appendSystemPromptFile.empty()) {
+        usageError("pass --append-system-prompt or --append-system-prompt-file, not both");
+    }
+    if (cli.appendSystemPrompt && trimmed(*cli.appendSystemPrompt).empty()) {
+        usageError("--append-system-prompt needs text: drop the flag to run with the agent's own instructions only");
+    }
+    if (cli.mode != Cli::Mode::Print && (cli.appendSystemPrompt || !cli.appendSystemPromptFile.empty())) {
+        usageError("--append-system-prompt and --append-system-prompt-file go with -p");
+    }
+    // An empty id (an unset shell variable) must never turn into a fresh session.
+    if (cli.resumeGiven && cli.resume.empty()) {
+        usageError("--resume needs a session id, got an empty value. Pass the session_id an earlier "
+                   "--output-format json run reported, or drop --resume to start a new session");
+    }
+    if (cli.resumeGiven && cli.continueLast) {
+        usageError("pass --resume ID or --continue, not both");
+    }
+    if (cli.mode != Cli::Mode::Print && (cli.resumeGiven || cli.continueLast || cli.noSessionPersistence)) {
+        usageError("--resume, --continue and --no-session-persistence go with -p");
+    }
+    for (const char c : cli.resume) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
+            usageError("--resume needs a session id as -p reports it (letters, digits, - and _), got '" +
+                       cli.resume + "'");
+        }
+    }
+    if (cli.apiKeyHeader && !cli.apiKeyHeader->empty() && !gaia::validApiKeyHeader(*cli.apiKeyHeader)) {
+        usageError("--api-key-header must be an HTTP header name such as api-key");
     }
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
@@ -510,17 +613,103 @@ void applyProvider(gaia::json& merged, const std::string& provider, const std::s
     }
 }
 
+// The keys that give an agent its role, which the daemon's agent reads too.
+void checkRoleKeys(const gaia::json& j, const std::string& where) {
+    auto fail = [&](const std::string& key, const std::string& expected) {
+        throw std::runtime_error(where + ": \"" + key + "\" must be " + expected + ", got " +
+                                 j[key].dump(-1, ' ', false, gaia::json::error_handler_t::replace).substr(0, 200) +
+                                 ". Fix that value in the file and run again.");
+    };
+    for (const char* key : {"skillSet", "skillManifest"}) {
+        if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
+    }
+    if (!j.contains("disallowedTools")) return;
+    const gaia::json& tools = j["disallowedTools"];
+    const bool ok = tools.is_array() && std::all_of(tools.begin(), tools.end(), [](const gaia::json& t) {
+        return t.is_string() && t.get<std::string>().find_first_not_of(" \t\r\n") != std::string::npos;
+    });
+    if (!ok) fail("disallowedTools", "a list of tool names or globs, such as [\"web_*\"]");
+}
+
+// Edits that turn `a` into `b`, letter case aside.
+size_t editDistance(std::string a, std::string b) {
+    const auto lower = [](std::string& s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    };
+    lower(a);
+    lower(b);
+    std::vector<size_t> row(b.size() + 1);
+    for (size_t k = 0; k <= b.size(); ++k) row[k] = k;
+    for (size_t i = 1; i <= a.size(); ++i) {
+        size_t diagonal = row[0];
+        row[0] = i;
+        for (size_t k = 1; k <= b.size(); ++k) {
+            const size_t above = row[k];
+            row[k] = (std::min)({above + 1, row[k - 1] + 1, diagonal + (a[i - 1] == b[k - 1] ? 0 : 1)});
+            diagonal = above;
+        }
+    }
+    return row[b.size()];
+}
+
+// A key this version does not read is said, not refused: older and newer versions share the file.
+// On stderr, so a headless run's output stays as it was. A misspelt key gets the nearest real one.
+void warnUnknownSettings(const gaia::json& j, const std::string& where) {
+    std::vector<std::string> known = {"apiKey",       "mcpConfig",  "provider",   "embeddingModel", "transcribeModel",
+                                      "audioBaseUrl", "imageModel", "maxHelpers", "yolo",           "bare"};
+    const gaia::json fields = gaia::AgentConfig().toJson();  // every key AgentConfig::fromJson reads
+    for (const auto& item : fields.items()) known.push_back(item.key());
+    static std::mutex mu;
+    static std::set<std::string> said;
+    for (const auto& item : j.items()) {
+        const std::string& key = item.key();
+        // "_comment" and "$schema" are notes for people and editors.
+        if (key.empty() || key[0] == '_' || key[0] == '$') continue;
+        if (std::find(known.begin(), known.end(), key) != known.end()) continue;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (!said.insert(where + "\n" + key).second) continue;
+        }
+        std::string nearest;
+        size_t best = 3;  // at most two edits away
+        for (const auto& k : known) {
+            const size_t d = editDistance(key, k);
+            if (d < best) {
+                best = d;
+                nearest = k;
+            }
+        }
+        const std::string shown = gaia::json(key).dump(-1, ' ', false, gaia::json::error_handler_t::replace).substr(0, 80);
+        std::cerr << "gaiacpp: warning: " << where << ": the key " << shown << " is not one gaiacpp reads, so it "
+                  << "changes nothing." << (nearest.empty() ? "" : " Did you mean \"" + nearest + "\"?") << "\n";
+    }
+}
+
 // A wrongly typed or out-of-range value is named with its key and file, not left to a JSON type error.
 void checkSettingsFile(const gaia::json& j, const std::string& where) {
+    checkRoleKeys(j, where);
+    warnUnknownSettings(j, where);
     auto fail = [&](const std::string& key, const std::string& expected) {
         throw std::runtime_error(where + ": \"" + key + "\" must be " + expected + ", got " +
                                  j[key].dump(-1, ' ', false, gaia::json::error_handler_t::replace) +
                                  ". Fix that value in the file and run again.");
     };
-    for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "featureTier", "responseMode",
+    for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "apiKeyHeader", "featureTier", "responseMode",
                             "nativeToolCalls", "embeddingModel", "transcribeModel", "audioBaseUrl",
-                            "imageModel", "mcpConfig", "provider", "reasoningEffort"}) {
+                            "imageModel", "mcpConfig", "provider", "reasoningEffort",
+                            "appendSystemPrompt"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
+    }
+    if (j.contains("maxTurnTokens")) {
+        const gaia::json& v = j["maxTurnTokens"];
+        if (!(v.is_number_integer() && v >= 0)) fail("maxTurnTokens", "a whole number of tokens, 0 for no limit");
+    }
+    if (j.contains("maxTurnSeconds")) {
+        const gaia::json& v = j["maxTurnSeconds"];
+        // A comparison, not isfinite: it refuses NaN and infinity too.
+        if (!(v.is_number() && v.get<double>() >= 0.0 && v.get<double>() <= 1e9)) {
+            fail("maxTurnSeconds", "a number of seconds from 0 (no limit) to 1e9");
+        }
     }
     for (const char* key : {"contextSize", "maxTokens"}) {
         if (!j.contains(key)) continue;
@@ -533,8 +722,20 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
         const bool ok = v.is_number_integer() && v >= 0 && v <= (std::numeric_limits<int>::max)();
         if (!ok) fail("maxSteps", "a whole number, 0 for no limit");
     }
-    for (const char* key : {"debug", "showPrompts", "streaming", "silentMode", "structuredEvents", "yolo", "bare"}) {
+    for (const char* key : {"debug", "showPrompts", "streaming", "silentMode", "structuredEvents", "yolo", "bare",
+                            "cardSampling", "stepBudgetNotices"}) {
         if (j.contains(key) && !j[key].is_boolean()) fail(key, "true or false");
+    }
+    if (j.contains("toolChoice") && !j["toolChoice"].is_string()) fail("toolChoice", "\"auto\" or \"required\"");
+    for (const char* key : {"llmRetries", "maxToolResultChars", "maxPlanIterations", "maxConsecutiveRepeats",
+                            "maxHistoryMessages"}) {
+        if (!j.contains(key)) continue;
+        const gaia::json& v = j[key];
+        constexpr long long kMin = (std::numeric_limits<int>::min)(), kMax = (std::numeric_limits<int>::max)();
+        const bool fits = v.is_number_unsigned() ? v.get<unsigned long long>() <= static_cast<unsigned long long>(kMax)
+                                                 : v.is_number_integer() && v.get<long long>() >= kMin &&
+                                                       v.get<long long>() <= kMax;
+        if (!fits) fail(key, "a whole number");
     }
     if (j.contains("maxHelpers") &&
         !(j["maxHelpers"].is_number_integer() && j["maxHelpers"] >= 0 && j["maxHelpers"] <= 64)) {
@@ -559,7 +760,12 @@ void applySettingsFileSwitches(Cli& cli) {
     std::error_code ec;
     if (file.empty() || !fs::is_regular_file(file, ec)) return;
     std::ifstream in(file);
-    const gaia::json j = gaia::json::parse(in, nullptr, false);
+    gaia::json j;
+    try {
+        j = gaia::parseConfigJson(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
+    } catch (const std::runtime_error&) {
+        return;  // buildSettings reports it
+    }
     if (!j.is_object()) return;
     for (const char* key : {"yolo", "bare"}) {
         const auto it = j.find(key);
@@ -573,6 +779,57 @@ void applySettingsFileSwitches(Cli& cli) {
         if (std::string(key) == "yolo") applyYolo(cli);
         else applyBare(cli);
     }
+    // The terminal UI, serve and the REPL keep the agent's own instructions.
+    const auto extra = j.find("appendSystemPrompt");
+    if (cli.mode != Cli::Mode::Print && extra != j.end() && extra->is_string()) {
+        std::cerr << "gaiacpp: \"appendSystemPrompt\" in " << file.string()
+                  << " applies to headless -p runs only; ignored here.\n";
+    }
+}
+
+// The settings file as a JSON object, or null when there is none; `file` receives its path.
+// A "skillManifest" in it is read from the file's own folder.
+gaia::json readSettingsFile(const Cli& cli, fs::path& file) {
+    file = cli.configFile.empty() ? defaultConfigPath() : fs::path(cli.configFile);
+    std::error_code ec;
+    if (file.empty() || (cli.configFile.empty() && !fs::exists(file, ec))) return nullptr;
+    std::ifstream in(file);
+    if (!in) throw std::runtime_error("Cannot read settings file " + file.string());
+    gaia::json j;
+    try {
+        j = gaia::parseConfigJson(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
+    } catch (const std::exception& e) {
+        throw std::runtime_error("Settings file " + file.string() + " is not valid JSON: " + e.what() +
+                                 ". Fix the JSON in that file, or remove the file, and start gaiacpp again.");
+    }
+    if (!j.is_object()) {
+        throw std::runtime_error("Settings file " + file.string() + " must hold a JSON object");
+    }
+    if (j.contains("skillManifest") && j["skillManifest"].is_string()) {
+        const fs::path m = fs::u8path(j["skillManifest"].get<std::string>());
+        if (!m.empty() && m.is_relative()) j["skillManifest"] = (fs::absolute(file).parent_path() / m).u8string();
+    }
+    return j;
+}
+
+// --skill-manifest and --skill-set, over the settings file's. A relative flag path is the caller's.
+void applySkillFlags(gaia::json& merged, const Cli& cli) {
+    if (!cli.skillManifest.empty()) merged["skillManifest"] = fs::absolute(cli.skillManifest).u8string();
+    if (!cli.skillSet.empty()) merged["skillSet"] = cli.skillSet;
+}
+
+// The daemon's agent takes its model and server from GAIA, so the role is all it reads here.
+void applyRole(gaia::SidecarOptions& so, const Cli& cli) {
+    fs::path file;
+    gaia::json role = readSettingsFile(cli, file);
+    if (role.is_null()) role = gaia::json::object();
+    checkRoleKeys(role, "Settings file " + file.string());
+    warnUnknownSettings(role, "Settings file " + file.string());
+    applySkillFlags(role, cli);
+    so.skillManifest = role.value("skillManifest", "");
+    so.skillSet = role.value("skillSet", "");
+    so.disallowedTools = role.value("disallowedTools", std::vector<std::string>{});
+    so.settingsFile = file.string();
 }
 
 // Settings precedence: built-in defaults < settings file < environment < flags.
@@ -581,8 +838,12 @@ struct Settings {
     std::string mcpConfig;
     std::string embeddingModel;  // empty = keyword-only document retrieval
     std::string transcribeModel, audioBaseUrl, imageModel;
+    std::string file;     // the settings file read, "" when none
     int maxHelpers = -1;  // -1 = sized to the model
     gaia::ServerOrigin server;  // what chose cfg.baseUrl
+    // Effort chosen explicitly by --effort, GAIA_REASONING_EFFORT, or gaiacpp's settings file.
+    std::string launchEffort;
+    std::string appendSystemPrompt;  // the settings file's "appendSystemPrompt" (-p only)
 };
 
 Settings buildSettings(const Cli& cli) {
@@ -602,27 +863,16 @@ Settings buildSettings(const Cli& cli) {
     std::string mcpConfig;
     std::string provider;  // "" when nothing names one
     std::string settingsFrom = "The settings";
+    std::string settingsFile;
     bool fileSetsWindow = false;
     bool userTemperature = false;  // a temperature the user chose keeps its place over the card's sampling
 
-    const fs::path file = cli.configFile.empty() ? defaultConfigPath() : fs::path(cli.configFile);
-    std::error_code ec;
-    if (!file.empty() && (!cli.configFile.empty() || fs::exists(file, ec))) {
-        std::ifstream in(file);
-        if (!in) throw std::runtime_error("Cannot read settings file " + file.string());
-        gaia::json j;
-        try {
-            in >> j;
-        } catch (const std::exception& e) {
-            throw std::runtime_error("Settings file " + file.string() +
-                                     " is not valid JSON: " + e.what());
-        }
-        if (!j.is_object()) {
-            throw std::runtime_error("Settings file " + file.string() + " must hold a JSON object");
-        }
+    fs::path file;
+    if (gaia::json j = readSettingsFile(cli, file); !j.is_null()) {
         checkSettingsFile(j, "Settings file " + file.string());
         if (j.contains("temperature")) userTemperature = true;
         settingsFrom = "Settings file " + file.string();
+        settingsFile = file.string();
         if (j.contains("baseUrl")) server = {gaia::ServerSource::SettingsFile, settingsFrom};
         if (j.contains("mcpConfig")) {
             fs::path m = j["mcpConfig"].get<std::string>();
@@ -676,6 +926,7 @@ Settings buildSettings(const Cli& cli) {
     }
     if (!cli.model.empty()) merged["modelId"] = cli.model;
     if (!cli.apiKeyEnv.empty()) merged["apiKeyEnv"] = cli.apiKeyEnv;
+    if (cli.apiKeyHeader) merged["apiKeyHeader"] = *cli.apiKeyHeader;
     if (!cli.nativeTools.empty()) merged["nativeToolCalls"] = cli.nativeTools;
     if (!cli.featureTier.empty()) merged["featureTier"] = cli.featureTier;
     if (cli.ctxSize > 0) merged["contextSize"] = cli.ctxSize;
@@ -686,12 +937,14 @@ Settings buildSettings(const Cli& cli) {
     if (cli.temperature) userTemperature = true;
     merged["cardSampling"] = !userTemperature;
     if (!cli.mcpConfig.empty()) mcpConfig = cli.mcpConfig;
+    applySkillFlags(merged, cli);
     if (!cli.embeddingModel.empty()) merged["embeddingModel"] = cli.embeddingModel;
     if (!cli.transcribeModel.empty()) merged["transcribeModel"] = cli.transcribeModel;
     if (!cli.imageModel.empty()) merged["imageModel"] = cli.imageModel;
 
     // --mcp contacts no model, so it reads nothing of GAIA's.
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
+    const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
     const bool windowGiven = fileSetsWindow || !gaia::getEnvVar("GAIA_CONTEXT_SIZE").empty() || cli.ctxSize > 0 ||
                              !cli.provider.empty();
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
@@ -726,6 +979,8 @@ Settings buildSettings(const Cli& cli) {
         } else {
             merged["modelId"] = chosen;
         }
+    } else if (reachesModel && gaia::isHybridModel(merged.value("modelId", ""))) {
+        merged["modelId"] = gaia::resolveHybridModel(merged["modelId"].get<std::string>());
     }
     // GAIA's running server is read either way: an explicit URL may still be that server.
     gaia::GaiaServer gaiaServer = reachesModel ? gaia::runningGaiaServer() : gaia::GaiaServer{};
@@ -738,6 +993,15 @@ Settings buildSettings(const Cli& cli) {
 
     // A hosted model reached through Lemonade has the provider's window, not a local one.
     const std::string model = merged.value("modelId", "");
+    const std::string explicitEffort = merged.value("reasoningEffort", "");
+    // Stdio reads thinking_levels per turn and on /model switches so a stale entry surfaces as a turn error.
+    // When both model and server override GAIA's setup, only models with thinking_levels read config.json,
+    // so --model + --base-url still recovers from a broken config.json.
+    if (reachesModel && !appChild && explicitEffort.empty() &&
+        (!explicitTarget || !gaia::knownThinkingLevels(model).empty())) {
+        const std::string saved = gaia::savedThinkingLevel(model);
+        if (!saved.empty()) merged["reasoningEffort"] = saved;
+    }
     if (!windowGiven && (model.rfind("fireworks.", 0) == 0 || model.rfind("amd.", 0) == 0)) {
         merged["contextSize"] = 131072;
     } else if (!windowGiven) {
@@ -748,6 +1012,18 @@ Settings buildSettings(const Cli& cli) {
     }
 
     Settings s;
+    if (merged.contains("appendSystemPrompt")) {
+        // Read by -p only; every other mode ignores the key with a note, blank or not.
+        if (cli.mode == Cli::Mode::Print) {
+            s.appendSystemPrompt = merged["appendSystemPrompt"].get<std::string>();
+            if (trimmed(s.appendSystemPrompt).empty()) {
+                throw std::runtime_error(settingsFrom + ": \"appendSystemPrompt\" must be instructions, not blank "
+                                         "text (remove the key to add none). Fix that value in the file and run "
+                                         "again.");
+            }
+        }
+        merged.erase("appendSystemPrompt");
+    }
     if (merged.contains("maxHelpers")) {
         s.maxHelpers = merged["maxHelpers"].get<int>();
         merged.erase("maxHelpers");
@@ -776,7 +1052,9 @@ Settings buildSettings(const Cli& cli) {
     }
     s.cfg.debug = cli.debug;
     s.mcpConfig = mcpConfig;
+    s.file = settingsFile;
     s.server = server;
+    s.launchEffort = explicitEffort;
     // A key the user chose wins; GAIA's own export (env.sh) may hold a key its restarted server dropped.
     gaia::dropForeignLemonadeKey(gaiaServer);
     bool gaiaKey = false;
@@ -832,7 +1110,7 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
     if (!in) throw std::runtime_error("Cannot open MCP config " + path);
     gaia::json doc;
     try {
-        in >> doc;
+        doc = gaia::parseConfigJson(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()));
     } catch (const std::exception& e) {
         throw std::runtime_error("MCP config " + path + " is not valid JSON: " + e.what());
     }
@@ -842,12 +1120,29 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
                                  " has no \"mcpServers\" object naming the servers to connect");
     }
     for (auto& [name, server] : doc[key].items()) {
-        if (!server.is_object() || server.value("disabled", false)) continue;
+        if (!server.is_object()) continue;
+        for (const char* flag : {"disabled", "optional"}) {
+            if (server.contains(flag) && !server[flag].is_boolean()) {
+                throw std::runtime_error("MCP server '" + name + "' in " + path + ": \"" + flag +
+                                         "\" must be true or false, got " +
+                                         server[flag].dump(-1, ' ', false, gaia::json::error_handler_t::replace)
+                                             .substr(0, 200) +
+                                         ". Fix that value in the file and run again.");
+            }
+        }
+        if (server.value("disabled", false)) continue;
         // "optional" is this file's own word for "start without it"; the server never sees it.
         const bool optional = server.value("optional", false);
         gaia::json spec = server;
         spec.erase("optional");
-        if (agent.connectMcpServer(name, spec)) continue;
+        bool connected = false;
+        try {
+            connected = agent.connectMcpServer(name, spec);
+        } catch (const std::invalid_argument& e) {
+            // A wrong entry stops the agent even when optional: it is a typo, not a server that is down.
+            throw std::runtime_error(std::string(e.what()) + " (MCP config " + path + ")");
+        }
+        if (connected) continue;
         if (!optional) {
             throw std::runtime_error("Could not connect MCP server '" + name + "' from " + path +
                                      " (details above). Fix or disable it, or mark it "
@@ -866,6 +1161,17 @@ void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings) {
         return;
     }
     agent.connectUserMcpServers();
+}
+
+// The configured skill set, then the withheld tools: after the MCP servers connect, so their
+// tools can be named; one connected later can't add one back.
+void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli, const Settings& settings) {
+    // What a skill load reports goes to stderr: stdout may be a -p run's answer.
+    struct ToStderr {
+        std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
+        ~ToStderr() { std::cout.rdbuf(saved); }
+    } redirect;
+    agent.applyLaunchConfig(cli.disallowedTools, settings.file.empty() ? "" : "settings file " + settings.file);
 }
 
 std::string readAll(std::istream& in) {
@@ -922,7 +1228,7 @@ gaia::GaiaAgent::Options unattended(gaia::GaiaAgent::Options o) {
 // The server answers and the model is on disk, before a person waits on a load.
 void checkModelOnDisk(const Cli& cli, const Settings& settings) {
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{settings.cfg.baseUrl});
-    client.setApiKey(gaia::resolveApiKey(settings.cfg));
+    client.setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
     gaia::checkServerAndModel(client, settings.cfg.modelId, settings.server, cli.yes, gaia::terminalPrompt());
 }
 
@@ -972,6 +1278,7 @@ int runMcp(const Cli& cli) {
         "add --dangerously-skip-permissions to that server's arguments.");
     if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+    applyLaunchConfig(agent, cli, settings);
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
     server.run();
     return 0;
@@ -999,6 +1306,10 @@ bool stdoutHasReader() {
 
 // The GAIA terminal UI's agent child: queries and controls on stdin, events on stdout.
 int runStdio(const Cli& cli) {
+#ifdef _WIN32
+    // A text-mode stdin ends at a 0x1A byte, which a line may carry. Each line's CR is still trimmed.
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
 #ifndef _WIN32
     // A host that closed stdout shows up as a failed write, not as a signal that kills.
     std::signal(SIGPIPE, SIG_IGN);
@@ -1019,6 +1330,7 @@ int runStdio(const Cli& cli) {
         gaia::GaiaAgent agent(cfg, options);
         pinConfig(agent, cfg);
         connectMcpServers(agent, settings);
+        applyLaunchConfig(agent, cli, settings);
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
@@ -1030,6 +1342,7 @@ int runStdio(const Cli& cli) {
         so.editRoots = {gaia::workingFolderUtf8()};
         so.memory = options.memory;
         so.nativeTools = launchMode;
+        so.launchEffort = settings.launchEffort;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
         gaia::StdioServer server(agent, std::cin, wire, so);
@@ -1051,6 +1364,91 @@ int runStdio(const Cli& cli) {
     }
 }
 
+// A new -p session id. The random tail keeps two runs started in the same second apart.
+std::string newPrintSessionId() {
+    std::random_device rd;
+    char tail[9];
+    std::snprintf(tail, sizeof tail, "%08x", static_cast<unsigned>(rd()));
+    return gaia::SessionStore::generateId() + "-" + tail;
+}
+
+struct PrintSession {
+    std::string id;
+    std::vector<gaia::Message> history;  // empty for a new session
+};
+
+// Whether two working folders are the same one: full, normalized paths, on Windows regardless of case.
+bool sameFolder(const std::string& a, const std::string& b) {
+    if (a.empty() || b.empty()) return false;
+    const auto normal = [](const std::string& p) {
+        std::error_code ec;
+        fs::path full = fs::weakly_canonical(fs::u8path(p), ec);
+        if (ec) full = fs::u8path(p).lexically_normal();
+        std::wstring w = full.wstring();
+        while (w.size() > 1 && (w.back() == L'/' || w.back() == L'\\')) w.pop_back();
+#ifdef _WIN32
+        for (auto& c : w) c = static_cast<wchar_t>(std::towlower(c));
+#endif
+        return w;
+    };
+    return normal(a) == normal(b);
+}
+
+// --resume's session, the folder's latest for --continue, else a new one. Never a quiet fresh start.
+PrintSession openPrintSession(const Cli& cli, const gaia::SessionStore& store, const std::string& folder) {
+    if (cli.resumeGiven) {
+        if (!store.exists(cli.resume)) {
+            throw std::runtime_error("No saved session '" + cli.resume + "' in " + store.directory() +
+                                     ". Pass a session_id an earlier --output-format json run reported, or "
+                                     "drop --resume to start a new session.");
+        }
+        return {cli.resume, store.load(cli.resume)};
+    }
+    if (!cli.continueLast) return {newPrintSessionId(), {}};
+    // The newest file that is this folder's, or that can't be read and so might be.
+    const std::vector<gaia::SessionInfo> saved = store.list();
+    const gaia::SessionInfo* latest = nullptr;
+    fs::file_time_type latestTime{};
+    for (const auto& info : saved) {
+        if (info.problem.empty() && !sameFolder(info.workingDirectory, folder)) continue;
+        std::error_code ec;
+        const auto written = fs::last_write_time(fs::u8path(info.file), ec);
+        if (ec) {
+            throw std::runtime_error("Cannot read when session file " + info.file + " was saved (" + ec.message() +
+                                     "), so --continue can't tell which session is the latest. Pass --resume ID "
+                                     "instead.");
+        }
+        if (!latest || written > latestTime) {
+            latest = &info;
+            latestTime = written;
+        }
+    }
+    if (!latest) {
+        throw std::runtime_error("No gaiacpp -p session was saved in " + folder +
+                                 ", so --continue has nothing to carry on. Drop --continue to start one "
+                                 "here, or pass --resume ID for a session saved in another folder.");
+    }
+    if (!latest->problem.empty()) {
+        throw std::runtime_error("The newest saved session file, " + latest->file + ", can't be read (" +
+                                 latest->problem + "), so --continue can't tell whether it is this folder's "
+                                 "last session. Repair or remove that file, or pass --resume ID.");
+    }
+    const std::string id = fs::u8path(latest->file).stem().u8string();
+    return {id, store.load(id)};
+}
+
+// Worded as the Python agent's -p words it, so a script reads one message from either.
+std::string unattendedRefusal(const std::string& tool) {
+    const std::string remedy =
+        tool == "allow_path_access"
+            ? "Re-run with --full-access to grant paths outside the current folder for this run (it also "
+              "turns the shell guardrails off)."
+            : "Re-run with --dangerously-skip-permissions to let this run use gated tools without asking, "
+              "or --full-access to also turn the shell guardrails off.";
+    return "I stopped before running '" + tool + "' because it needs your approval, and this run has "
+           "nobody to ask. " + remedy;
+}
+
 int runPrint(const Cli& cli) {
     std::string prompt;
     if (cli.prompt) prompt = *cli.prompt;
@@ -1066,19 +1464,44 @@ int runPrint(const Cli& cli) {
     }
 
     const Settings settings = buildSettings(cli);
+    // The flag beats the settings file. Passed on as written, as the prompt is.
+    std::string appendSystemPrompt = settings.appendSystemPrompt;
+    if (cli.appendSystemPrompt) {
+        appendSystemPrompt = *cli.appendSystemPrompt;
+    } else if (!cli.appendSystemPromptFile.empty()) {
+        std::ifstream in(cli.appendSystemPromptFile, std::ios::binary);
+        if (!in) throw std::runtime_error("Cannot read --append-system-prompt-file " + cli.appendSystemPromptFile);
+        appendSystemPrompt = readAll(in);
+        if (trimmed(appendSystemPrompt).empty()) {
+            throw std::runtime_error("--append-system-prompt-file " + cli.appendSystemPromptFile +
+                                     " is empty: put the instructions in it, or drop the flag.");
+        }
+    }
+    // The interactive session's store (<GAIA home>/sessions), so a -p session is a saved chat too.
+    // Not opened for a run that neither saves nor carries on a session.
+    std::optional<gaia::SessionStore> sessions;
+    if (!cli.noSessionPersistence || cli.resumeGiven || cli.continueLast) sessions.emplace();
+    const std::string folder = gaia::workingFolderUtf8();
+    PrintSession session = sessions ? openPrintSession(cli, *sessions, folder) : PrintSession{};
     checkModelOnDisk(cli, settings);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;  // stdout carries only the answer
-    gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
+    gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
+    if (!trimmed(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
+    gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
+    if (!session.history.empty()) agent.setHistory(std::move(session.history));
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
-    agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
-        if (!skip) {
-            std::cerr << "[gaiacpp] denied " << tool
-                      << " (headless run; pass --dangerously-skip-permissions to allow)\n";
-        }
-        return skip ? gaia::ToolConfirmResult::ALLOW_ONCE : gaia::ToolConfirmResult::UNATTENDED;
+    // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
+    std::string refusedTool;
+    agent.setToolConfirmCallback([skip = cli.skipPermissions, &refusedTool](const std::string& tool, const gaia::json&) {
+        if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
+        std::cerr << "[gaiacpp] denied " << tool
+                  << " (headless run; pass --dangerously-skip-permissions to allow)\n";
+        if (refusedTool.empty()) refusedTool = tool;
+        return gaia::ToolConfirmResult::UNATTENDED;
     });
+    agent.setCancelCheck([&refusedTool] { return !refusedTool.empty(); });
     agent.setUnattendedRemedy("Run gaiacpp again with --dangerously-skip-permissions to allow it.");
     if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     {
@@ -1086,6 +1509,7 @@ int runPrint(const Cli& cli) {
         try { connectMcpServers(agent, settings); } catch (...) { std::cout.rdbuf(saved); throw; }
         std::cout.rdbuf(saved);
     }
+    applyLaunchConfig(agent, cli, settings);
 
     // Opened before the run so a bad path fails before any model time is spent.
     std::ofstream turnLog;
@@ -1128,8 +1552,22 @@ int runPrint(const Cli& cli) {
     const double secs =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     g_agent = nullptr;
+    // Whatever the turn's status, so a follow-up can pick up from where it stopped. The agent has
+    // already acted, so a failed save still reports the turn, just without a session_id.
+    std::string sessionSaveError;
+    if (!cli.noSessionPersistence) {
+        try {
+            sessions->save(session.id, agent.history(), folder);
+        } catch (const std::exception& e) {
+            sessionSaveError = e.what();
+            std::cerr << "gaiacpp: warning: the run ended, but its session " << session.id
+                      << " could not be saved, so --resume and --continue can't carry it on: " << e.what()
+                      << "\n";
+        }
+    }
 
-    const std::string status = result.value("status", "success");
+    const std::string refusal = refusedTool.empty() ? "" : unattendedRefusal(refusedTool);
+    const std::string status = refusal.empty() ? result.value("status", "success") : "error";
     const gaia::json usage = result.value("usage", gaia::json::object());
     const gaia::json helpers = agent.helperStats();
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
@@ -1155,6 +1593,14 @@ int runPrint(const Cli& cli) {
         out["max_steps"] = stepsLimit == (std::numeric_limits<int>::max)() ? gaia::json(nullptr) : gaia::json(stepsLimit);
         out["step_limit_reached"] = status != "success" && result.value("steps_taken", 0) >= stepsLimit;
     }
+    if (!cli.noSessionPersistence) {
+        if (sessionSaveError.empty()) {
+            out["session_id"] = session.id;
+        } else {
+            out["session_saved"] = false;
+            out["session_error"] = sessionSaveError;
+        }
+    }
     if (result.contains("usage")) out["usage"] = usage;
     if (helpers.value("runs", 0) > 0) out["helpers"] = helpers;
     if (turnLog.is_open()) {
@@ -1163,6 +1609,15 @@ int runPrint(const Cli& cli) {
         line["llm_calls"] = result["telemetry"]["llm_calls"];
         line["tool_calls"] = result["telemetry"]["tool_calls"];
         turnLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+    }
+    if (!refusal.empty()) {
+        std::cerr << refusal << "\n";
+        if (cli.outputFormat == "json") {
+            out["result"] = refusal;
+            out["error"] = refusal;
+            std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+        }
+        return 1;
     }
     if (cli.outputFormat == "json") {
         out["result"] = result.value("result", "");
@@ -1190,6 +1645,7 @@ int runServe(const Cli& cli) {
         return gaia::ToolConfirmResult::ALLOW_ONCE;
     });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
+    applyLaunchConfig(agent, cli, settings);
 
     gaia::ServerOptions opts;
     opts.host = cli.host;
@@ -1249,6 +1705,7 @@ int runInteractive(const Cli& cli) {
         agent.setPreApproval([] { return true; });
     }
     connectMcpServers(agent, settings);
+    applyLaunchConfig(agent, cli, settings);
     gaia::ReplRunner repl(agent);
     repl.setSessionStore(std::make_shared<gaia::SessionStore>());
     repl.run();
@@ -1292,7 +1749,7 @@ int runSkills(int argc, char** argv) {
     }
     const std::string sub = argc > 2 ? argv[2] : "list";
     if (sub == "list") {
-        gaia::SkillLibrary lib;
+        gaia::SkillLibrary lib(gaia::gaiacppSkillRoots());
         if (lib.skills().empty()) std::cout << "No skills installed.\n";
         for (const auto& [name, s] : lib.skills()) {
             std::cout << name << "  (" << s.root << ")  " << s.description.substr(0, 90) << "\n";
@@ -1321,7 +1778,7 @@ int runSkills(int argc, char** argv) {
                 what.substr(0, at), at == std::string::npos ? "" : what.substr(at + 1),
                 gaia::SkillLibrary::userRoot(), allowExperimental, &tier);
         }
-        gaia::SkillLibrary lib;
+        gaia::SkillLibrary lib(gaia::gaiacppSkillRoots());
         const std::string name = fs::path(where).filename().string();
         std::cout << "Installed " << name << " (" << tier << ") in " << where << "\n";
         const auto installed = lib.skills().find(name);
@@ -1394,7 +1851,7 @@ int runModels(int argc, char** argv) {
     // Same endpoint and key the agent itself would use.
     const Settings settings = buildSettings(cli);
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{settings.cfg.baseUrl});
-    client.setApiKey(gaia::resolveApiKey(settings.cfg));
+    client.setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
     if (isList) {
         const gaia::json models = client.listModels();
         for (const auto& m : models.value("data", gaia::json::array())) {
@@ -1425,6 +1882,10 @@ int main(int argc, char** argv) {
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
         if (cli.mode == Cli::Mode::Interactive &&
             (!gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN_FILE").empty() || !gaia::getEnvVar("GAIA_GAIA_SIDECAR_TOKEN").empty())) {
+            if (!cli.disallowedTools.empty()) {
+                usageError("--disallowed-tools doesn't apply to the GAIA daemon's agent: set \"disallowedTools\" "
+                           "in its settings file, or send disallowed_tools with each /query instead");
+            }
             gaia::SidecarOptions so;
             so.host = cli.host;
             so.port = cli.port;
@@ -1451,6 +1912,7 @@ int main(int argc, char** argv) {
             so.noDocuments = cli.noDocuments;
             so.noVision = cli.noVision;
             so.ctxSize = cli.ctxSize > 0 ? cli.ctxSize : contextSizeFromEnv();
+            applyRole(so, cli);
             if (const std::string ms = gaia::getEnvVar("GAIA_CONFIRM_TIMEOUT_MS"); !ms.empty()) {
                 so.confirmTimeout = std::chrono::milliseconds(toPositiveInt("GAIA_CONFIRM_TIMEOUT_MS", ms));
             }

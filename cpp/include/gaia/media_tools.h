@@ -18,7 +18,8 @@ namespace gaia {
 
 struct GAIA_API MediaEndpoint {
     std::string baseUrl;  // e.g. http://localhost:13305/api/v1
-    std::string apiKey;   // sent as Bearer when set
+    std::string apiKey;        // sent as Authorization: Bearer, or in apiKeyHeader
+    std::string apiKeyHeader;  // non-empty: send apiKey bare in this header
 };
 
 struct GAIA_API MediaToolsOptions {

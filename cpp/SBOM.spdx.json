@@ -18,7 +18,6 @@
     {
       "name": "gaia-cpp",
       "SPDXID": "SPDXRef-Package-gaia-cpp",
-      "versionInfo": "0.1.0",
       "downloadLocation": "git+https://github.com/amd/gaia.git#cpp",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -181,6 +180,24 @@
         }
       ],
       "comment": "Optional HTTPS support. Not pinned: vcpkg (cpp/vcpkg.json) on Windows, the system package on Linux/macOS. OpenSSL 3.0 or newer is required (Apache-2.0); configure stops on an older one."
+    },
+    {
+      "name": "zlib",
+      "SPDXID": "SPDXRef-Package-zlib",
+      "versionInfo": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/zlib"
+        }
+      ],
+      "comment": "Optional HTTP gzip decompression for cpp-httplib. Not pinned: vcpkg (cpp/vcpkg.json) on Windows, the system package on Linux/macOS (Zlib license)."
     }
   ],
   "relationships": [
@@ -221,6 +238,11 @@
     },
     {
       "spdxElementId": "SPDXRef-Package-openssl",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-Package-gaia-cpp"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-zlib",
       "relationshipType": "OPTIONAL_DEPENDENCY_OF",
       "relatedSpdxElement": "SPDXRef-Package-gaia-cpp"
     }

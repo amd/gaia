@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/lemonade_client.h"
+#include "gaia/json_utils.h"
 
 #include <algorithm>
 #include <chrono>
@@ -85,7 +86,7 @@ std::string describeServerError(const json& body) {
 void throwIfErrorBody(const std::string& body) {
     json parsed;
     try {
-        parsed = json::parse(body);
+        parsed = parseBoundedJson(body);
     } catch (const json::parse_error&) {
         return; // not a JSON body -- the caller handles the raw text
     }
@@ -168,13 +169,17 @@ void LemonadeClient::setBaseUrl(const std::string& url) {
     http_.setBaseUrl(baseUrl_);
 }
 
-void LemonadeClient::setApiKey(const std::string& key) {
-    if (key.empty()) {
-        http_.removeDefaultHeader("Authorization");
-        hasApiKey_ = false;
-        return;
-    }
-    http_.setDefaultHeader("Authorization", "Bearer " + key);
+void LemonadeClient::setApiKey(const std::string& key, const std::string& header) {
+    if (!header.empty()) (void)apiKeyHeaderFor("", header);  // throws on a name a key can't travel in
+    if (!apiKeyHeaderName_.empty()) http_.removeDefaultHeader(apiKeyHeaderName_);
+    http_.removeDefaultHeader("Authorization");
+    apiKeyHeaderName_.clear();
+    hasApiKey_ = false;
+    http_.setUrlSignIn(key.empty() || header.empty());
+    if (key.empty()) return;
+    auto [name, value] = apiKeyHeaderFor(key, header);
+    http_.setDefaultHeader(name, value);
+    apiKeyHeaderName_ = name;
     hasApiKey_ = true;
 }
 
@@ -209,7 +214,7 @@ bool LemonadeClient::isServerRunning() {
 bool LemonadeClient::ready() {
     try {
         std::string body = httpGet("/health", 5);
-        json j = json::parse(body);
+        json j = parseBoundedJson(body);
         return j.value("status", "") == "ok";
     } catch (...) {
         return false;
@@ -240,7 +245,7 @@ LemonadeHealth LemonadeClient::healthCheck() {
     LemonadeHealth h;
     try {
         std::string body = httpGet("/health", 10);
-        h.raw = json::parse(body);
+        h.raw = parseBoundedJson(body);
         h.running = true;
 
         // Extract loaded model id and context size from health response.
@@ -296,7 +301,7 @@ json LemonadeClient::serverProps() {
     if (baseUrl_.size() >= 7 && baseUrl_.substr(baseUrl_.size() - 7) == "/api/v1") return json();
     std::string root = baseUrl_;
     if (root.size() >= 3 && root.substr(root.size() - 3) == "/v1") root.resize(root.size() - 3);
-    return json::parse(http_.get(root + "/props", {}, 10, 10).body);
+    return parseBoundedJson(http_.get(root + "/props", {}, 10, 10).body);
 }
 
 ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
@@ -307,12 +312,12 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
             // A bare llama.cpp server answers /props beside /v1.
             std::string root = baseUrl_;
             if (root.size() >= 3 && root.substr(root.size() - 3) == "/v1") root.resize(root.size() - 3);
-            const json props = json::parse(http_.get(root + "/props", {}, 10, 10).body);
+            const json props = parseBoundedJson(http_.get(root + "/props", {}, 10, 10).body);
             cap.slots = props.value("total_slots", 0);
             if (cap.slots <= 0) cap.unknown = redactUrlCredentials(root) + "/props names no total_slots";
             return cap;
         }
-        const json health = json::parse(httpGet("/health", 10));
+        const json health = parseBoundedJson(httpGet("/health", 10));
         const json* entry = loadedModel(health, modelId);
         if (!entry) {
             cap.unknown = modelId + " is not among the models " + displayUrl() + "/health reports loaded";
@@ -380,12 +385,12 @@ json LemonadeClient::listModels(bool showAll) {
     std::string path = "/models";
     if (showAll) path += "?show_all=true";
     std::string body = httpGet(path, 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::getModelDetails(const std::string& modelId) {
     std::string body = httpGet("/models/" + modelId, 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 void LemonadeClient::unloadModel() {
@@ -412,19 +417,19 @@ bool LemonadeClient::checkModelLoaded(const std::string& modelId) {
 
 json LemonadeClient::getStats() {
     std::string body = httpGet("/stats", 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::getSystemInfo(bool verbose) {
     std::string path = "/system-info";
     if (verbose) path += "?verbose=true";
     std::string body = httpGet(path, 10);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::setParams(const json& params) {
     std::string body = httpPost("/params", params.dump(), 30);
-    return json::parse(body);
+    return parseBoundedJson(body);
 }
 
 json LemonadeClient::pullModel(const std::string& modelName, const std::string& checkpoint,
@@ -442,7 +447,7 @@ json LemonadeClient::pullModel(const std::string& modelName, const std::string& 
     const std::string raw = httpPost("/pull", body.dump(), timeoutSec);
     throwIfErrorBody(raw);
     try {
-        return json::parse(raw);
+        return parseBoundedJson(raw);
     } catch (const json::parse_error&) {
         return json{{"status", "success"}, {"raw", raw}};
     }
@@ -462,7 +467,7 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
         const std::string raw = httpPost("/embeddings", body.dump(-1, ' ', false,
                                                                   json::error_handler_t::replace), 120);
         throwIfErrorBody(raw);
-        const json resp = json::parse(raw);
+        const json resp = parseBoundedJson(raw);
         if (!resp.contains("data") || !resp["data"].is_array() ||
             resp["data"].size() != end - start) {
             throw std::runtime_error("Embeddings from " + displayUrl() + " with model " + model +
@@ -507,7 +512,7 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     }
 
     std::string body = httpPost("/load", payload.dump(), timeoutSec);
-    json result = json::parse(body);
+    json result = parseBoundedJson(body);
     model_ = modelName; // store on success
     return result;
 }

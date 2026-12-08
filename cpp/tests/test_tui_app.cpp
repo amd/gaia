@@ -436,7 +436,8 @@ TEST(TuiApp, AToolWithNoStandingGrantOffersNoAlwaysAllow) {
     const std::string frame = app.renderToString(80, 24);
     EXPECT_TRUE(contains(frame, "confirm_each")) << frame;
     EXPECT_TRUE(contains(frame, "[y] allow once")) << frame;
-    EXPECT_FALSE(contains(frame, "always")) << frame;
+    // The option itself: a notice elsewhere on the screen may use the word.
+    EXPECT_FALSE(contains(frame, "always allow")) << frame;
 
     app.handleEvent(ftxui::Event::Character('a'));
     EXPECT_TRUE(app.modalVisible()) << "'a' answered a modal that offers no \"always\"";

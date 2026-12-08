@@ -17,11 +17,14 @@ runs. That needs hardware and is the job of the eval and hardware lanes.
     # then LEMONADE_BASE_URL=http://127.0.0.1:<port>/api/v1
 
 Every request is appended to --log, so a turn that fails shows which endpoint
-the client wanted and what it was told.
+the client wanted and what it was told. A chat request's line also carries the
+start of its first message (``opening``), so a test can tell what asked.
 
 With --api-key it is a server that has a key, as GAIA's own Lemonade does: a
 request without ``Authorization: Bearer <key>`` gets 401, and each log line
 says whether the key was ``ok``, ``missing`` or ``wrong`` (never the key).
+With --api-key-header NAME as well it plays an API gateway that checks
+``NAME: <key>`` instead, and refuses a request that also sends Authorization.
 
 With --script FILE the chat endpoint plays a model that calls tools. The file
 is JSON, read on every request so a test can rewrite it between turns: a list
@@ -186,6 +189,7 @@ _installed_backends: Dict[str, bool] = {}
 _pull_failures_left = 0
 #: --api-key: the bearer token every request must carry; empty means none.
 _api_key = ""
+_api_key_header = ""
 _script_path: Optional[Path] = None
 
 
@@ -495,6 +499,12 @@ def _text(content: Any) -> str:
     return "" if content is None else str(content)
 
 
+def _opening(body: Dict[str, Any]) -> str:
+    """The first 80 characters of a chat request's first message."""
+    first = (body.get("messages") or [None])[0]
+    return _text(first.get("content") if isinstance(first, dict) else None)[:80]
+
+
 def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The --script reply to this chat request: ``content`` or ``tool_calls``."""
     if _script_path is None or not _script_path.is_file():
@@ -638,6 +648,9 @@ class Handler(BaseHTTPRequestHandler):
                 "status": status,
                 "body_keys": sorted(body) if body else [],
                 "model": (body or {}).get("model") or (body or {}).get("model_name"),
+                **(
+                    {"opening": _opening(body)} if body and body.get("messages") else {}
+                ),
                 **({"auth": self._auth()} if _api_key else {}),
                 **(
                     {"llamacpp_args": body["llamacpp_args"]}
@@ -648,6 +661,14 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _auth(self) -> str:
+        if _api_key_header:
+            # A gateway that checks a named header takes the bare key and no Authorization.
+            sent = (self.headers.get(_api_key_header) or "").strip()
+            if not sent:
+                return "missing"
+            if self.headers.get("Authorization"):
+                return "wrong"
+            return "ok" if sent == _api_key else "wrong"
         sent = (self.headers.get("Authorization") or "").strip()
         if not sent:
             return "missing"
@@ -1032,6 +1053,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(argv: Optional[List[str]] = None) -> int:
     global _log_path, _lemonade_version, _pull_failures_left, _api_key, _script_path
+    global _api_key_header
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1056,10 +1078,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--api-key", default="", help="refuse requests without this bearer token"
     )
     ap.add_argument(
+        "--api-key-header",
+        default="",
+        help="check --api-key in this header (e.g. api-key) instead of a bearer token",
+    )
+    ap.add_argument(
         "--script", help="JSON rules for chat replies that call tools; see above"
     )
     args = ap.parse_args(argv)
     _api_key = args.api_key
+    _api_key_header = args.api_key_header
     _script_path = Path(args.script) if args.script else None
     fail = os.environ.get("FAKE_LEMONADE_PULL_FAIL")
     if fail and fail not in PULL_ERRORS:

@@ -78,6 +78,7 @@ them. See [Agent Eval](/reference/eval) for what is measured.
 | The one-line installer | Give the script `GAIA_RELEASE_TAG=v0.27.1` (commands below) |
 | npm | `npm install @amd-gaia/gaia@<version>`. This package has its own version numbers and its own release checks and approval, publishes final versions only, and pins the exact agent binary by SHA-256 |
 | C++ (CMake FetchContent) | `GIT_TAG v0.27.1`, not `main` |
+| C++ (installed, `find_package`) | `find_package(gaia_core 0.27 REQUIRED)`: accepts any 0.27.x, refuses other minors. Only some headers are stable; see [Versions and header stability](/cpp/integration#versions-and-header-stability) |
 
 ```bash
 # macOS and Linux

@@ -4713,6 +4713,13 @@
         ],
         "title": "Gpu Name"
       },
+      "gpu_names": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Gpu Names",
+        "type": "array"
+      },
       "gpu_vram_gb": {
         "anyOf": [
           {
@@ -6558,6 +6565,13 @@
           }
         ],
         "title": "Gpu Name"
+      },
+      "gpu_names": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Gpu Names",
+        "type": "array"
       },
       "gpu_vram_gb": {
         "anyOf": [

@@ -181,14 +181,15 @@ def test_an_advisory_check_is_never_also_required():
 def test_every_test_unit_job_is_reported_on_an_rc():
     # A new job must show up in the RC summary, not be silently dropped.
     # "Select unit tests" only feeds the Linux job: if it fails, that job is
-    # skipped, and the report says so. The result gate and the nightly alert
-    # run no tests of their own.
+    # skipped, and the report says so. The result gate, the nightly alert and
+    # the coverage-baseline raise run no tests of their own.
     rows = [c.jobs for c in crc.RC_REPORTED if c.workflow == "test_unit.yml"]
     named = [n for jobs in rows for n in jobs]
     assert set(_job_names("test_unit.yml")) - set(named) == {
         "Select unit tests",
         "Unit Tests Result",
         "Report the nightly result",
+        "Raise the Python coverage baseline",
     }
     assert len(named) == len(set(named)), "a job is reported twice"
 

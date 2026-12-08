@@ -86,7 +86,7 @@ try {
 // ── Safe mode (issue #938) ────────────────────────────────────────────────────
 // After SAFE_MODE_THRESHOLD crashes in a row, skip the log tee (the #934 crash
 // path) and ask the user what to do before any other start-up work runs.
-const _crashCount = readCount(() => os.homedir());
+const _crashCount = readCount(() => os.homedir(), app.getVersion());
 const _inSafeMode = _crashCount >= SAFE_MODE_THRESHOLD;
 
 // Services (loaded after app.whenReady)

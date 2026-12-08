@@ -40,6 +40,13 @@ dependencies:
     src/gaia/audio/media.py: >-
       Same reason as src/gaia/audio/lemonade_asr.py.
 
+  flaky_rerun.yml:
+    "**": >-
+      A nightly report, not a pull-request gate. Its pull_request trigger only
+      self-tests a change to the workflow or util/flaky_rerun.py; the tests it
+      re-runs belong to the lanes that gate them (Unit Tests, C++, TUI,
+      Electron).
+
   test_gaia_agent.yml:
     docs/guides/talk.mdx: >-
       tests/unit/test_flagship_ci.py names it as the docs page that must NOT

@@ -325,6 +325,8 @@ export interface SetupPlan {
     left_for_apps_gb?: number | null;
     memory_gb: number | null;
     memory_source: string | null;
+    /** The GPU whose memory capacity_gb is; null for system RAM or a GPU Lemonade didn't name. */
+    gpu_name?: string | null;
     options: Array<{ id: string; size_gb: number | null; fits: boolean | null; reason: string | null }>;
     models: Array<{ id: string; role: 'chat' | 'embedding'; size_gb: number | null }>;
     download_gb: number | null;

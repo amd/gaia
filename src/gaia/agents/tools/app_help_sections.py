@@ -1023,7 +1023,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › The boot sequence",
-        'Every launch — `gaia-cli` with no arguments, or `gaia-cli run email` — goes\nthrough the same screens: a splash, a readiness gate, then chat. The flagship\nagent adds a short "Getting GAIA ready" stage before chat opens — see\nGetting ready.\n\n```bash\ngaia-cli                 # the flagship agent\ngaia-cli run email       # any other agent, by id\n```',
+        'Every launch — `gaia-cli` with no arguments, or `gaia-cli run gaia` — goes\nthrough the same screens: a splash, a readiness gate, then chat. The flagship\nagent adds a short "Getting GAIA ready" stage before chat opens — see\nGetting ready.\n\n```bash\ngaia-cli                 # the flagship agent\ngaia-cli run gaia        # the same agent, by id\n```',
     ),
     (
         "tui",
@@ -1313,7 +1313,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › Which agent program answers › Getting gaiacpp",
-        "If `gaiacpp` is not on this PC, `/agent gaiacpp` offers to download it. GAIA\nchecks whether this release has one for your PC and says how large it is; press\nEnter to download it or Esc to leave things as they are. Typing something else\ndoes not answer the offer. The download shows its progress on one line (Esc\ncancels it), is checked against the release's checksums, and is installed in\n`~/.gaia/bin` only if it passes. Then the switch carries on as above. It is the\nsame download the Agent UI does in Settings ›\nAgent & model.\n\nWhen this GAIA release has no `gaiacpp` for your PC, or the release can't be\nreached, `/agent gaiacpp` says which and changes nothing. A `gaiacpp` that fails\nits checksum check is offered as a fresh download the same way.\n\n`/agent gaiacpp` is refused in a session started with `--use-claude` and in one\nreopened with `--resume` or `/sessions`, since `gaiacpp` has no Claude provider\nand keeps no sessions yet.",
+        "If `gaiacpp` is not on this PC, `/agent gaiacpp` offers to download it. GAIA\nchecks whether this release has one for your PC and says how large it is; press\nEnter to download it or Esc to leave things as they are. Typing something else\ndoes not answer the offer. The download shows its progress on one line (Esc\ncancels it), is checked against the release's checksums, and is installed in\n`~/.gaia/bin` only if it passes. Then the switch carries on as above. It is the\nsame download the Agent UI does in Settings ›\nAgent & model.\n\nWhen this GAIA release has no `gaiacpp` for your PC, or the release can't be\nreached, `/agent gaiacpp` says which and changes nothing. A `gaiacpp` that fails\nits checksum check is offered as a fresh download the same way.\n\n`/agent gaiacpp` is refused in a session started with `--use-claude` and in one\nreopened with `--resume` or `/sessions`, since `gaiacpp` has no Claude provider\nand keeps no sessions the terminal UI can reopen.",
     ),
     (
         "tui",
@@ -1328,7 +1328,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › Running an agent by id",
-        'The flagship is the default, and `gaia-cli` can also drive an agent by its id:\n\n```bash\ngaia-cli run gaia\ngaia-cli run gaia --query "summarize my inbox"  # one-shot: answer on stdout\ngaia-cli chat --agent gaia                     # same thing, via `chat`\n```\n\nInstalling or removing an agent is the Python CLI\'s job (`gaia init` for the\nflagship, `gaia hub` for scripted installs).',
+        'The flagship is the default, and `gaia-cli` can also drive an agent by its id:\n\n```bash\ngaia-cli run gaia\ngaia-cli run gaia --query "summarize my inbox"  # one-shot: answer on stdout\ngaia-cli chat --agent gaia                     # same thing, via `chat`\n```\n\nTo install the agent, or bring it up to this release, run `gaia init`.',
     ),
     (
         "tui",
