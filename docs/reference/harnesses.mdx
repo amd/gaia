@@ -14,7 +14,7 @@ same whichever is answering.
 |---|---|---|
 | What it is | The Python harness | The native C++ harness (**beta**) |
 | Good at | Every tool and feature, and the most tested | An 11 to 19 MB binary that starts in under 50 ms and typically uses under 30 MB of memory |
-| Trade-off | 156 to 169 MB, about 5 seconds to start and about 190 MB of memory | Fewer tools and features so far, no Claude provider, keeps no sessions yet |
+| Trade-off | 156 to 169 MB, about 5 seconds to start and about 190 MB of memory | Fewer tools and features so far, Claude only from its own command line (`--use-claude`; the apps don't offer it yet), keeps no sessions yet |
 | In the Agent UI | Everything | Shares one memory with `gaiapy`, no undo of file changes, keyword-only document search, no image creation, transcription or document-to-speech tools, no context meter. See [the list](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui) |
 | Default in the apps | Yes | No, it runs only once chosen |
 | Default for `gaia -p` and `gaia --cli` | No: `gaiapy -p` or `--harness gaiapy` | Yes |

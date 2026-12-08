@@ -98,7 +98,7 @@ std::string resolveHybridModel(const std::string& modelId);
 /// The chat model a run uses when nothing chose one: config.json's last_model
 /// (the model last picked in the TUI or Agent UI) and default_model, in `order`,
 /// then kGaiaFallbackModel. "hybrid" runs on hybrid_cheap_model; a Claude id is
-/// skipped, as gaiacpp has no Claude provider.
+/// skipped, as the model server can't run it (Claude runs only with --use-claude).
 std::string resolveGaiaModel(ModelOrder order = ModelOrder::LastPickFirst);
 
 /// Fireworks' model when --provider fireworks names none: the first of GAIA's

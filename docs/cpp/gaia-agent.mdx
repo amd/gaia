@@ -102,7 +102,7 @@ With no `--base-url`, `GAIA_BASE_URL` or `baseUrl` in a settings file, `gaiacpp`
 
 `GAIA_HOME` moves GAIA's home directory. When it is unset, `GAIA_CONFIG_DIR` moves that home too, including skills, MCP server registrations, saved approvals and sessions; it is not a config-file-only override. Agent memory and the Agent UI's chat history do not follow `GAIA_CONFIG_DIR`; they stay under `~/.gaia` unless `GAIA_HOME` is set (or `GAIA_MEMORY_DB` names a separate memory database). `GAIA_CONFIG_FILE` moves only `config.json`. GAIA's own server's key is sent only to that server's address, and only when no `--api-key-env`, `GAIA_API_KEY` or `LEMONADE_API_KEY` of your own names one. A `LEMONADE_API_KEY` from GAIA's own export, or one beside a `LEMONADE_BASE_URL` you chose GAIA's own server over, isn't yours, so it is sent nowhere. A key saved with `gaia lemonade connect` sits in GAIA's credential store, which `gaiacpp` can't read: export it as `LEMONADE_API_KEY`, or the run stops and says so.
 
-With no `-m`, `GAIA_MODEL_ID` or `modelId` in a settings file, the model is `last_model` from `~/.gaia/config.json` (the model last picked in the terminal UI or the Agent UI), else `default_model` (what `gaia init` and setup chose), else `Gemma-4-E4B-it-GGUF`, the same order `gaia -p` uses. `--stdio`, the child the terminal UI and the Agent UI start, and the daemon's sidecar start on `default_model` first, as GAIA's own agent does; the apps then switch models per turn. `hybrid` runs on `hybrid_cheap_model`, and a Claude id is passed over, because `gaiacpp` has no Claude provider.
+With no `-m`, `GAIA_MODEL_ID` or `modelId` in a settings file, the model is `last_model` from `~/.gaia/config.json` (the model last picked in the terminal UI or the Agent UI), else `default_model` (what `gaia init` and setup chose), else `Gemma-4-E4B-it-GGUF`, the same order `gaia -p` uses. `--stdio`, the child the terminal UI and the Agent UI start, and the daemon's sidecar start on `default_model` first, as GAIA's own agent does; the apps then switch models per turn. `hybrid` runs on `hybrid_cheap_model`, and a Claude id is passed over, because the model server can't run it; run Claude with `--use-claude` (below).
 
 When that model is a Fireworks one (`fireworks.…`) and nothing names a server (no `--base-url`, `--provider`, `--api-key-env`, `GAIA_BASE_URL`, settings-file `baseUrl`, `LEMONADE_BASE_URL` or a server saved with `gaia lemonade connect`), a run of its own (`-p`, the REPL, `serve`) goes straight to Fireworks, as if `--provider fireworks` were given. A Lemonade Server you named serves the Fireworks model itself. `--stdio`, the child the terminal UI and the Agent UI start, keeps GAIA's server, because those apps switch models through it.
 
@@ -126,6 +126,12 @@ A conversation in the REPL, the full-screen UI or `--stdio` keeps every turn whi
 
 ```bash
 gaiacpp -p "…" --provider fireworks -m accounts/fireworks/models/deepseek-v4p1-flash
+```
+
+`--use-claude` (or `--provider claude`) runs the agent on Anthropic's Claude through the Messages API, as `gaia --use-claude` does: native tool calls, streamed replies and a 200000-token window. `--claude-model` picks the model (default `claude-sonnet-5`) and goes only with `--use-claude`; a model id that isn't `claude-…` stops the run. The key is `ANTHROPIC_API_KEY`: an API key from the Anthropic console, or the token `claude setup-token` prints, which is sent as a bearer token. A run with no key stops before it starts. Everything in the conversation, including what the tools read, is sent to Anthropic, and the system prompt says so. With Local only on (`network_policy` in `~/.gaia/policy.json`), or a policy file that can't be read, every Claude call is refused before anything is sent. Anthropic serves no embeddings, so document search is keyword search. `--temperature` isn't sent, as current Claude models refuse it; `--effort` is sent as Claude's `effort`:
+
+```bash
+ANTHROPIC_API_KEY=sk-ant-… gaiacpp -p "…" --use-claude --claude-model claude-sonnet-5
 ```
 
 ### Settings file
@@ -497,7 +503,7 @@ A control with a field of the wrong type is rejected with a line on stderr and c
 - With `--stdio`, a file tool or shell command that reaches outside those folders asks first, with the same `allow_path_access` prompt the Python agent raises ("Allow access to this location?" in the terminal UI). Allow opens that path until the agent exits. A no refuses the call, and the same path isn't asked about again in that turn. This prompt is asked with full access on too, because full access here never opens another folder by itself.
 - The startup `status` event carries an empty `skills` list, so the terminal UI offers no skill under `/`: `gaiacpp` doesn't yet start a skill from a message that names one as `/<name>`. Skills still load when the model asks for one.
 - `/model` and `/research` are handled directly by `gaiacpp` (`/research <topic>` loads the `research-report` skill and runs a cited web research turn using `web_search` and `web_fetch`, failing with an actionable error if the skill is missing). It sends no session list or context report, so the terminal UI refuses `/sessions`, `/context`, `/skills` and `/image` with a line that names the Python agent, and never sends an unknown `/command` as a question.
-- `--use-claude` and `--claude-model` stop the program with exit code 2, because `gaiacpp` has no Claude provider.
+- With `--use-claude`, every turn runs on Claude. A `/model` switch to a model that isn't `claude-…` ends that turn in `error`, because the Claude provider can't run it.
 - `gaiacpp` finds GAIA's own model server once, at start: if that server restarts on another port, turns end in `error` until the terminal UI restarts the agent.
 
 The terminal UI starts `gaiacpp` with `--stdio` once it is chosen (`/agent gaiacpp`, or `flagship_agent` in `~/.gaia/config.json`). See [Which agent program answers](/guides/tui#which-agent-program-answers).
