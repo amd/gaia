@@ -4273,6 +4273,18 @@ TEST(GaiaAgentTest, ANamedCommandThatOnlyShowsTextIsNoTestRun) {
     EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass (`git status` is clean).",
                                                   {edit("a.py"), shellRun("git status", 0, "nothing to commit\n")})),
               "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  "All tests pass (`cd /p && git status`).",
+                  {edit("a.py"), shellRun("cd /p && git status", 0, "nothing to commit\n")})),
+              "no tests were run this turn");
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass (`GIT_PAGER=cat git log -1`).",
+                                                  {edit("a.py"), shellRun("GIT_PAGER=cat git log -1", 0, "abc fix\n")})),
+              "no tests were run this turn");
+    // Through git, but running tests: judged by its exit code.
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim(
+                  "All tests pass (`git submodule foreach 'make test'`).",
+                  {edit("a.py"), shellRun("git submodule foreach 'make test'", 2, "make: *** [test] Error 1\n")})),
+              "the tests run this turn didn't pass");
 }
 
 // How dependencies are fetched is not which tests run: a failed `cargo test --offline` is answered by `cargo test`.
