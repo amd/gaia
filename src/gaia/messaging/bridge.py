@@ -275,6 +275,18 @@ class StreamThrottle:
         return self._last_flush_ok
 
 
+def _prune_old_transcripts() -> None:
+    """Delete transcripts past ``chat_retention_days`` before a new one starts."""
+    from gaia import chat_retention
+    from gaia.config import GaiaConfigError
+
+    try:
+        chat_retention.prune_transcripts(chat_retention.retention_days())
+    except (chat_retention.RetentionError, GaiaConfigError, OSError) as e:
+        # Old transcripts staying a little longer must not stop the chat.
+        log.error("Chat retention: %s", e)
+
+
 class AgentChannel:
     """One long-lived ``gaia-agent`` child, driven one turn at a time.
 
@@ -403,6 +415,7 @@ class AgentChannel:
                 "This AgentChannel is already started. Build a second channel "
                 "rather than starting one twice."
             )
+        _prune_old_transcripts()
         self._proc = self._spawn()
         self._start_reader(self._proc)
         self._writer = threading.Thread(

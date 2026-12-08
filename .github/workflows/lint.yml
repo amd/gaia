@@ -107,6 +107,10 @@ jobs:
         run: |
           python util/lint.py --all
 
+      # The frozen builds and publish jobs install only from these hashed locks.
+      - name: Check the dependency locks are current
+        run: python util/freeze_lock.py --check
+
       - name: Check added lines
         if: github.event_name == 'pull_request'
         env:

@@ -276,6 +276,8 @@ add_library(gaia_core
     src/json_utils.cpp
     src/http_client.cpp
     src/lemonade_client.cpp
+    src/local_only.cpp
+    src/planted_instructions.cpp
     src/agent.cpp
     src/mcp_client.cpp
     src/mcp_registry.cpp
@@ -299,6 +301,7 @@ add_library(gaia_core
     src/skill_signing.cpp
     src/database.cpp
     src/api_server.cpp
+    src/egress.cpp
     src/web_tools.cpp
     src/workspace.cpp
     src/shell_guard.cpp
@@ -526,6 +529,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_http.cpp
         tests/test_agent_resilience.cpp
         tests/test_web_text.cpp
+        tests/test_egress.cpp
         tests/test_declined_calls.cpp
         tests/test_skill_library.cpp
         tests/test_skill_overlay.cpp
@@ -576,6 +580,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_database.cpp
         tests/test_api_server.cpp
         tests/test_web_fetch_limits.cpp
+        tests/test_parity_guards.cpp
     )
 
     target_link_libraries(tests_mock PRIVATE

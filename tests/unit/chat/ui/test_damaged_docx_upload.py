@@ -36,3 +36,23 @@ def test_a_damaged_word_file_is_unreadable_not_a_server_error(monkeypatch, tmp_p
         asyncio.run(helpers._index_document(path))
 
     assert raised.value.kind == "corrupted"
+
+
+class _HugeWorkbookRAG(_DamagedWordRAG):
+    def index_document(self, path, **kwargs):
+        return {
+            "success": False,
+            "error": "Could not index huge.xlsx: it is too large to read safely.",
+            "xlsx_status": "workbook_too_large",
+        }
+
+
+def test_a_too_large_workbook_is_unreadable_not_retried(monkeypatch, tmp_path):
+    monkeypatch.setattr(rag_sdk, "RAGSDK", _HugeWorkbookRAG)
+    path = tmp_path / "huge.xlsx"
+    path.write_bytes(b"PK")
+
+    with pytest.raises(helpers.UnreadableDocumentError) as raised:
+        asyncio.run(helpers._index_document(path))
+
+    assert raised.value.kind == "workbook_too_large"

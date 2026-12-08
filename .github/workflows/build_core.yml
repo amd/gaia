@@ -205,16 +205,17 @@ jobs:
           npm run build
           test -f dist/index.html
 
-      # Every extra a listed command needs (FREEZE_EXTRAS in freeze.py): the
-      # frozen app has no pip to add one later. numpy>=2.5.5: older Linux wheels
-      # vendor libgfortran/libquadmath, which check_bundle_licenses.py forbids.
+      # Installs the hashed lock, then the checkout with no further resolution.
+      # What goes in it, and why, is in installer/core/requirements-freeze.in;
+      # `python util/freeze_lock.py` rewrites it and lint fails when it is stale.
       - name: Install the core + PyInstaller (frozen-build env)
         if: steps.want.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
           uv venv .venv-freeze --python 3.12
-          uv pip install --python .venv-freeze -e ".[ui,mcp,talk,notify,slack]" "numpy>=2.5.5" "opentelemetry-api<1.46" pyinstaller
+          uv pip install --python .venv-freeze --require-hashes -r installer/core/requirements-freeze.txt
+          uv pip install --python .venv-freeze --no-deps --no-build-isolation -e .
 
       - name: Freeze
         if: steps.want.outputs.build == 'true'

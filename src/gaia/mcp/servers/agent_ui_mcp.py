@@ -58,6 +58,21 @@ logger = logging.getLogger(__name__)
 DEFAULT_BACKEND = f"http://localhost:{AGENT_UI_PORT}"
 
 
+_screenshot_dir: Optional[str] = None
+
+
+def _private_screenshot_dir() -> str:
+    """This process's own owner-only folder for screenshots, made on first use.
+
+    A fixed folder in the shared temp directory could be made in advance by
+    another account on the PC, which could then read the captures.
+    """
+    global _screenshot_dir
+    if _screenshot_dir is None or not os.path.isdir(_screenshot_dir):
+        _screenshot_dir = tempfile.mkdtemp(prefix="gaia_screenshots_")
+    return _screenshot_dir
+
+
 def _screenshot_window_titles(backend_url: str) -> List[str]:
     """Fallback browser window title substrings matching *backend_url*."""
     parsed = urlsplit(backend_url)
@@ -908,9 +923,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
             # Save as compressed JPEG
             if not output_path:
-                tmp_dir = os.path.join(tempfile.gettempdir(), "gaia_screenshots")
-                os.makedirs(tmp_dir, exist_ok=True)
-                output_path = os.path.join(tmp_dir, "screenshot.jpg")
+                output_path = os.path.join(_private_screenshot_dir(), "screenshot.jpg")
 
             img.save(output_path, format="JPEG", quality=quality, optimize=True)
             final_w, final_h = img.size
