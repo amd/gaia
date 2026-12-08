@@ -169,6 +169,28 @@ jobs:
             -v -s -rA --timeout=600 -p no:cacheprovider \
             --junitxml="$GAIA_HW_ARTIFACTS/harness-surfaces-junit.xml"
 
+      # The terminal UI itself on the real model: everything else drives it
+      # against a fake server. Built here from the checkout under test.
+      - uses: actions/setup-go@v7
+        if: ${{ !cancelled() }}
+        with:
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+
+      - name: The terminal UI on the real model
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        env:
+          GAIA_ALLOW_EXTERNAL_IMPORTS: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p "$GAIA_HW_ARTIFACTS" "$RUNNER_TEMP/linux-halo-tui"
+          (cd tui && go build -o "$RUNNER_TEMP/linux-halo-tui/gaia" ./cmd/gaia)
+          GAIA_TEST_TUI="$RUNNER_TEMP/linux-halo-tui/gaia" \
+            "$VENV/bin/python" -m pytest tests/hardware/test_halo_tui.py \
+            -v -s -rA --timeout=1500 -p no:cacheprovider \
+            --junitxml="$GAIA_HW_ARTIFACTS/tui-junit.xml"
+
       # A TheNoise image model on the server, offered by setup, saved and used by
       # GAIA's image tool. Its own limit: a first run downloads the model.
       - name: A TheNoise image model, end to end
@@ -218,7 +240,7 @@ jobs:
             kill -9 $(pgrep -f "$GAIA_HW_WORKDIR") 2>/dev/null || true
           fi
           rm -rf "$GAIA_HW_WORKDIR" "$VENV" "$RUNNER_TEMP/uv-bin" "$RUNNER_TEMP/uv.tar.gz" \
-            "$RUNNER_TEMP/linux-halo-gaiacpp"
+            "$RUNNER_TEMP/linux-halo-gaiacpp" "$RUNNER_TEMP/linux-halo-tui"
           for c in /sys/class/drm/card*/device; do
             if [ -f "$c/mem_info_vram_used" ]; then
               echo "$c vram_used=$(cat $c/mem_info_vram_used) gtt_used=$(cat $c/mem_info_gtt_used)"

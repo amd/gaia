@@ -61,11 +61,14 @@ def _json(stdout: str) -> dict:
     return json.loads(stdout[stdout.index("{") :])
 
 
-def _on_server(model_id: str) -> dict:
+def _on_server(entry: dict) -> dict:
+    """The model's row in Lemonade's catalog, found the way `gaia model remove` finds it."""
+    from gaia.llm.custom_models import listed_entry
     from gaia.llm.lemonade_client import LemonadeClient
 
-    catalog = LemonadeClient(verbose=False).list_models(show_all=True)
-    return next((m for m in catalog.get("data", []) if m.get("id") == model_id), {})
+    catalog = LemonadeClient(verbose=False).list_models(show_all=True).get("data") or []
+    name = listed_entry(catalog, entry)
+    return next((m for m in catalog if m.get("id") == name), {})
 
 
 def test_a_model_added_from_a_link_downloads_on_first_use_and_answers(tmp_path):
@@ -76,7 +79,8 @@ def test_a_model_added_from_a_link_downloads_on_first_use_and_answers(tmp_path):
             home, "model", "add", REPO, "--quant", QUANT, "--json", timeout=180
         ).stdout
     )
-    assert added["model"]["id"] == MODEL_ID, added
+    entry = added["model"]
+    assert entry["id"] == MODEL_ID, added
     assert MODEL_ID in _gaia(home, "model", "list", timeout=60).stdout
     try:
         answer = _gaia(
@@ -88,8 +92,14 @@ def test_a_model_added_from_a_link_downloads_on_first_use_and_answers(tmp_path):
             timeout=1200,
         ).stdout
         assert "paris" in answer.lower(), answer[-2000:]
-        assert _on_server(MODEL_ID).get("downloaded") is True, _on_server(MODEL_ID)
+        row = _on_server(entry)
+        assert row.get("downloaded") is True, row
     finally:
-        _gaia(home, "model", "remove", MODEL_ID, timeout=300)
+        try:
+            _gaia(home, "model", "remove", MODEL_ID, timeout=300)
+        finally:
+            # `gaia llm` started a daemon for this home; leave none behind.
+            _gaia(home, "daemon", "stop", timeout=120)
     assert MODEL_ID not in _gaia(home, "model", "list", timeout=60).stdout
-    assert not _on_server(MODEL_ID).get("downloaded"), _on_server(MODEL_ID)
+    row = _on_server(entry)
+    assert not row.get("downloaded"), row
