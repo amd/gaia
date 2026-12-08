@@ -799,6 +799,102 @@ TEST_F(GaiacppCli, AppendSystemPromptMistakesStopBeforeTheModelIsAsked) {
     EXPECT_NE(serve.stderr_output.find("headless -p runs only"), std::string::npos) << serve.stderr_output;
 }
 
+namespace {
+// Whether one /chat/completions request carries an assistant message with this text.
+bool carriesAnswer(const std::string& body, const std::string& text) {
+    const json request = json::parse(body);
+    for (const auto& m : request["messages"]) {
+        if (m["role"] == "assistant" && m["content"].is_string() &&
+            m["content"].get<std::string>().find(text) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
+TEST_F(GaiacppCli, ResumeCarriesOnTheConversationTheJsonRecordNamed) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("The answer is 42."), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Yes, 42."), 60, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Fresh."), 50, 0, 5));
+    const gaia::ProcessResult first = run(mock, "");
+    ASSERT_EQ(first.exitCode, 0) << first.stderr_output;
+    const std::string id = json::parse(first.stdout_output).value("session_id", "");
+    ASSERT_FALSE(id.empty()) << first.stdout_output;
+    EXPECT_TRUE(fs::exists(dir_ / "gaia-home" / "sessions" / (id + ".json"))) << "saved in the GAIA home's sessions";
+
+    const gaia::ProcessResult second = run(mock, "", " --resume " + id);
+    ASSERT_EQ(second.exitCode, 0) << second.stderr_output;
+    EXPECT_EQ(json::parse(second.stdout_output).value("session_id", ""), id) << "the same session carries on";
+    const gaia::ProcessResult fresh = run(mock, "");
+    ASSERT_EQ(fresh.exitCode, 0) << fresh.stderr_output;
+    EXPECT_NE(json::parse(fresh.stdout_output).value("session_id", ""), id) << "a run without --resume starts anew";
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_TRUE(carriesAnswer(bodies[1], "The answer is 42.")) << "the earlier turn was not sent: " << bodies[1];
+    EXPECT_FALSE(carriesAnswer(bodies[2], "The answer is 42.")) << bodies[2];
+    EXPECT_FALSE(carriesAnswer(bodies[2], "Yes, 42.")) << bodies[2];
+}
+
+TEST_F(GaiacppCli, ContinueCarriesOnTheLatestSessionOfThisFolderOnly) {
+    bench::MockLlmServer mock;
+    fs::create_directories(dir_ / "other");
+    const std::string other = " --cwd \"" + (dir_ / "other").string() + "\"";
+    mock.pushResponse(withUsage(finalAnswer("Older here."), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Latest here."), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("In the other folder."), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Continued."), 50, 0, 5));
+    ASSERT_EQ(run(mock, "").exitCode, 0);
+    const gaia::ProcessResult latest = run(mock, "");
+    ASSERT_EQ(latest.exitCode, 0) << latest.stderr_output;
+    ASSERT_EQ(run(mock, "", other).exitCode, 0);
+
+    const gaia::ProcessResult cont = run(mock, "", " --continue");
+    ASSERT_EQ(cont.exitCode, 0) << cont.stderr_output;
+    EXPECT_EQ(json::parse(cont.stdout_output).value("session_id", ""),
+              json::parse(latest.stdout_output).value("session_id", ""));
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_TRUE(carriesAnswer(bodies[3], "Latest here.")) << bodies[3];
+    EXPECT_FALSE(carriesAnswer(bodies[3], "Older here.")) << "an older session of this folder was taken";
+    EXPECT_FALSE(carriesAnswer(bodies[3], "In the other folder.")) << "another folder's session was taken";
+}
+
+TEST_F(GaiacppCli, AnUnknownSessionOrAnEmptyFolderIsAnErrorNeverAFreshStart) {
+    bench::MockLlmServer mock;
+    const auto record = [&](const std::string& args, const std::string& says) {
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 1) << args << ": " << r.stderr_output;
+        const json out = json::parse(r.stdout_output, nullptr, false);
+        ASSERT_TRUE(out.is_object()) << r.stdout_output;
+        EXPECT_EQ(out.value("status", ""), "error");
+        EXPECT_NE(out.value("result", "").find(says), std::string::npos) << out.dump();
+    };
+    record(" --continue", "No gaiacpp -p session was saved in");
+    record(" --resume session-20200101-000000-deadbeef", "No saved session 'session-20200101-000000-deadbeef'");
+    fs::create_directories(dir_ / "gaia-home" / "sessions");
+    std::ofstream(dir_ / "gaia-home" / "sessions" / "broken.json") << "{ not json";
+    record(" --resume broken", "broken");
+    EXPECT_EQ(mock.requestCount(), 0) << "the model was asked anyway";
+
+    const auto usage = [&](const std::string& args, const std::string& says) {
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 2) << args << ": " << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find(says), std::string::npos) << args << ": " << r.stderr_output;
+    };
+    usage(" --resume ../../etc/passwd", "--resume needs a session id");
+    usage(" --resume x --continue", "not both");
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const gaia::ProcessResult stdio = gaia::ProcessRunner::run(
+        bin + " --stdio --continue -m mock-model --base-url " + mock.baseUrl(), 30000, (dir_ / "work").string(),
+        isolated());
+    EXPECT_EQ(stdio.exitCode, 2) << stdio.stderr_output;
+    EXPECT_NE(stdio.stderr_output.find("go with -p"), std::string::npos) << stdio.stderr_output;
+}
+
 TEST_F(GaiacppCli, ServeWithoutAKeyDoesNotStart) {
     bench::MockLlmServer mock;
     std::string bin = GAIACPP_BIN;

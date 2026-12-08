@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -20,6 +21,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -112,6 +114,8 @@ struct Cli {
     std::string promptFile;
     std::optional<std::string> appendSystemPrompt;  // --append-system-prompt
     std::string appendSystemPromptFile;              // --append-system-prompt-file
+    std::string resume;                              // --resume ID
+    bool continueLast = false;                       // --continue
     std::string outputFormat = "text";
     std::string model;
     std::string baseUrl;
@@ -205,6 +209,10 @@ void printUsage() {
         "                            \"appendSystemPrompt\"; -p only)\n"
         "  --append-system-prompt-file FILE\n"
         "                            The same, read from FILE\n"
+        "  --resume ID               Carry on the saved session ID: its conversation comes\n"
+        "                            first. Every -p run saves one; --output-format json\n"
+        "                            reports it as session_id\n"
+        "  --continue                Carry on the last session saved in this folder\n"
         "  --output-format FMT       text (default) or json\n"
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
@@ -432,6 +440,8 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--prompt-file") { setMode(Cli::Mode::Print, a); cli.promptFile = need(i, a); }
         else if (a == "--append-system-prompt") cli.appendSystemPrompt = need(i, a);
         else if (a == "--append-system-prompt-file") cli.appendSystemPromptFile = need(i, a);
+        else if (a == "--resume") cli.resume = need(i, a);
+        else if (a == "--continue") cli.continueLast = true;
         else if (a == "--output-format") cli.outputFormat = need(i, a);
         else if (a == "-m" || a == "--model") cli.model = need(i, a);
         else if (a == "--base-url") cli.baseUrl = need(i, a);
@@ -489,6 +499,18 @@ Cli parseArgs(int argc, char** argv) {
     }
     if (cli.mode != Cli::Mode::Print && (cli.appendSystemPrompt || !cli.appendSystemPromptFile.empty())) {
         usageError("--append-system-prompt and --append-system-prompt-file go with -p");
+    }
+    if (!cli.resume.empty() && cli.continueLast) {
+        usageError("pass --resume ID or --continue, not both");
+    }
+    if (cli.mode != Cli::Mode::Print && (!cli.resume.empty() || cli.continueLast)) {
+        usageError("--resume and --continue go with -p");
+    }
+    for (const char c : cli.resume) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
+            usageError("--resume needs a session id as -p reports it (letters, digits, - and _), got '" +
+                       cli.resume + "'");
+        }
     }
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
@@ -1096,6 +1118,50 @@ int runStdio(const Cli& cli) {
     }
 }
 
+// A new -p session id. The random tail keeps two runs started in the same second apart.
+std::string newPrintSessionId() {
+    std::random_device rd;
+    char tail[9];
+    std::snprintf(tail, sizeof tail, "%08x", static_cast<unsigned>(rd()));
+    return gaia::SessionStore::generateId() + "-" + tail;
+}
+
+struct PrintSession {
+    std::string id;
+    std::vector<gaia::Message> history;  // empty for a new session
+};
+
+// --resume's session, the folder's latest for --continue, else a new one. Never a quiet fresh start.
+PrintSession openPrintSession(const Cli& cli, const gaia::SessionStore& store, const std::string& folder) {
+    if (!cli.resume.empty()) {
+        if (!store.exists(cli.resume)) {
+            throw std::runtime_error("No saved session '" + cli.resume + "' in " + store.directory() +
+                                     ". Pass a session_id an earlier --output-format json run reported, or "
+                                     "drop --resume to start a new session.");
+        }
+        return {cli.resume, store.load(cli.resume)};
+    }
+    if (!cli.continueLast) return {newPrintSessionId(), {}};
+    std::string latest;
+    fs::file_time_type latestTime{};
+    for (const auto& info : store.list()) {
+        if (!info.problem.empty() || info.workingDirectory != folder) continue;
+        std::error_code ec;
+        const auto saved = fs::last_write_time(fs::u8path(store.directory()) / (info.id + ".json"), ec);
+        if (ec) continue;
+        if (latest.empty() || saved > latestTime) {
+            latest = info.id;
+            latestTime = saved;
+        }
+    }
+    if (latest.empty()) {
+        throw std::runtime_error("No gaiacpp -p session was saved in " + folder +
+                                 ", so --continue has nothing to carry on. Drop --continue to start one "
+                                 "here, or pass --resume ID for a session saved in another folder.");
+    }
+    return {latest, store.load(latest)};
+}
+
 int runPrint(const Cli& cli) {
     std::string prompt;
     if (cli.prompt) prompt = *cli.prompt;
@@ -1124,6 +1190,10 @@ int runPrint(const Cli& cli) {
                                      " is empty: put the instructions in it, or drop the flag.");
         }
     }
+    // The interactive session's store (<GAIA home>/sessions), so a -p session is a saved chat too.
+    gaia::SessionStore sessions;
+    const std::string folder = gaia::workingFolderUtf8();
+    PrintSession session = openPrintSession(cli, sessions, folder);
     checkModelOnDisk(cli, settings);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;  // stdout carries only the answer
@@ -1131,6 +1201,7 @@ int runPrint(const Cli& cli) {
     if (!trimmed(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
+    if (!session.history.empty()) agent.setHistory(std::move(session.history));
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
         if (!skip) {
@@ -1188,6 +1259,13 @@ int runPrint(const Cli& cli) {
     const double secs =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     g_agent = nullptr;
+    // Whatever the turn's status, so a follow-up can pick up from where it stopped.
+    try {
+        sessions.save(session.id, agent.history(), folder);
+    } catch (const std::exception& e) {
+        throw std::runtime_error("The run ended, but its session " + session.id + " could not be saved, so "
+                                 "--resume and --continue can't carry it on: " + e.what());
+    }
 
     const std::string status = result.value("status", "success");
     const gaia::json usage = result.value("usage", gaia::json::object());
@@ -1198,6 +1276,7 @@ int runPrint(const Cli& cli) {
                       {"steps", result.value("steps_taken", 0)},
                       {"tool_errors", result.value("tool_errors", 0)},
                       {"model", cfg.modelId},
+                      {"session_id", session.id},
                       {"duration_s", std::round(secs * 10) / 10},
                       {"peak_rss_mb", std::round(selfPeakRssMb() * 10) / 10},
                       {"cpu_s", std::round(selfCpuSeconds() * 100) / 100},

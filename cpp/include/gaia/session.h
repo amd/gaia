@@ -21,6 +21,7 @@ struct GAIA_API SessionInfo {
     std::string preview;      ///< First user message (truncated to ~100 chars).
     size_t messageCount = 0;  ///< Total messages in session.
     std::string problem;      ///< Why the file could not be read; empty for a readable session.
+    std::string workingDirectory;  ///< The folder the session worked in (UTF-8); empty when not recorded.
 };
 
 /// Persistent session store for agent conversation history.
@@ -56,6 +57,11 @@ public:
     /// @throws std::runtime_error if the directory can't be created or file can't be written.
     /// @throws std::invalid_argument if the session ID contains invalid characters.
     void save(const std::string& id, const std::vector<Message>& history);
+
+    /// save(), also recording the folder the session worked in (UTF-8), which list()
+    /// reports as SessionInfo::workingDirectory.
+    void save(const std::string& id, const std::vector<Message>& history,
+              const std::string& workingDirectory);
 
     /// Load conversation history from a session file.
     /// @param id Session identifier.
