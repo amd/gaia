@@ -4122,6 +4122,78 @@ TEST(GaiaAgentTest, RanTheTestsToConfirmTheyPassIsAClaimNotAdvice) {
     }
 }
 
+// ---- a scanned PDF, read page by page through the vision model -----------------------------------
+
+namespace {
+bool canDrawPdfPages() {
+#ifdef _WIN32
+    return !findProgramOnPath("pdftoppm").empty() && !findProgramOnPath("pdftotext").empty();
+#else
+    return ProcessRunner::run("pdftoppm -v", 5000).exitCode == 0 && ProcessRunner::run("pdftotext -v", 5000).exitCode == 0;
+#endif
+}
+fs::path copyScannedInvoice(const Workdir& w) {
+    const fs::path to = w.path / "scanned_invoice.pdf";
+    fs::copy_file(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "scanned_invoice.pdf", to);
+    return to;
+}
+}  // namespace
+
+TEST(GaiaAgentTest, AScannedPdfIsIndexedByReadingItsPageWithTheVisionModel) {
+    if (!canDrawPdfPages()) GTEST_SKIP() << "pdftoppm and pdftotext (poppler-utils) not installed";
+    Workdir w;
+    const fs::path pdf = copyScannedInvoice(w);
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("NORTHSTAR OFFICE SUPPLY\nINVOICE #88213\nTOTAL DUE: $4,317.60"));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json indexed = agent.toolRegistry().executeTool("index_document", {{"path", pdf.u8string()}});
+    ASSERT_EQ(indexed.value("status", ""), "success") << indexed.dump();
+    EXPECT_EQ(indexed["indexed"][0]["pages_read_from_images"], json::array({1})) << indexed.dump();
+    ASSERT_EQ(mock.requestCount(), 1);
+    const json body = json::parse(mock.receivedBodies().back());
+    bool image = false, ocr = false;
+    for (const auto& part : body["messages"][0]["content"]) {
+        image |= part["type"] == "image_url" &&
+                 part["image_url"]["url"].get<std::string>().rfind("data:image/png;base64,", 0) == 0;
+        ocr |= part["type"] == "text" && part["text"].get<std::string>().find("OCR") != std::string::npos;
+    }
+    EXPECT_TRUE(image) << "the page goes to the model as a picture";
+    EXPECT_TRUE(ocr) << "with the instruction to copy its text, not describe it";
+    const json q = agent.toolRegistry().executeTool("query_documents", {{"query", "total due"}});
+    ASSERT_EQ(q.value("status", ""), "success") << q.dump();
+    EXPECT_NE(q["results"][0].value("text", "").find("$4,317.60"), std::string::npos) << q.dump();
+    EXPECT_TRUE(q["results"][0].value("read_from_image", false)) << q.dump();
+}
+
+TEST(GaiaAgentTest, AScannedPdfStaysUnreadWhenImageReadingIsOff) {
+    if (!canDrawPdfPages()) GTEST_SKIP() << "pdftoppm and pdftotext (poppler-utils) not installed";
+    Workdir w;
+    const fs::path pdf = copyScannedInvoice(w);
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.visionOff = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    const json r = agent.toolRegistry().executeTool("index_document", {{"path", pdf.u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error");
+    EXPECT_NE(r.value("error", "").find("no text layer"), std::string::npos) << r.dump();
+    EXPECT_EQ(mock.requestCount(), 0) << "no picture goes to a model the user switched off";
+}
+
+TEST(GaiaAgentTest, AScannedPdfAModelCantReadSaysWhyInDocumentTerms) {
+    if (!canDrawPdfPages()) GTEST_SKIP() << "pdftoppm and pdftotext (poppler-utils) not installed";
+    Workdir w;
+    const fs::path pdf = copyScannedInvoice(w);
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":{"message":"Image input is not supported for this model"}})", 400);
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.toolRegistry().executeTool("index_document", {{"path", pdf.u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error");
+    const std::string why = r.value("error", "");
+    EXPECT_NE(why.find("reading its scanned pages as images failed"), std::string::npos) << why;
+    EXPECT_NE(why.find("can't read images"), std::string::npos) << why;
+    EXPECT_EQ(why.find("analyze_image"), std::string::npos) << "advice about the tool, not the document: " << why;
+}
+
 // ---- analyze_image on a model that reasons first, or can't read images at all -----------------
 // From Terminal-Bench (chess-best-move): two calls, 9 s each, both failed with the whole 2048-token
 // reply spent reasoning, and the model kept trying.

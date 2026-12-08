@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <random>
 #include <regex>
 #include <set>
@@ -30,6 +31,8 @@ constexpr double kRrfK = 60.0;
 constexpr double kBm25K1 = 1.2;
 constexpr double kBm25B = 0.75;
 constexpr size_t kMaxExtractBytes = 64u * 1024u * 1024u;
+// Past this much text a page's images are logos and photos, not its content (as in the Python agent).
+constexpr size_t kImagePageTextLimit = 200;
 
 std::string lowerExt(const std::string& path) { return detail::lowerAscii(fs::path(path).extension().string()); }
 
@@ -284,6 +287,130 @@ const char* unsupportedDocumentFormat(const std::string& ext) {
     return it == kFormats.end() ? nullptr : it->second;
 }
 
+bool blank(const std::string& text) { return text.find_first_not_of(" \t\r\n") == std::string::npos; }
+
+std::string noTextLayer(const std::string& path) {
+    return "PDF " + path + " has no text layer (scanned pages?). Read it with an OCR or vision tool instead.";
+}
+
+// A program named in full on Windows: cmd.exe would run a same-named .bat in the working folder first.
+std::string popplerCommand(const std::string& program) {
+#ifdef _WIN32
+    const std::string found = findProgramOnPath(program);
+    return found.empty() ? "" : "\"" + found + "\"";
+#else
+    return program;
+#endif
+}
+
+// cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
+std::string shellLine(const std::string& line) {
+#ifdef _WIN32
+    return "\"" + line + "\"";
+#else
+    return line;
+#endif
+}
+
+// Every page's text, blank pages included: page n is element n-1.
+std::vector<std::string> pdfPageTexts(const std::string& path) {
+    const ShellSafePath safe(path);
+    const std::string pdftotext = popplerCommand("pdftotext");
+#ifdef _WIN32
+    if (pdftotext.empty()) throw MissingDocumentReader(path, "pdftotext");
+#endif
+    ProcessResult r = ProcessRunner::run(shellLine(pdftotext + " -layout " + detail::shellQuote(safe.str()) + " -"),
+                                         120000, "", {}, kMaxExtractBytes);
+    const bool noPdftotext = r.exitCode == 127;
+#ifdef __APPLE__
+    // No poppler on a stock Mac: the system's own PDF reader, one form feed after each page.
+    if (noPdftotext) {
+        r = ProcessRunner::run("/usr/bin/osascript -l JavaScript -e " + detail::shellQuote(kPdfKitScript) + " " +
+                                   detail::shellQuote(path),
+                               120000, "", {}, kMaxExtractBytes);
+    }
+#else
+    if (noPdftotext) throw MissingDocumentReader(path, "pdftotext");
+#endif
+    if (r.stdout_output.size() >= kMaxExtractBytes) {
+        throw std::runtime_error("PDF " + path + " has more than " + std::to_string(kMaxExtractBytes >> 20) +
+                                 " MB of text; split it before indexing.");
+    }
+    if (r.exitCode != 0) {
+        throw std::runtime_error("Can't read PDF " + path + ": " + (noPdftotext ? "macOS" : "pdftotext") +
+                                 " failed: " + r.stderr_output.substr(0, 300));
+    }
+    // A form feed ends each page, so what follows the last one is not a page.
+    std::vector<std::string> pages;
+    const std::string t = DocumentIndex::tidyPdfText(r.stdout_output);
+    size_t start = 0;
+    for (size_t ff; (ff = t.find('\f', start)) != std::string::npos; start = ff + 1) {
+        pages.push_back(t.substr(start, ff - start));
+    }
+    if (!blank(t.substr(start))) pages.push_back(t.substr(start));
+    return pages;
+}
+
+// Pages that hold at least one image, from `pdfimages -list`; nullopt when that can't be read.
+std::optional<std::set<int>> pagesWithImages(const std::string& path) {
+    const std::string pdfimages = popplerCommand("pdfimages");
+    if (pdfimages.empty()) return std::nullopt;
+    const ShellSafePath safe(path);
+    const ProcessResult r =
+        ProcessRunner::run(shellLine(pdfimages + " -list " + detail::shellQuote(safe.str())), 60000, "", {}, 4u << 20);
+    if (r.exitCode != 0) return std::nullopt;
+    std::set<int> pages;
+    std::istringstream in(r.stdout_output);
+    bool rows = false;
+    for (std::string line; std::getline(in, line);) {
+        if (!rows) {
+            rows = line.rfind("---", 0) == 0;
+            continue;
+        }
+        std::istringstream row(line);
+        int page = 0;
+        if (row >> page && page > 0) pages.insert(page);
+    }
+    return pages;
+}
+
+// One page drawn as a PNG, its longer side 1600 px, the size the Python agent's vision path uses.
+Image renderPdfPage(const std::string& path, int page) {
+    const std::string pdftoppm = popplerCommand("pdftoppm");
+#ifdef _WIN32
+    if (pdftoppm.empty()) throw std::runtime_error("pdftoppm is not installed (it comes with poppler)");
+#endif
+    const ShellSafePath safe(path);
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec);
+    if (ec) throw std::runtime_error("no temporary folder to draw the page in (" + ec.message() + ")");
+    if (kShellExpandsPercent && dir.string().find('%') != std::string::npos) {
+        throw std::runtime_error("the temporary folder's name contains %, which the shell would change");
+    }
+    std::mt19937_64 rng(std::random_device{}());
+    const fs::path prefix = dir / ("gaia-page-" + std::to_string(rng()));
+    const fs::path png = fs::path(prefix.string() + ".png");
+    struct Remove {
+        fs::path p;
+        ~Remove() {
+            std::error_code e;
+            fs::remove(p, e);
+        }
+    } cleanup{png};
+    const std::string n = std::to_string(page);
+    const ProcessResult r = ProcessRunner::run(
+        shellLine(pdftoppm + " -png -scale-to 1600 -f " + n + " -l " + n + " -singlefile " +
+                  detail::shellQuote(safe.str()) + " " + detail::shellQuote(prefix.string())),
+        120000);
+    if (r.exitCode == 127 || r.exitCode == 9009) {
+        throw std::runtime_error("pdftoppm is not installed (it comes with poppler)");
+    }
+    if (r.exitCode != 0 || !fs::is_regular_file(png, ec)) {
+        throw std::runtime_error("pdftoppm could not draw the page: " + r.stderr_output.substr(0, 200));
+    }
+    return Image::fromFile(png.string());
+}
+
 }  // namespace
 
 std::string MissingDocumentReader::remedy(const std::string& file, const std::string& program) {
@@ -321,53 +448,11 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
     const std::string ext = lowerExt(path);
     std::vector<std::pair<int, std::string>> pages;
     if (ext == ".pdf") {
-        const ShellSafePath safe(path);
-#ifdef _WIN32
-        // By full path: cmd.exe would run a pdftotext.bat in the working folder first.
-        const std::string pdftotext = findProgramOnPath("pdftotext");
-        if (pdftotext.empty()) throw MissingDocumentReader(path, "pdftotext");
-        // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-        const std::string extract = "\"\"" + pdftotext + "\" -layout " + detail::shellQuote(safe.str()) + " -\"";
-#else
-        const std::string extract = "pdftotext -layout " + detail::shellQuote(safe.str()) + " -";
-#endif
-        ProcessResult r = ProcessRunner::run(extract, 120000, "", {}, kMaxExtractBytes);
-        const bool noPdftotext = r.exitCode == 127;
-#ifdef __APPLE__
-        // No poppler on a stock Mac: the system's own PDF reader, one form feed after each page.
-        if (noPdftotext) {
-            r = ProcessRunner::run("/usr/bin/osascript -l JavaScript -e " + detail::shellQuote(kPdfKitScript) + " " +
-                                       detail::shellQuote(path),
-                                   120000, "", {}, kMaxExtractBytes);
+        const std::vector<std::string> texts = pdfPageTexts(path);
+        for (size_t i = 0; i < texts.size(); ++i) {
+            if (!blank(texts[i])) pages.emplace_back(static_cast<int>(i) + 1, texts[i]);
         }
-#else
-        if (noPdftotext) throw MissingDocumentReader(path, "pdftotext");
-#endif
-        if (r.stdout_output.size() >= kMaxExtractBytes) {
-            throw std::runtime_error("PDF " + path + " has more than " +
-                                     std::to_string(kMaxExtractBytes >> 20) +
-                                     " MB of text; split it before indexing.");
-        }
-        if (r.exitCode != 0) {
-            throw std::runtime_error("Can't read PDF " + path + ": " + (noPdftotext ? "macOS" : "pdftotext") +
-                                     " failed: " + r.stderr_output.substr(0, 300));
-        }
-        size_t start = 0;
-        int page = 1;
-        const std::string t = tidyPdfText(r.stdout_output);
-        while (start <= t.size()) {
-            size_t ff = t.find('\f', start);
-            const std::string body = t.substr(start, ff == std::string::npos ? std::string::npos : ff - start);
-            if (body.find_first_not_of(" \t\r\n") != std::string::npos) pages.emplace_back(page, body);
-            if (ff == std::string::npos) break;
-            start = ff + 1;
-            ++page;
-        }
-        if (pages.empty()) {
-            throw std::runtime_error("PDF " + path +
-                                     " has no text layer (scanned pages?). Read it with an OCR "
-                                     "or vision tool instead.");
-        }
+        if (pages.empty()) throw std::runtime_error(noTextLayer(path));
         return pages;
     }
     if (ext == ".docx") {
@@ -549,16 +634,63 @@ void DocumentIndex::removeFileLocked(const std::string& file) {
     lengths_ = std::move(lens);
 }
 
-size_t DocumentIndex::indexFile(const std::string& path) {
+void DocumentIndex::setPageImageReader(PageImageReader reader) { readPage_ = std::move(reader); }
+
+std::vector<std::pair<int, std::string>> DocumentIndex::extractPdfWithImages(const std::string& path,
+                                                                             IndexReport& report) const {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) throw std::runtime_error("No such file: " + path);
+    const std::vector<std::string> texts = pdfPageTexts(path);
+    // Unknown (no pdfimages, or it failed) reads every page short of text, as the Python agent does.
+    const std::optional<std::set<int>> withImages = pagesWithImages(path);
+    std::vector<std::pair<int, std::string>> pages;
+    for (size_t i = 0; i < texts.size(); ++i) {
+        const int page = static_cast<int>(i) + 1;
+        std::string text = texts[i];
+        const size_t first = text.find_first_not_of(" \t\r\n");
+        const size_t textLength = first == std::string::npos ? 0 : text.find_last_not_of(" \t\r\n") - first + 1;
+        if (textLength < kImagePageTextLimit && (!withImages || withImages->count(page))) {
+            try {
+                const std::string seen = readPage_(renderPdfPage(path, page), page);
+                if (!blank(seen)) {
+                    text += (blank(text) ? "" : "\n\n") + std::string("[Page ") + std::to_string(page) +
+                            " read from an image of the page; it may contain misreadings]\n" + seen;
+                    report.imagePages.push_back(page);
+                }
+            } catch (const PageReadStopped&) {
+                throw;
+            } catch (const std::exception& e) {
+                // A page with some text keeps it; only a blank one is lost.
+                report.warnings.push_back("Page " + std::to_string(page) + " was not read from its image: " +
+                                          e.what());
+            }
+        }
+        if (!blank(text)) pages.emplace_back(page, std::move(text));
+    }
+    if (pages.empty()) {
+        if (report.warnings.empty()) throw std::runtime_error(noTextLayer(path));
+        throw std::runtime_error("PDF " + path +
+                                 " has no text layer, and reading its scanned pages as images failed. " +
+                                 report.warnings.front());
+    }
+    return pages;
+}
+
+size_t DocumentIndex::indexFile(const std::string& path, IndexReport* report) {
     const std::string file = fs::absolute(path).lexically_normal().string();
+    IndexReport local;
+    IndexReport& r = report ? *report : local;
+    r = {};
+    const auto pages = readPage_ && lowerExt(file) == ".pdf" ? extractPdfWithImages(file, r) : extractPages(file);
     std::vector<DocumentChunk> fresh;
-    for (const auto& [page, text] : extractPages(file)) {
+    for (const auto& [page, text] : pages) {
+        const bool fromImage = std::find(r.imagePages.begin(), r.imagePages.end(), page) != r.imagePages.end();
         auto pieces = splitTextIntoChunks(text, chunking_);
         // A row cut off from its column names can't be found by them.
         const std::string heading = pieces.size() > 1 ? tableHeading(text) : "";
         for (size_t j = 0; j < pieces.size(); ++j) {
             std::string c = j == 0 || heading.empty() ? std::move(pieces[j]) : heading + "\n" + pieces[j];
-            fresh.push_back({file, page, std::move(c)});
+            fresh.push_back({file, page, std::move(c), fromImage});
         }
     }
     std::vector<std::vector<float>> vecs;
@@ -678,6 +810,12 @@ std::map<std::string, size_t> DocumentIndex::files() const {
     return out;
 }
 
+namespace {
+constexpr const char* kReadFromImageNote =
+    "Some text was read off images of scanned pages by the vision model and may contain misreadings. "
+    "When an answer rests on it, tell the user it came from a scanned page.";
+}  // namespace
+
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath) {
     const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
@@ -706,6 +844,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         }
         json done = json::array(), failed = json::array();
         size_t total = 0;
+        bool readFromImages = false;
         for (const auto& t : targets) {
             // Each file too: a folder inside the granted one can be a junction to elsewhere.
             std::string why = checkPath && t != path ? checkPath(t) : "";
@@ -716,9 +855,14 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 continue;
             }
             try {
-                const size_t n = indexFile(t);
+                IndexReport report;
+                const size_t n = indexFile(t, &report);
                 total += n;
-                done.push_back({{"file", t}, {"chunks", n}});
+                json entry = {{"file", t}, {"chunks", n}};
+                if (!report.imagePages.empty()) entry["pages_read_from_images"] = report.imagePages;
+                if (!report.warnings.empty()) entry["unread_pages"] = report.warnings;
+                readFromImages = readFromImages || !report.imagePages.empty();
+                done.push_back(std::move(entry));
             } catch (const MissingDocumentReader& e) {
                 failed.push_back({{"file", t}, {"error", e.what()}, {"missing_program", e.program}});
             } catch (const std::exception& e) {
@@ -728,6 +872,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         json out = {{"status", done.empty() ? "error" : "success"}, {"indexed", done},
                     {"chunks", total}, {"retrieval", mode}};
         if (!failed.empty()) out["failed"] = failed;
+        if (readFromImages) out["note"] = kReadFromImageNote;
         if (skipped.total() != 0) {
             out["skipped_files"] = skipped.total();
             out["skipped"] = skipped.toJson();
@@ -753,7 +898,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     query.description =
         "Find the passages in indexed documents that answer a question. Returns text with file "
         "and page. Index the documents first. Quote and cite what it returns; if nothing "
-        "relevant comes back, say the documents don't contain it.";
+        "relevant comes back, say the documents don't contain it. A passage marked read_from_image "
+        "was read off a scanned page and may contain misreadings: say so when you use it.";
     query.parameters = {
         {"query", ToolParamType::STRING, true, "The question or key terms."},
         {"top_k", ToolParamType::INTEGER, false, "Passages to return (default 5, max 20)."},
@@ -778,13 +924,20 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             return {{"status", "error"}, {"error", std::string("Retrieval failed: ") + e.what()}};
         }
         json results = json::array();
+        bool fromImage = false;
         for (const auto& h : hits) {
             json r = {{"file", h.chunk.file}, {"text", h.chunk.text},
                       {"score", std::round(h.score * 10000) / 10000}};
             if (h.chunk.page > 0) r["page"] = h.chunk.page;
+            if (h.chunk.fromImage) {
+                r["read_from_image"] = true;
+                fromImage = true;
+            }
             results.push_back(std::move(r));
         }
-        return {{"status", "success"}, {"retrieval", mode}, {"results", results}};
+        json out = {{"status", "success"}, {"retrieval", mode}, {"results", results}};
+        if (fromImage) out["note"] = kReadFromImageNote;
+        return out;
     };
     registry.registerTool(std::move(query));
 
