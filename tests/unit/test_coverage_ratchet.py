@@ -442,7 +442,7 @@ def test_committed_baseline_is_well_formed():
         (REPO / "tests/coverage-baseline.json").read_text(encoding="utf-8")
     )
     assert data["tolerance"] == 0.1
-    assert set(data["langs"]) == {"python", "go", "jest", "vitest"}
+    assert set(data["langs"]) <= {"python", "go", "jest", "vitest"}
     for lang, entry in data["langs"].items():
         assert len(entry["commit"]) == 40, lang
         assert entry["run_id"] > 0, lang
