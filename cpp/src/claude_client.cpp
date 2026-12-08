@@ -6,14 +6,11 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
-#include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <set>
 #include <stdexcept>
 
-#include "path_utils.h"
+#include "gaia/local_only.h"
 
 namespace gaia {
 
@@ -21,7 +18,6 @@ namespace {
 
 constexpr const char* kAnthropicVersion = "2023-06-01";
 constexpr const char* kOAuthBeta = "oauth-2025-04-20";
-constexpr std::size_t kPolicyMaxBytes = 64 * 1024;  // Python's POLICY_MAX_BYTES
 
 bool isClaudeModel(const std::string& id) { return id.rfind("claude-", 0) == 0; }
 
@@ -336,47 +332,9 @@ int statusForStreamError(const std::string& type) {
 }  // namespace
 
 bool cloudModelsAllowed(std::string* why) {
-    auto blocked = [why](const std::string& reason) {
-        if (why) {
-            *why = reason +
-                   " To allow cloud models again, run `gaia config set network_policy cloud_allowed`.";
-        }
-        return false;
-    };
-    const std::string home = paths::gaiaHome();
-    if (home.empty()) return blocked("GAIA's home folder can't be found, so its network policy can't be read.");
-    const std::filesystem::path file = std::filesystem::u8path(home) / "policy.json";
-    std::error_code ec;
-    if (!std::filesystem::exists(file, ec)) {
-        if (ec) return blocked("GAIA's network policy (" + file.u8string() + ") can't be checked: " + ec.message() + ".");
-        return true;  // cloud_allowed is the default
-    }
-    const auto size = std::filesystem::file_size(file, ec);
-    if (ec || size > kPolicyMaxBytes) {
-        return blocked("GAIA's network policy (" + file.u8string() + ") can't be read, so cloud models stay off.");
-    }
-    std::ifstream in(file, std::ios::binary);
-    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const json policy = json::parse(text, nullptr, false);
-    if (!in.good() && !in.eof()) {
-        return blocked("GAIA's network policy (" + file.u8string() + ") can't be read, so cloud models stay off.");
-    }
-    if (!policy.is_object()) {
-        return blocked("GAIA's network policy (" + file.u8string() + ") isn't a JSON object, so cloud models stay off.");
-    }
-    const auto it = policy.find("network_policy");
-    if (it == policy.end()) return true;
-    if (!it->is_string()) {
-        return blocked("GAIA's network policy (" + file.u8string() + ") has a network_policy that isn't text, so "
-                       "cloud models stay off.");
-    }
-    std::string value = it->get<std::string>();
-    const auto first = value.find_first_not_of(" \t\r\n");
-    value = first == std::string::npos ? "" : value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (value == "cloud_allowed") return true;
-    return blocked("Local only is on, so GAIA won't send requests to Anthropic Claude.");
+    if (!localOnly()) return true;
+    if (why) *why = std::string("Local only is on, so GAIA won't send requests to Anthropic Claude. ") + kLocalOnlyHint;
+    return false;
 }
 
 ClaudeClient::ClaudeClient(const std::string& baseUrl, const std::string& apiKey, bool debug)

@@ -438,11 +438,16 @@ TEST(ClaudeStreamTest, AStreamCutOffBeforeMessageStopIsAnError) {
 TEST(ClaudePolicyTest, LocalOnlyAndAnUnreadablePolicyBlockClaude) {
     const auto home = freshDir("policy");
     ScopedEnv env("GAIA_HOME", home.string());
+    ScopedEnv policy("GAIA_POLICY_FILE", (home / "policy.json").string());
     std::string why;
     EXPECT_TRUE(cloudModelsAllowed(&why));  // no file: cloud_allowed is the default
 
-    std::ofstream(home / "policy.json") << R"({"network_policy": " Cloud_Allowed "})";
+    std::ofstream(home / "policy.json") << R"({"network_policy": "cloud_allowed"})";
     EXPECT_TRUE(cloudModelsAllowed(&why));
+
+    // The shared reader takes only the exact value, as Python's does.
+    std::ofstream(home / "policy.json") << R"({"network_policy": " Cloud_Allowed "})";
+    EXPECT_FALSE(cloudModelsAllowed(&why));
 
     std::ofstream(home / "policy.json") << R"({"network_policy": "local_ai_only"})";
     EXPECT_FALSE(cloudModelsAllowed(&why));
@@ -545,6 +550,7 @@ TEST(ClaudeAgentTest, RunsAToolCallThenAnswers) {
 TEST(ClaudeAgentTest, LocalOnlyStopsTheCallBeforeAnythingIsSent) {
     const auto home = freshDir("localonly");
     ScopedEnv env("GAIA_HOME", home.string());
+    ScopedEnv policy("GAIA_POLICY_FILE", (home / "policy.json").string());
     std::ofstream(home / "policy.json") << R"({"network_policy": "local_ai_only"})";
     MockMessagesServer server;
     server.pushJson(textMessage("should not be asked"));

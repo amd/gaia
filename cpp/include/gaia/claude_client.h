@@ -43,8 +43,8 @@ struct GAIA_API ClaudeRequest {
     std::map<std::string, std::string> toolNames;
 };
 
-/// True when GAIA's network policy (<gaiaHome()>/policy.json) allows cloud models.
-/// A file that can't be read or parsed blocks them, as Python's local_only does.
+/// True when GAIA's network policy allows cloud models: !localOnly(), the same
+/// fail-closed read Python and the TUI use.
 /// @param why  Set to the reason when blocked.
 GAIA_API bool cloudModelsAllowed(std::string* why = nullptr);
 
