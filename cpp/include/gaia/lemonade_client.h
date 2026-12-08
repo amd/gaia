@@ -284,8 +284,9 @@ public:
     bool debug() const { return debug_; }
     void setDebug(bool d) { debug_ = d; http_.setDebug(d); }
 
-    /// Sends `Authorization: Bearer <key>` on every request; empty removes it.
-    void setApiKey(const std::string& key);
+    /// Sends `Authorization: Bearer <key>` on every request, or `<header>: <key>`
+    /// when @p header names one; an empty key removes it.
+    void setApiKey(const std::string& key, const std::string& header = "");
     bool hasApiKey() const { return hasApiKey_; }
 
     /// Called with each piece of reasoning a streamed reply carries; empty stops that.
@@ -338,6 +339,7 @@ private:
     std::string recipeModel_;
     bool debug_ = false;
     bool hasApiKey_ = false;
+    std::string apiKeyHeaderName_;  // the header setApiKey last set, removed on the next call
     size_t maxReplyBytes_ = LEMONADE_MAX_REPLY_BYTES;
     std::function<bool()> abortCheck_;
     StreamCallback reasoningCallback_;

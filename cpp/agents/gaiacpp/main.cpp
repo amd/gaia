@@ -115,6 +115,7 @@ struct Cli {
     std::string baseUrl;
     std::string provider;
     std::string apiKeyEnv;
+    std::string apiKeyHeader;
     std::string nativeTools;
     std::string featureTier;
     std::string cwd;
@@ -181,6 +182,8 @@ void printUsage() {
         "                            FIREWORKS_API_KEY, else the one saved in GAIA)\n"
         "  --api-key-env VAR         Variable holding the endpoint key (default\n"
         "                            GAIA_API_KEY, then LEMONADE_API_KEY)\n"
+        "  --api-key-header NAME     Send the key as 'NAME: <key>' instead of\n"
+        "                            'Authorization: Bearer <key>' (e.g. api-key)\n"
         "  --native-tools MODE       auto | always | never (OpenAI tool calls)\n"
         "  --feature-tier TIER       auto | full | compact: compact offers fewer tools\n"
         "                            for a shorter prompt (env GAIA_FEATURE_TIER)\n"
@@ -427,6 +430,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--base-url") cli.baseUrl = need(i, a);
         else if (a == "--provider") cli.provider = need(i, a);
         else if (a == "--api-key-env") cli.apiKeyEnv = need(i, a);
+        else if (a == "--api-key-header") cli.apiKeyHeader = need(i, a);
         else if (a == "--native-tools") cli.nativeTools = need(i, a);
         else if (a == "--feature-tier") cli.featureTier = need(i, a);
         else if (a == "--ctx-size") cli.ctxSize = toPositiveInt(a, need(i, a));
@@ -470,6 +474,9 @@ Cli parseArgs(int argc, char** argv) {
     }
     if (cli.prompt && !cli.promptFile.empty()) {
         usageError("pass a prompt argument or --prompt-file, not both");
+    }
+    if (!cli.apiKeyHeader.empty() && !gaia::validApiKeyHeader(cli.apiKeyHeader)) {
+        usageError("--api-key-header must be an HTTP header name such as api-key");
     }
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
@@ -517,7 +524,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
                                  j[key].dump(-1, ' ', false, gaia::json::error_handler_t::replace) +
                                  ". Fix that value in the file and run again.");
     };
-    for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "featureTier", "responseMode",
+    for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "apiKeyHeader", "featureTier", "responseMode",
                             "nativeToolCalls", "embeddingModel", "transcribeModel", "audioBaseUrl",
                             "imageModel", "mcpConfig", "provider", "reasoningEffort"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
@@ -678,6 +685,7 @@ Settings buildSettings(const Cli& cli) {
     }
     if (!cli.model.empty()) merged["modelId"] = cli.model;
     if (!cli.apiKeyEnv.empty()) merged["apiKeyEnv"] = cli.apiKeyEnv;
+    if (!cli.apiKeyHeader.empty()) merged["apiKeyHeader"] = cli.apiKeyHeader;
     if (!cli.nativeTools.empty()) merged["nativeToolCalls"] = cli.nativeTools;
     if (!cli.featureTier.empty()) merged["featureTier"] = cli.featureTier;
     if (cli.ctxSize > 0) merged["contextSize"] = cli.ctxSize;
@@ -935,7 +943,7 @@ gaia::GaiaAgent::Options unattended(gaia::GaiaAgent::Options o) {
 // The server answers and the model is on disk, before a person waits on a load.
 void checkModelOnDisk(const Cli& cli, const Settings& settings) {
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{settings.cfg.baseUrl});
-    client.setApiKey(gaia::resolveApiKey(settings.cfg));
+    client.setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
     gaia::checkServerAndModel(client, settings.cfg.modelId, settings.server, cli.yes, gaia::terminalPrompt());
 }
 
@@ -1408,7 +1416,7 @@ int runModels(int argc, char** argv) {
     // Same endpoint and key the agent itself would use.
     const Settings settings = buildSettings(cli);
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{settings.cfg.baseUrl});
-    client.setApiKey(gaia::resolveApiKey(settings.cfg));
+    client.setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
     if (isList) {
         const gaia::json models = client.listModels();
         for (const auto& m : models.value("data", gaia::json::array())) {

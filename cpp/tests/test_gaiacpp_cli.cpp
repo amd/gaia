@@ -1091,6 +1091,55 @@ TEST_F(GaiacppCli, TheSavedFireworksKeyGoesOnlyToFireworks) {
     EXPECT_EQ(mock.receivedAuthorization().back(), "Bearer users-own-key");
 }
 
+// A gateway that checks a named header gets the key there, with no Authorization, and the key
+// shows nowhere in the output, the debug log or the turn record.
+TEST_F(GaiacppCli, TheEndpointKeyGoesInTheHeaderTheUserNames) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const std::string secret = "gw-key-4f1c9a";
+    const fs::path turnLog = dir_ / "turns.jsonl";
+    const gaia::ProcessResult flag = run(mock, turnLog.string(),
+                                         " --debug --api-key-env MY_GATEWAY_KEY --api-key-header api-key",
+                                         {{"MY_GATEWAY_KEY", secret}});
+    ASSERT_EQ(flag.exitCode, 0) << flag.stderr_output;
+    ASSERT_EQ(mock.receivedHeader("api-key").size(), 1u);
+    EXPECT_EQ(mock.receivedHeader("api-key")[0], secret);
+    EXPECT_EQ(mock.receivedAuthorization()[0], "") << "the key must not also go out as a Bearer token";
+    std::ifstream in(turnLog);
+    const std::string record((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    EXPECT_FALSE(record.empty());
+    for (const std::string& text : {flag.stdout_output, flag.stderr_output, record}) {
+        EXPECT_EQ(text.find(secret), std::string::npos) << text;
+    }
+
+    // The settings file names the header the same way; the key still comes from the environment.
+    const fs::path settings = dir_ / "settings.json";
+    std::ofstream(settings) << json{{"apiKeyEnv", "MY_GATEWAY_KEY"},
+                                    {"apiKeyHeader", "Ocp-Apim-Subscription-Key"}}.dump();
+    const gaia::ProcessResult file =
+        run(mock, "", " --config \"" + settings.string() + "\"", {{"MY_GATEWAY_KEY", secret}});
+    ASSERT_EQ(file.exitCode, 0) << file.stderr_output;
+    ASSERT_EQ(mock.receivedHeader("Ocp-Apim-Subscription-Key").size(), 2u);
+    EXPECT_EQ(mock.receivedHeader("Ocp-Apim-Subscription-Key")[1], secret);
+    EXPECT_EQ(mock.receivedAuthorization()[1], "");
+}
+
+TEST_F(GaiacppCli, AnApiKeyHeaderThatIsNotAHeaderNameIsRefused) {
+    bench::MockLlmServer mock;
+    const gaia::ProcessResult flag = run(mock, "", " --api-key-header \"api key\"");
+    EXPECT_NE(flag.exitCode, 0);
+    EXPECT_NE(flag.stderr_output.find("--api-key-header"), std::string::npos) << flag.stderr_output;
+
+    const fs::path settings = dir_ / "settings.json";
+    std::ofstream(settings) << json{{"apiKeyHeader", "x: y"}}.dump();
+    const gaia::ProcessResult file = run(mock, "", " --config \"" + settings.string() + "\"");
+    EXPECT_NE(file.exitCode, 0);
+    const std::string said = file.stdout_output + file.stderr_output;
+    EXPECT_NE(said.find("apiKeyHeader"), std::string::npos) << said;
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
 TEST_F(GaiacppCli, MissingModelIsNotDownloadedWithoutAYes) {
     bench::MockLlmServer mock;
     mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":false,"size":6.2}]})");

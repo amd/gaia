@@ -14,6 +14,7 @@
 
 #include "gaia/http_client.h"
 #include "gaia/process.h"
+#include "gaia/types.h"
 
 namespace fs = std::filesystem;
 
@@ -44,7 +45,7 @@ HttpClient clientFor(const MediaEndpoint& ep, int timeoutSec) {
     HttpClientConfig cfg;
     cfg.baseUrl = ep.baseUrl;
     cfg.timeoutSec = timeoutSec;
-    if (!ep.apiKey.empty()) cfg.defaultHeaders["Authorization"] = "Bearer " + ep.apiKey;
+    if (!ep.apiKey.empty()) cfg.defaultHeaders.insert(apiKeyHeaderFor(ep.apiKey, ep.apiKeyHeader));
     return HttpClient(cfg);
 }
 

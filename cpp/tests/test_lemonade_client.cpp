@@ -355,6 +355,44 @@ TEST(LemonadeClientRequests, InvalidUtf8InAMessageIsSentNotThrown) {
     EXPECT_EQ(mock.receivedBodies().size(), 2u);
 }
 
+TEST(LemonadeClientRequests, TheKeyGoesInTheNamedHeaderOnly) {
+    bench::MockLlmServer mock;
+    LemonadeClient c(LemonadeClientConfig{mock.baseUrl()});
+    const json request = {{"model", "mock-model"},
+                          {"messages", json::array({{{"role", "user"}, {"content", "hi"}}})}};
+    c.setApiKey("k-bearer");
+    c.chatCompletions(request);
+    c.setApiKey("k-named", "api-key");
+    EXPECT_TRUE(c.hasApiKey());
+    c.chatCompletions(request);
+    c.setApiKey("k-other", "Ocp-Apim-Subscription-Key");
+    c.chatCompletions(request);
+    c.setApiKey("");
+    EXPECT_FALSE(c.hasApiKey());
+    c.chatCompletions(request);
+
+    const auto auth = mock.receivedAuthorization();
+    const auto named = mock.receivedHeader("api-key");
+    const auto other = mock.receivedHeader("Ocp-Apim-Subscription-Key");
+    ASSERT_EQ(auth.size(), 4u);
+    EXPECT_EQ(auth[0], "Bearer k-bearer");
+    EXPECT_EQ(named[0], "");
+    // A named header replaces Authorization rather than adding to it.
+    EXPECT_EQ(auth[1], "");
+    EXPECT_EQ(named[1], "k-named");
+    // Switching headers drops the previous one.
+    EXPECT_EQ(named[2], "");
+    EXPECT_EQ(other[2], "k-other");
+    EXPECT_EQ(auth[2], "");
+    // An empty key sends none.
+    EXPECT_EQ(auth[3], "");
+    EXPECT_EQ(named[3], "");
+    EXPECT_EQ(other[3], "");
+    // An SDK caller can't put the key in a header that isn't one.
+    EXPECT_THROW(c.setApiKey("k", "x\r\nInjected"), std::invalid_argument);
+    EXPECT_THROW(c.setApiKey("k", "Content-Type"), std::invalid_argument);
+}
+
 TEST(LemonadeClientLoad, ALargerLoadedWindowIsNotReloaded) {
     bench::MockLlmServer mock;  // reports mock-model loaded at ctx_size 16384
     LemonadeClient c(LemonadeClientConfig{mock.baseUrl(), "mock-model"});

@@ -167,6 +167,17 @@ public:
         return receivedAuth_;
     }
 
+    /// The @p name header of each /chat/completions request ("" when absent).
+    std::vector<std::string> receivedHeader(const std::string& name) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        std::vector<std::string> out;
+        for (const auto& h : receivedHeaders_) {
+            auto it = h.find(name);
+            out.push_back(it == h.end() ? std::string() : it->second);
+        }
+        return out;
+    }
+
     /// Authorization header of each /health request ("" when absent).
     std::vector<std::string> receivedHealthAuthorization() const {
         std::lock_guard<std::mutex> lk(mu_);
@@ -214,6 +225,7 @@ private:
                               std::lock_guard<std::mutex> lk(mu_);
                               receivedBodies_.push_back(req.body);
                               receivedAuth_.push_back(req.get_header_value("Authorization"));
+                              receivedHeaders_.push_back(req.headers);
                           }
                           ++requestCount_;
 
@@ -386,6 +398,7 @@ private:
     std::deque<std::string> sseQueue_;
     std::vector<std::string> receivedBodies_;
     std::vector<std::string> receivedAuth_;
+    std::vector<httplib::Headers> receivedHeaders_;
     std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
     std::atomic<int> loadCount_{0};
