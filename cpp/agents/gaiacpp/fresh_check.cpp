@@ -189,27 +189,76 @@ std::string headCommit(const std::string& root) {
     return r.exitCode == 0 ? firstLine(r.out) : "";
 }
 
+namespace {
+
+std::string trimmedLine(std::istream& in) {
+    std::string line;
+    if (!std::getline(in, line)) return "";
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    return line;
+}
+
+// The commit the stash names, read from the repository's own files (the work tree's `.git`, the
+// common folder a linked work tree shares, a loose ref, then packed-refs): no process. "none" when
+// there is no stash; "" when the files can't tell (a reftable repository), for the caller to ask git.
+std::string stashFromFiles(const fs::path& root) {
+    std::error_code ec;
+    fs::path gitDir = root / ".git";
+    if (fs::is_regular_file(gitDir, ec)) {
+        std::ifstream in(gitDir, std::ios::binary);
+        const std::string line = trimmedLine(in);
+        if (line.rfind("gitdir: ", 0) != 0) return "";
+        const fs::path named = fs::u8path(line.substr(8));
+        gitDir = named.is_absolute() ? named : root / named;
+    } else if (!fs::is_directory(gitDir, ec)) {
+        return "";
+    }
+    fs::path common = gitDir;
+    {
+        std::ifstream in(gitDir / "commondir", std::ios::binary);
+        const std::string line = in ? trimmedLine(in) : "";
+        if (!line.empty()) {
+            const fs::path named = fs::u8path(line);
+            common = named.is_absolute() ? named : gitDir / named;
+        }
+    }
+    if (fs::exists(common / "reftable", ec) || !fs::is_directory(common / "refs", ec)) return "";
+    {
+        std::ifstream in(common / "refs" / "stash", std::ios::binary);
+        if (in) {
+            const std::string oid = trimmedLine(in);
+            return oid.empty() || oid.rfind("ref:", 0) == 0 ? "" : oid;
+        }
+    }
+    std::ifstream packed(common / "packed-refs", std::ios::binary);
+    for (std::string line; std::getline(packed, line);) {
+        while (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::string name = " refs/stash";
+        if (line.size() > name.size() && line.compare(line.size() - name.size(), name.size(), name) == 0) {
+            return line.substr(0, line.size() - name.size());
+        }
+    }
+    return "none";
+}
+
+}  // namespace
+
 TreeState treeState(const std::string& gitRoot, int timeoutMs) {
     TreeState state;
-    if (gitRoot.empty()) return state;  // outside git: not known (the agent goes by the turn's calls)
-    // One status call gives the changes, the commit HEAD names (`# branch.oid`) and, with git 2.35 or
-    // later, how many stashes there are (`# stash N`, absent when none).
-    const GitOut status = git(
-        gitRoot, "--no-optional-locks status --porcelain=v2 --branch --show-stash -z -uall --no-renames", kListBytes,
-        timeoutMs);
+    if (gitRoot.empty()) return state;  // outside git: see folderState
+    // One status call gives the changes and the commit HEAD names (`# branch.oid`); the stash is read
+    // from the repository's files, so a snapshot is one process. Its commit, not how many stashes
+    // there are: a stash dropped and another pushed is a change.
+    const GitOut status = git(gitRoot, "--no-optional-locks status --porcelain=v2 --branch -z -uall --no-renames",
+                              kListBytes, timeoutMs);
     if (status.exitCode != 0) return state;
     const fs::path base = fs::u8path(gitRoot);
     std::string head = "?";
-    std::string stash;
     const std::vector<std::string> entries = splitNul(status.out);
     for (size_t i = 0; i < entries.size(); ++i) {
         const std::string& entry = entries[i];
         if (entry.rfind("# branch.oid ", 0) == 0) {
             head = entry.substr(13);
-            continue;
-        }
-        if (entry.rfind("# stash ", 0) == 0) {
-            stash = entry.substr(8);
             continue;
         }
         if (entry.size() < 3 || entry[1] != ' ') continue;
@@ -230,8 +279,8 @@ TreeState treeState(const std::string& gitRoot, int timeoutMs) {
         state.files[rel] = code + " " + stampOf(base / fs::u8path(rel));
         if (kind == '2') ++i;  // the old path
     }
+    std::string stash = stashFromFiles(base);
     if (stash.empty()) {
-        // No `# stash` line: none, or a git older than 2.35 that doesn't print it.
         const GitOut top = git(gitRoot, "rev-parse -q --verify refs/stash", 65536, timeoutMs);
         stash = top.exitCode == 0 ? firstLine(top.out) : "none";
     }
@@ -239,6 +288,31 @@ TreeState treeState(const std::string& gitRoot, int timeoutMs) {
     // the stash. Other branches, and a new branch at the same commit, are not a change.
     state.refs = "HEAD " + head + "\nstash " + stash + "\n";
     state.known = true;
+    return state;
+}
+
+TreeState folderState(const std::string& folder, size_t maxFiles, int walkMs) {
+    TreeState state;
+    if (folder.empty()) return state;
+    const auto started = std::chrono::steady_clock::now();
+    std::error_code ec;
+    const fs::path base = fs::u8path(folder);
+    fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        const std::string rel = slashed(it->path().lexically_relative(base));
+        const bool folderEntry = it->is_directory(ec) && !it->is_symlink(ec);
+        if (isScratchPath(rel)) {
+            if (folderEntry) it.disable_recursion_pending();
+            continue;
+        }
+        if (folderEntry) continue;
+        if (state.files.size() >= maxFiles ||
+            std::chrono::steady_clock::now() - started > std::chrono::milliseconds(walkMs)) {
+            return TreeState{};  // too large to stamp: not known
+        }
+        state.files[rel] = stampOf(it->path());
+    }
+    state.known = !ec;
     return state;
 }
 
@@ -340,6 +414,21 @@ bool isScratchPath(const std::string& relative) {
     return relative.find("/.coverage") != std::string::npos || relative.rfind(".coverage", 0) == 0;
 }
 
+bool isRebuiltCache(const std::string& relative) {
+    static const std::set<std::string> caches = {"__pycache__", ".pytest_cache", ".mypy_cache",  ".ruff_cache",
+                                                  ".hypothesis", ".nyc_output",   ".ipynb_checkpoints", "htmlcov"};
+    std::string part;
+    std::istringstream in(relative);
+    while (std::getline(in, part, '/')) {
+        if (caches.count(part)) return true;
+    }
+    for (const char* ext : {".pyc", ".pyo"}) {
+        const std::string e = ext;
+        if (relative.size() >= e.size() && relative.compare(relative.size() - e.size(), e.size(), e) == 0) return true;
+    }
+    return false;
+}
+
 std::vector<std::string> changedIgnoredFiles(const std::string& root, fs::file_time_type since, size_t maxSeen) {
     std::vector<std::string> out;
     const GitOut r = git(root, "ls-files -z --others --ignored --exclude-standard --directory");
@@ -365,17 +454,12 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         return copy;
     }
     std::error_code ec;
-    if (fs::exists(fs::u8path(root) / ".gitmodules", ec)) {
-        copy.error = "the repository has submodules";
-        return copy;
-    }
+    // Submodules and LFS files are not in the copy: still a copy to review in, not one to rerun in.
+    if (fs::exists(fs::u8path(root) / ".gitmodules", ec)) copy.partial = "the repository has submodules";
     {
         std::ifstream attributes(fs::u8path(root) / ".gitattributes", std::ios::binary);
         const std::string text((std::istreambuf_iterator<char>(attributes)), std::istreambuf_iterator<char>());
-        if (text.find("filter=lfs") != std::string::npos) {
-            copy.error = "the repository keeps files in LFS";
-            return copy;
-        }
+        if (text.find("filter=lfs") != std::string::npos) copy.partial = "the repository keeps files in LFS";
     }
     const GitOut tracked = git(root, "ls-files -z");
     if (tracked.exitCode != 0 || static_cast<size_t>(std::count(tracked.out.begin(), tracked.out.end(), '\0')) >
@@ -404,7 +488,12 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
         copy.error = "git clone failed: " + firstLine(cloned.stderr_output);
         return copy;
     }
-    if (git(dest, "-c advice.detachedHead=false checkout -q --detach " + head).exitCode != 0) {
+    // The clone's `origin` is the project itself: removed, so a command run in the copy can't push,
+    // fetch or reset there through it.
+    git(dest, "remote remove origin");
+    if (git(dest, "-c advice.detachedHead=false -c filter.lfs.smudge= -c filter.lfs.process= "
+                  "-c filter.lfs.required=false checkout -q --detach " + head)
+            .exitCode != 0) {
         copy.error = "git checkout of " + head + " failed";
         return copy;
     }
@@ -437,12 +526,14 @@ CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const 
     // What git ignores, as it is in the project (dependencies, builds), less what this run changed.
     // git can list a folder and files inside it (`__pycache__/` and its `.pyc` files when only `*.pyc`
     // is ignored): what is inside a linked folder is already there. One that can't be linked is left
-    // out and said: the copy is still made, and what needs it (a rerun) is skipped.
+    // out and said: the copy is still made, and what needs it (a rerun) is skipped. Caches a run only
+    // rebuilds are left out: a project can hold hundreds of `__pycache__` folders, each a junction
+    // (one process) on Windows.
     const GitOut ignored = git(root, "ls-files -z --others --ignored --exclude-standard --directory");
     std::vector<std::string> done;
     for (const auto& entry : splitNul(ignored.out)) {
         const std::string rel = withoutSlash(entry);
-        if (rel.empty()) continue;
+        if (rel.empty() || isRebuiltCache(rel)) continue;
         if (std::any_of(done.begin(), done.end(), [&](const std::string& d) { return within(rel, d); })) continue;
         done.push_back(rel);
         if (!linkTree(fs::u8path(root) / fs::u8path(rel), fs::u8path(dest) / fs::u8path(rel), rel, leaveOut,
@@ -500,6 +591,11 @@ std::string changeDiff(const CleanCopy& copy, const std::string& base, size_t ma
         text = text.substr(0, cut) + "\n[... the diff goes on; read the files in the copy for the rest]";
     }
     return text;
+}
+
+std::vector<std::string> changedPaths(const CleanCopy& copy, const std::string& base) {
+    if (copy.dir.empty()) return {};
+    return splitNul(git(copy.dir, "diff --cached --name-only -z " + (base.empty() ? std::string("HEAD") : base)).out);
 }
 
 std::vector<std::string> statusLines(const std::string& dir) {

@@ -6,8 +6,11 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <thread>
 
 #include <gaia/process.h>
@@ -158,6 +161,8 @@ TEST(FreshCheck, TheDiffIsAgainstTheProjectAsTheTurnBegan) {
 }
 
 // What a clean copy can't hold, or would take too long to make, is not checked rather than misjudged.
+// Submodules and LFS files: a copy is made without them (a reviewer can still work in it) and says so,
+// so no test is rerun there.
 TEST(FreshCheck, NoCopyOfWhatACopyWouldGetWrong) {
     if (!haveGit()) GTEST_SKIP() << "git is not installed";
     const fs::path dest = fs::temp_directory_path() / perProcess("gaia_fresh_nope");
@@ -165,14 +170,17 @@ TEST(FreshCheck, NoCopyOfWhatACopyWouldGetWrong) {
         Repo repo("gaia_fresh_submodules");
         write(repo.root / ".gitmodules", "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n");
         const fresh::CleanCopy copy = fresh::makeCleanCopy(repo.root.u8string(), dest.u8string(), {});
-        EXPECT_TRUE(copy.dir.empty());
-        EXPECT_NE(copy.error.find("submodules"), std::string::npos) << copy.error;
+        EXPECT_FALSE(copy.dir.empty()) << copy.error;
+        EXPECT_NE(copy.partial.find("submodules"), std::string::npos) << copy.partial;
+        fresh::removeTree(dest.u8string());
     }
     {
         Repo repo("gaia_fresh_lfs");
         write(repo.root / ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n");
         const fresh::CleanCopy copy = fresh::makeCleanCopy(repo.root.u8string(), dest.u8string(), {});
-        EXPECT_NE(copy.error.find("LFS"), std::string::npos) << copy.error;
+        EXPECT_FALSE(copy.dir.empty()) << copy.error;
+        EXPECT_NE(copy.partial.find("LFS"), std::string::npos) << copy.partial;
+        fresh::removeTree(dest.u8string());
     }
     {
         Repo repo("gaia_fresh_bignew");
@@ -259,6 +267,81 @@ TEST(FreshCheck, ACommitOrAStashIsAChange) {
     EXPECT_TRUE(fresh::treeChanged(stashed, fresh::treeState(root))) << "a stash dropped";
 }
 
+namespace {
+std::string stashOf(const fs::path& repo) {
+    const ProcessResult r =
+        ProcessRunner::run("git -C " + fresh::shellQuoted(repo.u8string()) + " rev-parse -q --verify refs/stash", 30000);
+    return r.stdout_output.substr(0, r.stdout_output.find_first_of("\r\n"));
+}
+}  // namespace
+
+// The stash is told by its commit, not by how many stashes there are: one dropped and another pushed
+// is a change. Read from the repository's files: a loose ref, a packed one, or a linked work tree's
+// shared folder.
+TEST(FreshCheck, AStashSwappedForAnotherIsAChange) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    Repo repo("gaia_fresh_stash_swap");
+    const std::string root = repo.root.u8string();
+    write(repo.root / "src" / "app.ts", "export const changed = 1;\n");
+    ASSERT_EQ(git(repo.root, "-c user.email=t@t -c user.name=t stash -q"), 0);
+    const fresh::TreeState first = fresh::treeState(root);
+    ASSERT_TRUE(first.known);
+    EXPECT_NE(first.refs.find(stashOf(repo.root)), std::string::npos) << first.refs;
+    ASSERT_EQ(git(repo.root, "stash drop -q"), 0);
+    write(repo.root / "src" / "app.ts", "export const changed = 2;\n");
+    ASSERT_EQ(git(repo.root, "-c user.email=t@t -c user.name=t stash -q"), 0);
+    const fresh::TreeState second = fresh::treeState(root);
+    EXPECT_TRUE(fresh::treeChanged(first, second)) << "one stash for another, the count the same";
+    ASSERT_EQ(git(repo.root, "pack-refs --all"), 0);
+    EXPECT_FALSE(fresh::treeChanged(second, fresh::treeState(root))) << "the same stash, packed";
+    const fs::path sibling = repo.root.parent_path() / (repo.root.filename().u8string() + "_wt");
+    fs::remove_all(sibling);
+    ASSERT_EQ(git(repo.root, "worktree add -q --detach " + fresh::shellQuoted(sibling.u8string())), 0);
+    const fresh::TreeState there = fresh::treeState(sibling.u8string());
+    EXPECT_NE(there.refs.find(stashOf(repo.root)), std::string::npos) << "a linked work tree shares the stash: "
+                                                                      << there.refs;
+    std::error_code ec;
+    git(repo.root, "worktree remove --force " + fresh::shellQuoted(sibling.u8string()));
+    fs::remove_all(sibling, ec);
+}
+
+// A snapshot is one git process, stash or none (it was two without a stash).
+TEST(FreshCheck, ASnapshotIsOneGitProcess) {
+#ifdef _WIN32
+    GTEST_SKIP() << "counts calls through a POSIX shell wrapper";
+#else
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    Repo repo("gaia_fresh_one_call");
+    const ProcessResult where = ProcessRunner::run("command -v git", 10000);
+    const std::string real = where.stdout_output.substr(0, where.stdout_output.find_first_of("\r\n"));
+    ASSERT_FALSE(real.empty());
+    const fs::path bin = repo.root.parent_path() / (repo.root.filename().u8string() + "_bin");
+    fs::remove_all(bin);
+    const fs::path calls = bin / "calls";
+    write(bin / "git", "#!/bin/sh\necho x >> '" + calls.u8string() + "'\nexec '" + real + "' \"$@\"\n");
+    fs::permissions(bin / "git", fs::perms::owner_all);
+    const char* old = std::getenv("PATH");
+    const std::string saved = old ? old : "";
+    auto count = [&](const std::string& what) {
+        fs::remove(calls);
+        setenv("PATH", (bin.u8string() + ":" + saved).c_str(), 1);
+        const fresh::TreeState state = fresh::treeState(repo.root.u8string());
+        setenv("PATH", saved.c_str(), 1);
+        EXPECT_TRUE(state.known) << what;
+        std::ifstream in(calls);
+        size_t lines = 0;
+        for (std::string line; std::getline(in, line);) ++lines;
+        return lines;
+    };
+    EXPECT_EQ(count("no stash"), 1u);
+    write(repo.root / "src" / "app.ts", "export const changed = 1;\n");
+    ASSERT_EQ(git(repo.root, "-c user.email=t@t -c user.name=t stash -q"), 0);
+    EXPECT_EQ(count("a stash"), 1u);
+    std::error_code ec;
+    fs::remove_all(bin, ec);
+#endif
+}
+
 // Only HEAD and the stash count: a new branch at the same commit, or a commit on another branch from
 // a sibling work tree, is not this turn's change.
 TEST(FreshCheck, OtherBranchesMovingIsNoChange) {
@@ -280,13 +363,29 @@ TEST(FreshCheck, OtherBranchesMovingIsNoChange) {
     fs::remove_all(sibling, ec);
 }
 
-// Outside git the tree is not known: no walk at the turn's start, whatever the folder's size (the
-// agent goes by what the turn's calls could have written).
-TEST(FreshCheck, OutsideGitTheTreeIsNotKnown) {
+// Outside git a folder small enough is stamped file by file: an edit, a new file or a removed one is
+// a change, a cache rewritten is not. Past the bound in files it is not known (the agent then goes by
+// what the turn's commands could have written).
+TEST(FreshCheck, OutsideGitASmallFolderIsStamped) {
     const fs::path dir = fs::temp_directory_path() / perProcess("gaia_fresh_nogit");
     fs::remove_all(dir);
     write(dir / "a.py", "x = 1\n");
+    write(dir / "pkg" / "b.py", "y = 1\n");
     EXPECT_FALSE(fresh::treeState("").known);
+    const fresh::TreeState start = fresh::folderState(dir.u8string());
+    ASSERT_TRUE(start.known);
+    EXPECT_EQ(start.files.size(), 2u);
+    write(dir / "pkg" / "__pycache__" / "b.cpython-312.pyc", "bytes");
+    EXPECT_FALSE(fresh::treeChanged(start, fresh::folderState(dir.u8string()))) << "a cache";
+    write(dir / "pkg" / "b.py", "y = 22\n");
+    const fresh::TreeState edited = fresh::folderState(dir.u8string());
+    EXPECT_TRUE(fresh::treeChanged(start, edited)) << "an edit";
+    write(dir / "c.py", "z = 1\n");
+    const fresh::TreeState added = fresh::folderState(dir.u8string());
+    EXPECT_TRUE(fresh::treeChanged(edited, added)) << "a new file";
+    fs::remove(dir / "a.py");
+    EXPECT_TRUE(fresh::treeChanged(added, fresh::folderState(dir.u8string()))) << "a file removed";
+    EXPECT_FALSE(fresh::folderState(dir.u8string(), 1).known) << "past the bound";
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
@@ -342,6 +441,58 @@ TEST(FreshCheck, AFolderGitListsWithFilesInsideIsLinkedOnce) {
     EXPECT_TRUE(fs::exists(root / "pkg" / "__pycache__" / "__init__.cpython-312.pyc"));
     std::error_code ec;
     fs::remove_all(root, ec);
+}
+
+// Caches a run only rebuilds are left out of the copy, not linked one by one (on Windows each folder
+// link was a process: 200 `__pycache__` folders took ~10 s). A dependency folder is still linked.
+TEST(FreshCheck, RebuiltCachesAreNotLinked) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    const fs::path root = fs::temp_directory_path() / perProcess("gaia_fresh_caches");
+    fs::remove_all(root);
+    write(root / ".gitignore", "__pycache__/\n.pytest_cache/\nnode_modules/\n");
+    for (int i = 0; i < 3; ++i) write(root / ("pkg" + std::to_string(i)) / "__init__.py", "x = 1\n");
+    git(root, "init -q");
+    git(root, "-c user.email=t@t -c user.name=t add -A");
+    git(root, "-c user.email=t@t -c user.name=t commit -q -m base");
+    for (int i = 0; i < 3; ++i) {
+        write(root / ("pkg" + std::to_string(i)) / "__pycache__" / "__init__.cpython-312.pyc", "bytes");
+    }
+    write(root / ".pytest_cache" / "v" / "cache" / "lastfailed", "{}");
+    write(root / "node_modules" / "dep" / "index.js", "module.exports = 1;\n");
+    const fs::path dest = root.parent_path() / (root.filename().u8string() + "_copy");
+    const fresh::CleanCopy copy = fresh::makeCleanCopy(root.u8string(), dest.u8string(), {});
+    ASSERT_FALSE(copy.dir.empty()) << copy.error;
+    for (const std::string& linked : copy.linked) {
+        EXPECT_FALSE(fresh::isRebuiltCache(fs::u8path(linked).generic_u8string())) << linked;
+    }
+    EXPECT_EQ(copy.linked.size(), 1u) << "node_modules only";
+    EXPECT_FALSE(fs::exists(dest / "pkg0" / "__pycache__"));
+    EXPECT_TRUE(fs::exists(dest / "node_modules" / "dep" / "index.js"));
+    fresh::removeTree(dest.u8string());
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
+// The copy is a clone whose `origin` was the project: removed, so a command run in the copy (a
+// replayed `git push`, `git fetch`) can't reach the project through it. What changeDiff staged is
+// listed by path.
+TEST(FreshCheck, TheCopyCannotReachTheProjectThroughGit) {
+    if (!haveGit()) GTEST_SKIP() << "git is not installed";
+    Repo repo("gaia_fresh_noremote");
+    write(repo.root / "src" / "app.ts", "export const changed = 1;\n");
+    write(repo.root / "docs" / "guide.md", "new\n");
+    const fs::path dest = fs::temp_directory_path() / perProcess("gaia_fresh_noremote_copy");
+    const fresh::CleanCopy copy = fresh::makeCleanCopy(repo.root.u8string(), dest.u8string(), {});
+    ASSERT_FALSE(copy.dir.empty()) << copy.error;
+    const ProcessResult remotes = ProcessRunner::run("git -C " + fresh::shellQuoted(dest.u8string()) + " remote", 30000);
+    EXPECT_EQ(remotes.stdout_output.find_first_not_of(" \r\n"), std::string::npos) << remotes.stdout_output;
+    EXPECT_NE(git(dest, "push -q origin HEAD:refs/heads/from-copy"), 0);
+    EXPECT_NE(git(repo.root, "rev-parse -q --verify refs/heads/from-copy"), 0) << "nothing pushed into the project";
+    EXPECT_FALSE(fresh::changeDiff(copy, "", 100000).empty());
+    std::vector<std::string> paths = fresh::changedPaths(copy, "");
+    std::sort(paths.begin(), paths.end());
+    EXPECT_EQ(paths, (std::vector<std::string>{"docs/guide.md", "src/app.ts"}));
+    fresh::removeTree(dest.u8string());
 }
 
 // Untracked files the user had before the turn, untouched, are not the turn's change.

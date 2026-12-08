@@ -1106,7 +1106,7 @@ void GaiaAgent::onTurnStart() {
         // The tree as the turn began: whether the turn changed anything is read from it at the end.
         turnFolder_ = fs::current_path(ec).u8string();
         turnGitRoot_ = fresh::gitRoot(turnFolder_);
-        turnTree_ = fresh::treeState(turnGitRoot_);
+        turnTree_ = turnGitRoot_.empty() ? fresh::folderState(turnFolder_) : fresh::treeState(turnGitRoot_);
         // The base a fresh check diffs against: HEAD, or a stash commit only when the user had
         // uncommitted edits to tracked files.
         if (config().freshReview && !turnCheckDir_.empty() && !turnGitRoot_.empty() && turnTree_.known) {
@@ -3440,13 +3440,17 @@ bool shellChangesCode(const std::string& command) {
     return shellEditsFiles(command) && !shellWritesOnlyTemp(command);
 }
 
+bool isDocPath(const std::string& path) {
+    static const std::regex doc(R"((?:^|[/\\])(?:README|CHANGELOG|LICENSE)[^/\\]*$|\.(?:md|mdx|rst|txt)$)",
+                                std::regex::icase);
+    return std::regex_search(path, doc);
+}
+
 // A write a test run could depend on; docs and notes leave an earlier run standing.
 bool changesCode(const GaiaAgent::CallSeen& c) {
     if ((c.name != "file_write" && c.name != "file_edit") || !c.succeeded) return false;
     if (!c.args.is_object() || !c.args.contains("path") || !c.args["path"].is_string()) return true;
-    static const std::regex doc(R"((?:^|[/\\])(?:README|CHANGELOG|LICENSE)[^/\\]*$|\.(?:md|mdx|rst|txt)$)",
-                                std::regex::icase);
-    return !std::regex_search(c.args["path"].get<std::string>(), doc);
+    return !isDocPath(c.args["path"].get<std::string>());
 }
 
 std::string comparablePath(std::string p) {
@@ -3479,15 +3483,43 @@ bool isUnder(const std::string& path, const std::string& folder) {
     return path.compare(0, prefix.size(), prefix) == 0;
 }
 
-// Whether `path` (absolute) is under a temp folder: /tmp, /var/tmp, /dev/shm or the system's.
-bool underTempFolder(const std::string& rawPath) {
-    const std::string path = comparablePath(rawPath);
-    if (!isAbsolutePath(path)) return false;
-    std::vector<std::string> temps = {"/tmp", "/var/tmp", "/dev/shm"};
+std::string parentOf(const std::string& p);
+
+// A path as the file system sees it: `..` and `.` resolved, and the links on the part that exists
+// followed (/tmp/x linked to /app is /app).
+std::string resolvedPath(const std::string& path) {
     std::error_code ec;
-    const std::string sysTemp = comparablePath(fs::temp_directory_path(ec).u8string());
-    if (!ec && !sysTemp.empty()) temps.push_back(sysTemp);
-    return std::any_of(temps.begin(), temps.end(), [&](const std::string& t) { return isUnder(path, t); });
+    const fs::path normal = fs::u8path(path).lexically_normal();
+    const fs::path real = fs::weakly_canonical(normal, ec);
+    return comparablePath((ec ? normal : real).generic_u8string());
+}
+
+// Whether `path` (absolute) is scratch in a temp folder (/tmp, /var/tmp, /dev/shm or the system's):
+// under one once `..` and links are resolved, and not in a project kept there, that is not under the
+// folder GAIA runs in nor inside a git work tree.
+bool underTempFolder(const std::string& rawPath) {
+    const std::string given = comparablePath(rawPath);
+    if (!isAbsolutePath(given)) return false;
+    const std::string path = resolvedPath(given);
+    std::vector<std::string> temps;
+    std::error_code ec;
+    for (const std::string& t : {std::string("/tmp"), std::string("/var/tmp"), std::string("/dev/shm"),
+                                fs::temp_directory_path(ec).u8string()}) {
+        if (t.empty()) continue;
+        temps.push_back(comparablePath(t));
+        temps.push_back(resolvedPath(t));
+    }
+    const auto temp = std::find_if(temps.begin(), temps.end(), [&](const std::string& t) { return isUnder(path, t); });
+    if (temp == temps.end()) return false;
+    const std::string here = resolvedPath(fs::current_path(ec).u8string());
+    if (!ec && !std::any_of(temps.begin(), temps.end(), [&](const std::string& t) { return isUnder(t, here); }) &&
+        isUnder(path, here)) {
+        return false;  // the project GAIA runs in lives in a temp folder
+    }
+    for (std::string dir = parentOf(path); dir.size() > temp->size(); dir = parentOf(dir)) {
+        if (fs::exists(fs::u8path(dir) / ".git", ec)) return false;  // a repository kept in a temp folder
+    }
+    return true;
 }
 
 // Whether each part of a command that edits files names only files under a temp folder:
@@ -3498,8 +3530,25 @@ bool shellWritesOnlyTemp(const std::string& command) {
     static const std::regex inPlace(R"(^(?:sed|perl|tee)$)");
     static const std::regex redirect(R"(^[0-9&]?>>?(.*)$)");
     bool any = false;
-    for (const std::string& segment : shellSegments(command)) {
-        if (!shellEditsFiles(segment)) continue;
+    for (const std::string& piece : shellSegments(command)) {
+        if (!shellEditsFiles(piece)) continue;
+        // A redirect with no space before it (`echo x>/app/f.py`) is a word of its own.
+        std::string segment;
+        char quote = 0;
+        for (size_t i = 0; i < piece.size(); ++i) {
+            const char ch = piece[i];
+            if (quote) {
+                if (ch == quote) quote = 0;
+            } else if (ch == '"' || ch == '\'') {
+                quote = ch;
+            } else if ((ch == '>' || ch == '<') && i > 0 && !std::isspace(static_cast<unsigned char>(piece[i - 1])) &&
+                       piece[i - 1] != '>' && piece[i - 1] != '<' && piece[i - 1] != '&' &&
+                       !(std::isdigit(static_cast<unsigned char>(piece[i - 1])) &&
+                         (i == 1 || std::isspace(static_cast<unsigned char>(piece[i - 2]))))) {
+                segment += ' ';
+            }
+            segment += ch;
+        }
         std::vector<std::string> words;
         for (std::sregex_iterator it(segment.begin(), segment.end(), word), end; it != end; ++it) {
             std::string w = it->str();
@@ -3520,8 +3569,13 @@ bool shellWritesOnlyTemp(const std::string& command) {
                 else if (i + 1 < words.size()) files.push_back(words[++i]);
                 continue;
             }
+            if (w == "<" || w == "<<<") {  // what it reads, not a file it writes
+                ++i;
+                continue;
+            }
+            if (w[0] == '<') continue;
             if (!edits) continue;  // `echo text > file`: only the redirect writes
-            if (w == "-e" || w == "--expression" || w == "-E") {
+            if (w == "-e" || w == "--expression" || (w == "-E" && words[0] == "perl")) {
                 ++i;  // its script
                 scriptSeen = true;
                 continue;
@@ -3954,22 +4008,54 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
     return std::nullopt;
 }
 
-bool GaiaAgent::reviewSettled(const std::vector<CallSeen>& calls, size_t quietCalls) {
-    // The reviewer's own test files are written in a temp folder (the clean copy), so every write
-    // counts here, unlike for the agent's last change.
-    size_t lastChange = 0;
-    bool changed = false;
+namespace {
+
+// The reviewer's last write: its test files are in a temp folder (the clean copy), so every write
+// counts here, unlike for the agent's last change. calls.size() when it wrote nothing.
+size_t reviewerLastWrite(const std::vector<GaiaAgent::CallSeen>& calls) {
+    size_t last = calls.size();
     for (size_t i = 0; i < calls.size(); ++i) {
-        const CallSeen& c = calls[i];
+        const GaiaAgent::CallSeen& c = calls[i];
         const bool shellEdit = c.name == "bash_execute" && c.succeeded && c.args.is_object() &&
                                c.args.contains("command") && c.args["command"].is_string() &&
-                               shellChangesCode(c.args["command"].get<std::string>());
-        if (changesCode(c) || shellEdit) {
-            lastChange = i;
-            changed = true;
+                               shellEditsFiles(c.args["command"].get<std::string>());
+        if (changesCode(c) || shellEdit) last = i;
+    }
+    return last;
+}
+
+// A call that reads the project's code, not a test: the reviewer is still finding what to test.
+bool readsCode(const GaiaAgent::CallSeen& c) {
+    static const std::regex source(
+        R"((?:^|[\s'"=])([\w./-]+)\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|c|cc|cpp|cxx|h|hpp|java|kt|rb|php|cs|swift)\b)",
+        std::regex::icase);
+    std::string text;
+    if (c.name == "file_read" && c.args.is_object() && c.args.contains("path") && c.args["path"].is_string()) {
+        text = " " + c.args["path"].get<std::string>();
+    } else if (c.name == "bash_execute" && c.args.is_object() && c.args.contains("command") &&
+               c.args["command"].is_string()) {
+        const std::string command = c.args["command"].get<std::string>();
+        if (namesTestRunner(command) || GaiaAgent::commandMayWrite(command)) return false;
+        text = command;
+    } else {
+        return false;
+    }
+    for (std::sregex_iterator it(text.begin(), text.end(), source), end; it != end; ++it) {
+        std::string name = (*it)[1].str();
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return std::tolower(ch); });
+        if (name.find("test") == std::string::npos && name.find("spec") == std::string::npos &&
+            name.find("gaia_review") == std::string::npos) {
+            return true;
         }
     }
-    if (!changed) return false;  // no test written yet
+    return false;
+}
+
+}  // namespace
+
+bool GaiaAgent::reviewSettled(const std::vector<CallSeen>& calls, size_t quietCalls) {
+    const size_t lastChange = reviewerLastWrite(calls);
+    if (lastChange == calls.size()) return false;  // no test written yet
     const TestRunScan scan = scanTestRuns(calls);
     size_t firstPass = calls.size();
     for (const auto& [key, run] : scan.latest) {
@@ -3977,27 +4063,171 @@ bool GaiaAgent::reviewSettled(const std::vector<CallSeen>& calls, size_t quietCa
         if (!run.passed) return false;                     // a failure it is still looking into
         firstPass = (std::min)(firstPass, run.at);
     }
-    return firstPass < calls.size() && calls.size() - 1 - firstPass >= quietCalls;
+    if (firstPass == calls.size()) return false;
+    // Quiet since its tests passed and since it last read the code it is testing: one still reading
+    // is finding its next case.
+    size_t from = firstPass;
+    for (size_t i = firstPass + 1; i < calls.size(); ++i) {
+        if (readsCode(calls[i])) from = i;
+    }
+    return calls.size() - 1 - from >= quietCalls;
+}
+
+std::optional<std::string> GaiaAgent::reviewerOpenFailure(const std::vector<CallSeen>& calls) {
+    const size_t lastChange = reviewerLastWrite(calls);
+    if (lastChange == calls.size()) return std::nullopt;
+    const TestRunScan scan = scanTestRuns(calls);
+    const TestRunSeen* failed = nullptr;
+    for (const auto& [key, run] : scan.latest) {
+        if (run.ignored || run.at < lastChange || run.passed) continue;
+        if (!failed || run.at > failed->at) failed = &run;
+    }
+    if (!failed || failed->at >= calls.size()) return std::nullopt;
+    std::string text = readShellRun(calls[failed->at].output).text;
+    if (text.size() > 700) {
+        size_t cut = text.size() - 700;
+        while (cut < text.size() && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) ++cut;
+        text = "..." + text.substr(cut);
+    }
+    std::string command = failed->command;
+    if (command.size() > 200) command = command.substr(0, 197) + "...";
+    return "`" + command + "`, which ends:\n" + text;
+}
+
+namespace {
+
+// Whether code given to an interpreter writes or runs something: opens a file to write, removes,
+// renames or copies one, or starts a process.
+bool codeWrites(const std::string& code) {
+    static const std::regex writes(
+        R"(\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?['"][rbt]*[wax+])"
+        R"(|\.write(?:_text|_bytes|lines)?\s*\(|writeFile|appendFile|createWriteStream|\bsubprocess\b|\bshutil\b)"
+        R"(|child_process|\bfs\.(?:rm|cp|mv|mkdir|rename|unlink|truncate)|File\.(?:write|delete|open))"
+        R"(|\b(?:unlink|remove|rmtree|rmdir|rename|makedirs|mkdir|copyfile|copytree|chmod|truncate|symlink|)"
+        R"(system|popen|spawn|exec[a-z]*)\s*\()");
+    return std::regex_search(code, writes);
+}
+
+// Whether a command sends output into a file: a `>` or `>>` outside quotes whose target is not a
+// discard (`/dev/null`, `nul` in any case, `$null`) or another stream (`2>&1`, `>&2`); `&>` too.
+bool redirectsIntoFile(const std::string& command) {
+    char quote = 0;
+    bool escaped = false;
+    for (size_t i = 0; i < command.size(); ++i) {
+        const char ch = command[i];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (ch == '\\' && quote != '\'') {
+            escaped = true;
+            continue;
+        }
+        if (quote) {
+            if (ch == quote) quote = 0;
+            continue;
+        }
+        if (ch == '"' || ch == '\'') {
+            quote = ch;
+            continue;
+        }
+        if (ch != '>') continue;
+        size_t j = i + 1;
+        if (j < command.size() && (command[j] == '>' || command[j] == '|')) ++j;
+        if (j < command.size() && command[j] == '&') {  // into another stream
+            i = j;
+            continue;
+        }
+        while (j < command.size() && (command[j] == ' ' || command[j] == '\t')) ++j;
+        size_t k = j;
+        while (k < command.size() && std::string(" \t\r\n;&|<>()").find(command[k]) == std::string::npos) ++k;
+        std::string target = command.substr(j, k - j);
+        target.erase(std::remove_if(target.begin(), target.end(), [](char c) { return c == '"' || c == '\''; }),
+                     target.end());
+        std::transform(target.begin(), target.end(), target.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        static const std::set<std::string> discards = {"/dev/null", "nul", "nul:", "$null", "/dev/stdout", "/dev/stderr"};
+        if (!discards.count(target)) return true;
+        i = k == 0 ? i : k - 1;
+    }
+    return false;
+}
+
+// A piece of a command that only shows, finds or asks something: text and listings, a test run (its
+// caches aside), a version or help, a download shown on screen, a stream edit not in place, a
+// read-only git.
+bool onlyReads(const std::string& segment) {
+    if (onlyShowsText(segment) || onlyFindsOrShows(segment)) return true;
+    static const std::regex tests(
+        R"(^\s*(?:(?:python[0-9.]*|py)(?:\.exe)?\s+(?:-\S+\s+)*-m\s+)?(?:pytest|py\.test|unittest)(?:\s|$))"
+        R"(|^\s*(?:npx\s+)?(?:jest|vitest|mocha)(?:\s|$))",
+        std::regex::icase);
+    static const std::regex version(R"(^\s*\S+\s+(?:--version|-[vV]|--help|-h|version)\s*$)");
+    static const std::regex verbs(
+        R"(^\s*(?:stat|file|diff|cmp|du|df|ps|whoami|uname|date|id|hostname|which|where|test|\[|jq|nproc|free|)"
+        R"(uptime|md5sum|sha\d*sum|od|hexdump|strings|nl|cut|tr|rg|ag|ack|zcat|zgrep|printenv)(?:\s|$))",
+        std::regex::icase);
+    static const std::regex sed(R"(^\s*sed\s)");
+    static const std::regex inPlace(R"(\s(?:-[a-zA-Z]*i|--in-place)\b)");
+    static const std::regex curl(R"(^\s*curl(?:\.exe)?\s)", std::regex::icase);
+    static const std::regex curlSaves(R"(\s(?:-[a-zA-Z]*[oODc]\b|--output|--remote-name|--dump-header|--cookie-jar))");
+    static const std::regex awk(R"(^\s*[gm]?awk\s)");
+    static const std::regex git(
+        R"(^\s*(?:[A-Za-z_]\w*=\S*\s+)*git(?:\s+(?:-C|-c)\s+\S+|\s+--no-pager)*\s+)"
+        R"((?:status|diff|log|show|rev-parse|ls-files|ls-tree|describe|blame|shortlog|grep|cat-file)(?:\s|$))");
+    if (std::regex_search(segment, tests) || std::regex_search(segment, version) ||
+        std::regex_search(segment, verbs) || std::regex_search(segment, git)) {
+        return true;
+    }
+    if (std::regex_search(segment, sed)) return !std::regex_search(segment, inPlace);
+    if (std::regex_search(segment, curl)) return !std::regex_search(segment, curlSaves);
+    if (std::regex_search(segment, awk)) {
+        return segment.find('>') == std::string::npos && segment.find("system(") == std::string::npos;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool GaiaAgent::commandMayWrite(const std::string& command) {
+    if (redirectsIntoFile(command) || shellEditsFiles(command)) return true;
+    // Writes that read like showing: `sort -o out`, `find -fprint out` or `-delete`, inline code
+    // that opens a file to write, removes, renames or runs something.
+    static const std::regex sortOut(R"((?:^|[\s;&|(])sort\b[^;&|\n]*\s(?:-[a-zA-Z]*o|--output)\b)");
+    static const std::regex findWrites(R"(\s-(?:fprint0?|fprintf|fls|delete|exec|execdir|ok|okdir)\b)");
+    static const std::regex inlineCode(
+        R"((?:^|[\s;&|(])(?:python[0-9.]*|py|node|deno|bun|ruby|perl)(?:\.exe)?\s+(?:-\S+\s+)*-[ceE]\s)",
+        std::regex::icase);
+    if (std::regex_search(command, sortOut) || std::regex_search(command, findWrites)) return true;
+    // Each redirect left goes to a discard or another stream: blanked, so `&>/dev/null` doesn't split
+    // the command into a piece of its own.
+    static const std::regex quiet(R"([0-9&]?>>?\s*(?:&[0-9-]|/dev/null|/dev/stdout|/dev/stderr|nul:?|\$null))",
+                                  std::regex::icase);
+    for (const std::string& segment : shellSegments(std::regex_replace(command, quiet, " "))) {
+        if (segment.find_first_not_of(" \t\r") == std::string::npos) continue;
+        if (std::regex_search(segment, inlineCode) && codeWrites(segment)) return true;
+        if (!onlyReads(segment)) return true;
+    }
+    return false;
 }
 
 bool GaiaAgent::turnMadeChanges() const {
-    // In git: the working tree, HEAD and the stash against the turn's start, a fact, not a reading of
-    // the commands. Outside git (or when git fails): whether anything this turn ran could have written
-    // a file, a file tool's write or edit, or any command but one that only shows or finds text.
+    // The files as they are against the turn's start, a fact, not a reading of the commands: in git
+    // the working tree, HEAD and the stash; outside git every file of a folder small enough to stamp.
+    // Past that (a large folder outside git, or git failing): whether anything this turn ran could
+    // have written a file, a file tool's write or edit, or a command that may write.
     if (turnTree_.known) {
-        const fresh::TreeState now = fresh::treeState(turnGitRoot_);
+        const fresh::TreeState now =
+            turnGitRoot_.empty() ? fresh::folderState(turnFolder_) : fresh::treeState(turnGitRoot_);
         if (now.known) return fresh::treeChanged(turnTree_, now);
     }
-    static const std::regex quietRedirect(R"(\d?>&\d|\d?>\s*/dev/null|\d?>\s*NUL\b)");
     for (const auto& c : turnToolCalls()) {
         if ((c.name == "file_write" || c.name == "file_edit") && c.succeeded) return true;
         if (c.name != "bash_execute" || !c.args.is_object() || !c.args.contains("command") ||
             !c.args["command"].is_string()) {
             continue;
         }
-        const std::string command = c.args["command"].get<std::string>();
-        const bool redirects = std::regex_replace(command, quietRedirect, " ").find('>') != std::string::npos;
-        if (redirects || (!onlyShowsText(command) && !onlyFindsOrShows(command))) return true;
+        if (commandMayWrite(c.args["command"].get<std::string>())) return true;
     }
     return false;
 }
@@ -4007,9 +4237,38 @@ std::vector<std::pair<std::string, std::string>> GaiaAgent::passingTestRuns(cons
     std::vector<std::pair<std::string, std::string>> out;
     for (const auto& [key, run] : scan.latest) {
         if (run.ignored || !run.passed || (scan.changed && run.at < scan.lastChange)) continue;
+        // A test run is one a test runner starts: not output that reads like a summary, nor a
+        // command the answer named.
+        const std::optional<RunnerAt> runner = runnerAt(run.command);
+        if (!runner || onlySetsUpRunner(run.command.substr(runner->partFrom, runner->partTo - runner->partFrom))) {
+            continue;
+        }
         out.emplace_back(run.command, run.cwd);
     }
     return out;
+}
+
+std::vector<GaiaAgent::CallSeen> GaiaAgent::callsOutside(const std::vector<CallSeen>& calls,
+                                                         const std::string& copyDir) {
+    if (copyDir.empty()) return calls;
+    const std::string dir = comparablePath(copyDir);
+    std::vector<CallSeen> out;
+    for (const CallSeen& c : calls) {
+        if (c.name == "bash_execute" && c.args.is_object() && c.args.contains("command") &&
+            c.args["command"].is_string()) {
+            const std::string command = comparablePath(c.args["command"].get<std::string>());
+            const std::string cwd = readShellRun(c.output).cwd;
+            if (command.find(dir) != std::string::npos || (!cwd.empty() && isUnder(comparablePath(cwd), dir))) {
+                continue;
+            }
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+bool GaiaAgent::onlyDocs(const std::vector<std::string>& paths) {
+    return !paths.empty() && std::all_of(paths.begin(), paths.end(), [](const std::string& p) { return isDocPath(p); });
 }
 
 std::optional<std::string> GaiaAgent::failedScriptNote(const std::string& answer, const std::vector<CallSeen>& calls) {
@@ -4901,6 +5160,8 @@ std::optional<std::string> GaiaAgent::unrunCommandNote(const std::string& reques
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    // What ran in the fresh check's copy (removed once the check ended) shows nothing about the project.
+    if (!turnCheckDir_.empty()) seen = callsOutside(seen, (fs::u8path(turnCheckDir_) / "clean").u8string());
     const auto test = unsupportedTestClaim(reviewedPart(answer), seen, turnRequest());
     if (!test) return std::nullopt;
     std::string why = test->reason;
@@ -5207,20 +5468,208 @@ std::string GaiaAgent::freshReviewBrief(const std::string& copyDir, const std::s
            "(quoted), and what happened. Last, a line exactly `FAILING: <number of failing tests>`.";
 }
 
-// The part of a test command to run again: up to the end of the part that starts the runner, with
-// what sets it up before (`cd`, `export`). What follows (`| tail -3`, `&& git commit`, `&& git log
-// main..`) is not the test, and in the copy may fail for its own reasons. The whole command when
-// cutting it would split a quoted string.
-std::string rerunPart(const std::string& command) {
-    const std::optional<RunnerAt> runner = runnerAt(command);
-    if (!runner || runner->partTo >= command.size()) return command;
-    std::string part = command.substr(0, runner->partTo);
-    if (std::count(part.begin(), part.end(), '\'') % 2 != 0 || std::count(part.begin(), part.end(), '"') % 2 != 0 ||
-        std::count(part.begin(), part.end(), '(') != std::count(part.begin(), part.end(), ')')) {
-        return command;
+namespace {
+
+// The steps of a command at its top level: cut at `;`, `&&`, `||`, `&` and newlines outside quotes,
+// parentheses, `$(...)`, backquotes and compound commands (`for ... done`, `if ... fi`, `{ ... }`).
+// A pipeline is one step, and a heredoc's body belongs to the step that opens it. `text` is `original`
+// with comments and text no shell runs blanked (same length).
+std::vector<std::pair<size_t, size_t>> topLevelSteps(const std::string& text, const std::string& original) {
+    static const std::regex assignment(R"([A-Za-z_]\w*=.*)");
+    static const std::regex heredoc(R"(^<<-?\s*(['"]?)([A-Za-z_]\w*)\1)");
+    std::vector<std::pair<std::string, bool>> docs;  // pending heredocs: delimiter, tabs stripped
+    static const std::set<std::string> opens = {"if", "for", "while", "until", "case", "select", "{"};
+    static const std::set<std::string> closes = {"fi", "done", "esac", "}"};
+    static const std::set<std::string> keepsCommand = {"then", "do", "else", "elif", "if", "while", "until", "!", "time"};
+    std::vector<std::pair<size_t, size_t>> steps;
+    size_t from = 0;
+    int depth = 0;
+    int nested = 0;
+    char quote = 0;
+    bool back = false;
+    bool atCommand = true;
+    const auto cut = [&](size_t at, size_t skip) {
+        steps.emplace_back(from, at);
+        from = at + skip;
+        atCommand = true;
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char ch = text[i];
+        if (quote) {
+            if (ch == '\\' && quote == '"') ++i;
+            else if (ch == quote) quote = 0;
+            continue;
+        }
+        if (ch == '\\') {
+            ++i;
+            continue;
+        }
+        if (ch == '"' || ch == '\'') {
+            quote = ch;
+            atCommand = false;
+            continue;
+        }
+        if (ch == '`') {
+            back = !back;
+            continue;
+        }
+        if (back) continue;
+        if (ch == '(') {
+            ++depth;
+            atCommand = true;
+            continue;
+        }
+        if (ch == ')') {
+            if (depth > 0) --depth;
+            atCommand = false;
+            continue;
+        }
+        const bool top = depth == 0 && nested == 0;
+        if (ch == '\n' && !docs.empty()) {
+            // The bodies follow this line, each up to a line holding only its delimiter.
+            size_t at = i + 1;
+            for (const auto& [word, tabs] : docs) {
+                while (at < original.size()) {
+                    const size_t eol = original.find('\n', at);
+                    const size_t stop = eol == std::string::npos ? original.size() : eol;
+                    std::string line = original.substr(at, stop - at);
+                    if (tabs) line.erase(0, (std::min)(line.size(), line.find_first_not_of('\t')));
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    at = stop + 1;
+                    if (line == word) break;
+                }
+            }
+            docs.clear();
+            if (at > original.size()) {
+                i = original.size();
+                break;
+            }
+            i = at - 1;  // the newline after the last delimiter
+            if (top) cut(i, 1);
+            else atCommand = true;
+            continue;
+        }
+        if (ch == ';' || ch == '\n') {
+            if (top && !(ch == ';' && i + 1 < text.size() && text[i + 1] == ';')) cut(i, 1);
+            else atCommand = true;
+            continue;
+        }
+        if (ch == '&') {
+            const bool redirect = (i > 0 && text[i - 1] == '>') || (i + 1 < text.size() && text[i + 1] == '>');
+            if (redirect) continue;
+            const size_t skip = i + 1 < text.size() && text[i + 1] == '&' ? 2 : 1;
+            if (top) cut(i, skip);
+            else atCommand = true;
+            i += skip - 1;
+            continue;
+        }
+        if (ch == '|') {
+            const bool orOp = i + 1 < text.size() && text[i + 1] == '|';
+            if (orOp && top) {
+                cut(i, 2);
+                ++i;
+                continue;
+            }
+            if (orOp) ++i;
+            atCommand = true;
+            continue;
+        }
+        if (ch == '<' && original.compare(i, 2, "<<") == 0 && original.compare(i, 3, "<<<") != 0) {
+            std::smatch m;
+            const std::string rest = original.substr(i, 80);
+            if (std::regex_search(rest, m, heredoc)) {
+                docs.emplace_back(m[2].str(), rest.compare(0, 3, "<<-") == 0);
+                i += static_cast<size_t>(m.length(0)) - 1;
+            }
+            continue;
+        }
+        if (std::isspace(static_cast<unsigned char>(ch))) continue;
+        size_t end = i;
+        while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end])) &&
+               std::string(";&|()<>`\"'").find(text[end]) == std::string::npos) {
+            ++end;
+        }
+        if (end == i) continue;  // < or >
+        const std::string word = text.substr(i, end - i);
+        if (atCommand) {
+            if (opens.count(word)) ++nested;
+            else if (closes.count(word) && nested > 0) --nested;
+            atCommand = keepsCommand.count(word) > 0 || opens.count(word) > 0 ||
+                        std::regex_match(word, assignment);
+        }
+        i = end - 1;
     }
-    while (!part.empty() && std::isspace(static_cast<unsigned char>(part.back()))) part.pop_back();
-    return part.empty() ? command : part;
+    steps.emplace_back(from, text.size());
+    return steps;
+}
+
+// Absolute paths a command writes to: redirect and tee targets (discards and other streams aside).
+std::vector<std::string> absoluteWrites(const std::string& command) {
+    std::vector<std::string> out;
+    static const std::regex redirect(R"re((?:^|[^<])>>?\|?\s*(["']?)(/[^\s;&|<>()"']*|[A-Za-z]:[\\/][^\s;&|<>()"']*)\1)re");
+    static const std::regex tee(R"((?:^|[\s;&|(])tee\s+((?:-\S+\s+)*)((?:[^\s;&|<>()]+\s*)+))");
+    static const std::set<std::string> discards = {"/dev/null", "/dev/stdout", "/dev/stderr"};
+    for (std::sregex_iterator it(command.begin(), command.end(), redirect), end; it != end; ++it) {
+        if (!discards.count((*it)[2].str())) out.push_back((*it)[2].str());
+    }
+    for (std::sregex_iterator it(command.begin(), command.end(), tee), end; it != end; ++it) {
+        std::istringstream files((*it)[2].str());
+        for (std::string f; files >> f;) {
+            if (isAbsolutePath(f) && !discards.count(f)) out.push_back(f);
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+std::optional<std::string> GaiaAgent::rerunPart(const std::string& command, const std::string& root) {
+    const std::optional<RunnerAt> runner = runnerAt(command);
+    if (!runner) return std::nullopt;
+    const std::string text = withoutInertText(command);
+    const std::vector<std::pair<size_t, size_t>> steps = topLevelSteps(text, command);
+    static const std::regex setup(
+        R"(^\s*(?:cd|pushd|popd|export|unset|set|source|\.|ulimit|umask|shopt|conda\s+activate|nvm\s+use)(?:\s|$))"
+        R"(|^\s*(?:[A-Za-z_]\w*=\S*\s*)+$)");
+    std::string out;
+    bool found = false;
+    const auto trimmed = [](std::string t) {
+        const size_t a = t.find_first_not_of(" \t\r\n");
+        if (a == std::string::npos) return std::string();
+        return t.substr(a, t.find_last_not_of(" \t\r\n") - a + 1);
+    };
+    for (const auto& [from, to] : steps) {
+        const std::string step = trimmed(command.substr(from, to - from));
+        if (step.empty()) continue;
+        if (runner->at >= from && runner->at < to) {
+            // The runner's step, without what its output is piped into (`| tail -3`, `| tee log`).
+            size_t stop = to;
+            if (runner->partTo < to && text[runner->partTo] == '|' && text.compare(runner->partTo, 2, "||") != 0) {
+                stop = runner->partTo;
+            }
+            out += (out.empty() ? "" : " && ") + trimmed(command.substr(from, stop - from));
+            found = true;
+            break;
+        }
+        if (std::regex_search(step, setup)) out += (out.empty() ? "" : " && ") + step;
+    }
+    if (!found) return std::nullopt;
+    while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
+    while (!out.empty() && std::isspace(static_cast<unsigned char>(out.front()))) out.erase(0, 1);
+    // What would run must not change the project or what lies outside the copy.
+    const std::string runs = withoutInertText(out);
+    static const std::regex git(R"((?:^|[\s;&|(`{"'])(?:[A-Za-z_]\w*=\S*\s+)*git(?:\.exe)?\s)");
+    static const std::regex fixer(
+        R"(\s--fix\b|\s--write\b|(?:^|[\s;&|(])(?:gofmt\s+(?:-\S+\s+)*-w|black|isort|autopep8|ruff\s+format)\b)");
+    if (std::regex_search(runs, git) || std::regex_search(runs, fixer) || shellEditsFiles(runs) ||
+        codeWrites(runs)) {
+        return std::nullopt;
+    }
+    const std::string base = comparablePath(root);
+    for (const std::string& target : absoluteWrites(runs)) {
+        if (base.empty() || !isUnder(resolvedPath(target), resolvedPath(base))) return std::nullopt;
+    }
+    return out;
 }
 
 std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
@@ -5271,7 +5720,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
     if (!copy.dir.empty()) {
         // 3. The tests that passed in the project, run again in the copy: not where an ignored file or
         // folder could not be linked into it (a run would fail for that, not for the change).
-        for (const auto& [command, folder] : copy.notLinked.empty() ? runs : decltype(runs){}) {
+        for (const auto& [command, folder] : copy.notLinked.empty() && copy.partial.empty() ? runs : decltype(runs){}) {
             const int budget = (std::min)(600, secondsLeft() / 2);
             if (budget < 30 || isCancelled()) break;
             const std::string where = folder.empty() ? copy.dir : fresh::movedCommand(folder, root, copy.dir);
@@ -5283,7 +5732,12 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             for (const auto& [name, value] : agentShell.environment()) {
                 shell.setEnv(name, fresh::movedCommand(value, root, copy.dir));
             }
-            const std::string moved = fresh::movedCommand(rerunPart(command), root, copy.dir);
+            const std::optional<std::string> part = rerunPart(command, root);
+            if (!part) {
+                logStep({{"kind", "fresh_check"}, {"rerun_skipped", headOf(command, 200)}});
+                continue;
+            }
+            const std::string moved = fresh::movedCommand(*part, root, copy.dir);
             const ProcessResult r = shell.run(moved, budget * 1000, 400000);
             const json shown = {{"cwd", shell.cwd()},
                                 {"exit_code", r.exitCode},
@@ -5312,9 +5766,19 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
         // Untracked files that were there before the turn and are untouched are not its change.
         const std::vector<std::string> notChanged =
             fresh::untouchedSince(turnTree_, fresh::treeState(turnGitRoot_));
-        const std::string diff = reviewSeconds >= kReviewMinSeconds && !isCancelled() && reviewerCanRun
-                                     ? fresh::changeDiff(copy, turnBaseCommit_, kReviewDiffChars, notChanged)
-                                     : "";
+        // Not where a folder the project needs (dependencies) could not be linked into the copy: its
+        // tests would fail for that, not for the change.
+        const bool folderMissing = std::any_of(copy.notLinked.begin(), copy.notLinked.end(), [&](const std::string& rel) {
+            return fs::is_directory(fs::u8path(root) / fs::u8path(rel), ec);
+        });
+        std::string diff = reviewSeconds >= kReviewMinSeconds && !isCancelled() && reviewerCanRun && !folderMissing
+                               ? fresh::changeDiff(copy, turnBaseCommit_, kReviewDiffChars, notChanged)
+                               : "";
+        // Nor for a change only to docs: there is no behaviour to test.
+        if (!diff.empty() && onlyDocs(fresh::changedPaths(copy, turnBaseCommit_))) {
+            logStep({{"kind", "fresh_check"}, {"reviewer_skipped", "docs only"}});
+            diff.clear();
+        }
         if (diff.find_first_not_of(" \t\r\n") != std::string::npos) {
             const std::vector<std::string> before = fresh::statusLines(copy.dir);
             const std::vector<std::string> projectBefore = fresh::statusLines(root);
@@ -5354,6 +5818,8 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             // nothing new: a review costs about a third of a run's added cost, and finds little after its
             // first passing round.
             std::atomic<bool> settled{false};
+            std::atomic<int> stoppedBy{0};  // 1 its tests settled, 2 the turn was cancelled, 3 out of time
+            std::vector<CallSeen> reviewerCalls;
             try {
                 releaseNpu();
                 GaiaAgent reviewer(rc, ro);
@@ -5367,8 +5833,16 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
                     return approved ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::UNATTENDED;
                 });
                 const auto hardStop = deadline + std::chrono::seconds(10);
-                reviewer.setCancelCheck([this, hardStop, &settled] {
-                    return settled.load() || isCancelled() || std::chrono::steady_clock::now() >= hardStop;
+                reviewer.setCancelCheck([this, hardStop, &settled, &stoppedBy] {
+                    const int why = settled.load()   ? 1
+                                    : isCancelled() ? 2
+                                    : std::chrono::steady_clock::now() >= hardStop ? 3
+                                                                                   : 0;
+                    if (why) {
+                        int none = 0;
+                        stoppedBy.compare_exchange_strong(none, why);
+                    }
+                    return why != 0;
                 });
                 GaiaAgent* const watched = &reviewer;
                 reviewer.setStepLogger([this, watched, &settled](const json& step) {
@@ -5386,6 +5860,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
                 });
                 result = reviewer.processQuery(freshReviewBrief(copy.dir, turnRequest(), diff), rc.maxSteps);
                 answer = stripReasoning(result.value("result", ""));
+                for (const auto& c : reviewer.turnToolCalls()) reviewerCalls.push_back({c.name, c.args, c.output, c.succeeded});
             } catch (const std::exception& e) {
                 logStep({{"kind", "fresh_check"}, {"reviewer_error", headOf(e.what(), 400)}});
             }
@@ -5423,8 +5898,20 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
             const bool counted = std::regex_search(answer, m, failing);
             // Stopped when its tests last passed: nothing it found fails.
             const int failures = counted ? std::stoi(m[1].str()) : settled.load() ? 0 : -1;
+            const char* const stops[] = {"", "settled", "turn_cancelled", "out_of_time"};
+            const std::string stop = stoppedBy.load() ? stops[stoppedBy.load()] : result.value("status", "");
             logStep({{"kind", "fresh_check"}, {"reviewer_failing", failures}, {"reviewer_files", added.size()},
-                     {"reviewer_status", result.value("status", "")}, {"reviewer_stopped_early", settled.load()}});
+                     {"reviewer_status", result.value("status", "")}, {"reviewer_stopped_early", settled.load()},
+                     {"reviewer_stop", stop}, {"reviewer_calls", reviewerCalls.size()}});
+            // Stopped before its answer (out of time or steps) with its own tests failing: what it has.
+            const std::optional<std::string> open =
+                !counted && !settled.load() ? reviewerOpenFailure(reviewerCalls) : std::nullopt;
+            if (open) {
+                parts.push_back("A reviewer that saw only the task and your diff wrote tests in a clean copy and was "
+                                "stopped before it finished; the last run of its tests failed: " + *open +
+                                (keptTests.empty() ? std::string() : "\nIts tests, to read or run:" + keptTests) +
+                                "\n\nA failure is evidence, not proof: check it against the task's words.");
+            }
             if (failures > 0) {
                 parts.push_back("A reviewer that saw only the task and your diff wrote tests in a clean copy, and " +
                                 std::to_string(failures) + (failures == 1 ? " fails" : " fail") +
@@ -5451,7 +5938,7 @@ std::optional<std::string> GaiaAgent::freshCheckNote(int seconds) {
     }
     if (parts.empty()) return std::nullopt;
     std::string note = "[Check before finishing: fresh check] Your final change was checked apart from this "
-                       "conversation.";
+                       "conversation, in a copy now removed.";
     for (const auto& part : parts) note += "\n\n" + part;
     note += "\n\nFix what is real and test it, then give your whole final answer again.";
     return note;

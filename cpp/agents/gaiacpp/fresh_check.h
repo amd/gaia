@@ -34,6 +34,11 @@ struct TreeState {
 };
 TreeState treeState(const std::string& gitRoot, int timeoutMs = 30000);
 
+/// Outside git: every file under `folder` but scratch paths, and a stamp for each, so whether a turn
+/// changed anything is a fact there too. Not `known` past `maxFiles` files or `walkMs` (a large
+/// folder), where the agent goes by what the turn's commands could have written.
+TreeState folderState(const std::string& folder, size_t maxFiles = 20000, int walkMs = 2000);
+
 /// Removes `path` and what is under it without following a link: a symbolic link, or on Windows a
 /// junction, is removed itself, and what it points to is left as it was.
 void removeTree(const std::string& path);
@@ -57,6 +62,10 @@ std::string privateTempDir(const std::string& prefix);
 /// tools rewrite on every run (bytecode, logs, build info): never a sign of a change that matters.
 bool isScratchPath(const std::string& relative);
 
+/// Whether a path (relative, '/'-separated) is a cache a run only rebuilds: bytecode, test, type and
+/// coverage caches. The clean copy leaves these out rather than linking each one.
+bool isRebuiltCache(const std::string& relative);
+
 /// Files under `root` that git ignores and that were written after `since`, relative and sorted,
 /// scratch paths left out. At most `maxSeen` files are looked at.
 std::vector<std::string> changedIgnoredFiles(const std::string& root, std::filesystem::file_time_type since,
@@ -68,15 +77,18 @@ struct CleanCopy {
     std::vector<std::string> untracked;  // files copied in that git doesn't track yet (relative)
     std::vector<std::string> linked;     // what the copy links to in the project (ignored files and folders)
     std::vector<std::string> notLinked;  // ignored files or folders that could not be linked (relative)
+    std::string partial;  // why the copy lacks part of the project (submodules, LFS files); "" when whole
 };
 
 /// A copy of `root` as git would hand it on: HEAD, then the changes not committed yet, then the
 /// untracked files git doesn't ignore. Each ignored file or folder is linked from `root`, except
-/// those in `leaveOut` (relative paths), which the copy doesn't have. Where a symbolic link can't be
+/// those in `leaveOut` (relative paths) and rebuilt caches (isRebuiltCache), which the copy doesn't have. Where a symbolic link can't be
 /// made (Windows without the privilege), a folder is linked as a junction and a file as a hard link
-/// or a copy; remove the copy with removeTree, which leaves what a junction points to. No copy (an error) for a repository too large to copy in time, one with submodules or
-/// LFS files (the copy would lack them), new files too large to copy, or a new file that could not be
-/// copied. An ignored file or folder that could not be linked is left out and listed in `notLinked`.
+/// or a copy; remove the copy with removeTree, which leaves what a junction points to. The copy has
+/// no remote: nothing run in it reaches the project through git. No copy (an error) for a repository
+/// with no commit or too large to copy in time, new files too large to copy, or a new file that could
+/// not be copied. With submodules or LFS files the copy is made without them and says so in `partial`.
+/// An ignored file or folder that could not be linked is left out and listed in `notLinked`.
 CleanCopy makeCleanCopy(const std::string& root, const std::string& dest, const std::vector<std::string>& leaveOut);
 
 /// `command` with each mention of `root` (as a whole path or its start) pointed at `copy`.
@@ -86,6 +98,9 @@ std::string movedCommand(const std::string& command, const std::string& root, co
 /// copied in but those in `notChanged` (there before the turn), as a diff, at most `maxChars`.
 std::string changeDiff(const CleanCopy& copy, const std::string& base, size_t maxChars,
                        const std::vector<std::string>& notChanged = {});
+
+/// The paths changeDiff staged in the copy against `base` (HEAD when empty), relative.
+std::vector<std::string> changedPaths(const CleanCopy& copy, const std::string& base);
 
 /// Lines of `git status --porcelain -uall` in `dir`, for telling what a later step added.
 std::vector<std::string> statusLines(const std::string& dir);

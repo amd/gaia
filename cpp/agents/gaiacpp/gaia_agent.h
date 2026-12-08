@@ -202,9 +202,29 @@ public:
     /// The latest run of each test command that passed after the last code change, as
     /// {command, folder it ran in}: what a clean copy of the change should pass too.
     static std::vector<std::pair<std::string, std::string>> passingTestRuns(const std::vector<CallSeen>& calls);
+    /// Whether a shell command could have written a file: anything but one that only shows, finds or
+    /// asks (text, a listing, a test run, a version, a download to the screen, a read-only git), or one
+    /// of those that sends output into a file, or runs inline code that writes, or `sort -o`. What
+    /// decides whether a turn changed anything in a folder outside git too large to stamp.
+    static bool commandMayWrite(const std::string& command);
     /// The fresh reviewer has nothing new: after its last edit its tests ran and all passed, and
     /// `quietCalls` more calls changed nothing. It is stopped then, its tests counted as passing.
     static bool reviewSettled(const std::vector<CallSeen>& calls, size_t quietCalls);
+    /// The reviewer's own tests as it left them, when it stopped before its answer: the last run of
+    /// them after its last edit that failed, as the command and the end of its output; nullopt when
+    /// none failed (or it wrote or ran none).
+    static std::optional<std::string> reviewerOpenFailure(const std::vector<CallSeen>& calls);
+    /// The part of a passing test command to run again in a clean copy: the part that starts the
+    /// runner, with the `cd`, `export` or `source` lines before it; what follows (`| tail`, `&& git
+    /// commit`) and other steps before it (edits, installs, git) left out. nullopt when no runner starts
+    /// it, or what would run uses git, edits source files, runs a fixer or writes to an absolute path
+    /// outside `root`: a rerun must not change the project or anything outside the copy.
+    static std::optional<std::string> rerunPart(const std::string& command, const std::string& root);
+    /// The calls a claim is judged on: not those run in `copyDir` (the fresh check's clean copy, gone
+    /// once the check ends), whatever they printed.
+    static std::vector<CallSeen> callsOutside(const std::vector<CallSeen>& calls, const std::string& copyDir);
+    /// Whether every path is documentation (README, CHANGELOG, LICENSE, .md, .rst, .txt).
+    static bool onlyDocs(const std::vector<std::string>& paths);
     static constexpr size_t kReviewQuietCalls = 6;
     /// The fresh reviewer's limits: steps, the least time worth starting it with, and the diff it is
     /// shown (the stat comes first, so a long change is still named in full).
