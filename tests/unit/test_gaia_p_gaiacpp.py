@@ -1,0 +1,447 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""`gaia -p` and `gaia --cli` run gaiacpp; `--harness gaiapy` runs the Python agent.
+
+The binary is found by the same resolver the apps use, from a scratch
+GAIA_HOME and GAIA_GAIACPP_PATH; only the process start is stubbed, and the
+argv it gets is asserted whole, since gaiacpp rejects an option it doesn't know.
+"""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from gaia import cli, harness_cli, print_mode
+from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+from gaia.daemon.sidecars.errors import PlatformError
+
+
+class _Proc:
+    def __init__(self, code):
+        self.code = code
+
+    def wait(self, timeout=None):
+        return self.code
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    gaia_home = tmp_path / "gaia-home"
+    gaia_home.mkdir()
+    monkeypatch.setenv("GAIA_HOME", str(gaia_home))
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", gaia_home / "config.json")
+    monkeypatch.delenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, raising=False)
+    monkeypatch.delenv("GAIA_MODEL_ID", raising=False)
+    monkeypatch.setattr("gaia.frozen.is_frozen", lambda: False)
+    return gaia_home
+
+
+@pytest.fixture
+def gaiacpp(home):
+    """An installed gaiacpp in GAIA's bin dir, where a download puts it."""
+    binary = home / "bin" / fetch.native_flagship_executable_name()
+    binary.parent.mkdir()
+    binary.write_bytes(b"native agent")
+    binary.chmod(0o755)
+    return binary
+
+
+class _Started(list):
+    """Every argv handed to a process start; the process exits with ``code``."""
+
+    code = 0
+
+    def popen(self, argv):
+        self.append(argv)
+        return _Proc(self.code)
+
+
+@pytest.fixture
+def started(monkeypatch):
+    calls = _Started()
+    monkeypatch.setattr(harness_cli.subprocess, "Popen", calls.popen)
+    return calls
+
+
+@pytest.fixture(autouse=True)
+def server(monkeypatch):
+    """GAIA's model-server start-up, as `gaia -p` asks for it before gaiacpp runs."""
+    reached = MagicMock(return_value="http://127.0.0.1:1/api/v1")
+    monkeypatch.setattr(print_mode, "_start_server", reached)
+    return reached
+
+
+@pytest.fixture
+def python_run(monkeypatch):
+    run = MagicMock(return_value=0)
+    monkeypatch.setattr(print_mode, "run", run)
+    return run
+
+
+def _main(monkeypatch, argv):
+    monkeypatch.setattr(sys, "argv", ["gaia", *argv])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    return exc.value.code
+
+
+def test_p_runs_gaiacpp_with_every_flag_it_honors(
+    monkeypatch, gaiacpp, started, python_run
+):
+    code = _main(
+        monkeypatch,
+        [
+            "-p",
+            "hi there",
+            "--model",
+            "Gemma-4-E4B-it-GGUF",
+            "--base-url",
+            "http://127.0.0.1:1/api/v1",
+            "--output-format",
+            "json",
+            "--max-steps",
+            "3",
+            "--yes",
+            "--no-web",
+            "--no-skills",
+            "--dangerously-skip-permissions",
+        ],
+    )
+    assert code == 0
+    assert started == [
+        [
+            str(gaiacpp),
+            "-p",
+            "--model",
+            "Gemma-4-E4B-it-GGUF",
+            "--base-url",
+            "http://127.0.0.1:1/api/v1",
+            "--output-format",
+            "json",
+            "--max-steps",
+            "3",
+            "--yes",
+            "--no-web",
+            "--no-skills",
+            "--dangerously-skip-permissions",
+            "--",
+            "hi there",
+        ]
+    ]
+    python_run.assert_not_called()
+
+
+def test_a_plain_p_passes_nothing_gaiacpp_was_not_asked_for(
+    monkeypatch, gaiacpp, started
+):
+    assert _main(monkeypatch, ["-p", "hi"]) == 0
+    assert started == [[str(gaiacpp), "-p", "--", "hi"]]
+
+
+def test_the_model_server_is_started_first_without_loading_a_model(
+    monkeypatch, gaiacpp, started, server
+):
+    _main(monkeypatch, ["-p", "hi", "--model", "m", "--base-url", "http://h:1/api/v1"])
+    server.assert_called_once_with("m", "http://h:1/api/v1", preload=False)
+
+
+def test_a_model_server_that_cannot_start_stops_the_run(
+    monkeypatch, gaiacpp, started, server, capsys
+):
+    server.side_effect = print_mode.PrintModeError(
+        "The model server could not be started."
+    )
+    assert _main(monkeypatch, ["-p", "hi"]) == 1
+    assert "could not be started" in capsys.readouterr().err
+    assert started == []
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_gaiacpp_exit_code_is_gaias(monkeypatch, gaiacpp, started, code):
+    started.code = code
+    assert _main(monkeypatch, ["-p", "hi"]) == code
+
+
+def test_full_access_also_skips_permissions_as_it_does_in_gaia(
+    monkeypatch, gaiacpp, started
+):
+    _main(monkeypatch, ["-p", "hi", "--full-access"])
+    argv = started[0]
+    assert "--full-access" in argv and "--dangerously-skip-permissions" in argv
+    assert argv[-2:] == ["--", "hi"]
+
+
+def test_bare_p_leaves_stdin_to_gaiacpp(monkeypatch, gaiacpp, started):
+    _main(monkeypatch, ["-p", "--output-format", "json"])
+    assert started == [[str(gaiacpp), "-p", "--output-format", "json"]]
+
+
+def test_a_dash_prompt_stays_the_prompt(monkeypatch, gaiacpp, started):
+    _main(monkeypatch, ["--print=-rf everything"])
+    assert started[0][-2:] == ["--", "-rf everything"]
+
+
+def test_an_empty_prompt_is_refused_before_gaiacpp_starts(
+    monkeypatch, gaiacpp, started, capsys
+):
+    assert _main(monkeypatch, ["-p", "  "]) == 1
+    assert "empty prompt" in capsys.readouterr().err
+    assert started == []
+
+
+@pytest.mark.parametrize(
+    "flags, named",
+    [
+        (["--attempts", "2"], "--attempts"),
+        (["--time-limit", "30"], "--time-limit"),
+        (["--disallowed-tools", "search_web"], "--disallowed-tools"),
+        (["--output-format", "json", "--verbose"], "--verbose"),
+        (["--model", "hybrid"], "--model hybrid"),
+    ],
+)
+def test_a_flag_gaiacpp_cannot_honor_is_a_usage_error(
+    monkeypatch, gaiacpp, started, python_run, capsys, flags, named
+):
+    assert _main(monkeypatch, ["-p", "hi", *flags]) == 2
+    err = capsys.readouterr().err
+    assert named in err
+    assert "gaia -p --harness gaiapy" in err
+    assert started == []
+    python_run.assert_not_called()
+
+
+_GAIACPP_ONLY = [
+    ["--prompt-file", "task.md"],
+    ["--cwd", "project"],
+    ["--config", "settings.json"],
+    ["--mcp-config", "mcp.json"],
+    ["--api-key-env", "MY_KEY"],
+    ["--native-tools", "always"],
+]
+
+
+def test_p_passes_gaiacpp_its_own_switches(monkeypatch, gaiacpp, started):
+    flags = [word for flag in _GAIACPP_ONLY[1:] for word in flag]
+    assert _main(monkeypatch, ["-p", "hi", *flags]) == 0
+    assert started == [
+        [
+            str(gaiacpp),
+            "-p",
+            "--api-key-env",
+            "MY_KEY",
+            "--native-tools",
+            "always",
+            "--config",
+            "settings.json",
+            "--mcp-config",
+            "mcp.json",
+            "--cwd",
+            "project",
+            "--",
+            "hi",
+        ]
+    ]
+
+
+def test_a_prompt_file_reaches_gaiacpp_in_place_of_a_prompt(
+    monkeypatch, gaiacpp, started
+):
+    assert _main(monkeypatch, ["-p", "--prompt-file", "task.md"]) == 0
+    assert started == [[str(gaiacpp), "-p", "--prompt-file", "task.md"]]
+
+
+def test_a_prompt_file_with_a_prompt_is_a_usage_error(
+    monkeypatch, gaiacpp, started, capsys
+):
+    assert _main(monkeypatch, ["-p", "hi", "--prompt-file", "task.md"]) == 2
+    assert "--prompt-file can't be combined" in capsys.readouterr().err
+    assert started == []
+
+
+@pytest.mark.parametrize("flag", _GAIACPP_ONLY, ids=lambda flag: flag[0])
+def test_a_flag_only_gaiacpp_has_is_a_usage_error_on_the_python_agent(
+    monkeypatch, gaiacpp, started, python_run, capsys, flag
+):
+    prompt = [] if flag[0] == "--prompt-file" else ["hi"]
+    assert _main(monkeypatch, ["-p", *prompt, "--harness", "gaiapy", *flag]) == 2
+    err = capsys.readouterr().err
+    assert flag[0] in err
+    assert "the Python agent" in err and "`gaia -p` without --harness" in err
+    assert started == []
+    python_run.assert_not_called()
+
+
+@pytest.mark.parametrize("flag", _GAIACPP_ONLY, ids=lambda flag: flag[0])
+def test_a_gaiacpp_switch_without_p_is_a_usage_error(monkeypatch, capsys, flag):
+    assert _main(monkeypatch, [*flag, "chat"]) == 2
+    err = capsys.readouterr().err
+    assert flag[0] in err and "only applies to -p" in err
+
+
+def test_native_tools_takes_only_the_modes_gaiacpp_has(monkeypatch, started, capsys):
+    assert _main(monkeypatch, ["-p", "hi", "--native-tools", "sometimes"]) == 2
+    assert "--native-tools" in capsys.readouterr().err
+    assert started == []
+
+
+@pytest.mark.parametrize("setting", ["last_model", "default_model"])
+def test_a_saved_hybrid_model_is_refused_like_model_hybrid(
+    monkeypatch, home, gaiacpp, started, python_run, capsys, setting
+):
+    (home / "config.json").write_text(json.dumps({setting: "hybrid"}), "utf-8")
+    assert _main(monkeypatch, ["-p", "hi"]) == 2
+    err = capsys.readouterr().err
+    assert f"({setting}) is hybrid" in err
+    assert "gaiapy -p" in err
+    assert started == []
+    python_run.assert_not_called()
+
+
+def test_model_flag_overrides_a_saved_hybrid_model(monkeypatch, home, gaiacpp, started):
+    (home / "config.json").write_text(json.dumps({"last_model": "hybrid"}), "utf-8")
+    assert _main(monkeypatch, ["-p", "hi", "--model", "m"]) == 0
+    assert started[0][2:4] == ["--model", "m"]
+
+
+def test_missing_gaiacpp_names_the_fix_and_never_runs_python(
+    monkeypatch, home, started, python_run, capsys
+):
+    assert _main(monkeypatch, ["-p", "hi"]) == 1
+    err = capsys.readouterr().err
+    assert "gaiacpp" in err and "isn't installed" in err
+    assert "gaia agent-program download" in err
+    assert "gaia -p --harness gaiapy" in err
+    assert str(home / "bin") in err
+    assert started == []
+    python_run.assert_not_called()
+
+
+def test_missing_gaiacpp_with_json_prints_one_error_record(
+    monkeypatch, home, started, capsys
+):
+    assert _main(monkeypatch, ["-p", "hi", "--output-format", "json"]) == 1
+    record = json.loads(capsys.readouterr().out)
+    assert record["is_error"] is True
+    assert "gaia agent-program download" in record["error"]
+
+
+def test_a_pc_gaiacpp_is_not_built_for_says_so(
+    monkeypatch, home, started, python_run, capsys
+):
+    def _no_build(platform_key=None):
+        raise PlatformError("gaiacpp is not built for this kind of PC (linux-riscv)")
+
+    monkeypatch.setattr(gaiacpp_fetch, "asset_name", _no_build)
+    assert _main(monkeypatch, ["-p", "hi"]) == 1
+    err = capsys.readouterr().err
+    assert "isn't built for this kind of PC" in err
+    assert "gaia -p --harness gaiapy" in err
+    assert started == []
+    python_run.assert_not_called()
+
+
+def test_a_gaiacpp_that_fails_its_checksum_never_runs(
+    monkeypatch, gaiacpp, started, capsys
+):
+    record = gaiacpp.parent / fetch.NATIVE_INSTALL_RECORD_NAME
+    record.write_text(
+        json.dumps({"sha256": hashlib.sha256(b"something else").hexdigest()}),
+        encoding="utf-8",
+    )
+    assert _main(monkeypatch, ["-p", "hi"]) == 1
+    assert "Refusing to run it" in capsys.readouterr().err
+    assert started == []
+
+
+def test_gaiacpp_path_naming_this_program_is_refused(
+    monkeypatch, home, started, capsys
+):
+    monkeypatch.setenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, sys.executable)
+    assert _main(monkeypatch, ["-p", "hi"]) == 1
+    err = capsys.readouterr().err
+    assert "this gaia program" in err
+    assert fetch.NATIVE_FLAGSHIP_PATH_ENV in err
+    assert started == []
+
+
+def test_a_gaiacpp_that_cannot_start_says_why(monkeypatch, gaiacpp, capsys):
+    def _refuse(argv):
+        raise PermissionError("Access is denied")
+
+    monkeypatch.setattr(harness_cli.subprocess, "Popen", _refuse)
+    assert _main(monkeypatch, ["-p", "hi"]) == 1
+    err = capsys.readouterr().err
+    assert f"could not start {gaiacpp}" in err and "Access is denied" in err
+
+
+def test_harness_gaiapy_runs_the_python_agent_as_before(
+    monkeypatch, gaiacpp, started, python_run
+):
+    assert (
+        _main(monkeypatch, ["-p", "hi", "--harness", "gaiapy", "--attempts", "2"]) == 0
+    )
+    python_run.assert_called_once()
+    assert python_run.call_args.args == ("hi",)
+    assert python_run.call_args.kwargs["attempts"] == 2
+    assert started == []
+
+
+def test_harness_gaiacode_is_refused_and_nothing_else_runs(
+    monkeypatch, gaiacpp, started, python_run, capsys
+):
+    monkeypatch.delenv("GAIA_UNPROVEN_HARNESS", raising=False)
+    assert _main(monkeypatch, ["-p", "hi", "--harness", "gaiacode"]) == 1
+    err = capsys.readouterr().err
+    assert "gaiacode isn't available in this version of GAIA yet" in err
+    assert started == []
+    python_run.assert_not_called()
+
+
+def test_gaiacode_allowed_for_an_eval_still_cannot_start_from_the_cli(
+    monkeypatch, gaiacpp, started, capsys
+):
+    monkeypatch.setenv("GAIA_UNPROVEN_HARNESS", "gaiacode")
+    assert _main(monkeypatch, ["-p", "hi", "--harness", "gaiacode"]) == 1
+    assert "can't be started from the command line" in capsys.readouterr().err
+    assert started == []
+
+
+def test_harness_without_p_or_cli_is_a_usage_error(monkeypatch, capsys):
+    assert _main(monkeypatch, ["--harness", "gaiapy", "chat"]) == 2
+    assert "--harness applies to -p and --cli" in capsys.readouterr().err
+
+
+def test_cli_starts_gaiacpp_interactive(monkeypatch, gaiacpp, started):
+    launch = MagicMock()
+    monkeypatch.setattr(cli, "_launch_interactive_cli", launch)
+    assert _main(monkeypatch, ["--cli", "--base-url", "http://127.0.0.1:1/api/v1"]) == 0
+    assert started == [[str(gaiacpp), "--base-url", "http://127.0.0.1:1/api/v1"]]
+    launch.assert_not_called()
+
+
+def test_cli_without_gaiacpp_fails_and_never_runs_python(
+    monkeypatch, home, started, capsys
+):
+    launch = MagicMock()
+    monkeypatch.setattr(cli, "_launch_interactive_cli", launch)
+    assert _main(monkeypatch, ["--cli"]) == 1
+    assert "gaia agent-program download" in capsys.readouterr().err
+    launch.assert_not_called()
+
+
+def test_cli_harness_gaiapy_keeps_the_python_chat(monkeypatch, gaiacpp, started):
+    launch = MagicMock()
+    monkeypatch.setattr(cli, "_launch_interactive_cli", launch)
+    monkeypatch.setattr(sys, "argv", ["gaia", "--cli", "--harness", "gaiapy"])
+    cli.main()
+    launch.assert_called_once()
+    assert started == []
+
+
+def test_resolution_is_by_path_never_a_bare_name(gaiacpp):
+    assert Path(harness_cli.resolve_gaiacpp()) == gaiacpp
+    assert Path(harness_cli.resolve_gaiacpp()).is_absolute()

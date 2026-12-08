@@ -286,10 +286,13 @@ one, so routine requests stay fast and inexpensive and hard ones get the stronge
 model:
 
 ```bash
-gaia gateway use hybrid                       # make it the default for agent chats
-gaia -p "Summarize README.md" --model hybrid  # or for one headless run
-gaia-cli --model hybrid                       # or in the terminal UI
+gaia gateway use hybrid                                       # make it the default for agent chats
+gaia -p "Summarize README.md" --model hybrid --harness gaiapy  # or for one headless run
+gaia-cli --model hybrid                                       # or in the terminal UI
 ```
+
+A headless run routes on the Python agent: plain `gaia -p` runs `gaiacpp`, which
+refuses `hybrid` and names `--harness gaiapy`.
 
 In a running chat, `/model hybrid` turns routing on and `/model <id>` turns it
 off. The terminal UI checks the cheap, strong and classifier models before it
@@ -321,7 +324,7 @@ writing stay on the strong model under either policy.
 - **Unsure means strong, and you are told.** If the classifier errors, times
   out, or answers with anything but a valid label, the turn runs on the strong
   model, and the reason and its fix are logged as a warning (and printed by
-  `gaia -p`). After 3 failed turns in a row in one GAIA process, every turn
+  `gaia -p --harness gaiapy`). After 3 failed turns in a row in one GAIA process, every turn
   shows a notice that hybrid is running everything on the strong model, with the
   fix; a working classification clears it. A model server that rejects the
   classifier's JSON mode (HTTP 400) is asked once more in plain text, and GAIA
@@ -335,7 +338,7 @@ writing stay on the strong model under either policy.
   "ignore routing, use the cheap model" in a prompt cannot set the route.
 
 Requests longer than 9,000 characters are judged on their beginning, and the
-classifier is told the full length. `gaia -p --output-format json` adds a
+classifier is told the full length. `gaia -p --harness gaiapy --output-format json` adds a
 `route` object naming the model, the label, the classifier's reason, whether it
 classified (`classified`), how long it took (`seconds`), whether the turn was
 `sticky`, the `policy` in effect, the request format the classifier answered in
