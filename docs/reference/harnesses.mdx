@@ -68,10 +68,12 @@ and `gaia` is `gaiacpp`'s alias for agent runs:
 
 `gaia -p` never runs the other harness in place of `gaiacpp`: a missing
 `gaiacpp`, or a flag only the Python harness has (`--attempts`,
-`--time-limit`, `--disallowed-tools`, `--verbose`, `--model hybrid`), is an
-error that names the fix. The flags only `gaiacpp` has (`--prompt-file`,
-`--cwd`, `--config`, `--mcp-config`, `--api-key-env`, `--native-tools`) pass
-through `gaia -p` to it, and are the same kind of error with `--harness gaiapy`.
+`--time-limit`, `--verbose`, `--model hybrid`), is an error that names the
+fix. The flags only `gaiacpp` has (`--prompt-file`, `--cwd`, `--config`,
+`--mcp-config`, `--api-key-env`, `--native-tools`, `--append-system-prompt`,
+`--append-system-prompt-file`, `--resume`, `--continue`,
+`--no-session-persistence`, `--json-schema`) pass through `gaia -p` to it, and
+are the same kind of error with `--harness gaiapy`.
 Nor does `--harness gaiapy` ever run `gaiacpp`:
 where the Python harness isn't in the same install as `gaia`, as in the
 desktop app, the run goes through GAIA's background service, and it is refused
