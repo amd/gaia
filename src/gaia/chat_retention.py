@@ -23,9 +23,7 @@ from gaia.logger import get_logger
 
 logger = get_logger(__name__)
 
-_STEM = re.compile(
-    r"^([0-9a-f]{8,64})\.(?:sqlite3(?:-wal|-shm)?|json|jsonl|lock)$"
-)
+_STEM = re.compile(r"^([0-9a-f]{8,64})\.(?:sqlite3(?:-wal|-shm)?|json|jsonl|lock)$")
 
 
 class RetentionError(Exception):
