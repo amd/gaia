@@ -3259,6 +3259,12 @@ afterwards (or `swebench <run_dir>` does, later).
         ),
     )
     mcp_start_parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Allow a non-loopback --host. Requires --auth-token or "
+        "$GAIA_MCP_AUTH_TOKEN",
+    )
+    mcp_start_parser.add_argument(
         "--no-streaming", action="store_true", help="Disable streaming responses"
     )
     mcp_start_parser.add_argument(
@@ -3391,7 +3397,9 @@ afterwards (or `swebench <run_dir>` does, later).
         help="Start TUI control MCP server (drives a running `gaia-cli --control`)",
     )
     mcp_tui_parser.add_argument(
-        "--host", default="localhost", help="Host to bind to (default: localhost)"
+        "--host",
+        default="localhost",
+        help="Loopback host to bind to (default: localhost); others are refused",
     )
     mcp_tui_parser.add_argument(
         "--port",
@@ -10505,7 +10513,19 @@ def handle_mcp_start(args):
 
     try:
         # Import and start the HTTP-native MCP bridge
+        from gaia.mcp.mcp_bridge import BridgeBindError, resolve_bind_host
         from gaia.mcp.mcp_bridge import start_server as start_mcp_http
+
+        allow_remote = getattr(args, "allow_remote", False)
+        auth_token = args.auth_token or os.environ.get(MCP_AUTH_TOKEN_ENV) or None
+        try:
+            # Refuse a network bind before starting Lemonade or a background child.
+            resolve_bind_host(
+                args.host, authenticated=bool(auth_token), allow_remote=allow_remote
+            )
+        except BridgeBindError as e:
+            print(f"❌ {e}", file=sys.stderr)
+            sys.exit(2)
 
         # Initialize Lemonade with mcp agent profile (unless --no-lemonade-check)
         if not getattr(args, "no_lemonade_check", False):
@@ -10560,11 +10580,13 @@ def handle_mcp_start(args):
                 cmd_args.append("--verbose")
             if getattr(args, "no_lemonade_check", False):
                 cmd_args.append("--no-lemonade-check")
+            if allow_remote:
+                cmd_args.append("--allow-remote")
 
             # Hand the token over the environment, not argv — argv is world
             # readable via `ps` on Linux/macOS.
             child_env = os.environ.copy()
-            bg_token = args.auth_token or os.environ.get(MCP_AUTH_TOKEN_ENV) or None
+            bg_token = auth_token
             if bg_token:
                 child_env[MCP_AUTH_TOKEN_ENV] = bg_token
 
@@ -10656,7 +10678,6 @@ def handle_mcp_start(args):
         log.info("Starting GAIA MCP Bridge on %s:%s", args.host, args.port)
         print(f"🚀 Starting GAIA MCP Bridge on {args.host}:{args.port}")
 
-        auth_token = args.auth_token or os.environ.get(MCP_AUTH_TOKEN_ENV) or None
         if auth_token:
             print("🔒 Authentication enabled (Bearer token required; /health public)")
         else:
@@ -10677,6 +10698,7 @@ def handle_mcp_start(args):
             base_url=args.base_url,
             verbose=verbose,
             auth_token=auth_token,
+            allow_remote=allow_remote,
         )
 
     except KeyboardInterrupt:
@@ -11175,13 +11197,16 @@ def handle_mcp_serve(args):
             RemoteBindError,
             create_agent_ui_mcp,
             http_bind_token,
+            print_token_hint,
             run_http,
         )
 
-        token = None
+        token = source = None
         if not args.stdio:
             try:
-                token = http_bind_token(args.host, getattr(args, "allow_remote", False))
+                token, source = http_bind_token(
+                    args.host, getattr(args, "allow_remote", False)
+                )
             except RemoteBindError as e:
                 print(f"❌ {e}", file=sys.stderr)
                 raise SystemExit(2) from e
@@ -11204,6 +11229,7 @@ def handle_mcp_serve(args):
             print("=" * 60)
             print(f"   Backend : {args.backend}")
             print(f"   MCP     : http://{args.host}:{args.port}/mcp")
+            print_token_hint(source)
             try:
                 tool_count = len(
                     mcp._tool_manager._tools
@@ -11230,7 +11256,22 @@ def handle_mcp_tui(args):
     log = get_logger(__name__)
 
     try:
-        from gaia.mcp.servers.tui_mcp import create_tui_mcp, route_logging_to_stderr
+        from gaia.mcp.servers.agent_ui_control import print_token_hint
+        from gaia.mcp.servers.tui_mcp import (
+            TUIBindError,
+            create_tui_mcp,
+            http_bind_token,
+            route_logging_to_stderr,
+            run_http,
+        )
+
+        token = source = None
+        if not args.stdio:
+            try:
+                token, source = http_bind_token(args.host)
+            except TUIBindError as e:
+                print(f"❌ {e}", file=sys.stderr)
+                raise SystemExit(2) from e
 
         mcp = create_tui_mcp()
 
@@ -11248,6 +11289,7 @@ def handle_mcp_tui(args):
             print("=" * 60)
             print("   Target  : the running `gaia-cli --control` session")
             print(f"   MCP     : http://{args.host}:{args.port}/mcp")
+            print_token_hint(source)
             try:
                 tool_count = len(
                     mcp._tool_manager._tools
@@ -11257,7 +11299,7 @@ def handle_mcp_tui(args):
                 log.debug("MCPServer tool registry layout changed; skipping tool count")
             print("\nPress Ctrl+C to stop")
             print("=" * 60)
-            mcp.run(transport="streamable-http", host=args.host, port=args.port)
+            run_http(mcp, args.host, args.port, token)
 
     except KeyboardInterrupt:
         print("\n✅ TUI control MCP server stopped")

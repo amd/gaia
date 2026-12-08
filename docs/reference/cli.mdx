@@ -1685,6 +1685,7 @@ gaia mcp test --query "Hello from GAIA MCP!"
 | `--host` | `localhost` | Bind address |
 | `--port` | `8765` | Port for the MCP bridge |
 | `--auth-token` | `$GAIA_MCP_AUTH_TOKEN` | Require `Authorization: Bearer <token>` on every request except `/health` |
+| `--allow-remote` | off | Allow a non-loopback `--host`; requires an auth token |
 | `--no-streaming` | off | Disable SSE streaming; reply synchronously |
 | `--background` | off | Detach; use `gaia mcp stop` to terminate |
 | `--log-file` | `gaia.mcp.log` | Log file path for `--background` mode |
@@ -1715,11 +1716,12 @@ for 30 s gets **408**. A request body over 1 MiB gets **413**; raise the limit w
 
 The bridge is **unauthenticated by default**. Anything that can reach the port
 can enumerate and invoke its tools, which is why `--host` defaults to
-`localhost`. Pass `--auth-token` before exposing it anywhere else:
+`localhost`. A `--host` beyond loopback, such as `0.0.0.0` or a LAN IP, is
+refused at startup unless you pass `--allow-remote` and set a token:
 
 ```bash
 export GAIA_MCP_AUTH_TOKEN=$(python -c "import secrets; print(secrets.token_urlsafe(32))")
-gaia mcp start --host 0.0.0.0 --port 8765
+gaia mcp start --host 0.0.0.0 --port 8765 --allow-remote
 ```
 
 Prefer the environment variable over `--auth-token <token>`: on Linux and macOS
@@ -1784,7 +1786,10 @@ backend (`gaia chat --ui`) must already be running.
 | `--stdio` | off | Use stdio transport instead of HTTP (Claude Code / eval runner integration) |
 | `--allow-remote` | off | Allow a non-loopback `--host`. Requires a bearer token of 32+ characters in `GAIA_AGENT_UI_MCP_TOKEN` |
 
-Over HTTP, any request carrying a browser `Origin` header is refused with 403,
+Over HTTP, every request needs `Authorization: Bearer <token>`, since any
+process on this PC can reach a loopback port: `GAIA_AGENT_UI_MCP_TOKEN` when
+set, else the token GAIA creates owner-only in `~/.gaia/agent-ui-mcp-token`.
+Any request carrying a browser `Origin` header is refused with 403,
 so a web page can't drive the server. A non-loopback `--host` is refused unless
 `--allow-remote` is given with a token, sent by clients as
 `Authorization: Bearer <token>`. See
@@ -1801,8 +1806,12 @@ running with `gaia-cli --control`; the server finds it through
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--stdio` | off | Use stdio transport (what Claude Code expects) |
-| `--host` | `localhost` | HTTP MCP bind address |
+| `--host` | `localhost` | HTTP MCP bind address; loopback only |
 | `--port` | `8767` | HTTP MCP port |
+
+Over HTTP, every request needs `Authorization: Bearer <token>`:
+`GAIA_TUI_MCP_TOKEN` when set, else the token GAIA creates owner-only in
+`~/.gaia/tui-mcp-token`.
 
 [→ Full TUI Control MCP Guide](/guides/mcp/tui)
 

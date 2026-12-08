@@ -29,6 +29,7 @@ sys.path.insert(
 
 from gaia.api.local_http import (  # pylint: disable=wrong-import-position
     is_allowed_origin,
+    is_loopback_bind,
     origin_is_rejected,
 )
 from gaia.llm import create_client  # pylint: disable=wrong-import-position
@@ -836,32 +837,42 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
             super().log_message(format, *args)
 
 
-def resolve_bind_host(host, authenticated=False):
+class BridgeBindError(ValueError):
+    """A non-loopback bind without the opt-in and token it requires."""
+
+
+def resolve_bind_host(host, authenticated=False, allow_remote=False):
     """Map the requested host to the address the socket actually binds.
 
     "localhost" must never widen beyond loopback. On non-Windows it resolves to
     127.0.0.1 (Python may otherwise bind ::1, which curl can't reach by
-    default). Binding all interfaces requires the caller to pass a wildcard
-    address explicitly, and is logged — as a warning when no auth token is
-    configured, since then anyone on the network can invoke the bridge's tools.
+    default). Any address beyond loopback -- a wildcard or a LAN IP -- is
+    refused unless the caller opts in with ``allow_remote`` AND a token is
+    configured: the bridge keeps one conversation for every caller, so an open
+    network bind lets one device read another's chat and use this machine's
+    model.
     """
     if host == "localhost" and sys.platform != "win32":
         return "127.0.0.1"
-    if host in ("0.0.0.0", "::"):  # nosec B104 - explicit caller opt-in only
-        if authenticated:
-            logger.info(
-                "MCP bridge binding to ALL network interfaces (%s) with "
-                "authentication enabled.",
-                host,
-            )
-        else:
-            logger.warning(
-                "MCP bridge binding to ALL network interfaces (%s). The bridge is "
-                "UNAUTHENTICATED - anyone on the network can invoke its tools. "
-                "Pass --auth-token, or use --host localhost unless network "
-                "exposure is intentional.",
-                host,
-            )
+    if is_loopback_bind(host):
+        return host
+    if not allow_remote or not authenticated:
+        missing = (
+            "--allow-remote and an auth token"
+            if not allow_remote and not authenticated
+            else ("--allow-remote" if not allow_remote else "an auth token")
+        )
+        raise BridgeBindError(
+            f"Refusing to bind the MCP bridge to {host!r}: it is reachable from "
+            f"the network, and that needs {missing}. Use --host localhost, or "
+            f"pass --allow-remote with --auth-token (or ${AUTH_TOKEN_ENV_VAR}). "
+            "See https://amd-gaia.ai/docs/integrations/mcp."
+        )
+    logger.warning(
+        "MCP bridge binding to %s, reachable from the network, with "
+        "authentication enabled.",
+        host,
+    )
     return host
 
 
@@ -889,14 +900,17 @@ def start_server(
     base_url=None,
     verbose=False,
     auth_token=None,
+    allow_remote=False,
 ):
     """Start the HTTP MCP server."""
+    auth_token = auth_token or os.environ.get(AUTH_TOKEN_ENV_VAR) or None
+    bind_host = resolve_bind_host(
+        host, authenticated=bool(auth_token), allow_remote=allow_remote
+    )
+
     # Fix Windows Unicode
     if sys.platform == "win32":
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
-
-    auth_token = auth_token or os.environ.get(AUTH_TOKEN_ENV_VAR) or None
-    bind_host = resolve_bind_host(host, authenticated=bool(auth_token))
 
     logger.info(f"Creating MCP bridge for {host}:{port}")
 
@@ -995,6 +1009,11 @@ def build_parser():
             f"/health. Defaults to ${AUTH_TOKEN_ENV_VAR}."
         ),
     )
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="Allow a non-loopback --host. Requires an auth token.",
+    )
     return parser
 
 
@@ -1009,9 +1028,18 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
     apply_login_path()
-    start_server(
-        args.host, args.port, args.base_url, args.verbose, auth_token=args.auth_token
-    )
+    try:
+        start_server(
+            args.host,
+            args.port,
+            args.base_url,
+            args.verbose,
+            auth_token=args.auth_token,
+            allow_remote=args.allow_remote,
+        )
+    except BridgeBindError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        raise SystemExit(2) from e
 
 
 if __name__ == "__main__":

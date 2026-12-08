@@ -4001,7 +4001,7 @@ export const enMessages = {
     'mobile.stepScan': "Scan the QR code with your phone's camera",
     'mobile.stepOpenUrl': 'Open the mobile URL above on your phone',
     'mobile.stepChat': 'Chat with GAIA from your phone',
-    'mobile.thirdParty': 'Your phone reaches this PC through ngrok, a third-party service. Anyone with this link can use GAIA until you turn this off.',
+    'mobile.thirdParty': 'Your phone reaches this PC through ngrok, a third-party service that can see your chats as they pass through. Anyone with this link can use GAIA until you turn this off.',
     'mobile.stop': 'Stop tunnel',
     'mobile.stopTitle': 'Close the tunnel and revoke the mobile URL',
 
