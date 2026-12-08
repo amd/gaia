@@ -241,8 +241,11 @@ std::string promptSummary(const std::string& tool, const json& args) {
         return one("path") + "\n\nBefore:\n" + shownBlock(argOf(args, "old_string")) + "\n\nAfter:\n" +
                shownBlock(argOf(args, "new_string"));
     }
-    if (tool == "web_fetch") return one("url");
+    if (tool == "web_fetch" || tool == "open_url") return one("url");
     if (tool == "web_search") return one("query");
+    if (tool.rfind("git_", 0) == 0) {
+        return "This repository's own git settings name a program for git to start. Run git here anyway?";
+    }
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
@@ -268,7 +271,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
 
 // Same as sidecar.cpp's toolRisk and grantLabel; this label's text goes through visible().
 std::string toolRisk(const std::string& tool) {
-    if (isShellTool(tool)) return "execute";
+    if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
     return "write";
 }

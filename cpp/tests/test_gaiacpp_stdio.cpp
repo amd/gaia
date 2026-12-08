@@ -376,6 +376,7 @@ struct Start {
     bool acceptEdits = false;
     bool preApproveTools = false;
     bool memory = false;
+    bool webTools = false;
     bool shell = false;
     std::function<bool()> hostAlive;
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
@@ -417,7 +418,7 @@ protected:
         c.nativeToolCalls = s.nativeTools;
         GaiaAgent::Options o;
         o.skills = false;
-        o.webTools = false;
+        o.webTools = s.webTools;
         o.documents = false;
         o.vision = false;
         o.workspaceRoots = {work_.string()};
@@ -3517,4 +3518,57 @@ TEST_F(GaiacppStdioBinary, YoloAsksNothingButKeepsTheToolsInTheFolder) {
     }
     child->closeStdin();
     EXPECT_TRUE(child->waitExit(kWait));
+}
+
+// Full access means no prompt: changing a memory and opening a link run unasked. Without it each asks.
+TEST_F(GaiacppStdio, FullAccessChangesMemoriesAndOpensLinksWithoutAPrompt) {
+    std::string kept, gone;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        kept = store.remember("Likes oat milk");
+        gone = store.remember("Lives in Lisbon");
+    }
+    // A loopback link gets past the approval and is then refused by the address screen: no browser opens.
+    mock_.pushResponse(toolCall("update_memory", {{"id", kept}, {"fact", "Likes soy milk"}}));
+    mock_.pushResponse(toolCall("forget", {{"id", gone}}));
+    mock_.pushResponse(toolCall("open_url", {{"url", "http://127.0.0.1:9/"}}));
+    mock_.pushResponse(answer("Done."));
+    Start s;
+    s.fullAccess = true;
+    s.memory = true;
+    s.webTools = true;
+    start(s);
+    ask("update my memories and open the page");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 0u) << "full access asked";
+    const json opened = waitFor("tool_result", 3);
+    ASSERT_TRUE(opened.is_object());
+    EXPECT_NE(opened.dump().find("local or private address"), std::string::npos) << opened.dump();
+    stop();
+    MemoryStore store((work_ / "memory.db").string());
+    EXPECT_EQ(store.count(), 1u) << "forget ran";
+    const auto hits = store.recall("milk");
+    ASSERT_FALSE(hits.empty());
+    EXPECT_EQ(hits[0].content, "Likes soy milk") << "update_memory ran";
+}
+
+TEST_F(GaiacppStdio, WithoutFullAccessChangingAMemoryAsksFirst) {
+    std::string id;
+    {
+        MemoryStore store((work_ / "memory.db").string());
+        id = store.remember("Likes oat milk");
+    }
+    mock_.pushResponse(toolCall("forget", {{"id", id}}));
+    mock_.pushResponse(answer("Kept."));
+    Start s;
+    s.memory = true;
+    start(s);
+    ask("tidy up my memories");
+    const json prompt = waitFor("needs_confirmation");
+    ASSERT_TRUE(prompt.is_object()) << "forget ran without asking";
+    EXPECT_EQ(prompt.value("action", ""), "forget");
+    decide("deny", prompt["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    stop();
+    EXPECT_EQ(MemoryStore((work_ / "memory.db").string()).count(), 1u);
 }

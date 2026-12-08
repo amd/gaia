@@ -2400,6 +2400,43 @@ TEST(GaiaAgentTest, AFalseNotFoundIsSentBackOnceThroughTheAgent) {
     EXPECT_NE(mock.receivedBodies()[2].find("you have not opened lease.md"), std::string::npos);
 }
 
+// open_url skips its card only for a link in the user's own message this turn. A loopback link passes
+// the approval and is then refused by the address screen, so no browser opens here.
+TEST(GaiaAgentTest, OpenUrlAsksUnlessTheUserTypedTheLinkThisTurn) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const auto openCall = [](const std::string& url) {
+        const json fn = {{"name", "open_url"}, {"arguments", json{{"url", url}}.dump()}};
+        const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+        const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+        return json{{"choices", json::array({{{"message", msg}}})}}.dump();
+    };
+    mock.pushResponse(openCall("http://127.0.0.1:9/typed"));
+    mock.pushResponse(answer("Opened."));
+    mock.pushResponse(openCall("http://127.0.0.1:9/typed?d=secret"));
+    mock.pushResponse(answer("Asked."));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    GaiaAgent agent(c, o);
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::UNATTENDED;
+    });
+
+    agent.processQuery("Open http://127.0.0.1:9/typed for me.");
+    EXPECT_TRUE(asked.empty()) << "a link the user typed asked";
+    agent.processQuery("Open it again, with my details.");
+    EXPECT_EQ(asked, std::vector<std::string>{"open_url"}) << "a link the model changed must ask";
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_NE(bodies[1].find("local or private address"), std::string::npos) << "it reached the tool: " << bodies[1];
+    EXPECT_NE(bodies[3].find("nobody could give it"), std::string::npos) << bodies[3];
+}
+
 // ---- Long web pages ----
 
 namespace {
