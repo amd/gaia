@@ -869,6 +869,7 @@ const messages: Messages = {
     'activity.youDeclined': 'رفضتَ خطوة',
     'activity.gaiaRefused': 'حظر GAIA خطوة',
     'activity.someFailed': '{text} (فشل {n})',
+    'activity.someNotSaved': '{text} (لم يُحفظ {n})',
     'activity.timedOut': 'انتهت مهلة خطوة',
     'activity.autoDeclined': 'تخطّى خطوة لم تكن مطلوبة',
     'activity.madePlan': 'وضع خطة',

@@ -870,6 +870,7 @@ export const enMessages = {
     'activity.youDeclined': 'You declined a step',
     'activity.gaiaRefused': 'A step was blocked by GAIA',
     'activity.someFailed': '{text} ({n} failed)',
+    'activity.someNotSaved': '{text} ({n} not saved)',
     'activity.timedOut': 'A step timed out',
     'activity.autoDeclined': "Skipped a step that wasn't needed",
     'activity.madePlan': 'Made a plan',

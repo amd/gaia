@@ -834,6 +834,7 @@ const messages: Messages = {
     'activity.youDeclined': 'Rechazaste un paso',
     'activity.gaiaRefused': 'GAIA bloqueó un paso',
     'activity.someFailed': '{text} ({n} fallaron)',
+    'activity.someNotSaved': '{text} ({n} sin guardar)',
     'activity.timedOut': 'Se agotó el tiempo de un paso',
     'activity.autoDeclined': 'Omitió un paso que no hacía falta',
     'activity.madePlan': 'Hizo un plan',
