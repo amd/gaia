@@ -4919,6 +4919,10 @@ for (const locale of ['ar', 'en']) {
             // The saved setting still shows; Features is what keeps it from running.
             await expect(page.locator('.settings-pane .toggle-switch input').first()).toBeChecked();
             await expect(page.locator('.settings-pane .toggle-switch input').first()).toBeDisabled();
+            // Light mode still summarizes long chats, so that switch stays on and usable.
+            const summarize = page.getByRole('switch', { name: locale === 'ar' ? 'تلخيص المحادثات الطويلة' : 'Summarize long chats' });
+            await expect(summarize).toBeChecked();
+            await expect(summarize).toBeEnabled();
             await shot(page, `features-${locale}-memory-off`);
             expect(await audit(page)).toEqual([]);
             if (locale === 'ar') expect(await untranslated(page)).toEqual([]);

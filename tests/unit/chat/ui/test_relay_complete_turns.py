@@ -101,20 +101,18 @@ def config_file(monkeypatch, tmp_path):
     return GaiaConfig
 
 
-def test_by_default_every_turn_is_sent_and_flagged(monkeypatch, config_file):
+@pytest.mark.parametrize("mode", [None, "light"])
+def test_by_default_every_turn_is_sent_and_flagged(monkeypatch, config_file, mode):
+    if mode:
+        config_file.save_key("harness_mode", mode)
     turns = _turns(40)
     body = _dispatch(monkeypatch, "2.34", turns)
     assert body["turns_complete"] is True
     assert body["turns"] == turns
 
 
-@pytest.mark.parametrize(
-    "saved", [{"history_compaction": False}, {"harness_mode": "light"}]
-)
-def test_settings_off_or_light_mode_fit_the_window_as_before(
-    monkeypatch, config_file, saved
-):
-    config_file.save_keys(saved)
+def test_settings_off_fits_the_window_as_before(monkeypatch, config_file):
+    config_file.save_key("history_compaction", False)
     turns = _turns(40)
     body = _dispatch(monkeypatch, "2.34", turns)
     assert "turns_complete" not in body

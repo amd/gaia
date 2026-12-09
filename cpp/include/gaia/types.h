@@ -532,7 +532,8 @@ struct AgentConfig {
     /// Bearer key for the LLM endpoint (Lemonade with an API key, Fireworks,
     /// any hosted OpenAI-compatible server). Held in memory only: toJson()
     /// never writes it. Empty resolves apiKeyEnv, then GAIA_API_KEY, then
-    /// LEMONADE_API_KEY (loopback endpoints only) at Agent construction.
+    /// LEMONADE_API_KEY (loopback endpoints and the server LEMONADE_BASE_URL
+    /// names only) at Agent construction.
     std::string apiKey;
 
     /// Header the key is sent in. Empty sends `Authorization: Bearer <key>`;
@@ -613,8 +614,8 @@ struct AgentConfig {
 };
 
 /// The key an agent sends: apiKey, else the variable apiKeyEnv names (unset or
-/// empty throws), else GAIA_API_KEY, else LEMONADE_API_KEY when baseUrl is a
-/// loopback address, else "".
+/// empty throws), else GAIA_API_KEY, else LEMONADE_API_KEY when
+/// lemonadeKeyGoesTo(baseUrl), else "".
 GAIA_API std::string resolveApiKey(const AgentConfig& config);
 
 /// The request header that carries @p key: {"Authorization", "Bearer <key>"}
@@ -627,8 +628,12 @@ GAIA_API std::pair<std::string, std::string> apiKeyHeaderFor(const std::string& 
 /// can travel in: not one that frames the request, such as Content-Type or Host.
 GAIA_API bool validApiKeyHeader(const std::string& name);
 
-/// True for http(s)://localhost, 127.x.x.x or [::1]: the only addresses the
-/// local Lemonade's key is sent to.
+/// True for http(s)://localhost, 127.x.x.x or [::1].
 GAIA_API bool isLoopbackUrl(const std::string& url);
+
+/// True when LEMONADE_API_KEY may go to @p url: a loopback address, or the
+/// server LEMONADE_BASE_URL names (same scheme, host and port; path and host
+/// case aside). Never any other host.
+GAIA_API bool lemonadeKeyGoesTo(const std::string& url);
 
 } // namespace gaia

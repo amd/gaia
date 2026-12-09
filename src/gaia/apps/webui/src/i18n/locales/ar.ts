@@ -3020,7 +3020,6 @@ const messages: Messages = {
     'settings.memory.openFeatures': 'فتح «الميزات»',
     'settings.memory.summarize': 'تلخيص المحادثات الطويلة',
     'settings.memory.summarizeHint': 'عندما تتجاوز المحادثة ما يستطيع النموذج قراءته دفعة واحدة، يختصر GAIA أقدم رسائلها في ملاحظة قصيرة بدلًا من حذفها، فيظل قادرًا على الإجابة عن بداية المحادثة. تبقى رسائلك محفوظة في الحالتين.',
-    'settings.memory.summarizeLight': 'لا يُستخدم في الوضع الخفيف: تخرج الرسائل الأقدم من نطاق النموذج كما في السابق.',
     'settings.memory.summarizeLocked': 'يتحكم فيه GAIA_HISTORY_COMPACTION — أزل متغير البيئة هذا لتغييره هنا.',
     'settings.section.features': 'الميزات',
     'features.lede': 'اختر مقدار ما يعمل من GAIA. الوضع الأخف يستهلك ذاكرة أقل ويبدأ أسرع، لكن بقدرات أقل.',

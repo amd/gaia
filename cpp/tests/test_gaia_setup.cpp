@@ -644,6 +644,40 @@ TEST_F(GaiaSetup, ANamedServersKey) {
     EXPECT_EQ(keyForNamedServer(own, local, "local-key", o), "for-that-server") << "the key the user named wins";
 }
 
+// LEMONADE_API_KEY is the key for the server LEMONADE_BASE_URL names, even on another machine (#10215).
+TEST_F(GaiaSetup, TheLemonadeKeyGoesToTheServerLemonadeBaseUrlNames) {
+    const GaiaServer own = runningGaiaServer();
+    env_.set("LEMONADE_BASE_URL", "http://192.168.1.50:8000/api/v1");
+    ServerOrigin o;
+    for (const char* same : {"http://192.168.1.50:8000/api/v1", "http://192.168.1.50:8000/api/v1/",
+                             "http://192.168.1.50:8000/api/v0", "HTTP://192.168.1.50:8000",
+                             "http://192.168.1.50:08000/x"}) {
+        EXPECT_EQ(keyForNamedServer(own, same, "remote-key", o), "remote-key") << same;
+        EXPECT_EQ(o.keyVar, "LEMONADE_API_KEY") << same;
+    }
+    for (const char* other : {"http://192.168.1.51:8000/api/v1", "http://192.168.1.50:8001/api/v1",
+                              "https://192.168.1.50:8000/api/v1", "http://models.example.com/api/v1",
+                              "http://user@192.168.1.50:8000/api/v1", "http://192.168.1.50.evil.example:8000/api/v1"}) {
+        EXPECT_EQ(keyForNamedServer(own, other, "remote-key", o), "") << other << " got LEMONADE_BASE_URL's key";
+        EXPECT_EQ(o.keyVar, "") << other;
+    }
+    EXPECT_EQ(keyForNamedServer(own, "http://127.0.0.1:9000/api/v1", "remote-key", o), "remote-key")
+        << "a loopback server still gets the key";
+
+    env_.set("LEMONADE_BASE_URL", "http://Lemon.LAN/api/v1");
+    EXPECT_EQ(keyForNamedServer(own, "http://lemon.lan:80/api/v0/", "remote-key", o), "remote-key");
+    EXPECT_EQ(keyForNamedServer(own, "http://lemon.lan:8080/api/v1", "remote-key", o), "");
+
+    AgentConfig cfg;
+    cfg.baseUrl = "http://lemon.lan/api/v1";
+    env_.set("LEMONADE_API_KEY", "remote-key");
+    EXPECT_EQ(resolveApiKey(cfg), "remote-key");
+    noteKeySource(o, cfg, false);
+    EXPECT_EQ(o.keyVar, "LEMONADE_API_KEY");
+    cfg.baseUrl = "http://elsewhere.example/api/v1";
+    EXPECT_EQ(resolveApiKey(cfg), "") << "a --base-url elsewhere got LEMONADE_BASE_URL's key";
+}
+
 TEST_F(GaiaSetup, TheKeySourceIsNamedTheWayTheKeyIsChosen) {
     AgentConfig cfg;
     cfg.baseUrl = "http://127.0.0.1:9/api/v1";

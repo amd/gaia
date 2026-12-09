@@ -515,8 +515,7 @@ std::string keyForNamedServer(const GaiaServer& own, const std::string& url, con
         return usersKey;
     }
     if (!lemonadeKey.empty() && !own.envKeyForeign) {
-        // The local Lemonade's key never goes to another host.
-        if (!isLoopbackUrl(url)) return "";
+        if (!lemonadeKeyGoesTo(url)) return "";
         origin.keyVar = "LEMONADE_API_KEY";
         return lemonadeKey;
     }
@@ -545,7 +544,7 @@ void noteKeySource(ServerOrigin& origin, const AgentConfig& cfg, bool gaiaKey) {
     if (gaiaKey || !cfg.apiKey.empty()) return;
     if (!cfg.apiKeyEnv.empty()) origin.keyVar = cfg.apiKeyEnv;
     else if (!getEnvVar("GAIA_API_KEY").empty()) origin.keyVar = "GAIA_API_KEY";
-    // resolveApiKey sends LEMONADE_API_KEY to a loopback address only.
+    // resolveApiKey sends LEMONADE_API_KEY only where lemonadeKeyGoesTo allows.
     else if (!resolveApiKey(cfg).empty()) origin.keyVar = "LEMONADE_API_KEY";
 }
 

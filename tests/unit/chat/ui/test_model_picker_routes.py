@@ -336,6 +336,66 @@ def test_a_size_change_waits_for_the_new_chat_warm_up(
     assert jobs == []
 
 
+def test_a_size_chosen_while_the_warm_up_loads_the_model_applies_after_it(
+    client, lemonade, jobs, monkeypatch
+):
+    """The first load lists no model yet; the size used to be saved and never applied."""
+    monkeypatch.setattr(warmup, "warm_up_status", lambda: {"state": warmup.WARMING})
+    lemonade.loaded = []
+    body = client.put(
+        "/api/providers/local/context",
+        json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 131072},
+    ).json()
+    assert body["reload"] == {"started": False, "reason": "warm_up"}
+    assert jobs == []
+
+    monkeypatch.setattr(warmup, "warm_up_status", lambda: {"state": warmup.READY})
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=262144)]
+    assert providers.apply_pending_context_reload() == [LARGE_DEFAULT_MODEL_NAME]
+    _join_restart()
+    assert jobs == [(LARGE_DEFAULT_MODEL_NAME, True)]
+
+
+def test_a_size_chosen_during_the_boot_preload_applies_after_it(
+    client, lemonade, jobs, monkeypatch
+):
+    """The boot preload runs before the warm-up, holding the load lock."""
+    from gaia.ui import _chat_helpers
+
+    lemonade.loaded = []
+    with _chat_helpers.model_load_lock:
+        body = client.put(
+            "/api/providers/local/context",
+            json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 131072},
+        ).json()
+    assert body["reload"] == {"started": False, "reason": "warm_up"}
+
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=262144)]
+    assert providers.apply_pending_context_reload() == [LARGE_DEFAULT_MODEL_NAME]
+    _join_restart()
+    assert jobs == [(LARGE_DEFAULT_MODEL_NAME, True)]
+
+
+def test_a_size_chosen_while_a_turn_loads_the_model_applies_after_it(
+    client, lemonade, jobs, monkeypatch
+):
+    from gaia.ui import _chat_helpers
+
+    monkeypatch.setitem(_chat_helpers._active_sse_handlers, "s1", object())
+    lemonade.loaded = []
+    body = client.put(
+        "/api/providers/local/context",
+        json={"model": LARGE_DEFAULT_MODEL_NAME, "ctx_size": 131072},
+    ).json()
+    assert body["reload"] == {"started": False, "reason": "busy"}
+
+    _chat_helpers._active_sse_handlers.pop("s1")
+    lemonade.loaded = [_entry(LARGE_DEFAULT_MODEL_NAME, ctx=262144)]
+    assert providers.apply_pending_context_reload() == [LARGE_DEFAULT_MODEL_NAME]
+    _join_restart()
+    assert jobs == [(LARGE_DEFAULT_MODEL_NAME, True)]
+
+
 @pytest.mark.parametrize("ctx_size", [131072, None])
 def test_no_reload_when_the_model_is_already_at_that_size(
     client, lemonade, jobs, ctx_size

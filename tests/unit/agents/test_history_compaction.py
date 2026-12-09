@@ -740,28 +740,24 @@ def test_toggle_off_is_byte_identical_to_dropping_old_turns(
     assert not hc.summaries_dir().exists(), "nothing written while off"
 
 
-def test_light_mode_never_summarizes_even_with_the_toggle_on(
-    monkeypatch, settings, twelve
-):
+def test_light_mode_summarizes_like_every_other_mode(monkeypatch, settings, twelve):
     monkeypatch.delenv(hc.COMPACTION_ENV_VAR)
-    settings.save_keys({hc.CONFIG_KEY: True, "harness_mode": "light"})
+    settings.save_key("harness_mode", "light")
+    assert hc.compaction_enabled() is True
     agent = make_agent()
-    assert hc.compact_turns(agent, twelve, BUDGET) == fit_turns(twelve, BUDGET)
-    assert hc.precompact(agent, twelve, BUDGET) is None
-    assert agent.chat.calls == []
+    view = hc.compact_turns(agent, twelve, BUDGET)
+    assert opens_with_summary(view)
+    assert len(agent.chat.calls) == 1
 
 
-def test_switching_modes_mid_chat_drops_then_reuses_the_summary(
-    monkeypatch, settings, twelve
-):
+def test_switching_modes_mid_chat_keeps_the_summary(monkeypatch, settings, twelve):
     monkeypatch.delenv(hc.COMPACTION_ENV_VAR)
     agent = make_agent()
     first = hc.compact_turns(agent, twelve, BUDGET)
     assert opens_with_summary(first)
     settings.save_key("harness_mode", "light")
     light = hc.compact_turns(agent, twelve, BUDGET)
-    assert light == fit_turns(twelve, BUDGET)
-    assert agent._history_summary_state is None
+    assert json.dumps(light) == json.dumps(first)
     settings.save_key("harness_mode", "full")
     back = hc.compact_turns(agent, twelve, BUDGET)
     assert json.dumps(back) == json.dumps(first), "the stored summary, byte for byte"
