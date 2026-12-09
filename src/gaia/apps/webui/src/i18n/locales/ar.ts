@@ -877,6 +877,7 @@ const messages: Messages = {
     'activity.summaryMore': '{list} و{n} أخرى',
     'activity.filterPlaceholder': 'تصفية الخطوات…',
     'activity.filterByTool': 'التصفية حسب اسم الأداة',
+    'activity.stepsWindow': 'الخطوات حتى الآن',
     'activity.filterByStatus': 'التصفية حسب الحالة',
     'activity.filter.all': 'الكل',
     'activity.filter.success': 'نجحت',

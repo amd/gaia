@@ -842,6 +842,7 @@ const messages: Messages = {
     'activity.summaryMore': '{list} e mais {n}',
     'activity.filterPlaceholder': 'Filtrar etapas…',
     'activity.filterByTool': 'Filtrar por nome da ferramenta',
+    'activity.stepsWindow': 'Etapas até agora',
     'activity.filterByStatus': 'Filtrar por status',
     'activity.filter.all': 'Todas',
     'activity.filter.success': 'Sucesso',

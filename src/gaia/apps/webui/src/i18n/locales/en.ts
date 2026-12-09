@@ -878,6 +878,7 @@ export const enMessages = {
     'activity.summaryMore': '{list} and {n} more',
     'activity.filterPlaceholder': 'Filter steps…',
     'activity.filterByTool': 'Filter by tool name',
+    'activity.stepsWindow': 'Steps so far',
     'activity.filterByStatus': 'Filter by status',
     'activity.filter.all': 'All',
     'activity.filter.success': 'Success',

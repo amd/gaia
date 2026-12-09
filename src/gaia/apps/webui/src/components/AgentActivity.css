@@ -71,6 +71,30 @@
     gap: 2px;
     width: 100%;
 }
+/* A long run scrolls in a window of seven rows instead of pushing the chat down. */
+.flow-steps-window {
+    max-height: 210px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+}
+.flow-steps-window:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 2px;
+}
+/* An edge with rows past it fades out. */
+.flow-steps-window.scrolled {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, black 48px);
+    mask-image: linear-gradient(to bottom, transparent, black 48px);
+}
+.flow-steps-window.more {
+    -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 32px), transparent);
+    mask-image: linear-gradient(to bottom, black calc(100% - 32px), transparent);
+}
+.flow-steps-window.scrolled.more {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, black 48px, black calc(100% - 32px), transparent);
+    mask-image: linear-gradient(to bottom, transparent, black 48px, black calc(100% - 32px), transparent);
+}
 /* A run opened from its summary hangs off it, so it reads as that run's detail. */
 .flow-steps.open:not(.live) .flow-steps-rows {
     margin-block: 2px;
