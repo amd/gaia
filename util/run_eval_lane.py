@@ -81,6 +81,8 @@ STAGE_TIMEOUT_S = 1800
 MCP_STUB = "tests/fixtures/gaia/mcp_stub/stage_mcp_stub.py"
 #: Modules whose origin proves which checkout the backend and eval run.
 ANCHOR_MODULES = ("gaia", "gaiapy")
+#: The gaia CLI of the interpreter checked above, not whichever ``gaia`` is on PATH.
+GAIA_CLI = (sys.executable, "-m", "gaia.cli")
 _ORIGINS_SCRIPT = """
 import importlib, json, sys
 out = {}
@@ -550,7 +552,7 @@ def _run_category(category: str, env: dict, p: dict, args) -> int:
         with open(args.out / f"{category}.log", "w", encoding="utf-8") as log:
             code = subprocess.run(
                 [
-                    "gaia",
+                    *GAIA_CLI,
                     "eval",
                     "agent",
                     "--category",
@@ -596,7 +598,7 @@ def _run_category(category: str, env: dict, p: dict, args) -> int:
             )
         # The daemon the backend spawned lives in this home; stop it there.
         subprocess.run(
-            ["gaia", "daemon", "stop"],
+            [*GAIA_CLI, "daemon", "stop"],
             cwd=REPO_ROOT,
             env=env,
             check=False,
